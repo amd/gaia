@@ -117,7 +117,9 @@ AGENT_ID = "gaia"
 #: 2.32 added ``/query``'s one-shot ``time_limit``, ``disallowed_tools``,
 #: ``no_web``, ``no_skills``, ``skip_permissions`` and ``full_access`` (the
 #: ``gaia -p`` flags), and ``final.time_limit_reached`` / ``withheld_tools``.
-API_VERSION = "2.32"
+#: 2.33 added the non-terminal ``mood`` event: the one-word mood the model opened
+#: its reply with, sent only to an ``agent_ui`` caller.
+API_VERSION = "2.33"
 
 #: ``/query`` fields that apply to one run only, so a request with a
 #: ``session_id`` may not carry them: they must never outlive that run.
@@ -1950,7 +1952,7 @@ _QUERY_SSE_RESPONSES = {
             "level?, phase?, queue?, retracts_answer?} | token {delta} | "
             "reasoning {delta, retracts_answer?} | "
             "tool_call {tool, args} | tool_result {tool, data, render?} | "
-            "context_usage {window, used, ...} | "
+            "context_usage {window, used, ...} | mood {mood} | "
             "needs_confirmation {run_id, action, summary, confirm_id?, "
             "always_scope?, risk?, tool_label?, args?, args_truncated?, "
             "prompt_context?} | needs_input {run_id, request_id, question, "
