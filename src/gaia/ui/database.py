@@ -290,6 +290,7 @@ _CHAT_SCHEMA_COLUMNS = {
         "inference_stats",
         "library_notices",
         "model_messages",
+        "mood",
         "page_elements",
         "search_text",
         "stopped",
@@ -526,6 +527,8 @@ class ChatDatabase:
         self._add_column("messages", "failed", "INTEGER NOT NULL DEFAULT 0")
         # The named cause of that failure (``model_server_down``), so a reload offers its fix.
         self._add_column("messages", "failure", "TEXT")
+        # The reaction GAIA named for this reply (mood.MOODS); NULL when none.
+        self._add_column("messages", "mood", "TEXT")
         self._add_column("documents", "indexing_status", "TEXT DEFAULT 'complete'")
         self._add_column("documents", "file_mtime", "REAL")
         self._add_column("documents", "last_error", "TEXT")
@@ -1022,6 +1025,7 @@ class ChatDatabase:
         failed: bool = False,
         agent_program: str | None = None,
         failure: str | None = None,
+        mood: str | None = None,
     ) -> int:
         """Add a message to a session. Returns message ID.
 
@@ -1040,8 +1044,8 @@ class ChatDatabase:
                 """INSERT INTO messages
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
-                    turn_summary, library_notices, stopped, failed, agent_program, failure)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    turn_summary, library_notices, stopped, failed, agent_program, failure, mood)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1059,6 +1063,7 @@ class ChatDatabase:
                     int(failed),
                     agent_program,
                     failure if failed else None,
+                    mood,
                 ),
             )
 
@@ -1092,6 +1097,7 @@ class ChatDatabase:
         failed: bool = False,
         agent_program: str | None = None,
         failure: str | None = None,
+        mood: str | None = None,
     ) -> int:
         """Atomically replace a message with a fresh row. Returns the new ID.
 
@@ -1122,8 +1128,8 @@ class ChatDatabase:
                 """INSERT INTO messages
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
-                    turn_summary, library_notices, stopped, failed, agent_program, failure)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    turn_summary, library_notices, stopped, failed, agent_program, failure, mood)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1141,6 +1147,7 @@ class ChatDatabase:
                     int(failed),
                     agent_program,
                     failure if failed else None,
+                    mood,
                 ),
             )
 

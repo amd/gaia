@@ -500,6 +500,8 @@ export interface Message {
     /** Client-side: GAIA never started this turn in time. Shown as an error, but the
      *  run may still finish server-side, so it offers no Try again. */
     stalled?: boolean;
+    /** The reaction GAIA named for this reply; picks the icon it settles on. */
+    mood?: string | null;
     /** Client-side: the raw error, to recognize the server's saved copy of this failure. */
     failureText?: string;
     /** Client-side: the cause a failed turn named (`done.failure`), for its fix. */

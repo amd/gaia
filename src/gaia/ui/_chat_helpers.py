@@ -5390,6 +5390,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         fatal_error = None
         # The cause a refusal named before the agent ran (MODEL_UNAVAILABLE).
         refusal_failure = None
+        gaia_mood = None
         captured_steps = []  # Collect agent steps for DB persistence
         persisted_policy_block_msg_id = None
         persisted_policy_block_content = None
@@ -5528,6 +5529,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 elif event_type == "agent_error" and event.get("fatal"):
                     # A relayed sidecar's terminal error: the turn ends here.
                     fatal_error = event.get("content") or ""
+                elif event_type == "mood":
+                    # The last one named is the reply's: earlier ones went with steps.
+                    gaia_mood = event.get("mood") or gaia_mood
                 if event_type == "agent_error" and isinstance(
                     event.get("failure"), str
                 ):
@@ -6107,6 +6111,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 failed=turn_failed and not turn_cancelled,
                 agent_program=_turn_program(agent_type),
                 failure=failure_kind,
+                mood=gaia_mood,
             )
             link_warning = (
                 turn_box["recording"].link_message(msg_id)

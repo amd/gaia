@@ -1073,6 +1073,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         failed: event.failed ? true : undefined,
                         failure: event.failed ? event.failure : undefined,
                         agentProgram: event.failed ? event.agent_program : undefined,
+                        mood: useChatStore.getState().gaiaMood?.mood,
                     };
                     if (historyNotice) historyNotices.set(assistantMsg.id, historyNotice);
                     settledIdsRef.current.add(assistantMsg.id);
