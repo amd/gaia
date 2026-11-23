@@ -16,13 +16,13 @@ import {
     alwaysScopeText,
     type PermissionDecision,
 } from '../stores/notificationStore';
+import { useChatStore } from '../stores/chatStore';
 import type { GaiaNotification } from '../types/agent';
 import { isEscapeClaimed } from '../hooks/useEscapeToClose';
 import {
     CalendarApproval, CALENDAR_WRITE_TOOLS, unseen, unseenCommand, unseenStrict, visibleCommand, visibleStrict, visibleText,
 } from './CalendarApproval';
 import { cmdReading, decodedPowerShell } from './shownText';
-import { isWindowsPlatform } from '../utils/platform';
 import { pluralKey, type MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { automationArgsPhrase } from '../utils/automationSchedule';
@@ -431,6 +431,10 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         ? t(autoKey, { detail: notification.autoReasonDetail ?? '' })
         : notification.autoReason;
     const respond = useNotificationStore((s) => s.respondToPermission);
+    // Where the command runs; until the backend has said, this device, which the desktop app shares with it.
+    const onWindows = useChatStore((s) => (s.systemStatus?.host_os
+        ? s.systemStatus.host_os === 'windows'
+        : /Win/i.test(navigator.platform)));
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [showArgs, setShowArgs] = useState(false);
@@ -512,7 +516,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const command = typeof args.command === 'string' ? args.command : relayed?.command ?? '';
     // What the command runs when its own text hides it: base64 PowerShell, cmd's ^ escapes.
     const decoded = command ? decodedPowerShell(command) : '';
-    const reading = isWindowsPlatform() && command.includes('^') ? cmdReading(command) : '';
+    const reading = onWindows && command.includes('^') ? cmdReading(command) : '';
     const automationHidden = showAutomationFacts && (
         [args.name, args.ref, args.say, args.prompt, args.days, args.at].some(unseen)
         || [args.every, args.quiet].some(unseenStrict)
