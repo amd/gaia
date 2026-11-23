@@ -3,10 +3,13 @@
 
 /** The chat's resource strip: what it shows, how it polls, and how it fails. */
 
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GRAPH_SLOTS, ResourceMonitor, Sparkline, diskUnit, formatRate, rateScale, rateUnit, shortTokens, tileLayout } from '../ResourceMonitor';
+import { smoothPath } from '../resourceCharts';
+import { diskScale } from '../resourceFormat';
 import { RETRY_MS } from '../../hooks/useResourceUsage';
+import { useResourceMonitorStore } from '../../stores/resourceMonitorStore';
 import type { ChatPerformance, ContextUsage, ResourceUsage, TurnPerformance } from '../../types';
 
 const GIB = 1024 ** 3;
@@ -81,6 +84,7 @@ beforeEach(() => {
     responses = [json(USAGE)];
     performanceResponse = null;
     performanceReads = 0;
+    useResourceMonitorStore.setState({ detail: null });
     fetchMock.mockClear();
     vi.stubGlobal('fetch', fetchMock);
 });
@@ -443,12 +447,233 @@ describe('the model tiles', () => {
     });
 });
 
+const DETAILED: ResourceUsage = {
+    ...USAGE,
+    cpu: { ...USAGE.cpu!, cores: [10, 20, 30, 90], core_groups: [{ name: 'Efficiency', count: 2 }, { name: 'Performance', count: 2 }] },
+    memory: { ...USAGE.memory!, swap_used_bytes: 0.6 * GIB, swap_total_bytes: 2 * GIB, pressure: 'warning' },
+    thermal: 'serious',
+    disk: DISK,
+    gaia: {
+        cpu_percent: 12.4, memory_bytes: 26.2 * GIB, cpu_history: [10, 12.4], unreadable: 0,
+        groups: [
+            { role: 'backend', names: ['gaia'], count: 2, cpu_percent: 0.4, memory_bytes: 410 * MIB },
+            { role: 'model_runtime', names: ['llama-server'], count: 1, cpu_percent: 12, memory_bytes: 25 * GIB },
+        ],
+    },
+};
+
+function open(label: string): HTMLElement {
+    const button = tile(label).querySelector('button');
+    if (!button) throw new Error(`the ${label} tile opens nothing`);
+    fireEvent.click(button);
+    return screen.getByRole('group', { name: `${label} details` });
+}
+
+function row(details: HTMLElement, label: string): HTMLElement {
+    const dt = [...details.querySelectorAll('dt')].find((el) => el.textContent === label);
+    if (!dt?.parentElement) throw new Error(`no row ${label}`);
+    return dt.parentElement;
+}
+
+describe('the detail view', () => {
+    beforeEach(() => { responses = [json(DETAILED)]; });
+
+    it('opens from a tile, closes from it again, and shows one tile at a time', async () => {
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        expect(screen.queryByRole('group')).toBeNull();
+        const cpu = tile('CPU').querySelector('button')!;
+        expect(cpu).toHaveAttribute('aria-expanded', 'false');
+
+        const details = open('CPU');
+        expect(cpu).toHaveAttribute('aria-expanded', 'true');
+        expect(cpu).toHaveAttribute('aria-controls', details.id);
+
+        open('Memory');
+        expect(screen.getAllByRole('group')).toHaveLength(1);
+        expect(cpu).toHaveAttribute('aria-expanded', 'false');
+
+        fireEvent.click(tile('Memory').querySelector('button')!);
+        expect(screen.queryByRole('group')).toBeNull();
+    });
+
+    it('stays open on the same tile in the next chat', async () => {
+        const first = render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        open('Disk');
+        first.unmount();
+        render(<ResourceMonitor onClose={() => {}} />);
+        expect(await screen.findByRole('group', { name: 'Disk details' })).toBeInTheDocument();
+    });
+
+    it('shows CPU cores by kind and the thermal state', async () => {
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        const details = open('CPU');
+        expect(row(details, 'Utilization')).toHaveTextContent('20%');
+        expect(row(details, 'Cores')).toHaveTextContent('4 (2 Efficiency · 2 Performance)');
+        expect(row(details, 'Thermal state')).toHaveTextContent('Serious');
+        expect(row(details, 'Thermal state')).toHaveClass('is-warning');
+        const groups = within(details).getAllByRole('img');
+        expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual([
+            'Efficiency cores: 2, the busiest at 20%',
+            'Performance cores: 2, the busiest at 90%',
+        ]);
+        expect(details.querySelectorAll('.resource-core')).toHaveLength(4);
+        expect(details.querySelectorAll('.resource-core')[3]).toHaveAttribute('title', 'Core 3: 90%');
+    });
+
+    it('names plain cores once where the PC has one kind', async () => {
+        responses = [json({ ...DETAILED, cpu: { ...DETAILED.cpu!, core_groups: [] } })];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        const details = open('CPU');
+        expect(row(details, 'Cores')).toHaveTextContent(/^Cores4$/);
+        expect(within(details).getByRole('img')).toHaveAttribute('aria-label', '4 cores, the busiest at 90%');
+        expect(details.querySelector('.resource-core-kind')).toBeNull();
+    });
+
+    it('keeps a kind of core the OS names that GAIA has no word for', async () => {
+        responses = [json({ ...DETAILED, cpu: { ...DETAILED.cpu!, core_groups: [{ name: 'Turbo', count: 4 }] } })];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        expect(row(open('CPU'), 'Cores')).toHaveTextContent('4 (4 Turbo)');
+    });
+
+    it('says how many GAIA processes could not be measured', async () => {
+        responses = [json({ ...DETAILED, gaia: { ...DETAILED.gaia!, unreadable: 2 } })];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        expect(row(open('GAIA'), 'Not measured')).toHaveTextContent('2');
+    });
+
+    it('says a Mac reading is unavailable, with the reason, and hides it where the OS has none', async () => {
+        responses = [json({ ...DETAILED, thermal: null, memory: { ...DETAILED.memory!, pressure: null }, detail_errors: { thermal: 'NSProcessInfo returned nothing' } })];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        const cpu = open('CPU');
+        expect(row(cpu, 'Thermal state')).toHaveTextContent('Unavailable');
+        expect(row(cpu, 'Thermal state')).toHaveAttribute('title', "Thermal state can't be read on this PC: NSProcessInfo returned nothing");
+        // Windows and Linux report no memory pressure, and that is not an error: no row.
+        const memory = open('Memory');
+        expect(within(memory).queryByText('Memory pressure')).toBeNull();
+    });
+
+    it('shows memory pressure and swap, the figures that matter on a Mac', async () => {
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        const details = open('Memory');
+        expect(row(details, 'In use')).toHaveTextContent('45.0/63.6 GB');
+        expect(row(details, 'Available')).toHaveTextContent('18.6 GB');
+        expect(row(details, 'Memory pressure')).toHaveTextContent('Warning');
+        expect(row(details, 'Memory pressure')).toHaveClass('is-warning');
+        expect(row(details, 'Swap used')).toHaveTextContent('614 MB / 2.0 GB');
+    });
+
+    it('says a PC has no swap file rather than 0 of 0', async () => {
+        responses = [json({ ...DETAILED, memory: { ...DETAILED.memory!, swap_used_bytes: 0, swap_total_bytes: 0 } })];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        expect(row(open('Memory'), 'Swap used')).toHaveTextContent('No swap file');
+    });
+
+    it("says a GPU's memory is part of the system's when it is shared", async () => {
+        responses = [json({ ...DETAILED, devices: [{ ...USAGE.devices![0], name: 'Apple M5 Pro', memory_shared: true }] })];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        const details = open('GPU');
+        expect(row(details, 'Device')).toHaveTextContent('Apple M5 Pro');
+        expect(row(details, 'Memory in use')).toHaveTextContent('30.0 GB');
+        expect(row(details, 'Memory')).toHaveTextContent('Shared with the system');
+        expect(row(details, 'Memory').getAttribute('title')).toMatch(/part of the Memory figure/);
+    });
+
+    it('charts network receive and send apart, with a legend, a labelled axis and the peak', async () => {
+        const net = { ...USAGE.networks![0], send_bps: 1.2e6, recv_bps: 154e3, send_history: [0, 1.2e6], recv_history: [3.1e6, 154e3] };
+        responses = [json({ ...DETAILED, networks: [net] })];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        const details = open('Ethernet');
+        const legend = [...details.querySelectorAll('.resource-chart-key')].map((el) => el.textContent);
+        // Each reading keeps its own unit, so a quiet direction never reads "0.1 Mbps".
+        expect(legend).toEqual(['Receive154 Kbps', 'Send1.2 Mbps']);
+        expect(details.querySelector('.resource-chart-key.is-second')).toHaveTextContent('Send');
+        // The axis tops out at the minute's peak rounded up to a 1-2-5 step, not at whatever the last second was.
+        expect(details.querySelector('.resource-chart-axis.is-top')).toHaveTextContent('5.0 Mbps');
+        expect(row(details, 'Peak this minute')).toHaveTextContent('3.1 Mbps');
+        expect(row(details, 'Adapter')).toHaveTextContent('Ethernet 3 · Realtek Gaming 2.5GbE');
+        expect(details.querySelectorAll('.resource-chart-plot .resource-spark-line')).toHaveLength(2);
+        expect(details.querySelector('.resource-chart-time')).toHaveTextContent('60 seconds agoNow');
+    });
+
+    it('charts disk read and write on an axis in the unit it labels', async () => {
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        const details = open('Disk');
+        expect(details.querySelector('.resource-chart-axis.is-top')).toHaveTextContent('2.0 MB/s');
+        expect(row(details, 'Read')).toHaveTextContent('1.4 MB/s');
+        expect(row(details, 'Write')).toHaveTextContent('205 KB/s');
+    });
+
+    it("lists GAIA's own processes by what they do", async () => {
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        expect(tile('GAIA')).toHaveTextContent(/^GAIA12%26\.2 GB$/);
+        const details = open('GAIA');
+        const rows = within(details).getAllByRole('row').map((r) => r.textContent);
+        expect(rows).toEqual(['ProcessCPUMemory', 'GAIA backend×20.4%410 MB', 'Model runtime12%25.0 GB']);
+        expect(within(details).getByRole('row', { name: /Model runtime/ })).toHaveAttribute('title', 'llama-server');
+    });
+
+    it("says GAIA's processes are unavailable, with the reason", async () => {
+        responses = [json({ ...DETAILED, gaia: null, detail_errors: { gaia: 'access denied' } })];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        expect(tile('GAIA')).toHaveTextContent(/^GAIAUnavailable$/);
+        expect(tile('GAIA').querySelector('button')).toBeNull();
+    });
+
+    it('opens nothing from a model tile, whose breakdown lives in the session panel', async () => {
+        performanceResponse = json(performance([turn()]));
+        renderInChat();
+        await speed('41');
+        expect(tile('Tokens/s').querySelector('button')).toBeNull();
+    });
+});
+
+describe('a network tile holds its place', () => {
+    it('keeps an adapter that goes quiet, so the tiles after it do not move', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const adapter = (id: string, busy: boolean) => ({
+            id, name: id, description: id, kind: 'network' as const,
+            send_bps: 0, recv_bps: busy ? 8000 : 0, send_history: [0, 0], recv_history: busy ? [0, 8000] : [0, 0],
+        });
+        responses = [
+            json({ ...USAGE, networks: [adapter('en0', true), adapter('en1', true)] }),
+            json({ ...USAGE, networks: [adapter('en0', true), adapter('en1', false)] }),
+        ];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('Network 1');
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+        expect(screen.getByText('Network 0')).toBeInTheDocument();
+        expect(screen.getByText('Network 1')).toBeInTheDocument();
+    });
+});
+
 describe('tile figures', () => {
     it('words a disk rate in binary units', () => {
         expect(diskUnit(0)[1]).toBe('KB/s');
         expect(diskUnit(1.4 * MIB)[1]).toBe('MB/s');
         expect(diskUnit(3 * 1024 ** 3)[1]).toBe('GB/s');
         expect(formatRate(1.4 * MIB, diskUnit(1.4 * MIB))).toBe('1.4');
+    });
+
+    it('scales a disk graph in the binary unit its label uses', () => {
+        expect(diskScale([0])).toBe(MIB);
+        expect(diskScale([1.4 * MIB])).toBe(2 * MIB);
+        expect(diskScale([2.3 * MIB, 100])).toBe(5 * MIB);
+        expect(diskScale([1.2 * 1024 ** 3])).toBe(2 * 1024 ** 3);
     });
 
     it('shortens token counts as the context panel does', () => {
@@ -466,10 +691,11 @@ describe('tile figures', () => {
         expect(tileLayout(5, 760)).toEqual({ columns: 5, graphs: true });
     });
 
-    it('drops the graphs rather than stack three rows of them', () => {
-        // Four fit with graphs, so nine tiles would take three rows; without graphs five fit, in two.
-        expect(tileLayout(9, 640)).toEqual({ columns: 5, graphs: false });
-        expect(tileLayout(5, 640)).toEqual({ columns: 3, graphs: true });
+    it('drops the graphs rather than stack four rows of them', () => {
+        // Four fit with graphs: nine tiles take three rows and keep them.
+        expect(tileLayout(9, 640)).toEqual({ columns: 3, graphs: true });
+        // Thirteen would take four; without graphs five fit, in three rows.
+        expect(tileLayout(13, 640)).toEqual({ columns: 5, graphs: false });
         // A phone fits two either way.
         expect(tileLayout(10, 300)).toEqual({ columns: 2, graphs: false });
     });
@@ -516,6 +742,17 @@ describe('Sparkline', () => {
         const { container } = render(<Sparkline values={[0, 50, 100]} slots={3} />);
         const line = container.querySelector('.resource-spark-line')!.getAttribute('d')!;
         expect(line).toBe('M0.00 98.00 L50.00 50.00 L100.00 2.00');
+    });
+
+    it('smooths a rate without drawing a peak that was never measured', () => {
+        const points: Array<[number, number]> = [[0, 98], [25, 98], [50, 2], [75, 98], [100, 98]];
+        const path = smoothPath(points);
+        expect(path.startsWith('M0.00 98.00 C')).toBe(true);
+        // Every control point stays inside the box, between the readings it joins.
+        const ys = [...path.matchAll(/[\d.]+ ([\d.]+)/g)].map((m) => Number(m[1]));
+        expect(Math.min(...ys)).toBe(2);
+        expect(Math.max(...ys)).toBe(98);
+        expect(smoothPath(points.slice(0, 2))).toBe('M0.00 98.00 L25.00 98.00');
     });
 
     it('draws only the grid from a single sample', () => {

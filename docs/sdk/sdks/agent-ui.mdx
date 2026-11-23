@@ -596,8 +596,17 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     {
       "interval_ms": 1000,
       "ready": true,
-      "cpu": { "percent": 20.4, "ghz": 4.7, "history": [18.2, 20.4] },
-      "memory": { "used_bytes": 48318382080, "total_bytes": 68289282048, "percent": 70.8, "history": [70.5, 70.8] },
+      "cpu": { "percent": 20.4, "ghz": 4.7, "history": [18.2, 20.4], "cores": [34.0, 22.1, 9.0, 41.3], "core_groups": [] },
+      "memory": { "used_bytes": 48318382080, "total_bytes": 68289282048, "percent": 70.8, "history": [70.5, 70.8], "swap_used_bytes": 644245094, "swap_total_bytes": 2147483648, "pressure": null },
+      "thermal": null,
+      "gaia": {
+        "cpu_percent": 12.4, "memory_bytes": 28132035788, "cpu_history": [11.0, 12.4], "unreadable": 0,
+        "groups": [
+          { "role": "backend", "names": ["gaia"], "count": 2, "cpu_percent": 0.4, "memory_bytes": 429496729 },
+          { "role": "model_runtime", "names": ["llama-server"], "count": 1, "cpu_percent": 12.0, "memory_bytes": 26843545600 }
+        ]
+      },
+      "detail_errors": {},
       "devices": [
         { "id": "0x00000000_0x0000d938", "name": "AMD Radeon(TM) 8060S Graphics", "kind": "gpu", "percent": 14.0, "memory_used_bytes": 32212254720, "history": [12.0, 14.0] },
         { "id": "0x00000000_0x0000f994", "name": "NPU Compute Accelerator Device", "kind": "npu", "percent": 0.0, "memory_used_bytes": 12261240832, "history": [0.0, 0.0] }
@@ -612,7 +621,15 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     | Field | Description |
     |-------|-------------|
     | `cpu.ghz` | Current clock speed, or `null` when the OS doesn't report it |
+    | `cpu.cores` | Percent per logical core, in the OS's order. On Windows from `% Processor Utility`, elsewhere from psutil |
+    | `cpu.core_groups` | Apple silicon's core kinds as `{name, count}` in the order of `cores`, slowest kind first; empty where every core is alike or the OS doesn't say |
     | `memory.used_bytes` | Total less available, as Task Manager's "In use" |
+    | `memory.swap_used_bytes`, `swap_total_bytes` | Swap or page file in use and its size; a total of `0` means the PC has none |
+    | `memory.pressure` | macOS's memory pressure: `normal`, `warning` or `critical`; `null` on Windows and Linux |
+    | `thermal` | macOS's thermal state: `nominal`, `fair`, `serious` or `critical`; `null` on Windows and Linux |
+    | `gaia` | GAIA's own processes: this backend and what it started, the desktop app named in `GAIA_APP_PID` with what that started, and the Lemonade server listening where GAIA expects it with the model runtimes under it. `cpu_percent` is a share of the whole CPU. `memory_bytes` is resident memory, so a model held in a GPU's or NPU's own memory may not be in it. `cpu_history` has one point per sample that could be read. `unreadable` counts processes this account may not measure, left out of the totals. `groups[].role` is `app`, `backend`, `agent`, `tools`, `model_server` or `model_runtime`. A model server on another PC, and a daemon started before this backend, are not counted |
+    | `detail_errors` | Why one of `cores`, `core_groups`, `swap`, `pressure`, `thermal` or `gaia` can't be read, by that name; the reading is then empty or `null` |
+    | `devices[].memory_shared` | `true` when the memory in use is part of system memory, as on Apple silicon |
     | `devices[].kind` | `gpu` or `npu` |
     | `devices[].memory_used_bytes` | Dedicated plus shared memory the device holds, or `null` when not reported |
     | `networks[].kind` | `ethernet`, `wifi`, or `network` when the OS doesn't say which |

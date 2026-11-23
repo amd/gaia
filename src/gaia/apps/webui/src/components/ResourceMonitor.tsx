@@ -1,120 +1,26 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Cpu, X } from 'lucide-react';
 import { useChatPerformance } from '../hooks/useChatPerformance';
 import { useResourceUsage } from '../hooks/useResourceUsage';
 import { useT, type Translate } from '../i18n/useT';
 import { displayModelName, useModelNames, useModelStore } from '../stores/modelStore';
+import { useResourceMonitorStore } from '../stores/resourceMonitorStore';
 import type { ChatPerformance, ContextUsage, DeviceUsage, NetworkUsage, ResourceUsage } from '../types';
 import { formatWindow, placement } from './modelMeta';
+import { ResourceDetails, targetKey, type DetailTarget } from './ResourceDetails';
+import { Sparkline } from './resourceCharts';
+import { diskScale, diskUnit, formatBytes, formatGb, formatRate, pct, rateScale, rateText, rateUnit, seconds, shortTokens } from './resourceFormat';
 import './ResourceMonitor.css';
 
-/** Samples a graph holds; the backend keeps the same minute of history. */
-export const GRAPH_SLOTS = 60;
-
-const GIB = 1024 ** 3;
-
-/** Bytes as Task Manager shows them: binary gigabytes, one decimal, labelled GB. */
-export function formatGb(bytes: number): string {
-    return (bytes / GIB).toFixed(1);
-}
-
-function pct(value: number): string {
-    return `${Math.round(value)}%`;
-}
-
-/** Rates in bits per second, scaled the way Task Manager labels them. */
-const RATE_UNITS: Array<[number, string]> = [[1e9, 'Gbps'], [1e6, 'Mbps'], [1e3, 'Kbps']];
-
-/** The unit Task Manager would pick for a rate. */
-export function rateUnit(bps: number): [number, string] {
-    return RATE_UNITS.find(([size]) => bps >= size) ?? RATE_UNITS[RATE_UNITS.length - 1];
-}
-
-/** One rate in a given unit: "0", "8.0", "160". */
-export function formatRate(bps: number, [size]: [number, string]): string {
-    const v = bps / size;
-    if (v < 0.05) return '0';
-    return v >= 100 ? v.toFixed(0) : v.toFixed(1);
-}
-
-/** Disk rates in bytes per second, in binary units as Task Manager labels them. */
-const DISK_UNITS: Array<[number, string]> = [[1024 ** 3, 'GB/s'], [1024 ** 2, 'MB/s'], [1024, 'KB/s']];
-
-/** The unit Task Manager would pick for a disk rate. */
-export function diskUnit(bytesPerS: number): [number, string] {
-    return DISK_UNITS.find(([size]) => bytesPerS >= size) ?? DISK_UNITS[DISK_UNITS.length - 1];
-}
-
-/** A token count as the context panel shortens it: "412", "1.8K", "12K", "1.2M". */
-export function shortTokens(n: number): string {
-    if (n < 1000) return String(n);
-    if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`;
-    return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-}
-
-function seconds(s: number): string {
-    return `${s < 10 ? s.toFixed(1) : Math.round(s)} s`;
-}
-
-/** Graph ceiling for a rate history: the next 1, 2 or 5 step, at least `floor` (100 Kbps). */
-export function rateScale(values: number[], floor = 100e3): number {
-    const peak = Math.max(floor, ...values);
-    const decade = 10 ** Math.floor(Math.log10(peak));
-    const step = [1, 2, 5, 10].find((m) => peak <= m * decade)!;
-    return step * decade;
-}
-
-/** Plot inset so a flat 0% line still shows above the bottom border. */
-const INSET = 2;
-
-function plot(values: number[], max: number, slots: number): Array<[number, number]> {
-    const pts = values.slice(-slots);
-    const offset = slots - pts.length;
-    return pts.map((v, i) => [
-        ((offset + i) / (slots - 1)) * 100,
-        100 - INSET - (Math.max(0, Math.min(max, v)) / max) * (100 - 2 * INSET),
-    ]);
-}
-
-function linePath(xy: Array<[number, number]>): string {
-    return xy.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(2)} ${y.toFixed(2)}`).join(' ');
-}
-
-interface SparklineProps {
-    values: number[];
-    /** The graph's top; 100 for a percentage. */
-    max?: number;
-    /** A second series drawn dashed, as Task Manager draws network send. */
-    dashed?: number[];
-    /** Points the graph's width holds; a minute of samples unless the series is per answer. */
-    slots?: number;
-}
-
-/**
- * Task Manager's thumbnail graph of the last minute: a thin line over a light
- * fill and a faint grid, newest on the right.
- */
-export function Sparkline({ values, max = 100, dashed, slots = GRAPH_SLOTS }: SparklineProps) {
-    const xy = plot(values, max, slots);
-    const line = linePath(xy);
-    const area = xy.length > 1 ? `${line} L100 100 L${xy[0][0].toFixed(2)} 100 Z` : '';
-    const second = dashed ? plot(dashed, max, slots) : [];
-    return (
-        <svg className="resource-spark" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            <path className="resource-spark-grid" d="M0 25H100M0 50H100M0 75H100M25 0V100M50 0V100M75 0V100" vectorEffect="non-scaling-stroke" />
-            {area && <path className="resource-spark-area" d={area} />}
-            {xy.length > 1 && <path className="resource-spark-line" d={line} vectorEffect="non-scaling-stroke" />}
-            {second.length > 1 && <path className="resource-spark-line is-dashed" d={linePath(second)} vectorEffect="non-scaling-stroke" />}
-        </svg>
-    );
-}
+export { GRAPH_SLOTS, Sparkline } from './resourceCharts';
+export { diskUnit, formatGb, formatRate, rateScale, rateUnit, shortTokens } from './resourceFormat';
 
 interface Tile {
     key: string;
-    tone: 'cpu' | 'memory' | 'gpu' | 'npu' | 'disk' | 'network' | 'model';
+    tone: 'cpu' | 'memory' | 'gpu' | 'npu' | 'disk' | 'network' | 'gaia' | 'model';
     label: string;
     value: string;
     detail?: string;
@@ -130,6 +36,10 @@ interface Tile {
     slots?: number;
     /** The graph box holds the model's icon instead of a graph. */
     icon?: boolean;
+    /** Rates jump between samples, so their line is drawn as a curve. */
+    smooth?: boolean;
+    /** What the tile opens when pressed; absent on a tile with nothing more to show. */
+    target?: DetailTarget;
 }
 
 const KIND_LABELS = {
@@ -148,8 +58,7 @@ function kindLabel<T extends DeviceUsage | NetworkUsage>(t: Translate, item: T, 
 }
 
 function rate(bps: number): string {
-    const unit = rateUnit(bps);
-    return `${formatRate(bps, unit)} ${unit[1]}`;
+    return rateText(bps, rateUnit(bps));
 }
 
 /** A part that can't be read while CPU and memory still can: says so, with the reason on hover. */
@@ -170,13 +79,17 @@ function isIdle(net: NetworkUsage): boolean {
     return [net.send_bps, net.recv_bps, ...net.send_history, ...net.recv_history].every((v) => v === 0);
 }
 
-/** Adapters that carried traffic this minute; when none did, the first so Network still shows. */
-function shownNetworks(all: NetworkUsage[]): NetworkUsage[] {
-    const busy = all.filter((n) => !isIdle(n));
-    return busy.length > 0 ? busy : all.slice(0, 1);
+/**
+ * Adapters that carried traffic this minute; when none did, the first so Network still shows.
+ * One that has been shown stays (`shown` remembers them), so a tile never drops out and moves the rest.
+ */
+function shownNetworks(all: NetworkUsage[], shown?: Set<string>): NetworkUsage[] {
+    for (const n of all) if (!isIdle(n)) shown?.add(n.id);
+    const kept = all.filter((n) => (shown ? shown.has(n.id) : !isIdle(n)));
+    return kept.length > 0 ? kept : all.slice(0, 1);
 }
 
-export function buildTiles(t: Translate, usage: ResourceUsage): Tile[] {
+export function buildTiles(t: Translate, usage: ResourceUsage, shownAdapters?: Set<string>): Tile[] {
     const tiles: Tile[] = [];
     if (usage.cpu) {
         const ghz = usage.cpu.ghz != null ? `${usage.cpu.ghz.toFixed(2)} GHz` : undefined;
@@ -188,6 +101,7 @@ export function buildTiles(t: Translate, usage: ResourceUsage): Tile[] {
             detail: ghz,
             title: [t('resources.cpu'), pct(usage.cpu.percent), ghz].filter(Boolean).join(' · '),
             history: usage.cpu.history,
+            target: { kind: 'cpu' },
         });
     }
     if (usage.memory) {
@@ -201,6 +115,7 @@ export function buildTiles(t: Translate, usage: ResourceUsage): Tile[] {
             detail: size,
             title: `${t('resources.memory')} · ${size} (${pct(m.percent)})`,
             history: m.history,
+            target: { kind: 'memory' },
         });
     }
     const devices = usage.devices ?? [];
@@ -215,6 +130,7 @@ export function buildTiles(t: Translate, usage: ResourceUsage): Tile[] {
             name: dev.name,
             title: [dev.name, pct(dev.percent), mem && t('resources.inUse', { size: mem })].filter(Boolean).join(' · '),
             history: dev.history,
+            target: { kind: 'device', id: dev.id },
         });
     }
     if (usage.devices_error) tiles.push(unavailable(t, 'gpu', t('resources.gpu'), usage.devices_error));
@@ -240,11 +156,13 @@ export function buildTiles(t: Translate, usage: ResourceUsage): Tile[] {
             ].join(' · '),
             history: d.read_history,
             dashed: d.write_history,
-            max: rateScale([...d.read_history, ...d.write_history], 1024 ** 2),
+            max: diskScale([...d.read_history, ...d.write_history]),
+            smooth: true,
+            target: { kind: 'disk' },
         });
     }
     if (usage.disk_error) tiles.push(unavailable(t, 'disk', t('resources.disk'), usage.disk_error));
-    const networks = shownNetworks(usage.networks ?? []);
+    const networks = shownNetworks(usage.networks ?? [], shownAdapters);
     for (const net of networks) {
         // One unit for both, the larger one's, as Task Manager shows "S: 0 R: 8.0 Kbps"; it sits beside the label.
         const unit = rateUnit(Math.max(net.send_bps, net.recv_bps));
@@ -266,9 +184,27 @@ export function buildTiles(t: Translate, usage: ResourceUsage): Tile[] {
             history: net.recv_history,
             dashed: net.send_history,
             max: rateScale([...net.recv_history, ...net.send_history]),
+            smooth: true,
+            target: { kind: 'network', id: net.id },
         });
     }
     if (usage.networks_error) tiles.push(unavailable(t, 'network', t('resources.network'), usage.networks_error));
+    if (usage.gaia) {
+        const g = usage.gaia;
+        const memory = formatBytes(g.memory_bytes);
+        tiles.push({
+            key: 'gaia',
+            tone: 'gaia',
+            label: t('resources.gaia'),
+            value: pct(g.cpu_percent),
+            detail: memory,
+            title: t('resources.gaiaTitle', { cpu: pct(g.cpu_percent), memory }),
+            history: g.cpu_history,
+            target: { kind: 'gaia' },
+        });
+    } else if (usage.detail_errors?.gaia) {
+        tiles.push(unavailable(t, 'gaia', t('resources.gaia'), usage.detail_errors.gaia));
+    }
     return tiles;
 }
 
@@ -426,7 +362,7 @@ export const TILE_MIN_PX = 140;
 export const TILE_MIN_NO_GRAPH_PX = 104;
 const TILE_GAP_PX = 12;
 /** More rows of graphs than this would crowd the chat, so a narrow strip shows figures only. */
-const MAX_GRAPH_ROWS = 2;
+const MAX_GRAPH_ROWS = 3;
 
 export interface TileLayout {
     columns: number;
@@ -434,7 +370,7 @@ export interface TileLayout {
 }
 
 /**
- * How `count` tiles share `width`: graphs while they fit in two rows, and
+ * How `count` tiles share `width`: graphs while they fit in three rows, and
  * columns that fill the rows evenly, so none ends with one stray tile.
  */
 export function tileLayout(count: number, width: number): TileLayout {
@@ -484,7 +420,8 @@ export function ResourceMonitor({ onClose, chat }: ResourceMonitorProps) {
     // Re-render when the backend's friendly model names arrive.
     useModelNames();
     useModelStore((state) => state.active?.display_name);
-    const tiles = usage?.ready ? buildTiles(t, usage) : [];
+    const shownAdapters = useRef(new Set<string>()).current;
+    const tiles = usage?.ready ? buildTiles(t, usage, shownAdapters) : [];
     if (chat && tiles.length > 0) {
         tiles.push(...buildModelTiles(t, {
             performance,
@@ -495,6 +432,10 @@ export function ResourceMonitor({ onClose, chat }: ResourceMonitorProps) {
     }
 
     const [listRef, layout] = useTileLayout(tiles.length);
+    const detail = useResourceMonitorStore((s) => s.detail);
+    const setDetail = useResourceMonitorStore((s) => s.setDetail);
+    const detailsId = useId();
+    const open = tiles.find((tile) => tile.target && targetKey(tile.target) === detail);
 
     return (
         <section className="resource-strip" aria-label={t('resources.region')}>
@@ -504,29 +445,49 @@ export function ResourceMonitor({ onClose, chat }: ResourceMonitorProps) {
                     className={`resource-tiles${error ? ' is-stale' : ''}${layout && !layout.graphs ? ' no-graphs' : ''}`}
                     style={layout ? { gridTemplateColumns: `repeat(${layout.columns}, minmax(0, 1fr))` } : undefined}
                 >
-                    {tiles.map((tile) => (
-                        <li key={tile.key} className={`resource-tile tone-${tile.tone}`} title={tile.title}>
-                            {tile.history
-                                ? <Sparkline values={tile.history} max={tile.max} dashed={tile.dashed} slots={tile.slots} />
-                                : (
-                                    <span className={`resource-spark ${tile.icon ? 'is-icon' : 'is-empty'}`} aria-hidden="true">
-                                        {tile.icon && <Cpu size={16} />}
-                                    </span>
-                                )}
-                            <span className="resource-text">
-                                <span className="resource-head">
-                                    <span className="resource-label">
-                                        <bdi>{tile.label}</bdi>
-                                        {tile.name && <span className="resource-sr-only">{` (${tile.name})`}</span>}
-                                    </span>
-                                    {tile.value && <bdi dir="ltr" className="resource-value">{tile.value}</bdi>}
+                    {tiles.map((tile) => {
+                        const body = (
+                            <>
+                                <span className="resource-graph">
+                                    {tile.history
+                                        ? <Sparkline values={tile.history} max={tile.max} dashed={tile.dashed} slots={tile.slots} smooth={tile.smooth} />
+                                        : (
+                                            <span className={`resource-spark ${tile.icon ? 'is-icon' : 'is-empty'}`} aria-hidden="true">
+                                                {tile.icon && <Cpu size={16} />}
+                                            </span>
+                                        )}
                                 </span>
-                                {tile.detail && (
-                                    <bdi dir={tile.detailIsText ? 'auto' : 'ltr'} className="resource-detail">{tile.detail}</bdi>
-                                )}
-                            </span>
-                        </li>
-                    ))}
+                                <span className="resource-text">
+                                    <span className="resource-head">
+                                        <span className="resource-label">
+                                            <bdi>{tile.label}</bdi>
+                                            {tile.name && <span className="resource-sr-only">{` (${tile.name})`}</span>}
+                                        </span>
+                                        {tile.value && <bdi dir="ltr" className="resource-value">{tile.value}</bdi>}
+                                    </span>
+                                    {tile.detail && (
+                                        <bdi dir={tile.detailIsText ? 'auto' : 'ltr'} className="resource-detail">{tile.detail}</bdi>
+                                    )}
+                                </span>
+                            </>
+                        );
+                        const key = tile.target ? targetKey(tile.target) : null;
+                        return (
+                            <li key={tile.key} className={`resource-tile tone-${tile.tone}${open === tile ? ' is-open' : ''}`} title={tile.title}>
+                                {key ? (
+                                    <button
+                                        type="button"
+                                        className="resource-tile-button"
+                                        aria-expanded={open === tile}
+                                        aria-controls={open === tile ? detailsId : undefined}
+                                        onClick={() => setDetail(open === tile ? null : key)}
+                                    >
+                                        {body}
+                                    </button>
+                                ) : body}
+                            </li>
+                        );
+                    })}
                 </ul>
             ) : (
                 <p className="resource-status" role="status">{error ? t('resources.error') : t('resources.reading')}</p>
@@ -543,6 +504,9 @@ export function ResourceMonitor({ onClose, chat }: ResourceMonitorProps) {
             >
                 <X size={14} aria-hidden="true" />
             </button>
+            {open?.target && usage && (
+                <ResourceDetails t={t} usage={usage} target={open.target} label={open.label} tone={open.tone} id={detailsId} />
+            )}
         </section>
     );
 }

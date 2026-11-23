@@ -2254,11 +2254,23 @@ async function withContextUsage(page: Page): Promise<void> {
     await page.route(`**/api/chat/context/${ANSWER_SESSION}`, (route) => route.fulfill({ json: CONTEXT_USAGE }));
 }
 
-/** No row of tiles ends with a single tile on its own. */
+/** Rows of tiles are filled evenly: the last is at most one tile short, never "eight and a stray one". */
 async function expectEvenRows(page: Page): Promise<void> {
     const tops = await page.locator('.resource-strip li').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
     const perRow = [...new Set(tops)].map((top) => tops.filter((t) => t === top).length);
-    if (perRow.length > 1) expect(Math.min(...perRow), `tiles per row: ${perRow.join(', ')}`).toBeGreaterThan(1);
+    expect(Math.max(...perRow) - Math.min(...perRow), `tiles per row: ${perRow.join(', ')}`).toBeLessThanOrEqual(1);
+}
+
+/** Each tile's graph and its text keep a gap, however long the figures get. */
+async function expectGraphsClearOfText(page: Page): Promise<void> {
+    const gaps = await page.locator('.resource-strip li').evaluateAll((tiles) =>
+        tiles.flatMap((li) => {
+            const graph = li.querySelector('.resource-graph')?.getBoundingClientRect();
+            const text = li.querySelector('.resource-text')!.getBoundingClientRect();
+            if (!graph || graph.width === 0) return [];
+            return [Math.round(Math.max(text.left - graph.right, graph.left - text.right))];
+        }));
+    expect(Math.min(...gaps), `gaps between graphs and text: ${gaps.join(', ')}`).toBeGreaterThanOrEqual(6);
 }
 
 /** Every figure beside a label is whole: a narrow tile cuts the label's English, never the number. */
@@ -2272,8 +2284,8 @@ test('resource usage strip', async ({ page }) => {
     await withPanelOpen(page);
     await open(page, `#${ANSWER_SESSION}`, 'ar', withContextUsage);
     const strip = page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' });
-    // CPU, memory, GPU, NPU, disk and network, then the model, its speed, tokens and context.
-    await expect(strip.locator('li')).toHaveCount(10);
+    // CPU, memory, GPU, NPU, disk, network and GAIA's own processes, then the model, its speed, tokens and context.
+    await expect(strip.locator('li')).toHaveCount(11);
     await expect(strip.getByText('45.0/63.6 GB')).toBeVisible();
     // The unit sits beside the label and the figures under it, so a narrow tile cuts neither.
     const network = strip.locator('li.tone-network');
@@ -2284,7 +2296,7 @@ test('resource usage strip', async ({ page }) => {
     await expect(strip.getByText('18K → 412')).toBeVisible();
     await expect(strip.getByText('12K/64K')).toBeVisible();
     // The close button sits at the row's end, which is the left in rtl.
-    const closeBox = (await strip.getByRole('button').boundingBox())!;
+    const closeBox = (await strip.locator('.resource-close').boundingBox())!;
     const firstTile = (await strip.locator('li').first().boundingBox())!;
     expect(closeBox.x).toBeLessThan(firstTile.x);
     // With the session panel docked the graphs still show.
@@ -2299,7 +2311,7 @@ test('resource usage strip', async ({ page }) => {
 test('closing the resource usage strip says how to bring it back', async ({ page }) => {
     await withPanelOpen(page);
     await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);
-    await page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' }).getByRole('button').click();
+    await page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' }).locator('.resource-close').click();
     const note = page.locator('.resource-hidden-note');
     await expect(note).toContainText('أيقونة النبض');
     await expect(note.getByRole('button')).toBeVisible();
@@ -2318,8 +2330,8 @@ test('resource usage strip with no GPU counters keeps CPU and memory', async ({ 
             }));
     });
     const strip = page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' });
-    // CPU, memory and the GPU that can't be read, then the model, its speed and tokens.
-    await expect(strip.locator('li')).toHaveCount(6);
+    // CPU, memory, the GPU that can't be read and GAIA, then the model, its speed and tokens.
+    await expect(strip.locator('li')).toHaveCount(7);
     await expect(strip.getByText('45.0/63.6 GB')).toBeVisible();
     await expect(strip.locator('li.tone-gpu')).toContainText('غير متاح');
     await expectClearOfPanel(page);
@@ -2331,7 +2343,7 @@ test('resource usage strip at phone width', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, `#${ANSWER_SESSION}`, 'ar', withContextUsage);
     const strip = page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' });
-    await expect(strip.locator('li')).toHaveCount(10);
+    await expect(strip.locator('li')).toHaveCount(11);
     await expect(strip.locator('.resource-spark').first()).toBeHidden();
     await expectEvenRows(page);
     await expectWholeFigures(page);
@@ -2376,8 +2388,77 @@ for (const [locale, width] of [['ar', 1400], ['en', 1400], ['ar', 1920], ['en', 
         busy = true;
         await expect(strip.getByText('63.5/63.6 GB')).toBeVisible();
         expect(await tilePlaces(page)).toEqual(quiet);
+        await expectGraphsClearOfText(page);
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: `visual/test-results/resource-strip-${locale}-busy-${width}.png` });
+    });
+}
+
+/** Each tile that opens details, by its colour class, and a figure its detail view must show. */
+const DETAIL_VIEWS = [
+    { tone: 'cpu', shows: '4.70 GHz' },
+    { tone: 'memory', shows: '614 MB / 2.0 GB' },
+    { tone: 'gpu', shows: 'AMD Radeon(TM) 8060S Graphics' },
+    { tone: 'disk', shows: '1.4 MB/s' },
+    { tone: 'network', shows: '8.0 Kbps' },
+    { tone: 'gaia', shows: '25.0 GB' },
+] as const;
+
+/** Where the detail view's parts sit, so two readings can be compared. */
+const detailPlaces = (page: Page) =>
+    page.locator('.resource-details').evaluate((el) =>
+        [el, ...el.querySelectorAll('.resource-chart-plot, .resource-chart-key, .resource-row dt, .resource-row dd, .resource-details-side')].map((part) => {
+            const box = part.getBoundingClientRect();
+            // A part may grow as its figure does; the edge it starts from must not move.
+            const start = getComputedStyle(el).direction === 'rtl' ? box.right : box.left;
+            const anchored = part.matches('dd') ? [box.y, box.height] : [start, box.y, box.height];
+            return anchored.map(Math.round).join(' ');
+        }));
+
+for (const locale of ['ar', 'en'] as const) {
+    for (const view of DETAIL_VIEWS) {
+        test(`resource usage details: ${view.tone} (${locale})`, async ({ page }) => {
+            let busy = false;
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await withContextUsage(p);
+                await p.route('**/api/system/resources', (route) => route.fulfill({ json: busy ? BUSY_RESOURCES : RESOURCES }));
+            });
+            const strip = page.locator('.resource-strip');
+            const button = strip.locator(`li.tone-${view.tone} button`).first();
+            await button.click();
+            await expect(button).toHaveAttribute('aria-expanded', 'true');
+            const details = strip.locator('.resource-details');
+            await expect(details).toContainText(view.shows);
+            // The graph keeps its own height and is never squeezed out by the figures beside it.
+            const plot = (await details.locator('.resource-chart-plot').boundingBox())!;
+            expect(plot.height).toBeGreaterThan(80);
+            expect(plot.width).toBeGreaterThan(300);
+            await expectClearOfPanel(page);
+            expect(await audit(page)).toEqual([]);
+            await page.screenshot({ path: `visual/test-results/resource-details-${locale}-${view.tone}.png` });
+
+            // The whole view holds still when every figure changes at once.
+            const tiles = await tilePlaces(page);
+            const quiet = await detailPlaces(page);
+            busy = true;
+            await expect(strip.getByText('63.5/63.6 GB').first()).toBeVisible();
+            expect(await tilePlaces(page)).toEqual(tiles);
+            expect(await detailPlaces(page)).toEqual(quiet);
+            expect(await audit(page)).toEqual([]);
+        });
+    }
+
+    test(`resource usage details at phone width stack under the tiles (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await open(page, `#${ANSWER_SESSION}`, locale, withContextUsage);
+        const strip = page.locator('.resource-strip');
+        await strip.locator('li.tone-network button').first().click();
+        const plot = (await strip.locator('.resource-chart-plot').boundingBox())!;
+        const side = (await strip.locator('.resource-details-side').boundingBox())!;
+        expect(side.y).toBeGreaterThanOrEqual(plot.y + plot.height);
+        const problems = (await audit(page)).filter((p) => p.includes('resource') || p.includes('scrolls sideways'));
+        expect(problems).toEqual([]);
+        await page.screenshot({ path: `visual/test-results/resource-details-${locale}-phone.png` });
     });
 }
 
@@ -3455,7 +3536,7 @@ test.describe('English', () => {
         const strip = page.getByRole('region', { name: 'Resource usage on this PC' });
         await expect(strip.getByText('S: 0 R: 8.0')).toBeVisible();
         await expect(strip.getByText('R: 1.4 W: 0.2')).toBeVisible();
-        await expect(strip.locator('li')).toHaveCount(10);
+        await expect(strip.locator('li')).toHaveCount(11);
         await expect(strip.locator('li.tone-model')).toHaveText([/Model.*GPU/, /Tokens\/s.*41.*first word 0\.9 s/, /Tokens in\/out.*18K → 412/, /Context.*19%.*12K\/64K/]);
         const closeBox = (await strip.getByRole('button', { name: 'Hide resource usage' }).boundingBox())!;
         const firstTile = (await strip.locator('li').first().boundingBox())!;
@@ -3486,10 +3567,10 @@ test.describe('English', () => {
         await withPanelOpen(page);
         await open(page, `#${ANSWER_SESSION}`, 'en', withContextUsage);
         const tiles = page.getByRole('region', { name: 'Resource usage on this PC' }).locator('li');
-        await expect(tiles).toHaveCount(10);
-        // Eight tiles fit a row here; two rows of five, not eight and a stray two.
+        await expect(tiles).toHaveCount(11);
+        // Eight tiles fit a row here; six and five, not eight and a stray three.
         const tops = await tiles.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
-        expect(tops.filter((top) => top === tops[0])).toHaveLength(5);
+        expect(tops.filter((top) => top === tops[0])).toHaveLength(6);
         expect(new Set(tops).size).toBe(2);
         await expectClearOfPanel(page);
         expect(await audit(page)).toEqual([]);
@@ -3500,7 +3581,7 @@ test.describe('English', () => {
         await page.setViewportSize({ width: 2560, height: 1000 });
         await open(page, `#${ANSWER_SESSION}`, 'en', withContextUsage);
         const tiles = page.getByRole('region', { name: 'Resource usage on this PC' }).locator('li');
-        await expect(tiles).toHaveCount(10);
+        await expect(tiles).toHaveCount(11);
         const tops = await tiles.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
         expect(new Set(tops).size).toBe(1);
         expect(await audit(page)).toEqual([]);
@@ -3508,7 +3589,7 @@ test.describe('English', () => {
 
     test('resource usage strip in the dark theme', async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, 'en', withContextUsage, 'dark');
-        await expect(page.getByRole('region', { name: 'Resource usage on this PC' }).locator('li')).toHaveCount(10);
+        await expect(page.getByRole('region', { name: 'Resource usage on this PC' }).locator('li')).toHaveCount(11);
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: 'visual/test-results/resource-strip-en-dark.png' });
     });

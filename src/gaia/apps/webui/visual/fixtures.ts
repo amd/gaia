@@ -127,8 +127,27 @@ const noisy = (base: number, jitter: number, seed: number) => {
 export const RESOURCES = {
     interval_ms: 1000,
     ready: true,
-    cpu: { percent: 20.4, ghz: 4.7, history: noisy(16, 9, 7) },
-    memory: { used_bytes: 45 * GIB, total_bytes: 63.6 * GIB, percent: 70.8, history: noisy(70.6, 0.4, 3) },
+    cpu: {
+        percent: 20.4, ghz: 4.7, history: noisy(16, 9, 7),
+        cores: [34, 22, 9, 41, 12, 6, 3, 18, 27, 5, 2, 14, 61, 48, 8, 33, 2, 1],
+        core_groups: [{ name: 'Performance', count: 12 }, { name: 'Super', count: 6 }],
+    },
+    memory: {
+        used_bytes: 45 * GIB, total_bytes: 63.6 * GIB, percent: 70.8, history: noisy(70.6, 0.4, 3),
+        swap_used_bytes: 0.6 * GIB, swap_total_bytes: 2 * GIB, pressure: 'warning',
+    },
+    thermal: 'fair',
+    gaia: {
+        cpu_percent: 12.4, memory_bytes: 26.2 * GIB, cpu_history: noisy(11, 6, 21), unreadable: 0,
+        groups: [
+            { role: 'app', names: ['gaia-desktop', 'GAIA Helper (Renderer)', 'GAIA Helper (GPU)'], count: 4, cpu_percent: 1.1, memory_bytes: 0.5 * GIB },
+            { role: 'backend', names: ['gaia'], count: 2, cpu_percent: 0.4, memory_bytes: 0.4 * GIB },
+            { role: 'agent', names: ['gaia-agent'], count: 1, cpu_percent: 0.6, memory_bytes: 0.2 * GIB },
+            { role: 'model_server', names: ['lemond'], count: 1, cpu_percent: 0.1, memory_bytes: 0.1 * GIB },
+            { role: 'model_runtime', names: ['llama-server'], count: 2, cpu_percent: 10.2, memory_bytes: 25 * GIB },
+        ],
+    },
+    detail_errors: {},
     devices: [
         { id: '0x00000000_0x0000d938', name: 'AMD Radeon(TM) 8060S Graphics', kind: 'gpu', percent: 14, memory_used_bytes: 30 * GIB, history: noisy(12, 8, 11) },
         { id: '0x00000000_0x0000f994', name: 'NPU Compute Accelerator Device', kind: 'npu', percent: 0, memory_used_bytes: null, history: noisy(0, 0, 1) },

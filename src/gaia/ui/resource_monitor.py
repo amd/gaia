@@ -48,6 +48,9 @@ import psutil
 
 from gaia.logger import get_logger
 
+from . import resource_details
+from .resource_details import CoreGroup, ProcessGroup
+
 logger = get_logger(__name__)
 
 INTERVAL_S = 1.0
@@ -85,6 +88,8 @@ class DeviceSample:
     kind: str
     percent: float
     memory_used_bytes: Optional[int] = None
+    # The memory in use is part of the PC's own memory, as on Apple silicon.
+    memory_shared: bool = False
 
 
 @dataclass
@@ -115,6 +120,19 @@ class Sample:
     networks: List[NetworkSample] = field(default_factory=list)
     disk: Optional[DiskSample] = None
     disk_error: Optional[str] = None
+    # Load per logical core, in the OS's order, and the kinds they come in.
+    cpu_cores: List[float] = field(default_factory=list)
+    core_groups: List[CoreGroup] = field(default_factory=list)
+    swap_used_bytes: Optional[int] = None
+    swap_total_bytes: Optional[int] = None
+    # macOS only: its memory pressure and thermal state; None where the OS has neither.
+    memory_pressure: Optional[str] = None
+    thermal: Optional[str] = None
+    gaia: List[ProcessGroup] = field(default_factory=list)
+    # GAIA processes this account may not measure, so the totals leave them out.
+    gaia_unreadable: int = 0
+    # Why a detail can't be read, by name: "cores", "swap", "pressure", "thermal", "gaia".
+    detail_errors: Dict[str, str] = field(default_factory=dict)
     # Why GPUs/NPUs or networks can't be read, when only that part failed.
     devices_error: Optional[str] = None
     networks_error: Optional[str] = None
@@ -127,7 +145,14 @@ T = TypeVar("T")
 # What breaking GPU or network reads raise: a failed counter or API call, an
 # unreadable file, a Windows export missing from an older build, or data in a
 # shape the reader doesn't know.
-_PART_ERRORS = (ResourceProbeError, OSError, AttributeError, ValueError, TypeError)
+_PART_ERRORS = (
+    ResourceProbeError,
+    OSError,
+    AttributeError,
+    ValueError,
+    TypeError,
+    psutil.Error,
+)
 
 
 class OptionalPart(Generic[T]):
@@ -666,6 +691,7 @@ class WindowsProbe:
             "network", lambda: NetworkRates(read_networks)
         )
         self._disk = _disk_part()
+        self._details = HostDetails(WindowsCores)
 
     def sample(self) -> Sample:
         self._query.collect()
@@ -679,6 +705,9 @@ class WindowsProbe:
         networks = self._net.read(lambda rates: rates.sample())
         disks = self._disk.read(lambda rates: [rates.sample()])
         vm = psutil.virtual_memory()
+        return self._details.fill(self._sample(cpu, ghz, devices, networks, disks, vm))
+
+    def _sample(self, cpu, ghz, devices, networks, disks, vm) -> Sample:
         return Sample(
             cpu_percent=min(100.0, cpu),
             cpu_ghz=ghz,
@@ -693,6 +722,7 @@ class WindowsProbe:
         )
 
     def close(self) -> None:
+        self._details.close()
         self._gpus.close()
         self._query.close()
 
@@ -858,6 +888,7 @@ def mac_gpu_samples(entries: List[Tuple[str, object, object]]) -> List[DeviceSam
                 memory_used_bytes=(
                     int(used) if shares_memory and isinstance(used, int) else None
                 ),
+                memory_shared=shares_memory,
             )
         )
     if not devices:
@@ -1149,6 +1180,7 @@ class PosixProbe:
         sys_net: Path = _SYS_NET,
         npus: Optional[Callable[[], AmdxdnaNpus]] = None,
         gpus: Optional[Callable[[], object]] = None,
+        details: Optional[HostDetails] = None,
     ) -> None:
         self._gpus: OptionalPart = OptionalPart(
             "GPU", gpus or (lambda: SysfsGpus(drm_root)), close=lambda g: g.close()
@@ -1164,6 +1196,7 @@ class PosixProbe:
             "network", lambda: NetworkRates(lambda: posix_networks(sys_net))
         )
         self._disk = _disk_part()
+        self._details = details or HostDetails(PsutilCores)
         self._freq_logged = False
         psutil.cpu_percent(interval=None)
 
@@ -1184,7 +1217,7 @@ class PosixProbe:
         devices += self._npus.read(lambda npus: npus.sample())
         networks = self._net.read(lambda rates: rates.sample())
         disks = self._disk.read(lambda rates: [rates.sample()])
-        return Sample(
+        sample = Sample(
             cpu_percent=psutil.cpu_percent(interval=None),
             cpu_ghz=freq.current / 1000 if freq and freq.current else None,
             memory_used_bytes=vm.total - vm.available,
@@ -1197,10 +1230,127 @@ class PosixProbe:
             networks_error=self._net.error,
             npus_error=self._npus.error,
         )
+        return self._details.fill(sample)
 
     def close(self) -> None:
+        self._details.close()
         self._npus.close()
         self._gpus.close()
+
+
+def _lemonade_base_url() -> str:
+    from gaia.llm.lemonade_client import resolve_lemonade_base_url
+
+    return resolve_lemonade_base_url()
+
+
+def _swap() -> List[Tuple[int, int]]:
+    swap = psutil.swap_memory()
+    return [(swap.used, swap.total)]
+
+
+class HostDetails:
+    """The detail view's readings; each can fail without costing the others."""
+
+    def __init__(
+        self,
+        cores: Callable[[], object],
+        base_url: Callable[[], str] = _lemonade_base_url,
+        mac: bool = sys.platform == "darwin",
+    ) -> None:
+        self._parts: Dict[str, OptionalPart] = {
+            "cores": OptionalPart("CPU core", cores, close=lambda c: c.close()),
+            "swap": OptionalPart("swap", lambda: _swap),
+            "gaia": OptionalPart(
+                "GAIA process", lambda: resource_details.GaiaProcesses(base_url)
+            ),
+        }
+        # Read once it succeeds: the kinds of core don't change while the PC is on.
+        self._groups: Optional[List[CoreGroup]] = None
+        if mac:
+            self._parts["pressure"] = OptionalPart(
+                "memory pressure", lambda: resource_details.mac_memory_pressure
+            )
+            self._parts["thermal"] = OptionalPart(
+                "thermal state", resource_details.MacThermal
+            )
+            self._parts["core_groups"] = OptionalPart(
+                "CPU core kind", lambda: resource_details.core_groups
+            )
+        else:
+            self._groups = []
+
+    def _one(self, name: str, fn: Callable[[object], object]):
+        part = self._parts.get(name)
+        found = part.read(lambda state: [fn(state)]) if part else []
+        return found[0] if found else None
+
+    def fill(self, sample: Sample) -> Sample:
+        sample.cpu_cores = self._parts["cores"].read(lambda c: c.sample())
+        if self._groups is None:
+            self._groups = self._one("core_groups", lambda read: read())
+        # Kinds that don't add up to the cores read would label the wrong ones.
+        groups = self._groups or []
+        if sum(g.count for g in groups) == len(sample.cpu_cores):
+            sample.core_groups = groups
+        swap = self._one("swap", lambda read: read()[0])
+        if swap is not None:
+            sample.swap_used_bytes, sample.swap_total_bytes = swap
+        sample.memory_pressure = self._one("pressure", lambda read: read())
+        sample.thermal = self._one("thermal", lambda thermal: thermal.state())
+        gaia = self._one("gaia", lambda procs: (procs.sample(), procs.unreadable))
+        if gaia is not None:
+            sample.gaia, sample.gaia_unreadable = gaia
+        sample.detail_errors = {
+            name: part.error for name, part in self._parts.items() if part.error
+        }
+        return sample
+
+    def close(self) -> None:
+        for part in self._parts.values():
+            part.close()
+
+
+class PsutilCores:
+    """Load per logical core from psutil."""
+
+    def __init__(self) -> None:
+        psutil.cpu_percent(interval=None, percpu=True)
+
+    def sample(self) -> List[float]:
+        return [float(p) for p in psutil.cpu_percent(interval=None, percpu=True)]
+
+    def close(self) -> None:
+        pass
+
+
+_CORE_RE = re.compile(r"^(\d+),(\d+)$")
+
+
+def core_loads(samples: Iterable[Tuple[str, float]]) -> List[float]:
+    """``Processor Information`` instances ("0,3") as loads in core order."""
+    cores = []
+    for instance, value in samples:
+        m = _CORE_RE.match(instance)
+        if m:
+            cores.append((int(m.group(1)), int(m.group(2)), value))
+    return [min(100.0, max(0.0, value)) for _, _, value in sorted(cores)]
+
+
+class WindowsCores:
+    """Load per logical core from the counter Task Manager draws its core graphs from."""
+
+    def __init__(self) -> None:
+        self._query = _collected(
+            {"cores": r"\Processor Information(*)\% Processor Utility"}
+        )
+
+    def sample(self) -> List[float]:
+        self._query.collect()
+        return core_loads(self._query.array("cores"))
+
+    def close(self) -> None:
+        self._query.close()
 
 
 def default_probe():
@@ -1324,6 +1474,35 @@ class ResourceSampler:
             thread.join(timeout=self._interval * 3)
 
 
+def _gaia_payload(history: List[Sample], error: Optional[str]) -> Optional[dict]:
+    """GAIA's processes as last read, and their CPU share over the minute.
+
+    One failed read keeps the reading before it, so the tile doesn't blink out;
+    a read that keeps failing is reported instead, and nothing stale is shown.
+    """
+    read = [s for s in history if s.gaia]
+    if not read or error:
+        return None
+    latest = read[-1]
+    return {
+        "cpu_percent": round(sum(g.cpu_percent for g in latest.gaia), 1),
+        "memory_bytes": sum(g.memory_bytes for g in latest.gaia),
+        # Only samples that were read: a missed one is a gap, not a 0.
+        "cpu_history": [round(sum(g.cpu_percent for g in s.gaia), 1) for s in read],
+        "unreadable": latest.gaia_unreadable,
+        "groups": [
+            {
+                "role": g.role,
+                "names": g.names,
+                "count": g.count,
+                "cpu_percent": round(g.cpu_percent, 1),
+                "memory_bytes": g.memory_bytes,
+            }
+            for g in latest.gaia
+        ],
+    }
+
+
 def to_payload(history: List[Sample], interval_s: float) -> dict:
     if not history:
         return {"interval_ms": int(interval_s * 1000), "ready": False}
@@ -1340,6 +1519,7 @@ def to_payload(history: List[Sample], interval_s: float) -> dict:
                 "kind": dev.kind,
                 "percent": round(dev.percent, 1),
                 "memory_used_bytes": dev.memory_used_bytes,
+                "memory_shared": dev.memory_shared,
                 "history": [round(d.percent, 1) if d else 0.0 for d in past],
             }
         )
@@ -1376,6 +1556,10 @@ def to_payload(history: List[Sample], interval_s: float) -> dict:
             "percent": round(latest.cpu_percent, 1),
             "ghz": round(latest.cpu_ghz, 2) if latest.cpu_ghz else None,
             "history": [round(s.cpu_percent, 1) for s in history],
+            "cores": [round(p, 1) for p in latest.cpu_cores],
+            "core_groups": [
+                {"name": g.name, "count": g.count} for g in latest.core_groups
+            ],
         },
         "memory": {
             "used_bytes": latest.memory_used_bytes,
@@ -1391,7 +1575,13 @@ def to_payload(history: List[Sample], interval_s: float) -> dict:
                 )
                 for s in history
             ],
+            "swap_used_bytes": latest.swap_used_bytes,
+            "swap_total_bytes": latest.swap_total_bytes,
+            "pressure": latest.memory_pressure,
         },
+        "thermal": latest.thermal,
+        "gaia": _gaia_payload(history, latest.detail_errors.get("gaia")),
+        "detail_errors": latest.detail_errors,
         "devices": devices,
         "networks": networks,
         "disk": disk,

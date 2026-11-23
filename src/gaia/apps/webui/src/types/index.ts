@@ -1365,10 +1365,20 @@ export interface SkillInfo {
 // ── Resource usage (GET /api/system/resources) ────────────────────────────
 
 /** One CPU, memory, GPU, NPU, disk or network reading; histories are oldest first, one per interval. */
+export interface CoreGroup {
+    /** The kind as the OS names it, such as "Performance". */
+    name: string;
+    count: number;
+}
+
 export interface CpuUsage {
     percent: number;
     ghz: number | null;
     history: number[];
+    /** Percent per logical core, in the OS's order. */
+    cores?: number[];
+    /** Kinds of core in the order of `cores`; empty when all are alike. */
+    core_groups?: CoreGroup[];
 }
 
 export interface MemoryUsage {
@@ -1376,6 +1386,31 @@ export interface MemoryUsage {
     total_bytes: number;
     percent: number;
     history: number[];
+    swap_used_bytes?: number | null;
+    /** 0 when the PC has no swap or page file. */
+    swap_total_bytes?: number | null;
+    /** macOS's memory pressure; null on other systems. */
+    pressure?: 'normal' | 'warning' | 'critical' | null;
+}
+
+export interface ProcessGroup {
+    role: 'app' | 'backend' | 'agent' | 'tools' | 'model_server' | 'model_runtime';
+    names: string[];
+    count: number;
+    /** Share of the whole CPU. */
+    cpu_percent: number;
+    memory_bytes: number;
+}
+
+/** GAIA's own processes, grouped by what they do. */
+export interface GaiaUsage {
+    cpu_percent: number;
+    memory_bytes: number;
+    /** One point per sample that could be read, oldest first. */
+    cpu_history: number[];
+    /** GAIA processes this account may not measure, left out of the totals. */
+    unreadable?: number;
+    groups: ProcessGroup[];
 }
 
 export interface DeviceUsage {
@@ -1384,6 +1419,8 @@ export interface DeviceUsage {
     kind: 'gpu' | 'npu';
     percent: number;
     memory_used_bytes: number | null;
+    /** The memory in use is part of system memory, as on Apple silicon. */
+    memory_shared?: boolean;
     history: number[];
 }
 
@@ -1416,6 +1453,11 @@ export interface ResourceUsage {
     memory?: MemoryUsage | null;
     devices?: DeviceUsage[];
     networks?: NetworkUsage[];
+    /** macOS's thermal state; null on other systems. */
+    thermal?: 'nominal' | 'fair' | 'serious' | 'critical' | null;
+    gaia?: GaiaUsage | null;
+    /** Why a detail can't be read, keyed by cores, core_groups, swap, pressure, thermal or gaia. */
+    detail_errors?: Record<string, string>;
     disk?: DiskUsage | null;
     /** Why disk activity can't be read, when CPU and memory still can. */
     disk_error?: string | null;
