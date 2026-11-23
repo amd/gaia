@@ -3833,6 +3833,7 @@ const messages: Messages = {
     'settings.model.switchPlaceholder': 'Elige un modelo',
     'settings.model.whereRuns': 'Dónde se ejecuta GAIA',
     'settings.agent.nextMessage': 'Un cambio se aplica a partir del próximo mensaje en todos los chats.',
+    'settings.agent.runningOther': '{running} está respondiendo ahora: lo inició una sesión en la terminal. Elige {current} otra vez para volver a usarlo.',
     'settings.model.howItWorks': 'Cómo funciona',
     'settings.model.lede': 'GAIA se ejecuta en esta PC de forma predeterminada. Los proveedores en la nube solo se usan cuando eliges uno de sus modelos.',
     'settings.model.devices': 'Cada modelo se ejecuta donde fue creado para ejecutarse: los modelos GGUF en la GPU y los modelos FLM en la NPU.',
