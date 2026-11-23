@@ -5,8 +5,9 @@
 
 Core kinds, memory pressure and the thermal state are what macOS publishes
 without administrator rights, the same sources Activity Monitor reads. GAIA's
-own processes are found from this backend: its children, the desktop app that
-says it started it, and the model server listening where GAIA expects it.
+own processes are found from this backend: its children, the daemon it records,
+the desktop app that says it started it, and the model server listening where
+GAIA expects it.
 """
 
 from __future__ import annotations
@@ -219,7 +220,7 @@ def _backend_role(proc: psutil.Process) -> str:
     """What a process under the backend is for."""
     if _is_agent(proc):
         return "agent"
-    if "gaia.daemon" in " ".join(proc.cmdline()):
+    if _is_daemon(proc):
         return "backend"
     return "tools"
 
@@ -236,6 +237,25 @@ def app_process(environ=None) -> Optional[psutil.Process]:
         return None
     try:
         return psutil.Process(int(raw))
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return None
+
+
+def _is_daemon(proc: psutil.Process) -> bool:
+    return "gaia.daemon" in " ".join(proc.cmdline())
+
+
+def daemon_process() -> Optional[psutil.Process]:
+    """GAIA's daemon, which runs the agents; it is nobody's child."""
+    from gaia.daemon.instance import read_instance
+
+    inst = read_instance()
+    if inst is None:
+        return None
+    try:
+        proc = psutil.Process(inst.pid)
+        # A stale record can name a pid some other program has since been given.
+        return proc if _is_daemon(proc) else None
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return None
 
@@ -257,10 +277,12 @@ class GaiaProcesses:
         clock: Callable[[], float] = time.monotonic,
         cpu_count: Optional[int] = None,
         app: Callable[[], Optional[psutil.Process]] = app_process,
+        daemon: Callable[[], Optional[psutil.Process]] = daemon_process,
     ) -> None:
         self._base_url = base_url
         self._backend = backend or psutil.Process()
         self._app = app
+        self._daemon = daemon
         self._clock = clock
         self._cpus = cpu_count or psutil.cpu_count() or 1
         self._members: Dict[int, _Member] = {}
@@ -309,6 +331,11 @@ class GaiaProcesses:
         found: Dict[int, _Member] = {}
         self._add(found, self._backend, "backend")
         self._tree(found, self._backend, _backend_role)
+        daemon = self._daemon()
+        if daemon is not None and (
+            daemon.pid in found or self._add(found, daemon, "backend")
+        ):
+            self._tree(found, daemon, _backend_role)
         app = self._app()
         if app is not None and self._add(found, app, "app"):
             self._tree(found, app, _app_role)

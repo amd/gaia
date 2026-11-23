@@ -1527,8 +1527,8 @@ def _gaia_tree():
         cpu=0.0,
         rss=50,
         cmdline=["gaia", "-m", "gaia.daemon"],
-        parent=backend,
-    )
+    )  # started detached, so it is nobody's child
+    backend.daemon = daemon
     _Proc(5, "gaia-agent", cpu=80.0, rss=400, parent=daemon)
     _Proc(6, "node", cpu=4.0, rss=60, cmdline=["node", "mcp-server.js"], parent=backend)
     server = _Proc(7, "lemond", cpu=2.0, rss=70, listens=(13305,))
@@ -1544,14 +1544,21 @@ def _groups(procs):
     }
 
 
-def _gaia(backend, app=None, url="http://localhost:13305/api/v1", **kw):
-    return rd.GaiaProcesses(lambda: url, backend, cpu_count=8, app=lambda: app, **kw)
+def _gaia(backend, app=None, url="http://localhost:13305/api/v1", daemon=None, **kw):
+    return rd.GaiaProcesses(
+        lambda: url,
+        backend,
+        cpu_count=8,
+        app=lambda: app,
+        daemon=lambda: daemon,
+        **kw,
+    )
 
 
 def test_gaias_processes_are_grouped_by_what_they_do(monkeypatch):
     app, backend, everything = _gaia_tree()
     monkeypatch.setattr(psutil, "process_iter", lambda: everything)
-    assert _groups(_gaia(backend, app)) == {
+    assert _groups(_gaia(backend, app, daemon=backend.daemon)) == {
         "app": (2, 3.0, 300, ["gaia-desktop", "GAIA Helper (Renderer)"]),
         # CPU is a share of all 8 cores, as the CPU tile counts it.
         "backend": (2, 5.0, 350, ["gaia"]),
@@ -1560,6 +1567,21 @@ def test_gaias_processes_are_grouped_by_what_they_do(monkeypatch):
         "model_server": (1, 0.25, 70, ["lemond"]),
         "model_runtime": (1, 50.0, 24_000, ["llama-server"]),
     }
+
+
+def test_the_daemon_is_found_from_its_record_not_from_its_parent(monkeypatch):
+    from gaia.daemon import instance
+
+    daemon = _Proc(4, "gaia", cmdline=["gaia", "-m", "gaia.daemon"])
+    reused = _Proc(5, "Safari")  # a stale record whose pid went to another program
+    monkeypatch.setattr(psutil, "Process", {4: daemon, 5: reused}.get)
+    record = SimpleNamespace(pid=4)
+    monkeypatch.setattr(instance, "read_instance", lambda: record)
+    assert rd.daemon_process() is daemon
+    record.pid = 5
+    assert rd.daemon_process() is None
+    monkeypatch.setattr(instance, "read_instance", lambda: None)
+    assert rd.daemon_process() is None
 
 
 def test_a_backend_no_app_started_counts_no_desktop_app(monkeypatch):
@@ -1631,11 +1653,12 @@ def test_a_process_that_exits_drops_out_and_a_new_one_is_first_read_a_sample_lat
     app, backend, everything = _gaia_tree()
     monkeypatch.setattr(psutil, "process_iter", lambda: everything)
     now = [0.0]
-    procs = _gaia(backend, app, clock=lambda: now[0])
-    agent = backend.children(recursive=True)[1]
+    daemon = backend.daemon
+    procs = _gaia(backend, app, daemon=daemon, clock=lambda: now[0])
+    [agent] = daemon.children()
     agent.gone = True
     assert "agent" not in _groups(procs)
-    _Proc(10, "gaia-agent", cpu=8.0, rss=1, parent=backend)
+    _Proc(10, "gaia-agent", cpu=8.0, rss=1, parent=daemon)
     assert "agent" not in _groups(procs)  # not looked up again yet
     now[0] = rd.MEMBERS_REFRESH_S
     # Found at the end of this sample and read on the next: a reading taken the
@@ -1678,7 +1701,7 @@ def test_local_port_is_none_for_a_server_somewhere_else():
 
 
 def test_this_backends_own_process_is_measured():
-    procs = rd.GaiaProcesses(lambda: "http://localhost:1/api/v1")
+    procs = rd.GaiaProcesses(lambda: "http://localhost:1/api/v1", daemon=lambda: None)
     [backend] = [g for g in procs.sample() if g.role == "backend"]
     assert backend.count >= 1 and backend.memory_bytes > 0
 
