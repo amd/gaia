@@ -461,7 +461,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         : markedScope;
     const alwaysButtonScope = alwaysCommandScopeRef(buttonScope, (cmd) => markLtr(shortCommand(cmd)))
         ?? alwaysScopeRef(markedNotice, shortPath)
-        ?? shortScope(scopeText);
+        // A command grant is the command: no path in it is shortened.
+        ?? (COMMAND_SUMMARY_TOOLS.has(notification.tool ?? '') ? shortCommand(scopeText) : shortScope(scopeText));
     const alwaysHintScope = alwaysCommandScopeRef(markedScope, markLtr)
         ?? alwaysScopeRef(markedNotice)
         ?? scopeText;
