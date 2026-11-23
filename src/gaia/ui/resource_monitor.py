@@ -1,15 +1,17 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Live CPU, memory, GPU, NPU and network usage for the Agent UI's resource strip.
+"""Live CPU, memory, GPU, NPU, disk and network usage for the Agent UI's resource strip.
 
 On Windows the numbers come from the performance counters Task Manager reads,
 so the two agree: CPU is ``% Processor Utility`` (not psutil's ``% Processor
 Time``, which reads low on a boosting CPU), a GPU or NPU is its busiest engine,
 and adapters are told apart through D3DKMT (an NPU is a compute-only adapter),
 and network adapters are the connected hardware ones Task Manager lists.
-Elsewhere CPU, memory and network come from psutil, AMD GPUs from sysfs, and
-on Linux an AMD NPU from its ``amdxdna`` driver's busiest column.
+Elsewhere CPU, memory and network come from psutil, AMD GPUs from sysfs, on
+Linux an AMD NPU from its ``amdxdna`` driver's busiest column, and on macOS the
+GPU from the figures its driver publishes in the I/O Registry, which Activity
+Monitor reads too. Disk read and write rates come from psutil everywhere.
 
 One sampler thread runs while someone is watching and stops on its own once
 nobody has asked for a while, so a closed strip costs nothing.
@@ -18,8 +20,10 @@ nobody has asked for a while, so a closed strip costs nothing.
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import errno
 import os
+import plistlib
 import re
 import struct
 import sys
@@ -57,6 +61,10 @@ class ResourceProbeError(RuntimeError):
     """A counter source could not be opened or read."""
 
 
+class Unsupported(ResourceProbeError):
+    """This PC has the part but no way to read it; retrying won't change that."""
+
+
 class SampleMissed(ResourceProbeError):
     """A counter had no data for one reading; a busy PC does this now and then."""
 
@@ -90,6 +98,14 @@ class NetworkSample:
 
 
 @dataclass
+class DiskSample:
+    """Bytes per second read from and written to every disk together."""
+
+    read_bytes_per_s: float
+    write_bytes_per_s: float
+
+
+@dataclass
 class Sample:
     cpu_percent: float
     cpu_ghz: Optional[float]
@@ -97,6 +113,8 @@ class Sample:
     memory_total_bytes: int
     devices: List[DeviceSample] = field(default_factory=list)
     networks: List[NetworkSample] = field(default_factory=list)
+    disk: Optional[DiskSample] = None
+    disk_error: Optional[str] = None
     # Why GPUs/NPUs or networks can't be read, when only that part failed.
     devices_error: Optional[str] = None
     networks_error: Optional[str] = None
@@ -107,8 +125,9 @@ class Sample:
 T = TypeVar("T")
 
 # What breaking GPU or network reads raise: a failed counter or API call, an
-# unreadable file, or a Windows export missing from an older build.
-_PART_ERRORS = (ResourceProbeError, OSError, AttributeError)
+# unreadable file, a Windows export missing from an older build, or data in a
+# shape the reader doesn't know.
+_PART_ERRORS = (ResourceProbeError, OSError, AttributeError, ValueError, TypeError)
 
 
 class OptionalPart(Generic[T]):
@@ -159,6 +178,10 @@ class OptionalPart(Generic[T]):
         return out
 
     def _failed(self, e: Exception) -> None:
+        if isinstance(e, Unsupported):
+            self.error = str(e)
+            logger.info("Resource monitor: %s usage is not readable: %s", self.what, e)
+            return
         self._failures += 1
         if self._failures < self.MAX_FAILURES:
             logger.warning(
@@ -212,12 +235,65 @@ class NetworkRates:
             if before is None or elapsed <= 0:
                 send_bps = recv_bps = 0.0  # just connected: no baseline yet
             else:
-                # A counter that went backwards was reset; count from zero.
+                # A counter that went backwards was reset; that interval reads as 0.
                 send_bps = max(0, sent - before[3]) * 8 / elapsed
                 recv_bps = max(0, recv - before[4]) * 8 / elapsed
             out.append(NetworkSample(key, name, desc, kind, send_bps, recv_bps))
         self._prev, self._prev_t = now, t
         return out
+
+
+_SYS_BLOCK = Path("/sys/block")
+
+
+def psutil_disk_bytes(sys_block: Path = _SYS_BLOCK) -> Tuple[int, int]:
+    """Bytes read and written so far, over every physical disk.
+
+    Linux also counts device-mapper, RAID, loop and zram devices, which repeat
+    the traffic of the disks under them; only devices backed by hardware count.
+    """
+    disks = psutil.disk_io_counters(perdisk=True)
+    if not disks:
+        raise ResourceProbeError("This PC reports no disk counters")
+    if sys_block.is_dir():
+        disks = {
+            n: io for n, io in disks.items() if (sys_block / n / "device").exists()
+        }
+        if not disks:
+            raise ResourceProbeError("Linux lists no hardware disk in /sys/block")
+    return (
+        sum(io.read_bytes for io in disks.values()),
+        sum(io.write_bytes for io in disks.values()),
+    )
+
+
+class DiskRates:
+    """Turns running disk byte counters into bytes per second between two reads."""
+
+    def __init__(
+        self,
+        read: Callable[[], Tuple[int, int]] = psutil_disk_bytes,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._read = read
+        self._clock = clock
+        self._prev = read()
+        self._prev_t = clock()
+
+    def sample(self) -> DiskSample:
+        now, t = self._read(), self._clock()
+        elapsed = t - self._prev_t
+        if elapsed <= 0:
+            rates = (0.0, 0.0)
+        else:
+            # A counter that went backwards was reset; count from zero.
+            rates = tuple(max(0, n - p) / elapsed for n, p in zip(now, self._prev))
+        self._prev, self._prev_t = now, t
+        return DiskSample(*rates)
+
+
+def _disk_part() -> "OptionalPart":
+    return OptionalPart("disk", DiskRates)
 
 
 _ENGINE_RE = re.compile(
@@ -589,6 +665,7 @@ class WindowsProbe:
         self._net: OptionalPart = OptionalPart(
             "network", lambda: NetworkRates(read_networks)
         )
+        self._disk = _disk_part()
 
     def sample(self) -> Sample:
         self._query.collect()
@@ -600,6 +677,7 @@ class WindowsProbe:
         ghz = perf * freq_mhz / 100 / 1000 if perf is not None and freq_mhz else None
         devices = self._gpus.read(_read_windows_gpus)
         networks = self._net.read(lambda rates: rates.sample())
+        disks = self._disk.read(lambda rates: [rates.sample()])
         vm = psutil.virtual_memory()
         return Sample(
             cpu_percent=min(100.0, cpu),
@@ -608,6 +686,8 @@ class WindowsProbe:
             memory_total_bytes=vm.total,
             devices=devices,
             networks=networks,
+            disk=disks[0] if disks else None,
+            disk_error=self._disk.error,
             devices_error=self._gpus.error,
             networks_error=self._net.error,
         )
@@ -705,6 +785,197 @@ def _read_sysfs_gpus(gpus: List[Tuple[Path, str]]) -> List[DeviceSample]:
             DeviceSample(str(dev), name, "gpu", float(busy), memory_used_bytes=used)
         )
     return devices
+
+
+def unreadable_gpus(root: Path = _DRM) -> List[str]:
+    """Graphics cards Linux lists that publish no busy percentage (not AMD's)."""
+    return [
+        card.name
+        for card in sorted(root.glob("card[0-9]*"))
+        if "-" not in card.name
+        and (card / "device").is_dir()
+        and not (card / "device" / "gpu_busy_percent").exists()
+    ]
+
+
+class SysfsGpus:
+    """AMD GPUs on Linux; says so when the only GPUs here are ones it can't read."""
+
+    def __init__(self, root: Path = _DRM) -> None:
+        self._gpus = sysfs_gpus(root)
+        if not self._gpus:
+            other = unreadable_gpus(root)
+            if other:
+                raise Unsupported(
+                    f"The GPU driver for {', '.join(other)} doesn't publish usage; "
+                    "GAIA reads it for AMD GPUs (the amdgpu driver's "
+                    "gpu_busy_percent)"
+                )
+
+    def sample(self) -> List[DeviceSample]:
+        return _read_sysfs_gpus(self._gpus)
+
+    def close(self) -> None:
+        pass
+
+
+# ── macOS: GPUs through the I/O Registry ─────────────────────────────────────
+
+_CF_UTF8 = 0x08000100  # kCFStringEncodingUTF8
+_CF_PLIST_BINARY = 200  # kCFPropertyListBinaryFormat_v1_0
+# kIORegistryIterateRecursively | kIORegistryIterateParents
+_IOREG_SELF_AND_PARENTS = 0x1 | 0x2
+_MAC_GPU_LOAD = "Device Utilization %"
+_MAC_GPU_MEMORY = "In use system memory"
+
+
+def mac_gpu_samples(entries: List[Tuple[str, object, object]]) -> List[DeviceSample]:
+    """``(registry id, model, PerformanceStatistics)`` per accelerator, as samples.
+
+    A GPU whose driver publishes no load is left out while another one does;
+    when none does, the error names them. Memory is shown for Apple GPUs only:
+    elsewhere the driver's figure is system memory, not the card's own.
+    """
+    if not entries:
+        raise Unsupported("macOS lists no GPU in its I/O Registry")
+    devices, silent = [], []
+    for key, model, stats in entries:
+        if isinstance(model, bytes):  # Intel Macs store the name as C-string data
+            model = model.split(b"\0", 1)[0].decode("utf-8", "replace")
+        name = str(model or "GPU").strip()
+        load = stats.get(_MAC_GPU_LOAD) if isinstance(stats, dict) else None
+        if isinstance(load, bool) or not isinstance(load, (int, float)):
+            silent.append(name)
+            continue
+        used = stats.get(_MAC_GPU_MEMORY)
+        shares_memory = name.startswith("Apple")
+        devices.append(
+            DeviceSample(
+                key=key,
+                name=name,
+                kind="gpu",
+                percent=float(min(100, max(0, load))),
+                memory_used_bytes=(
+                    int(used) if shares_memory and isinstance(used, int) else None
+                ),
+            )
+        )
+    if not devices:
+        raise ResourceProbeError(
+            f"The GPU driver for {', '.join(silent)} doesn't publish "
+            f"'{_MAC_GPU_LOAD}' in its PerformanceStatistics"
+        )
+    return devices
+
+
+class MacGpus:
+    """Each GPU's load and memory, from its ``IOAccelerator`` registry entry."""
+
+    def __init__(self) -> None:
+        io_path = ctypes.util.find_library("IOKit")
+        cf_path = ctypes.util.find_library("CoreFoundation")
+        if not io_path or not cf_path:
+            raise ResourceProbeError("IOKit or CoreFoundation could not be found")
+        io, cf = ctypes.CDLL(io_path), ctypes.CDLL(cf_path)
+        ptr, u32 = ctypes.c_void_p, ctypes.c_uint32
+        io.IOServiceMatching.restype = ptr
+        io.IOServiceMatching.argtypes = [ctypes.c_char_p]
+        io.IOServiceGetMatchingServices.argtypes = [u32, ptr, ctypes.POINTER(u32)]
+        io.IOIteratorNext.restype = u32
+        io.IOIteratorNext.argtypes = [u32]
+        io.IOObjectRelease.argtypes = [u32]
+        io.IORegistryEntryGetRegistryEntryID.argtypes = [
+            u32,
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        io.IORegistryEntrySearchCFProperty.restype = ptr
+        io.IORegistryEntrySearchCFProperty.argtypes = [
+            u32,
+            ctypes.c_char_p,
+            ptr,
+            ptr,
+            u32,
+        ]
+        cf.CFStringCreateWithCString.restype = ptr
+        cf.CFStringCreateWithCString.argtypes = [ptr, ctypes.c_char_p, u32]
+        cf.CFPropertyListCreateData.restype = ptr
+        cf.CFPropertyListCreateData.argtypes = [
+            ptr,
+            ptr,
+            ctypes.c_long,
+            ctypes.c_ulong,
+            ptr,
+        ]
+        cf.CFDataGetLength.restype = ctypes.c_long
+        cf.CFDataGetLength.argtypes = [ptr]
+        cf.CFDataGetBytePtr.restype = ptr
+        cf.CFDataGetBytePtr.argtypes = [ptr]
+        cf.CFRelease.argtypes = [ptr]
+        self._io, self._cf = io, cf
+
+    def _property(self, entry: int, name: str):
+        """One registry property as Python data, or None when the entry lacks it."""
+        cf = self._cf
+        key = cf.CFStringCreateWithCString(None, name.encode(), _CF_UTF8)
+        try:
+            # Parents too: an Intel Mac names the GPU on the PCI device above it.
+            value = self._io.IORegistryEntrySearchCFProperty(
+                entry, b"IOService", key, None, _IOREG_SELF_AND_PARENTS
+            )
+        finally:
+            cf.CFRelease(key)
+        if not value:
+            return None
+        try:
+            data = cf.CFPropertyListCreateData(None, value, _CF_PLIST_BINARY, 0, None)
+        finally:
+            cf.CFRelease(value)
+        if not data:
+            return None
+        try:
+            raw = ctypes.string_at(cf.CFDataGetBytePtr(data), cf.CFDataGetLength(data))
+        finally:
+            cf.CFRelease(data)
+        return plistlib.loads(raw)
+
+    def entries(self) -> List[Tuple[str, object, object]]:
+        io = self._io
+        iterator = ctypes.c_uint32(0)
+        # IOServiceGetMatchingServices consumes the matching dictionary.
+        status = io.IOServiceGetMatchingServices(
+            0, io.IOServiceMatching(b"IOAccelerator"), ctypes.byref(iterator)
+        )
+        if status != 0:
+            raise ResourceProbeError(
+                f"IOServiceGetMatchingServices failed (0x{status & 0xFFFFFFFF:08x})"
+            )
+        found = []
+        try:
+            while True:
+                entry = io.IOIteratorNext(iterator.value)
+                if not entry:
+                    break
+                try:
+                    entry_id = ctypes.c_uint64(0)
+                    io.IORegistryEntryGetRegistryEntryID(entry, ctypes.byref(entry_id))
+                    found.append(
+                        (
+                            f"gpu_{entry_id.value:x}",
+                            self._property(entry, "model"),
+                            self._property(entry, "PerformanceStatistics"),
+                        )
+                    )
+                finally:
+                    io.IOObjectRelease(entry)
+        finally:
+            io.IOObjectRelease(iterator.value)
+        return found
+
+    def sample(self) -> List[DeviceSample]:
+        return mac_gpu_samples(self.entries())
+
+    def close(self) -> None:
+        pass
 
 
 # ── Linux: AMD NPUs through the amdxdna driver ───────────────────────────────
@@ -877,8 +1148,11 @@ class PosixProbe:
         drm_root: Path = _DRM,
         sys_net: Path = _SYS_NET,
         npus: Optional[Callable[[], AmdxdnaNpus]] = None,
+        gpus: Optional[Callable[[], object]] = None,
     ) -> None:
-        self._gpus: OptionalPart = OptionalPart("GPU", lambda: sysfs_gpus(drm_root))
+        self._gpus: OptionalPart = OptionalPart(
+            "GPU", gpus or (lambda: SysfsGpus(drm_root)), close=lambda g: g.close()
+        )
         if npus is None:
             npus = (
                 (lambda: AmdxdnaNpus(linux_npus()))
@@ -889,6 +1163,7 @@ class PosixProbe:
         self._net: OptionalPart = OptionalPart(
             "network", lambda: NetworkRates(lambda: posix_networks(sys_net))
         )
+        self._disk = _disk_part()
         self._freq_logged = False
         psutil.cpu_percent(interval=None)
 
@@ -905,9 +1180,10 @@ class PosixProbe:
                     self._freq_logged = True
                     logger.info("CPU clock speed unavailable: %s", e)
         vm = psutil.virtual_memory()
-        devices = self._gpus.read(_read_sysfs_gpus)
+        devices = self._gpus.read(lambda gpus: gpus.sample())
         devices += self._npus.read(lambda npus: npus.sample())
         networks = self._net.read(lambda rates: rates.sample())
+        disks = self._disk.read(lambda rates: [rates.sample()])
         return Sample(
             cpu_percent=psutil.cpu_percent(interval=None),
             cpu_ghz=freq.current / 1000 if freq and freq.current else None,
@@ -915,6 +1191,8 @@ class PosixProbe:
             memory_total_bytes=vm.total,
             devices=devices,
             networks=networks,
+            disk=disks[0] if disks else None,
+            disk_error=self._disk.error,
             devices_error=self._gpus.error,
             networks_error=self._net.error,
             npus_error=self._npus.error,
@@ -922,10 +1200,15 @@ class PosixProbe:
 
     def close(self) -> None:
         self._npus.close()
+        self._gpus.close()
 
 
 def default_probe():
-    return WindowsProbe() if sys.platform == "win32" else PosixProbe()
+    if sys.platform == "win32":
+        return WindowsProbe()
+    if sys.platform == "darwin":
+        return PosixProbe(gpus=MacGpus)
+    return PosixProbe()
 
 
 # ── Sampler ──────────────────────────────────────────────────────────────────
@@ -1075,6 +1358,17 @@ def to_payload(history: List[Sample], interval_s: float) -> dict:
                 "recv_history": [round(n.recv_bps) if n else 0 for n in past],
             }
         )
+    disk = None
+    if latest.disk is not None:
+        past_disks = [s.disk for s in history]
+        disk = {
+            "read_bytes_per_s": round(latest.disk.read_bytes_per_s),
+            "write_bytes_per_s": round(latest.disk.write_bytes_per_s),
+            "read_history": [round(d.read_bytes_per_s) if d else 0 for d in past_disks],
+            "write_history": [
+                round(d.write_bytes_per_s) if d else 0 for d in past_disks
+            ],
+        }
     return {
         "interval_ms": int(interval_s * 1000),
         "ready": True,
@@ -1100,6 +1394,8 @@ def to_payload(history: List[Sample], interval_s: float) -> dict:
         },
         "devices": devices,
         "networks": networks,
+        "disk": disk,
+        "disk_error": latest.disk_error,
         "devices_error": latest.devices_error,
         "networks_error": latest.networks_error,
         "npus_error": latest.npus_error,

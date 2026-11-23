@@ -1,7 +1,7 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Live CPU, memory, GPU, NPU and network usage for the chat's resource strip."""
+"""Live CPU, memory, GPU, NPU, disk and network usage for the chat's resource strip."""
 
 from __future__ import annotations
 
@@ -55,6 +55,17 @@ class NetworkUsage(BaseModel):
     recv_history: List[int] = Field(description="Bits per second, oldest first.")
 
 
+class DiskUsage(BaseModel):
+    read_bytes_per_s: int = Field(
+        description="Bytes per second read, all physical disks."
+    )
+    write_bytes_per_s: int = Field(
+        description="Bytes per second written, all physical disks."
+    )
+    read_history: List[int] = Field(description="Bytes per second, oldest first.")
+    write_history: List[int] = Field(description="Bytes per second, oldest first.")
+
+
 class ResourceUsage(BaseModel):
     interval_ms: int
     ready: bool = Field(description="False until the first sample is in.")
@@ -62,6 +73,11 @@ class ResourceUsage(BaseModel):
     memory: Optional[MemoryUsage] = None
     devices: List[DeviceUsage] = Field(default_factory=list)
     networks: List[NetworkUsage] = Field(default_factory=list)
+    disk: Optional[DiskUsage] = None
+    disk_error: Optional[str] = Field(
+        default=None,
+        description="Why disk activity can't be read, when CPU and memory still can.",
+    )
     devices_error: Optional[str] = Field(
         default=None,
         description="Why GPUs and NPUs can't be read, when CPU and memory still can.",

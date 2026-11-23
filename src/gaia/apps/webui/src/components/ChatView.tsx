@@ -1738,7 +1738,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 </div>
             </header>
 
-            {showResources && <ResourceMonitor onClose={closeResources} />}
+            {showResources && (
+                <ResourceMonitor
+                    onClose={closeResources}
+                    chat={{ sessionId, busy, context: contextUsage, contextUnavailable }}
+                />
+            )}
             {!showResources && resourcesClosedNote && (
                 <div className="resource-strip resource-hidden-note" role="status">
                     <span>{t('resources.hiddenNote')}</span>

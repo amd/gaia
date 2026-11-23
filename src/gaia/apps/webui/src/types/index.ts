@@ -1364,7 +1364,7 @@ export interface SkillInfo {
 
 // ── Resource usage (GET /api/system/resources) ────────────────────────────
 
-/** One CPU, memory, GPU, NPU or network reading; histories are oldest first, one per interval. */
+/** One CPU, memory, GPU, NPU, disk or network reading; histories are oldest first, one per interval. */
 export interface CpuUsage {
     percent: number;
     ghz: number | null;
@@ -1400,6 +1400,14 @@ export interface NetworkUsage {
     recv_history: number[];
 }
 
+export interface DiskUsage {
+    /** Bytes per second read from and written to every disk together. */
+    read_bytes_per_s: number;
+    write_bytes_per_s: number;
+    read_history: number[];
+    write_history: number[];
+}
+
 export interface ResourceUsage {
     interval_ms: number;
     /** False until the first sample is in. */
@@ -1408,6 +1416,9 @@ export interface ResourceUsage {
     memory?: MemoryUsage | null;
     devices?: DeviceUsage[];
     networks?: NetworkUsage[];
+    disk?: DiskUsage | null;
+    /** Why disk activity can't be read, when CPU and memory still can. */
+    disk_error?: string | null;
     /** Why GPUs and NPUs can't be read, when CPU and memory still can. */
     devices_error?: string | null;
     /** Why network adapters can't be read, when CPU and memory still can. */

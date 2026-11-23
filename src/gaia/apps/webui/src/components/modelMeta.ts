@@ -5,8 +5,8 @@
 
 import { tEn, type Translate } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
-import type { LocalModelState, ModelPlacement, ProviderModel } from '../types';
-import { sameModelId } from '../stores/modelStore';
+import type { ChatPerformance, LocalModelState, ModelPlacement, ProviderModel } from '../types';
+import { cloudProviderName, sameModelId } from '../stores/modelStore';
 
 export const STATE_LABELS: Record<LocalModelState, string> = {
     loaded: 'Loaded',
@@ -25,6 +25,19 @@ export const RECOMMENDED_NOTES: Record<string, MessageKey> = {
 export function placementText(p: ModelPlacement | null | undefined, t: Translate = tEn): string | null {
     if (!p?.label) return null;
     return p.source === 'expected' ? t('settings.model.expected', { label: p.label }) : p.label;
+}
+
+/** Where the model runs now: "GPU · Metal", "Cloud", or that it isn't loaded. */
+export function placement(now: ChatPerformance['now'], t: Translate = tEn): string {
+    if (now.provider === 'unknown') return t('ctx.unknown');
+    if (now.provider === 'cloud') return t('ctx.cloud');
+    if (now.provider !== 'local') return t('ctx.cloudVia', { provider: cloudProviderName(now.provider) });
+    if (!now.device) return now.loaded === false ? t('ctx.notLoadedNow') : t('ctx.unknown');
+    const device = now.device.toUpperCase();
+    const backend = now.backend === 'npu' ? 'FLM' : now.backend;
+    return backend && backend !== now.device
+        ? `${device} · ${backend.charAt(0).toUpperCase()}${backend.slice(1)}`
+        : device;
 }
 
 export function ctxLabel(tokens: number | null | undefined): string {

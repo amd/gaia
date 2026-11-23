@@ -1059,3 +1059,260 @@ def test_windows_networks_lists_connected_hardware_adapters_only():
     # adapter is up here but not in psutil's view, and both are correct.
     assert all(name for name in names)
     assert all(sent >= 0 and recv >= 0 for *_, sent, recv in nets.values())
+
+
+# ── Disk rates ───────────────────────────────────────────────────────────────
+
+
+class _DiskCounters:
+    def __init__(self, *reads):
+        self._reads = list(reads)
+        self.now = 0.0
+
+    def read(self):
+        return self._reads.pop(0)
+
+    def clock(self):
+        return self.now
+
+
+def test_disk_rate_is_bytes_per_second_between_reads():
+    c = _DiskCounters((1000, 5000), (3000, 5000), (3000, 9000))
+    rates = rm.DiskRates(c.read, c.clock)
+    c.now = 2.0
+    first = rates.sample()
+    assert (first.read_bytes_per_s, first.write_bytes_per_s) == (1000.0, 0.0)
+    c.now = 2.5
+    second = rates.sample()
+    assert (second.read_bytes_per_s, second.write_bytes_per_s) == (0.0, 8000.0)
+
+
+def test_a_disk_counter_reset_does_not_go_negative():
+    c = _DiskCounters((9000, 9000), (100, 9500))
+    rates = rm.DiskRates(c.read, c.clock)
+    c.now = 1.0
+    s = rates.sample()
+    assert (s.read_bytes_per_s, s.write_bytes_per_s) == (0.0, 500.0)
+
+
+def _io(read, write):
+    return SimpleNamespace(read_bytes=read, write_bytes=write)
+
+
+def test_a_pc_with_no_disk_counters_says_so(monkeypatch):
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda perdisk=False: None)
+    with pytest.raises(rm.ResourceProbeError, match="no disk counters"):
+        rm.psutil_disk_bytes()
+
+
+def test_disk_bytes_add_up_every_disk(monkeypatch, tmp_path):
+    disks = {"disk0": _io(100, 10), "disk1": _io(5, 1)}
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda perdisk=False: disks)
+    assert rm.psutil_disk_bytes(tmp_path / "no-sysfs") == (105, 11)
+
+
+def test_linux_disk_bytes_leave_out_devices_layered_on_a_disk(monkeypatch, tmp_path):
+    # An encrypted install: the same read shows on nvme0n1 and again on dm-0.
+    disks = {"nvme0n1": _io(100, 10), "dm-0": _io(100, 10), "zram0": _io(50, 50)}
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda perdisk=False: disks)
+    for name in disks:
+        (tmp_path / name).mkdir()
+    (tmp_path / "nvme0n1" / "device").mkdir()
+    assert rm.psutil_disk_bytes(tmp_path) == (100, 10)
+
+
+def test_linux_with_only_virtual_block_devices_says_so(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        psutil, "disk_io_counters", lambda perdisk=False: {"loop0": _io(1, 1)}
+    )
+    (tmp_path / "loop0").mkdir()
+    with pytest.raises(rm.ResourceProbeError, match="no hardware disk"):
+        rm.psutil_disk_bytes(tmp_path)
+
+
+def test_posix_probe_reads_disk_activity(tmp_path):
+    s = rm.PosixProbe(drm_root=tmp_path).sample()
+    assert s.disk_error is None
+    assert s.disk.read_bytes_per_s >= 0 and s.disk.write_bytes_per_s >= 0
+
+
+def test_disk_that_cannot_be_read_says_why_and_cpu_still_shows(tmp_path, monkeypatch):
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda perdisk=False: None)
+    probe = rm.PosixProbe(drm_root=tmp_path)
+    for _ in range(rm.OptionalPart.MAX_FAILURES):
+        s = probe.sample()
+    assert s.disk is None
+    assert "no disk counters" in s.disk_error
+    assert 0 <= s.cpu_percent <= 100
+    payload = rm.to_payload([s], 1.0)
+    assert payload["disk"] is None and "no disk counters" in payload["disk_error"]
+    resources_router.ResourceUsage(**payload)
+
+
+def test_payload_carries_disk_history_oldest_first():
+    def sample(read, write):
+        return rm.Sample(
+            cpu_percent=1.0,
+            cpu_ghz=None,
+            memory_used_bytes=1,
+            memory_total_bytes=2,
+            disk=rm.DiskSample(read, write) if read is not None else None,
+        )
+
+    payload = rm.to_payload([sample(None, None), sample(10.4, 0), sample(2048, 512)], 1)
+    assert payload["disk"] == {
+        "read_bytes_per_s": 2048,
+        "write_bytes_per_s": 512,
+        # A sample taken before the disk could be read counts as no activity.
+        "read_history": [0, 10, 2048],
+        "write_history": [0, 0, 512],
+    }
+    assert resources_router.ResourceUsage(**payload).disk.read_history == [0, 10, 2048]
+
+
+# ── macOS GPUs ───────────────────────────────────────────────────────────────
+
+APPLE_STATS = {
+    "Device Utilization %": 37,
+    "Renderer Utilization %": 30,
+    "In use system memory": 25 * 2**30,
+    "Alloc system memory": 34 * 2**30,
+}
+
+
+def test_a_mac_gpu_is_its_device_utilization_and_memory_in_use():
+    [gpu] = rm.mac_gpu_samples([("gpu_1ce", "Apple M5 Pro", APPLE_STATS)])
+    assert (gpu.key, gpu.name, gpu.kind) == ("gpu_1ce", "Apple M5 Pro", "gpu")
+    assert (gpu.percent, gpu.memory_used_bytes) == (37.0, 25 * 2**30)
+
+
+def test_a_mac_gpu_named_in_c_string_data_is_decoded():
+    stats = {"Device Utilization %": 5, "In use system memory": 2**30}
+    [gpu] = rm.mac_gpu_samples([("gpu_2", b"Intel Iris Plus Graphics\x00", stats)])
+    assert gpu.name == "Intel Iris Plus Graphics"
+    # Off Apple silicon that figure is system memory, not the card's, so none is shown.
+    assert gpu.memory_used_bytes is None
+
+
+def test_an_apple_gpu_with_no_memory_figure_shows_none_not_zero():
+    [gpu] = rm.mac_gpu_samples([("a", "Apple M1", {"Device Utilization %": 5})])
+    assert gpu.memory_used_bytes is None
+
+
+def test_a_mac_gpu_without_a_load_figure_does_not_hide_the_one_with_it():
+    entries = [
+        ("igpu", "Intel UHD Graphics 630", {"Device Utilization %": 12}),
+        ("dgpu", "AMD Radeon Pro 5500M", {}),  # powered down
+    ]
+    assert [d.name for d in rm.mac_gpu_samples(entries)] == ["Intel UHD Graphics 630"]
+
+
+def test_a_mac_gpu_load_stays_between_0_and_100():
+    over = rm.mac_gpu_samples([("a", "GPU", {"Device Utilization %": 140})])
+    assert over[0].percent == 100.0
+
+
+def test_a_mac_with_no_gpu_in_the_registry_says_so():
+    with pytest.raises(rm.ResourceProbeError, match="lists no GPU"):
+        rm.mac_gpu_samples([])
+
+
+@pytest.mark.parametrize(
+    "stats",
+    [None, {}, {"Device Utilization %": "busy"}, {"Device Utilization %": True}],
+)
+def test_a_mac_gpu_driver_without_a_load_figure_says_which(stats):
+    with pytest.raises(rm.ResourceProbeError, match="Apple M5 Pro.*Device Utilization"):
+        rm.mac_gpu_samples([("gpu_1", "Apple M5 Pro", stats)])
+
+
+class _FakeGpus:
+    def __init__(self, entries):
+        self.entries = entries
+        self.closed = False
+
+    def sample(self):
+        return rm.mac_gpu_samples(self.entries)
+
+    def close(self):
+        self.closed = True
+
+
+def test_posix_probe_reads_the_gpus_it_is_given(tmp_path):
+    gpus = _FakeGpus([("gpu_1", "Apple M5 Pro", APPLE_STATS)])
+    probe = rm.PosixProbe(drm_root=tmp_path, gpus=lambda: gpus)
+    s = probe.sample()
+    assert [(d.name, d.percent) for d in s.devices] == [("Apple M5 Pro", 37.0)]
+    assert s.devices_error is None
+    probe.close()
+    assert gpus.closed
+
+
+def test_a_mac_gpu_that_cannot_be_read_says_why_and_cpu_still_shows(tmp_path):
+    gpus = _FakeGpus([("gpu_1", "Apple M5 Pro", {})])
+    probe = rm.PosixProbe(drm_root=tmp_path, gpus=lambda: gpus)
+    for _ in range(rm.OptionalPart.MAX_FAILURES):
+        s = probe.sample()
+    assert s.devices == []
+    assert "Apple M5 Pro" in s.devices_error
+    assert 0 <= s.cpu_percent <= 100
+
+
+def test_registry_data_in_an_unknown_shape_costs_only_the_gpu_tile(tmp_path):
+    class _Garbled(_FakeGpus):
+        def sample(self):
+            raise ValueError("Invalid file")  # as plistlib raises
+
+    probe = rm.PosixProbe(drm_root=tmp_path, gpus=lambda: _Garbled([]))
+    for _ in range(rm.OptionalPart.MAX_FAILURES):
+        s = probe.sample()
+    assert "Invalid file" in s.devices_error
+    assert s.memory_total_bytes > 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS I/O Registry")
+def test_this_macs_gpu_answers_the_registry():
+    gpus = rm.MacGpus()
+    devices = gpus.sample()
+    assert devices, "every Mac has a GPU"
+    for d in devices:
+        assert d.kind == "gpu" and d.name
+        assert 0 <= d.percent <= 100
+        assert d.memory_used_bytes is None or d.memory_used_bytes >= 0
+    # The registry id keys the history, so it must not change between reads.
+    assert [d.key for d in gpus.sample()] == [d.key for d in devices]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS I/O Registry")
+def test_the_default_probe_on_a_mac_shows_its_gpu():
+    probe = rm.default_probe()
+    try:
+        s = probe.sample()
+    finally:
+        probe.close()
+    assert s.devices_error is None
+    assert [d.kind for d in s.devices] == ["gpu"] * len(s.devices) and s.devices
+
+
+# ── Linux GPUs GAIA cannot read ──────────────────────────────────────────────
+
+
+def test_a_linux_gpu_that_publishes_no_usage_is_named_not_hidden(tmp_path, caplog):
+    (tmp_path / "card0" / "device").mkdir(parents=True)  # an Intel or NVIDIA card
+    (tmp_path / "card0-HDMI-A-1").mkdir()
+    with caplog.at_level(logging.INFO, logger=rm.logger.name):
+        probe = rm.PosixProbe(drm_root=tmp_path)
+        s = probe.sample()  # said at once: waiting won't make the driver publish it
+    assert s.devices == []
+    assert "card0" in s.devices_error and "AMD" in s.devices_error
+    assert "HDMI" not in s.devices_error
+    # An expected state on such a PC: one plain line, no error and no traceback.
+    said = [r for r in caplog.records if "GPU" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.INFO] and said[0].exc_info is None
+
+
+def test_a_pc_with_no_graphics_card_shows_no_gpu_tile_and_no_error(tmp_path):
+    probe = rm.PosixProbe(drm_root=tmp_path)
+    for _ in range(rm.OptionalPart.MAX_FAILURES + 1):
+        s = probe.sample()
+    assert s.devices == [] and s.devices_error is None

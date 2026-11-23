@@ -1643,6 +1643,44 @@
     "title": "DiscoveryCommitItem",
     "type": "object"
   },
+  "DiskUsage": {
+    "properties": {
+      "read_bytes_per_s": {
+        "description": "Bytes per second read, all physical disks.",
+        "title": "Read Bytes Per S",
+        "type": "integer"
+      },
+      "read_history": {
+        "description": "Bytes per second, oldest first.",
+        "items": {
+          "type": "integer"
+        },
+        "title": "Read History",
+        "type": "array"
+      },
+      "write_bytes_per_s": {
+        "description": "Bytes per second written, all physical disks.",
+        "title": "Write Bytes Per S",
+        "type": "integer"
+      },
+      "write_history": {
+        "description": "Bytes per second, oldest first.",
+        "items": {
+          "type": "integer"
+        },
+        "title": "Write History",
+        "type": "array"
+      }
+    },
+    "required": [
+      "read_bytes_per_s",
+      "write_bytes_per_s",
+      "read_history",
+      "write_history"
+    ],
+    "title": "DiskUsage",
+    "type": "object"
+  },
   "DismissDownloadRequest": {
     "properties": {
       "model_name": {
@@ -4665,6 +4703,28 @@
         ],
         "description": "Why GPUs and NPUs can't be read, when CPU and memory still can.",
         "title": "Devices Error"
+      },
+      "disk": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DiskUsage"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "disk_error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why disk activity can't be read, when CPU and memory still can.",
+        "title": "Disk Error"
       },
       "interval_ms": {
         "title": "Interval Ms",

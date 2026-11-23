@@ -45,6 +45,7 @@ export interface ApiSchemas {
   DiscordStartRequest: DiscordStartRequest;
   DiscoveryCommit: DiscoveryCommit;
   DiscoveryCommitItem: DiscoveryCommitItem;
+  DiskUsage: DiskUsage;
   DismissDownloadRequest: DismissDownloadRequest;
   DocumentListResponse: DocumentListResponse;
   DocumentResponse: DocumentResponse;
@@ -619,6 +620,24 @@ export interface DiscoveryCommitItem {
   due_at?: string | null;
   entity?: string | null;
   sensitive?: boolean;
+}
+export interface DiskUsage {
+  /**
+   * Bytes per second read, all physical disks.
+   */
+  read_bytes_per_s: number;
+  /**
+   * Bytes per second, oldest first.
+   */
+  read_history: number[];
+  /**
+   * Bytes per second written, all physical disks.
+   */
+  write_bytes_per_s: number;
+  /**
+   * Bytes per second, oldest first.
+   */
+  write_history: number[];
 }
 export interface DismissDownloadRequest {
   model_name: string;
@@ -1366,6 +1385,11 @@ export interface ResourceUsage {
    * Why GPUs and NPUs can't be read, when CPU and memory still can.
    */
   devices_error?: string | null;
+  disk?: DiskUsage | null;
+  /**
+   * Why disk activity can't be read, when CPU and memory still can.
+   */
+  disk_error?: string | null;
   interval_ms: number;
   memory?: MemoryUsage | null;
   networks?: NetworkUsage[];

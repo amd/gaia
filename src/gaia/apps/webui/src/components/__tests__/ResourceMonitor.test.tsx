@@ -5,9 +5,9 @@
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GRAPH_SLOTS, ResourceMonitor, Sparkline, formatRate, rateScale, rateUnit } from '../ResourceMonitor';
+import { GRAPH_SLOTS, ResourceMonitor, Sparkline, diskUnit, formatRate, rateScale, rateUnit, shortTokens, tileLayout } from '../ResourceMonitor';
 import { RETRY_MS } from '../../hooks/useResourceUsage';
-import type { ResourceUsage } from '../../types';
+import type { ChatPerformance, ContextUsage, ResourceUsage, TurnPerformance } from '../../types';
 
 const GIB = 1024 ** 3;
 
@@ -25,9 +25,50 @@ const USAGE: ResourceUsage = {
     ],
 };
 
+const MIB = 1024 ** 2;
+const DISK = { read_bytes_per_s: 1.4 * MIB, write_bytes_per_s: 0.2 * MIB, read_history: [0, 1.4 * MIB], write_history: [0, 0.2 * MIB] };
+
+const SESSION = 'chat-1';
+
+function turn(over: Partial<TurnPerformance> = {}): TurnPerformance {
+    return {
+        message_id: 1, created_at: '2026-10-01T00:00:00Z', model: 'Gemma-4-E4B-it-GGUF',
+        time: { wall_seconds: 14, model_seconds: 12, gaia_seconds: 2, tool_seconds: 1, waiting_seconds: 0, own_seconds: 1 },
+        first_token_seconds: 0.9, prefill_tokens_per_second: 900, generation_tokens_per_second: 41.2, model_calls: 2,
+        tokens_in: 18120, tokens_new: 640, tokens_cached: 17480, tokens_out: 412, last_prompt_tokens: 12400,
+        tool_calls: 1, tools: [], loads: [], cost: { kind: 'local', usd: null },
+        ...over,
+    };
+}
+
+function performance(turns: TurnPerformance[], now: Partial<ChatPerformance['now']> = {}): ChatPerformance {
+    return {
+        latest_message_id: turns.length || null,
+        turns,
+        totals: {
+            turns: turns.length, wall_seconds: 61, model_seconds: 49, gaia_seconds: 12, tokens_in: 44520, tokens_cached: 41960,
+            tokens_out: 1272, tool_calls: 9, loads: 0, load_seconds: null, usd: 0, unpriced_turns: 0,
+        },
+        now: {
+            model: 'Gemma-4-E4B-it-GGUF', provider: 'local', loaded: true, device: 'gpu', backend: 'metal', ctx_size: 65536,
+            weights_gb: 4.9, kv_cache_gb: 1.3, free_gb: 38.5, error: null, ...now,
+        },
+    };
+}
+
+const CONTEXT = { window: 65536, used: 12400 } as ContextUsage;
+
 let responses: Array<() => Response>;
+/** What GET /api/chat/performance answers; a chat-less strip never asks. */
+let performanceResponse: (() => Response) | null;
+let performanceReads: number;
 const fetchMock = vi.fn(async (input: string) => {
-    expect(new URL(input, 'http://localhost').pathname).toBe('/api/system/resources');
+    const path = new URL(input, 'http://localhost').pathname;
+    if (performanceResponse && path === `/api/chat/performance/${SESSION}`) {
+        performanceReads += 1;
+        return performanceResponse();
+    }
+    expect(path).toBe('/api/system/resources');
     const next = responses.length > 1 ? responses.shift()! : responses[0];
     return next();
 });
@@ -38,6 +79,8 @@ function json(body: unknown, status = 200): () => Response {
 
 beforeEach(() => {
     responses = [json(USAGE)];
+    performanceResponse = null;
+    performanceReads = 0;
     fetchMock.mockClear();
     vi.stubGlobal('fetch', fetchMock);
 });
@@ -64,13 +107,14 @@ describe('ResourceMonitor', () => {
         expect(tile('GPU')).toHaveTextContent('14%30.0 GB');
         expect(tile('NPU')).toHaveTextContent(/^NPU \(NPU Compute Accelerator Device\)0%$/);
         expect(tile('GPU')).toHaveAttribute('title', 'AMD Radeon(TM) 8060S Graphics · 14% · 30.0 GB in use');
-        expect(tile('Ethernet')).toHaveTextContent(/^Ethernet \(Ethernet 3\)S: 0 R: 8\.0 Kbps$/);
+        // The unit sits beside the label, so a narrow tile cuts neither it nor the figures.
+        expect(tile('Ethernet')).toHaveTextContent(/^Ethernet \(Ethernet 3\)KbpsS: 0 R: 8\.0$/);
         expect(tile('Ethernet')).toHaveAttribute('title', 'Ethernet 3 · Realtek Gaming 2.5GbE · Send 0 Kbps · Receive 8.0 Kbps');
     });
 
     it('draws network receive as the filled line and send dashed', async () => {
         render(<ResourceMonitor onClose={() => {}} />);
-        await screen.findByText('S: 0 R: 8.0 Kbps');
+        await screen.findByText('S: 0 R: 8.0');
         const spark = tile('Ethernet').querySelector('svg')!;
         expect(spark.querySelectorAll('.resource-spark-line')).toHaveLength(2);
         expect(spark.querySelector('.resource-spark-line.is-dashed')).not.toBeNull();
@@ -91,12 +135,36 @@ describe('ResourceMonitor', () => {
     });
 
     it('keeps numbers with units left-to-right so an RTL layout cannot reverse them', async () => {
+        performanceResponse = json(performance([turn()]));
+        render(<ResourceMonitor onClose={() => {}} chat={{ sessionId: SESSION, busy: false, context: CONTEXT, contextUnavailable: null }} />);
+        await speed('41');
+        const figures = [...document.querySelectorAll('.resource-value, .resource-detail')];
+        for (const el of figures) expect(el.tagName).toBe('BDI');
+        const ltr = figures.filter((el) => el.getAttribute('dir') === 'ltr').map((el) => el.textContent);
+        expect(ltr).toEqual(expect.arrayContaining(['20%', '4.70 GHz', '45.0/63.6 GB', 'Kbps', 'S: 0 R: 8.0', '41', '18K → 412', '19%', '12K/64K']));
+        // Words follow the language instead, so an Arabic phrase is not laid out left-to-right.
+        const words = figures.filter((el) => el.getAttribute('dir') === 'auto').map((el) => el.textContent);
+        expect(words).toEqual(['Gemma-4-E4B-it-GGUF', 'first word 0.9 s']);
+    });
+
+    it('shows disk read and write rates in one unit, with write dashed', async () => {
+        responses = [json({ ...USAGE, disk: DISK })];
         render(<ResourceMonitor onClose={() => {}} />);
-        await screen.findByText('45.0/63.6 GB');
-        for (const el of document.querySelectorAll('.resource-value, .resource-detail')) {
-            expect(el.tagName).toBe('BDI');
-            expect(el).toHaveAttribute('dir', 'ltr');
-        }
+        await screen.findByText('R: 1.4 W: 0.2');
+        expect(tile('Disk')).toHaveTextContent(/^DiskMB\/sR: 1\.4 W: 0\.2$/);
+        expect(tile('Disk')).toHaveAttribute('title', 'Disk · Read 1.4 MB/s · Write 205 KB/s');
+        expect(tile('Disk').querySelector('.resource-spark-line.is-dashed')).not.toBeNull();
+        // Disk sits between the GPUs and the network, as in Task Manager's list.
+        const labels = [...document.querySelectorAll('.resource-label')].map((el) => el.firstChild?.textContent);
+        expect(labels).toEqual(['CPU', 'Memory', 'GPU', 'NPU', 'Disk', 'Ethernet']);
+    });
+
+    it('says disk activity is unavailable instead of showing zero', async () => {
+        responses = [json({ ...USAGE, disk: null, disk_error: 'This PC reports no disk counters' })];
+        render(<ResourceMonitor onClose={() => {}} />);
+        await screen.findByText('4.70 GHz');
+        expect(tile('Disk')).toHaveTextContent(/^DiskUnavailable$/);
+        expect(tile('Disk')).toHaveAttribute('title', "Disk usage can't be read on this PC: This PC reports no disk counters");
     });
 
     it('numbers several GPUs from 0, like Task Manager', async () => {
@@ -118,7 +186,7 @@ describe('ResourceMonitor', () => {
         await screen.findByText('4.70 GHz');
         expect(screen.queryByText(/Network \d/)).toBeNull();
         expect(screen.getAllByText(/^Network/)).toHaveLength(1);
-        expect(tile('Network')).toHaveTextContent('S: 72.9 R: 154 Kbps');
+        expect(tile('Network')).toHaveTextContent('KbpsS: 72.9 R: 154');
     });
 
     it('still shows one network tile when every adapter is idle', async () => {
@@ -129,7 +197,7 @@ describe('ResourceMonitor', () => {
         responses = [json({ ...USAGE, networks: [idle('en3'), idle('en4')] })];
         render(<ResourceMonitor onClose={() => {}} />);
         await screen.findByText('4.70 GHz');
-        expect(tile('Network')).toHaveTextContent('S: 0 R: 0 Kbps');
+        expect(tile('Network')).toHaveTextContent('KbpsS: 0 R: 0');
         expect(screen.getAllByText(/^Network/)).toHaveLength(1);
     });
 
@@ -231,6 +299,182 @@ describe('ResourceMonitor', () => {
     });
 });
 
+function renderInChat(over: Partial<{ busy: boolean; context: ContextUsage | null; contextUnavailable: string | null }> = {}) {
+    const chat = { sessionId: SESSION, busy: false, context: CONTEXT, contextUnavailable: null, ...over };
+    return render(<ResourceMonitor onClose={() => {}} chat={chat} />);
+}
+
+/** Waits for the Tokens/s tile to show a rate. */
+function speed(rate: string): Promise<HTMLElement> {
+    return screen.findByText(rate, { selector: '.tone-model .resource-value' });
+}
+
+describe('the model tiles', () => {
+    it("shows the model, where it runs, the last answer's speed and tokens, and the context window", async () => {
+        performanceResponse = json(performance([
+            turn({ message_id: 1, generation_tokens_per_second: 44.1, tokens_out: 180, last_prompt_tokens: 5400 }),
+            turn({ message_id: 2 }),
+        ]));
+        renderInChat();
+        await speed('41');
+
+        expect(tile('Model')).toHaveTextContent(/^Model \(Gemma-4-E4B-it-GGUF\)GPUGemma-4-E4B-it-GGUF$/);
+        expect(tile('Model')).toHaveAttribute('title', 'Gemma-4-E4B-it-GGUF · GPU · Metal · 64K context window');
+        expect(tile('Tokens/s')).toHaveTextContent(/^Tokens\/s41first word 0\.9 s$/);
+        expect(tile('Tokens/s')).toHaveAttribute('title', 'Writing at 41 tokens/s · first word 0.9 s · the graph has one point per answer in this chat');
+        expect(tile('Tokens in/out')).toHaveTextContent(/^Tokens in\/out18K → 412$/);
+        expect(tile('Tokens in/out')).toHaveAttribute(
+            'title',
+            'Last answer: 18,120 tokens in, 412 out · 17,480 reused from cache · This chat: 44,520 in, 1,272 out · the graph shows tokens out per answer',
+        );
+        expect(tile('Context')).toHaveTextContent(/^Context19%12K\/64K$/);
+        expect(tile('Context')).toHaveAttribute('title', 'Context window: 12,400 of 65,536 tokens used');
+
+        // After this PC's tiles, in this order.
+        const labels = [...document.querySelectorAll('.resource-label')].map((el) => el.firstChild?.textContent);
+        expect(labels.slice(-4)).toEqual(['Model', 'Tokens/s', 'Tokens in/out', 'Context']);
+    });
+
+    it('graphs one point per answer across the whole box, not one per second', async () => {
+        performanceResponse = json(performance([
+            turn({ generation_tokens_per_second: 25 }), turn({ generation_tokens_per_second: 50 }),
+        ]));
+        renderInChat();
+        await speed('50');
+        const line = tile('Tokens/s').querySelector('.resource-spark-line')!.getAttribute('d')!;
+        // Two answers span the box edge to edge; the 50 tok/s ceiling puts the newest at the top.
+        expect(line).toBe('M0.00 50.00 L100.00 2.00');
+        expect(tile('Model').querySelector('svg.resource-spark')).toBeNull();
+        expect(tile('Model').querySelector('.resource-spark.is-icon')).not.toBeNull();
+    });
+
+    it('leaves an answer with no reported speed out of the graph instead of plotting it as zero', async () => {
+        performanceResponse = json(performance([
+            turn({ generation_tokens_per_second: 25 }),
+            turn({ generation_tokens_per_second: null, tokens_out: null, last_prompt_tokens: null }),
+            turn({ generation_tokens_per_second: 50 }),
+        ]));
+        renderInChat();
+        await speed('50');
+        expect(tile('Tokens/s').querySelector('.resource-spark-line')!.getAttribute('d')).toBe('M0.00 50.00 L100.00 2.00');
+        expect(tile('Tokens in/out').querySelector('.resource-spark-line')!.getAttribute('d')!.split('L')).toHaveLength(2);
+        expect(tile('Context').querySelector('.resource-spark-line')!.getAttribute('d')!.split('L')).toHaveLength(2);
+    });
+
+    it('says why when the model server names no model', async () => {
+        performanceResponse = json(performance([], { model: null, error: 'Lemonade is not running' }));
+        renderInChat({ context: null });
+        await waitFor(() => expect(tile('Model')).toHaveTextContent(/^ModelUnavailable$/));
+        expect(tile('Model')).toHaveAttribute('title', "Model can't be read for this chat: Lemonade is not running");
+    });
+
+    it('says there is no answer yet in a new chat, never 0 tok/s', async () => {
+        performanceResponse = json(performance([]));
+        renderInChat({ context: null });
+        await screen.findByText('No answer yet');
+        expect(tile('Tokens/s')).toHaveTextContent(/^Tokens\/sNo answer yet$/);
+        expect(tile('Tokens/s')).toHaveAttribute('title', 'Speed and tokens appear after the first answer in this chat.');
+        expect(tile('Tokens/s').querySelector('.resource-value')).toBeNull();
+        expect(screen.queryByText('Tokens in/out')).toBeNull();
+        expect(screen.queryByText('Context')).toBeNull();
+        expect(tile('Model')).toHaveTextContent('GPU');
+    });
+
+    it('says a figure is unavailable, with the reason, when the model server reported none', async () => {
+        performanceResponse = json(performance([turn({
+            generation_tokens_per_second: null, tokens_in: null, tokens_out: null,
+            unknown: { generation_tokens_per_second: 'the answer was stopped', tokens: 'usage never came back' },
+        })]));
+        renderInChat();
+        await screen.findByText('12K/64K');
+        expect(tile('Tokens/s')).toHaveTextContent(/^Tokens\/sUnavailable$/);
+        expect(tile('Tokens/s')).toHaveAttribute('title', "Tokens/s can't be read for this chat: the answer was stopped");
+        expect(tile('Tokens in/out')).toHaveTextContent(/^Tokens in\/outUnavailable$/);
+        expect(tile('Tokens in/out')).toHaveAttribute('title', "Tokens in/out can't be read for this chat: usage never came back");
+    });
+
+    it('keeps this PC and says the model is unavailable when its figures cannot be read', async () => {
+        performanceResponse = json({ detail: 'Session not found' }, 404);
+        renderInChat({ context: null, contextUnavailable: 'the model server is not running' });
+        await waitFor(() => expect(tile('Model')).toHaveTextContent(/^ModelUnavailable$/));
+        expect(tile('Model').getAttribute('title')).toMatch(/^Model can't be read for this chat: /);
+        expect(tile('Context')).toHaveTextContent(/^ContextUnavailable$/);
+        expect(tile('Context')).toHaveAttribute('title', "Context can't be read for this chat: the model server is not running");
+        expect(tile('CPU')).toHaveTextContent('20%');
+        expect(screen.queryByRole('status')).toBeNull();
+    });
+
+    it.each([
+        ['a cloud model', { provider: 'fireworks', device: null, loaded: null }, 'Cloud', 'Gemma-4-E4B-it-GGUF'],
+        ['a model on the NPU', { device: 'npu', backend: 'npu' }, 'NPU', 'Gemma-4-E4B-it-GGUF'],
+        // Its name stays on hover; the tile says it is not in memory rather than naming a device.
+        ['a model that is not loaded', { device: null, loaded: false }, null, 'Not loaded'],
+    ])('names where %s runs', async (_, now, where, detail) => {
+        performanceResponse = json(performance([turn()], now));
+        renderInChat();
+        await speed('41');
+        const value = tile('Model').querySelector('.resource-value');
+        if (where) expect(value).toHaveTextContent(where);
+        else expect(value).toBeNull();
+        expect(tile('Model').querySelector('.resource-detail')).toHaveTextContent(detail);
+        expect(tile('Model').getAttribute('title')).toContain('Gemma-4-E4B-it-GGUF');
+    });
+
+    it('reads the figures again when a reply ends, not on a timer', async () => {
+        performanceResponse = json(performance([turn()]));
+        const { rerender } = renderInChat({ busy: true });
+        await speed('41');
+        expect(performanceReads).toBe(1);
+
+        performanceResponse = json(performance([turn(), turn({ message_id: 2, generation_tokens_per_second: 37.6 })]));
+        await new Promise((r) => setTimeout(r, 1200));
+        expect(performanceReads).toBe(1);
+
+        rerender(<ResourceMonitor onClose={() => {}} chat={{ sessionId: SESSION, busy: false, context: CONTEXT, contextUnavailable: null }} />);
+        await speed('38');
+        expect(performanceReads).toBe(2);
+    });
+
+    it('reads <1% for a nearly empty window, never 0%', async () => {
+        performanceResponse = json(performance([]));
+        renderInChat({ context: { window: 65536, used: 300 } as ContextUsage });
+        await screen.findByText('300/64K');
+        expect(tile('Context')).toHaveTextContent(/^Context<1%300\/64K$/);
+    });
+});
+
+describe('tile figures', () => {
+    it('words a disk rate in binary units', () => {
+        expect(diskUnit(0)[1]).toBe('KB/s');
+        expect(diskUnit(1.4 * MIB)[1]).toBe('MB/s');
+        expect(diskUnit(3 * 1024 ** 3)[1]).toBe('GB/s');
+        expect(formatRate(1.4 * MIB, diskUnit(1.4 * MIB))).toBe('1.4');
+    });
+
+    it('shortens token counts as the context panel does', () => {
+        expect(shortTokens(412)).toBe('412');
+        expect(shortTokens(1812)).toBe('1.8K');
+        expect(shortTokens(18120)).toBe('18K');
+        expect(shortTokens(1_200_000)).toBe('1.2M');
+    });
+
+    it('fills rows evenly instead of leaving one tile on its own row', () => {
+        expect(tileLayout(9, 760)).toEqual({ columns: 5, graphs: true }); // five fit: 5 + 4
+        expect(tileLayout(9, 1340)).toEqual({ columns: 5, graphs: true }); // eight fit, but 8 + 1 strands a tile
+        expect(tileLayout(10, 1340)).toEqual({ columns: 5, graphs: true });
+        expect(tileLayout(9, 1500)).toEqual({ columns: 9, graphs: true }); // one row once all nine fit
+        expect(tileLayout(5, 760)).toEqual({ columns: 5, graphs: true });
+    });
+
+    it('drops the graphs rather than stack three rows of them', () => {
+        // Four fit with graphs, so nine tiles would take three rows; without graphs five fit, in two.
+        expect(tileLayout(9, 640)).toEqual({ columns: 5, graphs: false });
+        expect(tileLayout(5, 640)).toEqual({ columns: 3, graphs: true });
+        // A phone fits two either way.
+        expect(tileLayout(10, 300)).toEqual({ columns: 2, graphs: false });
+    });
+});
+
 describe('network rates', () => {
     it('words a rate the way Task Manager does', () => {
         expect(formatRate(0, rateUnit(0))).toBe('0');
@@ -266,6 +510,12 @@ describe('Sparkline', () => {
         const { container } = render(<Sparkline values={[0, 50e3]} max={100e3} />);
         const line = container.querySelector('.resource-spark-line')!.getAttribute('d')!;
         expect(line.endsWith('L100.00 50.00')).toBe(true);
+    });
+
+    it('spreads a short series over the box when told how many points it holds', () => {
+        const { container } = render(<Sparkline values={[0, 50, 100]} slots={3} />);
+        const line = container.querySelector('.resource-spark-line')!.getAttribute('d')!;
+        expect(line).toBe('M0.00 98.00 L50.00 50.00 L100.00 2.00');
     });
 
     it('draws only the grid from a single sample', () => {
