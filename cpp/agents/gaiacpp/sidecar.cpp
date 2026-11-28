@@ -1239,11 +1239,35 @@ private:
         }
     }
 
+    // The tools a chat's agent has, read once from an agent built the way a chat's is. A skill is
+    // listed only when gaiacpp has every tool it needs: the page and the / menu offer what can run.
+    static const std::set<std::string>& chatToolNames() {
+        static const std::set<std::string> names = [] {
+            AgentConfig cfg;
+            cfg.silentMode = true;
+            GaiaAgent::Options o;
+            o.skills = false;
+            o.memoryPath = ":memory:";
+            GaiaAgent probe(cfg, o);
+            std::set<std::string> found;
+            for (const auto& [name, info] : probe.tools().allTools()) found.insert(name);
+            return found;
+        }();
+        return names;
+    }
+
     void skillsList(httplib::Response& res) {
         try {
             SkillLibrary lib(gaiacppSkillRoots());
-            json skills = json::array();
+            const std::set<std::string>& tools = chatToolNames();
+            lib.setToolView(GaiaAgent::skillToolAliases(), [&tools](const std::string& name) { return tools.count(name) > 0; });
+            json skills = json::array(), unavailable = json::array();
             for (const auto& [name, s] : lib.skills()) {
+                const std::vector<std::string> missing = lib.missingTools(s);
+                if (!missing.empty()) {
+                    unavailable.push_back({{"name", s.name}, {"missing_tools", missing}});
+                    continue;
+                }
                 skills.push_back({{"name", s.name}, {"description", s.description},
                                   {"version", s.version ? json(*s.version) : json(nullptr)},
                                   {"tier", s.securityTier()}, {"tools", s.toolNames()}, {"path", s.root},
@@ -1254,7 +1278,7 @@ private:
                 const size_t sep = f.find(": ");
                 invalid[f.substr(0, sep)] = sep == std::string::npos ? "" : f.substr(sep + 2);
             }
-            sendJson(res, 200, {{"skills", skills}, {"invalid", invalid}});
+            sendJson(res, 200, {{"skills", skills}, {"invalid", invalid}, {"unavailable", unavailable}});
         } catch (const std::exception& e) {
             sendDetail(res, 500, std::string("Failed to list skills: ") + e.what());
         }

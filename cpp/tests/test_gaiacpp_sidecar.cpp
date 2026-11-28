@@ -523,6 +523,34 @@ TEST_F(GaiacppSidecar, HealthAndVersionNeedNoTokenButStillCheckHostAndOrigin) {
     EXPECT_EQ(r->status, 403);
 }
 
+// The Skills page and the / menu are fed from this list, so it holds only what gaiacpp can run.
+TEST_F(GaiacppSidecar, TheSkillsListLeavesOutASkillWhoseToolsAreMissing) {
+    const auto skill = [this](const std::string& name, const std::string& tool) {
+        const fs::path dir = root_ / "home" / "skills" / name;
+        fs::create_directories(dir);
+        std::ofstream(dir / "SKILL.md", std::ios::binary)
+            << "---\nname: " << name << "\ndescription: A test skill that needs " << tool
+            << ".\nmetadata:\n  gaia:\n    tools_required:\n      - " << tool << "\n---\n\n# " << name << "\n\nDo the thing.\n";
+    };
+    skill("reads-files", "read_file");            // the Python name of a tool gaiacpp has
+    skill("flies-drones", "launch_the_drone");    // a tool nobody has
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    auto r = client().Get("/v1/gaia/skills", {{"Authorization", std::string("Bearer ") + kToken}});
+    ASSERT_TRUE(r);
+    ASSERT_EQ(r->status, 200) << r->body;
+    const json body = json::parse(r->body);
+    std::set<std::string> listed, held;
+    for (const auto& s : body["skills"]) listed.insert(s["name"].get<std::string>());
+    for (const auto& s : body["unavailable"]) held.insert(s["name"].get<std::string>());
+    EXPECT_EQ(listed.count("reads-files"), 1u) << r->body.substr(0, 600);
+    EXPECT_EQ(listed.count("flies-drones"), 0u) << "a skill that can't run was offered";
+    ASSERT_EQ(held.count("flies-drones"), 1u) << r->body.substr(0, 600);
+    for (const auto& s : body["unavailable"]) {
+        if (s["name"] == "flies-drones") EXPECT_EQ(s["missing_tools"], json::array({"launch_the_drone"}));
+    }
+}
+
 TEST_F(GaiacppSidecar, TokenFileIsReadAndTheKeychainSecretFileIsRemoved) {
     const fs::path tokenFile = root_ / "sidecar.token";
     const fs::path secretFile = root_ / "keychain.secret";
