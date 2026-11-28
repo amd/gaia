@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Developer host gates and real permission UI behavior, without model inference."""
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -322,6 +323,99 @@ def test_a_chat_rebuilds_its_agent_when_the_switch_moves(monkeypatch, tmp_path):
     finally:
         _TOOL_REGISTRY.clear()
         _TOOL_REGISTRY.update(saved)
+
+
+def _wait_for(host, fix_id):
+    for thread in threading.enumerate():
+        if thread.name == f"gaia-fix-{fix_id}":
+            thread.join(timeout=10)
+    return call("gaia_fix_status", fix_id=fix_id)
+
+
+def test_a_fix_starts_only_after_approval_and_reports_its_result(
+    registered, monkeypatch
+):
+    from gaia.engineering import coder
+
+    host, _service, console = registered
+    seen = []
+    result = coder.FixResult(
+        worktree="/w/fix-1",
+        branch="gaia/fix-1",
+        base_commit="a" * 40,
+        coder="gaia",
+        model=DEVELOPER_MODEL,
+        exit_code=0,
+        changed_files=["src/x.py"],
+        answer="Fixed it.",
+    )
+
+    def fake_fix(problem, *, coder):
+        seen.append((problem, coder))
+        return result
+
+    monkeypatch.setattr(coder, "start_fix", fake_fix)
+
+    started = call("start_gaia_fix", problem="The chip is clipped in Arabic.")
+    assert started["status"] == "running"
+    (asked_name, asked_args), _ = console.confirm_tool_execution.call_args
+    assert asked_name == "start_gaia_fix"
+    assert asked_args["problem"] == "The chip is clipped in Arabic."
+    assert asked_args["coder"] == "gaia"
+
+    done = _wait_for(host, started["fix_id"])
+    assert seen == [("The chip is clipped in Arabic.", "gaia")]
+    assert done["status"] == "finished"
+    assert (done["worktree"], done["branch"]) == ("/w/fix-1", "gaia/fix-1")
+    assert done["changed_files"] == ["src/x.py"]
+    assert "GAIA applied nothing to the copy you are running" in done["summary"]
+    listed = call("gaia_fix_status")["fixes"]
+    assert [f["fix_id"] for f in listed] == [started["fix_id"]]
+
+
+def test_a_declined_fix_never_starts(registered, monkeypatch):
+    from gaia.engineering import coder
+
+    _host, _service, console = registered
+    console.confirm_tool_execution.return_value = False
+    monkeypatch.setattr(coder, "start_fix", lambda *a, **k: pytest.fail("started"))
+    assert call("start_gaia_fix", problem="x is wrong")["status"] == "denied"
+    assert call("gaia_fix_status")["fixes"] == []
+
+
+def test_a_fix_that_cannot_run_is_reported_as_failed_with_the_reason(
+    registered, monkeypatch
+):
+    from gaia.engineering import coder
+
+    host, _service, _console = registered
+
+    error = coder.CoderError("This GAIA is an installed build")
+
+    def refuse(problem, *, coder):
+        raise error
+
+    monkeypatch.setattr(coder, "start_fix", refuse)
+    started = call("start_gaia_fix", problem="x is wrong")
+    done = _wait_for(host, started["fix_id"])
+    assert done["status"] == "failed"
+    assert "installed build" in done["error"]
+
+
+def test_fix_tools_refuse_bad_input_and_another_model(registered):
+    host, _service, console = registered
+    assert (
+        "coder must be one of"
+        in call("start_gaia_fix", problem="x", coder="cursor")["error"]
+    )
+    assert call("start_gaia_fix", problem="  ")["error"] == "problem is empty"
+    assert "No fix nope" in call("gaia_fix_status", fix_id="nope")["error"]
+    console.confirm_tool_execution.assert_not_called()
+    host.model_id = "Gemma-4-E4B-it-GGUF"
+    with pytest.raises(PermissionError, match="runs only on DeepSeek on Fireworks"):
+        call("start_gaia_fix", problem="x is wrong")
+    with pytest.raises(PermissionError):
+        call("gaia_fix_status")
 
 
 def test_explicit_tool_registry_never_touches_global():

@@ -37,6 +37,7 @@ the running app a moment later. Using GAIA and improving GAIA become one loop.
 | Agent UI | **Settings → Developer**: the switch, an info bubble that says what it does, and what holds it back (the chat model, or Fast and light) with a button to the fix. Saving stops the idle agent, so the next message picks it up. |
 | Terminal UI | `/developer`: the same switch and explanation, and this launch's diagnostics, trace and control API. A change applies when GAIA is restarted. |
 | `gaia engineering fix` | The fix loop's core, from the command line: a worktree cut from the running commit and one headless coding run in it, by GAIA on DeepSeek or by `claude -p` (`--coder claude-code`). Nothing is applied to the running GAIA; the coder is told, not forced, to stay in the worktree. |
+| Fix from a chat | In a developer-mode chat, "fix that" calls `start_gaia_fix`: GAIA shows the problem statement, asks for approval, runs the coder in the background and reports the worktree and the files changed through `gaia_fix_status`. |
 | Moved | Dynamic tools and MCP server status moved from Advanced to Developer. Logs, the model server and the custom model ID stay under Advanced: users are sent there by error messages and the troubleshooting guide. |
 
 The gate is a model, not a provider key check, because developer mode is coding
