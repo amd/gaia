@@ -20,6 +20,7 @@ import json
 import math
 import os
 import queue
+import re
 import shutil
 import struct
 import subprocess
@@ -636,14 +637,15 @@ def _snapshot_bytes(snapshot: Path, variant: str = "") -> Optional[int]:
     manifest = snapshot / ".download_manifest.json"
     if not manifest.is_file():
         partial = sum(p.stat().st_size for p in snapshot.rglob("*.partial"))
-        tag = variant.lower()
+        # The whole tag: Q4_0 must not count a Q4_0_4_4 file.
+        tag = re.compile(rf"(?:^|[-.]){re.escape(variant.lower())}(?=[-.])")
         whole = (
             sum(
                 p.stat().st_size
                 for p in snapshot.iterdir()
-                if p.is_file() and p.suffix == ".gguf" and tag in p.name.lower()
+                if p.is_file() and p.suffix == ".gguf" and tag.search(p.name.lower())
             )
-            if tag
+            if variant
             else 0
         )
         return partial + whole
