@@ -202,7 +202,7 @@ What the user removes is removed here too:
 - **A deleted chat.** The Agent UI appends the chat's id to `conversations-cpp.deleted` beside the store; the store applies that list before every read or write, so it works when `gaiacpp` was not running at the time. A turn of that chat still finishing is not kept. If the list can't be written, the app does not delete the chat and says why.
 - **A cleared conversation** in the terminal UI (`/clear`): its messages are removed and the next message starts a new one.
 - **A forgotten memory** (`forget`, or a delete on the Memory page): messages that repeat that fact are removed, so a search can't hand it back. The Python agent's rule decides: words are compared by a four-letter stem ("prefers themes" meets "prefer a theme"), numbers and names like `C++` whole, and a message counts when it holds three quarters of the fact's words and at least two of them.
-- **Everything.** `gaiacpp --forget-conversations` erases every kept message and exits. **Erase everything** on the app's Memory page (shown with the Python agent selected) queues the same for this store.
+- **Everything.** `gaiacpp --forget-conversations` erases every kept message and exits. **Delete all memories** on the app's Memory page (shown with the Python agent selected) queues the same for this store.
 
 Removed text is overwritten in the file, not left in free pages: the store opens with SQLite's `secure_delete` on, and after a delete it rewrites the search index and empties the journal. A chat started in the terminal has no entry in the app to delete, so `/clear` and `--forget-conversations` are how its messages are removed.
 
