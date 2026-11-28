@@ -27,7 +27,6 @@ import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
 import type { Message, AgentStep, RenderCardData } from '../types';
 import { TurnChanges } from './TurnChanges';
-import { ranChangingTool } from '../hooks/useSessionProgram';
 import { ReadAloudButton, ReadAloudError, ReadAloudNote } from './ReadAloudButton';
 import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from './TroubleshootingReport';
 import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
@@ -981,8 +980,6 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         <TurnChanges
                             sessionId={message.session_id}
                             messageId={message.id}
-                            ranChangingTool={ranChangingTool(agentSteps)}
-                            agentProgram={message.agentProgram}
                         />
                     )}
                     {message.role === 'assistant' && <ReadAloudNote messageId={readAloudId} />}
