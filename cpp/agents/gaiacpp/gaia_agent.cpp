@@ -25,6 +25,11 @@
 #include <gaia/workspace.h>
 
 #include "bash_tools.h"
+#include "embedded_skills.h"
+#include "file_extras.h"
+#include "wait_tool.h"
+#include "python_tool.h"
+#include "scratchpad_tools.h"
 
 namespace gaia {
 
@@ -32,10 +37,216 @@ namespace fs = std::filesystem;
 
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
 
+void GaiaAgent::setTurnRecorder(std::shared_ptr<TurnRecorder> recorder) {
+    std::lock_guard<std::mutex> lock(recorderMu_);
+    recorder_ = std::move(recorder);
+}
+
+std::shared_ptr<TurnRecorder> GaiaAgent::turnRecorder() const {
+    std::lock_guard<std::mutex> lock(recorderMu_);
+    return recorder_;
+}
+
+FileIOTools::BeforeChange GaiaAgent::recordingChange(const char* recordedAs) {
+    const std::string name = recordedAs;
+    // Called once the tool's own checks passed, so a refused write leaves no copy of the file behind.
+    // A throw is the tool's error: no copy, no change.
+    return [this, name](const std::string& path) {
+        if (const auto recorder = turnRecorder()) recorder->beforeChange(path, name);
+    };
+}
+
+// Undo can't see what an MCP server changes, so the turn's record says one ran.
+void GaiaAgent::onMcpToolMayChange(const std::string& server, const std::string& tool) {
+    if (const auto recorder = turnRecorder()) recorder->noteUntracked("mcp", server + ": " + tool);
+}
+
+ToolInfo GaiaAgent::notingUntracked(ToolInfo tool, const char* kind, const char* detailArg,
+                                    std::function<bool(const json&)> readOnly) {
+    ToolCallback run = std::move(tool.callback);
+    const std::string noted = kind, arg = detailArg;
+    tool.callback = [this, run, noted, arg, readOnly](const json& args) -> json {
+        if (const auto recorder = turnRecorder(); recorder && !(readOnly && readOnly(args))) {
+            std::string detail = args.contains(arg) && args[arg].is_string() ? args[arg].get<std::string>() : "";
+            if (detail.empty() && args.contains("path") && args["path"].is_string()) detail = args["path"].get<std::string>();
+            try {
+                recorder->noteUntracked(noted, detail);
+            } catch (const std::exception& e) {
+                return json{{"status", "error"},
+                            {"error", std::string("Could not save the undo record, so nothing was run: ") + e.what()}};
+            }
+        }
+        return run(args);
+    };
+    return tool;
+}
+
+void GaiaAgent::setUserQuestionPrompt(std::function<UserAnswer(const UserQuestion&)> ask) {
+    askUser_ = std::move(ask);
+}
+
+ToolInfo GaiaAgent::requestUserInputTool() {
+    ToolInfo info;
+    info.name = "request_user_input";
+    info.description =
+        "Ask the user a question and wait for their answer. Use it when the work needs a choice only they can "
+        "make. The result is their answer, or text starting with \"__NO_RESPONSE__\" when they did not answer. "
+        "Silence is not an answer: then change nothing on an assumption, and say in your reply that you are "
+        "waiting on them or what you assumed.";
+    info.parameters = {
+        {"message", ToolParamType::STRING, true, "The question to put to the user."},
+        {"choices", ToolParamType::ARRAY, false, "Optional answers to offer as buttons."},
+        {"default_if_no_response", ToolParamType::STRING, false,
+         "The choice you would pick if nobody answers. It is never returned as the user's answer."},
+        {"timeout_seconds", ToolParamType::INTEGER, false, "How long to wait (10 to 600, default 300)."},
+    };
+    info.policy = ToolPolicy::ALLOW;
+    info.callback = [this](const json& args) -> json {
+        UserQuestion question;
+        question.message = args.contains("message") && args["message"].is_string() ? args["message"].get<std::string>() : "";
+        if (question.message.find_first_not_of(" \t\r\n") == std::string::npos) {
+            return json{{"status", "error"}, {"error", "message is required: the question to ask the user."}};
+        }
+        if (args.contains("choices") && args["choices"].is_array()) {
+            for (const auto& choice : args["choices"]) {
+                if (choice.is_string() && !choice.get<std::string>().empty()) question.choices.push_back(choice.get<std::string>());
+            }
+        }
+        if (args.contains("timeout_seconds") && args["timeout_seconds"].is_number_integer()) {
+            question.timeoutSeconds = static_cast<int>(std::clamp<long long>(args["timeout_seconds"].get<long long>(), 10, 600));
+        }
+        const std::string fallback = args.contains("default_if_no_response") && args["default_if_no_response"].is_string()
+                                         ? args["default_if_no_response"].get<std::string>()
+                                         : std::string();
+        const UserAnswer answer = askUser_ ? askUser_(question) : UserAnswer{};
+        if (answer.kind == UserAnswer::Kind::Answered) {
+            unansweredQuestion_ = false;
+            return json{{"status", "success"}, {"answer", answer.text}};
+        }
+        unansweredQuestion_ = true;
+        // The Python agent's wording: a default is the model's guess, never the user's choice.
+        if (answer.kind == UserAnswer::Kind::NoChannel) {
+            return json{{"status", "no_response"},
+                        {"answer", "__NO_RESPONSE__ The user cannot answer a question mid-run here, so nothing was "
+                                   "chosen; do not act on a default. End your turn by asking the question in your "
+                                   "reply, with what they need to decide (such as the list); their next message is "
+                                   "the answer."}};
+        }
+        std::string text = "__NO_RESPONSE__ The user did not answer within " + std::to_string(question.timeoutSeconds) +
+                           " seconds, so you have no answer from them. ";
+        if (!fallback.empty()) {
+            text += "Your default was \"" + fallback + "\". You may go on with it only for steps that change nothing, "
+                    "and your reply must say you assumed it because they did not answer. ";
+        }
+        text += "Do not create, change, move or delete anything on that assumption: any such step now needs the "
+                "user's approval, even with Full access on. If the work needs their choice, stop and end your "
+                "reply with the question.";
+        return json{{"status", "no_response"}, {"answer", text}};
+    };
+    return info;
+}
+
+std::optional<GaiaAgent::SkillCommand> GaiaAgent::parseSkillCommand(const std::string& text) {
+    // Notes a host puts before what the user typed: one bracketed line each, a blank line after.
+    std::size_t at = 0;
+    while (at < text.size() && text[at] == '[') {
+        const std::size_t close = text.find("]\n\n", at);
+        if (close == std::string::npos || text.find('\n', at) < close) break;
+        at = close + 3;
+    }
+    if (at >= text.size() || text[at] != '/') return std::nullopt;
+    std::size_t end = at + 1;
+    const auto wordChar = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+    while (end < text.size() && (wordChar(text[end]) || text[end] == '-')) ++end;
+    const std::string name = text.substr(at + 1, end - at - 1);
+    // A skill name: words of letters and digits joined by single hyphens. /etc/hosts and /tmp/x.txt never match.
+    if (name.empty() || name.front() == '-' || name.back() == '-' || name.find("--") != std::string::npos) {
+        return std::nullopt;
+    }
+    if (end < text.size() && text[end] != ' ' && text[end] != '\t' && text[end] != '\n') return std::nullopt;
+    std::string request = text.substr(end);
+    const auto first = request.find_first_not_of(" \t\r\n");
+    request = first == std::string::npos ? "" : request.substr(first, request.find_last_not_of(" \t\r\n") - first + 1);
+    return SkillCommand{name, request, text.substr(0, at)};
+}
+
+std::optional<std::string> GaiaAgent::rewriteUserInput(const std::string& typed) {
+    if (!skills_) return std::nullopt;
+    const std::optional<SkillCommand> command = parseSkillCommand(typed);
+    if (!command) return std::nullopt;
+    const auto found = skills_->skills().find(command->name);
+    if (found == skills_->skills().end()) return std::nullopt;  // not a skill: the text goes as typed
+    const std::string& name = command->name;
+
+    std::string refusal;
+    const bool mayLoad = toolRegistry().hasTool("load_skill") && toolRegistry().isEnabled("load_skill");
+    const std::vector<std::string> missing = skills_->missingTools(found->second);
+    if (!mayLoad) {
+        refusal = "skills are turned off for this run.";
+    } else if (!missing.empty()) {
+        refusal = "it needs tools this agent doesn't have (" + json(missing).dump() + ").";
+    } else {
+        try {
+            if (!skills_->loadSkill(name)) refusal = "it is no longer installed.";
+        } catch (const std::exception& e) {
+            refusal = e.what();
+        }
+    }
+    if (!refusal.empty()) {
+        return command->lead + "[GAIA: the user typed /" + name + " to run the " + name +
+               " skill, but it could not be turned on: " + refusal +
+               " Tell the user that, with what to do about it. Do not attempt their request without the skill.]" +
+               (command->request.empty() ? "" : "\n\nTheir request was: " + command->request);
+    }
+    rebuildSystemPrompt();  // the loaded skill's instructions are part of it now
+    return command->lead + "[GAIA: the user typed /" + name + " to run the " + name +
+           " skill. It is loaded and its instructions are in your system prompt. Follow them for this request. "
+           "Paths in those instructions are relative to " + found->second.directory() + ".]\n\n" +
+           (command->request.empty() ? "No request was typed after the command. Start the skill; if it needs "
+                                       "something from the user first, ask for it."
+                                     : command->request);
+}
+
+json GaiaAgent::skillCommands() const {
+    json out = json::array();
+    if (!skills_) return out;
+    for (const auto& [name, skill] : skills_->skills()) {
+        // Only what typing /<name> can really run.
+        if (skill.root == "claude-project" || skill.root == "claude-import") continue;
+        if (!skills_->missingTools(skill).empty()) continue;
+        out.push_back({{"name", name}, {"description", skill.description}});
+    }
+    return out;
+}
+
+const std::map<std::string, std::string>& GaiaAgent::skillToolAliases() {
+    // The Python agent's name for a tool -> this agent's. Skills are written
+    // with the Python names; src/gaia/ui/sidecar/native_tools.py holds the
+    // same pairs the other way round for the Agent UI.
+    static const std::map<std::string, std::string> aliases = {
+        {"read_file", "file_read"},
+        {"write_file", "file_write"},
+        {"edit_file", "file_edit"},
+        {"search_file", "file_search"},
+        {"search_file_content", "file_search"},
+        {"find_files", "file_search"},
+        {"run_shell_command", "bash_execute"},
+        {"execute_python_file", "run_python"},
+        {"fetch_page", "web_fetch"},
+        {"transcribe_media", "transcribe_audio"},
+        {"search_code_index", "search_code"},
+    };
+    return aliases;
+}
+
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
     if (options_.skills) {
-        skills_ = std::make_unique<SkillLibrary>();
+        skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
+        // Asked each time, so a tool withheld for this turn hides the skills that need it.
+        skills_->setToolView(skillToolAliases(), [this](const std::string& name) {
+            return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name);
+        });
         setSkillLoader(skills_.get());
     }
     if (options_.memory) {
@@ -76,17 +287,24 @@ void GaiaAgent::registerTools() {
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
     std::function<std::string()> shellFolder;
+    // A shell command that only reads leaves the turn's undo record complete.
+    const auto onlyReads = [](const json& args) {
+        return isReadOnlyShellCommand(args.value("command", ""), !BashTools::detectShell().empty());
+    };
     if (options_.fullAccess) {
-        FileIOTools::registerAll(toolRegistry());
+        toolRegistry().registerTool(FileIOTools::fileRead());
+        toolRegistry().registerTool(FileIOTools::fileWrite(recordingChange("write_file")));
+        toolRegistry().registerTool(FileIOTools::fileEdit(recordingChange("edit_file")));
+        toolRegistry().registerTool(FileIOTools::fileSearch());
         GitTools::registerAll(toolRegistry());
-        toolRegistry().registerTool(BashTools::bashExecute(options_.shell));
+        toolRegistry().registerTool(notingUntracked(BashTools::bashExecute(options_.shell), "shell", "command", onlyReads));
         toolRegistry().registerTool(BashTools::envInspect());
     } else {
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
         auto& reg = toolRegistry();
         reg.registerTool(Workspace::confine(FileIOTools::fileRead(), ws, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
+        reg.registerTool(Workspace::confine(FileIOTools::fileWrite(recordingChange("write_file")), ws, {"path"}));
+        reg.registerTool(Workspace::confine(FileIOTools::fileEdit(recordingChange("edit_file")), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileSearch(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitStatus(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitDiff(), ws, {"path"}));
@@ -121,7 +339,8 @@ void GaiaAgent::registerTools() {
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
         const auto proven = [check = readStaysInside](const json& args) { return check(args.value("command", "")); };
-        ToolInfo sh = Workspace::confineShell(BashTools::bashExecute(options_.shell), ws, "command",
+        ToolInfo sh = Workspace::confineShell(notingUntracked(BashTools::bashExecute(options_.shell), "shell", "command", onlyReads),
+                                              ws, "command",
                                               !BashTools::detectShell().empty(), proven, shellFolder);
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
@@ -142,6 +361,46 @@ void GaiaAgent::registerTools() {
         reg.registerTool(BashTools::envInspect());
     }
     workspace_ = ws;
+    {
+        auto& reg = toolRegistry();
+        const std::shared_ptr<ShellSession> shell = options_.shell;
+        const auto shellCwd = [shell] { return (shell ? *shell : BashTools::defaultSession()).cwd(); };
+        ToolInfo list = listFilesTool();
+        ToolInfo fileInfo = getFileInfoTool(FileIOTools::fileRead().callback);
+        if (ws) {
+            list = Workspace::confine(std::move(list), ws, {"path"});
+            fileInfo = Workspace::confine(std::move(fileInfo), ws, {"file_path"});
+        }
+        // "Here" is the shell's folder, named so the folder check sees it.
+        ToolCallback listIn = std::move(list.callback);
+        list.callback = [listIn, shellCwd](const json& args) -> json {
+            json named = args.is_object() ? args : json::object();
+            if (!named.contains("path") || !named["path"].is_string() || named["path"].get<std::string>().empty()) {
+                named["path"] = shellCwd();
+            }
+            return listIn(named);
+        };
+        reg.registerTool(std::move(list));
+        reg.registerTool(std::move(fileInfo));
+
+        // Python is code GAIA can't read ahead of the run: the user approves each one, and the
+        // internet and web switches judge the script as they judge a shell command.
+        PythonToolHooks python;
+        python.runShell = BashTools::bashExecute(shell).callback;
+        python.cwd = shellCwd;
+        python.snippetDir = [] {
+            const std::string home = gaiaHome();
+            return home.empty() ? std::string() : (fs::u8path(home) / "cache" / "gaiacpp-python").u8string();
+        };
+        if (ws) python.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
+        python.refusal = [this](const std::string& command) -> std::string {
+            ToolInfo asShell;
+            asShell.name = "bash_execute";
+            const std::optional<json> refused = switchRefusal(asShell, json{{"command", command}});
+            return refused ? refused->value("error", "") : std::string();
+        };
+        reg.registerTool(notingUntracked(runPythonTool(std::move(python)), "run_python", "code"));
+    }
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_);
     if (docs_) {
@@ -153,7 +412,12 @@ void GaiaAgent::registerTools() {
         skills_->registerTools(toolRegistry());
         skillToolsRegistered_ = true;
     }
+    // The hub is on the internet: with web tools off there is nothing to search or install from.
+    if (skills_ && options_.webTools) skills_->registerHubTools(toolRegistry());
     if (memory_) memory_->registerTools(toolRegistry());
+    registerScratchpadTools(toolRegistry(), "", [this] { return isCancelled(); });
+    toolRegistry().registerTool(requestUserInputTool());
+    toolRegistry().registerTool(sleepTool([this] { return isCancelled(); }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
@@ -361,6 +625,13 @@ void GaiaAgent::registerTools() {
                          [ws](const std::string& p) { return ws->checkPath(p); })
                    : std::function<std::string(const std::string&)>()));
         }
+        // Both save a .png where the model says, and can replace one: the turn's record says so.
+        for (const char* name : {"generate_image", "take_screenshot"}) {
+            if (!toolRegistry().hasTool(name)) continue;
+            ToolInfo saving = toolRegistry().allTools().at(name);
+            toolRegistry().removeTool(name);
+            toolRegistry().registerTool(notingUntracked(std::move(saving), name, "output_path"));
+        }
     }
 }
 
@@ -466,6 +737,10 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     if (options_.internetOff && options_.internetOff->load()) {
         const std::string why = internetRefusal(tool, args, shellEnv, shellDir);
         if (!why.empty()) return refuse(why);
+        if (tool.name == "search_skill_hub" || tool.name == "install_skill") {
+            return refuse("The internet is off for this chat, so GAIA didn't reach the skill hub. Turn the "
+                          "internet on to search for or install skills.");
+        }
     }
     if (options_.webOff) {
         const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir);
@@ -663,6 +938,7 @@ std::string GaiaAgent::textSizeOf(const fs::path& dir) {
 }
 
 void GaiaAgent::onTurnStart() {
+    unansweredQuestion_ = false;  // a new message from the user is their answer
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
@@ -830,7 +1106,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         "meaning or keywords. Honors .gitignore and skips dependency and build folders.";
     index.parameters = {{"path", ToolParamType::STRING, false, "Project folder."}};
     index.policy = ToolPolicy::ALLOW;
-    index.callback = [this, ws](const json& a) -> json {
+    const auto indexFolder = [this, ws](const json& a) -> json {
         std::error_code ec;
         const std::string root = a.value("path", fs::current_path(ec).u8string());
         if (ws) {
@@ -846,20 +1122,45 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         if (!failed.empty()) out["failed"] = failed;
         return out;
     };
+    index.callback = indexFolder;
     toolRegistry().registerTool(std::move(index));
 
     ToolInfo search;
     search.name = "search_code";
     search.description =
         "Find code that matches a description or identifiers (e.g. 'where are retries "
-        "configured'). Returns file paths and snippets. Index the codebase first.";
+        "configured'). Returns file paths and snippets. With no index yet, the first search indexes "
+        "the working folder when it is a project; call index_codebase for any other folder.";
     search.parameters = {{"query", ToolParamType::STRING, true, "What to find."},
                          {"top_k", ToolParamType::INTEGER, false, "Snippets (default 8, max 25)."},
                          {"file", ToolParamType::STRING, false, "Only files whose path contains this."}};
     search.policy = ToolPolicy::ALLOW;
-    search.callback = [this](const json& a) -> json {
+    // The folder a first search found nothing to index in, so later searches don't walk it again.
+    const auto emptyAt = std::make_shared<std::string>();
+    search.callback = [this, indexFolder, emptyAt](const json& a) -> json {
+        json built;
         if (code_->files().empty()) {
-            return {{"status", "error"}, {"error", "The codebase isn't indexed yet. Call index_codebase first."}};
+            // The first search builds the index, as the Python agent's does, but only for a folder
+            // that is a project: a home folder would take minutes and index everything in it.
+            std::error_code ec;
+            const fs::path here = fs::current_path(ec);
+            static const char* const kProjectMarks[] = {".git",       "pyproject.toml", "setup.py",  "package.json",
+                                                        "Cargo.toml", "go.mod",         "pom.xml",   "build.gradle",
+                                                        "CMakeLists.txt", "Makefile",   "Gemfile",   "composer.json"};
+            bool project = false;
+            for (const char* mark : kProjectMarks) project = project || fs::exists(here / mark, ec);
+            if (ec || !project || here.u8string() == *emptyAt) {
+                return {{"status", "error"},
+                        {"error", "The codebase isn't indexed yet, and the working folder doesn't look like a project "
+                                  "to index on its own. Call index_codebase with the project's folder."}};
+            }
+            built = indexFolder(json::object());
+            if (built.value("status", "") != "success") {
+                *emptyAt = here.u8string();
+                built["error"] = "Could not index the working folder to search it: " + built.value("error", "unknown error") +
+                                 ". Call index_codebase with the project's folder.";
+                return built;
+            }
         }
         const size_t k = static_cast<size_t>(std::clamp<long long>(a.value("top_k", 8LL), 1, 25));
         json results = json::array();
@@ -870,7 +1171,9 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Code search failed: ") + e.what()}};
         }
-        return {{"status", "success"}, {"results", results}};
+        json out = {{"status", "success"}, {"results", results}};
+        if (built.is_object()) out["indexed"] = {{"files", built["files"]}, {"chunks", built["chunks"]}};
+        return out;
     };
     toolRegistry().registerTool(std::move(search));
 }

@@ -127,6 +127,8 @@ const std::vector<std::string>& compactWithheldTools() {
         "index_codebase", "search_code",                  // grep and file_search find code
         "update_memory", "forget",                        // remember and recall stay
         "env_inspect",                                    // the prompt names the shell and Python
+        "search_skill_hub", "install_skill", "remove_skill",  // as the Python agent's compact tier
+        "create_table", "insert_data", "query_data", "list_tables", "drop_table",  // the scratchpad, likewise
     };
     return kWithheld;
 }

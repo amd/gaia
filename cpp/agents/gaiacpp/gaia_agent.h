@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -15,6 +16,7 @@
 
 #include <gaia/agent.h>
 #include <gaia/document_index.h>
+#include <gaia/file_tools.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/process.h>
@@ -22,6 +24,8 @@
 #include <gaia/skill_library.h>
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
+
+#include "turn_changes.h"
 
 #include <atomic>
 #include <filesystem>
@@ -65,10 +69,51 @@ public:
         int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
     };
 
+    /// `/name request` as typed, with any host notes that came before it.
+    struct SkillCommand {
+        std::string name;
+        std::string request;
+        std::string lead;
+    };
+    /// The skill command `text` starts with, by shape alone; whether `name` is an installed
+    /// skill is the caller's question.
+    static std::optional<SkillCommand> parseSkillCommand(const std::string& text);
+
+    /// The skills typing `/<name>` can run now: [{"name", "description"}].
+    json skillCommands() const;
+
+    /// The Python agent's tool names, mapped to this agent's name for the same
+    /// tool. Skills are written with the Python names.
+    static const std::map<std::string, std::string>& skillToolAliases();
+
     /// Have a host ask the user before a tool is refused a path outside the
     /// folders: `ask` returns true to let that path in for the agent's lifetime.
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
+
+    /// Record the files this turn changes, so a host can undo it; nullptr once the turn is over.
+    /// While set, a file is copied before file_write or file_edit touches it (and left alone if the
+    /// copy fails), and a shell command or Python run that may write is noted as work the record
+    /// can't list.
+    void setTurnRecorder(std::shared_ptr<TurnRecorder> recorder);
+
+    /// A question the agent puts to the user mid-turn, and what came back.
+    struct UserQuestion {
+        std::string message;
+        std::vector<std::string> choices;  // offered answers; free text is always allowed too
+        int timeoutSeconds = 300;
+    };
+    struct UserAnswer {
+        enum class Kind { Answered, NoAnswer, NoChannel } kind = Kind::NoChannel;
+        std::string text;  // the answer, when Answered
+    };
+    /// Have a host show the user the agent's question and wait for the answer. Never set,
+    /// request_user_input tells the model to ask in its reply instead.
+    void setUserQuestionPrompt(std::function<UserAnswer(const UserQuestion&)> ask);
+
+    /// A question this turn got no answer. Until the next turn, a change must not ride on the
+    /// model's guess at it: a host that pre-approves tools asks a person for those calls.
+    bool hasUnansweredQuestion() const { return unansweredQuestion_.load(); }
 
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
@@ -99,6 +144,7 @@ protected:
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void onTurnStart() override;
+    std::optional<std::string> rewriteUserInput(const std::string& typed) override;
 
     UsageStats sideUsage() const override;
 
@@ -269,6 +315,18 @@ private:
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::unique_ptr<SkillLibrary> skills_;
+    std::function<UserAnswer(const UserQuestion&)> askUser_;
+    mutable std::mutex recorderMu_;
+    std::shared_ptr<TurnRecorder> recorder_;
+    std::shared_ptr<TurnRecorder> turnRecorder() const;
+    void onMcpToolMayChange(const std::string& server, const std::string& tool) override;
+    // `tool` with the turn's record kept: the file is copied before the change, under the name `recordedAs`.
+    FileIOTools::BeforeChange recordingChange(const char* recordedAs);
+    // `tool` noting each run that may write as work the record can't list.
+    ToolInfo notingUntracked(ToolInfo tool, const char* kind, const char* detailArg,
+                             std::function<bool(const json&)> readOnly = {});
+    std::atomic<bool> unansweredQuestion_{false};
+    ToolInfo requestUserInputTool();
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;
     std::unique_ptr<DocumentIndex> docs_;

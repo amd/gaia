@@ -17,6 +17,8 @@
 #include <functional>
 #include <initializer_list>
 #include <stdexcept>
+#include <chrono>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -388,6 +390,18 @@ public:
     /// @throws DatabaseError if the table does not exist or the ALTER fails.
     bool addColumnIfMissing(const std::string& table, const std::string& columnDef);
 
+    /// From now on, refuse every statement on this connection that is not a
+    /// plain read: writes, schema changes, ATTACH, PRAGMA, transactions and
+    /// load_extension() fail when they are prepared, with a DatabaseError.
+    /// For SQL that comes from outside trusted code, such as a model's tool
+    /// call. SQLite decides from the parsed statement, not from its text.
+    void allowReadsOnly();
+
+    /// From now on, end any statement on this connection that is still running `limit` after
+    /// this call, or once `stop` returns true: the step then fails with a DatabaseError
+    /// ("interrupted"). For a query that may never finish, such as an endless recursion.
+    void interruptAfter(std::chrono::milliseconds limit, std::function<bool()> stop = {});
+
     // -- Lifecycle ----------------------------------------------------------
 
     /// Close the connection. Idempotent; the destructor calls this.
@@ -423,6 +437,7 @@ private:
 
     sqlite3* db_ = nullptr;
     std::string path_;
+    std::shared_ptr<void> interrupt_;  // what interruptAfter() handed SQLite; lives as long as the connection
 };
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,64 @@
+{
+  "files": [
+    {
+      "after_blob": "0000.after",
+      "after_exists": true,
+      "after_sha256": "2b0014e66f864580e34aef0c265bf70a68f64efdec2a2e3d9a894a4e4bdcaf3b",
+      "after_size": 13,
+      "before_blob": "0000.before",
+      "before_sha256": "a07219764af338a96455bf5ce10c5080e6ca79286196bfa9d60301adc19f9157",
+      "before_size": 12,
+      "created_dirs": [],
+      "existed": true,
+      "mode": 420,
+      "path": "{WORK}/edited.txt",
+      "tool": "edit_file"
+    },
+    {
+      "after_blob": "0001.after",
+      "after_exists": true,
+      "after_sha256": "14293fb1008b9b07113d4f9a5902c5ee02ec9210abd3fa7682105693955dc7bd",
+      "after_size": 17,
+      "before_blob": null,
+      "before_sha256": null,
+      "before_size": null,
+      "created_dirs": [
+        "{WORK}/new",
+        "{WORK}/new/deep"
+      ],
+      "existed": false,
+      "mode": null,
+      "path": "{WORK}/new/deep/made.txt",
+      "tool": "write_file"
+    },
+    {
+      "after_blob": null,
+      "after_exists": false,
+      "after_sha256": null,
+      "after_size": null,
+      "before_blob": "0002.before",
+      "before_sha256": "898ee42e4e2ffb83ec4bf4535f134e1137a6d24f84b9778b14c0a3204b880df2",
+      "before_size": 20,
+      "created_dirs": [],
+      "existed": true,
+      "mode": 420,
+      "path": "{WORK}/removed.txt",
+      "tool": "write_file"
+    }
+  ],
+  "finished_at": "2026-11-28T22:27:54+00:00",
+  "message_id": null,
+  "restored_at": null,
+  "session_id": "chat-fixture",
+  "started_at": "2026-11-28T22:27:54+00:00",
+  "turn_id": "20261128215003-0a1b2c3d",
+  "untracked": [
+    {
+      "detail": "python build.py --out dist",
+      "kind": "shell",
+      "may_write": true,
+      "paths": []
+    }
+  ],
+  "version": 1
+}

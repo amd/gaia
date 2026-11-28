@@ -242,3 +242,98 @@ TEST(SkillLibraryTest, InstallRefusesInvalidSkills) {
                                                  (t.path() / "dest").string()),
                  SkillError);
 }
+
+namespace {
+
+// A skill that requires registry tools and, optionally, ships one of its own.
+std::string skillNeeding(const std::string& name, const std::string& required, bool ownTool = false) {
+    std::string text = "---\nname: " + name + "\ndescription: Test skill " + name +
+                       ".\nmetadata:\n  gaia:\n    tools_required:\n";
+    std::size_t at = 0;
+    while (at <= required.size()) {
+        const std::size_t comma = required.find(',', at);
+        const std::string tool = required.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        if (!tool.empty()) text += "      - " + tool + "\n";
+        if (comma == std::string::npos) break;
+        at = comma + 1;
+    }
+    if (ownTool) {
+        text += "    tools:\n      - name: " + name + "_tool\n        description: Its own tool.\n"
+                "        returns:\n          type: string\n";
+    }
+    return text + "---\n\nUse `read_file` first, then run_python. Not preread_file or read_files.\n";
+}
+
+}  // namespace
+
+// The catalog offers only what this agent can carry out; the rest stay listed with the reason.
+TEST(SkillLibraryTest, ASkillWhoseToolsAreMissingIsLeftOutOfTheCatalogAndRefused) {
+    TempTree t;
+    t.raw("user", "runs-here", skillNeeding("runs-here", "read_file"));
+    t.raw("user", "needs-python", skillNeeding("needs-python", "read_file,run_python"));
+    t.raw("user", "own-tools", skillNeeding("own-tools", "read_file", true));
+    SkillLibrary lib({t.root("user", "user")});
+    lib.setToolView({{"read_file", "file_read"}}, [](const std::string& name) { return name == "file_read"; });
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    const std::string catalog = lib.renderPrompt();
+    EXPECT_NE(catalog.find("- runs-here:"), std::string::npos);
+    EXPECT_EQ(catalog.find("needs-python"), std::string::npos);
+    EXPECT_EQ(catalog.find("own-tools"), std::string::npos);
+
+    const json refused = reg.executeTool("load_skill", json{{"name", "needs-python"}});
+    EXPECT_EQ(refused["status"], "error");
+    EXPECT_EQ(refused["missing_tools"], json::array({"run_python"}));
+    EXPECT_EQ(refused.count("instructions"), 0u) << "a skill that can't run must not hand over its steps";
+
+    const json ownTools = reg.executeTool("load_skill", json{{"name", "own-tools"}});
+    EXPECT_EQ(ownTools["status"], "error");
+    EXPECT_EQ(ownTools["missing_tools"], json::array({"own-tools_tool"}));
+
+    const json listed = reg.executeTool("list_skills", json::object());
+    json byName;
+    for (const auto& s : listed["skills"]) byName[s["name"].get<std::string>()] = s;
+    EXPECT_EQ(byName["runs-here"]["available"], true);
+    EXPECT_EQ(byName["needs-python"]["available"], false);
+    EXPECT_EQ(byName["needs-python"]["missing_tools"], json::array({"run_python"}));
+}
+
+// Skills name the Python agent's tools; the model must read this agent's names.
+TEST(SkillLibraryTest, ALoadedSkillNamesThisAgentsTools) {
+    TempTree t;
+    t.raw("user", "runs-here", skillNeeding("runs-here", "read_file"));
+    SkillLibrary lib({t.root("user", "user")});
+    lib.setToolView({{"read_file", "file_read"}}, [](const std::string&) { return true; });
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    const std::string body =
+        reg.executeTool("load_skill", json{{"name", "runs-here"}})["instructions"].get<std::string>();
+    EXPECT_NE(body.find("Use `file_read` first"), std::string::npos) << body;
+    EXPECT_NE(body.find("preread_file or read_files"), std::string::npos) << "only whole names are replaced: " << body;
+
+    ASSERT_TRUE(lib.loadSkill("runs-here"));
+    EXPECT_NE(lib.renderPrompt().find("Use `file_read` first"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, ToolNamesInACodeBlockAreLeftAsWritten) {
+    SkillLibrary lib({});
+    lib.setToolView({{"read_file", "file_read"}}, [](const std::string&) { return true; });
+    const std::string text = "Call read_file first.\n```python\ndef read_file(path):\n    return open(path).read()\n```\nThen read_file again.\n";
+    EXPECT_EQ(lib.withOwnToolNames(text),
+              "Call file_read first.\n```python\ndef read_file(path):\n    return open(path).read()\n```\nThen file_read again.\n");
+    EXPECT_EQ(lib.withOwnToolNames("no newline at the end: read_file"), "no newline at the end: file_read");
+}
+
+// Another agent on this library, with no tool view, sees every skill as before.
+TEST(SkillLibraryTest, WithNoToolViewEverySkillIsOffered) {
+    TempTree t;
+    t.raw("user", "needs-python", skillNeeding("needs-python", "run_python"));
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    EXPECT_NE(lib.renderPrompt().find("- needs-python:"), std::string::npos);
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "needs-python"}})["status"], "success");
+}

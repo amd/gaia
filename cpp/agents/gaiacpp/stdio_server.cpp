@@ -78,6 +78,7 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "query_documents") return "Searching the documents";
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
+    if (tool == "sleep") return "Waiting";
     if (tool == "delegate_task") {
         const size_t n = args.is_object() && args.contains("tasks") && args["tasks"].is_array() ? args["tasks"].size() : 0;
         return n > 0 ? "Handing " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " to helpers"
@@ -681,7 +682,7 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 
 const std::vector<std::string>& StdioServer::eventTypes() {
     static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
-                                                   "needs_confirmation", "final", "error"};
+                                                   "needs_confirmation", "context_usage", "final", "error"};
     return types;
 }
 
@@ -785,9 +786,8 @@ json StdioServer::statusEvent() {
                   {"lemonade_base_url", base},
                   {"agent_version", options_.agentVersion},
                   {"gaia_version", options_.agentVersion},
-                  // What typing /<name> can run. Empty: gaiacpp doesn't start a skill that way yet, and a
-                  // listed name would promise it does.
-                  {"skills", json::array()}};
+                  // What typing /<name> can run: installed skills whose tools this agent has.
+                  {"skills", agent_.skillCommands()}};
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
@@ -973,9 +973,11 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
         log() << "[gaiacpp] " << line << std::endl;
     };
     std::unique_lock<std::mutex> lock(mutex_);
+    // After a question nobody answered, a change must not ride on the model's guess: the user is asked.
+    const bool guessing = agent_.hasUnansweredQuestion();
     // Full access here turns tool prompts off; it never opens another folder unasked.
-    if (fullAccess_ && !pathAccess) return ToolConfirmResult::ALLOW_ONCE;
-    if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
+    if (fullAccess_ && !pathAccess && !guessing) return ToolConfirmResult::ALLOW_ONCE;
+    if (acceptEdits_ && acceptable && !guessing) return ToolConfirmResult::ALLOW_ONCE;
     if (cancelled_ || inputClosed_ || hostGone_) {
         note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
         return ToolConfirmResult::UNATTENDED;
@@ -1165,6 +1167,12 @@ json StdioServer::runTurn(const std::string& query) {
         return {{"type", "error"},
                 {"detail", "The model server at " + agent_.config().baseUrl + " did not answer: " +
                                answer.substr(std::string(kLlmFailure).size())}};
+    }
+    // The terminal UI's context meter, sent before the answer's terminal event.
+    if (result.contains("context") && result["context"].is_object()) {
+        json meter = result["context"];
+        meter["type"] = "context_usage";
+        write(meter);
     }
     json terminal = {{"type", "final"}, {"answer", answer}};
     json usage = json::object();

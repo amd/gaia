@@ -1483,11 +1483,23 @@ ToolInfo FileIOTools::fileWrite() {
         {"content", ToolParamType::STRING, /*required=*/true,
          "The text content to write to the file"},
     };
-    info.callback = doFileWrite;
+    info.callback = [](const json& args) { return doFileWrite(args); };
     return info;
 }
 
-json FileIOTools::doFileWrite(const json& args) {
+ToolInfo FileIOTools::fileWrite(BeforeChange before) {
+    ToolInfo info = fileWrite();
+    info.callback = [before = std::move(before)](const json& args) { return doFileWrite(args, before); };
+    return info;
+}
+
+ToolInfo FileIOTools::fileEdit(BeforeChange before) {
+    ToolInfo info = fileEdit();
+    info.callback = [before = std::move(before)](const json& args) { return doFileEdit(args, before); };
+    return info;
+}
+
+json FileIOTools::doFileWrite(const json& args, const BeforeChange& before) {
     try {
         std::string path = args.value("path", "");
         if (path.empty()) {
@@ -1538,8 +1550,10 @@ json FileIOTools::doFileWrite(const json& args) {
             // purpose, so say the write brought it back rather than let it
             // look like an ordinary create.
             recreated = true;
-            tracker.forget(path);
         }
+
+        if (before) before(path);
+        if (recreated) tracker.forget(path);
 
         // Create parent directories if needed
         const fs::path filePath = fs::u8path(path);
@@ -1595,11 +1609,11 @@ ToolInfo FileIOTools::fileEdit() {
         {"new_string", ToolParamType::STRING, /*required=*/true,
          "The text to replace old_string with"},
     };
-    info.callback = doFileEdit;
+    info.callback = [](const json& args) { return doFileEdit(args); };
     return info;
 }
 
-json FileIOTools::doFileEdit(const json& args) {
+json FileIOTools::doFileEdit(const json& args, const BeforeChange& before) {
     try {
         std::string path = args.value("path", "");
         if (path.empty()) {
@@ -1723,6 +1737,7 @@ json FileIOTools::doFileEdit(const json& args) {
         }
         const int replacements = 1;
 
+        if (before) before(path);
         const std::string writeError = replaceFileContents(path, content);
         if (!writeError.empty()) return json{{"error", writeError}};
 

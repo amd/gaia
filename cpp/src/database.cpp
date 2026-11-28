@@ -491,7 +491,8 @@ Database::~Database() {
     }
 }
 
-Database::Database(Database&& other) noexcept : db_(other.db_), path_(std::move(other.path_)) {
+Database::Database(Database&& other) noexcept
+    : db_(other.db_), path_(std::move(other.path_)), interrupt_(std::move(other.interrupt_)) {
     other.db_ = nullptr;
 }
 
@@ -502,6 +503,7 @@ Database& Database::operator=(Database&& other) noexcept {
         }
         db_ = other.db_;
         path_ = std::move(other.path_);
+        interrupt_ = std::move(other.interrupt_);
         other.db_ = nullptr;
     }
     return *this;
@@ -712,6 +714,50 @@ void Database::migrate(const std::vector<Migration>& steps) {
 bool Database::inTransaction() const {
     requireOpen("inTransaction");
     return sqlite3_get_autocommit(db_) == 0;
+}
+
+namespace {
+int readsOnly(void*, int action, const char*, const char* second, const char*, const char*) {
+    switch (action) {
+        case SQLITE_SELECT:
+        case SQLITE_READ:
+        case SQLITE_RECURSIVE:
+            return SQLITE_OK;
+        case SQLITE_FUNCTION:
+            // For a function call the second string is its name.
+            return second && sqlite3_stricmp(second, "load_extension") == 0 ? SQLITE_DENY : SQLITE_OK;
+        default:
+            return SQLITE_DENY;
+    }
+}
+} // namespace
+
+namespace {
+struct Interrupt {
+    std::chrono::steady_clock::time_point deadline;
+    std::function<bool()> stop;
+};
+
+int interruptWhenDue(void* state) {
+    const auto* interrupt = static_cast<const Interrupt*>(state);
+    return std::chrono::steady_clock::now() >= interrupt->deadline || (interrupt->stop && interrupt->stop()) ? 1 : 0;
+}
+} // namespace
+
+void Database::interruptAfter(std::chrono::milliseconds limit, std::function<bool()> stop) {
+    requireOpen("interruptAfter");
+    interrupt_ = std::make_shared<Interrupt>(Interrupt{std::chrono::steady_clock::now() + limit, std::move(stop)});
+    // Checked every few thousand virtual-machine steps: often enough to stop within moments.
+    sqlite3_progress_handler(db_, 4000, interruptWhenDue, interrupt_.get());
+}
+
+void Database::allowReadsOnly() {
+    requireOpen("allowReadsOnly");
+    const int rc = sqlite3_set_authorizer(db_, readsOnly, nullptr);
+    if (rc != SQLITE_OK) {
+        throw DatabaseError(std::string("could not restrict the connection to reads: ") + sqlite3_errmsg(db_), rc,
+                            path_, "");
+    }
 }
 
 void Database::close() {

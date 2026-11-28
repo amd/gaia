@@ -23,6 +23,9 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <algorithm>
+#include <mutex>
+#include <condition_variable>
 #include <vector>
 
 #include <gaia/api_server.h>
@@ -32,6 +35,8 @@
 #include <gaia/repl.h>
 #include <gaia/session.h>
 
+#include "embedded_skills.h"
+#include "gaia/ignore.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "sidecar.h"
@@ -120,6 +125,8 @@ struct Cli {
     std::optional<double> temperature;
     bool skipPermissions = false;
     bool yes = false;
+    int timeLimit = 0;                        // -p: seconds the run may take, 0 = no limit
+    std::vector<std::string> disallowedTools;  // -p: tool-name globs the run may not see or call
     bool noWeb = false;
     bool noSkills = false;
     bool noMemory = false;
@@ -187,6 +194,11 @@ void printUsage() {
         "                            $XDG_CONFIG_HOME/gaiacpp/config.json or\n"
         "                            ~/.config/gaiacpp/config.json when present;\n"
         "                            %APPDATA%\\gaiacpp\\config.json on Windows)\n"
+        "  --time-limit SECONDS      With -p: stop the run at this many seconds. The result\n"
+        "                            says it was stopped, and the run exits 1\n"
+        "  --disallowed-tools TOOLS  With -p: tools the agent may not see or call, comma- or\n"
+        "                            space-separated, with * globs (e.g. 'web_fetch,git_*').\n"
+        "                            A name that matches no tool is an error\n"
         "  --no-web                  No web access: leave out web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
@@ -344,6 +356,14 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--transcribe-model") cli.transcribeModel = need(i, a);
         else if (a == "--image-model") cli.imageModel = need(i, a);
         else if (a == "--config") cli.configFile = need(i, a);
+        else if (a == "--time-limit") cli.timeLimit = toPositiveInt(a, need(i, a));
+        else if (a == "--disallowed-tools") {
+            // Comma- or space-separated, and the flag may be given more than once.
+            std::string names = need(i, a);
+            std::replace(names.begin(), names.end(), ',', ' ');
+            std::istringstream in(names);
+            for (std::string name; in >> name;) cli.disallowedTools.push_back(name);
+        }
         else if (a == "--no-web") cli.noWeb = true;
         else if (a == "--no-skills") cli.noSkills = true;
         else if (a == "--no-memory") cli.noMemory = true;
@@ -369,6 +389,9 @@ Cli parseArgs(int argc, char** argv) {
     }
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
+    }
+    if (cli.mode != Cli::Mode::Print && (cli.timeLimit > 0 || !cli.disallowedTools.empty())) {
+        usageError("--time-limit and --disallowed-tools go with -p");
     }
     if (cli.mode != Cli::Mode::Stdio && (cli.acceptEdits || cli.dev)) {
         usageError("--accept-edits and --dev go with --stdio");
@@ -828,18 +851,48 @@ int runPrint(const Cli& cli) {
     gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
-    agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
-        if (!skip) {
-            std::cerr << "[gaiacpp] denied " << tool
-                      << " (headless run; pass --dangerously-skip-permissions to allow)\n";
-        }
-        return skip ? gaia::ToolConfirmResult::ALLOW_ONCE : gaia::ToolConfirmResult::UNATTENDED;
+    // Tools that needed an approval nobody was there to give, in the order they were asked for.
+    std::vector<std::string> unapproved;
+    agent.setToolConfirmCallback([skip = cli.skipPermissions, &unapproved, &agent](const std::string& tool, const gaia::json&) {
+        // After a question nobody could answer, skipped permissions don't cover a change made on a guess.
+        const bool guessing = agent.hasUnansweredQuestion();
+        if (skip && !guessing) return gaia::ToolConfirmResult::ALLOW_ONCE;
+        std::cerr << "[gaiacpp] denied " << tool
+                  << (guessing ? " (it followed a question nobody could answer; put the answer in the prompt)\n"
+                               : " (headless run; pass --dangerously-skip-permissions to allow)\n");
+        if (std::find(unapproved.begin(), unapproved.end(), tool) == unapproved.end()) unapproved.push_back(tool);
+        return gaia::ToolConfirmResult::UNATTENDED;
     });
     agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
     if (!settings.mcpConfig.empty()) {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
         try { connectMcp(agent, settings.mcpConfig); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);
+    }
+    // After the connectors are in, so a glob can name their tools too.
+    std::vector<std::string> withheld;
+    if (!cli.disallowedTools.empty()) {
+        std::vector<std::string> names;
+        for (const auto& [name, info] : agent.tools().allTools()) names.push_back(name);
+        std::sort(names.begin(), names.end());
+        std::string unmatched;
+        for (const auto& pattern : cli.disallowedTools) {
+            bool any = false;
+            for (const auto& name : names) {
+                if (!gaia::globMatch(pattern, name)) continue;
+                any = true;
+                if (std::find(withheld.begin(), withheld.end(), name) == withheld.end()) withheld.push_back(name);
+            }
+            if (!any) unmatched += (unmatched.empty() ? "" : ", ") + pattern;
+        }
+        if (!unmatched.empty()) {
+            std::string all;
+            for (const auto& name : names) all += (all.empty() ? "" : ", ") + name;
+            // Known only now, with the run's tools in hand: reported like any other failed run.
+            throw std::runtime_error("--disallowed-tools: no tool matches " + unmatched + ". This agent's tools: " +
+                                     all + ".");
+        }
+        for (const auto& name : withheld) agent.toolRegistry().removeTool(name);
     }
 
     // Opened before the run so a bad path fails before any model time is spent.
@@ -870,20 +923,54 @@ int runPrint(const Cli& cli) {
     const auto t0 = std::chrono::steady_clock::now();
     // Progress goes to stderr; stdout carries only the answer.
     std::streambuf* stdoutBuf = std::cout.rdbuf(std::cerr.rdbuf());
+    // --time-limit: stop the run at the limit, ending a model call or a command in flight.
+    std::mutex limitMu;
+    std::condition_variable limitCv;
+    bool runOver = false;
+    std::atomic<bool> timedOut{false};
+    std::thread limiter;
+    if (cli.timeLimit > 0) {
+        limiter = std::thread([&] {
+            std::unique_lock<std::mutex> lock(limitMu);
+            if (!limitCv.wait_for(lock, std::chrono::seconds(cli.timeLimit), [&] { return runOver; })) {
+                timedOut = true;
+                agent.requestCancel();
+            }
+        });
+    }
+    const auto stopLimiter = [&] {
+        {
+            std::lock_guard<std::mutex> lock(limitMu);
+            runOver = true;
+        }
+        limitCv.notify_all();
+        if (limiter.joinable()) limiter.join();
+    };
     gaia::json result;
     try {
         result = agent.processQuery(prompt);
     } catch (...) {
+        stopLimiter();
         std::cout.rdbuf(stdoutBuf);
         g_agent = nullptr;
         throw;
     }
+    stopLimiter();
     std::cout.rdbuf(stdoutBuf);
+    // The limit can fire in the moment the run finishes: an answer that is complete stays one.
+    const bool stoppedShort = timedOut && result.value("result", "").rfind("[Cancelled after", 0) == 0;
+    if (stoppedShort) {
+        result["status"] = "incomplete";
+        result["result"] = "Stopped at the " + std::to_string(cli.timeLimit) +
+                           "-second time limit (--time-limit) before the turn finished.";
+    }
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     g_agent = nullptr;
 
-    const std::string status = result.value("status", "success");
+    std::string status = result.value("status", "success");
+    // The model may have answered, but work it tried was never run: a script must not read that as done.
+    if (!unapproved.empty() && status == "success") status = "incomplete";
     const gaia::json usage = result.value("usage", gaia::json::object());
     const gaia::json helpers = agent.helperStats();
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
@@ -905,6 +992,16 @@ int runPrint(const Cli& cli) {
                       {"peak_context_tokens", usage.value("peak_context_tokens", 0)}};
     if (result.contains("usage")) out["usage"] = usage;
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
+    if (stoppedShort) out["time_limit_reached"] = true;
+    if (!withheld.empty()) out["withheld_tools"] = withheld;
+    if (!unapproved.empty()) {
+        out["unapproved_tools"] = unapproved;
+        std::string names;
+        for (const auto& tool : unapproved) names += (names.empty() ? "" : ", ") + tool;
+        std::cerr << "gaiacpp: not everything ran. These tools needed approval and nobody could give it: " << names
+                  << (cli.skipPermissions ? ". They followed a question the run could not ask you: answer it in the prompt.\n"
+                                          : ". Run again with --dangerously-skip-permissions to allow them.\n");
+    }
     if (turnLog.is_open()) {
         gaia::json line = out;
         line["schema"] = "gaiacpp.turn/1";
@@ -1037,7 +1134,7 @@ int runSkills(int argc, char** argv) {
     }
     const std::string sub = argc > 2 ? argv[2] : "list";
     if (sub == "list") {
-        gaia::SkillLibrary lib;
+        gaia::SkillLibrary lib(gaia::gaiacppSkillRoots());
         if (lib.skills().empty()) std::cout << "No skills installed.\n";
         for (const auto& [name, s] : lib.skills()) {
             std::cout << name << "  (" << s.root << ")  " << s.description.substr(0, 90) << "\n";
@@ -1066,7 +1163,7 @@ int runSkills(int argc, char** argv) {
                 what.substr(0, at), at == std::string::npos ? "" : what.substr(at + 1),
                 gaia::SkillLibrary::userRoot(), allowExperimental, &tier);
         }
-        gaia::SkillLibrary lib;
+        gaia::SkillLibrary lib(gaia::gaiacppSkillRoots());
         const std::string name = fs::path(where).filename().string();
         std::cout << "Installed " << name << " (" << tier << ") in " << where << "\n";
         const auto installed = lib.skills().find(name);

@@ -1498,6 +1498,46 @@ TEST(GaiaAgentTest, CodeSearchHonorsGitignoreAndFindsCode) {
     ASSERT_EQ(r["status"], "success");
     ASSERT_FALSE(r["results"].empty());
     EXPECT_NE(r["results"][0]["file"].get<std::string>().find("net.py"), std::string::npos);
+    EXPECT_FALSE(r.contains("indexed")) << "an index that exists is not rebuilt";
+}
+
+// A skill written for the Python agent searches without indexing first, so the first search builds it.
+TEST(GaiaAgentTest, TheFirstCodeSearchIndexesTheWorkingFolder) {
+    Workdir w;
+    fs::create_directories(w.path / "src");
+    std::ofstream(w.path / "src" / "net.py") << "def fetch_with_retries(url, max_retries=3):\n    pass\n";
+    std::ofstream(w.path / "pyproject.toml") << "[project]\nname = \"demo\"\n";
+    struct In {
+        fs::path was = fs::current_path();
+        explicit In(const fs::path& to) { fs::current_path(to); }
+        ~In() { fs::current_path(was); }
+    } in(w.path);
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    json r = agent.toolRegistry().executeTool("search_code", json{{"query", "fetch_with_retries"}});
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(r["indexed"]["files"], 2) << "net.py and pyproject.toml: " << r.dump();
+    ASSERT_FALSE(r["results"].empty());
+    EXPECT_NE(r["results"][0]["file"].get<std::string>().find("net.py"), std::string::npos);
+    r = agent.toolRegistry().executeTool("search_code", json{{"query", "max_retries"}});
+    EXPECT_FALSE(r.contains("indexed")) << "the index is built once";
+}
+
+// A home folder or any other non-project folder is not walked on a guess.
+TEST(GaiaAgentTest, ACodeSearchOutsideAProjectIndexesNothingAndSaysHowToPointIt) {
+    Workdir w;
+    std::ofstream(w.path / "out" / "notes.py") << "def fetch_with_retries():\n    pass\n";
+    struct In {
+        fs::path was = fs::current_path();
+        explicit In(const fs::path& to) { fs::current_path(to); }
+        ~In() { fs::current_path(was); }
+    } in(w.path / "out");
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.toolRegistry().executeTool("search_code", json{{"query", "fetch_with_retries"}});
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("index_codebase"), std::string::npos) << r.dump();
+    EXPECT_FALSE(r.contains("indexed"));
 }
 
 // ---- compact models ----
@@ -3162,4 +3202,132 @@ TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
                                "When you have run the tests to verify that they all pass, deploy."}) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(advice, onlyAFailure)) << advice;
     }
+}
+
+// ---- /skill-name: run a skill by typing its name ----
+
+TEST(GaiaAgentTest, ASkillCommandIsReadByShapeAndPathsNeverMatch) {
+    const auto c = GaiaAgent::parseSkillCommand("/coding fix the failing test");
+    ASSERT_TRUE(c.has_value());
+    EXPECT_EQ(c->name, "coding");
+    EXPECT_EQ(c->request, "fix the failing test");
+    EXPECT_EQ(c->lead, "");
+
+    const auto bare = GaiaAgent::parseSkillCommand("/meeting-actions");
+    ASSERT_TRUE(bare.has_value());
+    EXPECT_EQ(bare->name, "meeting-actions");
+    EXPECT_EQ(bare->request, "");
+
+    // A host's note before the typed text stays in front of what the model is sent.
+    const auto noted = GaiaAgent::parseSkillCommand("[Folder: /tmp/proj]\n\n/coding\nadd a test");
+    ASSERT_TRUE(noted.has_value());
+    EXPECT_EQ(noted->name, "coding");
+    EXPECT_EQ(noted->request, "add a test");
+    EXPECT_EQ(noted->lead, "[Folder: /tmp/proj]\n\n");
+
+    for (const char* notOne : {"/etc/hosts", "/tmp/x.txt", "/Coding fix", "//coding", "/-coding", "/coding- x",
+                               "/a--b x", "look at /coding", "", "/"}) {
+        EXPECT_FALSE(GaiaAgent::parseSkillCommand(notOne).has_value()) << notOne;
+    }
+}
+
+namespace {
+// A GAIA home with one skill that runs here and one that needs a tool gaiacpp lacks.
+struct SkillHome {
+    Workdir home;
+    std::string previous;
+    SkillHome() : previous(getEnvVar("GAIA_HOME")) {
+        put(home.path.u8string());
+        skill("greeter", "", "Always reply GREETER_OK.");
+        skill("needs-nothing-here", "    tools_required:\n      - no_such_tool\n", "Never shown.");
+    }
+    ~SkillHome() { put(previous); }
+    void skill(const std::string& name, const std::string& required, const std::string& body) {
+        const fs::path dir = home.path / "skills" / name;
+        fs::create_directories(dir);
+        std::ofstream(dir / "SKILL.md") << "---\nname: " << name << "\ndescription: Test skill " << name << ".\n"
+                                        << (required.empty() ? "" : "metadata:\n  gaia:\n" + required) << "---\n\n"
+                                        << body << "\n";
+    }
+    static void put(const std::string& v) {
+#ifdef _WIN32
+        _putenv_s("GAIA_HOME", v.c_str());
+#else
+        if (!v.empty()) setenv("GAIA_HOME", v.c_str(), 1);
+        else unsetenv("GAIA_HOME");
+#endif
+    }
+};
+}  // namespace
+
+TEST(GaiaAgentTest, TypingASkillsNameLoadsItAndTellsTheModelToFollowIt) {
+    Workdir w;
+    SkillHome skills;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("GREETER_OK"));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("/greeter say hello to Sam");
+
+    const std::string sent = mock.receivedBodies().at(0);
+    EXPECT_NE(sent.find("the user typed /greeter to run the greeter skill. It is loaded"), std::string::npos) << sent;
+    EXPECT_NE(sent.find("say hello to Sam"), std::string::npos);
+    EXPECT_NE(sent.find("==== SKILL: greeter (loaded) ===="), std::string::npos) << "its instructions are in the prompt";
+    EXPECT_NE(sent.find("Always reply GREETER_OK."), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ASkillThatCantRunHereIsReportedNotAttempted) {
+    Workdir w;
+    SkillHome skills;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("That skill isn't available."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("/needs-nothing-here do the thing");
+
+    const std::string sent = mock.receivedBodies().at(0);
+    EXPECT_NE(sent.find("could not be turned on"), std::string::npos) << sent;
+    EXPECT_NE(sent.find("no_such_tool"), std::string::npos);
+    EXPECT_NE(sent.find("Do not attempt their request without the skill."), std::string::npos);
+    EXPECT_NE(sent.find("Their request was: do the thing"), std::string::npos);
+    EXPECT_EQ(sent.find("Never shown."), std::string::npos) << "its instructions must not reach the model";
+}
+
+TEST(GaiaAgentTest, ASlashThatNamesNoSkillGoesAsTyped) {
+    Workdir w;
+    SkillHome skills;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("ok"));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("/nonesuch please");
+
+    const std::string sent = mock.receivedBodies().at(0);
+    EXPECT_NE(sent.find("/nonesuch please"), std::string::npos);
+    EXPECT_EQ(sent.find("the user typed /nonesuch"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, OnlySkillsThatCanRunAreOfferedAsCommands) {
+    Workdir w;
+    SkillHome skills;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    const json commands = agent.skillCommands();
+    ASSERT_EQ(commands.size(), 1u) << commands.dump();
+    EXPECT_EQ(commands[0]["name"], "greeter");
+    EXPECT_EQ(commands[0]["description"], "Test skill greeter.");
+
+    GaiaAgent::Options off = optionsFor(w);
+    off.skills = false;
+    GaiaAgent without(cfgFor(mock), off);
+    EXPECT_TRUE(without.skillCommands().empty());
 }

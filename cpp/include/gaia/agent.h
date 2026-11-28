@@ -167,6 +167,7 @@ public:
     void clearHistory() {
         conversationHistory_.clear();
         toldHistoryDropped_ = false;
+        historyTurnsDropped_ = 0;
         tools_.forgetDeclinedCalls();
     }
 
@@ -373,6 +374,10 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// What the model should be sent in place of the text the user typed, or
+    /// nullopt to send it as typed. Called once per query, after onTurnStart().
+    virtual std::optional<std::string> rewriteUserInput(const std::string& /*typed*/) { return std::nullopt; }
+
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
 
@@ -425,6 +430,8 @@ private:
         std::vector<ToolCall> toolCalls;
         /// The server's finish_reason ("stop", "length", "tool_calls"); empty when not reported.
         std::string finishReason;
+        /// The reasoning the reply came with (`reasoning_content`), "" when it had none.
+        std::string reasoning;
     };
 
     /// Send messages to the LLM and get a response with usage stats.
@@ -468,6 +475,9 @@ private:
     /// about which tool protocol is active (a concurrent setModel() would
     /// otherwise flip one and not the other mid-turn).
     std::string composeSystemPromptFor(const AgentConfig& cfg) const;
+
+    /// Called before an MCP tool that isn't read-only runs. Throwing stops the call.
+    virtual void onMcpToolMayChange(const std::string& /*server*/, const std::string& /*tool*/) {}
 
     /// Call an MCP tool with automatic reconnect on connection failure.
     json callMcpTool(const std::string& serverName, const std::string& toolName, const json& args);
@@ -528,6 +538,7 @@ private:
     int nextToolOutputId_ = 1;
     // Said once per conversation: the oldest turns no longer reach the model.
     bool toldHistoryDropped_ = false;
+    int historyTurnsDropped_ = 0;  // turns no longer sent to the model, for the context meter
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;

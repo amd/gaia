@@ -587,25 +587,84 @@ TEST(AgentStreaming, AStreamedAnswerReportsItsTokenUsage) {
     EXPECT_EQ(sent["stream_options"]["include_usage"], true);
 }
 
-TEST(AgentStreaming, AReplyCutOffInItsReasoningSaysSoAndIsNotRetried) {
+// The whole limit went on thinking: the model is told so and asked for one small step, twice,
+// each time with a smaller limit. Only then does the turn end, saying why.
+TEST(AgentStreaming, AReplyCutOffInItsReasoningIsNudgedTwiceThenSaysSo) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
-    mock.pushSseStream(sse({delta({{"reasoning_content", "Let me think about this at length"}}),
-                            delta({{"reasoning_content", " and then some"}}, "length")}));
+    const std::string thinking = sse({delta({{"reasoning_content", "Let me think about this at length"}}),
+                                      delta({{"reasoning_content", " and then some"}}, "length")});
+    for (int i = 0; i < 3; ++i) mock.pushSseStream(thinking);
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.llmRetries = 3;
-    cfg.maxTokens = 4096;
+    cfg.modelId = "Qwen3.6-35B-A3B-GGUF";  // a reasoning model keeps its full limit
+    cfg.maxTokens = 32768;
+    cfg.contextSize = 65536;
     ResilienceAgent agent(cfg);
     agent.initForTest();
     json r = agent.processQuery("go");
 
     EXPECT_EQ(r["status"], "error");
     const std::string why = r["result"].get<std::string>();
-    EXPECT_NE(why.find("reply limit of 4096 tokens"), std::string::npos) << why;
+    EXPECT_NE(why.find("reply limit of 32768 tokens"), std::string::npos)
+        << "the limit named is the one the user has, not a nudged try's: " << why;
     EXPECT_NE(why.find("reasoning used the whole limit"), std::string::npos) << why;
     EXPECT_NE(why.find("--max-tokens"), std::string::npos) << why;
-    EXPECT_EQ(mock.requestCount(), 1) << "sending the same request again would hit the same limit";
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u) << "two nudged tries, and no blind retries of a request that would end the same";
+    EXPECT_EQ(bodies[0].find("the whole limit went on thinking"), std::string::npos);
+    EXPECT_NE(bodies[1].find("the whole limit went on thinking"), std::string::npos);
+    EXPECT_NE(bodies[1].find("make one tool call now"), std::string::npos);
+    EXPECT_EQ(json::parse(bodies[0])["max_tokens"], 32768);
+    EXPECT_EQ(json::parse(bodies[1])["max_tokens"], 8192) << "a second runaway must cost a quarter of the first";
+    EXPECT_EQ(json::parse(bodies[2])["max_tokens"], 8192);
+}
+
+// The nudge works: the next reply calls a tool, the turn carries on with its full limit and answers.
+TEST(AgentStreaming, AReplyThatWasAllThinkingIsRecoveredByAskingForOneSmallStep) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({delta({{"reasoning_content", "Thinking at great length"}}, "length")}));
+    const json callDelta = {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                         {"function", {{"name", "add"}, {"arguments", R"({"a":1,"b":2})"}}}}})}};
+    mock.pushSseStream(sse({delta(callDelta, "tool_calls")}));
+    mock.pushSseStream(sse({delta({{"content", "The sum is 3."}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.modelId = "Qwen3.6-35B-A3B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.maxTokens = 32768;
+    cfg.contextSize = 65536;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(r["result"], "The sum is 3.");
+    ASSERT_EQ(agent.executed.size(), 1u);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_NE(bodies[1].find("the whole limit went on thinking"), std::string::npos);
+    EXPECT_EQ(json::parse(bodies[1])["max_tokens"], 8192);
+    EXPECT_EQ(json::parse(bodies[2])["max_tokens"], 32768) << "the smaller limit is for the nudged ask only";
+}
+
+// A limit reached with no thinking behind it is a full context window; a nudge can't help it.
+TEST(AgentStreaming, AReplyLimitWithNoThinkingBehindItIsNotNudged) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({delta(json::object(), "length")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.maxTokens = 4096;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(r["result"].get<std::string>().find("reasoning used the whole limit"), std::string::npos);
+    EXPECT_EQ(mock.requestCount(), 1);
 }
 
 namespace {
@@ -627,7 +686,7 @@ TEST(AgentStreaming, AReplyLimitAfterWorkSaysWhatWasDoneAndOffersARemedyTheSurfa
                                                          {"function", {{"name", "add"}, {"arguments", R"({"a":1,"b":2})"}}}}})}};
     mock.pushSseStream(sse({delta(callDelta, "tool_calls")}));
     const std::string thinking = sse({delta({{"reasoning_content", "Thinking at great length"}}, "length")});
-    mock.pushSseStream(thinking);
+    for (int i = 0; i < 3; ++i) mock.pushSseStream(thinking);  // the reply, then both nudged tries
     mock.pushSseStream(thinking);  // the closing answer runs out too
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
@@ -651,10 +710,12 @@ TEST(AgentStreaming, AReplyLimitAfterWorkSaysWhatWasDoneAndOffersARemedyTheSurfa
     EXPECT_NE(why.find("Before it stopped, this turn had already:\n- Run add"), std::string::npos) << why;
     ASSERT_EQ(agent.executed.size(), 1u);
     const auto bodies = mock.receivedBodies();
-    ASSERT_EQ(bodies.size(), 3u);
+    ASSERT_EQ(bodies.size(), 5u);
     EXPECT_EQ(json::parse(bodies[1])["max_tokens"], 16384);
-    EXPECT_LE(json::parse(bodies[2])["max_tokens"].get<int>(), 4096)
-        << "a second full-size try after the limit costs minutes more";
+    for (int i : {2, 3, 4}) {
+        EXPECT_LE(json::parse(bodies[i])["max_tokens"].get<int>(), 4096)
+            << "a full-size try after the limit costs minutes more (request " << i << ")";
+    }
 }
 
 TEST(AgentStreaming, AStreamWithReasoningButNoAnswerIsRetried) {
@@ -1841,4 +1902,159 @@ TEST(AgentHistoryWindow, AMessageCapStillAppliesAndIsSaidToo) {
     }
     EXPECT_EQ(agent.history().size(), 4u);
     EXPECT_EQ(warnings.size(), 1u);
+}
+
+// ---- Reasoning is carried through a turn, and not past it ----
+
+namespace {
+json callAdd(const std::string& id) {
+    return {{"tool_calls", json::array({{{"index", 0}, {"id", id}, {"type", "function"},
+                                         {"function", {{"name", "add"}, {"arguments", R"({"a":1,"b":2})"}}}}})}};
+}
+// The assistant messages a request body carried, in order.
+std::vector<json> assistantMessages(const std::string& body) {
+    std::vector<json> out;
+    const json request = json::parse(body);
+    for (const auto& m : request["messages"]) {
+        if (m.value("role", "") == "assistant") out.push_back(m);
+    }
+    return out;
+}
+}  // namespace
+
+// The model keeps its own line of thought from step to step, as with the Python agent:
+// without it, each step re-derives the whole problem and the thinking grows until it fills the reply.
+TEST(AgentStreaming, AStepsReasoningIsSentBackForTheRestOfTheTurnAndDroppedAfterIt) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({delta({{"reasoning_content", "The bug is in "}}), delta({{"reasoning_content", "lookup_default."}}),
+                            delta(callAdd("c1"), "tool_calls")}));
+    mock.pushSseStream(sse({delta({{"reasoning_content", "Now confirm it."}}), delta({{"content", "It is fixed."}}, "stop")}));
+    mock.pushSseStream(sse({delta({{"content", "Yes."}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.modelId = "Qwen3.6-35B-A3B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "It is fixed.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto sameTurn = assistantMessages(bodies[1]);
+    ASSERT_EQ(sameTurn.size(), 1u);
+    EXPECT_EQ(sameTurn[0].value("reasoning_content", ""), "The bug is in lookup_default.")
+        << "the second step was not given the first step's reasoning: " << sameTurn[0].dump();
+
+    // The next message from the user starts without any of it.
+    EXPECT_EQ(agent.processQuery("are you sure?")["result"], "Yes.");
+    const std::string next = mock.receivedBodies().at(2);
+    EXPECT_EQ(next.find("reasoning_content"), std::string::npos) << "reasoning leaked into the next turn";
+    EXPECT_EQ(next.find("lookup_default"), std::string::npos);
+    EXPECT_NE(next.find("It is fixed."), std::string::npos) << "the answer itself is still history";
+}
+
+TEST(AgentStreaming, AReplyWithNoReasoningSendsNoReasoningField) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({delta(callAdd("c1"), "tool_calls")}));
+    mock.pushSseStream(sse({delta({{"content", "3"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("add");
+    EXPECT_EQ(mock.receivedBodies().at(1).find("reasoning_content"), std::string::npos);
+}
+
+// When the window is nearly full, kept reasoning is the first thing to go, newest last.
+TEST(AgentStreaming, KeptReasoningIsShedBeforeItCanOverflowTheWindow) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const json big = {{"choices", json::array()},
+                      {"usage", {{"prompt_tokens", 7000}, {"completion_tokens", 500}, {"total_tokens", 7500}}}};
+    mock.pushSseStream(sse({delta({{"reasoning_content", "first thought"}}), delta(callAdd("c1"), "tool_calls"), big}));
+    mock.pushSseStream(sse({delta({{"reasoning_content", "second thought"}}), delta(callAdd("c2"), "tool_calls"), big}));
+    mock.pushSseStream(sse({delta({{"content", "done"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.modelId = "Qwen3.6-35B-A3B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.contextSize = 8192;  // 7,500 tokens used is most of it
+    cfg.maxTokens = 1024;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("go");
+
+    const auto last = assistantMessages(mock.receivedBodies().at(2));
+    ASSERT_EQ(last.size(), 2u);
+    EXPECT_FALSE(last[0].contains("reasoning_content")) << "the older step's reasoning should have been shed";
+    EXPECT_EQ(last[1].value("reasoning_content", ""), "second thought") << "the newest is kept";
+}
+
+// A hosted provider may reject a message field it doesn't know, which would fail every multi-step turn.
+TEST(AgentStreaming, ReasoningIsNotSentBackToAHostedModel) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({delta({{"reasoning_content", "thinking it over"}}), delta(callAdd("c1"), "tool_calls")}));
+    mock.pushSseStream(sse({delta({{"content", "3"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.modelId = "fireworks.some-model";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("add");
+    EXPECT_EQ(mock.receivedBodies().at(1).find("reasoning_content"), std::string::npos);
+}
+
+// The nudge is guidance for the turn it was sent in; the next turn must not open with it.
+TEST(AgentStreaming, TheThinkingNudgeIsNotKeptInTheConversation) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({delta({{"reasoning_content", "Thinking at great length"}}, "length")}));
+    mock.pushSseStream(sse({delta({{"content", "Done."}}, "stop")}));
+    mock.pushSseStream(sse({delta({{"content", "Yes."}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.modelId = "Qwen3.6-35B-A3B-GGUF";
+    cfg.maxTokens = 32768;
+    cfg.contextSize = 65536;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Done.");
+    EXPECT_EQ(agent.processQuery("sure?")["result"], "Yes.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_NE(bodies[1].find("the whole limit went on thinking"), std::string::npos);
+    EXPECT_EQ(bodies[2].find("the whole limit went on thinking"), std::string::npos) << "the nudge leaked into the next turn";
+}
+
+// The app's context meter warns from this list before the oldest turns stop being sent.
+TEST(AgentStreaming, TheContextMeasureNamesTheTurnsThatGoNext) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const std::string longAnswer(6500, 'a');
+    for (int i = 0; i < 2; ++i) mock.pushSseStream(sse({delta({{"content", longAnswer}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.contextSize = 8192;
+    cfg.maxTokens = 2048;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json first = agent.processQuery("what is   the first\nquestion about?");
+    ASSERT_TRUE(first.contains("context")) << first.dump().substr(0, 400);
+    EXPECT_TRUE(first["context"]["at_risk"].empty()) << first["context"].dump();
+    const json context = agent.processQuery("second")["context"];
+    EXPECT_EQ(context["window"], 8192);
+    EXPECT_EQ(context["reply_reserve"], 2048);
+    // The prompt and the tool definitions come out of the room before the conversation gets it.
+    EXPECT_EQ(context["history_budget"].get<long>(),
+              (8192 - 2048) * 9 / 10 - context["system"].get<long>() - context["tool_definitions"].get<long>());
+    EXPECT_EQ(context["turns_in_view"], 2);
+    EXPECT_EQ(context["turns_hidden"], 0);
+    // Past three quarters of the room: the oldest turn is named, the newest never is.
+    EXPECT_EQ(context["at_risk"], json::array({"what is the first question about?"})) << context.dump();
+    EXPECT_GT(context["at_risk_tokens"].get<long>(), 0);
 }

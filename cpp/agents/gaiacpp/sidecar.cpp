@@ -32,6 +32,7 @@
 #include <gaia/skill_library.h>
 
 #include "bash_tools.h"
+#include "embedded_skills.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "wire_util.h"
@@ -58,7 +59,7 @@ constexpr const char* kApiVersion = "2.27";
 const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools", "no_web",
                                                  "no_skills", "skip_permissions", "full_access"};
 // Shown by the Agent UI's context meter in place of a measurement.
-constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't report what fills its context.";
+constexpr const char* kNoContextMeasure = "Not measured for this turn: the model's context size isn't known.";
 constexpr auto kKeepalive = std::chrono::seconds(10);
 constexpr int kStreamWorkers = 64;
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
@@ -85,6 +86,7 @@ struct Run {
     bool finished = false;
     std::atomic<bool> cancelled{false};
     std::map<std::string, std::string> decisions;  // confirm_id -> decision ("" while waiting)
+    std::map<std::string, std::optional<std::string>> answers;  // request_id -> the user's answer, once given
     bool unattended = false;     // nobody can answer an approval on this turn
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
@@ -294,7 +296,7 @@ bool sameOrInside(const std::string& path, const std::string& folder) {
 }
 
 std::string toolRisk(const std::string& tool) {
-    if (tool == "bash_execute") return "execute";
+    if (tool == "bash_execute" || tool == "run_python") return "execute";
     if (tool == "web_fetch" || tool == "take_screenshot") return "read";
     return "write";
 }
@@ -586,6 +588,8 @@ private:
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
+        agent->setUserQuestionPrompt(
+            [this, raw](const GaiaAgent::UserQuestion& question) { return askUser(*raw, question); });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
@@ -642,7 +646,9 @@ private:
             run = s.current;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
-        if (run->skipPermissions && tool != kPathAccessPrompt) return ToolConfirmResult::ALLOW_ONCE;
+        // After a question nobody answered, a change must not ride on the model's guess: a person decides.
+        const bool guessing = s.agent && s.agent->hasUnansweredQuestion();
+        if (run->skipPermissions && tool != kPathAccessPrompt && !guessing) return ToolConfirmResult::ALLOW_ONCE;
         if (run->unattended) {
             // Parking here would wait on a card nobody will ever see: end the turn instead.
             if (run->refusedAction.empty()) run->refusedAction = tool;
@@ -728,6 +734,68 @@ private:
         }
         // Only an answered "deny" is the user's no; a timeout or a stop is nobody's.
         return d == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::UNATTENDED;
+    }
+
+    // request_user_input: show the user the agent's question and wait for /respond.
+    GaiaAgent::UserAnswer askUser(Session& s, const GaiaAgent::UserQuestion& question) {
+        using Answer = GaiaAgent::UserAnswer;
+        std::shared_ptr<Run> run;
+        {
+            std::lock_guard<std::mutex> lock(s.currentMu);
+            run = s.current;
+        }
+        // A one-shot run has nobody watching: the question goes in the reply instead.
+        if (!run || run->unattended) return Answer{Answer::Kind::NoChannel, ""};
+        const std::string requestId = randomHex(16);
+        {
+            std::lock_guard<std::mutex> lock(run->mu);
+            run->answers[requestId] = std::nullopt;
+        }
+        json options = json::array();
+        for (const auto& choice : question.choices) options.push_back({{"value", choice}, {"label", choice}});
+        run->push({{"type", "needs_input"},
+                   {"run_id", run->id},
+                   {"request_id", requestId},
+                   {"question", question.message},
+                   {"options", options},
+                   {"allow_free_text", true},
+                   {"sensitive", false},
+                   {"respond_url", "/v1/gaia/query/" + run->id + "/respond"},
+                   {"timeout_seconds", question.timeoutSeconds}});
+        // Other chats may run while this one waits for its user.
+        if (s.agent) s.agent->releaseNpu();
+        if (s.turnLock) s.turnLock->unlock();
+        std::optional<std::string> given;
+        {
+            std::unique_lock<std::mutex> lock(run->mu);
+            run->cv.wait_for(lock, std::chrono::seconds(question.timeoutSeconds),
+                             [&] { return run->cancelled.load() || run->answers[requestId].has_value(); });
+            given = run->answers[requestId];
+            run->answers.erase(requestId);
+        }
+        if (s.turnLock) {
+            // Stopped while other chats hold the sidecar: don't wait a whole turn to find out.
+            ++approvalsReturning_;
+            while (!s.turnLock->try_lock_for(std::chrono::milliseconds(100))) {
+                if (run->cancelled) {
+                    --approvalsReturning_;
+                    return Answer{Answer::Kind::NoAnswer, ""};
+                }
+            }
+            --approvalsReturning_;
+            // Another chat may have moved the process; the shell keeps its own folder.
+            std::error_code ec;
+            if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
+        }
+        if (!given) {
+            if (!run->cancelled) {  // a stopped turn is not a question left unanswered
+                run->push({{"type", "status"},
+                           {"message", "No answer to GAIA's question in " + std::to_string(question.timeoutSeconds) +
+                                           " seconds, so it went on without one."}});
+            }
+            return Answer{Answer::Kind::NoAnswer, ""};
+        }
+        return Answer{Answer::Kind::Answered, *given};
     }
 
     std::shared_ptr<Run> findRun(const std::string& id) {
@@ -897,7 +965,31 @@ private:
         });
         server_.Post(R"(/v1/gaia/query/([^/]+)/respond)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
-            sendDetail(res, 404, "This agent asks no questions mid-turn");
+            const std::string id = req.matches[1];
+            auto run = findRun(id);
+            if (!run) {
+                return sendDetail(res, 404, "No run " + id + " is in flight. It may have already finished or been "
+                                            "cancelled; the answer was not delivered.");
+            }
+            const json body = json::parse(req.body, nullptr, false);
+            const std::string requestId = body.is_object() && body.contains("request_id") && body["request_id"].is_string()
+                                              ? body["request_id"].get<std::string>()
+                                              : std::string();
+            if (requestId.empty() || !body.contains("value") || !body["value"].is_string()) {
+                return sendDetail(res, 422, "request_id and value are required, both as text");
+            }
+            {
+                std::lock_guard<std::mutex> lock(run->mu);
+                const auto pending = run->answers.find(requestId);
+                // Loud, not dropped: the agent would otherwise wait out its timeout on an answer that went nowhere.
+                if (pending == run->answers.end() || pending->second.has_value()) {
+                    return sendDetail(res, 409, "Question " + requestId + " is not pending on run " + id +
+                                                ": it was already answered, timed out, or never asked.");
+                }
+                pending->second = body["value"].get<std::string>();
+            }
+            run->cv.notify_all();
+            sendJson(res, 200, {{"run_id", id}, {"request_id", requestId}, {"delivered", true}});
         });
         // 409 tells the UI to send the text as the next message instead.
         server_.Post(R"(/v1/gaia/query/([^/]+)/followup)", [this](const httplib::Request& req, httplib::Response& res) {
@@ -1139,7 +1231,7 @@ private:
 
     void skillsList(httplib::Response& res) {
         try {
-            SkillLibrary lib;
+            SkillLibrary lib(gaiacppSkillRoots());
             json skills = json::array();
             for (const auto& [name, s] : lib.skills()) {
                 skills.push_back({{"name", s.name}, {"description", s.description},
@@ -1220,6 +1312,17 @@ private:
         }
         const bool undoRequested = body.contains("changes_turn_id") && body["changes_turn_id"].is_string();
         if (undoRequested && sid.empty()) throw BadRequest(422, "changes_turn_id needs a session_id");
+        // The record of the files this turn changes; the Agent UI undoes the turn from it.
+        std::shared_ptr<TurnRecorder> recorder;
+        if (undoRequested) {
+            try {
+                recorder = std::make_shared<TurnRecorder>(sid, body["changes_turn_id"].get<std::string>());
+            } catch (const std::invalid_argument& e) {
+                throw BadRequest(422, std::string("changes_turn_id: ") + e.what());
+            } catch (const std::exception& e) {
+                throw BadRequest(500, std::string("The undo record for this turn could not be started: ") + e.what());
+            }
+        }
         const bool reasoning = body.value("reasoning", false);
         const std::string model = body.value("model", "");
         int maxSteps = 0;
@@ -1367,7 +1470,7 @@ private:
 
         try {
         std::thread([this, s, run, history = std::move(history), text, model, maxSteps, documents, hasDocuments,
-                     reasoning, undoRequested, hasTurns, workdir]() mutable {
+                     reasoning, recorder, hasTurns, workdir]() mutable {
             // One chat works at a time: the working folder is process-wide. A
             // chat waiting on its user lets go of it (see confirm()).
             std::unique_lock<std::timed_mutex> turnLock(turnsMu_, std::defer_lock);
@@ -1406,8 +1509,12 @@ private:
                 ensureAgent(*s, server);
                 if (s->temporary) {
                     if (s->noWeb) withheld.push_back("web_fetch");
-                    if (s->noSkills && !SkillLibrary().skills().empty()) {
+                    if (s->noSkills && !SkillLibrary(gaiacppSkillRoots()).skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
+                    }
+                    // The hub tools need both: skills on, and the web to reach the hub.
+                    if (s->noWeb || s->noSkills) {
+                        withheld.insert(withheld.end(), {"search_skill_hub", "install_skill", "remove_skill"});
                     }
                     if (!s->disallowedTools.empty()) {
                         for (const auto& n : withholdTools(*s->agent, s->disallowedTools)) {
@@ -1423,10 +1530,7 @@ private:
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 const std::string folderProblem = enterWorkingDirectory(*s, workdir);
                 if (!folderProblem.empty()) throw std::runtime_error(folderProblem);
-                if (undoRequested) {
-                    s->console->emit({{"type", "status"},
-                                      {"message", "Undo may not work for this turn: gaiacpp doesn't record file changes yet."}});
-                }
+                s->agent->setTurnRecorder(recorder);
                 const std::string unreadable = indexDocuments(*s, documents, hasDocuments);
                 if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
                 AgentConfig cfg = s->agent->config();
@@ -1479,14 +1583,20 @@ private:
                     usage["input_tokens"] = r["usage"].value("prompt_tokens", 0);
                     usage["cached_tokens"] = r["usage"].value("cached_tokens", 0);
                 }
+                const bool measured = r.contains("context") && r["context"].is_object();
                 if (run->timedOut) {
                     terminal = timeLimitFinal(*run);
                     terminal["usage"] = usage;
+                    if (measured) {
+                        terminal.erase("context_error");
+                        terminal["context"] = r["context"];
+                    }
                 } else if (run->cancelled) {
                     terminal = {{"type", "final"}, {"answer", ""}};
                 } else {
-                    terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage},
-                                {"context_error", kNoContextMeasure}};
+                    terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage}};
+                    if (measured) terminal["context"] = r["context"];
+                    else terminal["context_error"] = kNoContextMeasure;
                     if (r.value("status", "success") == "error") {
                         terminal["failed"] = true;
                         terminal["failure"] = r.value("error", r.value("result", "The turn failed"));
@@ -1529,6 +1639,17 @@ private:
             } catch (...) {
                 // Anything else would end the process and every other chat with it.
                 terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}, {"status", 500}};
+            }
+            if (recorder) {
+                if (s->agent) s->agent->setTurnRecorder(nullptr);
+                try {
+                    recorder->finish();
+                } catch (const std::exception& e) {
+                    // The files are as the turn left them; what is short is the record to undo it from.
+                    run->push({{"type", "status"},
+                               {"message", std::string("Undo may not work for this turn: its record could not be "
+                                                       "completed (") + e.what() + ")."}});
+                }
             }
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
             if (!withheld.empty() && terminal.value("type", "") == "final") terminal["withheld_tools"] = withheld;

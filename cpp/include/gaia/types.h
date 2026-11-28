@@ -176,6 +176,12 @@ struct Message {
     /// as JSON null if it is empty (matching Python's assistant-turn shape).
     std::vector<ToolCall> toolCalls;
 
+    /// The reasoning an ASSISTANT message came with. Sent back to the model
+    /// as `reasoning_content` for the rest of the turn it was written in, so
+    /// the model keeps its own line of thought from step to step; the agent
+    /// clears it when the turn is saved.
+    std::optional<std::string> reasoning;
+
     /// When present, `parts` supersedes `content` on serialization:
     /// toJson() emits content as a JSON array of ContentPart. `content` is
     /// left untouched but ignored. This is additive/source-compatible —

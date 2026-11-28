@@ -542,6 +542,12 @@ TEST_F(GaiacppStdio, AnAnswerEndsInOneFinalWithUsage) {
     EXPECT_EQ(final["usage"]["input_tokens"], 100);
     EXPECT_EQ(final["usage"]["tokens"], 7);
     EXPECT_EQ(count("token"), 0u);
+    // The terminal UI's context meter: one report a turn, ahead of the final.
+    ASSERT_EQ(count("context_usage"), 1u);
+    const json meter = waitFor("context_usage");
+    EXPECT_GT(meter["window"].get<long>(), 0) << meter.dump();
+    EXPECT_GE(meter["used"].get<long>(), 100) << "the server counted 100 tokens in the request: " << meter.dump();
+    EXPECT_EQ(meter["turns_in_view"], 1);
 }
 
 TEST_F(GaiacppStdio, AToolTurnReportsCallThenResultThenFinal) {
@@ -716,11 +722,14 @@ TEST_F(GaiacppStdio, AnswerCheckRetractsStreamedDraftWithoutLeakingReviewPrompt)
 // flag the terminal UI's user cannot pass.
 TEST_F(GaiacppStdio, AReplyThatRunsOutWhileReasoningIsNotBlamedOnTheModelServer) {
     mock_.enableSseStreaming(true);
-    mock_.pushSseStream("data: " + json{{"choices", json::array({{{"index", 0},
-                                                                  {"delta", {{"reasoning_content", "thinking for a long time"}}},
-                                                                  {"finish_reason", "length"}}})}}
-                                           .dump() +
-                              "\n\ndata: [DONE]\n\n");
+    // The reply, then the two tries that ask for one small step: all three run out thinking.
+    for (int i = 0; i < 3; ++i) {
+        mock_.pushSseStream("data: " + json{{"choices", json::array({{{"index", 0},
+                                                                      {"delta", {{"reasoning_content", "thinking for a long time"}}},
+                                                                      {"finish_reason", "length"}}})}}
+                                               .dump() +
+                                  "\n\ndata: [DONE]\n\n");
+    }
     Start s;
     s.streaming = true;
     start(s);
@@ -1234,6 +1243,31 @@ TEST_F(GaiacppStdio, FullAccessAtLaunchSkipsPrompts) {
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_TRUE(fs::exists(out));
     EXPECT_EQ(count("needs_confirmation"), 0u);
+}
+
+// The terminal has no way to answer a question mid-turn, so a change after one is the model's guess.
+TEST_F(GaiacppStdio, FullAccessStillAsksAfterAQuestionNobodyCouldAnswer) {
+    const fs::path out = work_ / "guessed.txt", agreed = work_ / "agreed.txt";
+    mock_.pushResponse(toolCall("request_user_input", {{"message", "Overwrite it?"}, {"default_if_no_response", "yes"}}));
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "x"}}));
+    mock_.pushResponse(answer("Should I overwrite it?"));
+    mock_.pushResponse(toolCall("file_write", {{"path", agreed.string()}, {"content", "x"}}));
+    mock_.pushResponse(answer("Written."));
+    Start s;
+    s.fullAccess = true;
+    start(s);
+    ask("update the file");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object()) << "full access covered a write made on a guess";
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_FALSE(fs::exists(out));
+
+    // Their next message is the answer, so full access covers a write again.
+    ask("write agreed.txt instead");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_TRUE(fs::exists(agreed));
+    EXPECT_EQ(count("needs_confirmation"), 1u);
 }
 
 TEST_F(GaiacppStdio, AcceptEditsCoversEditsInTheFolderButNotHiddenOnes) {

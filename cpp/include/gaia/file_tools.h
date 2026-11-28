@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 #include "gaia/export.h"
@@ -164,6 +165,12 @@ public:
     /// On error: {"error": string}
     static ToolInfo fileWrite();
 
+    /// Called with the path once a write or edit has passed every check, just before the file is
+    /// touched. Throwing stops the change; the message is the tool's error.
+    using BeforeChange = std::function<void(const std::string& path)>;
+    static ToolInfo fileWrite(BeforeChange before);
+    static ToolInfo fileEdit(BeforeChange before);
+
     /// file_edit: Surgical string replacement in a file.
     /// Args: {"path": string, "old_string": string, "new_string": string}
     /// Returns: {"success": true, "path": string, "replacements": 1,
@@ -191,8 +198,8 @@ public:
 private:
     // Implementation callbacks
     static json doFileRead(const json& args);
-    static json doFileWrite(const json& args);
-    static json doFileEdit(const json& args);
+    static json doFileWrite(const json& args, const BeforeChange& before = nullptr);
+    static json doFileEdit(const json& args, const BeforeChange& before = nullptr);
     static json doFileSearch(const json& args);
 };
 
