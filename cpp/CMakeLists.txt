@@ -287,6 +287,7 @@ add_library(gaia_core
     src/shell_guard.cpp
     src/document_index.cpp
     src/memory_store.cpp
+    src/conversation_store.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
@@ -523,6 +524,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_gaia_agent.cpp
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
+        tests/test_conversation_store.cpp
         tests/test_skill_signing.cpp
         tests/test_embedded_skills.cpp
         tests/test_python_tool.cpp

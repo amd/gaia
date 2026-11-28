@@ -181,3 +181,17 @@ TEST(MemoryStoreTest, AListingReachesPastAHundredButTheModelsRecallDoesNot) {
     const json q = reg.executeTool("recall", json{{"query", "milestone"}, {"limit", 500}});
     EXPECT_EQ(q["count"], 100) << q.dump().substr(0, 300);
 }
+
+TEST(MemoryStoreTest, AnEntryIsFoundByItsIdHoweverManyThereAre) {
+    MemoryStore store(":memory:");
+    std::string wanted;
+    for (int i = 0; i < 1100; ++i) {
+        const std::string id = store.remember("Fact number " + std::to_string(i) + " about the garden");
+        if (i == 3) wanted = id;
+    }
+    const auto found = store.find(wanted);
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(found->content, "Fact number 3 about the garden");
+    EXPECT_FALSE(store.find("no-such-id").has_value());
+}
+

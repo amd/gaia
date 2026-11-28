@@ -40,6 +40,7 @@
     "request_user_input",
     "run_python",
     "search_code",
+    "search_past_conversations",
     "search_skill_hub",
     "sleep",
     "take_screenshot",

@@ -21,7 +21,7 @@ from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
 
-from .. import answer_retry, followups
+from .. import answer_retry, followups, native_conversations
 from .. import permissions as session_permissions
 from .. import session_environment
 from .._chat_helpers import (
@@ -509,6 +509,8 @@ async def delete_session(
         # First, so a failure leaves the chat in place to delete again.
         try:
             await asyncio.to_thread(get_memory_store().delete_session, session_id)
+            # gaiacpp keeps its own copy of what the chat said.
+            await asyncio.to_thread(native_conversations.forget_session, session_id)
         except (sqlite3.Error, OSError) as e:
             logger.error("Could not delete the memory of %s: %s", session_id, e)
             raise HTTPException(

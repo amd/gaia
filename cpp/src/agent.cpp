@@ -3165,6 +3165,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (totalUsage.totalTokens > 0) {
         result["usage"] = totalUsage.toJson();
     }
+    try {
+        std::string typed;
+        for (auto it = userMessages.rbegin(); it != userMessages.rend() && typed.empty(); ++it) {
+            if (it->role == MessageRole::USER) typed = it->content;
+        }
+        onTurnEnd(typed, result);
+    } catch (const std::exception& e) {
+        console_->printWarning(std::string("After the turn: ") + e.what());
+    }
     return result;
 }
 

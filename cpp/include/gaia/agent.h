@@ -374,6 +374,11 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// Called once as a query ends, with the text the user typed and the result
+    /// being returned. Not called for a turn that threw. A throw from it is
+    /// reported as a warning: the answer is still returned.
+    virtual void onTurnEnd(const std::string& /*typed*/, const json& /*result*/) {}
+
     /// What the model should be sent in place of the text the user typed, or
     /// nullopt to send it as typed. Called once per query, after onTurnStart().
     virtual std::optional<std::string> rewriteUserInput(const std::string& /*typed*/) { return std::nullopt; }

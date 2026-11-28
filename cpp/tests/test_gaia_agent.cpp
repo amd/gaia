@@ -3331,3 +3331,90 @@ TEST(GaiaAgentTest, OnlySkillsThatCanRunAreOfferedAsCommands) {
     GaiaAgent without(cfgFor(mock), off);
     EXPECT_TRUE(without.skillCommands().empty());
 }
+
+// ---- What was said, kept for search_past_conversations ----
+
+TEST(GaiaAgentTest, ATurnIsKeptAndFoundAgainByASearch) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Staging runs on the host orchid-7."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.sessionId = "chat-1";
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("Where does staging run?");
+
+    const json said = agent.toolRegistry().executeTool("search_past_conversations", json{{"query", "orchid"}});
+    ASSERT_EQ(said["status"], "found") << said.dump();
+    EXPECT_EQ(said["results"][0]["role"], "assistant");
+    EXPECT_EQ(said["results"][0]["session_id"], "chat-1");
+    const json asked = agent.toolRegistry().executeTool("search_past_conversations", json{{"query", "where staging"}});
+    ASSERT_EQ(asked["status"], "found") << asked.dump();
+    EXPECT_EQ(asked["results"][0]["content"], "Where does staging run?") << "the user's own words, not a rewrite";
+}
+
+TEST(GaiaAgentTest, NothingIsKeptFromAPrivateChatAMemoryOffChatOrARunWithNoChat) {
+    Workdir w;
+    for (const char* mode : {"private", "off", "one-shot"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("The vault code is 4471."));
+        mock.pushResponse(answer("Hello."));
+        GaiaAgent::Options o = optionsFor(w);
+        if (std::string(mode) != "one-shot") o.sessionId = "chat-1";
+        if (std::string(mode) == "private") o.memoryPrivate = std::make_shared<std::atomic<bool>>(true);
+        if (std::string(mode) == "off") o.memoryOff = std::make_shared<std::atomic<bool>>(true);
+        AgentConfig cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, o);
+        agent.processQuery("What is the vault code?");
+        if (std::string(mode) == "off") {
+            EXPECT_EQ(advertisedToolNames(mock.receivedBodies().at(0)).count("search_past_conversations"), 0u)
+                << "the search is offered while memory is off";
+            o.memoryOff->store(false);
+            agent.processQuery("hello");  // the switch is read as a turn starts
+        }
+        const json r = agent.toolRegistry().executeTool("search_past_conversations", json{{"query", "vault"}});
+        EXPECT_EQ(r["status"], "empty") << mode << ": " << r.dump();
+    }
+}
+
+TEST(GaiaAgentTest, ForgettingAFactAlsoRemovesWhatWasSaidAboutIt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Noted: Priya lives in Calgary."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.sessionId = "chat-1";
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3-30B-A3B-GGUF";  // a compact model is not offered forget
+    GaiaAgent agent(cfg, o);
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("My sister Priya lives in Calgary.");
+    const json kept = agent.toolRegistry().executeTool("remember", json{{"fact", "User's sister Priya lives in Calgary"}});
+    ASSERT_EQ(kept["status"], "success") << kept.dump();
+    ASSERT_EQ(agent.toolRegistry().executeTool("search_past_conversations", json{{"query", "Priya"}})["status"], "found");
+
+    const json gone = agent.toolRegistry().executeTool("forget", json{{"id", kept["id"]}});
+    ASSERT_EQ(gone["status"], "success") << gone.dump();
+    const json after = agent.toolRegistry().executeTool("search_past_conversations", json{{"query", "Priya"}});
+    EXPECT_EQ(after["status"], "empty") << "the forgotten fact came back from the conversation: " << after.dump();
+}
+
+// The Agent UI leads a message with a note naming the chat's folders; the user never typed it.
+TEST(GaiaAgentTest, TheAppsFolderNoteIsNotKeptAsTheUsersWords) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("It has two files."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.sessionId = "chat-1";
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("[This chat is working in the folder /Users/me/report. When the user says \"this folder\" "
+                       "or \"here\", they mean it.]\n\nWhat is in this folder?");
+    const json found = agent.toolRegistry().executeTool("search_past_conversations", json{{"query", "folder"}});
+    ASSERT_EQ(found["status"], "found") << found.dump();
+    bool sawQuestion = false;
+    for (const auto& r : found["results"]) {
+        EXPECT_EQ(r["content"].get<std::string>().find("This chat is working in"), std::string::npos) << r.dump();
+        sawQuestion = sawQuestion || r["content"] == "What is in this folder?";
+    }
+    EXPECT_TRUE(sawQuestion) << found.dump();
+}
+

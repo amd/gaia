@@ -411,6 +411,7 @@ protected:
         o.workspaceRoots = {work_.string()};
         o.memory = s.memory;
         o.memoryPath = (work_ / "memory.db").string();
+        o.sessionId = "tui-test";
         if (s.shell) o.shell = BashTools::newSession(work_.string());
         agent_ = std::make_unique<GaiaAgent>(c, o);
         agent_->setConfig(c);  // the constructor lets GAIA_* variables override
@@ -2877,3 +2878,27 @@ TEST_F(GaiacppStdioBinary, ARefusalNamesTheRealWorkingFolder) {
     EXPECT_NE(refusal.find(work), std::string::npos) << "the folder list names " << work << ": " << refusal;
     EXPECT_EQ(refusal.find("--allow-dir"), std::string::npos) << "gaia-cli has no such flag: " << refusal;
 }
+
+// "It stays saved, and GAIA can recall it" holds only until the user clears the conversation.
+TEST_F(GaiacppStdio, ClearingTheConversationForgetsWhatWasSaidInIt) {
+    mock_.pushResponse(answer("Noted."));
+    mock_.pushResponse(answer("Hello."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ask("The code word is zanzibar.");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    {
+        ConversationStore kept((work_ / "conversations-cpp.db").string());
+        EXPECT_EQ(kept.search("zanzibar").size(), 1u) << "the turn was not kept for recall";
+    }
+    control({{"gaia_control", "clear_history"}});
+    ask("hello");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    ConversationStore kept((work_ / "conversations-cpp.db").string());
+    EXPECT_TRUE(kept.search("zanzibar").empty()) << "a cleared conversation was still searchable";
+    const auto fresh = kept.search("hello");
+    ASSERT_EQ(fresh.size(), 2u) << "the question and the answer of the new conversation";
+    EXPECT_NE(fresh[0].sessionId, "tui-test") << "the new conversation is kept under a new id";
+}
+

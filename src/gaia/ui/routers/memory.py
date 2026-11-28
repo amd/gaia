@@ -36,6 +36,7 @@ from gaia.agents.base.memory_store import (
 )
 from gaia.ui.memory_settings import MEMORY_ENABLED_KEY, memory_enabled
 
+from .. import native_conversations
 from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..security import require_ui_header as _require_ui_header
@@ -1341,7 +1342,18 @@ def clear_all_memory() -> Dict:
     ``{knowledge: int, tool_history: int, conversations: int}``.
     """
     try:
-        return _get_store().clear_all()
+        cleared = _get_store().clear_all()
+        # gaiacpp keeps its own copy of what chats said; erasing everything means that too.
+        native_conversations.forget_everything()
+        return cleared
+    except OSError as exc:
+        logger.error("[memory router] could not queue gaiacpp's conversations: %s", exc)
+        raise HTTPException(
+            500,
+            "GAIA's memory was erased, but the conversations the Fast and light "
+            f"agent keeps could not be queued for removal ({exc}). Run "
+            "`gaiacpp --forget-conversations` to erase them.",
+        ) from exc
     except MemoryScrubError as exc:
         logger.error("[memory router] clear_all scrub failed: %s", exc)
         raise HTTPException(500, str(exc)) from exc

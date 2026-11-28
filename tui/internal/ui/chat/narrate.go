@@ -78,6 +78,9 @@ var toolPhrases = map[string]toolPhrase{
 	"request_user_input": {Without: "Asking you a question"},
 	"sleep":              {Without: "Waiting"},
 
+	// Earlier turns, kept for when they drop out of view
+	"search_past_conversations": {With: "Searching earlier conversations for %s", Without: "Searching earlier conversations", Arg: "query"},
+
 	// Skill library (the flagship agent's own tools)
 	"list_skills":      {Without: "Checking your installed skills"},
 	"skill_status":     {Without: "Checking which skills are active"},

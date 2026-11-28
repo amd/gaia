@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <gaia/agent.h>
+#include <gaia/conversation_store.h>
 #include <gaia/document_index.h>
 #include <gaia/file_tools.h>
 #include <gaia/lemonade_client.h>
@@ -50,6 +51,10 @@ public:
         std::string embeddingModel;  // empty = keyword-only retrieval
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
+        // The chat this agent serves: its turns are kept under this id for search_past_conversations
+        // and removed with it. Empty = nothing is kept (a one-shot run has no chat to delete later).
+        std::string sessionId;
+        std::string conversationsPath;  // empty = beside the memory store
         bool vision = true;          // analyze_image
         std::string visionModel;     // empty = the agent's own model
         std::string transcribeModel; // empty = no transcribe_audio
@@ -111,6 +116,9 @@ public:
     /// request_user_input tells the model to ask in its reply instead.
     void setUserQuestionPrompt(std::function<UserAnswer(const UserQuestion&)> ask);
 
+    /// Forgets what this chat said so far, for a conversation the user cleared, and starts a new one.
+    void forgetConversation();
+
     /// A question this turn got no answer. Until the next turn, a change must not ride on the
     /// model's guess at it: a host that pre-approves tools asks a person for those calls.
     bool hasUnansweredQuestion() const { return unansweredQuestion_.load(); }
@@ -144,6 +152,7 @@ protected:
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void onTurnStart() override;
+    void onTurnEnd(const std::string& typed, const json& result) override;
     std::optional<std::string> rewriteUserInput(const std::string& typed) override;
 
     UsageStats sideUsage() const override;
@@ -334,6 +343,8 @@ private:
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
     std::unique_ptr<MemoryStore> memory_;
+    std::unique_ptr<ConversationStore> conversations_;
+    std::string sessionId_;
     std::unique_ptr<LemonadeClient> visionClient_;
 
     json delegateTasks(const json& args);

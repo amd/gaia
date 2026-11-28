@@ -238,6 +238,15 @@ bool MemoryStore::forget(const std::string& id) {
     return removed;
 }
 
+std::optional<MemoryEntry> MemoryStore::find(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto s = db_->prepare("SELECT k.id, k.category, k.content, k.domain, k.entity, k.sensitive, k.created_at, "
+                          "k.updated_at FROM knowledge k WHERE k.id = ?");
+    s.bindAll(id);
+    if (!s.step()) return std::nullopt;
+    return rowToEntry(s);
+}
+
 size_t MemoryStore::count() {
     std::lock_guard<std::mutex> lock(mutex_);
     auto s = db_->prepare("SELECT COUNT(*) FROM knowledge");

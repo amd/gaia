@@ -202,6 +202,8 @@ void printUsage() {
         "  --no-web                  No web access: leave out web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
+        "  --forget-conversations    Erase what earlier chats said (kept for\n"
+        "                            search_past_conversations), then exit\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory\n"
@@ -322,6 +324,17 @@ Cli parseArgs(int argc, char** argv) {
         }
         if (a == "-h" || a == "--help") { printUsage(); std::exit(0); }
         else if (a == "-v" || a == "--version") { std::cout << "gaiacpp " GAIACPP_VERSION "\n"; std::exit(0); }
+        else if (a == "--forget-conversations") {
+            try {
+                const std::size_t removed = gaia::ConversationStore().eraseAll();
+                std::cout << "Erased " << removed << " messages kept from earlier chats.\n";
+                std::exit(0);
+            } catch (const std::exception& e) {
+                std::cerr << "gaiacpp: could not erase the kept conversations at "
+                          << gaia::ConversationStore::defaultPath() << ": " << e.what() << "\n";
+                std::exit(1);
+            }
+        }
         else if (a == "serve" && i == 1) setMode(Cli::Mode::Serve, a);
         else if (a == "-p" || a == "--print") {
             setMode(Cli::Mode::Print, a);
@@ -684,6 +697,9 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.webOff = cli.noWeb;
     o.skills = !cli.noSkills;
     o.memory = !cli.noMemory;
+    if (cli.mode == Cli::Mode::Interactive || cli.mode == Cli::Mode::Stdio) {
+        o.sessionId = "local-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    }
     o.screenshots = cli.screenshots;
     o.fullAccess = cli.fullAccess;
     o.maxHelpers = settings.maxHelpers;

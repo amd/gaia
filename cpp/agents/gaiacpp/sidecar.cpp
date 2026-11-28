@@ -583,6 +583,8 @@ private:
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;
         o.memoryPrivate = s.memoryPrivate;
+        // A one-shot run ("~run-id") has no chat the user could delete later, so nothing of it is kept.
+        if (!s.id.empty() && s.id[0] != '~') o.sessionId = s.id;
         if (!s.shell) s.shell = BashTools::newSession();
         o.shell = s.shell;
         Session* raw = &s;
@@ -894,7 +896,15 @@ private:
             if (!admit(req, res, true)) return;
             const std::string id = req.matches[1];
             memoryWrite(res, [&](MemoryStore& store) -> json {
+                const auto entry = store.find(id);
+                const std::string fact = entry ? entry->content : std::string();
                 if (!store.forget(id)) throw BadRequest(404, "No memory with id " + id);
+                // A deleted memory must not come back through a search of what was said about it.
+                if (!fact.empty()) {
+                    const std::string turns = ConversationStore::defaultPath();
+                    std::error_code ec;
+                    if (fs::exists(fs::u8path(turns), ec)) ConversationStore(turns).forgetMentions(fact);
+                }
                 return {{"status", "deleted"}, {"id", id}};
             });
         });

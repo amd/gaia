@@ -58,6 +58,9 @@ public:
 
     bool update(const std::string& id, const std::string& content);
     bool forget(const std::string& id);
+
+    /// The entry with this id, or nullopt.
+    std::optional<MemoryEntry> find(const std::string& id);
     size_t count();
 
     /// A short block of stored preferences for the system prompt ("" when none).

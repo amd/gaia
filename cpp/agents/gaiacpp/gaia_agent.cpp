@@ -4,6 +4,7 @@
 #include "gaia_agent.h"
 
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -259,6 +260,21 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                                      "\nNothing was changed. Move that file aside to start a new memory, or run "
                                      "with --no-memory to work without one.");
         }
+        // Beside the memory store, so a test or a custom home keeps both in one place.
+        std::string conversationsPath = options_.conversationsPath;
+        if (conversationsPath.empty()) {
+            conversationsPath = memoryPath == ":memory:"
+                                    ? std::string(":memory:")
+                                    : (fs::u8path(memoryPath).parent_path() / "conversations-cpp.db").u8string();
+        }
+        try {
+            conversations_ = std::make_unique<ConversationStore>(conversationsPath);
+        } catch (const std::exception& e) {
+            throw std::runtime_error("The conversation store at " + conversationsPath + " could not be opened: " +
+                                     e.what() + "\nNothing was changed. Move that file aside to start a new one, "
+                                     "or run with --no-memory to work without one.");
+        }
+        sessionId_ = options_.sessionId;
     }
     if (options_.documents) {
         EmbedFunction embed;
@@ -415,6 +431,21 @@ void GaiaAgent::registerTools() {
     // The hub is on the internet: with web tools off there is nothing to search or install from.
     if (skills_ && options_.webTools) skills_->registerHubTools(toolRegistry());
     if (memory_) memory_->registerTools(toolRegistry());
+    if (conversations_) conversations_->registerTools(toolRegistry());
+    if (memory_ && conversations_ && toolRegistry().hasTool("forget")) {
+        // A forgotten fact must not come back through a search of what was said about it.
+        ToolInfo forget = toolRegistry().allTools().at("forget");
+        toolRegistry().removeTool("forget");
+        ToolCallback run = std::move(forget.callback);
+        forget.callback = [this, run](const json& args) -> json {
+            const auto entry = memory_->find(args.value("id", ""));
+            const std::string fact = entry ? entry->content : std::string();
+            json out = run(args);
+            if (!fact.empty() && out.value("status", "") == "success") conversations_->forgetMentions(fact);
+            return out;
+        };
+        toolRegistry().registerTool(std::move(forget));
+    }
     registerScratchpadTools(toolRegistry(), "", [this] { return isCancelled(); });
     toolRegistry().registerTool(requestUserInputTool());
     toolRegistry().registerTool(sleepTool([this] { return isCancelled(); }));
@@ -746,7 +777,7 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir);
         if (!why.empty()) return refuse(why);
     }
-    static const std::set<std::string> reads = {"recall"};
+    static const std::set<std::string> reads = {"recall", "search_past_conversations"};
     static const std::set<std::string> writes = {"remember", "update_memory", "forget"};
     if (memoryOff() && (reads.count(tool.name) || writes.count(tool.name))) {
         return refuse("Memory is off for this chat: nothing is read from or saved to it.");
@@ -937,6 +968,34 @@ std::string GaiaAgent::textSizeOf(const fs::path& dir) {
     return "about " + digits + " tokens of text in " + std::to_string(files) + " files";
 }
 
+// What was said is kept so it can be found again once it drops out of the model's view. Not kept:
+// a chat with memory off, a private chat, a run with no chat behind it, and a turn the user stopped.
+void GaiaAgent::onTurnEnd(const std::string& typed, const json& result) {
+    if (!conversations_ || sessionId_.empty() || memoryOff() || memoryPrivate()) return;
+    if (result.value("status", "") == "cancelled") return;
+    // The Agent UI leads a message with a note naming the chat's folders; that is not the user's words.
+    std::string said = typed;
+    for (const char* opening : {"[This chat is working in the folder ", "[This chat is working in these folders: "}) {
+        if (said.rfind(opening, 0) != 0) continue;
+        const std::size_t end = said.find("]\n\n");
+        if (end != std::string::npos) said = said.substr(end + 3);
+    }
+    try {
+        conversations_->storeTurn(sessionId_, "user", said);
+        conversations_->storeTurn(sessionId_, "assistant", result.value("result", ""));
+    } catch (const std::exception& e) {
+        throw std::runtime_error(std::string("this turn could not be saved for later recall (") + e.what() +
+                                 "). The answer above is complete.");
+    }
+}
+
+void GaiaAgent::forgetConversation() {
+    if (!conversations_ || sessionId_.empty()) return;
+    conversations_->deleteSession(sessionId_);
+    // A cleared conversation is a new one: its turns must not be refused as the deleted one's.
+    sessionId_ = "local-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+}
+
 void GaiaAgent::onTurnStart() {
     unansweredQuestion_ = false;  // a new message from the user is their answer
     // A page read last turn may have changed, and fetching it again is the user's call.
@@ -963,10 +1022,10 @@ void GaiaAgent::onTurnStart() {
     const bool memPrivate = memoryPrivate();
     const auto& withheld = compactWithheldTools();
     std::set<std::string> gated(withheld.begin(), withheld.end());
-    gated.insert({"recall", "remember", "update_memory", "forget"});
+    gated.insert({"recall", "remember", "update_memory", "forget", "search_past_conversations"});
     for (const auto& name : gated) {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
-        if (name == "recall") on = on && !memOff;
+        if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
         if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);

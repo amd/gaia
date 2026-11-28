@@ -79,6 +79,7 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
     if (tool == "sleep") return "Waiting";
+    if (tool == "search_past_conversations") return "Searching earlier conversations";
     if (tool == "delegate_task") {
         const size_t n = args.is_object() && args.contains("tasks") && args["tasks"].is_array() ? args["tasks"].size() : 0;
         return n > 0 ? "Handing " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " to helpers"
@@ -1193,6 +1194,7 @@ json StdioServer::runTurn(const std::string& query) {
 // A fresh conversation starts with nothing pre-approved: the "always" answers went with the old one.
 void StdioServer::clearConversation() {
     agent_.clearHistory();
+    agent_.forgetConversation();
     grants_->clearAll();
 }
 
