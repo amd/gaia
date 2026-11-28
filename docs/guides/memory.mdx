@@ -441,6 +441,8 @@ gaiacpp keeps the text of each memory and little else. While it is the agent:
 - **Goals**, **Profile setup** and **Advanced** each show one line saying they work on Full-featured's memory. **Advanced** keeps the switch that turns memory on or off.
 - If gaiacpp can't be reached, the page shows that error. It never shows the Python agent's memory in its place.
 
+gaiacpp also keeps what each chat said, in a file of its own, so it can find a turn again after a long chat has pushed it out of view. Nothing is kept from a private chat or while memory is off. Deleting a chat removes what it said, and forgetting a memory removes the messages that repeat it. To erase all of it at once, run `gaiacpp --forget-conversations`; **Erase everything**, on the Advanced tab with Full-featured selected, clears it too.
+
 ### About you
 
 The page opens on **What GAIA knows about you**: the facts, preferences, reminders and notes GAIA uses in every chat, grouped and in plain words, each with where it came from ("Picked up in a chat", "You added this").
