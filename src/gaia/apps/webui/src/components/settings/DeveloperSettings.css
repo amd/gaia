@@ -1,0 +1,15 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+.developer-mode-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.developer-mode-state {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}

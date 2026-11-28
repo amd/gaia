@@ -102,6 +102,10 @@ describe('describeFailedTurn', () => {
         expect(describeFailedTurn(text).sections).toEqual(['voice', 'automations', 'about']);
     });
 
+    it('finds the Developer tab, where dynamic tools now live', () => {
+        expect(describeFailedTurn('Turn it off under Settings › Developer › Dynamic tools.').sections).toEqual(['developer']);
+    });
+
     it('puts an exception dump under Details', () => {
         expect(describeFailedTurn('RuntimeError: boom').raw).toBe(true);
         expect(describeFailedTurn('RuntimeError: boom').kind).toBe('unknown');

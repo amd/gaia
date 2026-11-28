@@ -60,7 +60,15 @@ from gaia.agents.base.verification import (
 )
 from gaia.eval import research_quality
 from gaia.eval.bench import config as bench_config
-from gaia.eval.bench import ghstub, harness, metering, swebench, therock, transcripts
+from gaia.eval.bench import (
+    gaiafix,
+    ghstub,
+    harness,
+    metering,
+    swebench,
+    therock,
+    transcripts,
+)
 from gaia.eval.bench.config import BenchConfig
 from gaia.eval.bench.gateway import Gateway
 from gaia.eval.bench.leaks import Scrubber
@@ -109,7 +117,7 @@ ANSWER_CAP = 8000
 PROJECT_CAP = 12000
 IGNORED = ("__pycache__", ".pytest_cache", ".git")
 EXPECT_KEYS = frozenset({"tests_pass", "probe", "unchanged"})
-CHECKS = ("mechanical", "stated", "diff", "research")
+CHECKS = ("mechanical", "stated", "diff", "research", gaiafix.CHECK)
 #: A TheRock diff is large; the judge sees this much of each side.
 REFERENCE_CAP = 24000
 #: A research report is the whole answer; the judge reads all of it.
@@ -159,6 +167,8 @@ class Task:
     closed_book: str = ""
     #: A "diff" task's TheRock commits and the files the upstream fix touches.
     therock: Dict[str, Any] = field(default_factory=dict)
+    #: A "fix" task's GAIA commits and the tests the fix shipped with.
+    gaiafix: Dict[str, Any] = field(default_factory=dict)
     #: A "swebench" task's instance: repository, base commit and eval image.
     swebench: Dict[str, Any] = field(default_factory=dict)
     #: A "research" task's sourcing bar and answer key (``_parse_research``).
@@ -287,6 +297,16 @@ def _parse_task(raw: Mapping[str, Any], source: Path) -> Task:
             )
     elif rock:
         raise ValueError(f"{where}: only a diff task takes a 'therock' block")
+    fix = dict(raw.get("gaiafix") or {})
+    if check == gaiafix.CHECK:
+        gaiafix.validate(fix, where)
+        if expect or setup or points:
+            raise ValueError(
+                f"{where}: a fix task is decided by the tests its fix shipped "
+                "with; it takes no expect, setup or must_establish"
+            )
+    elif fix:
+        raise ValueError(f"{where}: only a fix task takes a 'gaiafix' block")
     research: Dict[str, Any] = {}
     if check == "research":
         if expect or setup:
@@ -317,6 +337,7 @@ def _parse_task(raw: Mapping[str, Any], source: Path) -> Task:
         gh=gh,
         closed_book=closed_book,
         therock=rock,
+        gaiafix=fix,
         research=research,
     )
 
@@ -525,7 +546,7 @@ def diff_gate(task: Task, diff: str) -> Tuple[bool, str]:
 
 
 def score(
-    task: Task, workdir: Path, baseline: Path, diff: str = ""
+    task: Task, workdir: Path, baseline: Path, diff: str = "", gaia_url: str = ""
 ) -> Tuple[Optional[bool], str]:
     """A coding task is decided here; a question, and a fix that passed its gate, by the judge."""
     if task.check in ("stated", "research"):
@@ -536,6 +557,10 @@ def score(
     if task.check == swebench.CHECK:
         files = len(therock.touched_files(diff))
         return None, f"patch captured ({files} files); the official harness decides"
+    if task.check == gaiafix.CHECK:
+        if not therock.touched_files(diff):
+            return False, "nothing was changed"
+        return gaiafix.grade(workdir, gaia_url, task.gaiafix)
     return evaluate(task, workdir, baseline)
 
 
@@ -544,6 +569,7 @@ def prepare_workdir(
     root: Path,
     therock_url: str = "",
     work_root: Optional[Path] = None,
+    gaia_url: str = "",
 ) -> Tuple[Path, Path]:
     """Build the project the agent gets under *root*, and its ``gh`` stand-in.
 
@@ -564,6 +590,18 @@ def prepare_workdir(
             therock_url,
             task.therock["base"],
             task.therock["merge"],
+            work_root or root,
+        )
+        return workdir, workdir
+    if task.check == gaiafix.CHECK:
+        if not gaia_url:
+            raise ValueError(f"task {task.id!r} needs the GAIA repository URL")
+        workdir = root / "gaia"
+        therock.checkout(
+            workdir,
+            gaia_url,
+            task.gaiafix["base"],
+            task.gaiafix["merge"],
             work_root or root,
         )
         return workdir, workdir
@@ -1293,7 +1331,11 @@ def run_task(
         # Resolved, so the path in the prompt is the agent's real working dir.
         root = Path(tmp).resolve()
         workdir, baseline = prepare_workdir(
-            task, root, ctx.config.therock_url, ctx.config.work_root
+            task,
+            root,
+            ctx.config.therock_url,
+            ctx.config.work_root,
+            ctx.config.gaia_url,
         )
         try:
             prompt = f"You are working in {workdir}. {task.prompt}"
@@ -1319,7 +1361,11 @@ def run_task(
             _task_cost(result, model)
             # Diffed before scoring: a probe may write into the project.
             no_patch = ""
-            if task.check == "diff":
+            if task.check == gaiafix.CHECK:
+                # Against the base, so work the agent committed still counts.
+                diff = gaiafix.agent_diff(workdir, task.gaiafix["base"])
+                shown = diff or "(no changes to the workspace)"
+            elif task.check == "diff":
                 diff = therock.agent_diff(workdir)
                 shown = diff or "(no changes to the workspace)"
             elif task.check == swebench.CHECK:
@@ -1365,7 +1411,9 @@ def run_task(
                     ran.transcript[research_quality.REPORT_FILES_KEY] = files
                 result.passed, result.why = research_gate(task, ran.transcript, result)
             else:
-                result.passed, result.why = score(task, workdir, baseline, diff)
+                result.passed, result.why = score(
+                    task, workdir, baseline, diff, ctx.config.gaia_url
+                )
             ctx.scrubber.write_json(task_dir / "transcript.json", ran.transcript)
             ctx.scrubber.write_text(task_dir / "workspace.diff", shown)
             if task.setup:
@@ -1373,7 +1421,7 @@ def run_task(
                     task_dir / "setup.diff", workspace_diff(baseline, FIXTURE)
                 )
         finally:
-            if task.check not in ("diff", swebench.CHECK):
+            if task.check not in ("diff", gaiafix.CHECK, swebench.CHECK):
                 remove_leftovers(workdir)
     return result
 
@@ -1535,6 +1583,7 @@ def run_suite(
         "research_command": config.research_command,
         "fenced": config.fence,
         "therock_url": config.therock_url,
+        "gaia_url": config.gaia_url,
         "tasks": [asdict(r) for r in results],
     }
     if suite == swebench.SUITE:
@@ -1667,7 +1716,15 @@ SWEBENCH_RUBRIC = UPSTREAM_RUBRIC.replace(
     "{project}",
     "a public open-source Python project (an instance of SWE-bench Verified)",
 )
-UPSTREAM_RUBRICS = {"diff": THEROCK_RUBRIC, swebench.CHECK: SWEBENCH_RUBRIC}
+GAIA_RUBRIC = UPSTREAM_RUBRIC.replace(
+    "{project}",
+    "GAIA, AMD's local AI agent framework: a Python codebase with a Go terminal UI",
+)
+UPSTREAM_RUBRICS = {
+    "diff": THEROCK_RUBRIC,
+    swebench.CHECK: SWEBENCH_RUBRIC,
+    gaiafix.CHECK: GAIA_RUBRIC,
+}
 
 
 RESEARCH_RUBRIC = """You are grading research reports written by an AI research agent
@@ -2080,6 +2137,13 @@ def judge_run(
             # Fetched only now, after the agent has exited: never in its reach.
             reference = therock.reference_diff(
                 url, task.therock["base"], task.therock["merge"]
+            )
+            scrubber.write_text(task_dir / "reference.diff", reference)
+        elif task.check == gaiafix.CHECK:
+            reference = therock.reference_diff(
+                card.get("gaia_url") or bench_config.DEFAULT_GAIA_URL,
+                task.gaiafix["base"],
+                task.gaiafix["merge"],
             )
             scrubber.write_text(task_dir / "reference.diff", reference)
         elif task.check == swebench.CHECK:

@@ -5224,6 +5224,42 @@
         ],
         "title": "Custom Model"
       },
+      "developer_mode": {
+        "default": false,
+        "title": "Developer Mode",
+        "type": "boolean"
+      },
+      "developer_mode_blocked_by": {
+        "default": "",
+        "enum": [
+          "",
+          "model",
+          "harness"
+        ],
+        "title": "Developer Mode Blocked By",
+        "type": "string"
+      },
+      "developer_mode_chat_model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Developer Mode Chat Model"
+      },
+      "developer_mode_locked": {
+        "default": false,
+        "title": "Developer Mode Locked",
+        "type": "boolean"
+      },
+      "developer_mode_recommended_model": {
+        "default": "",
+        "title": "Developer Mode Recommended Model",
+        "type": "string"
+      },
       "dynamic_tools": {
         "default": false,
         "title": "Dynamic Tools",
@@ -5321,6 +5357,18 @@
         ],
         "description": "HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to empty string or null to clear the override.",
         "title": "Custom Model"
+      },
+      "developer_mode": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.",
+        "title": "Developer Mode"
       },
       "dynamic_tools": {
         "anyOf": [

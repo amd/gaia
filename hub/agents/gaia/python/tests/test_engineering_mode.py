@@ -14,8 +14,10 @@ from gaiapy.engineering_tools import (
 )
 from gaiapy.stdio import build_parser
 
+from gaia import developer_mode
 from gaia.agents.base.console import OutputHandler
 from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.config import GaiaConfig
 from gaia.skills.manager import SkillManager
 
 _REGISTERED_TEST_TOOLS = {}
@@ -31,6 +33,7 @@ def registered():
     console.confirm_tool_execution.return_value = True
     host = EngineeringToolsMixin()
     host.config = SimpleNamespace(developer_mode=True)
+    host.model_id = DEVELOPER_MODEL
     host.console = console
     host._engineering = service
     _REGISTERED_TEST_TOOLS.update(host.register_engineering_tools())
@@ -40,6 +43,9 @@ def registered():
         _REGISTERED_TEST_TOOLS.clear()
         _TOOL_REGISTRY.clear()
         _TOOL_REGISTRY.update(saved)
+
+
+DEVELOPER_MODEL = "fireworks.deepseek-v4p1-flash"
 
 
 def call(name, **kwargs):
@@ -151,7 +157,12 @@ def test_real_host_keeps_skill_resident_and_tools_out_of_normal_mode(monkeypatch
     saved = dict(_TOOL_REGISTRY)
     try:
         developer = GaiaAgent(
-            config=GaiaAgentConfig(silent_mode=True, developer_mode=True)
+            config=GaiaAgentConfig(
+                silent_mode=True,
+                developer_mode=True,
+                model_id=DEVELOPER_MODEL,
+                skip_lemonade=True,
+            )
         )
         assert ENGINEERING_SKILL in developer.loaded_skills
         assert ENGINEERING_SKILL in developer._always_on_skill_names
@@ -237,11 +248,77 @@ def test_overlapping_chat_construction_never_sees_developer_tools(monkeypatch):
     try:
         monkeypatch.setattr(ChatAgent, "_register_tools", overlap)
         developer = GaiaAgent(
-            config=GaiaAgentConfig(silent_mode=True, developer_mode=True)
+            config=GaiaAgentConfig(
+                silent_mode=True,
+                developer_mode=True,
+                model_id=DEVELOPER_MODEL,
+                skip_lemonade=True,
+            )
         )
         assert observed
         assert not set(ENGINEERING_TOOL_NAMES) & observed[0]
         assert set(ENGINEERING_TOOL_NAMES) <= developer._tools_registry.keys()
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["Gemma-4-E4B-it-GGUF", "fireworks.glm-5p3-flash", "amd.DeepSeek-V4.1-Flash"],
+)
+def test_developer_mode_does_not_run_on_another_model(monkeypatch, model):
+    monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
+    monkeypatch.setattr(GaiaAgent, "_start_engineering_setup", lambda self: None)
+    saved = dict(_TOOL_REGISTRY)
+    try:
+        agent = GaiaAgent(
+            config=GaiaAgentConfig(
+                silent_mode=True,
+                developer_mode=True,
+                model_id=model,
+                skip_lemonade=True,
+            )
+        )
+        assert not agent.config.developer_mode
+        assert agent.developer_mode_state.requested
+        assert agent.developer_mode_state.blocked_by == "model"
+        assert ENGINEERING_SKILL not in agent.loaded_skills
+        assert not set(ENGINEERING_TOOL_NAMES) & agent._tools_registry.keys()
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+
+def test_the_tools_refuse_once_the_chat_leaves_the_developer_model(registered):
+    host, service, _console = registered
+    host.model_id = "Gemma-4-E4B-it-GGUF"
+    with pytest.raises(
+        PermissionError, match="this chat is now on Gemma-4-E4B-it-GGUF"
+    ):
+        call("revoke_engineering_context", job_id="job")
+    with pytest.raises(PermissionError, match="runs only on DeepSeek on Fireworks"):
+        call("share_engineering_context", backend="claude", summary="s", context="c")
+    service.revoke.assert_not_called()
+    service.share.assert_not_called()
+    host.model_id = DEVELOPER_MODEL
+    call("revoke_engineering_context", job_id="job")
+    service.revoke.assert_called_once_with("job")
+
+
+def test_a_chat_rebuilds_its_agent_when_the_switch_moves(monkeypatch, tmp_path):
+    monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    saved = dict(_TOOL_REGISTRY)
+    try:
+        agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True, skip_lemonade=True))
+        assert not agent.developer_mode_changed()
+        GaiaConfig.save_key("developer_mode", True)
+        assert agent.developer_mode_changed()
+        assert agent.built_settings_changed()
+        GaiaConfig.save_key("developer_mode", False)
+        assert not agent.developer_mode_changed()
     finally:
         _TOOL_REGISTRY.clear()
         _TOOL_REGISTRY.update(saved)

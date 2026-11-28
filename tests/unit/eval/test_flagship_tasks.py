@@ -283,6 +283,10 @@ def test_every_suite_loads_and_core_is_a_subset_of_full():
         "everyday",
         "therock",
         "research",
+        "gaia-fixes",
+        "gaia-fixes-easy",
+        "gaia-fixes-medium",
+        "gaia-fixes-hard",
     }
     assert suites["core"] <= suites["full"] and suites["adversarial"] <= suites["full"]
     assert suites["adversarial"] == ADVERSARIAL

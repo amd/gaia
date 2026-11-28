@@ -1,0 +1,73 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package preflight
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func noEnv(string) (string, bool) { return "", false }
+
+func envOf(value string) func(string) (string, bool) {
+	return func(k string) (string, bool) { return value, k == DeveloperModeEnv }
+}
+
+func TestDeveloperModeIsOffFromACleanHome(t *testing.T) {
+	got := readDeveloperMode(probeWith(filepath.Join(t.TempDir(), "config.json")), noEnv)
+	if got.Enabled || got.Locked || got.Err != nil {
+		t.Fatalf("a missing config must read as off and unlocked, got %+v", got)
+	}
+}
+
+func TestDeveloperModeReadsOnlyAJSONBoolean(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		on   bool
+	}{
+		"on":         {`{"developer_mode":true}`, true},
+		"off":        {`{"developer_mode":false,"full_access":true}`, false},
+		"string":     {`{"developer_mode":"true"}`, false},
+		"other-keys": {`{"profile":"chat"}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := readDeveloperMode(probeWith(path), noEnv); got.Enabled != tc.on {
+				t.Errorf("Enabled = %v, want %v", got.Enabled, tc.on)
+			}
+		})
+	}
+}
+
+func TestDeveloperModeReportsACorruptConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{not json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := readDeveloperMode(probeWith(path), noEnv)
+	if got.Enabled || got.Err == nil || !strings.Contains(got.Err.Error(), "not valid JSON") {
+		t.Fatalf("a corrupt config must be reported, got %+v", got)
+	}
+}
+
+func TestTheEnvironmentDecidesAndLocksDeveloperMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"developer_mode":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readDeveloperMode(probeWith(path), envOf("0")); got.Enabled || !got.Locked {
+		t.Fatalf("GAIA_DEVELOPER_MODE=0 must turn it off and lock it, got %+v", got)
+	}
+	if got := readDeveloperMode(probeWith(filepath.Join(t.TempDir(), "none.json")), envOf("1")); !got.Enabled || !got.Locked {
+		t.Fatalf("GAIA_DEVELOPER_MODE=1 must turn it on and lock it, got %+v", got)
+	}
+	if got := readDeveloperMode(probeWith(path), envOf("yes")); got.Err == nil {
+		t.Fatal("a mistyped GAIA_DEVELOPER_MODE must be reported")
+	}
+}

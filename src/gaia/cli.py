@@ -2985,6 +2985,12 @@ afterwards (or `swebench <run_dir>` does, later).
         "https://github.com/ROCm/TheRock)",
     )
     tasks_run_parser.add_argument(
+        "--gaia-url",
+        default=None,
+        help="GAIA git URL the gaia-fixes suite fetches commits from (default: "
+        "$GAIA_BENCH_GAIA_URL or https://github.com/amd/gaia)",
+    )
+    tasks_run_parser.add_argument(
         "--fence",
         action="store_true",
         help="Fence the agent off the answer keys with macOS sandbox-exec "
@@ -4471,6 +4477,7 @@ def _handle_eval_tasks(args):
                 work_root=args.work_root,
                 gateway_url=args.gateway_url,
                 therock_url=args.therock_url,
+                gaia_url=args.gaia_url,
                 fence=args.fence,
                 full_access=args.full_access,
                 research_command=args.research_command,

@@ -1,0 +1,218 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+import { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, CheckCircle2 } from 'lucide-react';
+import * as api from '../../services/api';
+import { log } from '../../utils/logger';
+import { displayModelName, useModelNames } from '../../stores/modelStore';
+import { useChatStore } from '../../stores/chatStore';
+import { useT } from '../../i18n/useT';
+import { isolate } from '../../i18n/registry';
+import { InfoBubble } from '../InfoBubble';
+import type { MCPServerStatus, Settings } from '../../types';
+import { SaveError } from './SaveError';
+import { SettingsDisclosure } from './SettingsDisclosure';
+import '../SettingsModal.css';
+import './DeveloperSettings.css';
+
+type DeveloperMode = Pick<Settings,
+    'developer_mode' | 'developer_mode_locked' | 'developer_mode_blocked_by' | 'developer_mode_chat_model'>;
+
+/** Developer mode, and the settings only someone working on GAIA itself needs. */
+export function DeveloperSettings() {
+    const t = useT();
+    useModelNames();
+    const openSettings = useChatStore((s) => s.openSettings);
+    const [mode, setMode] = useState<DeveloperMode | null>(null);
+    const [savingMode, setSavingMode] = useState(false);
+    const [modeError, setModeError] = useState<string | null>(null);
+    const [loadError, setLoadError] = useState<string | null>(null);
+
+    const [dynamicTools, setDynamicTools] = useState(false);
+    const [dynamicToolsLocked, setDynamicToolsLocked] = useState(false);
+    const [savingDynamicTools, setSavingDynamicTools] = useState(false);
+    const [dynamicToolsError, setDynamicToolsError] = useState<string | null>(null);
+    const [mcpServers, setMcpServers] = useState<MCPServerStatus[]>([]);
+
+    const adopt = useCallback((s: Settings) => {
+        setMode({
+            developer_mode: s.developer_mode,
+            developer_mode_locked: s.developer_mode_locked,
+            developer_mode_blocked_by: s.developer_mode_blocked_by,
+            developer_mode_chat_model: s.developer_mode_chat_model,
+        });
+        setDynamicTools(s.dynamic_tools);
+        setDynamicToolsLocked(s.dynamic_tools_locked);
+    }, []);
+
+    useEffect(() => {
+        api.getSettings()
+            .then(adopt)
+            .catch((err) => {
+                log.system.error('Failed to load settings', err);
+                setLoadError(err instanceof Error ? err.message : String(err));
+            });
+        api.getMCPRuntimeStatus()
+            .then((r) => setMcpServers(r.servers))
+            .catch((err) => log.system.warn('MCP status unavailable', err));
+    }, [adopt]);
+
+    const toggleMode = useCallback(async () => {
+        if (!mode || mode.developer_mode_locked || savingMode) return;
+        const next = !mode.developer_mode;
+        setMode({ ...mode, developer_mode: next });
+        setSavingMode(true);
+        setModeError(null);
+        try {
+            log.system.info('Saving developer_mode setting', { developer_mode: next });
+            adopt(await api.updateSettings({ developer_mode: next }));
+        } catch (err) {
+            log.system.error('Failed to save developer_mode', err);
+            setMode(mode);
+            setModeError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSavingMode(false);
+        }
+    }, [adopt, mode, savingMode]);
+
+    const toggleDynamicTools = useCallback(async () => {
+        if (dynamicToolsLocked || savingDynamicTools) return;
+        const previous = dynamicTools;
+        setDynamicTools(!previous);
+        setSavingDynamicTools(true);
+        setDynamicToolsError(null);
+        try {
+            log.system.info('Saving dynamic_tools setting', { dynamic_tools: !previous });
+            const updated = await api.updateSettings({ dynamic_tools: !previous });
+            setDynamicTools(updated.dynamic_tools);
+            setDynamicToolsLocked(updated.dynamic_tools_locked);
+        } catch (err) {
+            log.system.error('Failed to save dynamic_tools', err);
+            setDynamicTools(previous);
+            setDynamicToolsError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSavingDynamicTools(false);
+        }
+    }, [dynamicTools, dynamicToolsLocked, savingDynamicTools]);
+
+    const on = !!mode?.developer_mode;
+    const blockedBy = mode?.developer_mode_blocked_by ?? '';
+    const chatModel = mode?.developer_mode_chat_model;
+    const failedMcp = mcpServers.some((s) => !s.connected);
+
+    return (
+        <div className="settings-pane">
+            <h2 className="settings-pane-title">{t('settings.section.developer')}</h2>
+            <section className="settings-card" aria-labelledby="developer-mode-title">
+                <div className="setting-row developer-mode-row">
+                    <span className="developer-mode-name">
+                        <strong id="developer-mode-title">{t('settings.developer.modeTitle')}</strong>
+                        <InfoBubble label={t('settings.developer.modeAbout')}>
+                            <div className="info-bubble-title">{t('settings.developer.aboutTitle')}</div>
+                            <ul className="info-bubble-lines">
+                                <li>{t('settings.developer.aboutWork')}</li>
+                                <li>{t('settings.developer.aboutConsent')}</li>
+                                <li>{t('settings.developer.aboutModel')}</li>
+                                <li>{t('settings.developer.aboutCost')}</li>
+                            </ul>
+                        </InfoBubble>
+                    </span>
+                    <label className="toggle-switch">
+                        <input
+                            type="checkbox"
+                            role="switch"
+                            checked={on}
+                            aria-labelledby="developer-mode-title"
+                            aria-describedby="developer-mode-hint"
+                            onChange={() => void toggleMode()}
+                            // Stays enabled while saving so keyboard focus is not dropped.
+                            disabled={!mode || mode.developer_mode_locked}
+                            aria-busy={savingMode}
+                        />
+                        <span className="toggle-track" />
+                    </label>
+                </div>
+                <p className="settings-hint" id="developer-mode-hint">{t('settings.developer.modeHint')}</p>
+                {mode?.developer_mode_locked && <p className="model-status-hint">{t('settings.developer.locked')}</p>}
+                {on && !blockedBy && (
+                    <p className="settings-ok developer-mode-state" role="status">
+                        <CheckCircle2 size={13} aria-hidden="true" /> {t('settings.developer.running')}
+                    </p>
+                )}
+                {on && blockedBy === 'model' && (
+                    <div className="model-warning" role="status">
+                        <AlertCircle size={14} />
+                        <div className="model-warning-content">
+                            <p>
+                                {chatModel
+                                    ? t('settings.developer.blockedModel', { model: isolate(displayModelName(chatModel), 'ltr') })
+                                    : t('settings.developer.blockedNoModel')}
+                            </p>
+                            <button type="button" className="btn-secondary" onClick={() => openSettings('model')}>
+                                {t('settings.developer.chooseModel')}
+                            </button>
+                        </div>
+                    </div>
+                )}
+                {on && blockedBy === 'harness' && (
+                    <div className="model-warning" role="status">
+                        <AlertCircle size={14} />
+                        <div className="model-warning-content">
+                            <p>{t('settings.developer.blockedHarness')}</p>
+                            <button type="button" className="btn-secondary" onClick={() => openSettings('model')}>
+                                {t('settings.developer.chooseAgent')}
+                            </button>
+                        </div>
+                    </div>
+                )}
+                {modeError && <SaveError message={modeError} />}
+                {loadError && <p className="settings-error" role="alert">{t('settings.developer.loadFailed', { reason: loadError })}</p>}
+            </section>
+
+            <SettingsDisclosure title={t('settings.advanced.dynamicTitle')}>
+                <p className="model-override-desc">{t('settings.advanced.dynamicDesc')}</p>
+                <label className="setting-row">
+                    <span>{t('settings.advanced.dynamicEnable')}</span>
+                    <span className="toggle-switch">
+                        <input
+                            type="checkbox"
+                            checked={dynamicTools}
+                            onChange={() => void toggleDynamicTools()}
+                            disabled={!mode || savingDynamicTools || dynamicToolsLocked}
+                            aria-label={dynamicTools ? t('settings.advanced.dynamicOff') : t('settings.advanced.dynamicOn')}
+                        />
+                        <span className="toggle-track" />
+                    </span>
+                </label>
+                {dynamicToolsLocked && <p className="model-status-hint">{t('settings.advanced.dynamicLocked')}</p>}
+                {dynamicToolsError && <SaveError message={dynamicToolsError} />}
+            </SettingsDisclosure>
+
+            {mcpServers.length > 0 && (
+                <SettingsDisclosure title={t('settings.advanced.mcp')} count={mcpServers.length} defaultOpen={failedMcp}>
+                    <div className="status-grid">
+                        {mcpServers.map((s) => (
+                            <div key={s.name} className="status-row">
+                                <bdi className="status-label">{s.name}</bdi>
+                                <div className="status-value-wrap">
+                                    {s.connected ? (
+                                        <span className="status-value ok mcp-status-connected">
+                                            <CheckCircle2 size={12} />
+                                            {t.plural('settings.advanced.tools', s.tool_count)}
+                                        </span>
+                                    ) : (
+                                        <span className="status-value warn mcp-status-failed" title={s.error ?? undefined}>
+                                            <AlertCircle size={12} />
+                                            {t('settings.custom.failed')}
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </SettingsDisclosure>
+            )}
+        </div>
+    );
+}

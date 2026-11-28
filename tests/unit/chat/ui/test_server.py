@@ -1337,6 +1337,107 @@ class TestCustomModelIsTheChosenModel:
         assert providers._restore_result == {"status": "none", "message": None}
 
 
+class TestDeveloperModeSetting:
+    """GET/PUT /api/settings carry the Developer mode switch and why it is not running."""
+
+    @pytest.fixture(autouse=True)
+    def _private_config(self, monkeypatch, tmp_path):
+        monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+        monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+        # The test client is not this PC's loopback; one test below puts it back.
+        monkeypatch.setattr(
+            "gaia.ui.routers.system.security.require_local_pc", lambda _request: None
+        )
+
+    @pytest.fixture
+    def stopped(self, monkeypatch):
+        """Agent ids the settings route asked the daemon to stop."""
+        from gaia.ui.sidecar import daemon_client
+
+        calls = []
+        monkeypatch.setattr(daemon_client, "stop_sidecar", calls.append)
+        return calls
+
+    def test_off_and_unlocked_from_a_clean_home(self, client):
+        data = client.get("/api/settings").json()
+        assert data["developer_mode"] is False
+        assert data["developer_mode_locked"] is False
+        assert data["developer_mode_recommended_model"] == (
+            "fireworks.deepseek-v4p1-flash"
+        )
+
+    def test_turning_it_on_saves_it_and_restarts_the_idle_agent(self, client, stopped):
+        from gaia.config import GaiaConfig
+
+        put = client.put("/api/settings", json={"developer_mode": True}).json()
+        assert put["developer_mode"] is True
+        assert GaiaConfig.load().developer_mode is True
+        assert stopped == ["gaia"]
+        assert client.get("/api/settings").json()["developer_mode"] is True
+
+    def test_saving_the_same_value_leaves_the_agent_running(self, client, stopped):
+        client.put("/api/settings", json={"developer_mode": False})
+        assert stopped == []
+
+    def test_a_chat_that_is_answering_is_not_cut_off(
+        self, client, stopped, monkeypatch
+    ):
+        from gaia.config import GaiaConfig
+        from gaia.ui.run_manager import run_manager
+
+        monkeypatch.setattr(run_manager, "active_sessions", lambda: ["busy"])
+        client.put("/api/settings", json={"developer_mode": True})
+        assert GaiaConfig.load().developer_mode is True
+        assert stopped == []
+
+    def test_it_says_the_chat_model_is_what_stops_it(self, client, stopped):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key("default_model", "Gemma-4-E4B-it-GGUF")
+        data = client.put("/api/settings", json={"developer_mode": True}).json()
+        assert data["developer_mode_blocked_by"] == "model"
+        assert data["developer_mode_chat_model"] == "Gemma-4-E4B-it-GGUF"
+
+    def test_it_runs_on_deepseek_from_fireworks(self, client, stopped):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key("default_model", "fireworks.deepseek-v4p1-flash")
+        data = client.put("/api/settings", json={"developer_mode": True}).json()
+        assert data["developer_mode_blocked_by"] == ""
+
+    def test_the_native_agent_is_what_stops_it(self, client, stopped):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_keys(
+            {
+                "default_model": "fireworks.deepseek-v4p1-flash",
+                "flagship_agent": "gaiacpp",
+                "developer_mode": True,
+            }
+        )
+        data = client.get("/api/settings").json()
+        assert data["developer_mode_blocked_by"] == "harness"
+
+    def test_the_environment_locks_the_switch(self, client, stopped, monkeypatch):
+        monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+        data = client.get("/api/settings").json()
+        assert data["developer_mode"] is True
+        assert data["developer_mode_locked"] is True
+
+    def test_another_device_cannot_turn_it_on(self, client, stopped, monkeypatch):
+        from gaia.ui import security
+
+        def refuse(_request):
+            raise security.HTTPException(status_code=403, detail="this PC only")
+
+        monkeypatch.setattr(security, "require_local_pc", refuse)
+        assert (
+            client.put("/api/settings", json={"developer_mode": True}).status_code
+            == 403
+        )
+        assert stopped == []
+
+
 class TestDynamicToolsSetting:
     """/api/settings round-trip + env lock for dynamic tool loading."""
 

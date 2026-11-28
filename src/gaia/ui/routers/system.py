@@ -1302,6 +1302,66 @@ def _set_flagship_agent(choice: str) -> None:
         ) from e
 
 
+def _developer_mode_fields(db: ChatDatabase, flagship_agent: str) -> Dict[str, Any]:
+    """Developer mode for the settings response, judged for a new chat."""
+    from gaia import developer_mode
+    from gaia.config import GaiaConfigError
+    from gaia.llm.hybrid import HybridConfigError
+
+    from ..database import resolved_default_model
+
+    try:
+        asked, locked = developer_mode.requested()
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    chosen = (db.get_setting("custom_model") or "").strip()
+    try:
+        model: Optional[str] = chosen or resolved_default_model()
+    except (GaiaConfigError, HybridConfigError):
+        # No model a new chat could start on, so none that developer mode fits.
+        model = None
+    state = developer_mode.resolve(model, flagship_agent, asked=asked)
+    return {
+        "developer_mode": asked,
+        "developer_mode_locked": locked,
+        "developer_mode_blocked_by": state.blocked_by,
+        "developer_mode_chat_model": model,
+        "developer_mode_recommended_model": developer_mode.RECOMMENDED_MODEL,
+    }
+
+
+def _set_developer_mode(enabled: bool) -> None:
+    """Save the switch and stop the idle agent so the next message picks it up."""
+    from gaia import developer_mode
+    from gaia.config import GaiaConfig
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.ui.security import FLAGSHIP_AGENT_ID
+    from gaia.ui.sidecar import daemon_client
+
+    if GaiaConfig.load().developer_mode == enabled:
+        return
+    GaiaConfig.save_key(developer_mode.CONFIG_KEY, enabled)
+    logger.info("Developer mode saved: %s", enabled)
+    if run_manager.active_sessions():
+        # Stopping the agent now would cut that answer off; new chats read the
+        # saved value, and the chat that is answering keeps its own.
+        return
+    try:
+        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+    except SidecarError as e:
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "status": "agent_stop_failed",
+                "message": (
+                    f"Developer mode was saved as {'on' if enabled else 'off'}, but "
+                    f"the agent that is running could not be stopped: {e} Restart "
+                    "GAIA to apply it."
+                ),
+            },
+        ) from e
+
+
 def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
     """Return ``(effective, locked)`` for dynamic tool loading.
 
@@ -1356,6 +1416,7 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
         dynamic_tools_locked=dynamic_tools_locked,
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
+        **_developer_mode_fields(db, flagship_agent),
         network_policy="local_ai_only" if cloud_blocked() else "cloud_allowed",
     )
 
@@ -1492,6 +1553,14 @@ async def update_settings(
         logger.info("Dynamic tools setting persisted: %s", request.dynamic_tools)
 
     if (
+        "developer_mode" in request.model_fields_set
+        and request.developer_mode is not None
+    ):
+        # Changes what the agent on this PC may do, so only someone at it may ask.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_developer_mode, request.developer_mode)
+
+    if (
         "flagship_agent" in request.model_fields_set
         and request.flagship_agent is not None
     ):
@@ -1547,6 +1616,7 @@ async def update_settings(
         dynamic_tools_locked=dynamic_tools_locked,
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
+        **_developer_mode_fields(db, flagship_agent),
         network_policy="local_ai_only" if cloud_blocked() else "cloud_allowed",
         policy_warnings=policy_warnings,
         policy_notices=policy_notices,

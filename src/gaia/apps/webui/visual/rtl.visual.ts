@@ -2718,13 +2718,41 @@ test('the dynamic tools setting', async ({ page }) => {
     await open(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('tab', { name: 'متقدم' }).or(dialog.getByRole('button', { name: 'متقدم' })).first().click();
+    await dialog.getByRole('tab', { name: 'المطوّر' }).or(dialog.getByRole('button', { name: 'المطوّر' })).first().click();
     const title = dialog.locator('summary', { hasText: 'الأدوات الديناميكية' });
     await title.scrollIntoViewIfNeeded();
     await title.click();
     await expect(dialog.getByText('يبدأ كل محادثة بأكثر أدوات GAIA استخدامًا', { exact: false })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('dynamic-tools-setting.png') });
 });
+
+for (const locale of ['ar', 'en']) {
+    test(`developer mode explains itself in a bubble that stays on screen (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSettingsPanes);
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        const dialog = page.getByRole('dialog');
+        await dialog.locator('[data-section="developer"]').click();
+        const row = dialog.locator('.developer-mode-row');
+        await expect(row.getByRole('switch')).toBeChecked();
+        // The switch names itself and is held back by the chat model, in words.
+        await expect(dialog.locator('.model-warning')).toContainText('DeepSeek');
+        await row.locator('.info-bubble-icon').hover();
+        const bubble = page.getByRole('tooltip');
+        await expect(bubble).toBeVisible();
+        const box = await bubble.boundingBox();
+        const view = page.viewportSize();
+        if (!box || !view) throw new Error('the developer mode bubble did not lay out');
+        expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= view.width && box.y + box.height <= view.height,
+            'the bubble runs off the screen').toBe(true);
+        // Each nested element follows its parent into view a frame later.
+        await expect.poll(() => bubble.evaluate((el) => [...el.querySelectorAll('*')].every((n) => getComputedStyle(n).visibility === 'visible'))).toBe(true);
+        await shot(page, `developer-mode-bubble-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        // Reading the bubble must not flip the switch it describes.
+        await row.locator('.info-bubble-icon').click();
+        await expect(row.getByRole('switch')).toBeChecked();
+    });
+}
 
 /** Holds the chat stream open on one status event, so the live line stays up. */
 const holdStreamOn = (page: Page, event: object) =>
@@ -3842,7 +3870,7 @@ for (const locale of ['ar', 'en']) {
         expect(await audit(page)).toEqual([]);
     });
 
-    for (const section of ['general', 'permissions', 'skills', 'memory', 'notifications', 'privacy', 'advanced', 'about']) {
+    for (const section of ['general', 'permissions', 'skills', 'memory', 'notifications', 'privacy', 'advanced', 'developer', 'about']) {
         test(`settings ${section} pane (${locale})`, async ({ page }) => {
             await open(page, '', locale, withSettingsPanes);
             await page.getByRole('button', { name: /Settings/ }).first().click();
@@ -4626,7 +4654,7 @@ test('no spending chip on a model on this PC', async ({ page }) => {
     await expect(page.locator('.spend-meter')).toHaveCount(0);
 });
 
-for (const section of ['general', 'permissions', 'skills', 'memory', 'notifications', 'privacy', 'advanced', 'about']) {
+for (const section of ['general', 'permissions', 'skills', 'memory', 'notifications', 'privacy', 'advanced', 'developer', 'about']) {
     test(`settings ${section} pane has no leftover English`, async ({ page }) => {
         await open(page, '', 'ar', withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();

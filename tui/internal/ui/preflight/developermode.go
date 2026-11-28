@@ -1,0 +1,80 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package preflight
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// DeveloperModeEnv turns developer mode on ("1") or off ("0") for one launch,
+// over whatever is saved. `--developer-mode` sets it.
+const DeveloperModeEnv = "GAIA_DEVELOPER_MODE"
+
+// developerModeKey is the config.json key the Developer screens of both apps
+// write; src/gaia/developer_mode.py reads the same one.
+const developerModeKey = "developer_mode"
+
+// DeveloperModeConfig is developer mode as asked for, and who asked.
+type DeveloperModeConfig struct {
+	Enabled bool
+	// Locked is true when DeveloperModeEnv decided it, so saving the switch
+	// would change nothing for this launch.
+	Locked bool
+	Path   string
+	// Err is non-nil when the setting could not be read; callers show it
+	// instead of reading a failure as "off".
+	Err error
+}
+
+// ReadDeveloperMode reports developer mode: the environment when set, else
+// `developer_mode` in ~/.gaia/config.json. Only a JSON boolean counts, as in
+// GaiaConfig.load.
+func ReadDeveloperMode() DeveloperModeConfig { return readDeveloperMode(realHostProbe(), os.LookupEnv) }
+
+func readDeveloperMode(p hostProbe, lookup func(string) (string, bool)) DeveloperModeConfig {
+	path := configPath(p)
+	if raw, ok := lookup(DeveloperModeEnv); ok && strings.TrimSpace(raw) != "" {
+		switch strings.TrimSpace(raw) {
+		case "1":
+			return DeveloperModeConfig{Enabled: true, Locked: true, Path: path}
+		case "0":
+			return DeveloperModeConfig{Locked: true, Path: path}
+		}
+		return DeveloperModeConfig{Locked: true, Path: path, Err: fmt.Errorf(
+			"%s must be 1 (on) or 0 (off), got %q; unset it to use the switch here", DeveloperModeEnv, raw)}
+	}
+	if path == "" {
+		return DeveloperModeConfig{}
+	}
+	read := p.readConfig
+	if read == nil {
+		read = p.readFile
+	}
+	raw, err := read(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return DeveloperModeConfig{Path: path}
+	}
+	if err != nil {
+		return DeveloperModeConfig{Path: path, Err: fmt.Errorf("cannot read %s: %w", path, err)}
+	}
+	var cfg struct {
+		DeveloperMode *bool `json:"developer_mode"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return DeveloperModeConfig{Path: path, Err: fmt.Errorf("%s is not valid JSON: %w", path, err)}
+	}
+	if cfg.DeveloperMode == nil {
+		return DeveloperModeConfig{Path: path}
+	}
+	return DeveloperModeConfig{Enabled: *cfg.DeveloperMode, Path: path}
+}
+
+// WriteDeveloperMode saves the switch, leaving every other key as it was.
+func WriteDeveloperMode(enabled bool) (string, error) {
+	return writeConfigKeys(map[string]any{developerModeKey: enabled})
+}

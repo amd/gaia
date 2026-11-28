@@ -194,6 +194,7 @@ func TestChatHelpNamesEveryChatBinding(t *testing.T) {
 		"/slack":        "/slack",
 		"/connectors":   "/connectors",
 		"/agents":       "/agents",
+		"/developer":    "/developer",
 		"/gateway":      "/gateway",
 		"/copy":         "/copy",
 		"/copy all":     "/copy all",

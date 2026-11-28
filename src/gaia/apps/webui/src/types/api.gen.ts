@@ -1465,6 +1465,11 @@ export interface SettingsResponse {
   agent_mode?: string;
   context_size?: number | null;
   custom_model?: string | null;
+  developer_mode?: boolean;
+  developer_mode_blocked_by?: "" | "model" | "harness";
+  developer_mode_chat_model?: string | null;
+  developer_mode_locked?: boolean;
+  developer_mode_recommended_model?: string;
   dynamic_tools?: boolean;
   dynamic_tools_locked?: boolean;
   flagship_agent?: string;
@@ -1490,6 +1495,10 @@ export interface SettingsUpdateRequest {
    * HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to empty string or null to clear the override.
    */
   custom_model?: string | null;
+  /**
+   * Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.
+   */
+  developer_mode?: boolean | null;
   /**
    * Dynamic tool loading: send the tool list in short form and full docs only as needed, to cut first-turn TTFT without breaking the prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides this at runtime when set. Omit the field to leave the persisted value unchanged.
    */

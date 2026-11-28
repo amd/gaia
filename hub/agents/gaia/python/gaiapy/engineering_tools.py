@@ -7,6 +7,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+from gaia import developer_mode
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -27,6 +28,14 @@ class EngineeringToolsMixin:
     def _engineering_service(self):
         if not getattr(self.config, "developer_mode", False):
             raise PermissionError("Harness engineering requires --developer-mode.")
+        # The chat may have changed models since the tools were registered.
+        model = None if getattr(self.config, "use_claude", False) else self.model_id
+        if not developer_mode.is_developer_model(model):
+            raise PermissionError(
+                f"Developer mode runs only on {developer_mode.REQUIRED_MODEL_LABEL}, "
+                f"and this chat is now on {model or 'another model'}. Switch back "
+                f"to {developer_mode.RECOMMENDED_MODEL} to use the engineering tools."
+            )
         if getattr(self, "_engineering", None) is None:
             from gaia.engineering.service import EngineeringService
 

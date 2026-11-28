@@ -336,6 +336,18 @@ class SettingsResponse(BaseModel):
     # True when GAIA_DYNAMIC_TOOLS is set ⇒ the env wins ⇒ the UI toggle
     # reflects the effective value and disables (no silent no-op).
     dynamic_tools_locked: bool = False
+    # Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else
+    # ~/.gaia/config.json. It runs only when developer_mode_blocked_by is empty.
+    developer_mode: bool = False
+    # True when GAIA_DEVELOPER_MODE decided it, so the switch cannot change it.
+    developer_mode_locked: bool = False
+    # Why it is not running for a new chat: "" (nothing), "model" (the chat
+    # model is not DeepSeek on Fireworks) or "harness" (the agent is not gaiapy).
+    developer_mode_blocked_by: Literal["", "model", "harness"] = ""
+    # The model a new chat starts on, which developer_mode_blocked_by judged.
+    developer_mode_chat_model: Optional[str] = None
+    # The model the Developer screen offers to switch to.
+    developer_mode_recommended_model: str = ""
     # The program that is the GAIA agent; ~/.gaia/config.json, shared with the terminal UI.
     # A plain string: a harness a newer GAIA saved still shows, so Settings can change it.
     flagship_agent: str = "gaiapy"
@@ -398,6 +410,16 @@ class SettingsUpdateRequest(BaseModel):
             "gaiacpp (the native C++ agent, beta). Applies from the next "
             "message. Choosing gaiacpp where it is not installed is refused. "
             "Omit the field to leave the choice unchanged."
+        ),
+    )
+    developer_mode: Optional[bool] = Field(
+        None,
+        description=(
+            "Developer mode: GAIA can work on its own source through its "
+            "engineering skill and tools. Runs only when the chat model is a "
+            "DeepSeek model served by Fireworks and the agent is gaiapy. "
+            "Applies from the next message. GAIA_DEVELOPER_MODE overrides the "
+            "saved value. Omit the field to leave it unchanged."
         ),
     )
     dynamic_tools: Optional[bool] = Field(

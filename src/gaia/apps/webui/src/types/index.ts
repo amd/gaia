@@ -620,6 +620,16 @@ export interface Settings {
     dynamic_tools: boolean;
     /** True when GAIA_DYNAMIC_TOOLS locks the value — the toggle reflects the effective value and disables. */
     dynamic_tools_locked: boolean;
+    /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
+    developer_mode: boolean;
+    /** True when GAIA_DEVELOPER_MODE decided it, so the switch cannot change it. */
+    developer_mode_locked: boolean;
+    /** Why it is not running for a new chat: the chat model, the agent program, or nothing (''). */
+    developer_mode_blocked_by: '' | 'model' | 'harness';
+    /** The model a new chat starts on, which `developer_mode_blocked_by` judged. */
+    developer_mode_chat_model: string | null;
+    /** The model the Developer pane offers to switch to. */
+    developer_mode_recommended_model: string;
     /** Background agent behaviour; a legacy stored "autonomous" is migrated to "goal_driven". */
     agent_mode: 'manual' | 'goal_driven';
     /** Shared network policy controlling cloud AI use. */

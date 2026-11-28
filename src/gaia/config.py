@@ -321,6 +321,10 @@ class GaiaConfig:
             form, and move to every tool at most once, so the first reply reads
             less and the prompt cache survives. Applies to new sessions.
             ``GAIA_DYNAMIC_TOOLS`` overrides it.
+        developer_mode: Let GAIA work on its own source: the flagship loads
+            its engineering skill and tools. Runs only on a DeepSeek model
+            served by Fireworks; see :mod:`gaia.developer_mode`.
+            ``GAIA_DEVELOPER_MODE`` overrides it.
         hybrid_cheap_model: Model the ``hybrid`` model id runs a turn on when
             the classifier judges it routine. ``None`` uses
             ``amd.DeepSeek-V4.1-Flash``. See :mod:`gaia.llm.hybrid`.
@@ -365,6 +369,7 @@ class GaiaConfig:
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
+    developer_mode: bool = False
     flagship_agent: Optional[str] = None
     hybrid_cheap_model: Optional[str] = None
     hybrid_strong_model: Optional[str] = None

@@ -45,6 +45,7 @@ export const NO_BACKENDS = { reachable: true, available_backends: [], preferred_
 export const SETTINGS: Settings = {
     custom_model: null, model_status: null, context_size: null, dynamic_tools: false, dynamic_tools_locked: false,
     agent_mode: 'goal_driven', network_policy: 'cloud_allowed', flagship_agent: 'gaiapy', gaiacpp_available: true,
+    developer_mode: false, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash',
 };
 
 export const NO_AGENT_DOWNLOAD: AgentDownload = { state: 'idle', bytes_done: 0, bytes_total: null, error: null };
