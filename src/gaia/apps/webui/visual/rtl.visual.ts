@@ -12,7 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, withSettingsPanes, withoutFlagship, withAgentPrograms, withChildSessions, CHILD_TITLES, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
@@ -7848,6 +7848,109 @@ for (const locale of ['ar', 'en']) {
         expect(cut).toEqual([]);
         await shot(page, `queued-chat-notes-${locale}`);
         expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`chats another chat started sit under it, inset on the reading side (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChildSessions(p, 'parent'));
+        const rows = page.locator('.sb-list .sb-row');
+        const parent = rows.filter({ hasText: CHILD_TITLES.parent });
+        await expect(parent).toBeVisible();
+        const titles = await rows.locator('.sb-row-title').allTextContents();
+        const at = titles.indexOf(CHILD_TITLES.parent);
+        expect(titles.slice(at, at + 4), 'children follow their parent, oldest first').toEqual([
+            CHILD_TITLES.parent, CHILD_TITLES.running, CHILD_TITLES.long, CHILD_TITLES.arabic,
+        ]);
+        const children = page.locator('.sb-row.is-child');
+        await expect(children).toHaveCount(3);
+        await expect(children.nth(0)).toHaveAttribute('data-status', 'running');
+        await expect(children.nth(1)).toHaveAttribute('data-status', 'done');
+        await expect(children.nth(1)).toHaveClass(/is-unread/);
+        await expect(children.nth(2)).toHaveAttribute('data-status', 'failed');
+
+        const p = (await parent.boundingBox())!;
+        for (const box of await children.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect))) {
+            const startGap = locale === 'ar' ? p.x + p.width - (box.x + box.width) : box.x - p.x;
+            const endGap = locale === 'ar' ? box.x - p.x : p.x + p.width - (box.x + box.width);
+            expect(startGap, 'a child is inset on the inline-start side').toBeGreaterThanOrEqual(10);
+            expect(Math.abs(endGap), 'a child ends where its parent ends').toBeLessThanOrEqual(1);
+        }
+
+        // A Latin title in an Arabic row keeps its start in view and fades at its own end.
+        const long = await children.nth(1).locator('.sb-row-title').evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const range = document.createRange();
+            range.setStart(el.firstChild!, 0);
+            range.setEnd(el.firstChild!, 1);
+            const first = range.getBoundingClientRect();
+            return { direction: getComputedStyle(el).direction, firstShown: first.left >= box.left - 1 && first.right <= box.right + 1 };
+        });
+        expect(long).toEqual({ direction: 'ltr', firstShown: true });
+
+        // Stop sits with the row's other actions, and a child has no pin.
+        const running = children.nth(0);
+        await running.hover();
+        const stop = running.locator('.sb-row-stop');
+        await expect(stop).toBeVisible();
+        await expect(running.locator('.sb-row-pin')).toHaveCount(0);
+        await expect(parent.locator('.sb-row-pin')).toHaveCount(1);
+        await expect(children.nth(1).locator('.sb-row-stop')).toHaveCount(0);
+        await shot(page, `child-sessions-sidebar-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-list', '.sb-row-title, bdi')).toEqual([]);
+    });
+
+    test(`a child waiting on the user is listed in Needs you, naming its parent (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChildSessions(p, 'parent', { waiting: true }));
+        const needsYou = page.locator('.sb-group.is-needs-you');
+        const row = needsYou.locator('.sb-row');
+        await expect(row).toHaveCount(1);
+        await expect(row).not.toHaveClass(/is-child/);
+        await expect(row.locator('.sb-row-origin bdi')).toHaveText(CHILD_TITLES.parent);
+        await expect(page.locator('.sb-row.is-child')).toHaveCount(2);
+        await row.hover();
+        await expect(row.locator('.sb-row-stop')).toBeVisible();
+        await shot(page, `child-session-needs-you-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-group.is-needs-you', '.sb-row-title, bdi')).toEqual([]);
+    });
+
+    test(`a chat another chat started shows its brief as a note and names its parent (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChildSessions(p, 'child'));
+        const origin = page.locator('.task-origin');
+        await expect(origin).toBeVisible();
+        await expect(origin.locator('.task-origin-link')).toHaveText(CHILD_TITLES.parent);
+        const note = page.locator('.msg-session-note');
+        await expect(note).toHaveCount(1);
+        await expect(note.locator('.msg-session-note-label')).toContainText(locale === 'ar' ? 'من المحادثة التي بدأت هذه المحادثة' : 'From the session that started this chat');
+        await expect(page.locator('.messages-column')).not.toContainText('[session-brief]');
+        await expect(note.locator('.msg-action-btn:has(.lucide-pencil), .msg-action-btn:has(.lucide-refresh-cw)'), 'no Edit or Resend on a note').toHaveCount(0);
+        // A note reads from the inline-start edge, unlike the user's own bubble at the end.
+        const column = (await page.locator('.messages-column').boundingBox())!;
+        const inner = (await note.locator('.msg-inner').boundingBox())!;
+        const startGap = locale === 'ar' ? column.x + column.width - (inner.x + inner.width) : inner.x - column.x;
+        expect(startGap, 'the note sits at the start of the column').toBeLessThanOrEqual(24);
+        await shot(page, `child-session-brief-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') {
+            expect(await untranslated(page, '.task-header-left', '.task-title, bdi')).toEqual([]);
+            expect(await untranslated(page, '.msg-session-note-label')).toEqual([]);
+        }
+        await origin.locator('.task-origin-link').click();
+        await expect(page.locator('.sb-row.is-active')).toContainText(CHILD_TITLES.parent);
+    });
+
+    test(`a parent chat shows a report as a note, not as something the user typed (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChildSessions(p, 'parent'));
+        const note = page.locator('.msg-session-note');
+        await expect(note).toHaveCount(1);
+        await expect(note.locator('.msg-session-note-label')).toContainText(locale === 'ar' ? 'تقرير من محادثة بدأتها هذه المحادثة' : 'Report from a session this chat started');
+        await expect(page.locator('.messages-column')).not.toContainText('[session-report]');
+        await expect(page.locator('.task-origin')).toHaveCount(0);
+        await shot(page, `parent-session-report-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.msg-session-note-label')).toEqual([]);
     });
 }
 

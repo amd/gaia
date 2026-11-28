@@ -41,6 +41,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { describeFailedTurn, failedTurnDetails } from '../utils/failedTurn';
 import { splitUploadedImages } from '../utils/messageImages';
+import { parseSessionNote } from '../utils/sessionNotes';
 import { ImageThumbs } from './ImageThumbs';
 import {
     buildCitationIndex, docForToken, findCitations, findPages,
@@ -638,9 +639,15 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const endedBy = cutOff ? null : echo.endedBy;
     // What the user typed is never agent output — render it verbatim.
     // Memoized because the assistant path runs a brace-depth parser.
-    const userParts = useMemo(
-        () => (message.role === 'user' ? splitUploadedImages(message.content) : null),
+    // Another session wrote it: a labelled note showing the text after its marker.
+    const sessionNote = useMemo(
+        () => (message.role === 'user' ? parseSessionNote(message.content) : null),
         [message.content, message.role],
+    );
+    const userText = sessionNote ? sessionNote.text : message.content;
+    const userParts = useMemo(
+        () => (message.role === 'user' ? splitUploadedImages(userText) : null),
+        [userText, message.role],
     );
     const cleanedContent = useMemo(
         () => {
@@ -658,8 +665,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const readAloudId = `${message.session_id}:${message.id}`;
     const [copyState, copy] = useCopyFeedback();
     const [confirmDelete, setConfirmDelete] = useState(false);
-    const collapsibleUser = message.role === 'user' && isLongUserMessage(message.content);
-    const excerpt = useMemo(() => (collapsibleUser ? messageExcerpt(message.content) : null), [collapsibleUser, message.content]);
+    const collapsibleUser = message.role === 'user' && isLongUserMessage(userText);
+    const excerpt = useMemo(() => (collapsibleUser ? messageExcerpt(userText) : null), [collapsibleUser, userText]);
     const [userExpanded, setUserExpanded] = useState(false);
     const userBodyId = useId();
     const userBodyRef = useRef<HTMLDivElement>(null);
@@ -684,8 +691,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     }, []);
 
     const handleCopy = useCallback(() => {
-        copy(message.role === 'assistant' ? plainAnswerText(cleanedContent) : message.content);
-    }, [copy, cleanedContent, message.content, message.role]);
+        copy(message.role === 'assistant' ? plainAnswerText(cleanedContent) : userText);
+    }, [copy, cleanedContent, userText, message.role]);
 
     const handleDelete = useCallback(() => {
         if (!confirmDelete) {
@@ -725,7 +732,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
 
     return (
         <div
-            className={`msg msg-${message.role} ${isError ? 'msg-error' : ''}${latest ? ' msg-latest' : ''}`}
+            className={`msg msg-${message.role} ${isError ? 'msg-error' : ''}${latest ? ' msg-latest' : ''}${sessionNote ? ' msg-session-note' : ''}`}
             title={hoverTimestamp}
         >
             <div className="msg-inner">
@@ -795,6 +802,11 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     )}
                 </div>
                 <div className="msg-body">
+                    {sessionNote && (
+                        <p className="msg-session-note-label">
+                            {t(sessionNote.kind === 'brief' ? 'session.note.brief' : 'session.note.report')}
+                        </p>
+                    )}
                     {/* The turn as a timeline; the live line sits where the next step will appear */}
                     {message.role === 'assistant' && ((echo.steps && echo.steps.length > 0) || isStreaming) && (
                         <AgentActivity
@@ -856,7 +868,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                 expanded={userExpanded}
                                 onToggle={toggleUserExpanded}
                                 controls={userBodyId}
-                                collapsedLabel={t.hint(t('msg.showAll'), sizeLabel(t, message.content))}
+                                collapsedLabel={t.hint(t('msg.showAll'), sizeLabel(t, userText))}
                                 expandedLabel={t('msg.showLess')}
                                 className="msg-expand-toggle"
                             />

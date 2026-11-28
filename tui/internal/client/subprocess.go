@@ -25,6 +25,7 @@ var (
 	_ AgentCanceler           = (*SubprocessClient)(nil)
 	_ LocalAgentStopper       = (*SubprocessClient)(nil)
 	_ CapabilityReporter      = (*SubprocessClient)(nil)
+	_ SessionController       = (*SubprocessClient)(nil)
 )
 
 // closeGrace bounds the waits in Close() that are not the child's own exit:
@@ -866,6 +867,31 @@ func (s *SubprocessClient) Cancel(context.Context) error {
 	return s.writeControl(map[string]interface{}{controlKey: "cancel"})
 }
 
+// RenameSession implements SessionController.
+func (s *SubprocessClient) RenameSession(id, title string) error {
+	if s.native {
+		return errNativeSessionControl
+	}
+	return s.writeControl(map[string]interface{}{
+		controlKey:   "rename_session",
+		"session_id": id,
+		"title":      title,
+	})
+}
+
+// StopSession implements SessionController.
+func (s *SubprocessClient) StopSession(id string) error {
+	if s.native {
+		return errNativeSessionControl
+	}
+	return s.writeControl(map[string]interface{}{
+		controlKey:   "stop_session",
+		"session_id": id,
+	})
+}
+
+var errNativeSessionControl = errors.New("the native agent (gaiacpp) cannot rename or stop sessions; switch to the Python agent with /agent to do that")
+
 // AbortStopsAgent implements LocalAgentStopper: the agent is this process's
 // child, so abandoning a turn kills it rather than leaving it running
 // somewhere this client cannot reach.
@@ -878,6 +904,8 @@ func (s *SubprocessClient) Supports(c Capability) (supported, known bool) {
 	switch c {
 	case CapabilityMemory:
 		return true, true
+	case CapabilitySessionControl:
+		return !s.native, true
 	default:
 		// Unknown, not "known to be unsupported": a capability this build has
 		// never heard of would otherwise be hidden by whichever transport was

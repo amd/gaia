@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest';
-import { groupSessionsByRecency, groupSessionsForList, sessionRowStatus, type LiveRuns } from '../sessionGrouping';
+import { groupSessionsByRecency, groupSessionsForList, listedParent, sessionRowStatus, type LiveRuns } from '../sessionGrouping';
 import type { Session } from '../../types';
 
 // Local time, so day boundaries match the function's calendar-day math in any TZ.
@@ -103,5 +103,80 @@ describe('groupSessionsForList (#5221)', () => {
         expect(sessionRowStatus(s, { ...idle, running: ['x'], queued: ['x'] })).toBe('queued');
         expect(sessionRowStatus({ ...s, last_run_status: 'stopped' }, idle)).toBe('done');
         expect(sessionRowStatus(s, idle)).toBeNull();
+    });
+});
+
+describe('groupSessionsForList: child sessions', () => {
+    const idle: LiveRuns = { running: [], queued: [], awaiting: {}, prompting: [] };
+    const child = (id: string, parent: string, created: string, updated: Date = NOW): Session => ({
+        ...at(id, updated), parent_session_id: parent, created_at: created,
+    });
+    const shape = (groups: ReturnType<typeof groupSessionsForList>) =>
+        groups.map((g) => [g.label, g.sessions.map((s) => (g.nested.has(s.id) ? `  ${s.id}` : s.id))]);
+
+    it('lists children under their parent, oldest first, and not in their own recency group', () => {
+        const sessions = [
+            at('parent', daysAgo(1)),
+            child('second', 'parent', '2026-09-29T10:00:00Z'),
+            child('first', 'parent', '2026-09-29T09:00:00Z', daysAgo(5)),
+            at('other', NOW),
+        ];
+        expect(shape(groupSessionsForList(sessions, idle, { now: NOW }))).toEqual([
+            ['Today', ['other']],
+            ['Yesterday', ['parent', '  first', '  second']],
+        ]);
+    });
+
+    it('keeps a child waiting on the user in Needs you, not under its parent', () => {
+        const sessions = [at('parent', NOW), child('asks', 'parent', '2026-09-29T09:00:00Z'), child('runs', 'parent', '2026-09-29T10:00:00Z')];
+        const groups = groupSessionsForList(sessions, { ...idle, running: ['runs'], prompting: ['asks'] }, { now: NOW });
+        expect(shape(groups)).toEqual([
+            ['Needs you', ['asks']],
+            ['Today', ['parent', '  runs']],
+        ]);
+    });
+
+    it('lists a child whose parent is gone or hidden as an ordinary chat', () => {
+        const sessions = [
+            child('orphan', 'deleted', '2026-09-29T09:00:00Z'),
+            { ...at('sched', NOW), kind: 'scheduled' as const },
+            child('of-sched', 'sched', '2026-09-29T09:00:00Z'),
+        ];
+        expect(shape(groupSessionsForList(sessions, idle, { now: NOW }))).toEqual([['Today', ['orphan', 'of-sched']]]);
+        expect(shape(groupSessionsForList(sessions, idle, { now: NOW, showAutomated: true }))).toEqual([
+            ['Today', ['orphan', 'sched', '  of-sched']],
+        ]);
+    });
+
+    it('follows a pinned parent into Pinned, and never pins a child itself', () => {
+        const sessions = [
+            { ...at('parent', daysAgo(3)), pinned: true },
+            { ...child('kid', 'parent', '2026-09-29T09:00:00Z'), pinned: true },
+            { ...child('orphan', 'gone', '2026-09-29T09:00:00Z'), pinned: true },
+        ];
+        expect(shape(groupSessionsForList(sessions, idle, { now: NOW }))).toEqual([
+            ['Pinned', ['parent', '  kid']],
+            ['Today', ['orphan']],
+        ]);
+    });
+
+    it('stays flat when not nesting (search results)', () => {
+        const sessions = [at('parent', daysAgo(1)), child('kid', 'parent', '2026-09-29T09:00:00Z')];
+        expect(shape(groupSessionsForList(sessions, idle, { now: NOW, nest: false }))).toEqual([
+            ['Today', ['kid']],
+            ['Yesterday', ['parent']],
+        ]);
+    });
+
+    it('nests one level only', () => {
+        const byId = new Map([
+            ['a', at('a', NOW)],
+            ['b', child('b', 'a', '2026-09-29T09:00:00Z')],
+            ['c', child('c', 'b', '2026-09-29T09:00:00Z')],
+            ['self', child('self', 'self', '2026-09-29T09:00:00Z')],
+        ]);
+        expect(listedParent(byId.get('b')!, byId)?.id).toBe('a');
+        expect(listedParent(byId.get('c')!, byId)).toBeUndefined();
+        expect(listedParent(byId.get('self')!, byId)).toBeUndefined();
     });
 });

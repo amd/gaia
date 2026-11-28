@@ -11,7 +11,13 @@ from gaiapy import stdio
 from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 
 from gaia.agents.base import model_switch  # noqa: E402
-from gaia.agents.base.model_features import COMPACT, FULL, TIER_ENV, withheld_tools
+from gaia.agents.base.model_features import (
+    COMPACT,
+    FEATURE_TOOLS,
+    FULL,
+    TIER_ENV,
+    withheld_tools,
+)
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.llm.lemonade_client import (
     DEFAULT_MODEL_NAME,
@@ -33,7 +39,11 @@ SKILLS_ON_WITHHELD_TOOLS = (
 def _core_withheld():
     """Withheld tools the agent registers itself; a skill's own (``x/y``) join
     only when it loads, and a compact model can't load that skill."""
-    return {name for name in withheld_tools(COMPACT) if "/" not in name}
+    return {
+        name
+        for name in withheld_tools(COMPACT)
+        if "/" not in name and name not in FEATURE_TOOLS["sessions"]
+    }
 
 
 @contextlib.contextmanager
@@ -71,7 +81,7 @@ def test_gemma_loses_exactly_the_compact_features_tools(gemma, full_tools):
     # Every name in the table is a real tool, or the table is guarding nothing.
     assert withheld <= full_tools, sorted(withheld - full_tools)
     assert full_tools - set(gemma._tools_registry) == withheld
-    skill_tools = withheld_tools(COMPACT) - withheld
+    skill_tools = withheld_tools(COMPACT) - withheld - FEATURE_TOOLS["sessions"]
     assert skill_tools and all(
         t.split("/")[0] in {"calendar", "send-email"} for t in skill_tools
     )
@@ -232,3 +242,18 @@ def test_a_session_started_on_claude_keeps_every_feature(monkeypatch, full_tools
         assert agent.model_features is FULL
         assert "create_table" in agent._tools_registry
         assert set(agent._tools_registry) == full_tools
+
+
+def test_session_tools_need_a_host_and_a_full_tier_model():
+    """They register only with a session host, and a compact model still loses them."""
+
+    class _Host:
+        """Never called: registration only checks that a host is present."""
+
+    sessions = set(FEATURE_TOOLS["sessions"])
+    with _agent(LARGE_DEFAULT_MODEL_NAME, session_host=_Host()) as large:
+        assert sessions <= set(large._tools_registry)
+    with _agent(DEFAULT_MODEL_NAME, session_host=_Host()) as gemma:
+        assert not sessions & set(gemma._tools_registry)
+    with _agent(LARGE_DEFAULT_MODEL_NAME) as hostless:
+        assert not sessions & set(hostless._tools_registry)

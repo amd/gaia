@@ -414,6 +414,37 @@
     color: inherit;
 }
 
+/* A chat another chat started, under its parent. */
+.sb-row.is-child {
+    margin-inline-start: 14px;
+}
+
+.sb-row.is-child .sb-row-main {
+    font-size: 13px;
+}
+
+.sb-row-origin {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    color: var(--text-muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+.sb-row-origin > span {
+    flex: none;
+}
+
+/* Its own direction, so a Latin title in an Arabic row is cut at its own end. */
+.sb-row-origin > bdi {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+
 .sb-group.is-needs-you .sb-group-label {
     color: var(--accent-yellow);
 }
@@ -435,6 +466,7 @@
 }
 
 .sb-row-rename,
+.sb-row-stop,
 .sb-row-pin,
 .sb-row-delete {
     display: inline-flex;
@@ -450,12 +482,15 @@
 }
 
 .sb-row-rename,
+.sb-row-stop,
 .sb-row-pin {
     margin-inline-end: 0;
 }
 
 .sb-row:hover .sb-row-rename,
 .sb-row:focus-within .sb-row-rename,
+.sb-row:hover .sb-row-stop,
+.sb-row:focus-within .sb-row-stop,
 .sb-row:hover .sb-row-pin,
 .sb-row:focus-within .sb-row-pin,
 .sb-row:hover .sb-row-delete,
@@ -465,6 +500,7 @@
 }
 
 .sb-row-rename:hover,
+.sb-row-stop:hover,
 .sb-row-pin:hover {
     color: var(--text-primary);
 }

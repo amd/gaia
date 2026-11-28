@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
     Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeftClose, PanelLeftOpen,
-    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, Trash2, X,
+    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, Square, SquarePen, Trash2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
@@ -14,7 +14,7 @@ import { useNotificationStore, selectUnreadCount, selectPromptingSessionIds } fr
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import {
-    groupSessionsForList, hiddenAutomatedCount, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
+    groupSessionsForList, hiddenAutomatedCount, isChildSession, listedParent, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
 } from '../utils/sessionGrouping';
 import { placeInLine } from '../utils/chatAlerts';
 import { formatShortcut } from '../utils/platform';
@@ -78,8 +78,12 @@ function readShowAutomated(): boolean {
 
 const resultRowId = (id: string) => `sb-result-${id}`;
 
-function SessionRow({ session, active, phone, moved, focusPin, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, rowId, kbdActive, titleMatch, snippet }: {
+function SessionRow({ session, active, phone, moved, focusPin, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onStop, nested = false, origin = null, rowId, kbdActive, titleMatch, snippet }: {
     session: Session;
+    /** Shown indented under its parent. */
+    nested?: boolean;
+    /** The parent's title, for a child listed away from it. */
+    origin?: string | null;
     active: boolean;
     /** Just pinned or unpinned from the phone menu: the row jumped groups, so scroll to it and mark it. */
     moved: boolean;
@@ -103,6 +107,8 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
     onDelete: (id: string) => void;
     onPin: (id: string, pinned: boolean, follow?: boolean, byKeyboard?: boolean) => void;
     onRename: (id: string, title: string) => void;
+    /** Set while a child chat's turn can be stopped. */
+    onStop?: (id: string) => void;
 }) {
     const t = useT();
     const [confirm, setConfirm] = useState(false);
@@ -156,12 +162,13 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
     const note = [place, waiting].filter(Boolean).join(' · ');
     const snippetText = snippet ? `${snippet.before}${snippet.match}${snippet.after}` : null;
     const shownTitle = shownChatTitle(t, session);
+    const pinnable = !isChildSession(session);
     const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
 
     return (
         <li
             ref={rowRef}
-            className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}`}
+            className={`sb-row${nested ? ' is-child' : ''}${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}`}
             data-status={dot ?? undefined}
         >
             {editing ? (
@@ -193,14 +200,18 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                     onClick={() => onSelect(session.id)}
                     onDoubleClick={startEdit}
                     aria-current={active ? 'page' : undefined}
-                    aria-label={[shownTitle, label, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
+                    aria-label={[shownTitle, label, waiting, unread ? t('row.unread') : null, origin && `${t('session.startedBy')} ${origin}`, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
                     title={shownTitle}
                 >
                     {dot && <span className={`sb-dot is-${dot}`} aria-hidden="true" title={label} />}
                     {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
-                    {snippet || note ? (
+                    {snippet || note || origin ? (
                         <span className="sb-row-text">
                             {title}
+                            {origin && (
+                                // No English gloss: the row is too narrow to keep the parent's name beside it.
+                                <span className="sb-row-origin"><span>{t.bare('session.startedBy')}</span><bdi dir="auto">{origin}</bdi></span>
+                            )}
                             {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
                             {/* Its own line, so the notes never cut a long title short; the second wraps rather than clip. */}
                             {note && (
@@ -256,10 +267,18 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                                 <Pencil size={15} aria-hidden="true" />
                                 {t('row.rename')}
                             </button>
-                            <button type="button" className="popover-item" onClick={() => { closeMenu(); onPin(session.id, !session.pinned, true); }}>
-                                {session.pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
-                                {session.pinned ? t('row.unpin') : t('row.pin')}
-                            </button>
+                            {onStop && (
+                                <button type="button" className="popover-item" onClick={() => { closeMenu(); onStop(session.id); }}>
+                                    <Square size={15} aria-hidden="true" />
+                                    {t('row.stop')}
+                                </button>
+                            )}
+                            {pinnable && (
+                                <button type="button" className="popover-item" onClick={() => { closeMenu(); onPin(session.id, !session.pinned, true); }}>
+                                    {session.pinned ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}
+                                    {session.pinned ? t('row.unpin') : t('row.pin')}
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 className="popover-item sb-row-menu-delete"
@@ -287,17 +306,30 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                             <Pencil size={13} />
                         </button>
                     )}
-                    <button
-                        ref={pinRef}
-                        type="button"
-                        className={`sb-row-pin${session.pinned ? ' is-pinned' : ''}`}
-                        onClick={(e) => onPin(session.id, !session.pinned, false, e.detail === 0)}
-                        aria-label={t(session.pinned ? 'row.unpinAria' : 'row.pinAria', { title: shownTitle })}
-                        aria-pressed={!!session.pinned}
-                        title={session.pinned ? t('row.unpin') : t('row.pinToTop')}
-                    >
-                        {session.pinned ? <PinOff size={13} /> : <Pin size={13} />}
-                    </button>
+                    {!editing && onStop && (
+                        <button
+                            type="button"
+                            className="sb-row-stop"
+                            onClick={() => onStop(session.id)}
+                            aria-label={t('row.stopAria', { title: shownTitle })}
+                            title={t('row.stop')}
+                        >
+                            <Square size={12} />
+                        </button>
+                    )}
+                    {pinnable && (
+                        <button
+                            ref={pinRef}
+                            type="button"
+                            className={`sb-row-pin${session.pinned ? ' is-pinned' : ''}`}
+                            onClick={(e) => onPin(session.id, !session.pinned, false, e.detail === 0)}
+                            aria-label={t(session.pinned ? 'row.unpinAria' : 'row.pinAria', { title: shownTitle })}
+                            aria-pressed={!!session.pinned}
+                            title={session.pinned ? t('row.unpin') : t('row.pinToTop')}
+                        >
+                            {session.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                        </button>
+                    )}
                     <button
                         type="button"
                         className={`sb-row-delete${confirm ? ' is-confirm' : ''}`}
@@ -424,8 +456,9 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         const list = q
             ? sessions.filter((s) => foldText(s.title).includes(needle) || contentHits.has(s.id))
             : sessions;
-        return groupSessionsForList(list, live, { showAutomated, now: today });
+        return groupSessionsForList(list, live, { showAutomated, nest: !q, now: today });
     }, [sessions, q, contentHits, live, showAutomated, today]);
+    const byId = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
     const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
     const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
 
@@ -507,6 +540,16 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
             setRowError(err instanceof Error ? err.message : 'Could not rename the chat.');
         }
     }, [updateSessionInList]);
+
+    const stop = useCallback(async (id: string) => {
+        setRowError(null);
+        try {
+            await api.cancelStream(id);
+        } catch (err) {
+            log.chat.error(`Could not stop chat ${id}`, err);
+            setRowError(t('row.stopFailed', { error: err instanceof Error ? err.message : String(err) }));
+        }
+    }, [t]);
 
     const closeOnMobile = useCallback(() => {
         if (window.innerWidth <= 768) setSidebarOpen(false);
@@ -662,33 +705,42 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         <section key={g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}`}>
                             <h2 className="sb-group-label">{t(GROUP_LABEL[g.label])}</h2>
                             <ul>
-                                {g.sessions.map((s) => (
-                                    <SessionRow
-                                        key={s.id}
-                                        session={s}
-                                        // Memory replaces the chat on screen, so its row is the one selected.
-                                        active={s.id === currentSessionId && !showMemory}
-                                        phone={phone}
-                                        moved={s.id === movedId}
-                                        focusPin={s.id === pinFocusId}
-                                        status={sessionRowStatus(s, live)}
-                                        queuePlace={queuedSessionIds.indexOf(s.id) + 1}
-                                        unsent={messageQueues[s.id]?.length ?? 0}
-                                        failed={messageQueues[s.id]?.filter((m) => m.state === 'failed').length ?? 0}
-                                        onSelect={select}
-                                        onDelete={remove}
-                                        onPin={(id, pinned, follow, byKeyboard) => {
-                                            if (follow) setMovedId(id);
-                                            if (byKeyboard) setPinFocusId(id);
-                                            void pin(id, pinned);
-                                        }}
-                                        onRename={(id, title) => void rename(id, title)}
-                                        rowId={q ? resultRowId(s.id) : undefined}
-                                        kbdActive={picked?.id === s.id}
-                                        titleMatch={q ? splitMatch(s.title, q) : null}
-                                        snippet={contentHits.get(s.id)?.field === 'message' ? contentHits.get(s.id)!.snippet : null}
-                                    />
-                                ))}
+                                {g.sessions.map((s) => {
+                                    const status = sessionRowStatus(s, live);
+                                    const nested = g.nested.has(s.id);
+                                    const parent = !nested && g.label === 'Needs you' ? listedParent(s, byId) : undefined;
+                                    const canStop = status === 'running' || status === 'queued' || status === 'waiting';
+                                    return (
+                                        <SessionRow
+                                            key={s.id}
+                                            session={s}
+                                            nested={nested}
+                                            origin={parent ? shownChatTitle(t, parent) : null}
+                                            onStop={isChildSession(s) && canStop ? (id) => void stop(id) : undefined}
+                                            // Memory replaces the chat on screen, so its row is the one selected.
+                                            active={s.id === currentSessionId && !showMemory}
+                                            phone={phone}
+                                            moved={s.id === movedId}
+                                            focusPin={s.id === pinFocusId}
+                                            status={status}
+                                            queuePlace={queuedSessionIds.indexOf(s.id) + 1}
+                                            unsent={messageQueues[s.id]?.length ?? 0}
+                                            failed={messageQueues[s.id]?.filter((m) => m.state === 'failed').length ?? 0}
+                                            onSelect={select}
+                                            onDelete={remove}
+                                            onPin={(id, pinned, follow, byKeyboard) => {
+                                                if (follow) setMovedId(id);
+                                                if (byKeyboard) setPinFocusId(id);
+                                                void pin(id, pinned);
+                                            }}
+                                            onRename={(id, title) => void rename(id, title)}
+                                            rowId={q ? resultRowId(s.id) : undefined}
+                                            kbdActive={picked?.id === s.id}
+                                            titleMatch={q ? splitMatch(s.title, q) : null}
+                                            snippet={contentHits.get(s.id)?.field === 'message' ? contentHits.get(s.id)!.snippet : null}
+                                        />
+                                    );
+                                })}
                             </ul>
                         </section>
                     ))}

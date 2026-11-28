@@ -102,6 +102,7 @@ from gaia.agents.base.tool_grants import BROWSER_PANE_SKILL
 from gaia.agents.registry import DEFAULT_EMBEDDING_MODEL
 from gaia.agents.tools.code_index_tools import CodeIndexToolsMixin
 from gaia.agents.tools.email_tools import EmailToolsMixin
+from gaia.agents.tools.session_tools import SessionToolsMixin
 from gaia.agents.tools.skill_learning_tools import SkillLearningToolsMixin
 from gaia.agents.tools.skill_library_tools import (
     SkillLibraryToolsMixin,
@@ -454,6 +455,7 @@ class GaiaAgent(
     SkillLearningToolsMixin,
     CodeIndexToolsMixin,
     EmailToolsMixin,
+    SessionToolsMixin,
 ):
     """The flagship GAIA agent — conversation, documents, data, web, and skills."""
 
@@ -795,6 +797,7 @@ class GaiaAgent(
             self._init_code_index_state(repo_path=index_root, ceiling_paths=allowed)
             self.register_code_index_tools()
             self.register_email_tools()
+            self.register_session_tools()
         super()._register_tools()
         if engineering_tools:
             # Keep developer closures out of the process-global registry even

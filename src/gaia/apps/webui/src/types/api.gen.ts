@@ -25,6 +25,8 @@ export interface ApiSchemas {
   CancelStreamRequest: CancelStreamRequest;
   ChatModelRequest: ChatModelRequest;
   ChatRequest: ChatRequest;
+  ChildSessionListResponse: ChildSessionListResponse;
+  ChildSessionResponse: ChildSessionResponse;
   CommandOutputResponse: CommandOutputResponse;
   CommitRequest: CommitRequest;
   Component: Component;
@@ -122,6 +124,7 @@ export interface ApiSchemas {
   SearchSnippet: SearchSnippet;
   SelectModelRequest: SelectModelRequest;
   SessionListResponse: SessionListResponse;
+  SessionMessageRequest: SessionMessageRequest;
   SessionPinRequest: SessionPinRequest;
   SessionResponse: SessionResponse;
   SessionSearchResponse: SessionSearchResponse;
@@ -139,6 +142,7 @@ export interface ApiSchemas {
   SpeechModel: SpeechModel;
   SpeechSettings: SpeechSettings;
   SpeechSettingsUpdate: SpeechSettingsUpdate;
+  StartChildSessionRequest: StartChildSessionRequest;
   SystemStatus: SystemStatus;
   TargetRequest: TargetRequest;
   TaskCreate: TaskCreate;
@@ -443,6 +447,20 @@ export interface PickedRect {
   width: number;
   x: number;
   y: number;
+}
+export interface ChildSessionListResponse {
+  sessions: ChildSessionResponse[];
+}
+/**
+ * A started session: its state and, once a turn has ended, its report.
+ */
+export interface ChildSessionResponse {
+  id: string;
+  report?: string | null;
+  report_pending?: boolean;
+  state: string;
+  title: string;
+  working_folder?: string | null;
 }
 export interface CommitRequest {
   /**
@@ -1427,13 +1445,21 @@ export interface SessionResponse {
   mail_provider?: string | null;
   message_count?: number;
   model: string;
+  parent_session_id?: string | null;
   pinned?: boolean;
   private?: boolean;
+  report_pending?: boolean;
   system_prompt?: string | null;
   title: string;
   title_is_custom?: boolean;
   unread?: boolean;
   updated_at: string;
+}
+/**
+ * A message for a started session from the session that started it.
+ */
+export interface SessionMessageRequest {
+  message: string;
 }
 /**
  * Pin or unpin a chat.
@@ -1570,6 +1596,14 @@ export interface SpeechSettingsUpdate {
   auto?: boolean | null;
   speed?: number | null;
   voice?: string | null;
+}
+/**
+ * Start a session from another session, on a brief.
+ */
+export interface StartChildSessionRequest {
+  brief: string;
+  title: string;
+  working_folder?: string | null;
 }
 /**
  * System readiness status.

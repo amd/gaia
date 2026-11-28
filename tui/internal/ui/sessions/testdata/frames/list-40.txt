@@ -14,5 +14,5 @@
     Find every contract that renews i…
     ✗ stopped mid-turn · 2d ago
 
-  ↑/↓ · enter reopen · a all · esc
+  ↑/↓ · enter · n name · x stop · esc
 

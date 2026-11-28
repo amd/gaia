@@ -179,6 +179,9 @@ type FlagshipModel struct {
 	sessionsDir string
 	// sessionsPanel is the /sessions list, nil unless open.
 	sessionsPanel *sessions.Model
+	// sessionHeld overrides the probe that tells an open session from a
+	// finished one; tests only.
+	sessionHeld func(lockPath string) (bool, error)
 	// pickSessionOnLaunch opens the list before the first chat (bare --resume).
 	pickSessionOnLaunch bool
 	// launchVerified carries the gate's setup answer across that list.
@@ -516,6 +519,18 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case sessionClosedMsg:
 		return m.reopenClosed(msg)
+
+	case sessions.RenameMsg:
+		return m.renameSession(msg)
+
+	case sessions.StopChildMsg:
+		return m.stopChild(msg)
+
+	case sessions.StopAndOpenChildMsg:
+		return m.stopAndOpenChild(msg.Session)
+
+	case childStopPollMsg:
+		return m.openStoppedChild(msg)
 
 	case gateway.CloseMsg:
 		m.gw = nil

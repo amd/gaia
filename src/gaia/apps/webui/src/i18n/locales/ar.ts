@@ -196,6 +196,12 @@ const messages: Messages = {
     'row.toSend.other': 'بانتظار الإرسال ({n})',
     'row.notSent.one': 'لم تُرسل ({n})',
     'row.notSent.other': 'لم تُرسل ({n})',
+    'row.stop': 'إيقاف',
+    'row.stopAria': 'إيقاف {title}',
+    'row.stopFailed': 'تعذّر إيقاف المحادثة: {error}',
+    'session.startedBy': 'بدأتها المحادثة',
+    'session.note.brief': 'من المحادثة التي بدأت هذه المحادثة',
+    'session.note.report': 'تقرير من محادثة بدأتها هذه المحادثة',
 
     // New-chat screen
     'newChat.label': 'محادثة جديدة',

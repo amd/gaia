@@ -198,6 +198,18 @@ waiting chat out of the line. A chat waiting on you (a permission prompt or a
 question) steps out of the line until you answer, then goes ahead of chats that
 arrived meanwhile. Chats on a cloud model don't wait for the line at all.
 
+**Chats GAIA starts.** On a model in the full tier, GAIA can start other chats
+for side tasks ("compare these two libraries, and separately check our tests")
+and bring their reports back. Each one sits under the chat that started it in
+the sidebar, with its own state.
+
+- **Open one** to read everything it did, or type into it yourself.
+- **Rename** or **Stop** it from its row.
+- **A permission prompt in one** puts it under **Needs you**; answer it there.
+  A started chat never has more access than the chat that started it.
+- **Its first message is a brief** from the chat that started it, shown as a
+  note. Reports come back the same way.
+
 ## Long chats
 
 ### What GAIA keeps in view

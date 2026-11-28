@@ -10,5 +10,5 @@
     ✗ failed            Triage my inbox                                                     1d ago
     ✗ stopped mid-turn  Find every contract that renews in November                         2d ago
 
-  ↑/↓ choose · enter reopen · a all kinds · r refresh · esc close
+  ↑/↓ choose · enter reopen · n rename · x stop · a all kinds · r refresh · esc close
 

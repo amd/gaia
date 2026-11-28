@@ -58,7 +58,7 @@ var paletteCommands = []paletteCommand{
 	{"/agents", "List installed agents and switch this session to one"},
 	{"/image", "Choose the image model, size and steps; /image open shows the last image"},
 	{"/update", "Check for a newer GAIA, install one (/update now, /update v0.25.0), or set auto-update"},
-	{"/sessions", "Reopen a past session — ones waiting on you come first"},
+	{"/sessions", "Reopen, rename or stop a session — ones waiting on you come first"},
 	{"/sessions all", "Every session, eval and scheduled runs included"},
 	{quitCommand, "Quit GAIA; /exit and Ctrl+C do the same"},
 }

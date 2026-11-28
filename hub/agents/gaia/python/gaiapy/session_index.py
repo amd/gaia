@@ -152,7 +152,9 @@ class SessionIndex:
     claims it at once so no other window can open it too.
     """
 
-    def __init__(self, history_path: str, kind: str) -> None:
+    def __init__(
+        self, history_path: str, kind: str, parent: str = "", title: str = ""
+    ) -> None:
         history = Path(history_path)
         self.session_id = history.stem
         if not _ID_RE.match(self.session_id):
@@ -174,13 +176,17 @@ class SessionIndex:
         self._meta: Dict[str, Any] = {
             "version": INDEX_VERSION,
             "id": self.session_id,
-            "title": "",
+            "title": title_from(title),
             "kind": kind,
             "status": STATUS_DONE,
             "created_at": now,
             "updated_at": now,
             "pid": os.getpid(),
             "turns": 0,
+            # The session that started this one; "" for one the user started.
+            "parent": parent,
+            # A title that was given, not taken from the first question.
+            "title_custom": bool(title_from(title)),
         }
         self._query = ""
         self._in_turn = False
@@ -194,7 +200,14 @@ class SessionIndex:
                     f"{self.meta_path} is unreadable ({exc}). Delete it to start "
                     "the session's listing over; the transcript itself is untouched."
                 ) from exc
-            for key in ("title", "kind", "created_at", "turns"):
+            for key in (
+                "title",
+                "kind",
+                "created_at",
+                "turns",
+                "parent",
+                "title_custom",
+            ):
                 if key in saved:
                     self._meta[key] = saved[key]
             # A turn still marked in progress died with its process.
@@ -207,6 +220,11 @@ class SessionIndex:
             return dict(self._meta)
 
     def _save(self, pid: Optional[int] = None, **changes: Any) -> None:
+        if "title" not in changes:
+            # Another process may have renamed this session since the last save.
+            saved = read_meta(self.meta_path.parent, self.session_id)
+            if saved and saved.get("title_custom"):
+                self._meta.update(title=saved.get("title", ""), title_custom=True)
         self._meta.update(
             changes, updated_at=time.time(), pid=os.getpid() if pid is None else pid
         )
@@ -259,7 +277,15 @@ class SessionIndex:
         with self._lock:
             self._in_turn = False
             _write_private(self.transcript_path, "")
-            self._save(title="", turns=0, status=STATUS_DONE)
+            if self._meta["title_custom"]:
+                self._save(turns=0, status=STATUS_DONE)
+            else:
+                self._save(title="", turns=0, status=STATUS_DONE)
+
+    def rename(self, title: str) -> None:
+        """Give this session a title that later questions never replace."""
+        with self._lock:
+            self._save(title=_given_title(title), title_custom=True)
 
     def closed(self) -> None:
         """The process is exiting: give the session up.
@@ -273,6 +299,84 @@ class SessionIndex:
                     self._save(pid=0)
             finally:
                 self._release()
+
+
+def _given_title(title: str) -> str:
+    cleaned = title_from(title)
+    if not cleaned:
+        raise ValueError("a session title cannot be empty")
+    return cleaned
+
+
+def read_meta(directory: Path, session_id: str) -> Optional[Dict[str, Any]]:
+    """One session's saved listing, or None when it has none or it is unreadable."""
+    path = Path(directory) / f"{session_id}.json"
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        logger.warning("Session listing %s is unreadable: %s", path, exc)
+        return None
+    return meta if isinstance(meta, dict) and meta.get("id") == session_id else None
+
+
+def read_all(directory: Path) -> list:
+    """Every readable session listing in *directory*."""
+    found = []
+    for path in sorted(Path(directory).glob("*.json")):
+        if _ID_RE.match(path.stem):
+            meta = read_meta(directory, path.stem)
+            if meta is not None:
+                found.append(meta)
+    return found
+
+
+def create_listing(
+    directory: Path, session_id: str, kind: str, parent: str, title: str
+) -> None:
+    """List a session before its agent starts, so it shows and renames at once.
+
+    Its agent adopts the listing when it opens the session.
+    """
+    if not _ID_RE.match(session_id or ""):
+        raise ValueError(f"{session_id!r} is not a session id")
+    now = time.time()
+    meta = {
+        "version": INDEX_VERSION,
+        "id": session_id,
+        "title": _given_title(title),
+        "kind": check_kind(kind),
+        "status": STATUS_DONE,
+        "created_at": now,
+        "updated_at": now,
+        "pid": 0,
+        "turns": 0,
+        "parent": parent,
+        "title_custom": True,
+    }
+    Path(directory).mkdir(parents=True, exist_ok=True)
+    _write_private(
+        Path(directory) / f"{session_id}.json", json.dumps(meta, ensure_ascii=False)
+    )
+
+
+def rename_session(directory: Path, session_id: str, title: str) -> None:
+    """Rename a session listed in *directory*, whoever has it open.
+
+    Raises:
+        ValueError: the title is empty, or no such session is listed.
+    """
+    cleaned = _given_title(title)
+    if not _ID_RE.match(session_id or ""):
+        raise ValueError(f"{session_id!r} is not a session id")
+    meta = read_meta(directory, session_id)
+    if meta is None:
+        raise ValueError(f"no session {session_id} is listed in {directory}")
+    meta.update(title=cleaned, title_custom=True, updated_at=time.time())
+    _write_private(
+        Path(directory) / f"{session_id}.json", json.dumps(meta, ensure_ascii=False)
+    )
 
 
 def report_failure(index: SessionIndex, exc: OSError, out=None) -> None:
@@ -329,6 +433,8 @@ class IndexedOut:
         self._out.flush()
 
 
-def open_index(history_path: str, kind: Optional[str]) -> Optional[SessionIndex]:
+def open_index(
+    history_path: str, kind: Optional[str], parent: str = "", title: str = ""
+) -> Optional[SessionIndex]:
     """The index for this launch, or None when the host asked for none."""
-    return SessionIndex(history_path, kind) if kind else None
+    return SessionIndex(history_path, kind, parent, title) if kind else None

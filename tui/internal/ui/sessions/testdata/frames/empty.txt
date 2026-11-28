@@ -4,5 +4,5 @@
 
   No sessions yet. Each conversation you have is kept here to reopen.
 
-  ↑/↓ choose · enter reopen · a all kinds · r refresh · esc close
+  ↑/↓ · enter reopen · n rename · x stop · a all · esc
 

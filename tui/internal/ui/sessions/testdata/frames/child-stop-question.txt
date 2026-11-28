@@ -1,0 +1,10 @@
+
+  This session is still working
+
+  "Compare CSV parsers" is still working. Stop it and open it?
+
+  s  stop and open
+  k  keep it running
+
+  s stop and open · k or esc keep it running
+

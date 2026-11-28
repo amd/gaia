@@ -1,0 +1,14 @@
+
+  Sessions
+  Chats only. Press a to include eval and scheduled runs.
+
+  › ● running           Compare the CSV parsers and check the tests        this session · just now
+    ● running           └ Compare CSV parsers                                             just now
+    ! waiting on you    └ Check quoted-field tests                                        just now
+    ✓ done              └ List the vendored licences                                        2m ago
+    ✗ failed            └ Benchmark the fast path                                           1m ago
+    ✓ done              Summarise the changelog                                             5h ago
+    ✓ done              Plan the offsite                                                    1d ago
+
+  ↑/↓ choose · enter reopen · n rename · x stop · a all kinds · r refresh · esc close
+

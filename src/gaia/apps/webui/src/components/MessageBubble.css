@@ -219,6 +219,29 @@
     color: var(--text-primary);
 }
 
+/* A brief or report another session wrote: a note, not the user's bubble. */
+.msg-user.msg-session-note {
+    justify-content: flex-start;
+}
+.msg-user.msg-session-note .msg-inner {
+    width: 100%;
+    max-width: 100%;
+    padding-block: 8px;
+    padding-inline: 12px;
+    border-inline-start: 2px solid var(--text-muted);
+    border-start-end-radius: var(--radius-md);
+    border-end-end-radius: var(--radius-md);
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+    background: var(--bg-secondary);
+}
+.msg-session-note-label {
+    margin-block-end: 4px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+}
+
 /* ── Error message styling ────────────────────────────────────── */
 .msg-error {
     background: color-mix(in srgb, var(--danger) 4%, transparent);

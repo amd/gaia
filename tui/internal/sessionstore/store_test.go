@@ -304,3 +304,100 @@ func sorted(s []string) string {
 	sort.Strings(c)
 	return strings.Join(c, ",")
 }
+
+func TestParentAndTitleCustomAreRead(t *testing.T) {
+	dir := t.TempDir()
+	writeIndex(t, dir, indexFile{ID: "aaaaaaaa", Status: "done", Turns: 1})
+	writeIndex(t, dir, indexFile{ID: "bbbbbbbb", Status: "done", Turns: 1, Parent: "aaaaaaaa", TitleCustom: true})
+	// An index written before child sessions existed has neither field.
+	old := `{"version":1,"id":"cccccccc","title":"Old","kind":"chat","status":"done","created_at":1,"updated_at":1,"pid":0,"turns":1}`
+	if err := os.WriteFile(filepath.Join(dir, "cccccccc.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]Session{
+		"aaaaaaaa": {},
+		"bbbbbbbb": {Parent: "aaaaaaaa", TitleCustom: true},
+		"cccccccc": {},
+	} {
+		got, err := Get(dir, id, noneHeld)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Parent != want.Parent || got.TitleCustom != want.TitleCustom {
+			t.Errorf("%s: parent %q custom %v, want %q %v", id, got.Parent, got.TitleCustom, want.Parent, want.TitleCustom)
+		}
+	}
+}
+
+// A session with no finished turn has nothing to reopen, unless another
+// session started it: then it stays under its parent in every state.
+func TestAChildWithNoFinishedTurnIsStillListed(t *testing.T) {
+	dir := t.TempDir()
+	writeIndex(t, dir, indexFile{ID: "aaaaaaaa", Status: "done", Turns: 1})
+	writeIndex(t, dir, indexFile{ID: "bbbbbbbb", Status: "running", PID: 5, Parent: "aaaaaaaa"})
+	writeIndex(t, dir, indexFile{ID: "cccccccc", Status: "done", Parent: "aaaaaaaa"})
+	writeIndex(t, dir, indexFile{ID: "dddddddd", Status: "running", PID: 6, Parent: "aaaaaaaa"})
+	writeIndex(t, dir, indexFile{ID: "eeeeeeee", Status: "done"})
+	got, err := List(dir, ListOptions{Held: heldIDs("bbbbbbbb")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "bbbbbbbb,aaaaaaaa,cccccccc,dddddddd"; ids(got.Sessions) != want {
+		t.Fatalf("listed %s, want %s", ids(got.Sessions), want)
+	}
+	for _, s := range got.Sessions {
+		if working := s.ID == "bbbbbbbb"; s.Working() != working {
+			t.Errorf("%s Working() = %v", s.ID, s.Working())
+		}
+	}
+}
+
+func TestTreePutsEachChildUnderItsParentOldestFirst(t *testing.T) {
+	s := func(id, parent string, born time.Duration) Session {
+		return Session{ID: id, Parent: parent, CreatedAt: epoch.Add(born)}
+	}
+	rows := func(rs []Row) string {
+		var out []string
+		for _, r := range rs {
+			out = append(out, fmt.Sprintf("%s:%d", r.ID, r.Depth))
+		}
+		return strings.Join(out, " ")
+	}
+	for _, tc := range []struct {
+		name string
+		in   []Session
+		want string
+	}{
+		{"nothing", nil, ""},
+		{"no children keeps the order", []Session{s("b", "", 0), s("a", "", 0)}, "b:0 a:0"},
+		{
+			"children follow their parent, oldest first, wherever they were listed",
+			[]Session{s("k2", "p", 2), s("x", "", 0), s("k1", "p", 1), s("p", "", 0), s("k3", "p", 3)},
+			"x:0 p:0 k1:1 k2:1 k3:1",
+		},
+		{
+			"siblings created together are ordered by id",
+			[]Session{s("p", "", 0), s("kb", "p", 1), s("ka", "p", 1)},
+			"p:0 ka:1 kb:1",
+		},
+		{
+			"a child whose parent is not listed is top-level, in place",
+			[]Session{s("a", "", 0), s("orphan", "gone", 0), s("b", "", 0)},
+			"a:0 orphan:0 b:0",
+		},
+		{
+			"two parents keep their own children",
+			[]Session{s("p2", "", 0), s("c1", "p1", 1), s("p1", "", 0), s("c2", "p2", 1)},
+			"p2:0 c2:1 p1:0 c1:1",
+		},
+		{"a grandchild nests one deeper", []Session{s("g", "c", 2), s("c", "p", 1), s("p", "", 0)}, "p:0 c:1 g:2"},
+		{"a session naming itself is top-level", []Session{s("a", "a", 0)}, "a:0"},
+		{"sessions naming each other are both kept", []Session{s("a", "b", 0), s("b", "a", 1)}, "a:0 b:1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rows(Tree(tc.in)); got != tc.want {
+				t.Fatalf("tree = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

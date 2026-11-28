@@ -198,6 +198,8 @@ def session_to_response(
         unread=bool(session.get("unread", 0)),
         last_run_status=session.get("last_run_status"),
         kind=session.get("kind") or "chat",
+        parent_session_id=session.get("parent_session_id"),
+        report_pending=bool(session.get("report_pending", 0)),
     )
 
 

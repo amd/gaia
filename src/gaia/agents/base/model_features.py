@@ -23,6 +23,7 @@ class ModelFeatures:
     calendar: bool
     image_generation: bool
     skill_hub: bool
+    sessions: bool = False
 
 
 #: The tools each feature brings, withheld from a model that lacks it.
@@ -66,15 +67,31 @@ FEATURE_TOOLS: Dict[str, FrozenSet[str]] = {
     ),
     # Installed skills still load and capture_skill stays; only the hub goes.
     "skill_hub": frozenset({"search_skill_hub", "install_skill", "remove_skill"}),
+    "sessions": frozenset(
+        {
+            "start_session",
+            "list_sessions",
+            "send_session_message",
+            "wait_for_sessions",
+            "read_session_report",
+            "rename_session",
+            "stop_session",
+        }
+    ),
 }
 
 FULL = ModelFeatures(
-    scratchpad=True, email=True, calendar=True, image_generation=True, skill_hub=True
+    scratchpad=True,
+    email=True,
+    calendar=True,
+    image_generation=True,
+    skill_hub=True,
+    sessions=True,
 )
 # Measured on Gemma 4 E4B (GPU and NPU): no scratchpad scenario passed, email
 # passed 2/12 and followed phishing, image generation only ever fired on an
 # injected request, and no skill-hub scenario passed. Calendar has no compact
-# eval yet, and it writes to a real calendar.
+# eval yet, and it writes to a real calendar. Sessions have no compact eval yet.
 COMPACT = ModelFeatures(
     scratchpad=False,
     email=False,

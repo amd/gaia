@@ -88,7 +88,12 @@ func TestSessionFlagsMatchTheWireContract(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(fixture.SessionIndex.Argv, " "); got != HistoryFileFlag+" "+SessionKindFlag {
-		t.Fatalf("fixture argv %q; this build sends %s %s", got, HistoryFileFlag, SessionKindFlag)
+	// The fixture also lists the flags an agent starts a child session with;
+	// the TUI sends only these two.
+	known := " " + strings.Join(fixture.SessionIndex.Argv, " ") + " "
+	for _, flag := range []string{HistoryFileFlag, SessionKindFlag} {
+		if !strings.Contains(known, " "+flag+" ") {
+			t.Errorf("this build sends %s, which the fixture argv %q does not list", flag, fixture.SessionIndex.Argv)
+		}
 	}
 }

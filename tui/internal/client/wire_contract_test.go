@@ -134,6 +134,10 @@ func TestEveryControlLineTheClientWritesMatchesTheSharedFixture(t *testing.T) {
 		"full_access":  func(c *SubprocessClient) error { return c.SetFullAccess(true) },
 		"accept_edits": func(c *SubprocessClient) error { return c.SetAcceptEdits(true) },
 		"cancel":       func(c *SubprocessClient) error { return c.Cancel(context.Background()) },
+		"rename_session": func(c *SubprocessClient) error {
+			return c.RenameSession("abcdef01", "Compare CSV parsers")
+		},
+		"stop_session": func(c *SubprocessClient) error { return c.StopSession("abcdef01") },
 	}
 
 	for verb, spec := range f.Stdin.ControlVerbs {
@@ -165,5 +169,36 @@ func TestEveryControlLineTheClientWritesMatchesTheSharedFixture(t *testing.T) {
 				t.Errorf("%q carries fields %v, fixture says %v", verb, got, want)
 			}
 		})
+	}
+}
+
+// gaiacpp reads neither verb, so nothing is written to it and the caller is told.
+func TestTheNativeAgentIsNeverSentSessionControl(t *testing.T) {
+	c, stdin := startedWithRecorder()
+	c.native = true
+	if supported, known := c.Supports(CapabilitySessionControl); supported || !known {
+		t.Fatalf("native Supports = %t, %t; want a known no", supported, known)
+	}
+	for name, err := range map[string]error{
+		"rename": c.RenameSession("abcdef01", "New title"),
+		"stop":   c.StopSession("abcdef01"),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "gaiacpp") {
+			t.Errorf("%s on the native agent returned %v", name, err)
+		}
+	}
+	if stdin.Len() != 0 {
+		t.Fatalf("wrote %q to an agent that cannot read it", stdin.String())
+	}
+	py, _ := startedWithRecorder()
+	if supported, known := py.Supports(CapabilitySessionControl); !supported || !known {
+		t.Fatalf("flagship Supports = %t, %t; want a known yes", supported, known)
+	}
+}
+
+func TestSessionControlWithNoAgentRunningIsAnError(t *testing.T) {
+	c := NewSubprocessClient("agent", nil, false)
+	if err := c.StopSession("abcdef01"); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("stop with no agent returned %v", err)
 	}
 }

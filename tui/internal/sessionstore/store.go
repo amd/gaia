@@ -65,6 +65,17 @@ type Session struct {
 	// Interrupted means the index still said running or waiting when its agent
 	// went away — the turn never finished. Status is then StatusFailed.
 	Interrupted bool
+	// Parent is the id of the session that started this one; empty for a
+	// session the user started.
+	Parent string
+	// TitleCustom marks a title that was given, not taken from the first question.
+	TitleCustom bool
+}
+
+// Working reports whether a turn is in flight: an agent holds the session and
+// its status is running or waiting.
+func (s Session) Working() bool {
+	return s.Live && (s.Status == StatusRunning || s.Status == StatusWaiting)
 }
 
 // Turn is one finished exchange, as <id>.jsonl recorded it.
@@ -84,6 +95,9 @@ type indexFile struct {
 	UpdatedAt float64 `json:"updated_at"`
 	PID       int     `json:"pid"`
 	Turns     int     `json:"turns"`
+	// Absent from indexes written before child sessions existed.
+	Parent      string `json:"parent"`
+	TitleCustom bool   `json:"title_custom"`
 }
 
 var idPattern = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
@@ -141,6 +155,8 @@ type Listing struct {
 // List reads every session index in dir. Sessions waiting on the user come
 // first, then running ones, then the rest, newest first within each group.
 // Sessions with no finished turn are not listed: there is nothing to reopen.
+// A session another one started is always listed, so it does not vanish from
+// under its parent when it is stopped before its first turn ends.
 // A dir that does not exist yet is an empty listing.
 func List(dir string, opts ListOptions) (Listing, error) {
 	if opts.Held == nil {
@@ -164,7 +180,7 @@ func List(dir string, opts ListOptions) (Listing, error) {
 			out.Problems = append(out.Problems, err.Error())
 			continue
 		}
-		if s.Turns == 0 && s.Status != StatusRunning && s.Status != StatusWaiting {
+		if s.Turns == 0 && s.Parent == "" && s.Status != StatusRunning && s.Status != StatusWaiting {
 			continue
 		}
 		if !opts.AllKinds && s.Kind != KindChat {
@@ -193,6 +209,61 @@ func rank(s Status) int {
 		return 1
 	}
 	return 2
+}
+
+// Row is one session in a tree-ordered listing. Depth is 0 for a top-level
+// session and 1 for one listed under the session that started it.
+type Row struct {
+	Session
+	Depth int
+}
+
+// Tree orders a listing so each session sits directly under the one that
+// started it, oldest first. Top-level sessions keep the order they came in; a
+// session whose parent is not in the listing is top-level.
+func Tree(sessions []Session) []Row {
+	listed := make(map[string]bool, len(sessions))
+	for _, s := range sessions {
+		listed[s.ID] = true
+	}
+	children := map[string][]Session{}
+	var top []Session
+	for _, s := range sessions {
+		if s.Parent == "" || s.Parent == s.ID || !listed[s.Parent] {
+			top = append(top, s)
+			continue
+		}
+		children[s.Parent] = append(children[s.Parent], s)
+	}
+	for _, kids := range children {
+		sort.SliceStable(kids, func(i, j int) bool {
+			if !kids[i].CreatedAt.Equal(kids[j].CreatedAt) {
+				return kids[i].CreatedAt.Before(kids[j].CreatedAt)
+			}
+			return kids[i].ID < kids[j].ID
+		})
+	}
+	rows := make([]Row, 0, len(sessions))
+	placed := make(map[string]bool, len(sessions))
+	var place func(s Session, depth int)
+	place = func(s Session, depth int) {
+		if placed[s.ID] {
+			return
+		}
+		placed[s.ID] = true
+		rows = append(rows, Row{Session: s, Depth: depth})
+		for _, kid := range children[s.ID] {
+			place(kid, depth+1)
+		}
+	}
+	for _, s := range top {
+		place(s, 0)
+	}
+	// Sessions that name each other as parent have no top-level ancestor.
+	for _, s := range sessions {
+		place(s, 0)
+	}
+	return rows
 }
 
 // Get reads one session by id, or by a unique prefix of one.
@@ -235,14 +306,16 @@ func readIndex(path string, held Held) (Session, error) {
 		return Session{}, fmt.Errorf("session index %s names session %q, not %q — delete it to drop the session from the list", path, f.ID, want)
 	}
 	s := Session{
-		ID:        f.ID,
-		Title:     f.Title,
-		Kind:      f.Kind,
-		Status:    Status(f.Status),
-		CreatedAt: unixTime(f.CreatedAt),
-		UpdatedAt: unixTime(f.UpdatedAt),
-		PID:       f.PID,
-		Turns:     f.Turns,
+		ID:          f.ID,
+		Title:       f.Title,
+		Kind:        f.Kind,
+		Status:      Status(f.Status),
+		CreatedAt:   unixTime(f.CreatedAt),
+		UpdatedAt:   unixTime(f.UpdatedAt),
+		PID:         f.PID,
+		Turns:       f.Turns,
+		Parent:      f.Parent,
+		TitleCustom: f.TitleCustom,
 	}
 	switch s.Status {
 	case StatusRunning, StatusWaiting, StatusDone, StatusFailed:

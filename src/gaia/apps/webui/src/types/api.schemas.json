@@ -887,6 +887,73 @@
     "title": "ChatRequest",
     "type": "object"
   },
+  "ChildSessionListResponse": {
+    "properties": {
+      "sessions": {
+        "items": {
+          "$ref": "#/components/schemas/ChildSessionResponse"
+        },
+        "title": "Sessions",
+        "type": "array"
+      }
+    },
+    "required": [
+      "sessions"
+    ],
+    "title": "ChildSessionListResponse",
+    "type": "object"
+  },
+  "ChildSessionResponse": {
+    "description": "A started session: its state and, once a turn has ended, its report.",
+    "properties": {
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "report": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Report"
+      },
+      "report_pending": {
+        "default": false,
+        "title": "Report Pending",
+        "type": "boolean"
+      },
+      "state": {
+        "title": "State",
+        "type": "string"
+      },
+      "title": {
+        "title": "Title",
+        "type": "string"
+      },
+      "working_folder": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Working Folder"
+      }
+    },
+    "required": [
+      "id",
+      "title",
+      "state"
+    ],
+    "title": "ChildSessionResponse",
+    "type": "object"
+  },
   "CommandOutputResponse": {
     "description": "Structured output from a shell command execution.",
     "properties": {
@@ -4952,6 +5019,20 @@
     "title": "SessionListResponse",
     "type": "object"
   },
+  "SessionMessageRequest": {
+    "description": "A message for a started session from the session that started it.",
+    "properties": {
+      "message": {
+        "title": "Message",
+        "type": "string"
+      }
+    },
+    "required": [
+      "message"
+    ],
+    "title": "SessionMessageRequest",
+    "type": "object"
+  },
   "SessionPinRequest": {
     "description": "Pin or unpin a chat.",
     "properties": {
@@ -5085,6 +5166,17 @@
         "title": "Model",
         "type": "string"
       },
+      "parent_session_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Parent Session Id"
+      },
       "pinned": {
         "default": false,
         "title": "Pinned",
@@ -5093,6 +5185,11 @@
       "private": {
         "default": false,
         "title": "Private",
+        "type": "boolean"
+      },
+      "report_pending": {
+        "default": false,
+        "title": "Report Pending",
         "type": "boolean"
       },
       "system_prompt": {
@@ -5728,6 +5825,37 @@
       }
     },
     "title": "SpeechSettingsUpdate",
+    "type": "object"
+  },
+  "StartChildSessionRequest": {
+    "description": "Start a session from another session, on a brief.",
+    "properties": {
+      "brief": {
+        "title": "Brief",
+        "type": "string"
+      },
+      "title": {
+        "maxLength": 200,
+        "title": "Title",
+        "type": "string"
+      },
+      "working_folder": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Working Folder"
+      }
+    },
+    "required": [
+      "title",
+      "brief"
+    ],
+    "title": "StartChildSessionRequest",
     "type": "object"
   },
   "SystemStatus": {

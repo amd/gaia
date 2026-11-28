@@ -68,27 +68,71 @@ export function isAutomated(s: Session): boolean {
 
 export interface ListGroup {
     label: 'Needs you' | 'Pinned' | RecencyGroup['label'];
+    /** In display order: a nested child follows its parent. */
     sessions: Session[];
+    /** Ids of the rows shown indented under the parent before them. */
+    nested: ReadonlySet<string>;
+}
+
+/** Chats another chat started; they can't be pinned. */
+export function isChildSession(s: Session): boolean {
+    return !!s.parent_session_id;
+}
+
+/** The parent `s` sits under, when it is in `byId` and not itself nested (depth is one). */
+export function listedParent(s: Session, byId: ReadonlyMap<string, Session>): Session | undefined {
+    if (!s.parent_session_id || s.parent_session_id === s.id) return undefined;
+    const parent = byId.get(s.parent_session_id);
+    if (!parent || (parent.parent_session_id && byId.has(parent.parent_session_id))) return undefined;
+    return parent;
+}
+
+function createdAtMs(s: Session): number {
+    const t = new Date(s.created_at).getTime();
+    return Number.isNaN(t) ? 0 : t;
 }
 
 /**
  * Needs you first, then pinned, then by recency. Eval and scheduled runs are
- * left out unless `showAutomated`; a chat appears in one group only.
+ * left out unless `showAutomated`; a chat appears in one group only. With
+ * `nest`, a child follows its parent in the parent's group, oldest first,
+ * unless it waits on the user or its parent isn't listed.
  */
 export function groupSessionsForList(
     sessions: Session[],
     live: LiveRuns,
-    { showAutomated = false, now = new Date() }: { showAutomated?: boolean; now?: Date } = {},
+    { showAutomated = false, nest = true, now = new Date() }: { showAutomated?: boolean; nest?: boolean; now?: Date } = {},
 ): ListGroup[] {
     const visible = showAutomated ? sessions : sessions.filter((s) => !isAutomated(s));
     const byRecency = (a: Session, b: Session) => updatedAtMs(b) - updatedAtMs(a);
-    const needsYou = visible.filter((s) => sessionRowStatus(s, live) === 'waiting').sort(byRecency);
-    const pinned = visible.filter((s) => s.pinned && !needsYou.includes(s)).sort(byRecency);
-    const rest = visible.filter((s) => !needsYou.includes(s) && !pinned.includes(s));
-    const groups: ListGroup[] = [];
+    const waiting = (s: Session) => sessionRowStatus(s, live) === 'waiting';
+    const byId = new Map(visible.map((s) => [s.id, s]));
+    const children = new Map<string, Session[]>();
+    const nested = new Set<string>();
+    if (nest) {
+        for (const s of visible) {
+            const parent = waiting(s) ? undefined : listedParent(s, byId);
+            if (!parent) continue;
+            nested.add(s.id);
+            children.set(parent.id, [...(children.get(parent.id) ?? []), s]);
+        }
+        for (const list of children.values()) {
+            list.sort((a, b) => createdAtMs(a) - createdAtMs(b) || a.id.localeCompare(b.id));
+        }
+    }
+    const top = visible.filter((s) => !nested.has(s.id));
+    const needsYou = top.filter(waiting).sort(byRecency);
+    const pinned = top.filter((s) => s.pinned && !isChildSession(s) && !needsYou.includes(s)).sort(byRecency);
+    const rest = top.filter((s) => !needsYou.includes(s) && !pinned.includes(s));
+    const groups: { label: ListGroup['label']; sessions: Session[] }[] = [];
     if (needsYou.length) groups.push({ label: 'Needs you', sessions: needsYou });
     if (pinned.length) groups.push({ label: 'Pinned', sessions: pinned });
-    return [...groups, ...groupSessionsByRecency(rest, now)];
+    groups.push(...groupSessionsByRecency(rest, now));
+    return groups.map((g) => ({
+        label: g.label,
+        sessions: g.sessions.flatMap((s) => [s, ...(children.get(s.id) ?? [])]),
+        nested,
+    }));
 }
 
 /** How many eval and scheduled runs the default list hides. */

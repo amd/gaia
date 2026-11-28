@@ -868,6 +868,8 @@ turn is running. A control message never writes to stdout.
 | `accept_edits` | `enabled` | Turns "accept edits" on or off: file edits inside the agent's starting folder run unasked; everything else still asks. |
 | `cancel` | — | Stops the running turn but keeps the process, so skills, grants and history survive. |
 | `clear_history` | — | Clears history and the session's "always" grants after the current turn. The agent accepts it, but the TUI sends the `clear_conversation` sentinel instead, because only the sentinel gets an acknowledgement. |
+| `rename_session` | `session_id`, `title` | Gives any session listed beside this one's a title its questions never replace (section 10.4). An empty title or an unknown id is logged and changes nothing. |
+| `stop_session` | `session_id` | Stops the running turn of a session this agent started. The listing shows the result; nothing is written to stdout. |
 
 ### 10.3 `status` extension fields
 
@@ -935,6 +937,15 @@ to start. `<id>` must be hex, as the TUI mints it.
 Only real turns move the listing — sentinels and `/model` do not. Without
 `--session-kind` nothing is written. The TUI passes `chat`; other launchers name
 their own kind (`eval`, `scheduled`), which the TUI hides by default.
+
+`<id>.json` also holds `parent` and `title_custom`. `parent` is the id of the
+session whose agent started this one (`--parent-session`), or `""`. A started
+session is listed, with `--session-title` as its title, before its agent is up,
+and its process exits when its turn ends, so its lock is free once it is idle.
+`title_custom` marks a title that was given, by `--session-title` or
+`rename_session`; a later question never replaces it, and a rename from another
+process survives the owner's next write. A listing written before these fields
+existed reads as `""` and `false`.
 
 Over stdio the agent never sends `needs_confirmation.confirm_url` or
 `error.source`. The TUI decodes them for other transports, and it sets `source`

@@ -37,6 +37,7 @@ from .._chat_helpers import (
     stuck_producer,
     turn_takes_the_line,
 )
+from ..child_sessions import child_sessions
 from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..models import ChatRequest, ChatResponse
@@ -158,6 +159,7 @@ async def send_message(
     picked = page_elements_json(request.page_elements or [])
 
     await session_lock.acquire()
+    child_sessions.note_user_turn(sid)
 
     # Foreground local work takes precedence over autonomous background goals.
     # Resolve once so a settings change cannot disagree with the later queue check.

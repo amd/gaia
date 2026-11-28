@@ -197,6 +197,12 @@ export const enMessages = {
     'row.toSend.other': '{n} to send',
     'row.notSent.one': '{n} not sent',
     'row.notSent.other': '{n} not sent',
+    'row.stop': 'Stop',
+    'row.stopAria': 'Stop {title}',
+    'row.stopFailed': 'Could not stop the chat: {error}',
+    'session.startedBy': 'Started by',
+    'session.note.brief': 'From the session that started this chat',
+    'session.note.report': 'Report from a session this chat started',
 
     // New-chat screen
     'newChat.label': 'New chat',

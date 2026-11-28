@@ -54,11 +54,24 @@ class _RecordingState(stdio.PermissionState):
         self.calls.append(("tool_decision", decision, confirm_id))
 
 
+class _RecordingSessions:
+    """Records the session verbs in the same list as the permission verbs."""
+
+    def __init__(self, calls):
+        self._calls = calls
+
+    def rename(self, session_id, title):
+        self._calls.append(("rename_session", session_id, title))
+
+    def stop(self, session_id):
+        self._calls.append(("stop_session", session_id))
+
+
 def _pump(monkeypatch, lines):
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(lines) + "\n"))
     queries = queue.Queue()
     state = _RecordingState()
-    stdio._pump_stdin(queries, state)
+    stdio._pump_stdin(queries, state, _RecordingSessions(state.calls))
     drained = []
     while not queries.empty():
         drained.append(queries.get_nowait())
@@ -94,6 +107,23 @@ def test_each_control_verb_is_handled_by_the_stdin_pump(monkeypatch):
         json.dumps({STDIN["control_key"]: "accept_edits", "enabled": True}),
         json.dumps({STDIN["control_key"]: "cancel"}),
         json.dumps({STDIN["control_key"]: "clear_history"}),
+        json.dumps(
+            {
+                STDIN["control_key"]: "rename_session",
+                **dict(
+                    zip(
+                        STDIN["control_verbs"]["rename_session"]["fields"],
+                        ["5e550001", "New name"],
+                    )
+                ),
+            }
+        ),
+        json.dumps(
+            {
+                STDIN["control_key"]: "stop_session",
+                STDIN["control_verbs"]["stop_session"]["fields"][0]: "5e550002",
+            }
+        ),
     ]
     assert {json.loads(line)[STDIN["control_key"]] for line in lines} == set(
         STDIN["control_verbs"]
@@ -106,6 +136,8 @@ def test_each_control_verb_is_handled_by_the_stdin_pump(monkeypatch):
         ("full_access", True),
         ("accept_edits", True),
         ("cancel", "host asked to cancel"),
+        ("rename_session", "5e550001", "New name"),
+        ("stop_session", "5e550002"),
     ]
     assert isinstance(drained[0], stdio._ClearHistory)
     assert drained[1:] == [None]
@@ -394,3 +426,12 @@ def test_context_usage_matches_the_fixture(tmp_path):
     assert event["type"] == "context_usage"
     assert set(event) - {"type"} == set(EVENTS["context_usage"]["fields"])
     _Agent.conversation_history.close()
+
+
+def test_a_session_verb_without_a_listing_is_an_error_not_a_silent_no_op(caplog):
+    """The pump logs it and keeps reading; nothing pretends the rename happened."""
+    with pytest.raises(RuntimeError, match="needs a session listing"):
+        stdio.apply_control(
+            {STDIN["control_key"]: "rename_session", "session_id": "5e550001"},
+            _RecordingState(),
+        )

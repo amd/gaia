@@ -823,3 +823,65 @@ export async function withMemory(page: Page, { enabled = true, empty = false, fa
         }
     });
 }
+
+/** A parent chat and three chats its agent started, each in its own state. */
+export const CHILD_TITLES = {
+    running: 'Compare CSV parsers',
+    long: 'Check whether the quoted-field tests cover escaped quotes, embedded newlines and trailing commas',
+    arabic: 'مراجعة اختبارات الحقول المقتبسة',
+    parent: 'Compare the CSV parsers in vendor/ and check our tests',
+} as const;
+
+const CHILD_PARENT = 'c0ffee00-0000-4000-8000-00000000000a';
+const CHILD_RUNNING = 'c0ffee00-0000-4000-8000-00000000000b';
+const CHILD_FAILED = 'c0ffee00-0000-4000-8000-00000000000c';
+
+/**
+ * The open chat (ANSWER_SESSION) is the parent, holding a report, or the done
+ * child with the long Latin title, holding its brief. Children start oldest first;
+ * with `waiting`, the running one is paused on a permission prompt.
+ */
+export async function withChildSessions(page: Page, opened: 'parent' | 'child', { waiting = false } = {}): Promise<void> {
+    const parentId = opened === 'parent' ? ANSWER_SESSION : CHILD_PARENT;
+    const doneId = opened === 'child' ? ANSWER_SESSION : 'c0ffee00-0000-4000-8000-00000000000d';
+    const child = (id: string, title: string, startedAgo: number, extra: Record<string, unknown>) => ({
+        ...session(id, title, 1, 2), created_at: iso(startedAgo), kind: 'chat', parent_session_id: parentId, report_pending: false, ...extra,
+    });
+    const sessions = [
+        { ...session(parentId, CHILD_TITLES.parent, 1, 6), kind: 'chat', parent_session_id: null, report_pending: false },
+        child(CHILD_RUNNING, CHILD_TITLES.running, 12, {}),
+        // The open chat is read; the done child is unread only when another chat is open.
+        child(doneId, CHILD_TITLES.long, 11, { last_run_status: 'done', unread: opened === 'parent', report_pending: opened === 'parent' }),
+        child(CHILD_FAILED, CHILD_TITLES.arabic, 10, { last_run_status: 'failed' }),
+        ...SESSIONS.slice(1).map((s) => ({ ...s, kind: 'chat', parent_session_id: null, report_pending: false })),
+    ];
+    const messages = opened === 'parent'
+        ? [
+            { id: 1, session_id: parentId, role: 'user', content: 'Compare the two CSV parsers in vendor/, and separately check whether our tests cover quoted fields.', created_at: iso(14), rag_sources: null },
+            { id: 2, session_id: parentId, role: 'assistant', content: 'I started three chats for this: one compares the parsers, one checks the quoted-field tests, and one reviews them in Arabic. I will answer when they report back.', created_at: iso(13), rag_sources: null },
+            { id: 3, session_id: parentId, role: 'user', content: `[session-report]\n**${CHILD_TITLES.long}**: the tests cover escaped quotes and trailing commas, but not a newline inside a quoted field. \`test_quoted.py\` needs one more case.`, created_at: iso(3), rag_sources: null },
+            { id: 4, session_id: parentId, role: 'assistant', content: 'The quoted-field tests miss one case: a newline inside a quoted field. The parser comparison is still running.', created_at: iso(2), rag_sources: null },
+        ]
+        : [
+            { id: 1, session_id: doneId, role: 'user', content: '[session-brief]\nRead `tests/test_quoted.py` and say whether it covers escaped quotes, embedded newlines and trailing commas. Report the cases it misses.', created_at: iso(11), rag_sources: null },
+            { id: 2, session_id: doneId, role: 'assistant', content: 'It covers escaped quotes and trailing commas. It has no case for a newline inside a quoted field.', created_at: iso(2), rag_sources: null },
+        ];
+    await page.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+        ? route.fulfill({ json: { sessions, total: sessions.length } })
+        : route.fallback()));
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({ json: { messages, total: messages.length } }));
+    await page.route('**/api/chat/active', (route) =>
+        route.fulfill({ json: { session_ids: [CHILD_RUNNING], queued: [], awaiting_user: waiting ? { [CHILD_RUNNING]: 'permission' } : {} } }));
+    if (opened === 'parent') return;
+    // "Started by" opens the parent.
+    const parentAnswers: Record<string, unknown> = {
+        [`/sessions/${parentId}/messages`]: { messages: [], total: 0 },
+        [`/sessions/${parentId}/environment`]: { ...(ROUTES[`GET /sessions/${ANSWER_SESSION}/environment`] as object), session_id: parentId },
+        [`/chat/permissions/${parentId}`]: { session_id: parentId, mode: 'ask', grants: [] },
+        [`/chat/context/${parentId}`]: { session_id: parentId, context: null },
+        [`/spending/chat/${parentId}`]: ROUTES[`GET /spending/chat/${ANSWER_SESSION}`],
+    };
+    await page.route((url) => url.pathname.replace(/^\/api/, '') in parentAnswers, (route) =>
+        route.fulfill({ json: parentAnswers[new URL(route.request().url()).pathname.replace(/^\/api/, '')] }));
+}
