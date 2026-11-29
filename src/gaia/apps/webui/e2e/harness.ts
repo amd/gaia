@@ -501,8 +501,12 @@ export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Pr
     // A Lemonade already on this PC's port 13305 is offered first, and that Continue
     // only keeps GAIA's own; one more moves on, as it would for that user.
     const keptOwn = page.getByRole('status').filter({ hasText: say('setup.offer.usingOwn') });
+    let pressed = false;
     await expect(async () => {
-        if (await keptOwn.isVisible()) await next.click();
+        if (!pressed && (await keptOwn.isVisible())) {
+            pressed = true;
+            await next.click();
+        }
         await expect(stepTitle(page)).toHaveText(say('setup.plan.title'), { timeout: 1_000 });
     }).toPass({ timeout: 30_000 });
 }
