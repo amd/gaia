@@ -299,6 +299,9 @@ class GaiaAgentConfig(ChatAgentConfig):
     # else the Developer mode switch both apps save. Runs only on a model that
     # passed the coding evals (gaia.developer_mode).
     developer_mode: bool = field(default_factory=developer_mode.is_requested)
+    #: Set when a launch flag decided ``developer_mode``: the saved switch moving
+    #: then changes nothing, so the agent is not rebuilt for it.
+    developer_mode_pinned: bool = False
 
     # Lazy skill-body activation (#2848 follow-up): per-turn semantic
     # selection of which LOADED skill's body actually renders, instead of
@@ -564,6 +567,8 @@ class GaiaAgent(
         The engineering skill and tools register as the agent is built, so a
         chat must rebuild its agent to follow the switch.
         """
+        if getattr(self.config, "developer_mode_pinned", False):
+            return False
         return developer_mode.is_requested() != self.developer_mode_state.requested
 
     def process_query(self, user_input, *args, **kwargs):

@@ -1879,10 +1879,13 @@ def build_parser() -> "argparse.ArgumentParser":
     )
     parser.add_argument(
         "--developer-mode",
-        action="store_true",
-        default=developer_mode.is_requested(),
-        help="Enable the developer skill and consent-based coding-app handoff. "
-        "Runs only on a DeepSeek model served by Fireworks.",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Enable the developer skill and consent-based coding-app handoff "
+        "for this launch, whatever the saved switch says. Without it, each "
+        "chat follows the switch. Runs only on a DeepSeek model served by "
+        "Fireworks.",
     )
     parser.add_argument(
         "--dev",
@@ -1950,8 +1953,12 @@ def main(argv: Optional[list] = None) -> int:
         config_kwargs: Dict[str, Any] = {
             "silent_mode": True,
             "streaming": True,
-            "developer_mode": args.developer_mode,
         }
+        if args.developer_mode:
+            # The flag decides for this launch; without it each rebuilt agent
+            # reads the saved switch afresh.
+            config_kwargs["developer_mode"] = True
+            config_kwargs["developer_mode_pinned"] = True
         if args.model:
             config_kwargs["model_id"] = args.model
         if args.use_claude:

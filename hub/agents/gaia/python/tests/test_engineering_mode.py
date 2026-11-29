@@ -58,9 +58,10 @@ def test_environment_and_stdio_are_explicit_opt_in(monkeypatch):
     assert not GaiaAgentConfig().developer_mode
     assert not build_parser().parse_args(["--dev"]).developer_mode
     assert build_parser().parse_args(["--developer-mode"]).developer_mode
+    # Without the flag the launch decides nothing; each agent reads the switch.
+    assert build_parser().parse_args([]).developer_mode is None
     monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
     assert GaiaAgentConfig().developer_mode
-    assert build_parser().parse_args([]).developer_mode
     assert not GaiaAgentConfig(developer_mode=False).developer_mode
 
 
@@ -440,3 +441,64 @@ def test_explicit_tool_registry_never_touches_global():
         local["isolated_developer_test_tool"]["parameters"]["value"]["type"] == "string"
     )
     assert _TOOL_REGISTRY == global_before
+
+
+def test_a_rebuilt_agent_follows_the_switch_and_stops_asking_to_rebuild(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    saved = dict(_TOOL_REGISTRY)
+    try:
+        first = GaiaAgent(config=GaiaAgentConfig(silent_mode=True, skip_lemonade=True))
+        GaiaConfig.save_key("developer_mode", True)
+        assert first.developer_mode_changed()
+        # The host rebuilds with no developer_mode of its own, as stdio now does.
+        rebuilt = GaiaAgent(
+            config=GaiaAgentConfig(silent_mode=True, skip_lemonade=True)
+        )
+        assert rebuilt.developer_mode_state.requested is True
+        assert not rebuilt.developer_mode_changed()
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+
+def test_a_launch_flag_is_never_a_reason_to_rebuild(monkeypatch, tmp_path):
+    monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    saved = dict(_TOOL_REGISTRY)
+    try:
+        agent = GaiaAgent(
+            config=GaiaAgentConfig(
+                silent_mode=True,
+                skip_lemonade=True,
+                developer_mode=True,
+                developer_mode_pinned=True,
+            )
+        )
+        assert not agent.developer_mode_changed(), "saved switch is off"
+        GaiaConfig.save_key("developer_mode", True)
+        assert not agent.developer_mode_changed()
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+
+def test_a_fix_in_an_installed_build_is_refused_before_asking(registered, monkeypatch):
+    from gaia.engineering import coder
+
+    _host, _service, console = registered
+
+    def no_source():
+        raise coder.CoderError("This GAIA is an installed build ... --repo.")
+
+    monkeypatch.setattr(coder, "running_checkout", no_source)
+    out = call("start_gaia_fix", problem="x is wrong")
+    assert out["status"] == "error"
+    assert "installed build" in out["error"] and "clone" in out["error"]
+    assert "--repo <clone>" in out["error"] and "terminal" in out["error"]
+    console.confirm_tool_execution.assert_not_called()

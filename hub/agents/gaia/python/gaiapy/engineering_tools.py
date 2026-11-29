@@ -202,6 +202,21 @@ class EngineeringToolsMixin:
                 }
             if not problem.strip():
                 return {"status": "error", "error": "problem is empty"}
+            try:
+                coding.running_checkout()
+            except coding.CoderError:
+                # Asked before the approval prompt: a fix that cannot start
+                # must not ask the developer to approve it first.
+                return {
+                    "status": "error",
+                    "error": (
+                        "This GAIA has no source code to fix: it is an installed "
+                        "build, not a clone. To have GAIA fix itself, run it from a "
+                        "clone of https://github.com/amd/gaia (setup: "
+                        "https://amd-gaia.ai/docs/reference/dev), or run `gaia "
+                        "engineering fix --repo <clone>` from a terminal."
+                    ),
+                }
             args = {
                 "problem": problem,
                 "coder": coder,

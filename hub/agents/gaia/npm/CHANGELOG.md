@@ -23,6 +23,13 @@ Requires the `gaia` Python CLI 0.27.0+ on `PATH`.
   model while developer mode is on, as `GAIA_FEATURE_TIER` does; the environment
   variable outranks it, and
   a chat rebuilds its agent when the saved value changes.
+- **Flipping the Developer mode switch mid-session takes effect once.** A chat
+  rebuilt for the change used to keep the launch's value, so it rebuilt on
+  every later turn and never followed the switch. `--developer-mode` now pins
+  developer mode for that launch; without it, each rebuilt agent reads the switch.
+- **"Fix that" in an installed build says so before asking for approval.**
+  `start_gaia_fix` refuses at once when GAIA has no source checkout to fix,
+  and says to run GAIA from a clone or use `gaia engineering fix --repo`.
 - **GAIA as the coder runs with full access.** Guarded, its shell refused test
   runners, so a fix could not be checked; it now gets the reach `claude -p`
   already had as the other coder, which is also what the `gaia-fixes` eval
