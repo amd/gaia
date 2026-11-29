@@ -222,7 +222,7 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     const guessed = nameOnlyNarration(step);
     if (guessed) {
         const label = toolFallbackLabel(step, t);
-        return guessed.detail ? t.bare('live.toolAction', { action: label, detail: guessed.detail }) : label;
+        return guessed.detail ? t.bare('live.toolAction', { action: label, detail: compactDetail(guessed.detail) }) : label;
     }
     // Narration can only humanize the prefixed tool id; the connector's own name says more.
     if (step.mcpServerLabel) return toolFallbackLabel(step, t);
@@ -262,20 +262,25 @@ export function compactNarration(text: string): string {
     const split = /^([^:\n]{1,40}): (.+)$/.exec(text);
     if (!split) return text;
     const [, base, detail] = split;
+    const short = compactDetail(detail);
+    return short === detail ? text : `${base}: ${short}`;
+}
+
+/** A URL as host and page, and a long path as its last two parts. */
+function compactDetail(detail: string): string {
     if (/^https?:\/\//i.test(detail)) {
         const bare = detail.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
         const segments = bare.split('/').filter(Boolean);
-        const short = bare.length > COMPACT_DETAIL_CHARS && segments.length > 2
+        return bare.length > COMPACT_DETAIL_CHARS && segments.length > 2
             ? `${segments[0]}/…/${segments[segments.length - 1]}`
             : bare;
-        return `${base}: ${short}`;
     }
     if (detail.length > COMPACT_DETAIL_CHARS && /[\\/]/.test(detail) && !/\s/.test(detail)) {
         const sep = detail.includes('\\') ? '\\' : '/';
         const segments = detail.split(/[\\/]/).filter(Boolean);
-        if (segments.length > 2) return `${base}: …${sep}${segments.slice(-2).join(sep)}`;
+        if (segments.length > 2) return `…${sep}${segments.slice(-2).join(sep)}`;
     }
-    return text;
+    return detail;
 }
 
 export type PlanItemStatus = 'done' | 'running' | 'failed' | 'stopped' | 'pending';

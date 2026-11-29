@@ -44,6 +44,12 @@ describe('skill card tools', () => {
         expect(toolRowText(step)).toBe('Used compare cities: Paris');
     });
 
+    it('shortens a long path in that detail, as every other row does', () => {
+        const path = 'C:\\Users\\someone\\Documents\\Reports\\Quarterly\\2026\\q3-summary.pdf';
+        const step = { ...tool(1, 'reports/summarize_pdf'), narration: `Running reports/summarize pdf: ${path}` };
+        expect(toolRowText(step)).toBe('Used summarize pdf: …\\2026\\q3-summary.pdf');
+    });
+
     it('leaves a narration the server wrote for the tool alone', () => {
         const step = { ...tool(1, 'calculators/show_tip_calculator'), narration: 'Writing file: notes.txt' };
         expect(toolRowText(step)).toBe('Writing file: notes.txt');
