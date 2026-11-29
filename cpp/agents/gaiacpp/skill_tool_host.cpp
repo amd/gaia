@@ -3,6 +3,7 @@
 
 #include "skill_tool_host.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <mutex>
 #include <sstream>
@@ -102,9 +103,10 @@ std::string skillToolHostCommand() { return resolved().command; }
 std::string skillToolHostProblem() { return resolved().problem; }
 
 json skillToolHostConfig(const std::string& command, const std::string& skillDir,
-                         const std::vector<std::string>& allowDirs, bool privateChat) {
+                         const std::vector<std::string>& allowDirs, bool privateChat, bool webOff) {
     json args = {"skill", "tool-host", "--skill-dir", skillDir};
     if (privateChat) args.push_back("--private");
+    if (webOff) args.push_back("--offline");
     for (const auto& dir : allowDirs) {
         args.push_back("--allow-dir");
         args.push_back(dir);
@@ -118,11 +120,89 @@ std::string skillToolHostToolName(const std::string& skill, const std::string& t
     return "mcp_" + skillToolHostServer(skill) + "_" + tool;
 }
 
+std::map<std::string, std::vector<std::string>> parseToolSets(const std::string& output) {
+    std::map<std::string, std::vector<std::string>> sets;
+    const std::size_t open = output.find('{');
+    if (open == std::string::npos) return sets;
+    const json listed = json::parse(output.substr(open), nullptr, false);
+    if (!listed.is_object()) return sets;
+    for (const auto& [name, tools] : listed.items()) {
+        // A name that would not make a valid server or tool name is not offered.
+        if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) continue;
+        if (!tools.is_array()) continue;
+        std::vector<std::string> names;
+        for (const auto& tool : tools) {
+            if (!tool.is_string()) continue;
+            const std::string t = tool.get<std::string>();
+            if (t.empty() || t.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) continue;
+            if (toolSetToolName(name, t).size() <= 64) names.push_back(t);
+        }
+        if (!names.empty()) sets[name] = std::move(names);
+    }
+    return sets;
+}
+
+const std::map<std::string, std::vector<std::string>>& skillToolHostSets() {
+    static std::once_flag once;
+    static std::map<std::string, std::vector<std::string>> sets;
+    std::call_once(once, [] {
+        const std::string command = skillToolHostCommand();
+        if (command.empty()) return;
+        try {
+            const ProcessResult ran = ProcessRunner::run(
+                StdioTransport::quoteArgument(command, kWindows) + " skill tool-host --list-tool-sets", 60000);
+            if (ran.exitCode == 0) sets = parseToolSets(ran.stdout_output);
+        } catch (const std::exception&) {
+            // No listing: no tool set is offered, and the skills that need one say which tool is missing.
+        }
+    });
+    return sets;
+}
+
+json toolSetHostConfig(const std::string& command, const std::string& set,
+                       const std::vector<std::string>& allowDirs, bool privateChat, bool webOff) {
+    json args = {"skill", "tool-host", "--tool-set", set};
+    if (privateChat) args.push_back("--private");
+    if (webOff) args.push_back("--offline");
+    for (const auto& dir : allowDirs) {
+        args.push_back("--allow-dir");
+        args.push_back(dir);
+    }
+    // Transcribing or analysing a long recording may take two hours on the Python agent too.
+    const int timeout = set == "audio" ? 7230 : kSkillToolCallSeconds;
+    return {{"type", "stdio"}, {"command", command}, {"args", args}, {"timeout", timeout}};
+}
+
+bool toolSetGoesOnline(const std::string& set) { return set == "browser" || set == "email"; }
+
+bool toolSetWithheldWhenCompact(const std::string& set) { return set == "email" || set == "sd"; }
+
+std::string toolSetServer(const std::string& set) { return "gaia-" + set; }
+
+std::string toolSetToolName(const std::string& set, const std::string& tool) {
+    return "mcp_" + toolSetServer(set) + "_" + tool;
+}
+
+std::string toolSetToolOf(const std::map<std::string, std::vector<std::string>>& sets,
+                          const std::string& registeredName) {
+    for (const auto& [set, tools] : sets) {
+        const std::string prefix = "mcp_" + toolSetServer(set) + "_";
+        if (registeredName.rfind(prefix, 0) != 0) continue;
+        const std::string tool = registeredName.substr(prefix.size());
+        if (std::find(tools.begin(), tools.end(), tool) != tools.end()) return tool;
+    }
+    return "";
+}
+
 std::string skillToolHostLabel(const std::string& registeredName) {
     const std::string prefix = "mcp_skill-";
     // A skill's name has no underscore, so the first one ends it.
     const std::size_t cut = registeredName.find('_', prefix.size());
-    if (registeredName.rfind(prefix, 0) != 0 || cut == std::string::npos || cut + 1 >= registeredName.size()) return "";
+    if (registeredName.rfind(prefix, 0) != 0 || cut == std::string::npos || cut + 1 >= registeredName.size()) {
+        // One of GAIA's own served tools is called by its own name.
+        const std::string served = toolSetToolOf(skillToolHostSets(), registeredName);
+        return served.empty() ? "" : "Use " + served;
+    }
     return "Run " + registeredName.substr(cut + 1) + " from the " +
            registeredName.substr(prefix.size(), cut - prefix.size()) + " skill";
 }

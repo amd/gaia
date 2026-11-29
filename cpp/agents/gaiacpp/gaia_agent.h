@@ -55,6 +55,8 @@ public:
         // Run a skill's own Python tools through `gaia skill tool-host` when that command is found.
         bool skillToolHost = false;
         std::string skillHostCommand;  // empty = the `gaia` on PATH (or GAIA_SKILL_HOST)
+        // The tool sets the host serves, by set name; empty = ask the command (tests name them).
+        std::map<std::string, std::vector<std::string>> skillToolSets;
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
         // The chat this agent serves: its turns are kept under this id for search_past_conversations
@@ -102,6 +104,9 @@ public:
     /// Whether a skill that ships tools of its own can run them here: every one is built in,
     /// or `hostAvailable` and the skill does not come from a .claude/skills folder.
     static bool canRunOwnTools(const SkillLibrary& library, const Skill& skill, bool hostAvailable);
+    /// The name a tool is registered under when one of `sets` serves it ("mcp_gaia-email_list_inbox"), or "".
+    static std::string servedToolName(const std::map<std::string, std::vector<std::string>>& sets,
+                                      const std::string& tool, bool webOff = false, bool compact = false);
 
     /// Have a host ask the user before a tool is refused a path outside the
     /// folders: `ask` returns true to let that path in for the agent's lifetime.
@@ -358,6 +363,9 @@ private:
     std::string skillHostCommand() const;
     std::string startSkillToolHost(const std::string& name);
     std::set<std::string> skillHosts_;  // skills whose tool host is connected
+    std::set<std::string> toolSetHosts_;  // served tool sets that are connected
+    const std::map<std::string, std::vector<std::string>>& toolSets() const;
+    std::string startToolSets(const Skill& skill);
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;
 

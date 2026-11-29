@@ -216,6 +216,10 @@ func ActionTitle(action string) string {
 			return "Run this " + skill + " skill tool?"
 		}
 	}
+	// One of GAIA's own tools, served through its tool host: mcp_gaia-<set>_<tool>.
+	if strings.HasPrefix(action, "mcp_gaia-") {
+		return "Use this GAIA tool?"
+	}
 	// A connector's tools are named at runtime; the body shows the call.
 	if strings.HasPrefix(action, "mcp_") {
 		return "Use this connector tool?"

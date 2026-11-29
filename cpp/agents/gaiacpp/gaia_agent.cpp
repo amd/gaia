@@ -318,6 +318,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         }
         skills_->setBuiltInSkillTools(builtInSkillTools());
         skills_->setSkillToolHost([this] { return !skillHostCommand().empty(); });
+        skills_->setServedTools([this](const std::string& tool) {
+            return servedToolName(toolSets(), tool, options_.webOff, this->config().compactFeatures());
+        });
         skills_->setToolView(skillToolAliases(), [this](const std::string& name) {
             return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name);
         });
@@ -1111,6 +1114,7 @@ std::string GaiaAgent::startSkillToolHost(const std::string& name) {
     const auto found = skills_->skills().find(name);
     if (found == skills_->skills().end()) return "";
     const Skill& skill = found->second;
+    if (const std::string why = startToolSets(skill); !why.empty()) return why;
     const std::vector<std::string> hosted = skills_->hostedTools(skill);
     if (hosted.empty() || skillHosts_.count(name)) return "";
     // As on the Python agent: code from a .claude/skills folder is another tool's, and is not run.
@@ -1132,8 +1136,8 @@ std::string GaiaAgent::startSkillToolHost(const std::string& name) {
                    "the tool a shorter name.";
         }
     }
-    const json config =
-        skillToolHostConfig(command, skill.directory(), foldersInUse(), memoryOff() || memoryPrivate());
+    const json config = skillToolHostConfig(command, skill.directory(), foldersInUse(),
+                                            memoryOff() || memoryPrivate(), options_.webOff);
     if (!connectMcpServer(skillToolHostServer(name), config)) {
         return "the '" + name + "' skill's tools could not be started with " + command +
                " skill tool-host. Run `" + command + " skill tool-host --skill-dir " + skill.directory() +
@@ -1149,6 +1153,61 @@ std::string GaiaAgent::startSkillToolHost(const std::string& name) {
         toolRegistry().removeTool(registered);
         info.grantScope = [](const json&) { return std::string("skill"); };
         toolRegistry().registerTool(std::move(info));
+    }
+    return "";
+}
+
+// The served tool sets, when a tool host can serve them.
+const std::map<std::string, std::vector<std::string>>& GaiaAgent::toolSets() const {
+    static const std::map<std::string, std::vector<std::string>> none;
+    if (!options_.skillToolSets.empty()) return options_.skillToolSets;
+    if (skillHostCommand().empty() || !options_.skillHostCommand.empty()) return none;
+    return skillToolHostSets();
+}
+
+std::string GaiaAgent::servedToolName(const std::map<std::string, std::vector<std::string>>& sets,
+                                      const std::string& tool, bool webOff, bool compact) {
+    for (const auto& [set, tools] : sets) {
+        // As the Python agent: no online tool with the web off, no mail or image tool on a compact model.
+        if ((webOff && toolSetGoesOnline(set)) || (compact && toolSetWithheldWhenCompact(set))) continue;
+        if (std::find(tools.begin(), tools.end(), tool) != tools.end()) return toolSetToolName(set, tool);
+    }
+    return "";
+}
+
+// Starts the tool sets that serve the tools `skill` requires and this agent lacks. Returns why
+// one could not start, or "".
+std::string GaiaAgent::startToolSets(const Skill& skill) {
+    const std::vector<std::string> served = skills_->servedTools(skill);
+    if (served.empty()) return "";
+    const std::string command = skillHostCommand();
+    const auto& sets = toolSets();
+    for (const auto& tool : served) {
+        std::string set;
+        for (const auto& [name, tools] : sets) {
+            if (std::find(tools.begin(), tools.end(), tool) != tools.end()) set = name;
+        }
+        if (set.empty() || toolSetHosts_.count(set)) continue;
+        const json config =
+            toolSetHostConfig(command, set, foldersInUse(), memoryOff() || memoryPrivate(), options_.webOff);
+        if (!connectMcpServer(toolSetServer(set), config)) {
+            return "the '" + skill.name + "' skill needs " + tool + ", and GAIA's " + set + " tools could not be "
+                   "started with " + command + " skill tool-host. Run `" + command + " skill tool-host --tool-set " +
+                   set + "` in a terminal to see why.";
+        }
+        toolSetHosts_.insert(set);
+        for (const auto& brought : sets.at(set)) {
+            const std::string registered = toolSetToolName(set, brought);
+            if (!toolRegistry().hasTool(registered)) continue;
+            ToolInfo info = toolRegistry().allTools().at(registered);
+            toolRegistry().removeTool(registered);
+            // A tool this agent has itself is not offered twice (the set's fetch_page beside web_fetch).
+            const auto alias = skillToolAliases().find(brought);
+            if (toolRegistry().hasTool(alias == skillToolAliases().end() ? brought : alias->second)) continue;
+            // One approval may cover a tool for the rest of the chat.
+            info.grantScope = [](const json&) { return std::string("tool"); };
+            toolRegistry().registerTool(std::move(info));
+        }
     }
     return "";
 }
@@ -1205,6 +1264,13 @@ void GaiaAgent::registerSkillTools() {
             for (const auto& [name, info] : toolRegistry().allTools()) {
                 if (!info.enabled) continue;
                 if (cardToolSkill(name) == loaded || name.rfind(hostPrefix, 0) == 0) arrived.push_back(name);
+            }
+            if (const auto skill = skills_->skills().find(loaded); skill != skills_->skills().end()) {
+                for (const auto& tool : skill->second.gaia.toolsRequired) {
+                    const std::string served =
+                        servedToolName(toolSets(), tool, options_.webOff, config().compactFeatures());
+                    if (!served.empty() && toolRegistry().hasTool(served)) arrived.push_back(served);
+                }
             }
             if (!arrived.empty()) {
                 out["tools_registered"] = arrived;
@@ -1351,6 +1417,25 @@ void GaiaAgent::onTurnStart() {
         if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);
+    }
+    // Served tool sets follow the model too, and are told a new turn began: the mail tools count
+    // what one turn reads.
+    for (const auto& set : toolSetHosts_) {
+        const bool on = !(compact && toolSetWithheldWhenCompact(set));
+        const std::string prefix = "mcp_" + toolSetServer(set) + "_";
+        std::vector<std::string> changed;
+        for (const auto& [name, info] : toolRegistry().allTools()) {
+            if (name.rfind(prefix, 0) == 0 && info.enabled != on) changed.push_back(name);
+        }
+        for (const auto& name : changed) toolRegistry().setEnabled(name, on);
+        MCPClient* client = mcpClient(toolSetServer(set));
+        if (!client) continue;
+        try {
+            client->extensionRequest("gaia/turn");
+        } catch (const std::exception& e) {
+            console().printWarning("GAIA's " + set + " tools did not take the start of this turn (" + e.what() +
+                                   "), so a per-turn limit of theirs may carry over from the last one.");
+        }
     }
     // A compact model gets helpers only when asked for by number: its evals have not earned them.
     if (toolRegistry().hasTool("delegate_task")) {

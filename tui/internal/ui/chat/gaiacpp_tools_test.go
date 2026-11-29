@@ -69,6 +69,9 @@ func TestASkillsHostedToolAsksWithItsSkillsName(t *testing.T) {
 	if got := components.ActionTitle("mcp_skill-log-triage_triage_logs"); got != "Run this log-triage skill tool?" {
 		t.Errorf("asks %q", got)
 	}
+	if got := components.ActionTitle("mcp_gaia-email_list_inbox"); got != "Use this GAIA tool?" {
+		t.Errorf("a served GAIA tool asks %q", got)
+	}
 	if got := components.ActionTitle("mcp_github_create_issue"); got != "Use this connector tool?" {
 		t.Errorf("a connector's tool asks %q", got)
 	}

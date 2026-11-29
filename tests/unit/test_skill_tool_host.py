@@ -294,7 +294,7 @@ def test_the_command_answers_the_probe_and_needs_a_skill_folder(tmp_path):
     probe = _run(["--probe"], tmp_path)
     assert probe.returncode == 0 and probe.stdout.strip() == PROBE_MARKER
     missing = _run([], tmp_path)
-    assert missing.returncode == 2 and "--skill-dir is required" in missing.stderr
+    assert missing.returncode == 2 and "exactly one of" in missing.stderr
 
 
 def test_the_command_keeps_a_tools_print_off_the_protocol(skill_dir, tmp_path):
@@ -317,3 +317,113 @@ def test_the_command_keeps_a_tools_print_off_the_protocol(skill_dir, tmp_path):
     [line] = done.stdout.splitlines()
     assert json.loads(line)["result"]["structuredContent"] == {"text": "hi"}
     assert "must not corrupt the protocol" in done.stderr
+
+
+# --- the Python agent's own tool sets --------------------------------------
+
+
+def test_every_tool_set_builds_and_leaves_the_registry_as_it_was(tmp_path):
+    from gaia.skills.tool_host import TOOL_SETS, ToolSetHost, tool_sets
+
+    before = dict(_TOOL_REGISTRY)
+    listed = tool_sets()
+    assert set(listed) == set(TOOL_SETS)
+    assert "list_inbox" in listed["email"]
+    assert {"search_web", "download_file"} <= set(listed["browser"])
+    assert "transcribe_media" in listed["audio"]
+    assert dict(_TOOL_REGISTRY) == before, "served from the host, not left registered"
+
+    host = ToolSetHost("email", [str(tmp_path)])
+    assert host.server_name == "gaia-tools-email"
+    for tool in host.listing():
+        assert tool["inputSchema"]["type"] == "object" and tool["description"]
+
+
+def test_an_unknown_tool_set_is_refused_with_the_ones_served(tmp_path):
+    from gaia.skills.tool_host import ToolSetHost
+
+    with pytest.raises(ValueError, match="email"):
+        ToolSetHost("shell", [str(tmp_path)])
+
+
+def test_a_tool_sets_file_checks_see_the_callers_folders(tmp_path):
+    """Tool sets read the validator under either of two names; both must be set."""
+    from gaia.skills.tool_host import ToolSetHost
+
+    host = ToolSetHost("browser", [str(tmp_path)])
+    assert host.agent.path_validator is host.agent._path_validator
+    assert host.agent.path_validator.is_path_allowed(str(tmp_path), prompt_user=False)
+    outside = tmp_path.parent / "elsewhere"
+    assert not host.agent.path_validator.is_path_allowed(
+        str(outside), prompt_user=False
+    )
+
+
+def test_a_tool_set_call_outside_the_folders_is_refused_before_it_runs(tmp_path):
+    from gaia.skills.tool_host import ToolSetHost
+
+    work = tmp_path / "work"
+    work.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "talk.wav").write_bytes(b"RIFF")
+    host = ToolSetHost("audio", [str(work)])
+    refused = _call(
+        host, "transcribe_media", {"file_path": str(elsewhere / "talk.wav")}
+    )
+    assert refused["isError"] is True
+    assert "allowed" in refused["content"][0]["text"]
+    unknown = _call(host, "nope", {})
+    assert (
+        unknown["isError"] is True
+        and "transcribe_media" in unknown["content"][0]["text"]
+    )
+
+
+def test_the_command_lists_tool_sets_and_wants_one_thing_to_serve(tmp_path):
+    listed = _run(["--list-tool-sets"], tmp_path)
+    assert listed.returncode == 0, listed.stderr
+    assert "list_inbox" in json.loads(listed.stdout)["email"]
+    both = _run(["--skill-dir", str(tmp_path), "--tool-set", "email"], tmp_path)
+    assert both.returncode == 2 and "exactly one of" in both.stderr
+
+
+def test_with_the_web_off_no_online_set_is_served_and_no_address_is_taken(tmp_path):
+    from gaia.skills.tool_host import ToolSetHost
+
+    for online in ("browser", "email"):
+        with pytest.raises(ValueError, match="web is off"):
+            ToolSetHost(online, [str(tmp_path)], offline=True)
+    host = ToolSetHost("audio", [str(tmp_path)], offline=True)
+    refused = _call(
+        host, "transcribe_media", {"file_path": "https://example.com/talk.mp3"}
+    )
+    assert refused["isError"] is True and "web is off" in refused["content"][0]["text"]
+    # The same argument is the tool's own business with the web on.
+    online = ToolSetHost("audio", [str(tmp_path)])
+    assert "web is off" not in json.dumps(
+        _call(online, "transcribe_media", {"file_path": str(tmp_path / "none.wav")})
+    )
+
+
+def test_a_skill_tool_may_not_be_given_an_address_with_the_web_off(skill_dir, tmp_path):
+    host = ToolHost(str(skill_dir), [str(tmp_path)], offline=True)
+    refused = _call(host, "read_note", {"path": "https://example.com/note.txt"})
+    assert refused["isError"] is True and "web is off" in refused["content"][0]["text"]
+
+
+def test_the_caller_tells_the_host_when_a_turn_begins(tmp_path):
+    """The mail tools reset what one turn may read when this number changes."""
+    from gaia.skills.tool_host import ToolSetHost
+
+    host = ToolSetHost("email", [str(tmp_path)])
+    assert host.agent._turn_seq == 0
+    reply = handle(host, {"jsonrpc": "2.0", "id": 9, "method": "gaia/turn"})
+    assert reply == {"jsonrpc": "2.0", "id": 9, "result": {}}
+    assert host.agent._turn_seq == 1
+
+
+def test_reading_a_document_aloud_is_not_served():
+    from gaia.skills.tool_host import TOOL_SETS
+
+    assert "dictation" not in TOOL_SETS

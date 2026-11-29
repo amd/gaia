@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -30,19 +31,46 @@ std::string skillToolHostProblem();
 /// (a document conversion) for up to 15 minutes.
 constexpr int kSkillToolCallSeconds = 930;
 
+/// The Python agent's own tool sets the command can serve, with the tools each brings
+/// ({"email": ["list_inbox", ...]}): what `command skill tool-host --list-tool-sets` prints.
+/// Empty when there is no command or it serves none. Asked once per process.
+const std::map<std::string, std::vector<std::string>>& skillToolHostSets();
+
+/// That listing read from the command's output (tests); empty for anything but the JSON it prints.
+std::map<std::string, std::vector<std::string>> parseToolSets(const std::string& output);
+
+/// The MCP server entry that starts the host for one tool set.
+json toolSetHostConfig(const std::string& command, const std::string& set,
+                       const std::vector<std::string>& allowDirs, bool privateChat = false, bool webOff = false);
+
+/// Whether every tool of this set goes online (web, mail): not served with the web off.
+bool toolSetGoesOnline(const std::string& set);
+
+/// Whether the Python agent withholds this set's tools from a compact model (mail, images).
+bool toolSetWithheldWhenCompact(const std::string& set);
+
+/// The MCP server name for a tool set's host ("gaia-email"), and the name one of its tools
+/// is registered under ("mcp_gaia-email_list_inbox").
+std::string toolSetServer(const std::string& set);
+std::string toolSetToolName(const std::string& set, const std::string& tool);
+
 /// What `command --probe` must print for the command to count (tests).
 bool isSkillToolHostProbe(const std::string& output);
 
 /// The MCP server entry that starts the host for the skill in `skillDir`, with
 /// its tools held to `allowDirs`.
 json skillToolHostConfig(const std::string& command, const std::string& skillDir,
-                         const std::vector<std::string>& allowDirs, bool privateChat = false);
+                         const std::vector<std::string>& allowDirs, bool privateChat = false, bool webOff = false);
 
 /// The MCP server name for a skill's host ("skill-rss-digest").
 std::string skillToolHostServer(const std::string& skill);
 
 /// The name a hosted tool is registered under ("mcp_skill-rss-digest_fetch_rss").
 std::string skillToolHostToolName(const std::string& skill, const std::string& tool);
+
+/// The tool behind a served name ("mcp_gaia-email_list_inbox" -> "list_inbox") given the sets
+/// that are served, or "" for any other name.
+std::string toolSetToolOf(const std::map<std::string, std::vector<std::string>>& sets, const std::string& registeredName);
 
 /// What running a hosted tool is called on an approval card ("Run fetch_rss from the rss-digest
 /// skill"), or "" for a tool that is not a skill's hosted tool.

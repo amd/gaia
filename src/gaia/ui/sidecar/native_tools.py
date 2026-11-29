@@ -65,6 +65,25 @@ _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
 NATIVE_TOOL_NAMES = frozenset(_TWINS) | frozenset(NATIVE_TOOL_LABELS) | {"file_search"}
 
 
+def served_flagship_tool(tool: str, known: Any) -> str:
+    """The flagship tool behind a served name, when *known* has it; else ``""``.
+
+    gaiacpp reaches some of the flagship's own Python tools through GAIA's tool
+    host, as ``mcp_gaia-<tool set>_<tool>``. It is the flagship's tool, so the
+    UI shows it under the flagship's name.
+
+    The set name may itself hold an underscore (``audio_generation``), so the
+    split is the one that leaves a tool the flagship knows.
+    """
+    if not tool.startswith("mcp_gaia-"):
+        return ""
+    rest = tool[len("mcp_gaia-") :]
+    for at, char in enumerate(rest):
+        if char == "_" and rest[at + 1 :] in known:
+            return rest[at + 1 :]
+    return ""
+
+
 def as_flagship_call(tool: str, args: Any) -> Tuple[str, Any]:
     """*tool* and *args* under the flagship's names; unchanged for any other tool."""
     if tool == "file_search":

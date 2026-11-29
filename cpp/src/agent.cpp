@@ -1519,7 +1519,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         // "timeout": seconds one request may take, for a server whose tools run long.
         int timeout = 30;
         if (config.is_object() && config.contains("timeout") && config["timeout"].is_number_integer()) {
-            timeout = std::max(1, std::min(config["timeout"].get<int>(), 3600));
+            timeout = std::max(1, std::min(config["timeout"].get<int>(), 4 * 3600));
         }
         auto client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, timeout, debugMode));
         if (!client->connect()) {
@@ -1575,6 +1575,11 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         console_->printError("Error connecting to MCP server '" + name + "': " + e.what());
         return false;
     }
+}
+
+MCPClient* Agent::mcpClient(const std::string& name) {
+    const auto found = mcpClients_.find(name);
+    return found == mcpClients_.end() ? nullptr : found->second.get();
 }
 
 bool Agent::connectMcpServerById(const std::string& id) {

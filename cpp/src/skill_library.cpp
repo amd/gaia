@@ -220,9 +220,31 @@ std::vector<std::string> SkillLibrary::missingTools(const Skill& skill) const {
     if (!(skillToolHost_ && skillToolHost_())) missing = hostedTools(skill);
     for (const auto& required : skill.gaia.toolsRequired) {
         auto alias = toolAliases_.find(required);
-        if (!hasTool_(alias == toolAliases_.end() ? required : alias->second)) missing.push_back(required);
+        if (hasTool_(alias == toolAliases_.end() ? required : alias->second)) continue;
+        if (servedTool_ && !servedTool_(required).empty()) continue;
+        missing.push_back(required);
     }
     return missing;
+}
+
+std::vector<std::string> SkillLibrary::servedTools(const Skill& skill) const {
+    std::vector<std::string> served;
+    if (!hasTool_ || !servedTool_) return served;
+    for (const auto& required : skill.gaia.toolsRequired) {
+        auto alias = toolAliases_.find(required);
+        if (hasTool_(alias == toolAliases_.end() ? required : alias->second)) continue;
+        if (!servedTool_(required).empty()) served.push_back(required);
+    }
+    return served;
+}
+
+// The name this agent calls a tool a skill names: its own tool where it has one, else the served one.
+std::string SkillLibrary::ownName(const std::string& word) const {
+    auto alias = toolAliases_.find(word);
+    const std::string own = alias == toolAliases_.end() ? word : alias->second;
+    if (!servedTool_ || !hasTool_ || hasTool_(own)) return own;
+    const std::string served = servedTool_(word);
+    return served.empty() ? own : served;
 }
 
 std::string SkillLibrary::withOwnToolNames(const std::string& text) const {
@@ -250,8 +272,7 @@ std::string SkillLibrary::withOwnToolNames(const std::string& text) const {
             std::size_t end = i;
             while (end < lineEnd && wordChar(static_cast<unsigned char>(text[end]))) ++end;
             const std::string word = text.substr(i, end - i);
-            auto alias = toolAliases_.find(word);
-            out += alias == toolAliases_.end() ? word : alias->second;
+            out += ownName(word);
             i = end;
         }
         lineStart = lineEnd;

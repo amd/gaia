@@ -34,3 +34,41 @@ TEST(SkillToolHost, AServerNameThatKeepsItsToolsInsideAFunctionName) {
     EXPECT_EQ(skillToolHostLabel("mcp_skill-broken"), "");
     EXPECT_EQ(skillToolHostLabel("bash_execute"), "");
 }
+
+TEST(SkillToolHost, AToolSetIsStartedByNameAndItsToolsKeepAFunctionName) {
+    const json config = toolSetHostConfig("/opt/gaia/bin/gaia", "email", {"/work/a"}, true);
+    EXPECT_EQ(config["args"], (json{"skill", "tool-host", "--tool-set", "email", "--private", "--allow-dir", "/work/a"}));
+    EXPECT_EQ(config["timeout"], kSkillToolCallSeconds);
+    EXPECT_EQ(toolSetServer("email"), "gaia-email");
+    EXPECT_EQ(toolSetHostConfig("gaia", "audio", {}, false, true)["args"],
+              (json{"skill", "tool-host", "--tool-set", "audio", "--offline"}));
+    EXPECT_EQ(toolSetHostConfig("gaia", "audio", {})["timeout"], 7230) << "a long recording takes the Python agent two hours too";
+    EXPECT_EQ(skillToolHostConfig("gaia", "/s", {}, false, true)["args"],
+              (json{"skill", "tool-host", "--skill-dir", "/s", "--offline"}));
+    EXPECT_TRUE(toolSetGoesOnline("browser") && toolSetGoesOnline("email") && !toolSetGoesOnline("audio"));
+    EXPECT_TRUE(toolSetWithheldWhenCompact("email") && toolSetWithheldWhenCompact("sd") &&
+                !toolSetWithheldWhenCompact("browser"));
+    EXPECT_EQ(toolSetToolName("email", "list_inbox"), "mcp_gaia-email_list_inbox");
+    const std::map<std::string, std::vector<std::string>> sets = {{"audio", {"transcribe_media"}},
+                                                                  {"audio_generation", {"generate_music"}}};
+    EXPECT_EQ(toolSetToolOf(sets, "mcp_gaia-audio_generation_generate_music"), "generate_music");
+    EXPECT_EQ(toolSetToolOf(sets, "mcp_gaia-audio_transcribe_media"), "transcribe_media");
+    EXPECT_EQ(toolSetToolOf(sets, "mcp_gaia-audio_generation_generate_x"), "") << "not a tool the set brings";
+    EXPECT_EQ(toolSetToolOf(sets, "mcp_github_create_issue"), "");
+}
+
+TEST(SkillToolHost, TheListingOfToolSetsIsReadStrictly) {
+    const auto sets = parseToolSets(
+        "log line\n{\"email\": [\"list_inbox\", \"read_email\"], \"browser\": [\"search_web\"], \"Bad Name\": [\"x\"], "
+        "\"sd\": \"not a list\", \"audio\": [\"ok_tool\", \"bad tool\", 7, \"\"], \"empty\": []}");
+    EXPECT_EQ(sets.size(), 3u);
+    EXPECT_EQ(sets.at("email"), (std::vector<std::string>{"list_inbox", "read_email"}));
+    EXPECT_EQ(sets.at("browser"), (std::vector<std::string>{"search_web"}));
+    EXPECT_EQ(sets.at("audio"), (std::vector<std::string>{"ok_tool"})) << "a name that is not a plain tool name is dropped";
+    EXPECT_TRUE(parseToolSets("usage: gaia skill ...").empty());
+    EXPECT_TRUE(parseToolSets("[1, 2]").empty());
+    EXPECT_TRUE(parseToolSets("{broken").empty());
+    // A tool whose registered name would pass 64 characters is not offered.
+    const std::string longTool(60, 'x');
+    EXPECT_TRUE(parseToolSets("{\"email\": [\"" + longTool + "\"]}").empty());
+}

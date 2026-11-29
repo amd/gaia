@@ -3495,6 +3495,7 @@ struct FakeSkillHost {
                                  "    *'\"initialize\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"protocolVersion\\\":\\\"2024-11-05\\\",\\\"capabilities\\\":{\\\"tools\\\":{}},\\\"serverInfo\\\":{\\\"name\\\":\\\"fake\\\",\\\"version\\\":\\\"1\\\"}}}\";;\n"
                                  "    *'\"tools/list\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"tools\\\":[{\\\"name\\\":\\\"build_deck\\\",\\\"description\\\":\\\"Build a deck.\\\",\\\"inputSchema\\\":{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"title\\\":{\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"title\\\"]}}]}}\";;\n"
                                  "    *'\"tools/call\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"DECK_BUILT\\\"}],\\\"isError\\\":false}}\";;\n"
+                                 "    *'\"gaia/turn\"'*) echo turn >> \"" << (dir.path / "turns.txt").u8string() << "\"; echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{}}\";;\n"
                                  "  esac\n"
                                  "done\n";
         fs::permissions(script, fs::perms::owner_all);
@@ -3503,6 +3504,12 @@ struct FakeSkillHost {
     std::string argv() const {
         std::ifstream in(dir.path / "argv.txt");
         return std::string(std::istreambuf_iterator<char>(in), {});
+    }
+    int turns() const {
+        std::ifstream in(dir.path / "turns.txt");
+        int n = 0;
+        for (std::string line; std::getline(in, line);) ++n;
+        return n;
     }
 };
 
@@ -3544,6 +3551,88 @@ TEST(GaiaAgentTest, ASkillsPythonToolsRunThroughTheToolHost) {
     EXPECT_EQ(hosted->policy, ToolPolicy::CONFIRM) << "each call asks";
     ASSERT_TRUE(static_cast<bool>(hosted->grantScope)) << "one answer may cover the tool for the chat";
     EXPECT_EQ(hosted->grantScope(json::object()), "skill");
+}
+
+TEST(GaiaAgentTest, ASkillThatNeedsAPythonToolSetRunsWhenTheHostServesIt) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("mail", "    tools_required:\n      - build_deck\n      - read_file\n", "Call build_deck, then read_file.");
+    // The fake host serves build_deck under any set; a second served name this agent has itself is dropped.
+    skills.skill("drones", "    tools_required:\n      - launch_the_drone\n", "Never shown.");
+    FakeSkillHost host;  // serves one tool, named build_deck
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("load_skill", {{"name", "mail"}}));
+    mock.pushResponse(toolCall("mcp_gaia-decks_build_deck", {{"title", "Q3"}}));
+    mock.pushResponse(answer("Done."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillToolHost = true;
+    o.skillHostCommand = host.command;
+    o.skillToolSets = {{"decks", {"build_deck"}}};
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+
+    std::set<std::string> commands;
+    for (const auto& command : agent.skillCommands()) commands.insert(command["name"].get<std::string>());
+    EXPECT_EQ(commands.count("mail"), 1u) << "its missing tool is served";
+    EXPECT_EQ(commands.count("drones"), 0u) << "a tool nobody serves is still missing";
+
+    const json result = agent.processQuery("make the deck");
+
+    EXPECT_FALSE(offered(mock.receivedBodies().at(0), "mcp_gaia-decks_build_deck")) << "not before a skill needs it";
+    const std::string afterLoad = mock.receivedBodies().at(1);
+    EXPECT_TRUE(offered(afterLoad, "mcp_gaia-decks_build_deck"));
+    // The instructions name the served tool by the name the model can call, and this agent's own by its own.
+    EXPECT_NE(afterLoad.find("Call mcp_gaia-decks_build_deck, then file_read."), std::string::npos) << afterLoad.substr(0, 400);
+    EXPECT_NE(mock.receivedBodies().at(2).find("DECK_BUILT"), std::string::npos);
+    EXPECT_EQ(result.value("result", ""), "Done.");
+    EXPECT_NE(host.argv().find("skill tool-host --tool-set decks --allow-dir " + w.path.u8string()), std::string::npos)
+        << host.argv();
+    const ToolInfo* served = agent.tools().findTool("mcp_gaia-decks_build_deck");
+    ASSERT_NE(served, nullptr);
+    EXPECT_EQ(served->policy, ToolPolicy::CONFIRM);
+    EXPECT_TRUE(static_cast<bool>(served->grantScope));
+
+    // The host is told when the next turn begins, so what a tool counts per turn starts over.
+    EXPECT_EQ(host.turns(), 0);
+    mock.pushResponse(answer("Again."));
+    agent.processQuery("and again");
+    EXPECT_EQ(host.turns(), 1);
+}
+
+TEST(GaiaAgentTest, AnOnlineToolSetIsNotServedWithTheWebOffNorMailToACompactModel) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("searcher", "    tools_required:\n      - search_web\n", "Never shown.");
+    skills.skill("mailer", "    tools_required:\n      - list_inbox\n", "Never shown.");
+    skills.skill("listener", "    tools_required:\n      - refine_transcript\n", "Never shown.");
+    FakeSkillHost host;
+    bench::MockLlmServer mock;
+    const std::map<std::string, std::vector<std::string>> sets = {
+        {"browser", {"search_web"}}, {"email", {"list_inbox"}}, {"audio", {"refine_transcript"}}};
+    const auto commandsOf = [&](bool webOff) {
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        o.skillToolHost = true;
+        o.skillHostCommand = host.command;
+        o.skillToolSets = sets;
+        o.webOff = webOff;
+        o.webTools = !webOff;
+        GaiaAgent agent(cfgFor(mock), o);
+        std::set<std::string> names;
+        for (const auto& command : agent.skillCommands()) names.insert(command["name"].get<std::string>());
+        return names;
+    };
+    // The test model is a compact one, so mail is withheld from it either way.
+    ASSERT_TRUE(cfgFor(mock).compactFeatures());
+    EXPECT_EQ(commandsOf(false), (std::set<std::string>{"greeter", "listener", "searcher"}));
+    EXPECT_EQ(commandsOf(true), (std::set<std::string>{"greeter", "listener"})) << "web search needs the web";
+
+    EXPECT_EQ(GaiaAgent::servedToolName(sets, "list_inbox"), "mcp_gaia-email_list_inbox");
+    EXPECT_EQ(GaiaAgent::servedToolName(sets, "list_inbox", false, true), "") << "mail is withheld from a compact model";
+    EXPECT_EQ(GaiaAgent::servedToolName(sets, "search_web", false, true), "mcp_gaia-browser_search_web");
+    EXPECT_EQ(GaiaAgent::servedToolName(sets, "search_web", true, false), "");
+    EXPECT_EQ(GaiaAgent::servedToolName(sets, "refine_transcript", true, true), "mcp_gaia-audio_refine_transcript");
 }
 
 TEST(GaiaAgentTest, WithNoToolHostSuchASkillStaysUnavailable) {

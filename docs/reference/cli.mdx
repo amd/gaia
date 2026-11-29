@@ -3178,16 +3178,21 @@ Skills are discovered from these roots, highest precedence first:
   <Tab title="tool-host">
     ```bash
     gaia skill tool-host --skill-dir <dir> [--allow-dir DIR]... [--private] [--probe]
+    gaia skill tool-host --tool-set <name> [--allow-dir DIR]... [--private] [--offline]
+    gaia skill tool-host --list-tool-sets
     ```
 
     | Option | Description |
     |--------|-------------|
     | `--skill-dir` | The skill's folder, the one that holds `SKILL.md` |
+    | `--tool-set` | Serve one of GAIA's own Python tool sets instead of a skill's tools: `email`, `browser`, `audio`, `audio_generation` or `sd` |
+    | `--list-tool-sets` | Print the tool sets this GAIA serves and the tools each brings, as JSON, and exit |
     | `--allow-dir` | A folder the skill's tools may read and write. Repeatable; with none, they may use no folder |
     | `--private` | The chat is private or has memory off: a tool saves no preferences |
+    | `--offline` | The caller runs with the web off: the `browser` and `email` sets are not served, and a tool may not be given a web address |
     | `--probe` | Print `gaia-skill-tool-host` and exit, so a caller can check this GAIA has the command |
 
-    Serves one skill's own tools (`tools.py`) as an MCP server on stdin and stdout, until the caller closes the pipe. It is started by an agent that cannot import Python itself: `gaiacpp` runs it when a skill that ships tools is loaded (see [gaiacpp](/cpp/gaia-agent#skills)). You don't run it by hand, except to see why a skill's tools won't start.
+    Serves one skill's own tools (`tools.py`), or one of GAIA's own Python tool sets, as an MCP server on stdin and stdout, until the caller closes the pipe. It is started by an agent that cannot import Python itself: `gaiacpp` runs it when a skill that ships tools is loaded (see [gaiacpp](/cpp/gaia-agent#skills)). You don't run it by hand, except to see why a skill's tools won't start.
 
     The skill is loaded the way the Python agent loads it, so the host serves nothing when the manifest doesn't match `tools.py`, a permission can't be enforced, the tier is above the skill's signature, an installed skill's files changed since it was installed, or its code was captured and not yet approved with `gaia skill promote`. A path outside the `--allow-dir` folders is refused before the tool runs and inside it: there is nobody to ask from here. Anything a tool prints goes to stderr.
   </Tab>

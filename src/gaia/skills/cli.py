@@ -537,6 +537,17 @@ def _add_tool_host_parser(sub: argparse._SubParsersAction) -> None:
     )
     p_host.add_argument("--skill-dir", help="The skill's folder (holds SKILL.md)")
     p_host.add_argument(
+        "--tool-set",
+        metavar="NAME",
+        help="Serve one of GAIA's own Python tool sets instead of a skill's "
+        "tools (see --list-tool-sets)",
+    )
+    p_host.add_argument(
+        "--list-tool-sets",
+        action="store_true",
+        help="Print the tool sets this GAIA can serve and their tools, as JSON.",
+    )
+    p_host.add_argument(
         "--allow-dir",
         action="append",
         default=[],
@@ -547,6 +558,12 @@ def _add_tool_host_parser(sub: argparse._SubParsersAction) -> None:
         "--private",
         action="store_true",
         help="The chat is private or has memory off: tools save no preferences.",
+    )
+    p_host.add_argument(
+        "--offline",
+        action="store_true",
+        help="The caller runs with the web off: no online tool set is served, "
+        "and a tool may not be given a web address.",
     )
     p_host.add_argument(
         "--probe",
@@ -605,13 +622,27 @@ def _handle_tool_host(args: argparse.Namespace) -> int:
     if args.probe:
         print(tool_host.PROBE_MARKER)
         return EXIT_OK
-    if not args.skill_dir:
+    if args.list_tool_sets:
+        import json as _json
+
+        from gaia.logger import route_console_logging_to_stderr
+
+        route_console_logging_to_stderr()
+        print(_json.dumps(tool_host.tool_sets()))
+        return EXIT_OK
+    if bool(args.skill_dir) == bool(args.tool_set):
         sys.stderr.write(
-            "gaia skill tool-host: --skill-dir is required. Pass the folder that "
-            "holds the skill's SKILL.md.\n"
+            "gaia skill tool-host: pass exactly one of --skill-dir (the folder "
+            "that holds a skill's SKILL.md) or --tool-set (see --list-tool-sets).\n"
         )
         return EXIT_USAGE
-    return tool_host.main(args.skill_dir, args.allow_dir, args.private)
+    return tool_host.main(
+        args.skill_dir,
+        args.allow_dir,
+        args.private,
+        tool_set=args.tool_set,
+        offline=args.offline,
+    )
 
 
 def _changes_trust(action: str, args: argparse.Namespace) -> bool:

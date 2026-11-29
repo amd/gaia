@@ -109,6 +109,22 @@ class TestApprovalCards:
         assert card["summary"] == "Run triage_logs from the log-triage skill"
         assert "mcp" not in card["tool_label"]
 
+    def test_a_flagship_tool_served_by_the_host_keeps_the_flagships_words(self):
+        [card] = _relay(_prompt("mcp_gaia-email_list_inbox", {"limit": 5})).events
+
+        assert card["tool_label"] == GAIA_PROFILE.tool_labels["list_inbox"]
+        assert "mcp" not in card["tool_label"]
+        # The set's own name may hold an underscore.
+        from gaia.ui.sidecar.native_tools import served_flagship_tool
+
+        labels = GAIA_PROFILE.tool_labels
+        assert (
+            served_flagship_tool("mcp_gaia-audio_generation_generate_music", labels)
+            == "generate_music"
+        )
+        assert served_flagship_tool("mcp_gaia-email_no_such_tool", labels) == ""
+        assert served_flagship_tool("mcp_github_create_issue", labels) == ""
+
     def test_an_edit_carries_its_before_and_after(self):
         [card] = _relay(
             _prompt(

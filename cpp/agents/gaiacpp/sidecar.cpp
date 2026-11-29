@@ -1292,6 +1292,11 @@ private:
             // As a chat's agent decides it: a skill's own tools run when they are built in or a tool host can run them.
             lib.setBuiltInSkillTools(GaiaAgent::builtInSkillTools());
             const bool host = !skillToolHostCommand().empty();
+            if (host) {
+                lib.setServedTools([](const std::string& tool) {
+                    return GaiaAgent::servedToolName(skillToolHostSets(), tool);
+                });
+            }
             json skills = json::array(), unavailable = json::array();
             for (const auto& [name, s] : lib.skills()) {
                 const bool runsOwn = GaiaAgent::canRunOwnTools(lib, s, host);

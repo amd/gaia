@@ -40,15 +40,55 @@ _JSON_TYPES = {"string", "integer", "number", "boolean", "array", "object"}
 class _HostAgent:
     """What a skill tool sees as its agent: the caller's folders, nobody to ask."""
 
-    def __init__(self, allowed_dirs: List[str], private: bool = False) -> None:
+    def __init__(
+        self, allowed_dirs: List[str], private: bool = False, offline: bool = False
+    ) -> None:
         from gaia.security import PathValidator
+
+        #: The caller runs with the web off: nothing here may go online.
+        self.offline = offline
+        # Counted by the caller's turns (the ``gaia/turn`` request): the mail
+        # tools reset their per-turn reading budget when it changes.
+        self._turn_seq = 0
 
         self.path_validator = PathValidator(
             allowed_paths=list(allowed_dirs), interactive_check=lambda: False
         )
+        # Some tool sets read the validator under this name (the download tool):
+        # with only one of the two set, they would check nothing.
+        self._path_validator = self.path_validator
         self._completion_evidence = None
         # Read by memory_writes_refused: a private or memory-off chat saves nothing.
         self._incognito = private
+
+
+def online_refusal(agent: Any, arguments: Dict[str, Any]) -> Optional[str]:
+    """Why this call may not run with the web off, or ``None``.
+
+    The caller keeps its own online tools away from the model when the web is
+    off, but cannot see inside a tool it only hosts, so an argument that is a
+    web address is refused here.
+    """
+    if not getattr(agent, "offline", False):
+        return None
+
+    def addresses(value: Any):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from addresses(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                yield from addresses(item)
+
+    for text in addresses(arguments):
+        if text.strip().lower().startswith(("http://", "https://", "ftp://")):
+            return (
+                "The web is off for this run, so a tool may not be given a web "
+                f"address ({text.strip()[:80]}). Tell the user it needs the web."
+            )
+    return None
 
 
 def input_schema(entry: Dict[str, Any], declared: Dict[str, Dict[str, Any]]) -> dict:
@@ -77,7 +117,11 @@ class ToolHost:
     """One skill's tools, answering MCP requests."""
 
     def __init__(
-        self, skill_dir: str, allowed_dirs: List[str], private: bool = False
+        self,
+        skill_dir: str,
+        allowed_dirs: List[str],
+        private: bool = False,
+        offline: bool = False,
     ) -> None:
         from gaia.skills.capture import code_is_deferred, deferred_remedy
         from gaia.skills.errors import SkillPermissionError
@@ -108,7 +152,8 @@ class ToolHost:
         prefix = self.skill.name + "/"
         self.tools = {name[len(prefix) :]: entry for name, entry in entries.items()}
         self.declared = {tool.name: tool.parameters for tool in self.skill.gaia.tools}
-        self.agent = _HostAgent(allowed_dirs, private)
+        self.server_name = f"gaia-skill-{self.skill.name}"
+        self.agent = _HostAgent(allowed_dirs, private, offline)
 
     def listing(self) -> List[dict]:
         return [
@@ -133,6 +178,9 @@ class ToolHost:
             )
         # As the Python agent does before any skill tool runs: a path argument
         # outside the caller's folders never reaches the tool body.
+        blocked = online_refusal(self.agent, arguments)
+        if blocked is not None:
+            return _text(blocked, error=True)
         refusal = context.path_argument_refusal(self.agent, arguments)
         if refusal is not None:
             return _text(json.dumps(refusal, ensure_ascii=False), error=True)
@@ -163,6 +211,152 @@ class ToolHost:
         return out
 
 
+def _web_client(host: Any) -> None:
+    from gaia.web.client import WebClient
+
+    host._web_client = WebClient()
+
+
+#: The Python agent's own tool sets another agent may ask this host to serve,
+#: by their name in ``gaia.agents.registry.KNOWN_TOOLS``: the method that
+#: registers the set's tools on its host, and what must be set up first.
+TOOL_SETS: Dict[str, tuple] = {
+    "audio": ("register_audio_tools", None),
+    "audio_generation": ("init_audio_generation", None),
+    "browser": ("register_browser_tools", _web_client),
+    "email": ("register_email_tools", None),
+    "sd": ("init_sd", None),
+}
+# Not served: ``dictation``. Reading a document with tables or links aloud asks
+# the agent's own model to reword it, which a stand-in host does not have.
+
+#: Sets whose every tool goes online: not served at all with the web off.
+ONLINE_TOOL_SETS = frozenset({"browser", "email"})
+
+
+class ToolSetHost:
+    """One of the Python agent's own tool sets, answering MCP requests.
+
+    The tools are the same functions the Python agent registers, on a stand-in
+    host that holds what they read off their agent: the caller's folders and
+    whether the chat saves anything. They reach the model server, the user's
+    connected accounts and local models the same way, through this user's GAIA
+    home and environment.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        allowed_dirs: List[str],
+        private: bool = False,
+        offline: bool = False,
+    ) -> None:
+        from gaia.agents.base.tools import _TOOL_REGISTRY
+        from gaia.agents.registry import KNOWN_TOOLS
+
+        if name not in TOOL_SETS:
+            raise ValueError(
+                f"'{name}' is not a tool set this host serves. It serves: "
+                f"{', '.join(sorted(TOOL_SETS))}."
+            )
+        if offline and name in ONLINE_TOOL_SETS:
+            raise ValueError(
+                f"The {name} tools go online, and the web is off for this run."
+            )
+        import importlib
+
+        module, class_name = KNOWN_TOOLS[name]
+        mixin = getattr(importlib.import_module(module), class_name)
+        register, setup = TOOL_SETS[name]
+        host = type("ToolSetHostAgent", (mixin, _HostAgent), {})(
+            allowed_dirs, private, offline
+        )
+        if setup is not None:
+            setup(host)
+        before = dict(_TOOL_REGISTRY)
+        try:
+            getattr(host, register)()
+            self.tools = {
+                tool: entry
+                for tool, entry in _TOOL_REGISTRY.items()
+                if tool not in before or entry is not before[tool]
+            }
+        finally:
+            # Served from here, not left in the process-wide registry.
+            _TOOL_REGISTRY.clear()
+            _TOOL_REGISTRY.update(before)
+        self.name = name
+        self.agent = host
+        self.server_name = f"gaia-tools-{name}"
+
+    def listing(self) -> List[dict]:
+        return [
+            {
+                "name": tool,
+                "description": entry.get("description") or "",
+                "inputSchema": input_schema(entry, {}),
+            }
+            for tool, entry in sorted(self.tools.items())
+        ]
+
+    def call(self, name: str, arguments: Dict[str, Any]) -> dict:
+        """Run one tool. A failure is the result, marked ``isError``, never a crash."""
+        from gaia.skills import context
+
+        entry = self.tools.get(name)
+        if entry is None:
+            return _text(
+                f"The {self.name} tools have no '{name}'. They are: "
+                f"{', '.join(sorted(self.tools))}.",
+                error=True,
+            )
+        blocked = online_refusal(self.agent, arguments)
+        if blocked is not None:
+            return _text(blocked, error=True)
+        refusal = context.path_argument_refusal(self.agent, arguments)
+        if refusal is not None:
+            return _text(json.dumps(refusal, ensure_ascii=False), error=True)
+        try:
+            result = entry["function"](**arguments)
+        except (SystemExit, KeyboardInterrupt) as exc:
+            return _text(f"{name} tried to exit ({type(exc).__name__}).", error=True)
+        except TypeError as exc:
+            return _text(f"{name} could not be called: {exc}", error=True)
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - reported to the caller as the tool's error
+            return _text(f"{name} failed: {type(exc).__name__}: {exc}", error=True)
+        if isinstance(result, str):
+            return _text(result)
+        try:
+            body = json.dumps(result, ensure_ascii=False, default=str)
+        except (TypeError, ValueError) as exc:
+            return _text(
+                f"{name} returned something that is not JSON: {exc}", error=True
+            )
+        out = _text(body)
+        if isinstance(result, dict):
+            out["structuredContent"] = json.loads(body)
+        return out
+
+
+def tool_sets() -> Dict[str, List[str]]:
+    """Every tool set this host serves, with the tools it brings.
+
+    A set that cannot be built here (a missing optional package) is left out,
+    with the reason on stderr.
+    """
+    found: Dict[str, List[str]] = {}
+    for name in sorted(TOOL_SETS):
+        try:
+            found[name] = sorted(ToolSetHost(name, []).tools)
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - one unusable set must not hide the rest
+            sys.stderr.write(f"tool set '{name}' is not available here: {exc}\n")
+    return found
+
+
 def _text(text: str, *, error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": error}
 
@@ -176,7 +370,7 @@ def _reply(request_id: Any, result: Any = None, error: Optional[dict] = None) ->
     return message
 
 
-def handle(host: ToolHost, message: Dict[str, Any]) -> Optional[dict]:
+def handle(host: Any, message: Dict[str, Any]) -> Optional[dict]:
     """The reply to one JSON-RPC message, or ``None`` for a notification."""
     method = message.get("method")
     if "id" not in message:
@@ -197,12 +391,16 @@ def handle(host: ToolHost, message: Dict[str, Any]) -> Optional[dict]:
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
                 "serverInfo": {
-                    "name": f"gaia-skill-{host.skill.name}",
+                    "name": host.server_name,
                     "version": __version__,
                 },
             },
         )
     if method == "ping":
+        return _reply(request_id, {})
+    if method == "gaia/turn":
+        # The caller began a new turn: what a tool keeps per turn starts over.
+        host.agent._turn_seq += 1
         return _reply(request_id, {})
     if method == "tools/list":
         return _reply(request_id, {"tools": host.listing()})
@@ -224,7 +422,7 @@ def handle(host: ToolHost, message: Dict[str, Any]) -> Optional[dict]:
     )
 
 
-def serve(host: ToolHost, lines: IO[str], out: IO[str]) -> None:
+def serve(host: Any, lines: IO[str], out: IO[str]) -> None:
     """Answer requests from *lines* on *out* until the caller closes its end."""
     for line in lines:
         line = line.strip()
@@ -243,7 +441,13 @@ def serve(host: ToolHost, lines: IO[str], out: IO[str]) -> None:
             out.flush()
 
 
-def main(skill_dir: str, allowed_dirs: List[str], private: bool = False) -> int:
+def main(
+    skill_dir: Optional[str],
+    allowed_dirs: List[str],
+    private: bool = False,
+    tool_set: Optional[str] = None,
+    offline: bool = False,
+) -> int:
     """Run the host on this process's stdin and stdout."""
     # Keep the protocol's stdout to ourselves: a tool's print() must not corrupt it.
     protocol = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
@@ -252,7 +456,12 @@ def main(skill_dir: str, allowed_dirs: List[str], private: bool = False) -> int:
     from gaia.logger import route_console_logging_to_stderr
 
     route_console_logging_to_stderr()
-    host = ToolHost(skill_dir, allowed_dirs, private)
+    host: Any
+    if tool_set is not None:
+        host = ToolSetHost(tool_set, allowed_dirs, private, offline)
+    else:
+        assert skill_dir is not None
+        host = ToolHost(skill_dir, allowed_dirs, private, offline)
     stdin = open(sys.stdin.fileno(), "r", encoding="utf-8", closefd=False)
     serve(host, stdin, protocol)
     return 0

@@ -62,6 +62,7 @@ from gaia.ui.sidecar.native_tools import (
     native_prompt_summary,
     native_result_summary,
     normalize_native_result,
+    served_flagship_tool,
 )
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, RelayProfile
 from gaia.ui.sse_handler import (
@@ -189,6 +190,7 @@ def _humanize_tool(tool: str) -> str:
 
 
 def _tool_label(tool: str, profile: RelayProfile = GAIA_PROFILE) -> str:
+    tool = served_flagship_tool(tool, profile.tool_labels) or tool
     return (
         profile.tool_labels.get(tool)
         or NATIVE_TOOL_LABELS.get(tool)

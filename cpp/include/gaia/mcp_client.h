@@ -271,6 +271,10 @@ public:
     /// prompts/get — {description, messages} with `arguments` filled in. Throws on error.
     json getPrompt(const std::string& name, const json& arguments = json::object());
 
+    /// One request of a server's own (not a tool, resource or prompt call), as for a server
+    /// the caller started and whose extension it knows. Throws as the other calls do.
+    json extensionRequest(const std::string& method, const json& params = json::object());
+
     /// Get the server name.
     const std::string& name() const { return name_; }
 

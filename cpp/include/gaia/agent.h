@@ -310,6 +310,10 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// The connected MCP server of that name, or null. For a subclass that speaks to a server
+    /// it started itself beyond its tools.
+    MCPClient* mcpClient(const std::string& name);
+
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
     /// This exists because virtual dispatch doesn't work from base constructors in C++.

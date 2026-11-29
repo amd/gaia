@@ -89,6 +89,15 @@ public:
     /// host). While it answers true, no own tool counts as missing.
     void setSkillToolHost(std::function<bool()> available) { skillToolHost_ = std::move(available); }
 
+    /// For a tool a skill requires that this agent does not have itself: the name it is reached
+    /// under when the host can serve it from elsewhere (a Python tool set), or "" when it can't.
+    /// Such a tool is not missing, and skill instructions name it by the returned name.
+    void setServedTools(std::function<std::string(const std::string&)> nameFor) { servedTool_ = std::move(nameFor); }
+
+    /// The required tools of `skill` that are neither this agent's own nor served: missingTools()
+    /// without the skill's own tools. And the ones that are served, by the skill's names.
+    std::vector<std::string> servedTools(const Skill& skill) const;
+
     /// The tools `skill` ships that the host has not built in, by the skill's own names.
     std::vector<std::string> hostedTools(const Skill& skill) const;
 
@@ -158,6 +167,8 @@ private:
     std::function<bool(const std::string&)> hasTool_;
     std::set<std::string> builtInSkillTools_;
     std::function<bool()> skillToolHost_;
+    std::function<std::string(const std::string&)> servedTool_;
+    std::string ownName(const std::string& required) const;
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam
