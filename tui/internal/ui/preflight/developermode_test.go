@@ -71,3 +71,53 @@ func TestTheEnvironmentDecidesAndLocksDeveloperMode(t *testing.T) {
 		t.Fatal("a mistyped GAIA_DEVELOPER_MODE must be reported")
 	}
 }
+
+func TestTheCoderChoiceIsEmptyFromACleanHome(t *testing.T) {
+	got := readDeveloperCoder(probeWith(filepath.Join(t.TempDir(), "config.json")))
+	if got.Coder != "" || got.Model != "" || got.Err != nil {
+		t.Fatalf("a missing config must read as no choice, got %+v", got)
+	}
+}
+
+func TestTheCoderChoiceIsReadBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	body := `{"developer_coder": "claude-code", "developer_coder_model": "fireworks.deepseek-v4p1-flash"}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := readDeveloperCoder(probeWith(path))
+	if got.Coder != "claude-code" || got.Model != "fireworks.deepseek-v4p1-flash" || got.Err != nil {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestACorruptConfigIsReportedForTheCoderChoice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte("{nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readDeveloperCoder(probeWith(path)); got.Err == nil || !strings.Contains(got.Err.Error(), "not valid JSON") {
+		t.Fatalf("a corrupt config must be reported, got %+v", got)
+	}
+}
+
+func TestTheFeatureTierFollowsTheModelFromACleanHome(t *testing.T) {
+	got := readFeatureTier(probeWith(filepath.Join(t.TempDir(), "config.json")), noEnv)
+	if got.Tier != "" || got.Locked || got.Err != nil {
+		t.Fatalf("a missing config must follow the model, got %+v", got)
+	}
+}
+
+func TestTheSavedFeatureTierIsReadAndTheEnvironmentOutranksIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"feature_tier": "full"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFeatureTier(probeWith(path), noEnv); got.Tier != "full" || got.Locked {
+		t.Fatalf("got %+v", got)
+	}
+	env := func(k string) (string, bool) { return "Compact", k == FeatureTierEnv }
+	if got := readFeatureTier(probeWith(path), env); got.Tier != "compact" || !got.Locked {
+		t.Fatalf("the environment must decide and lock it, got %+v", got)
+	}
+}

@@ -630,6 +630,19 @@ export interface Settings {
     developer_mode_chat_model: string | null;
     /** The model the Developer pane offers to switch to. */
     developer_mode_recommended_model: string;
+    /** Why a saved developer setting cannot be used, or ''. */
+    developer_settings_error: string;
+    /** A feature tier forced on every chat model; '' follows the model. Applies only in developer mode. */
+    feature_tier: '' | 'full' | 'compact';
+    /** True when GAIA_FEATURE_TIER decided it, so the control cannot change it. */
+    feature_tier_locked: boolean;
+    /** Who does a developer-mode fix. */
+    developer_coder: 'gaia' | 'claude-code';
+    /** The model GAIA fixes on when it is the coder, and the ones it may use. */
+    developer_coder_model: string;
+    developer_coder_models: string[];
+    /** False when the Claude Code CLI is not on this PC's PATH. */
+    developer_coder_claude_code_installed: boolean;
     /** Background agent behaviour; a legacy stored "autonomous" is migrated to "goal_driven". */
     agent_mode: 'manual' | 'goal_driven';
     /** Shared network policy controlling cloud AI use. */

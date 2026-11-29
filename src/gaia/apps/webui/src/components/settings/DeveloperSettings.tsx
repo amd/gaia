@@ -8,16 +8,29 @@ import { log } from '../../utils/logger';
 import { displayModelName, useModelNames } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
-import { isolate } from '../../i18n/registry';
+import { isolate, type MessageKey } from '../../i18n/registry';
 import { InfoBubble } from '../InfoBubble';
 import type { MCPServerStatus, Settings } from '../../types';
 import { SaveError } from './SaveError';
-import { SettingsDisclosure } from './SettingsDisclosure';
+import { RadioGroup } from '../RadioGroup';
 import '../SettingsModal.css';
 import './DeveloperSettings.css';
 
 type DeveloperMode = Pick<Settings,
     'developer_mode' | 'developer_mode_locked' | 'developer_mode_blocked_by' | 'developer_mode_chat_model'>;
+const TIERS: { value: Settings['feature_tier']; label: MessageKey }[] = [
+    { value: '', label: 'settings.developer.tierAuto' },
+    { value: 'full', label: 'settings.developer.tierFull' },
+    { value: 'compact', label: 'settings.developer.tierCompact' },
+];
+
+const CODERS: { value: Settings['developer_coder']; label: MessageKey }[] = [
+    { value: 'gaia', label: 'settings.developer.coderGaia' },
+    { value: 'claude-code', label: 'settings.developer.coderClaudeCode' },
+];
+
+type Coder = Pick<Settings,
+    'developer_coder' | 'developer_coder_model' | 'developer_coder_models' | 'developer_coder_claude_code_installed'>;
 
 /** Developer mode, and the settings only someone working on GAIA itself needs. */
 export function DeveloperSettings() {
@@ -28,6 +41,14 @@ export function DeveloperSettings() {
     const [savingMode, setSavingMode] = useState(false);
     const [modeError, setModeError] = useState<string | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
+    const [savedError, setSavedError] = useState('');
+    const [coder, setCoder] = useState<Coder | null>(null);
+    const [savingCoder, setSavingCoder] = useState(false);
+    const [coderError, setCoderError] = useState<string | null>(null);
+
+    const [tier, setTier] = useState<Pick<Settings, 'feature_tier' | 'feature_tier_locked' | 'flagship_agent'> | null>(null);
+    const [savingTier, setSavingTier] = useState(false);
+    const [tierError, setTierError] = useState<string | null>(null);
 
     const [dynamicTools, setDynamicTools] = useState(false);
     const [dynamicToolsLocked, setDynamicToolsLocked] = useState(false);
@@ -42,6 +63,14 @@ export function DeveloperSettings() {
             developer_mode_blocked_by: s.developer_mode_blocked_by,
             developer_mode_chat_model: s.developer_mode_chat_model,
         });
+        setCoder({
+            developer_coder: s.developer_coder,
+            developer_coder_model: s.developer_coder_model,
+            developer_coder_models: s.developer_coder_models,
+            developer_coder_claude_code_installed: s.developer_coder_claude_code_installed,
+        });
+        setSavedError(s.developer_settings_error);
+        setTier({ feature_tier: s.feature_tier, feature_tier_locked: s.feature_tier_locked, flagship_agent: s.flagship_agent });
         setDynamicTools(s.dynamic_tools);
         setDynamicToolsLocked(s.dynamic_tools_locked);
     }, []);
@@ -76,6 +105,40 @@ export function DeveloperSettings() {
         }
     }, [adopt, mode, savingMode]);
 
+    const saveCoder = useCallback(async (change: Pick<Settings, 'developer_coder'> | Pick<Settings, 'developer_coder_model'>) => {
+        if (!coder || savingCoder) return;
+        setCoder({ ...coder, ...change });
+        setSavingCoder(true);
+        setCoderError(null);
+        try {
+            log.system.info('Saving developer coder setting', change);
+            adopt(await api.updateSettings(change));
+        } catch (err) {
+            log.system.error('Failed to save the developer coder', err);
+            setCoder(coder);
+            setCoderError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSavingCoder(false);
+        }
+    }, [adopt, coder, savingCoder]);
+
+    const saveTier = useCallback(async (next: Settings['feature_tier']) => {
+        if (!tier || tier.feature_tier_locked || savingTier || tier.feature_tier === next) return;
+        setTier({ ...tier, feature_tier: next });
+        setSavingTier(true);
+        setTierError(null);
+        try {
+            log.system.info('Saving feature_tier setting', { feature_tier: next });
+            adopt(await api.updateSettings({ feature_tier: next }));
+        } catch (err) {
+            log.system.error('Failed to save feature_tier', err);
+            setTier(tier);
+            setTierError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSavingTier(false);
+        }
+    }, [adopt, tier, savingTier]);
+
     const toggleDynamicTools = useCallback(async () => {
         if (dynamicToolsLocked || savingDynamicTools) return;
         const previous = dynamicTools;
@@ -99,7 +162,6 @@ export function DeveloperSettings() {
     const on = !!mode?.developer_mode;
     const blockedBy = mode?.developer_mode_blocked_by ?? '';
     const chatModel = mode?.developer_mode_chat_model;
-    const failedMcp = mcpServers.some((s) => !s.connected);
 
     return (
         <div className="settings-pane">
@@ -168,29 +230,123 @@ export function DeveloperSettings() {
                 )}
                 {modeError && <SaveError message={modeError} />}
                 {loadError && <p className="settings-error" role="alert">{t('settings.developer.loadFailed', { reason: loadError })}</p>}
+                {savedError && <p className="settings-error" role="alert"><bdi dir="ltr">{savedError}</bdi></p>}
             </section>
 
-            <SettingsDisclosure title={t('settings.advanced.dynamicTitle')}>
-                <p className="model-override-desc">{t('settings.advanced.dynamicDesc')}</p>
+            {coder && (
+                <section className="settings-card" aria-labelledby="developer-coder-label">
+                    <div className="settings-field">
+                        <strong id="developer-coder-label">{t('settings.developer.coderTitle')}</strong>
+                        <RadioGroup className="segmented" aria-labelledby="developer-coder-label" aria-describedby="developer-coder-hint">
+                            {CODERS.map((c) => (
+                                <button
+                                    key={c.value}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={coder.developer_coder === c.value}
+                                    className={coder.developer_coder === c.value ? 'is-active' : ''}
+                                    disabled={c.value === 'claude-code' && !coder.developer_coder_claude_code_installed}
+                                    onClick={() => { if (coder.developer_coder !== c.value) void saveCoder({ developer_coder: c.value }); }}
+                                >
+                                    <bdi>{t(c.label)}</bdi>
+                                </button>
+                            ))}
+                        </RadioGroup>
+                        <span className="settings-hint" id="developer-coder-hint">
+                            {!coder.developer_coder_claude_code_installed
+                                ? t(coder.developer_coder === 'claude-code' ? 'settings.developer.coderClaudeGone' : 'settings.developer.coderClaudeMissing')
+                                : coder.developer_coder === 'claude-code'
+                                    ? t('settings.developer.coderClaudeNote')
+                                    : t('settings.developer.coderHint')}
+                        </span>
+                    </div>
+                    {coder.developer_coder === 'gaia' && (
+                        <div className="settings-field">
+                            <span className="settings-label" id="developer-coder-model-label">{t('settings.developer.coderModel')}</span>
+                            <RadioGroup className="segmented developer-coder-models" aria-labelledby="developer-coder-model-label" aria-describedby="developer-coder-model-hint">
+                                {coder.developer_coder_models.map((id) => (
+                                    <button
+                                        key={id}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={coder.developer_coder_model === id}
+                                        className={coder.developer_coder_model === id ? 'is-active' : ''}
+                                        onClick={() => { if (coder.developer_coder_model !== id) void saveCoder({ developer_coder_model: id }); }}
+                                    >
+                                        <bdi dir="ltr">{displayModelName(id)}</bdi>
+                                    </button>
+                                ))}
+                            </RadioGroup>
+                            <span className="settings-hint" id="developer-coder-model-hint">
+                                {t('settings.developer.coderModelHint')}
+                            </span>
+                        </div>
+                    )}
+                    {coderError && <SaveError message={coderError} />}
+                </section>
+            )}
+
+            {tier && (
+                <section className="settings-card" aria-labelledby="developer-tier-label">
+                    <div className="settings-field">
+                        <strong id="developer-tier-label">{t('settings.developer.tierTitle')}</strong>
+                        <RadioGroup className="segmented" aria-labelledby="developer-tier-label" aria-describedby="developer-tier-hint">
+                            {TIERS.map((c) => (
+                                <button
+                                    key={c.value || 'auto'}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={tier.feature_tier === c.value}
+                                    className={tier.feature_tier === c.value ? 'is-active' : ''}
+                                    disabled={tier.feature_tier_locked || (!on && c.value !== '')}
+                                    onClick={() => void saveTier(c.value)}
+                                >
+                                    {t(c.label)}
+                                </button>
+                            ))}
+                        </RadioGroup>
+                        <span className="settings-hint" id="developer-tier-hint">
+                            {t(on ? 'settings.developer.tierHint' : 'settings.developer.tierNeedsMode')}
+                        </span>
+                    </div>
+                    {on && tier.feature_tier === 'full' && (
+                        <p className="model-status-hint developer-mode-state" role="status">
+                            <AlertCircle size={13} aria-hidden="true" /> {t('settings.developer.tierFullWarning')}
+                        </p>
+                    )}
+                    {tier.feature_tier_locked && <p className="model-status-hint">{t('settings.developer.tierLocked')}</p>}
+                    {tier.flagship_agent === 'gaiacpp' && <p className="model-status-hint">{t('settings.developer.tierNative')}</p>}
+                    {tierError && <SaveError message={tierError} />}
+                </section>
+            )}
+
+            <section className="settings-card" aria-labelledby="developer-dynamic-title">
                 <label className="setting-row">
-                    <span>{t('settings.advanced.dynamicEnable')}</span>
+                    <strong id="developer-dynamic-title">{t('settings.advanced.dynamicTitle')}</strong>
                     <span className="toggle-switch">
                         <input
                             type="checkbox"
+                            role="switch"
                             checked={dynamicTools}
                             onChange={() => void toggleDynamicTools()}
-                            disabled={!mode || savingDynamicTools || dynamicToolsLocked}
-                            aria-label={dynamicTools ? t('settings.advanced.dynamicOff') : t('settings.advanced.dynamicOn')}
+                            disabled={!mode || dynamicToolsLocked}
+                            aria-busy={savingDynamicTools}
+                            aria-describedby="developer-dynamic-hint"
                         />
                         <span className="toggle-track" />
                     </span>
                 </label>
+                <p className="settings-hint" id="developer-dynamic-hint">{t('settings.advanced.dynamicDesc')}</p>
                 {dynamicToolsLocked && <p className="model-status-hint">{t('settings.advanced.dynamicLocked')}</p>}
                 {dynamicToolsError && <SaveError message={dynamicToolsError} />}
-            </SettingsDisclosure>
+            </section>
 
             {mcpServers.length > 0 && (
-                <SettingsDisclosure title={t('settings.advanced.mcp')} count={mcpServers.length} defaultOpen={failedMcp}>
+                <section className="settings-card" aria-labelledby="developer-mcp-title">
+                    <div className="developer-card-head">
+                        <strong id="developer-mcp-title">{t('settings.advanced.mcp')}</strong>
+                        <bdi dir="ltr" className="settings-disclosure-count">{mcpServers.length}</bdi>
+                    </div>
                     <div className="status-grid">
                         {mcpServers.map((s) => (
                             <div key={s.name} className="status-row">
@@ -211,7 +367,7 @@ export function DeveloperSettings() {
                             </div>
                         ))}
                     </div>
-                </SettingsDisclosure>
+                </section>
             )}
         </div>
     );

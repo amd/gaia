@@ -1321,7 +1321,45 @@ def _developer_mode_fields(db: ChatDatabase, flagship_agent: str) -> Dict[str, A
         # No model a new chat could start on, so none that developer mode fits.
         model = None
     state = developer_mode.resolve(model, flagship_agent, asked=asked)
+    import os
+
+    from gaia.agents.base.model_features import TIERS
+    from gaia.config import GaiaConfig
+    from gaia.engineering import coder
+
+    # A hand-edited value GAIA cannot use is shown with its reason, so the pane
+    # still opens and choosing again repairs it.
+    problems = []
+    try:
+        chosen_coder = developer_mode.saved_coder()
+    except ValueError as e:
+        chosen_coder = developer_mode.DEFAULT_CODER
+        problems.append(str(e))
+    try:
+        coder_model = developer_mode.saved_coder_model()
+    except ValueError as e:
+        coder_model = developer_mode.RECOMMENDED_MODEL
+        problems.append(str(e))
+    env_tier = os.environ.get("GAIA_FEATURE_TIER", "").strip().lower()
+    tier, tier_locked = (
+        (env_tier, True) if env_tier else (GaiaConfig.load().feature_tier or "", False)
+    )
+    if tier not in ("", *TIERS):
+        problems.append(
+            f"The saved tool set {tier!r} is not one GAIA has; choose one below."
+            if not tier_locked
+            else f"GAIA_FEATURE_TIER={tier!r} is not a tool set GAIA has; "
+            f"set it to one of {', '.join(sorted(TIERS))} or unset it."
+        )
+        tier = ""
     return {
+        "developer_settings_error": " ".join(problems),
+        "feature_tier": tier,
+        "feature_tier_locked": tier_locked,
+        "developer_coder": chosen_coder,
+        "developer_coder_model": coder_model,
+        "developer_coder_models": list(developer_mode.CODER_MODELS),
+        "developer_coder_claude_code_installed": coder.claude_code_installed(),
         "developer_mode": asked,
         "developer_mode_locked": locked,
         "developer_mode_blocked_by": state.blocked_by,
@@ -1330,18 +1368,68 @@ def _developer_mode_fields(db: ChatDatabase, flagship_agent: str) -> Dict[str, A
     }
 
 
-def _set_developer_mode(enabled: bool) -> None:
-    """Save the switch and stop the idle agent so the next message picks it up."""
+def _set_developer_coder(name: str) -> None:
+    """Save who does a fix; the next fix reads it, so nothing restarts."""
     from gaia import developer_mode
     from gaia.config import GaiaConfig
+    from gaia.engineering import coder
+
+    if name == developer_mode.CODER_CLAUDE_CODE and not coder.claude_code_installed():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The Claude Code CLI (`claude`) is not on this PC's PATH. Install "
+                "it from https://claude.com/claude-code and sign in, then choose "
+                "it again."
+            ),
+        )
+    GaiaConfig.save_key(developer_mode.CODER_CONFIG_KEY, name)
+    logger.info("Developer coder saved: %s", name)
+
+
+def _set_feature_tier(tier: str) -> None:
+    """Save the forced tier and stop the idle agent so the next message picks it up."""
+    from gaia import developer_mode
+    from gaia.agents.base.model_features import TIER_CONFIG_KEY
+    from gaia.config import GaiaConfig
+
+    wanted = tier or None
+    if GaiaConfig.load().feature_tier == wanted:
+        return
+    if wanted and not developer_mode.is_requested():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Forcing a tool set is a developer-mode setting. Turn on "
+                "Developer mode first, then choose it again."
+            ),
+        )
+    GaiaConfig.save_key(TIER_CONFIG_KEY, wanted)
+    logger.info("Feature tier saved: %s", wanted or "follow the model")
+    _stop_idle_flagship(f"The feature tier was saved as {wanted or 'follow the model'}")
+
+
+def _set_developer_coder_model(model_id: str) -> None:
+    from gaia import developer_mode
+    from gaia.config import GaiaConfig
+
+    try:
+        developer_mode.check_coder_model(model_id)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    GaiaConfig.save_key(developer_mode.CODER_MODEL_CONFIG_KEY, model_id)
+    logger.info("Developer coder model saved: %s", model_id)
+
+
+def _stop_idle_flagship(saved: str) -> None:
+    """Stop the flagship agent so the next message builds one with the new setting.
+
+    *saved* words the setting for the error, e.g. "Developer mode was saved as on".
+    """
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
-    if GaiaConfig.load().developer_mode == enabled:
-        return
-    GaiaConfig.save_key(developer_mode.CONFIG_KEY, enabled)
-    logger.info("Developer mode saved: %s", enabled)
     if run_manager.active_sessions():
         # Stopping the agent now would cut that answer off; new chats read the
         # saved value, and the chat that is answering keeps its own.
@@ -1354,12 +1442,23 @@ def _set_developer_mode(enabled: bool) -> None:
             detail={
                 "status": "agent_stop_failed",
                 "message": (
-                    f"Developer mode was saved as {'on' if enabled else 'off'}, but "
-                    f"the agent that is running could not be stopped: {e} Restart "
-                    "GAIA to apply it."
+                    f"{saved}, but the agent that is running could not be "
+                    f"stopped: {e} Restart GAIA to apply it."
                 ),
             },
         ) from e
+
+
+def _set_developer_mode(enabled: bool) -> None:
+    """Save the switch and stop the idle agent so the next message picks it up."""
+    from gaia import developer_mode
+    from gaia.config import GaiaConfig
+
+    if GaiaConfig.load().developer_mode == enabled:
+        return
+    GaiaConfig.save_key(developer_mode.CONFIG_KEY, enabled)
+    logger.info("Developer mode saved: %s", enabled)
+    _stop_idle_flagship(f"Developer mode was saved as {'on' if enabled else 'off'}")
 
 
 def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
@@ -1559,6 +1658,28 @@ async def update_settings(
         # Changes what the agent on this PC may do, so only someone at it may ask.
         security.require_local_pc(http_request)
         await run_in_threadpool(_set_developer_mode, request.developer_mode)
+
+    if (
+        "developer_coder" in request.model_fields_set
+        and request.developer_coder is not None
+    ):
+        # Picks a program that runs with this user's permissions.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_developer_coder, request.developer_coder)
+
+    if "feature_tier" in request.model_fields_set and request.feature_tier is not None:
+        # Changes which tools the agent on this PC gets.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_feature_tier, request.feature_tier)
+
+    if (
+        "developer_coder_model" in request.model_fields_set
+        and request.developer_coder_model is not None
+    ):
+        security.require_local_pc(http_request)
+        await run_in_threadpool(
+            _set_developer_coder_model, request.developer_coder_model
+        )
 
     if (
         "flagship_agent" in request.model_fields_set

@@ -30,3 +30,13 @@ func IsDeveloperModel(modelID string) bool {
 	rest = strings.TrimPrefix(rest, "accounts/fireworks/models/")
 	return developerModels[rest]
 }
+
+// Who does a fix; the same names as CODERS in src/gaia/developer_mode.py.
+const (
+	CoderGaia       = "gaia"
+	CoderClaudeCode = "claude-code"
+)
+
+// CoderModels are the models GAIA may fix on, the same list as CODER_MODELS
+// in src/gaia/developer_mode.py; testdata/coder_models.json pins both.
+var CoderModels = []string{"fireworks.deepseek-v4p1-flash"}

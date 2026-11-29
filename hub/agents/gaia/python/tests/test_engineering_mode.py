@@ -310,6 +310,8 @@ def test_the_tools_refuse_once_the_chat_leaves_the_developer_model(registered):
 def test_a_chat_rebuilds_its_agent_when_the_switch_moves(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
     monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    # The suite pins the tier through the environment, which outranks the setting.
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
     monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
     saved = dict(_TOOL_REGISTRY)
     try:
@@ -320,6 +322,10 @@ def test_a_chat_rebuilds_its_agent_when_the_switch_moves(monkeypatch, tmp_path):
         assert agent.built_settings_changed()
         GaiaConfig.save_key("developer_mode", False)
         assert not agent.developer_mode_changed()
+        assert not agent.built_settings_changed()
+        GaiaConfig.save_keys({"developer_mode": True, "feature_tier": "full"})
+        assert agent.feature_tier_changed()
+        assert agent.built_settings_changed()
     finally:
         _TOOL_REGISTRY.clear()
         _TOOL_REGISTRY.update(saved)

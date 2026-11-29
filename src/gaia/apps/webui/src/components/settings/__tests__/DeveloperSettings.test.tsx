@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import * as api from '../../../services/api';
 import { useChatStore } from '../../../stores/chatStore';
 import { SETTINGS } from '../../../test/setupApiMocks';
@@ -55,6 +55,84 @@ describe('DeveloperSettings', () => {
         expect(toggle).toBeChecked();
     });
 
+    it('lets Claude Code be chosen as the coder and hides the model GAIA would use', async () => {
+        mockedApi.updateSettings.mockResolvedValue(settings({ developer_coder: 'claude-code' }));
+        render(<DeveloperSettings />);
+        const coder = await screen.findByRole('radiogroup', { name: 'Fixes are done by' });
+        expect(within(coder).getByRole('radio', { name: 'GAIA' })).toBeChecked();
+        const models = screen.getByRole('radiogroup', { name: 'Model GAIA fixes with' });
+        expect(within(models).getByRole('radio', { name: 'deepseek-v4p1-flash' })).toBeChecked();
+
+        fireEvent.click(within(coder).getByRole('radio', { name: 'Claude Code' }));
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ developer_coder: 'claude-code' }));
+        await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Model GAIA fixes with' })).not.toBeInTheDocument());
+        expect(within(coder).getByRole('radio', { name: 'Claude Code' })).toBeChecked();
+        expect(screen.getByText('Claude Code uses its own sign-in and its own usage.')).toBeInTheDocument();
+    });
+
+    it('keeps GAIA as the coder where Claude Code is not installed, and says why', async () => {
+        mockedApi.getSettings.mockResolvedValue(settings({ developer_coder_claude_code_installed: false }));
+        render(<DeveloperSettings />);
+        await screen.findByRole('radiogroup', { name: 'Fixes are done by' });
+        expect(screen.getByRole('radio', { name: 'Claude Code' })).toBeDisabled();
+        expect(screen.getByText("Claude Code isn't installed on this PC, so GAIA does the fixes.")).toBeInTheDocument();
+    });
+
+    it('puts the coder back and shows the reason when saving it fails', async () => {
+        mockedApi.updateSettings.mockRejectedValue(new Error('The Claude Code CLI is not on PATH'));
+        render(<DeveloperSettings />);
+        await screen.findByRole('radiogroup', { name: 'Fixes are done by' });
+        fireEvent.click(screen.getByRole('radio', { name: 'Claude Code' }));
+        expect(await screen.findByText(/The Claude Code CLI is not on PATH/)).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: 'GAIA' })).toBeChecked();
+    });
+
+    it('offers a forced tool set only while developer mode is on', async () => {
+        render(<DeveloperSettings />);
+        const tiers = await screen.findByRole('radiogroup', { name: 'Tools for small models' });
+        expect(within(tiers).getByRole('radio', { name: 'All tools' })).toBeDisabled();
+        expect(within(tiers).getByRole('radio', { name: 'Follow the model' })).toBeEnabled();
+        expect(screen.getByText(/Turn on developer mode to force a tool set/)).toBeInTheDocument();
+    });
+
+    it('says a fix cannot start when Claude Code is chosen but not installed', async () => {
+        mockedApi.getSettings.mockResolvedValue(settings({ developer_coder: 'claude-code', developer_coder_claude_code_installed: false }));
+        render(<DeveloperSettings />);
+        expect(await screen.findByText(/Claude Code is chosen but isn't installed/)).toBeInTheDocument();
+    });
+
+    it('shows why a saved developer setting cannot be used', async () => {
+        mockedApi.getSettings.mockResolvedValue(settings({ developer_settings_error: "developer_coder must be one of gaia, claude-code, got 'cursor'." }));
+        render(<DeveloperSettings />);
+        expect(await screen.findByText(/must be one of gaia, claude-code/)).toBeInTheDocument();
+    });
+
+    it('forces every tool onto small models and warns that it is untested', async () => {
+        mockedApi.getSettings.mockResolvedValue(settings(RUNNING));
+        mockedApi.updateSettings.mockResolvedValue(settings({ ...RUNNING, feature_tier: 'full' }));
+        render(<DeveloperSettings />);
+        const tiers = await screen.findByRole('radiogroup', { name: 'Tools for small models' });
+        expect(within(tiers).getByRole('radio', { name: 'Follow the model' })).toBeChecked();
+        fireEvent.click(within(tiers).getByRole('radio', { name: 'All tools' }));
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ feature_tier: 'full' }));
+        expect(await screen.findByText(/haven't passed GAIA's tests/)).toBeInTheDocument();
+    });
+
+    it('says the native agent does not read the saved tool set', async () => {
+        mockedApi.getSettings.mockResolvedValue(settings({ flagship_agent: 'gaiacpp' }));
+        render(<DeveloperSettings />);
+        expect(await screen.findByText(/Fast and light doesn't read this setting/)).toBeInTheDocument();
+    });
+
+    it('cannot change the tool set while GAIA_FEATURE_TIER decides it', async () => {
+        mockedApi.getSettings.mockResolvedValue(settings({ feature_tier: 'compact', feature_tier_locked: true }));
+        render(<DeveloperSettings />);
+        const tiers = await screen.findByRole('radiogroup', { name: 'Tools for small models' });
+        expect(within(tiers).getByRole('radio', { name: 'Small-model set' })).toBeChecked();
+        expect(within(tiers).getByRole('radio', { name: 'All tools' })).toBeDisabled();
+        expect(screen.getByText(/Controlled by GAIA_FEATURE_TIER/)).toBeInTheDocument();
+    });
+
     it('names the chat model that holds it back and leads to the model choice', async () => {
         mockedApi.getSettings.mockResolvedValue(settings({ developer_mode: true, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF' }));
         render(<DeveloperSettings />);
@@ -102,14 +180,13 @@ describe('DeveloperSettings', () => {
     it('holds the dynamic tools switch that used to sit under Advanced', async () => {
         mockedApi.updateSettings.mockResolvedValue(settings({ dynamic_tools: true }));
         render(<DeveloperSettings />);
-        fireEvent.click(await screen.findByText('Dynamic tools'));
-        const toggle = screen.getByRole('checkbox', { name: 'Enable dynamic tools' });
+        const toggle = await screen.findByRole('switch', { name: 'Dynamic tools' });
         await waitFor(() => expect(toggle).toBeEnabled());
         fireEvent.click(toggle);
         await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ dynamic_tools: true }));
     });
 
-    it('lists MCP servers and opens the list when one failed', async () => {
+    it('lists MCP servers with what each one offers', async () => {
         mockedApi.getMCPRuntimeStatus.mockResolvedValue({ servers: [
             { name: 'github', connected: true, tool_count: 3, error: null },
             { name: 'jira', connected: false, tool_count: 0, error: 'no token' },

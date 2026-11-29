@@ -175,12 +175,14 @@ class EngineeringToolsMixin:
             )
 
         @tool(atomic=True, registry=registry)
-        def start_gaia_fix(problem: str, coder: str = "gaia") -> dict:
+        def start_gaia_fix(problem: str, coder: str = "") -> dict:
             """Start a coding agent on a GAIA bug or improvement, in a git worktree of GAIA's own source.
 
             problem: what is wrong and what should happen instead, in full; the
-            coder sees only this text. coder: "gaia" (GAIA on DeepSeek) or
-            "claude-code" (the Claude Code CLI). Asks the developer first. Returns
+            coder sees only this text. coder: leave empty to use the coder
+            the developer chose on the Developer screen; name "gaia" (GAIA on
+            DeepSeek) or "claude-code" (the Claude Code CLI) only when the
+            developer asks for that one. Asks the developer first. Returns
             a fix_id at once; the work runs in the background and can take many
             minutes. Call gaia_fix_status for the result. Nothing is applied to
             the running GAIA.
@@ -188,6 +190,11 @@ class EngineeringToolsMixin:
             agent._require_developer_mode()
             from gaia.engineering import coder as coding
 
+            if not coder:
+                try:
+                    coder = developer_mode.saved_coder()
+                except ValueError as exc:
+                    return {"status": "error", "error": str(exc)}
             if coder not in coding.CODERS:
                 return {
                     "status": "error",

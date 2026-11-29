@@ -77,3 +77,38 @@ def test_the_native_agent_blocks_it_whatever_the_model():
 
 def test_switched_off_is_never_active():
     assert not developer_mode.resolve(developer_mode.RECOMMENDED_MODEL).active
+
+
+def test_the_saved_coder_is_gaia_until_one_is_chosen(monkeypatch, tmp_path):
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    assert developer_mode.saved_coder() == "gaia"
+
+
+def test_the_saved_coder_is_read_back(monkeypatch, tmp_path):
+    from gaia.config import GaiaConfig
+
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    GaiaConfig.save_key(developer_mode.CODER_CONFIG_KEY, "claude-code")
+    assert developer_mode.saved_coder() == "claude-code"
+
+
+def test_a_coder_gaia_cannot_run_is_named_not_replaced(monkeypatch, tmp_path):
+    from gaia.config import GaiaConfig
+
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    with pytest.raises(Exception, match="developer_coder must be one of"):
+        GaiaConfig.save_key(developer_mode.CODER_CONFIG_KEY, "cursor")
+    (tmp_path / "config.json").write_text('{"developer_coder": "cursor"}')
+    with pytest.raises(ValueError, match="gaia, claude-code"):
+        developer_mode.saved_coder()
+
+
+def test_the_coder_models_match_the_terminal_ui_list():
+    shared = json.loads(
+        (
+            Path(__file__).resolve().parents[2]
+            / "tui/internal/ui/developer/testdata/coder_models.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert list(developer_mode.CODER_MODELS) == shared
+    assert developer_mode.RECOMMENDED_MODEL in developer_mode.CODER_MODELS

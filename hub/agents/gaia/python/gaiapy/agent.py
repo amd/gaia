@@ -77,6 +77,7 @@ from gaiapy.research import (
 from gaia import developer_mode
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest
 from gaia.agents.base.history import context_window
+from gaia.agents.base.model_features import tier_override
 from gaia.agents.base.project_map import ProjectMapMixin, is_code_repository
 from gaia.agents.base.skill_catalog import catalog_env_override
 from gaia.agents.base.skill_loader import (
@@ -516,6 +517,7 @@ class GaiaAgent(
         requested = resolved.model_id
         if requested is None and not resolved.use_claude:
             requested = GaiaConfig.load().default_model
+        self._feature_tier_at_build = tier_override()[0]
         #: Developer mode as asked for and what stops it; the apps show this.
         # A Claude session names no chat model of its own, so nothing passes the gate.
         self.developer_mode_state = developer_mode.resolve(
@@ -545,7 +547,16 @@ class GaiaAgent(
 
     def built_settings_changed(self) -> bool:
         """Also true when the Developer mode switch moved since this agent was built."""
-        return super().built_settings_changed() or self.developer_mode_changed()
+        return (
+            super().built_settings_changed()
+            or self.developer_mode_changed()
+            or self.feature_tier_changed()
+        )
+
+    def feature_tier_changed(self) -> bool:
+        """True when the forced feature tier differs from the one this agent was built with."""
+        built = getattr(self, "_feature_tier_at_build", None)
+        return built is not None and built != tier_override()[0]
 
     def developer_mode_changed(self) -> bool:
         """True when developer mode is asked for differently than at build time.

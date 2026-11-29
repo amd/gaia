@@ -13,3 +13,16 @@
     align-items: center;
     gap: 6px;
 }
+
+.developer-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+/* A model id is long; the choices wrap inside the card rather than run past it. */
+.developer-coder-models {
+    flex-wrap: wrap;
+    max-width: 100%;
+}

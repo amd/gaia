@@ -22,6 +22,11 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+@pytest.fixture(autouse=True)
+def _private_config(monkeypatch, tmp_path):
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+
+
 @pytest.fixture
 def repo(tmp_path):
     path = tmp_path / "gaia"
@@ -148,6 +153,33 @@ def test_claude_code_is_run_with_claude_p(repo, tmp_path, monkeypatch):
     assert result.coder == "claude-code"
 
 
+def test_with_no_coder_named_the_saved_one_does_the_work(repo, tmp_path, monkeypatch):
+    from gaia.config import GaiaConfig
+
+    GaiaConfig.save_key("developer_coder", "claude-code")
+    real_which = shutil.which
+    monkeypatch.setattr(
+        coder.shutil,
+        "which",
+        lambda name: "/bin/claude" if name == "claude" else real_which(name),
+    )
+    run = FakeCoder()
+    result = coder.start_fix(
+        "The value is wrong.", repo=repo, worktrees_dir=tmp_path / "f", runner=run
+    )
+    assert result.coder == "claude-code"
+    assert run.calls[0][0][0] == "/bin/claude"
+
+
+def test_a_saved_coder_gaia_cannot_run_is_refused(repo, tmp_path):
+    from gaia.config import GaiaConfig
+
+    (tmp_path / "config.json").write_text('{"developer_coder": "cursor"}')
+    with pytest.raises(coder.CoderError, match="developer_coder"):
+        coder.start_fix("x", repo=repo, worktrees_dir=tmp_path / "f")
+    assert not (tmp_path / "f").exists()
+
+
 def test_a_missing_claude_cli_says_how_to_get_it(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(
         coder.shutil, "which", lambda name: None if name == "claude" else "/usr/bin/git"
@@ -252,6 +284,19 @@ def test_the_command_needs_developer_mode(repo, tmp_path, monkeypatch):
     parser = argparse.ArgumentParser()
     cli.add_parser(parser.add_subparsers(dest="action"))
     args = parser.parse_args(["engineering", "fix", "x is wrong", "--repo", str(repo)])
-    assert (args.coder, args.time_limit) == ("gaia", 1800)
+    # No --coder: the one saved on the Developer screen decides.
+    assert (args.coder, args.time_limit) == (None, 1800)
     with pytest.raises(PermissionError, match="needs developer mode"):
         cli.run(args)
+
+
+def test_local_only_refuses_claude_code_before_a_worktree_is_made(
+    repo, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("gaia.engineering.coder.shutil.which", lambda n: f"/bin/{n}")
+    monkeypatch.setattr("gaia.llm.local_only.cloud_blocked", lambda: True)
+    with pytest.raises(coder.CoderError, match="Local only is on"):
+        coder.start_fix(
+            "x", coder="claude-code", repo=repo, worktrees_dir=tmp_path / "f"
+        )
+    assert not (tmp_path / "f").exists()

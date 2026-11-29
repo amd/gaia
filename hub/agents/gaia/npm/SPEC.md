@@ -1164,7 +1164,9 @@ stdout belongs to the TUI once it is exec'd, and to machine-readable JSON for
   `approve_engineering_code`, `engineering_status`, `open_engineering_app`,
   `revoke_engineering_context`, `start_gaia_fix` and `gaia_fix_status` tools.
 - **Fixing itself.** `start_gaia_fix` asks for approval, then runs a coding agent
-  (GAIA on DeepSeek, or the Claude Code CLI) in a new git worktree of the checkout
+  (the coder saved as `developer_coder`, GAIA on DeepSeek unless the user chose
+  the Claude Code CLI; its `coder` argument names one for a single fix) in a new
+  git worktree of the checkout
   GAIA runs from and returns a `fix_id` at once; `gaia_fix_status` reports
   `running`, `finished` or `failed` with the worktree, branch and files changed.
   It needs a source checkout and applies nothing to the running GAIA. Sessions without it have none of them.

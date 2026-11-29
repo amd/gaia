@@ -84,9 +84,16 @@ commit or push, and GAIA tells you if it committed anyway. Review the worktree
 with `git diff`, then merge the branch or delete it.
 
 `--coder claude-code` runs the same problem through the Claude Code CLI
-(`claude -p`) instead, for work GAIA's own agent cannot yet do. The
-[`gaia-fixes` eval](/reference/eval#gaia-fixes-suite) is what decides which of
-the two a kind of task should go to.
+(`claude -p`) instead, for a big feature or for work GAIA's own agent cannot
+yet do. It needs the CLI installed and signed in, and uses your Claude usage.
+The [`gaia-fixes` eval](/reference/eval#gaia-fixes-suite) is what decides which
+of the two is the default.
+
+Without `--coder`, the fix goes to the coder chosen under **Fixes are done by**
+on the Developer screen of either app (`developer_coder` in
+`~/.gaia/config.json`): GAIA unless you chose Claude Code. With GAIA as the
+coder, `developer_coder_model` is the model it fixes on; only models that
+passed the eval can be chosen.
 
 In a developer-mode chat you can ask for the same thing in words: "fix that".
 GAIA shows the problem statement it will hand over and asks you to approve it,

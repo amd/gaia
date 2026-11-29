@@ -17,6 +17,13 @@ type fakeStore struct {
 	cfg      preflight.DeveloperModeConfig
 	writes   []bool
 	writeErr error
+
+	coder       preflight.DeveloperCoderConfig
+	coderWrites [][2]string
+	claude      bool
+
+	tier       preflight.FeatureTierConfig
+	tierWrites []string
 }
 
 func (f *fakeStore) store() Store {
@@ -29,6 +36,23 @@ func (f *fakeStore) store() Store {
 			f.writes = append(f.writes, on)
 			return "/home/u/.gaia/config.json", nil
 		},
+		ReadCoder: func() preflight.DeveloperCoderConfig { return f.coder },
+		WriteCoder: func(coder, model string) (string, error) {
+			if f.writeErr != nil {
+				return "", f.writeErr
+			}
+			f.coderWrites = append(f.coderWrites, [2]string{coder, model})
+			return "/home/u/.gaia/config.json", nil
+		},
+		ClaudeInstalled: func() bool { return f.claude },
+		ReadTier:        func() preflight.FeatureTierConfig { return f.tier },
+		WriteTier: func(tier string) (string, error) {
+			if f.writeErr != nil {
+				return "", f.writeErr
+			}
+			f.tierWrites = append(f.tierWrites, tier)
+			return "/home/u/.gaia/config.json", nil
+		},
 	}
 }
 
@@ -38,6 +62,9 @@ func key(s string) tea.KeyMsg {
 	}
 	if s == "esc" {
 		return tea.KeyMsg{Type: tea.KeyEsc}
+	}
+	if s == "down" {
+		return tea.KeyMsg{Type: tea.KeyDown}
 	}
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 }
@@ -190,5 +217,123 @@ func TestEscClosesAndTheSwitchStaysOnScreenWhenShort(t *testing.T) {
 	}
 	if _, ok := cmd().(ClosedMsg); !ok {
 		t.Fatal("esc must report ClosedMsg")
+	}
+}
+
+func TestGaiaFixesOnTheRecommendedModelUntilAChoiceIsSaved(t *testing.T) {
+	got := view(newWith((&fakeStore{claude: true}).store(), Session{}, 100, 40))
+	if !strings.Contains(got, "Fixes are done by GAIA on deepseek-v4p1-flash") {
+		t.Errorf("the coder row must show GAIA on the recommended model:\n%s", got)
+	}
+}
+
+func TestSpaceOnTheCoderRowSavesClaudeCodeThenGaiaAgain(t *testing.T) {
+	f := &fakeStore{claude: true}
+	m := press(press(newWith(f.store(), Session{}, 100, 40), "down"), " ")
+	if len(f.writes) != 0 {
+		t.Fatalf("the coder row must not flip developer mode, wrote %v", f.writes)
+	}
+	if len(f.coderWrites) != 1 || f.coderWrites[0] != [2]string{CoderClaudeCode, ""} {
+		t.Fatalf("space must save Claude Code and leave the model alone, wrote %v", f.coderWrites)
+	}
+	if got := view(m); !strings.Contains(got, "Fixes are done by Claude Code") || !strings.Contains(got, "The next fix uses it.") {
+		t.Errorf("the row must show Claude Code and when it applies:\n%s", got)
+	}
+	press(m, " ")
+	if len(f.coderWrites) != 2 || f.coderWrites[1] != [2]string{CoderGaia, RecommendedModel} {
+		t.Fatalf("a second space must go back to GAIA, wrote %v", f.coderWrites)
+	}
+}
+
+func TestClaudeCodeCannotBeChosenWhereItIsNotInstalled(t *testing.T) {
+	f := &fakeStore{}
+	m := press(press(newWith(f.store(), Session{}, 100, 40), "down"), " ")
+	if len(f.coderWrites) != 0 {
+		t.Fatalf("nothing may be saved, wrote %v", f.coderWrites)
+	}
+	got := view(m)
+	for _, want := range []string{"Fixes are done by GAIA on", "Claude Code is not installed", "can't be chosen", "claude.com/claude-code"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestASavedCoderGaiaCannotRunIsShownNotReplaced(t *testing.T) {
+	f := &fakeStore{coder: preflight.DeveloperCoderConfig{Coder: "cursor"}, claude: true}
+	got := view(newWith(f.store(), Session{}, 100, 40))
+	if !strings.Contains(got, `developer_coder is "cursor"`) {
+		t.Errorf("a bad saved coder must be named:\n%s", got)
+	}
+}
+
+func TestAFailedCoderSaveKeepsTheChoiceAndShowsTheReason(t *testing.T) {
+	f := &fakeStore{claude: true, writeErr: errors.New("disk full")}
+	got := view(press(press(newWith(f.store(), Session{}, 100, 40), "down"), " "))
+	if !strings.Contains(got, "Could not save who fixes: disk full") || !strings.Contains(got, "Fixes are done by GAIA on") {
+		t.Errorf("a failed save must keep GAIA and say why:\n%s", got)
+	}
+}
+
+func TestAToolSetCannotBeForcedWithDeveloperModeOff(t *testing.T) {
+	f := &fakeStore{}
+	m := press(press(press(newWith(f.store(), Session{}, 100, 40), "down"), "down"), " ")
+	if len(f.tierWrites) != 0 {
+		t.Fatalf("nothing may be saved while developer mode is off, wrote %v", f.tierWrites)
+	}
+	if got := view(m); !strings.Contains(got, "Turn developer mode on first") || !strings.Contains(got, "Applies only in developer mode") {
+		t.Errorf("the screen must say why:\n%s", got)
+	}
+}
+
+func TestClaudeCodeChosenButMissingSaysAFixCannotStart(t *testing.T) {
+	f := &fakeStore{coder: preflight.DeveloperCoderConfig{Coder: CoderClaudeCode, Model: "not-a-model"}}
+	m := newWith(f.store(), Session{}, 100, 40)
+	if got := view(m); !strings.Contains(got, "Fixes are done by Claude Code") || !strings.Contains(got, "a fix can't start") {
+		t.Fatalf("a missing Claude Code must be called out, not replaced:\n%s", got)
+	}
+	press(press(m, "down"), " ")
+	if len(f.coderWrites) != 1 || f.coderWrites[0][0] != CoderGaia {
+		t.Fatalf("space must move the choice to GAIA, wrote %v", f.coderWrites)
+	}
+}
+
+func TestSpaceOnTheToolsRowForcesAllToolsAndWarns(t *testing.T) {
+	f := &fakeStore{cfg: preflight.DeveloperModeConfig{Enabled: true}}
+	m := newWith(f.store(), Session{}, 100, 40)
+	if !strings.Contains(view(m), "Tools for small models follow the model") {
+		t.Fatalf("the row must start by following the model:\n%s", view(m))
+	}
+	m = press(press(press(m, "down"), "down"), " ")
+	if len(f.tierWrites) != 1 || f.tierWrites[0] != "full" {
+		t.Fatalf("space must save the full tier, wrote %v", f.tierWrites)
+	}
+	got := view(m)
+	for _, want := range []string{"Tools for small models all tools", "haven't passed GAIA's tests", "Restart GAIA to apply"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
+	}
+	m = press(press(m, " "), " ")
+	if len(f.tierWrites) != 3 || f.tierWrites[1] != "compact" || f.tierWrites[2] != "" {
+		t.Fatalf("space must go on to compact, then back to the model, wrote %v", f.tierWrites)
+	}
+}
+
+func TestTheEnvironmentLocksTheToolSet(t *testing.T) {
+	f := &fakeStore{tier: preflight.FeatureTierConfig{Tier: "compact", Locked: true}}
+	m := press(press(press(newWith(f.store(), Session{}, 100, 40), "down"), "down"), " ")
+	if len(f.tierWrites) != 0 {
+		t.Fatalf("a locked tool set must not be saved, wrote %v", f.tierWrites)
+	}
+	if got := view(m); !strings.Contains(got, "small-model set") || !strings.Contains(got, "GAIA_FEATURE_TIER decides") {
+		t.Errorf("the lock must be explained:\n%s", got)
+	}
+}
+
+func TestTheToolsRowSaysTheNativeAgentDoesNotReadIt(t *testing.T) {
+	got := view(newWith((&fakeStore{}).store(), Session{Native: true}, 100, 40))
+	if !strings.Contains(got, "gaiacpp doesn't read this setting") || !strings.Contains(got, "GAIA_FEATURE_TIER") {
+		t.Errorf("the native agent's gap must be stated:\n%s", got)
 	}
 }

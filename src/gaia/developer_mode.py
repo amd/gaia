@@ -11,6 +11,8 @@ places, and runs only on a model that has passed GAIA's coding evals:
 - **Runs** only when the chat model is one of ``DEVELOPER_MODELS`` (DeepSeek
   served by Fireworks) and the agent is the Python harness. Anything else leaves the engineering skill
   and tools out, and :func:`resolve` says why so both apps can show it.
+- **Who fixes** is ``developer_coder`` in the same file: GAIA itself, or the
+  Claude Code CLI. The same two screens write it.
 
 ``tui/internal/ui/developer/gate.go`` mirrors :func:`is_developer_model`;
 ``tests/unit/test_developer_mode.py`` pins the two to the same cases.
@@ -40,6 +42,18 @@ REQUIRED_MODEL_LABEL = "DeepSeek on Fireworks"
 #: Why developer mode is not running, for the apps to word.
 BLOCKED_BY_MODEL = "model"
 BLOCKED_BY_HARNESS = "harness"
+
+#: Who does a fix: GAIA itself on a developer model, or the Claude Code CLI.
+CODER_CONFIG_KEY = "developer_coder"
+CODER_GAIA = "gaia"
+CODER_CLAUDE_CODE = "claude-code"
+CODERS = (CODER_GAIA, CODER_CLAUDE_CODE)
+DEFAULT_CODER = CODER_GAIA
+#: The model GAIA fixes on, when GAIA is the coder.
+CODER_MODEL_CONFIG_KEY = "developer_coder_model"
+#: Models offered for it: only those with a ``gaia-fixes`` result that clears
+#: the bar in ``docs/plans/developer-mode.mdx``. Full Lemonade ids.
+CODER_MODELS = ("fireworks.deepseek-v4p1-flash",)
 
 
 def is_developer_model(model_id: Optional[str]) -> bool:
@@ -85,6 +99,43 @@ def requested(environ: Optional[Mapping[str, str]] = None) -> Tuple[bool, bool]:
 
 def is_requested() -> bool:
     return requested()[0]
+
+
+def check_coder(name: object) -> str:
+    """*name* when it is a coder GAIA can run, else a ValueError naming them."""
+    if name not in CODERS:
+        raise ValueError(
+            f"{CODER_CONFIG_KEY} must be one of {', '.join(CODERS)}, got {name!r}. "
+            "Choose one in Settings › Developer, or with "
+            f"`gaia config set {CODER_CONFIG_KEY} {DEFAULT_CODER}`."
+        )
+    return str(name)
+
+
+def saved_coder() -> str:
+    """The coder the Developer screens saved; ``DEFAULT_CODER`` when none was."""
+    from gaia.config import GaiaConfig
+
+    return check_coder(GaiaConfig.load().developer_coder)
+
+
+def check_coder_model(model_id: object) -> str:
+    """*model_id* when GAIA may fix on it, else a ValueError naming the choices."""
+    if model_id not in CODER_MODELS:
+        raise ValueError(
+            f"{CODER_MODEL_CONFIG_KEY} must be one of {', '.join(CODER_MODELS)}, "
+            f"got {model_id!r}. Choose one in Settings › Developer, or with "
+            f"`gaia config set {CODER_MODEL_CONFIG_KEY} {RECOMMENDED_MODEL}`."
+        )
+    return str(model_id)
+
+
+def saved_coder_model() -> str:
+    """The model GAIA fixes on; ``RECOMMENDED_MODEL`` when none was chosen."""
+    from gaia.config import GaiaConfig
+
+    chosen = GaiaConfig.load().developer_coder_model
+    return RECOMMENDED_MODEL if chosen is None else check_coder_model(chosen)
 
 
 @dataclass(frozen=True)

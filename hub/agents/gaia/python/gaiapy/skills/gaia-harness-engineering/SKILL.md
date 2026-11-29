@@ -12,7 +12,9 @@ assess friction or start coding. Keep GAIA available for daily work.
 There are two ways to get a fix. When the developer asks GAIA to fix it itself
 ("fix it", "can you fix that"), use `start_gaia_fix` with a complete problem
 statement: what happens, how to see it, and what should happen instead. The
-coder sees only that text. It asks the developer for approval, returns a
+coder sees only that text. Leave `coder` empty, so the one the developer chose
+on the Developer screen does the work; name `gaia` or `claude-code` only when
+they ask for that one. It asks the developer for approval, returns a
 `fix_id` at once and runs in the background. Say that it has started and where
 to look; report it as done only after `gaia_fix_status` says `finished`, and
 then give the worktree, the branch and the files changed. Nothing is applied to

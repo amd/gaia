@@ -38,6 +38,8 @@ the running app a moment later. Using GAIA and improving GAIA become one loop.
 | Terminal UI | `/developer`: the same switch and explanation, and this launch's diagnostics, trace and control API. A change applies when GAIA is restarted. |
 | `gaia engineering fix` | The fix loop's core, from the command line: a worktree cut from the running commit and one headless coding run in it, by GAIA on DeepSeek or by `claude -p` (`--coder claude-code`). Nothing is applied to the running GAIA; the coder is told, not forced, to stay in the worktree. |
 | Fix from a chat | In a developer-mode chat, "fix that" calls `start_gaia_fix`: GAIA shows the problem statement, asks for approval, runs the coder in the background and reports the worktree and the files changed through `gaia_fix_status`. |
+| Who fixes | **Fixes are done by** on both Developer screens: GAIA (the default) or Claude Code, saved as `developer_coder`. Claude Code can be chosen only where `claude` is on PATH. If it was chosen and then removed, both screens say a fix cannot start until it is installed or GAIA is chosen. With GAIA, `developer_coder_model` picks the model from `CODER_MODELS`, the models with a `gaia-fixes` result that clears the rule below. `gaia engineering fix` and `start_gaia_fix` use the saved choice unless one is named. |
+| Tools for small models | Both Developer screens can force one feature tier for every chat model (`feature_tier`; `GAIA_FEATURE_TIER` outranks it). The saved choice applies only while developer mode is on. It warns that small models have not passed the evals for the extra tools. |
 | Moved | Dynamic tools and MCP server status moved from Advanced to Developer. Logs, the model server and the custom model ID stay under Advanced: users are sent there by error messages and the troubleshooting guide. |
 
 The gate is a model, not a provider key check, because developer mode is coding
@@ -135,6 +137,11 @@ repeats, it resolves at least 80% of what Claude Code resolves in that tier.
 Where it falls short, developer mode runs `claude -p` for that tier and the
 gap is the work list for the harness. A model joins the developer-mode gate
 the same way.
+
+The result sets the default coder, not the only one. Claude Code stays a
+choice wherever it is installed, for a developer with a subscription and a big
+feature to build; GAIA stays a choice everywhere, because not everyone has
+Claude Code.
 
 ## Out of scope
 

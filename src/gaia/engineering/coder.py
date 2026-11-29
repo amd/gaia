@@ -31,10 +31,11 @@ from typing import Callable, List, Optional, Sequence
 from gaia import developer_mode
 from gaia.env import child_env
 from gaia.frozen import is_frozen
+from gaia.llm.local_only import CloudDisabledError, assert_provider_permitted
 
-GAIA = "gaia"
-CLAUDE_CODE = "claude-code"
-CODERS = (GAIA, CLAUDE_CODE)
+GAIA = developer_mode.CODER_GAIA
+CLAUDE_CODE = developer_mode.CODER_CLAUDE_CODE
+CODERS = developer_mode.CODERS
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 DEFAULT_TIME_LIMIT_S = 1800
 GIT_TIMEOUT_S = 120
@@ -158,6 +159,8 @@ def gaia_command(prompt: str, model: str, time_limit_s: int) -> List[str]:
             f"and {model} is not one. Use --model "
             f"{developer_mode.RECOMMENDED_MODEL}, or --coder {CLAUDE_CODE}."
         )
+    # The developer models are cloud models; refuse before a worktree exists.
+    assert_provider_permitted("Fireworks")
     launcher = [sys.executable] if is_frozen() else [sys.executable, "-m", "gaia.cli"]
     return [
         *launcher,
@@ -173,7 +176,14 @@ def gaia_command(prompt: str, model: str, time_limit_s: int) -> List[str]:
     ]
 
 
+def claude_code_installed() -> bool:
+    """True when the Claude Code CLI is on PATH."""
+    return shutil.which("claude") is not None
+
+
 def claude_code_command(prompt: str, model: str) -> List[str]:
+    # Refused under Local only, like every other path to a cloud model.
+    assert_provider_permitted("the Claude Code CLI")
     claude = shutil.which("claude")
     if claude is None:
         raise CoderError(
@@ -197,7 +207,10 @@ def coder_command(
 ) -> tuple[List[str], str]:
     """``(argv, model)`` for *coder*; refuses a coder or model that may not run."""
     if coder == GAIA:
-        chosen = model or developer_mode.RECOMMENDED_MODEL
+        try:
+            chosen = model or developer_mode.saved_coder_model()
+        except ValueError as exc:
+            raise CoderError(str(exc)) from exc
         return gaia_command(prompt, chosen, time_limit_s), chosen
     if coder == CLAUDE_CODE:
         chosen = model or DEFAULT_CLAUDE_MODEL
@@ -227,14 +240,22 @@ def changed_files(worktree: Path, base: str) -> List[str]:
 def start_fix(
     problem: str,
     *,
-    coder: str = GAIA,
+    coder: Optional[str] = None,
     model: Optional[str] = None,
     repo: Optional[Path] = None,
     worktrees_dir: Optional[Path] = None,
     time_limit_s: int = DEFAULT_TIME_LIMIT_S,
     runner: Runner = subprocess.run,
 ) -> FixResult:
-    """Cut a worktree from the running commit and run *coder* on *problem* in it."""
+    """Cut a worktree from the running commit and run *coder* on *problem* in it.
+
+    With no *coder*, the one saved on the Developer screen does the work.
+    """
+    if coder is None:
+        try:
+            coder = developer_mode.saved_coder()
+        except ValueError as exc:
+            raise CoderError(str(exc)) from exc
     if not problem.strip():
         raise CoderError("Say what to fix: the problem description is empty.")
     if time_limit_s <= 0:
@@ -245,7 +266,10 @@ def start_fix(
     if worktrees_dir is None:
         worktrees_dir = Path.home() / "gaia-fixes"
     # Refused before anything is created: a coder that cannot run leaves no worktree.
-    coder_command(coder, "", model, time_limit_s)
+    try:
+        coder_command(coder, "", model, time_limit_s)
+    except CloudDisabledError as exc:
+        raise CoderError(str(exc)) from exc
     result = create_worktree(source, worktrees_dir, problem)
     worktree = Path(result.worktree)
     argv, chosen = coder_command(coder, brief(problem, worktree), model, time_limit_s)

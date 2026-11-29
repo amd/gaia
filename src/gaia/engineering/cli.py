@@ -40,8 +40,8 @@ def add_parser(subparsers) -> None:
     fix.add_argument(
         "--coder",
         choices=["gaia", "claude-code"],
-        default="gaia",
-        help="Who does the work: GAIA on DeepSeek (default), or the Claude Code CLI",
+        help="Who does the work: GAIA on DeepSeek, or the Claude Code CLI "
+        "(default: the coder chosen on the Developer screen, else gaia)",
     )
     fix.add_argument(
         "--model",
