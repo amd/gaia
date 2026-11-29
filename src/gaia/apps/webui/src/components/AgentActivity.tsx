@@ -207,8 +207,23 @@ function toolFallbackLabel(step: AgentStep, t: Translate): string {
         : unfinished ? t('tool.unfinished', { label: meta.activeLabel }) : say(t, meta.label);
 }
 
+/** The detail of a narration that only spells out the tool's id ("Running calculators/show tip calculator"), or null. */
+function nameOnlyNarration(step: AgentStep): { detail?: string } | null {
+    if (!step.narration || !step.tool) return null;
+    // Mirrors _humanize_tool in event_narration.py for a tool whose name opens with no known verb.
+    const guess = `Running ${step.tool.split(/[_\-.\s]+/).filter(Boolean).join(' ').toLowerCase()}`;
+    if (step.narration === guess) return {};
+    return step.narration.startsWith(`${guess}: `) ? { detail: step.narration.slice(guess.length + 2) } : null;
+}
+
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
+    // The server only knew the tool's id; GAIA's own label says it in the chosen language.
+    const guessed = nameOnlyNarration(step);
+    if (guessed) {
+        const label = toolFallbackLabel(step, t);
+        return guessed.detail ? t.bare('live.toolAction', { action: label, detail: guessed.detail }) : label;
+    }
     // Narration can only humanize the prefixed tool id; the connector's own name says more.
     if (step.mcpServerLabel) return toolFallbackLabel(step, t);
     // GAIA writes this row itself, so it can say it in the UI's language.
