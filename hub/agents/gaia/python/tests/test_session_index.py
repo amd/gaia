@@ -447,6 +447,61 @@ def test_a_rename_that_cannot_apply_raises(tmp_path, session_id, title, fragment
         session_index.rename_session(tmp_path, session_id, title)
 
 
+def test_filing_from_another_process_survives_the_owners_next_save(tmp_path):
+    owner = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    owner.turn_started("first question")
+    before = _meta(owner)["updated_at"]
+
+    session_index.file_session(tmp_path, "5e550001", group="  Home   admin ")
+    session_index.file_session(tmp_path, "5e550001", pinned=True)
+    filed = session_index.read_meta(tmp_path, "5e550001")
+    assert filed["group"] == "Home admin" and filed["pinned"] is True
+    assert filed["updated_at"] == before
+
+    owner.observe({"type": "final", "answer": "a"})
+    meta = _meta(owner)
+    assert meta["group"] == "Home admin" and meta["pinned"] is True
+    assert meta["status"] == "done"
+
+    session_index.file_session(tmp_path, "5e550001", group="")
+    owner.turn_started("second question")
+    assert _meta(owner)["group"] == "" and _meta(owner)["pinned"] is True
+
+
+def test_the_owner_files_itself_without_moving_in_the_list(tmp_path):
+    index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    index.file(pinned=True)
+    assert not index.meta_path.exists()
+
+    index.turn_started("q")
+    before = _meta(index)["updated_at"]
+    assert _meta(index)["pinned"] is True
+
+    index.file(group="  Home   admin ")
+    meta = _meta(index)
+    assert meta["group"] == "Home admin" and meta["pinned"] is True
+    assert meta["updated_at"] == before and meta["status"] == "running"
+
+
+def test_a_new_listing_is_in_no_group_and_not_pinned(tmp_path):
+    index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    index.turn_started("q")
+
+    assert _meta(index)["group"] == "" and _meta(index)["pinned"] is False
+
+
+def test_a_started_session_or_an_unknown_one_cannot_be_filed(tmp_path):
+    session_index.create_listing(tmp_path, "5e550002", "chat", "5e550001", "Kid")
+
+    with pytest.raises(ValueError, match="started by another session"):
+        session_index.file_session(tmp_path, "5e550002", pinned=True)
+    with pytest.raises(ValueError, match="no session 5e5500ff is listed"):
+        session_index.file_session(tmp_path, "5e5500ff", group="X")
+    with pytest.raises(ValueError, match="is not a session id"):
+        session_index.file_session(tmp_path, "../x", group="X")
+    assert session_index.read_meta(tmp_path, "5e550002")["pinned"] is False
+
+
 def test_read_all_skips_files_that_are_not_session_listings(tmp_path):
     index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
     index.turn_started("q")

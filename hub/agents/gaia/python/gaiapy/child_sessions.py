@@ -26,6 +26,7 @@ from gaiapy import session_index
 
 from gaia.agents.tools.session_tools import (
     LIVE_STATES,
+    MAX_LISTED_CHATS,
     STATE_DONE,
     STATE_FAILED,
     STATE_STOPPED,
@@ -190,6 +191,50 @@ class ProcessSessionHost:
         with self._lock:
             if session_id in self._children:
                 self._children[session_id].title = title
+
+    def chats(self) -> List[Dict]:
+        """Every chat listed beside this one, newest first; eval and scheduled runs left out."""
+        metas = [
+            meta
+            for meta in session_index.read_all(self._dir)
+            if meta.get("kind") == session_index.KIND_CHAT
+            or meta["id"] == self._parent_id
+        ]
+        metas.sort(key=lambda m: m.get("updated_at", 0), reverse=True)
+        with self._lock:
+            live = {c.session_id: c.state for c in self._children.values()}
+        return [
+            {
+                "id": meta["id"],
+                "title": meta.get("title") or "",
+                "group": meta.get("group") or None,
+                "pinned": bool(meta.get("pinned")),
+                "state": live.get(meta["id"])
+                or _INDEX_STATES.get(meta.get("status"), STATE_STOPPED),
+                "current": meta["id"] == self._parent_id,
+                "started_by": meta.get("parent") or None,
+            }
+            for meta in metas[:MAX_LISTED_CHATS]
+        ]
+
+    def _listed_chat(self, chat_id: str) -> None:
+        meta = session_index.read_meta(self._dir, chat_id)
+        if meta is None or not (
+            meta.get("kind") == session_index.KIND_CHAT or chat_id == self._parent_id
+        ):
+            raise SessionHostError(f"No listed chat has the id {chat_id!r}.")
+
+    def set_group(self, chat_id: str, group: Optional[str]) -> None:
+        self._listed_chat(chat_id)
+        session_index.file_session(self._dir, chat_id, group=group or "")
+
+    def set_pinned(self, chat_id: str, pinned: bool) -> None:
+        self._listed_chat(chat_id)
+        session_index.file_session(self._dir, chat_id, pinned=pinned)
+
+    def rename_chat(self, chat_id: str, title: str) -> None:
+        self._listed_chat(chat_id)
+        session_index.rename_session(self._dir, chat_id, title)
 
     def stop(self, session_id: str) -> bool:
         with self._lock:

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,14 @@ func (c *controlClient) Send(context.Context, string) (<-chan interface{}, error
 func (c *controlClient) Close() error { return nil }
 func (c *controlClient) RenameSession(id, title string) error {
 	c.calls = append(c.calls, "rename "+id+" "+title)
+	return c.err
+}
+func (c *controlClient) GroupSession(id, group string) error {
+	c.calls = append(c.calls, fmt.Sprintf("group %s %q", id, group))
+	return c.err
+}
+func (c *controlClient) PinSession(id string, pinned bool) error {
+	c.calls = append(c.calls, fmt.Sprintf("pin %s %t", id, pinned))
 	return c.err
 }
 func (c *controlClient) StopSession(id string) error {
@@ -298,5 +307,116 @@ func TestABriefIsRedrawnAsANoteNotAsTheUser(t *testing.T) {
 	}
 	if msgs[2].Role != chat.RoleUser || msgs[2].Content != "and the folders?" {
 		t.Fatalf("a typed question redrawn as %q: %q", msgs[2].Role, msgs[2].Content)
+	}
+}
+
+func TestGroupAndPinReachTheChatsAgent(t *testing.T) {
+	m, _, ctl, _ := parentChat(t)
+	id := m.SessionID()
+	for _, tc := range []struct {
+		msg    tea.Msg
+		notice string
+	}{
+		{sessions.GroupMsg{ID: id, Group: "رحلات العائلة"}, `Moving it to "رحلات العائلة".`},
+		{sessions.GroupMsg{ID: id}, "Taking it out of its group."},
+		{sessions.PinMsg{ID: id, Pinned: true}, "Pinning it to the top of the list."},
+		{sessions.PinMsg{ID: id}, "Unpinning it."},
+	} {
+		m = step(t, m, tc.msg)
+		if got := m.sessionsPanel.Notice(); got != tc.notice {
+			t.Fatalf("%#v: notice %q, want %q", tc.msg, got, tc.notice)
+		}
+	}
+	want := fmt.Sprintf(`group %[1]s "رحلات العائلة"|group %[1]s ""|pin %[1]s true|pin %[1]s false`, id)
+	if got := strings.Join(ctl.calls, "|"); got != want {
+		t.Fatalf("calls = %q, want %q", got, want)
+	}
+	if m.activeView != viewSessions {
+		t.Fatal("the list closed")
+	}
+}
+
+func TestAnAgentThatCannotFileSessionsSaysSo(t *testing.T) {
+	for name, c := range map[string]client.AgentClient{
+		"a transport without the calls":    &nullClient{},
+		"an agent that reads neither verb": &controlClient{unsupported: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _, _ := parentChat(t)
+			m.chatClient.set(c)
+			m = step(t, m, sessions.GroupMsg{ID: m.SessionID(), Group: "Work"})
+			if got := m.sessionsPanel.Notice(); !strings.Contains(got, "This agent can't group sessions. Only GAIA's Python agent can.") {
+				t.Fatalf("group notice %q", got)
+			}
+			m = step(t, m, sessions.PinMsg{ID: m.SessionID(), Pinned: true})
+			if got := m.sessionsPanel.Notice(); !strings.Contains(got, "This agent can't pin sessions. Only GAIA's Python agent can.") {
+				t.Fatalf("pin notice %q", got)
+			}
+			if ctl, ok := c.(*controlClient); ok && len(ctl.calls) != 0 {
+				t.Fatalf("sent %v to an agent that cannot read it", ctl.calls)
+			}
+		})
+	}
+}
+
+func TestAFailedGroupOrPinWriteIsShown(t *testing.T) {
+	m, _, ctl, _ := parentChat(t)
+	ctl.err = errors.New("could not reach the agent")
+	m = step(t, m, sessions.GroupMsg{ID: m.SessionID(), Group: "Work"})
+	if got := m.sessionsPanel.Notice(); got != "Could not group the session: could not reach the agent" {
+		t.Fatalf("group notice %q", got)
+	}
+	m = step(t, m, sessions.PinMsg{ID: m.SessionID(), Pinned: true})
+	if got := m.sessionsPanel.Notice(); got != "Could not pin the session: could not reach the agent" {
+		t.Fatalf("pin notice %q", got)
+	}
+	if !strings.Contains(m.sessionsPanel.View(), "Could not pin the session") {
+		t.Fatalf("the error is not on screen:\n%s", m.sessionsPanel.View())
+	}
+}
+
+// The keys, end to end: the panel's message reaches the agent through the host.
+func TestPAndGInTheListReachTheChatsAgent(t *testing.T) {
+	m, _, ctl, _ := parentChat(t)
+	id := m.SessionID()
+	next, load := m.Update(chat.OpenSessionsMsg{})
+	m = step(t, next.(FlagshipModel), load())
+	// send presses a key and delivers what the list answers with, if anything.
+	send := func(k tea.KeyMsg, answers bool) {
+		t.Helper()
+		next, cmd := m.Update(k)
+		m = next.(FlagshipModel)
+		if !answers {
+			return
+		}
+		if cmd == nil {
+			t.Fatalf("%q answered nothing: %q", k.String(), m.sessionsPanel.Notice())
+		}
+		m = step(t, m, cmd())
+	}
+	send(key("p"), true)
+	send(key("g"), false)
+	for _, r := range "Work" {
+		send(key(string(r)), false)
+	}
+	send(tea.KeyMsg{Type: tea.KeyEnter}, true)
+	want := fmt.Sprintf(`pin %[1]s true|group %[1]s "Work"`, id)
+	if got := strings.Join(ctl.calls, "|"); got != want {
+		t.Fatalf("calls = %q, want %q", got, want)
+	}
+	// The started session under it is refused in the list, and nothing is sent.
+	send(tea.KeyMsg{Type: tea.KeyDown}, false)
+	for _, k := range []string{"p", "g"} {
+		next, cmd := m.Update(key(k))
+		m = next.(FlagshipModel)
+		if cmd != nil || m.sessionsPanel.Grouping() {
+			t.Fatalf("%s on a started session did something", k)
+		}
+		if got := m.sessionsPanel.Notice(); !strings.Contains(got, "filed with the session that started it") {
+			t.Fatalf("%s notice %q", k, got)
+		}
+	}
+	if got := strings.Join(ctl.calls, "|"); got != want {
+		t.Fatalf("a started session was filed: %q", got)
 	}
 }

@@ -70,6 +70,10 @@ type Session struct {
 	Parent string
 	// TitleCustom marks a title that was given, not taken from the first question.
 	TitleCustom bool
+	// Group is the name the list files the session under; empty for none.
+	Group string
+	// Pinned keeps the session at the top of the list.
+	Pinned bool
 }
 
 // Working reports whether a turn is in flight: an agent holds the session and
@@ -98,6 +102,9 @@ type indexFile struct {
 	// Absent from indexes written before child sessions existed.
 	Parent      string `json:"parent"`
 	TitleCustom bool   `json:"title_custom"`
+	// Absent from indexes written before groups and pins existed.
+	Group  string `json:"group"`
+	Pinned bool   `json:"pinned"`
 }
 
 var idPattern = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
@@ -211,16 +218,57 @@ func rank(s Status) int {
 	return 2
 }
 
-// Row is one session in a tree-ordered listing. Depth is 0 for a top-level
-// session and 1 for one listed under the session that started it.
-type Row struct {
-	Session
-	Depth int
+// MaxGroupName is the longest group name the agent accepts, in characters.
+const MaxGroupName = 40
+
+// Section is the heading a row is listed under. The zero value is the
+// sessions that are neither pinned nor in a group.
+type Section struct {
+	Pinned bool
+	Group  string
 }
 
-// Tree orders a listing so each session sits directly under the one that
-// started it, oldest first. Top-level sessions keep the order they came in; a
-// session whose parent is not in the listing is top-level.
+// Filed reports whether the section has a heading of its own.
+func (s Section) Filed() bool { return s.Pinned || s.Group != "" }
+
+// SectionOf is where a session is filed. A pin wins over a group, and a
+// session another one started has no place of its own.
+func SectionOf(s Session) Section {
+	switch {
+	case s.Parent != "":
+		return Section{}
+	case s.Pinned:
+		return Section{Pinned: true}
+	}
+	return Section{Group: s.Group}
+}
+
+func sectionBefore(a, b Section) bool {
+	if a.Pinned != b.Pinned {
+		return a.Pinned
+	}
+	if (a.Group == "") != (b.Group == "") {
+		return a.Group != ""
+	}
+	if fa, fb := strings.ToLower(a.Group), strings.ToLower(b.Group); fa != fb {
+		return fa < fb
+	}
+	return a.Group < b.Group
+}
+
+// Row is one session in a tree-ordered listing. Depth is 0 for a top-level
+// session and 1 for one listed under the session that started it. Section is
+// the top-level session's, shared by everything nested under it.
+type Row struct {
+	Session
+	Depth   int
+	Section Section
+}
+
+// Tree orders a listing into sections: pinned sessions, then each group by
+// name, then the rest. Within a section top-level sessions keep the order they
+// came in, and each session sits directly under the one that started it,
+// oldest first. A session whose parent is not in the listing is top-level.
 func Tree(sessions []Session) []Row {
 	listed := make(map[string]bool, len(sessions))
 	for _, s := range sessions {
@@ -235,6 +283,9 @@ func Tree(sessions []Session) []Row {
 		}
 		children[s.Parent] = append(children[s.Parent], s)
 	}
+	sort.SliceStable(top, func(i, j int) bool {
+		return sectionBefore(SectionOf(top[i]), SectionOf(top[j]))
+	})
 	for _, kids := range children {
 		sort.SliceStable(kids, func(i, j int) bool {
 			if !kids[i].CreatedAt.Equal(kids[j].CreatedAt) {
@@ -245,23 +296,23 @@ func Tree(sessions []Session) []Row {
 	}
 	rows := make([]Row, 0, len(sessions))
 	placed := make(map[string]bool, len(sessions))
-	var place func(s Session, depth int)
-	place = func(s Session, depth int) {
+	var place func(s Session, depth int, sec Section)
+	place = func(s Session, depth int, sec Section) {
 		if placed[s.ID] {
 			return
 		}
 		placed[s.ID] = true
-		rows = append(rows, Row{Session: s, Depth: depth})
+		rows = append(rows, Row{Session: s, Depth: depth, Section: sec})
 		for _, kid := range children[s.ID] {
-			place(kid, depth+1)
+			place(kid, depth+1, sec)
 		}
 	}
 	for _, s := range top {
-		place(s, 0)
+		place(s, 0, SectionOf(s))
 	}
 	// Sessions that name each other as parent have no top-level ancestor.
 	for _, s := range sessions {
-		place(s, 0)
+		place(s, 0, Section{})
 	}
 	return rows
 }
@@ -316,6 +367,8 @@ func readIndex(path string, held Held) (Session, error) {
 		Turns:       f.Turns,
 		Parent:      f.Parent,
 		TitleCustom: f.TitleCustom,
+		Group:       f.Group,
+		Pinned:      f.Pinned,
 	}
 	switch s.Status {
 	case StatusRunning, StatusWaiting, StatusDone, StatusFailed:

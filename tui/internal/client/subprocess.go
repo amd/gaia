@@ -879,6 +879,30 @@ func (s *SubprocessClient) RenameSession(id, title string) error {
 	})
 }
 
+// GroupSession implements SessionController.
+func (s *SubprocessClient) GroupSession(id, group string) error {
+	if s.native {
+		return errNativeSessionControl
+	}
+	return s.writeControl(map[string]interface{}{
+		controlKey:   "group_session",
+		"session_id": id,
+		"group":      group,
+	})
+}
+
+// PinSession implements SessionController.
+func (s *SubprocessClient) PinSession(id string, pinned bool) error {
+	if s.native {
+		return errNativeSessionControl
+	}
+	return s.writeControl(map[string]interface{}{
+		controlKey:   "pin_session",
+		"session_id": id,
+		"pinned":     pinned,
+	})
+}
+
 // StopSession implements SessionController.
 func (s *SubprocessClient) StopSession(id string) error {
 	if s.native {
@@ -890,7 +914,7 @@ func (s *SubprocessClient) StopSession(id string) error {
 	})
 }
 
-var errNativeSessionControl = errors.New("the native agent (gaiacpp) cannot rename or stop sessions; switch to the Python agent with /agent to do that")
+var errNativeSessionControl = errors.New("the native agent (gaiacpp) cannot rename, group, pin or stop sessions; switch to the Python agent with /agent to do that")
 
 // AbortStopsAgent implements LocalAgentStopper: the agent is this process's
 // child, so abandoning a turn kills it rather than leaving it running

@@ -209,7 +209,7 @@ def test_an_agent_without_a_host_does_not_inherit_another_agents_tools(registry,
 
 
 def test_a_host_that_cannot_file_chats_gets_no_organizing_tools(registry):
-    """The TUI's host starts sessions but keeps no groups or pins."""
+    """A host that only starts sessions offers no tool it could not carry out."""
     _build(_OrganizingHost())
     plain = _build(_FakeHost())
 

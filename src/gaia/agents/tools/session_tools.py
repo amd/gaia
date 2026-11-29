@@ -122,7 +122,7 @@ class ChatOrganizer(Protocol):
 
 
 def organizer_of(host: Any) -> Optional[ChatOrganizer]:
-    """*host* as an organizer, or None when it cannot file chats (the TUI's)."""
+    """*host* as an organizer, or None when it cannot file chats."""
     return host if callable(getattr(host, "chats", None)) else None
 
 
@@ -256,10 +256,10 @@ class SessionToolsMixin:
 
         @tool(display_label="Renaming a session")
         def rename_session(session: str, title: str) -> Dict[str, Any]:
-            """Rename a session you started, or this chat when the user asks.
+            """Rename a chat: this chat when the user asks, a session you started, or any chat from list_chats.
 
             Args:
-                session: Its id or current exact title, or "this" for this chat.
+                session: "this" for this chat, or the id or current exact title.
                 title: The new short name.
             """
             return self._session_call(

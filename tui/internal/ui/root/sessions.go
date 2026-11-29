@@ -364,8 +364,8 @@ func (b *clientBox) current() client.AgentClient {
 	return b.c
 }
 
-// sessionController is the chat's agent as something that can rename and stop
-// sessions, or the line saying why it can't do action.
+// sessionController is the chat's agent as something that can rename, file and
+// stop sessions, or the line saying why it can't do action.
 func (m FlagshipModel) sessionController(action string) (client.SessionController, string) {
 	c := m.chatClient.current()
 	if c == nil {
@@ -405,6 +405,43 @@ func (m FlagshipModel) renameSession(msg sessions.RenameMsg) (tea.Model, tea.Cmd
 			m.panelSay("Could not rename the session: " + err.Error())
 		} else {
 			m.panelSay(fmt.Sprintf("Renaming it to %q.", msg.Title))
+		}
+	}
+	return m, nil
+}
+
+// groupSession asks the chat's agent to file a session under a group, or take
+// it out of one. The list moves the row once the agent has written it.
+func (m FlagshipModel) groupSession(msg sessions.GroupMsg) (tea.Model, tea.Cmd) {
+	ctl, why := m.sessionController("group")
+	switch {
+	case ctl == nil:
+		m.panelSay(why)
+	default:
+		if err := ctl.GroupSession(msg.ID, msg.Group); err != nil {
+			m.panelSay("Could not group the session: " + err.Error())
+		} else if msg.Group == "" {
+			m.panelSay("Taking it out of its group.")
+		} else {
+			m.panelSay(fmt.Sprintf("Moving it to %q.", msg.Group))
+		}
+	}
+	return m, nil
+}
+
+// pinSession asks the chat's agent to pin or unpin a session.
+func (m FlagshipModel) pinSession(msg sessions.PinMsg) (tea.Model, tea.Cmd) {
+	ctl, why := m.sessionController("pin")
+	switch {
+	case ctl == nil:
+		m.panelSay(why)
+	default:
+		if err := ctl.PinSession(msg.ID, msg.Pinned); err != nil {
+			m.panelSay("Could not pin the session: " + err.Error())
+		} else if msg.Pinned {
+			m.panelSay("Pinning it to the top of the list.")
+		} else {
+			m.panelSay("Unpinning it.")
 		}
 	}
 	return m, nil

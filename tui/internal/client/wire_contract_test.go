@@ -138,6 +138,10 @@ func TestEveryControlLineTheClientWritesMatchesTheSharedFixture(t *testing.T) {
 			return c.RenameSession("abcdef01", "Compare CSV parsers")
 		},
 		"stop_session": func(c *SubprocessClient) error { return c.StopSession("abcdef01") },
+		"group_session": func(c *SubprocessClient) error {
+			return c.GroupSession("abcdef01", "Q3 planning")
+		},
+		"pin_session": func(c *SubprocessClient) error { return c.PinSession("abcdef01", true) },
 	}
 
 	for verb, spec := range f.Stdin.ControlVerbs {
@@ -182,6 +186,8 @@ func TestTheNativeAgentIsNeverSentSessionControl(t *testing.T) {
 	for name, err := range map[string]error{
 		"rename": c.RenameSession("abcdef01", "New title"),
 		"stop":   c.StopSession("abcdef01"),
+		"group":  c.GroupSession("abcdef01", "Q3 planning"),
+		"pin":    c.PinSession("abcdef01", true),
 	} {
 		if err == nil || !strings.Contains(err.Error(), "gaiacpp") {
 			t.Errorf("%s on the native agent returned %v", name, err)
@@ -196,9 +202,44 @@ func TestTheNativeAgentIsNeverSentSessionControl(t *testing.T) {
 	}
 }
 
+// The exact lines, value types included: the agent refuses a pinned that is
+// not a JSON boolean, and an empty group is how a session leaves its group.
+func TestGroupAndPinWriteExactlyTheLinesTheAgentReads(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		send func(*SubprocessClient) error
+		want string
+	}{
+		{"group", func(c *SubprocessClient) error { return c.GroupSession("abcdef01", "خطة الربع") },
+			`{"gaia_control":"group_session","group":"خطة الربع","session_id":"abcdef01"}`},
+		{"ungroup", func(c *SubprocessClient) error { return c.GroupSession("abcdef01", "") },
+			`{"gaia_control":"group_session","group":"","session_id":"abcdef01"}`},
+		{"pin", func(c *SubprocessClient) error { return c.PinSession("abcdef01", true) },
+			`{"gaia_control":"pin_session","pinned":true,"session_id":"abcdef01"}`},
+		{"unpin", func(c *SubprocessClient) error { return c.PinSession("abcdef01", false) },
+			`{"gaia_control":"pin_session","pinned":false,"session_id":"abcdef01"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, stdin := startedWithRecorder()
+			if err := tc.send(c); err != nil {
+				t.Fatal(err)
+			}
+			if got := stdin.String(); got != tc.want+"\n" {
+				t.Fatalf("wrote %q, want %q and a newline", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSessionControlWithNoAgentRunningIsAnError(t *testing.T) {
 	c := NewSubprocessClient("agent", nil, false)
 	if err := c.StopSession("abcdef01"); err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Fatalf("stop with no agent returned %v", err)
+	}
+	if err := c.GroupSession("abcdef01", "Work"); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("group with no agent returned %v", err)
+	}
+	if err := c.PinSession("abcdef01", true); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("pin with no agent returned %v", err)
 	}
 }

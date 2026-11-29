@@ -93,6 +93,7 @@ from gaia.agents.base.model_switch import (  # noqa: F401
     is_claude_model,
     switch_concrete_model,
 )
+from gaia.agents.tools.session_tools import checked_group
 from gaia.llm.inference_location import resolve_inference_location
 from gaia.llm.lemonade_client import (
     LemonadeClient,
@@ -224,6 +225,8 @@ def _clear_from_host(
 #: running turn of a session this one started. Both need ``SessionControls``.
 CONTROL_RENAME_SESSION = "rename_session"
 CONTROL_STOP_SESSION = "stop_session"
+CONTROL_GROUP_SESSION = "group_session"
+CONTROL_PIN_SESSION = "pin_session"
 
 
 class SessionControls:
@@ -243,6 +246,20 @@ class SessionControls:
         else:
             session_index.rename_session(
                 self._index.meta_path.parent, session_id, title
+            )
+
+    def file(self, session_id: str, **changes: Any) -> None:
+        """Set the group or the pin of a listed session."""
+        from gaiapy import session_index
+
+        if self._index is None:
+            raise RuntimeError("this session keeps no listing to file sessions in")
+        if session_id == self._index.session_id:
+            # Through the index's own lock: a turn may be saving its status now.
+            self._index.file(**changes)
+        else:
+            session_index.file_session(
+                self._index.meta_path.parent, session_id, **changes
             )
 
     def stop(self, session_id: str) -> None:
@@ -605,12 +622,25 @@ def apply_control(
             decision = DECISION_DENY
         confirm_id = message.get("confirm_id")
         state.resolve(decision, str(confirm_id) if confirm_id else None)
-    elif verb in (CONTROL_RENAME_SESSION, CONTROL_STOP_SESSION):
+    elif verb in (
+        CONTROL_RENAME_SESSION,
+        CONTROL_STOP_SESSION,
+        CONTROL_GROUP_SESSION,
+        CONTROL_PIN_SESSION,
+    ):
         if sessions is None:
             raise RuntimeError(f"{verb} needs a session listing; this launch has none")
         session_id = str(message.get("session_id") or "")
         if verb == CONTROL_RENAME_SESSION:
             sessions.rename(session_id, str(message.get("title") or ""))
+        elif verb == CONTROL_GROUP_SESSION:
+            if not isinstance(message.get("group"), str):
+                raise ValueError(f'{verb} needs "group": a name, or "" for none')
+            sessions.file(session_id, group=checked_group(message["group"]))
+        elif verb == CONTROL_PIN_SESSION:
+            if not isinstance(message.get("pinned"), bool):
+                raise ValueError(f'{verb} needs "pinned": true or false')
+            sessions.file(session_id, pinned=message["pinned"])
         else:
             sessions.stop(session_id)
     else:

@@ -523,6 +523,12 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessions.RenameMsg:
 		return m.renameSession(msg)
 
+	case sessions.GroupMsg:
+		return m.groupSession(msg)
+
+	case sessions.PinMsg:
+		return m.pinSession(msg)
+
 	case sessions.StopChildMsg:
 		return m.stopChild(msg)
 

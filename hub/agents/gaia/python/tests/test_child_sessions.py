@@ -500,3 +500,57 @@ def test_sessions_from_an_earlier_run_are_still_listed_and_readable(
         later.report("bbbbbbbb00000002")
     with pytest.raises(SessionHostError, match="not a session you started"):
         later.stop("bbbbbbbb00000002")
+
+
+# ── Filing the user's chats ──────────────────────────────────────────────
+
+
+def _listed(history, session_id, kind="chat", parent="", title="T"):
+    session_index.create_listing(history, session_id, kind, parent, title)
+
+
+def test_the_host_lists_chats_beside_it_without_automated_runs(host, history):
+    _listed(history, PARENT, title="Main")
+    _listed(history, "bbbbbbbb00000002", title="Taxes")
+    _listed(history, "cccccccc00000003", kind="eval", title="Eval: x")
+    _listed(history, "dddddddd00000004", parent=PARENT, title="Kid")
+    session_index.file_session(history, "bbbbbbbb00000002", group="Money", pinned=True)
+
+    rows = {r["id"]: r for r in host.chats()}
+
+    assert set(rows) == {PARENT, "bbbbbbbb00000002", "dddddddd00000004"}
+    assert rows[PARENT]["current"] is True
+    assert rows["bbbbbbbb00000002"] == {
+        "id": "bbbbbbbb00000002",
+        "title": "Taxes",
+        "group": "Money",
+        "pinned": True,
+        "state": "done",
+        "current": False,
+        "started_by": None,
+    }
+    assert rows["dddddddd00000004"]["started_by"] == PARENT
+
+
+def test_the_host_files_pins_and_renames_listed_chats_on_disk(host, history):
+    _listed(history, PARENT, title="Main")
+    _listed(history, "bbbbbbbb00000002", title="Taxes")
+    _listed(history, "cccccccc00000003", kind="eval", title="Eval: x")
+
+    host.set_group("bbbbbbbb00000002", "Money")
+    host.set_pinned(PARENT, True)
+    host.rename_chat(PARENT, "Japan trip")
+    host.set_group("bbbbbbbb00000002", None)
+
+    taxes = session_index.read_meta(history, "bbbbbbbb00000002")
+    main = session_index.read_meta(history, PARENT)
+    assert taxes["group"] == "" and taxes["pinned"] is False
+    assert main["pinned"] is True and main["title"] == "Japan trip"
+    for call in (
+        lambda: host.set_pinned("cccccccc00000003", True),
+        lambda: host.rename_chat("cccccccc00000003", "Seen"),
+        lambda: host.set_group("eeeeeeee00000005", "X"),
+    ):
+        with pytest.raises(SessionHostError):
+            call()
+    assert session_index.read_meta(history, "cccccccc00000003")["title"] == "Eval: x"

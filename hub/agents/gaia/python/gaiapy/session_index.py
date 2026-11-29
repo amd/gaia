@@ -187,6 +187,9 @@ class SessionIndex:
             "parent": parent,
             # A title that was given, not taken from the first question.
             "title_custom": bool(title_from(title)),
+            # Where the session list files it; set by file_session, never here.
+            "group": "",
+            "pinned": False,
         }
         self._query = ""
         self._in_turn = False
@@ -207,6 +210,8 @@ class SessionIndex:
                 "turns",
                 "parent",
                 "title_custom",
+                "group",
+                "pinned",
             ):
                 if key in saved:
                     self._meta[key] = saved[key]
@@ -220,11 +225,14 @@ class SessionIndex:
             return dict(self._meta)
 
     def _save(self, pid: Optional[int] = None, **changes: Any) -> None:
-        if "title" not in changes:
-            # Another process may have renamed this session since the last save.
-            saved = read_meta(self.meta_path.parent, self.session_id)
-            if saved and saved.get("title_custom"):
+        # Another process may have renamed or filed this session since the last save.
+        saved = read_meta(self.meta_path.parent, self.session_id)
+        if saved:
+            if "title" not in changes and saved.get("title_custom"):
                 self._meta.update(title=saved.get("title", ""), title_custom=True)
+            self._meta.update(
+                group=str(saved.get("group") or ""), pinned=bool(saved.get("pinned"))
+            )
         self._meta.update(
             changes, updated_at=time.time(), pid=os.getpid() if pid is None else pid
         )
@@ -286,6 +294,24 @@ class SessionIndex:
         """Give this session a title that later questions never replace."""
         with self._lock:
             self._save(title=_given_title(title), title_custom=True)
+
+    def file(
+        self, *, group: Optional[str] = None, pinned: Optional[bool] = None
+    ) -> None:
+        """Set this session's group or pin; ``None`` leaves that one as it is.
+
+        ``updated_at`` stays, so the session keeps its place in the list. A
+        session with no turn yet has no listing: the next save carries it.
+        """
+        with self._lock:
+            if group is not None:
+                self._meta["group"] = " ".join(str(group).split())
+            if pinned is not None:
+                self._meta["pinned"] = bool(pinned)
+            if self.meta_path.exists():
+                _write_private(
+                    self.meta_path, json.dumps(self._meta, ensure_ascii=False)
+                )
 
     def closed(self) -> None:
         """The process is exiting: give the session up.
@@ -354,6 +380,8 @@ def create_listing(
         "turns": 0,
         "parent": parent,
         "title_custom": True,
+        "group": "",
+        "pinned": False,
     }
     Path(directory).mkdir(parents=True, exist_ok=True)
     _write_private(
@@ -374,6 +402,40 @@ def rename_session(directory: Path, session_id: str, title: str) -> None:
     if meta is None:
         raise ValueError(f"no session {session_id} is listed in {directory}")
     meta.update(title=cleaned, title_custom=True, updated_at=time.time())
+    _write_private(
+        Path(directory) / f"{session_id}.json", json.dumps(meta, ensure_ascii=False)
+    )
+
+
+def file_session(
+    directory: Path,
+    session_id: str,
+    *,
+    group: Optional[str] = None,
+    pinned: Optional[bool] = None,
+) -> None:
+    """Set the group or the pin of a session listed in *directory*.
+
+    ``None`` leaves that one as it is; an empty *group* takes the session out
+    of its group. ``updated_at`` is left alone, so the session keeps its place.
+
+    Raises:
+        ValueError: no such session is listed, or it was started by another.
+    """
+    if not _ID_RE.match(session_id or ""):
+        raise ValueError(f"{session_id!r} is not a session id")
+    meta = read_meta(directory, session_id)
+    if meta is None:
+        raise ValueError(f"no session {session_id} is listed in {directory}")
+    if meta.get("parent"):
+        raise ValueError(
+            f"session {session_id} was started by another session and is listed "
+            "under it; file the session that started it instead"
+        )
+    if group is not None:
+        meta["group"] = " ".join(str(group).split())
+    if pinned is not None:
+        meta["pinned"] = bool(pinned)
     _write_private(
         Path(directory) / f"{session_id}.json", json.dumps(meta, ensure_ascii=False)
     )

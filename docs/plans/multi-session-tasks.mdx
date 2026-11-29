@@ -81,8 +81,7 @@ One mixin, `SessionToolsMixin` (`sessions` in `KNOWN_TOOLS`,
 | `stop_session(session)` | Stops its running turn. The transcript stays. |
 
 `session` is the id `start_session` returned, or the session's exact title.
-`rename_session` also takes `"this"`, or any listed chat, where the host files chats
-(section 10).
+`rename_session` also takes `"this"`, or any listed chat (section 10).
 
 The tools talk to a **session host**, the one thing each app implements:
 
@@ -226,8 +225,9 @@ With *reduce motion* on, none of it moves; the dots and labels carry the state.
 - A group is only a name on its chats. Renaming it renames it on all of them, and a
   group with no chats is gone.
 
-**GAIA can do the filing.** Where the host can file chats (the Agent UI), the mixin adds
-three tools, part of the same `sessions` feature:
+**GAIA can do the filing.** Both hosts can file chats, so the mixin adds three tools in
+both apps, part of the same `sessions` feature (a host that could not would get none of
+the three):
 
 | Tool | What it does |
 |---|---|
@@ -246,8 +246,13 @@ can't file or rename a private chat other than the one it is running in.
 
 Every session in `GET /api/sessions` carries `group`.
 
-The TUI has no groups or pins in v1: its `/sessions` list is by recency, with started
-sessions nested, and its agent doesn't get the three filing tools.
+**The TUI** keeps the group and the pin in each session's index file (`group`,
+`pinned`). `/sessions` lists *Pinned* first, then each group by name, then the rest;
+`p` pins or unpins the selected session and `g` asks for its group. Its agent takes two
+more control messages on stdin, `group_session` and `pin_session`. The TUI has no
+private chats, so there `list_chats` leaves out only eval and scheduled runs. It doesn't
+fold groups, rename a group in one step, or show the title sweep: its list already marks
+a working session with its state.
 
 ## 11. Out of scope for v1
 
@@ -260,7 +265,7 @@ sessions nested, and its agent doesn't get the three filing tools.
 - Waking an idle parent in the TUI.
 - Children on a schedule, and children that outlive a TUI parent's process: closing the
   parent's chat stops its running children. Their transcripts stay and reopen.
-- Groups and pins in the TUI, groups inside groups, and a manual order for groups or
-  for the chats in one.
+- Groups inside groups, and a manual order for groups or for the chats in one. In the
+  TUI, folding a group and renaming one in a single step.
 - Sharing a child's context window, memory or documents with the parent. A brief is
   the only thing a child starts with.

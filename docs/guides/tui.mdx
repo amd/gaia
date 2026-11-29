@@ -1164,6 +1164,12 @@ under `~/.gaia/tui/history/`. When the agent is an installed binary that runs
 through the background service instead, it doesn't keep them yet: `/sessions`
 and `--resume` say so rather than showing an empty list. `gaiacpp`, the Fast and light agent, doesn't keep sessions yet either: `--resume` with it stops and names Full-featured to use instead, and so does `/sessions`.
 
+To keep the list in order, press `p` on a session to pin it under **Pinned** at
+the top, and `p` again to unpin it. Press `g` to type a group name of up to 40
+characters: the session moves under that name, groups are listed by name after
+the pinned sessions, and an empty name takes it out of its group. A session GAIA
+started stays with the session that started it, so pin or group that one instead.
+
 ### Sessions GAIA starts
 
 On a model in the full tier, GAIA can start other sessions for side tasks and

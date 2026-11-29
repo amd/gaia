@@ -3,8 +3,9 @@
 
 // Package sessions is the /sessions panel: past and open sessions with their
 // title, age and status, sessions waiting on the user first, each session
-// another one started listed under it. Picking, renaming or stopping one asks
-// the host to do it; this package never launches or signals anything itself.
+// another one started listed under it, pinned sessions and groups ahead of the
+// rest. Picking, renaming, filing or stopping one asks the host to do it; this
+// package never launches or signals anything itself.
 package sessions
 
 import (
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -35,6 +37,16 @@ type StopAndSwitchMsg struct{ Session sessionstore.Session }
 
 // RenameMsg asks the host to give session ID the title Title.
 type RenameMsg struct{ ID, Title string }
+
+// GroupMsg asks the host to file session ID under Group; an empty Group takes
+// it out of the one it is in.
+type GroupMsg struct{ ID, Group string }
+
+// PinMsg asks the host to pin session ID to the top of the list, or unpin it.
+type PinMsg struct {
+	ID     string
+	Pinned bool
+}
 
 // StopChildMsg asks the host to stop the running turn of session ID, one the
 // session on screen started.
@@ -66,9 +78,11 @@ type Model struct {
 	held     sessionstore.Held
 	now      func() time.Time
 
-	// listing.Sessions is in tree order; depth is each row's nesting.
+	// listing.Sessions is in tree order; depth is each row's nesting and
+	// section the heading it is listed under.
 	listing  sessionstore.Listing
 	depth    []int
+	section  []sessionstore.Section
 	loadErr  string
 	loading  bool
 	gen      int
@@ -83,8 +97,10 @@ type Model struct {
 	// opening is one being stopped so it can be opened.
 	stopChild *sessionstore.Session
 	opening   *sessionstore.Session
-	// renaming is the id of the session whose title is being typed.
+	// renaming is the id of the session whose title is being typed; grouping
+	// the one whose group name is.
 	renaming string
+	grouping string
 	input    textinput.Model
 	// notice is the answer to the last key that could not do what it asks.
 	notice string
@@ -137,6 +153,9 @@ func (m Model) Notice() string { return m.notice }
 
 // Renaming reports whether a title is being typed.
 func (m Model) Renaming() bool { return m.renaming != "" }
+
+// Grouping reports whether a group name is being typed.
+func (m Model) Grouping() bool { return m.grouping != "" }
 
 // New lists the sessions in dir. current is the id of the session on screen
 // (marked, and never offered as somewhere to go); allKinds also lists eval
@@ -196,9 +215,10 @@ func (m Model) setListing(l sessionstore.Listing) Model {
 	rows := sessionstore.Tree(l.Sessions)
 	m.listing = sessionstore.Listing{Problems: l.Problems, Sessions: make([]sessionstore.Session, len(rows))}
 	m.depth = make([]int, len(rows))
+	m.section = make([]sessionstore.Section, len(rows))
 	found := false
 	for i, r := range rows {
-		m.listing.Sessions[i], m.depth[i] = r.Session, r.Depth
+		m.listing.Sessions[i], m.depth[i], m.section[i] = r.Session, r.Depth, r.Section
 		if had && r.ID == keep.ID {
 			m.selected, found = i, true
 		}
@@ -255,6 +275,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.answerOpening(v)
 		case m.renaming != "":
 			return m.typeTitle(v)
+		case m.grouping != "":
+			return m.typeGroup(v)
 		}
 		m.notice = ""
 		n := len(m.listing.Sessions)
@@ -281,6 +303,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if s, ok := m.selectedSession(); ok && !m.loading {
 				return m.startRename(s), nil
 			}
+		case "p":
+			if s, ok := m.selectedSession(); ok && !m.loading {
+				if s.Parent != "" {
+					m.notice = filedWithParent
+					return m, nil
+				}
+				return m, func() tea.Msg { return PinMsg{ID: s.ID, Pinned: !s.Pinned} }
+			}
+		case "g":
+			if s, ok := m.selectedSession(); ok && !m.loading {
+				if s.Parent != "" {
+					m.notice = filedWithParent
+					return m, nil
+				}
+				m.grouping, m.input = s.ID, lineInput(s.Group)
+			}
 		case "x":
 			if s, ok := m.selectedSession(); ok && !m.loading {
 				return m.stopSelected(s)
@@ -296,16 +334,48 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) startRename(s sessionstore.Session) Model {
+const filedWithParent = "A started session is filed with the session that started it. Pin or group that one instead."
+
+func lineInput(value string) textinput.Model {
 	in := textinput.New()
 	in.Prompt = ""
 	in.CharLimit = 200
 	in.Cursor.SetMode(cursor.CursorStatic)
-	in.SetValue(s.Title)
+	in.SetValue(value)
 	in.CursorEnd()
 	in.Focus()
-	m.renaming, m.input = s.ID, in
+	return in
+}
+
+func (m Model) startRename(s sessionstore.Session) Model {
+	m.renaming, m.input = s.ID, lineInput(s.Title)
 	return m
+}
+
+// typeGroup is the group-name input: Enter saves, an empty name takes the
+// session out of its group, Esc leaves it where it was.
+func (m Model) typeGroup(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "ctrl+c":
+		return m, tea.Quit
+	case "esc":
+		m.grouping, m.notice = "", ""
+		return m, nil
+	case "enter":
+		group := strings.Join(strings.Fields(m.input.Value()), " ")
+		if n := utf8.RuneCountInString(group); n > sessionstore.MaxGroupName {
+			m.notice = fmt.Sprintf("A group name can be at most %d characters, and this one is %d. Shorten it, or press Esc to cancel.",
+				sessionstore.MaxGroupName, n)
+			return m, nil
+		}
+		id := m.grouping
+		m.grouping, m.notice = "", ""
+		return m, func() tea.Msg { return GroupMsg{ID: id, Group: group} }
+	}
+	m.notice = ""
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(k)
+	return m, cmd
 }
 
 // typeTitle is the title input: Enter saves, Esc leaves the title as it was.
@@ -433,6 +503,10 @@ func (m Model) note(s sessionstore.Session) string {
 	if m.allKinds && s.Kind != sessionstore.KindChat {
 		parts = append(parts, s.Kind)
 	}
+	// A pinned session is listed under Pinned, so its group is named here.
+	if s.Parent == "" && s.Pinned && s.Group != "" {
+		parts = append(parts, s.Group)
+	}
 	return strings.Join(parts, " · ")
 }
 
@@ -469,22 +543,28 @@ func (m Model) rowLines(i int, s sessionstore.Session, w int) []string {
 		t := ansi.Truncate(title, max(room, 8), "…")
 		pad := max(1, w-2-(2+statusWidth)-2-ansi.StringWidth(t)-ansi.StringWidth(age))
 		row := []string{marker + head + "  " + titleStyle.Render(t) + strings.Repeat(" ", pad) + dim.Render(age)}
-		return append(row, m.titleInput(s, 2+2+statusWidth+2+ansi.StringWidth(branch), w)...)
+		return append(row, m.inputLine(s, 2+2+statusWidth+2+ansi.StringWidth(branch), w)...)
 	}
 	in := strings.Repeat(" ", ansi.StringWidth(branch))
 	row := []string{
 		marker + titleStyle.Render(ansi.Truncate(title, max(w-2, 4), "…")),
 		"  " + in + status.Render(glyph+" "+label) + dim.Render(ansi.Truncate(" · "+age, max(w-4-len(in)-len(label), 1), "…")),
 	}
-	return append(row, m.titleInput(s, 2+len(in), w)...)
+	return append(row, m.inputLine(s, 2+len(in), w)...)
 }
 
-// titleInput is the line the new title is typed on, under the row it renames.
-func (m Model) titleInput(s sessionstore.Session, indent, w int) []string {
-	if m.renaming != s.ID {
+// inputLine is the line a new title or group name is typed on, under the row
+// it is for.
+func (m Model) inputLine(s sessionstore.Session, indent, w int) []string {
+	var label string
+	switch s.ID {
+	case m.renaming:
+		label = "New title: "
+	case m.grouping:
+		label = "Group: "
+	default:
 		return nil
 	}
-	const label = "New title: "
 	in := m.input
 	in.Width = max(4, w-indent-len(label)-1)
 	return []string{strings.Repeat(" ", indent) + label + in.View()}
@@ -528,11 +608,19 @@ func (m Model) View() string {
 		lines = append(lines, "No sessions yet. Each conversation you have is kept here to reopen.")
 	default:
 		rows := make([][]string, n)
+		heads := m.headings(w)
 		for i, s := range m.listing.Sessions {
 			rows[i] = m.rowLines(i, s, w)
+			if heads != nil {
+				rows[i] = append(heads[i], rows[i]...)
+			}
 		}
 		// Keep the selection on screen: grow a window around it.
 		avail := max(1, m.height-9-len(m.listing.Problems))
+		if heads != nil {
+			// The first row shown may need its section's heading put back.
+			avail = max(1, avail-1)
+		}
 		start, end := m.selected, m.selected+1
 		used := len(rows[m.selected])
 		for start > 0 && used+len(rows[start-1]) <= avail {
@@ -542,6 +630,9 @@ func (m Model) View() string {
 		for end < n && used+len(rows[end]) <= avail {
 			used += len(rows[end])
 			end++
+		}
+		if heads != nil {
+			rows[start] = append([]string{m.heading(start, w)}, m.rowLines(start, m.listing.Sessions[start], w)...)
 		}
 		for _, r := range rows[start:end] {
 			lines = append(lines, r...)
@@ -555,18 +646,18 @@ func (m Model) View() string {
 		lines = append(lines, "", lipgloss.NewStyle().Foreground(theme.Warning).Render(m.notice))
 	}
 
-	hint := "↑/↓ choose · enter reopen · n rename · x stop · a all kinds · r refresh · esc close"
-	if w < 84 {
-		hint = "↑/↓ · enter reopen · n rename · x stop · a all · esc"
+	hint := listHints[len(listHints)-1]
+	for _, h := range listHints {
+		if ansi.StringWidth(h) <= w {
+			hint = h
+			break
+		}
 	}
-	if w < 52 {
-		hint = "↑/↓ · enter · n name · x stop · esc"
-	}
-	if w < 35 {
-		hint = "↑/↓ · enter · esc"
-	}
-	if m.renaming != "" {
+	switch {
+	case m.renaming != "":
 		hint = "enter save · esc cancel"
+	case m.grouping != "":
+		hint = "enter save · empty removes it from its group · esc cancel"
 	}
 	var wrapped []string
 	for _, line := range lines {
@@ -574,6 +665,51 @@ func (m Model) View() string {
 	}
 	wrapped = append(wrapped, "", dim.Render(ansi.Truncate(hint, w, "…")))
 	return lipgloss.NewStyle().Padding(1, 2).Render(strings.Join(wrapped, "\n"))
+}
+
+// listHints are the key hints under the list, longest first; the first that
+// fits is shown.
+var listHints = []string{
+	"↑/↓ · enter reopen · n rename · p pin · g group · x stop · a all kinds · r refresh · esc close",
+	"↑/↓ · enter reopen · n rename · p pin · g group · x stop · a all · esc",
+	"↑/↓ · enter · n name · p pin · g group · x stop · esc",
+	"↑/↓ · enter · n name · x stop · esc",
+	"↑/↓ · enter · esc",
+}
+
+// headings is the lines drawn above each row: a section's name above its
+// first row, after a blank line unless it opens the list. Nil when nothing is
+// pinned or grouped, and the list has no sections to name.
+func (m Model) headings(w int) [][]string {
+	filed := false
+	for _, sec := range m.section {
+		filed = filed || sec.Filed()
+	}
+	if !filed {
+		return nil
+	}
+	out := make([][]string, len(m.section))
+	for i, sec := range m.section {
+		switch {
+		case i == 0:
+			out[i] = []string{m.heading(i, w)}
+		case sec != m.section[i-1]:
+			out[i] = []string{"", m.heading(i, w)}
+		}
+	}
+	return out
+}
+
+// heading names the section row i is in.
+func (m Model) heading(i, w int) string {
+	name := "Other sessions"
+	switch sec := m.section[i]; {
+	case sec.Pinned:
+		name = "Pinned"
+	case sec.Group != "":
+		name = sec.Group
+	}
+	return lipgloss.NewStyle().Bold(true).Foreground(theme.Dim).Render(ansi.Truncate(name, w, "…"))
 }
 
 // question draws a prompt in place of the list.
