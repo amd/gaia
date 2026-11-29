@@ -264,3 +264,25 @@ def test_session_tools_need_a_host_and_a_full_tier_model():
         assert not sessions & set(gemma._tools_registry)
     with _agent(LARGE_DEFAULT_MODEL_NAME) as hostless:
         assert not sessions & set(hostless._tools_registry)
+
+
+@pytest.mark.parametrize("dynamic_tools", [False, True])
+def test_a_compact_model_reads_the_same_prompt_and_tools_with_a_session_host(
+    dynamic_tools,
+):
+    """The eval baseline is a compact model: an app's session host must not move it."""
+
+    class _FilingHost:
+        noun = "chat"
+
+        def chats(self):
+            return []
+
+    with _agent(DEFAULT_MODEL_NAME, dynamic_tools) as without:
+        prompt, tools = without._compose_system_prompt(), set(without._tools_registry)
+    with _agent(
+        DEFAULT_MODEL_NAME, dynamic_tools, session_host=_FilingHost()
+    ) as with_host:
+        assert with_host._compose_system_prompt() == prompt
+        assert set(with_host._tools_registry) == tools
+        assert "Side chats" not in prompt
