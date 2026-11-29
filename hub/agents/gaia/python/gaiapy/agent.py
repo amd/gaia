@@ -75,6 +75,7 @@ from gaiapy.research import (
 )
 
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest
+from gaia.agents.base.grounding import LOOK
 from gaia.agents.base.history import context_window
 from gaia.agents.base.project_map import ProjectMapMixin, is_code_repository
 from gaia.agents.base.skill_catalog import catalog_env_override
@@ -155,7 +156,7 @@ CODING_SKILL = "coding"
 
 #: Work that belongs to the coding agent, and what stays here.
 _CODING_HANDOFF = """**CODING WORK**
-{coding} is GAIA's coding agent. You are the general assistant: you have no code search and are not set up for work on a software project. When the user asks for that (fix a bug or add a feature in a codebase, refactor, review or explain a repository, make a test suite pass), do not start it. Say in one or two sentences that {coding} is GAIA's coding agent, and {how}
+{coding} is GAIA's coding agent. You are the general assistant: you have no code search and are not set up for work on a software project. When the user asks for that (fix a bug or add a feature in a codebase, refactor, review or explain a repository, make a test suite pass), do not start it and do not open the project's files. Say in two or three sentences that {coding} is GAIA's coding agent, and {how}
 A small self-contained job is still yours: one script, one config file, a snippet in the chat, a calculation in Python. Do it with your own tools and do not mention {coding}."""
 
 #: How the user reaches the coding agent, by the front-end this agent serves.
@@ -725,6 +726,19 @@ class GaiaAgent(
         if not self._profile_registers_tools():
             return ""
         return coding_handoff_prompt(getattr(self.config, "surface", None))
+
+    def _answer_declines_the_work(self, answer: Optional[str]) -> bool:
+        """A hand-off reply: coding is handed off, no tool ran, it names the coding agent."""
+        if not coding_handed_off() or getattr(self, "_turn_tool_executions", None):
+            return False
+        return CODING_HARNESS in (answer or "")
+
+    def _grounding_findings(self, answer, query, history) -> list:
+        """A hand-off reply names files it was told not to open; that is no gap."""
+        findings = super()._grounding_findings(answer, query, history)
+        if findings and self._answer_declines_the_work(answer):
+            return [f for f in findings if f.gate != LOOK]
+        return findings
 
     @property
     def _always_on_skill_names(self):

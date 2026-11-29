@@ -263,3 +263,63 @@ def test_auto_index_starts_nothing_without_code_search(monkeypatch, repo, make_a
     )
     agent._maybe_start_background_index(agent.materialize_project_map())
     assert getattr(agent, "_project_map_index_state", "idle") == "idle"
+
+
+HAND_OFF_REPLY = (
+    "Fixing a failing test in a repository is work for gaiacode, GAIA's coding "
+    "agent. Switch to it under Settings > Agent & model."
+)
+FIX_REQUEST = "The test in tests/test_calc.py fails. Fix the bug."
+
+
+@pytest.fixture
+def repo_with_test(repo):
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_calc.py").write_text("def test(): pass", encoding="utf-8")
+    return repo
+
+
+def _look_notes(agent, answer, executions=()):
+    agent._turn_tool_executions = list(executions)
+    agent._original_user_input = FIX_REQUEST
+    return [f.note for f in agent._grounding_findings(answer, FIX_REQUEST, "")]
+
+
+def test_a_hand_off_reply_is_not_sent_back_to_read_the_file(
+    monkeypatch, repo_with_test, make_agent
+):
+    """The shared check asks for a named file to be read; a hand-off must not."""
+    monkeypatch.chdir(repo_with_test)
+    _hand_off(monkeypatch, True)
+    agent = make_agent()
+    assert _look_notes(agent, HAND_OFF_REPLY) == []
+    # A reply that is not the hand-off is still held to it.
+    assert _look_notes(agent, "The bug is an off-by-one in calc.py.") != []
+
+
+def test_the_read_check_is_untouched_while_this_agent_codes(
+    monkeypatch, repo_with_test, make_agent
+):
+    monkeypatch.chdir(repo_with_test)
+    _set_state(monkeypatch, BETA)
+    assert _look_notes(make_agent(), HAND_OFF_REPLY) != []
+
+
+def test_only_a_hand_off_reply_declines_the_work(monkeypatch, make_agent):
+    """The loop's look-first re-prompt asks this before sending an answer back."""
+    _set_state(monkeypatch, BETA)
+    assert make_agent()._answer_declines_the_work(HAND_OFF_REPLY) is False
+    _hand_off(monkeypatch, True)
+    agent = make_agent()
+    assert agent._answer_declines_the_work(HAND_OFF_REPLY) is True
+    assert agent._answer_declines_the_work("The bug is in calc.py.") is False
+    assert agent._answer_declines_the_work(None) is False
+    # Once a tool ran, the answer is about what it found, not a hand-off.
+    agent._turn_tool_executions = [{"tool": "read_file"}]
+    assert agent._answer_declines_the_work(HAND_OFF_REPLY) is False
+
+
+def test_the_base_agent_never_skips_the_look_first_check():
+    from gaia.agents.base.agent import Agent
+
+    assert Agent._answer_declines_the_work(object(), "gaiacode") is False

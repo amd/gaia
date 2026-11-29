@@ -12752,6 +12752,14 @@ Do NOT wrap conversational replies in JSON.
         """
         return getattr(self, "_original_user_input", None) or query or ""
 
+    def _answer_declines_the_work(self, answer: Optional[str]) -> bool:
+        """Whether *answer* turns the request down instead of answering it.
+
+        Such an answer says nothing about the files the request names, so it is
+        not sent back to read them. Default: no answer does.
+        """
+        return False
+
     def _grounding_findings(
         self, answer: Optional[str], query: str, history: str
     ) -> list:
@@ -16695,6 +16703,7 @@ Do NOT wrap conversational replies in JSON.
                     and not self._turn_tool_executions
                     and steps_taken < steps_limit - 1
                     and any(name in self._tools_registry for name in _LOOK_TOOLS)
+                    and not self._answer_declines_the_work(answer_candidate)
                 ):
                     unlooked = named_workspace_paths(
                         getattr(self, "_original_user_input", None) or user_input,
