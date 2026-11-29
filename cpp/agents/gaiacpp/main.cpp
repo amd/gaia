@@ -753,6 +753,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.embeddingModel = settings.embeddingModel;
     o.skillHints = skillHintsWanted(settings.cfg.baseUrl == kFireworksUrl);
     o.skillToolHost = true;  // GAIA_SKILL_HOST=0 turns it off
+    o.desktopTools = true;
     o.transcribeModel = settings.transcribeModel;
     o.audioBaseUrl = settings.audioBaseUrl;
     o.imageModel = settings.imageModel;

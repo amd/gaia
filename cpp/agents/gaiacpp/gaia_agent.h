@@ -69,6 +69,7 @@ public:
         std::string audioBaseUrl;    // empty = the agent's endpoint
         std::string imageModel;      // empty = no generate_image
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
+        bool desktopTools = false;   // clipboard, a desktop notification, the list of open apps
         // The shell this agent's commands run in; unset = one per process.
         std::shared_ptr<ShellSession> shell;
         // Read on every call, so a chat can flip them mid-turn. Unset = on.

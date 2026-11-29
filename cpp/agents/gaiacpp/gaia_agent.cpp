@@ -31,6 +31,7 @@
 #include "wait_tool.h"
 #include "document_extras.h"
 #include "card_tools.h"
+#include "desktop_tools.h"
 #include "skill_grants.h"
 #include "skill_tool_host.h"
 #include "gaia/mcp_client.h"
@@ -766,6 +767,9 @@ void GaiaAgent::registerTools() {
         }
         if (ws) m.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
         MediaTools::registerAll(toolRegistry(), std::move(m));
+        if (options_.desktopTools) {
+            for (ToolInfo& tool : desktopTools()) toolRegistry().registerTool(std::move(tool));
+        }
         if (options_.screenshots) {
             toolRegistry().registerTool(MediaTools::screenshotTool(
                 ws ? std::function<std::string(const std::string&)>(

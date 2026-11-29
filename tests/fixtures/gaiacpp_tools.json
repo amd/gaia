@@ -38,10 +38,13 @@
     "list_mcp_resources",
     "list_skills",
     "list_tables",
+    "list_windows",
     "load_skill",
+    "notify_desktop",
     "query_data",
     "query_documents",
     "rag_status",
+    "read_clipboard",
     "read_mcp_resource",
     "read_tool_output",
     "recall",
@@ -57,7 +60,8 @@
     "take_screenshot",
     "transcribe_audio",
     "update_memory",
-    "web_fetch"
+    "web_fetch",
+    "write_clipboard"
   ],
   "gated": [
     "bash_execute",
@@ -67,9 +71,11 @@
     "forget",
     "generate_image",
     "install_skill",
+    "read_clipboard",
     "remove_skill",
     "run_python",
     "take_screenshot",
-    "web_fetch"
+    "web_fetch",
+    "write_clipboard"
   ]
 }

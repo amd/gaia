@@ -426,6 +426,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/skill_suggester.cpp
         agents/gaiacpp/card_tools.cpp
         agents/gaiacpp/skill_tool_host.cpp
+        agents/gaiacpp/desktop_tools.cpp
         agents/gaiacpp/document_extras.cpp
         agents/gaiacpp/session_files.cpp
     )
@@ -541,6 +542,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_suggester.cpp
         tests/test_card_tools.cpp
         tests/test_skill_tool_host.cpp
+        tests/test_desktop_tools.cpp
         tests/test_document_extras.cpp
         tests/test_session_files.cpp
         tests/test_media_tools.cpp
@@ -557,6 +559,7 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/skill_suggester.cpp
         agents/gaiacpp/card_tools.cpp
         agents/gaiacpp/skill_tool_host.cpp
+        agents/gaiacpp/desktop_tools.cpp
         agents/gaiacpp/document_extras.cpp
         agents/gaiacpp/session_files.cpp
         tests/test_console.cpp

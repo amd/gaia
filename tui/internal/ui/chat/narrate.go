@@ -77,6 +77,10 @@ var toolPhrases = map[string]toolPhrase{
 	"drop_table":         {With: "Deleting the %s table", Without: "Deleting a table", Arg: "table_name"},
 	"request_user_input": {Without: "Asking you a question"},
 	"sleep":              {Without: "Waiting"},
+	"read_clipboard":     {Without: "Reading your clipboard"},
+	"write_clipboard":    {Without: "Copying to your clipboard"},
+	"notify_desktop":     {With: "Sending a notification: %s", Without: "Sending a notification", Arg: "title"},
+	"list_windows":       {Without: "Listing open apps"},
 
 	// Cards from the guides and calculators skills
 	"guides_show_recipe":               {With: "Showing recipe: %s", Without: "Showing recipe", Arg: "title"},

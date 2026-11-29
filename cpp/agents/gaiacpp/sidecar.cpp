@@ -590,6 +590,7 @@ private:
         o.skills = !s.noSkills;
         o.skillHints = opts_.skillHints;
         o.skillToolHost = true;  // GAIA_SKILL_HOST=0 turns it off
+        o.desktopTools = true;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;
