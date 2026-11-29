@@ -3589,7 +3589,8 @@ TEST(GaiaAgentTest, ASkillThatNeedsAPythonToolSetRunsWhenTheHostServesIt) {
     EXPECT_NE(afterLoad.find("Call mcp_gaia-decks_build_deck, then file_read."), std::string::npos) << afterLoad.substr(0, 400);
     EXPECT_NE(mock.receivedBodies().at(2).find("DECK_BUILT"), std::string::npos);
     EXPECT_EQ(result.value("result", ""), "Done.");
-    EXPECT_NE(host.argv().find("skill tool-host --tool-set decks --allow-dir " + w.path.u8string()), std::string::npos)
+    EXPECT_NE(host.argv().find("skill tool-host --tool-set decks --model Gemma-4-E4B-it-GGUF --allow-dir " +
+                               w.path.u8string()), std::string::npos)
         << host.argv();
     const ToolInfo* served = agent.tools().findTool("mcp_gaia-decks_build_deck");
     ASSERT_NE(served, nullptr);

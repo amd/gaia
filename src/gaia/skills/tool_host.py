@@ -41,12 +41,19 @@ class _HostAgent:
     """What a skill tool sees as its agent: the caller's folders, nobody to ask."""
 
     def __init__(
-        self, allowed_dirs: List[str], private: bool = False, offline: bool = False
+        self,
+        allowed_dirs: List[str],
+        private: bool = False,
+        offline: bool = False,
+        model: str = "",
     ) -> None:
         from gaia.security import PathValidator
 
         #: The caller runs with the web off: nothing here may go online.
         self.offline = offline
+        #: The model the caller chats with, for a tool that asks a model itself
+        #: (rewording a document to be read aloud, tidying a transcript).
+        self.model_id = model or None
         # Counted by the caller's turns (the ``gaia/turn`` request): the mail
         # tools reset their per-turn reading budget when it changes.
         self._turn_seq = 0
@@ -60,6 +67,24 @@ class _HostAgent:
         self._completion_evidence = None
         # Read by memory_writes_refused: a private or memory-off chat saves nothing.
         self._incognito = private
+
+    def _make_extraction_chat(self) -> Any:
+        return _extraction_chat(self)
+
+
+def _extraction_chat(agent: Any) -> Any:
+    """A fresh model client for a tool that asks the model a question itself.
+
+    The Python agent hands such a tool a copy of its own chat client. Here it
+    is one on the caller's model, so the question goes to the model that is
+    already loaded and not to a second one.
+    """
+    from gaia.chat.sdk import AgentConfig, AgentSDK
+
+    options: Dict[str, Any] = {"temperature": 0}
+    if agent.model_id:
+        options["model"] = agent.model_id
+    return AgentSDK(AgentConfig(**options))
 
 
 def online_refusal(agent: Any, arguments: Dict[str, Any]) -> Optional[str]:
@@ -122,6 +147,7 @@ class ToolHost:
         allowed_dirs: List[str],
         private: bool = False,
         offline: bool = False,
+        model: str = "",
     ) -> None:
         from gaia.skills.capture import code_is_deferred, deferred_remedy
         from gaia.skills.errors import SkillPermissionError
@@ -153,7 +179,7 @@ class ToolHost:
         self.tools = {name[len(prefix) :]: entry for name, entry in entries.items()}
         self.declared = {tool.name: tool.parameters for tool in self.skill.gaia.tools}
         self.server_name = f"gaia-skill-{self.skill.name}"
-        self.agent = _HostAgent(allowed_dirs, private, offline)
+        self.agent = _HostAgent(allowed_dirs, private, offline, model)
 
     def listing(self) -> List[dict]:
         return [
@@ -224,12 +250,10 @@ TOOL_SETS: Dict[str, tuple] = {
     "audio": ("register_audio_tools", None),
     "audio_generation": ("init_audio_generation", None),
     "browser": ("register_browser_tools", _web_client),
+    "dictation": ("register_dictation_tools", None),
     "email": ("register_email_tools", None),
     "sd": ("init_sd", None),
 }
-# Not served: ``dictation``. Reading a document with tables or links aloud asks
-# the agent's own model to reword it, which a stand-in host does not have.
-
 #: Sets whose every tool goes online: not served at all with the web off.
 ONLINE_TOOL_SETS = frozenset({"browser", "email"})
 
@@ -250,6 +274,7 @@ class ToolSetHost:
         allowed_dirs: List[str],
         private: bool = False,
         offline: bool = False,
+        model: str = "",
     ) -> None:
         from gaia.agents.base.tools import _TOOL_REGISTRY
         from gaia.agents.registry import KNOWN_TOOLS
@@ -269,7 +294,7 @@ class ToolSetHost:
         mixin = getattr(importlib.import_module(module), class_name)
         register, setup = TOOL_SETS[name]
         host = type("ToolSetHostAgent", (mixin, _HostAgent), {})(
-            allowed_dirs, private, offline
+            allowed_dirs, private, offline, model
         )
         if setup is not None:
             setup(host)
@@ -285,6 +310,14 @@ class ToolSetHost:
             # Served from here, not left in the process-wide registry.
             _TOOL_REGISTRY.clear()
             _TOOL_REGISTRY.update(before)
+        from gaia.agents.base.model_features import platform_withheld_tools
+
+        # What the Python agent withholds on this PC is withheld here too.
+        not_here = platform_withheld_tools()
+        reasons = [not_here[tool] for tool in sorted(self.tools) if tool in not_here]
+        self.tools = {t: e for t, e in self.tools.items() if t not in not_here}
+        if reasons and not self.tools:
+            raise ValueError(reasons[0])
         self.name = name
         self.agent = host
         self.server_name = f"gaia-tools-{name}"
@@ -447,6 +480,7 @@ def main(
     private: bool = False,
     tool_set: Optional[str] = None,
     offline: bool = False,
+    model: str = "",
 ) -> int:
     """Run the host on this process's stdin and stdout."""
     # Keep the protocol's stdout to ourselves: a tool's print() must not corrupt it.
@@ -458,10 +492,10 @@ def main(
     route_console_logging_to_stderr()
     host: Any
     if tool_set is not None:
-        host = ToolSetHost(tool_set, allowed_dirs, private, offline)
+        host = ToolSetHost(tool_set, allowed_dirs, private, offline, model)
     else:
         assert skill_dir is not None
-        host = ToolHost(skill_dir, allowed_dirs, private, offline)
+        host = ToolHost(skill_dir, allowed_dirs, private, offline, model)
     stdin = open(sys.stdin.fileno(), "r", encoding="utf-8", closefd=False)
     serve(host, stdin, protocol)
     return 0

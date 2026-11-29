@@ -103,6 +103,13 @@ public:
 
     std::vector<std::string> missingTools(const Skill& skill) const;
 
+    /// Tools this PC withholds whatever the agent, each with the reason the user is told.
+    void setWithheldTools(std::map<std::string, std::string> reasons) { withheldTools_ = std::move(reasons); }
+
+    /// Why a skill missing `missing` can't run: the PC's reason when every one is withheld
+    /// here, else that this agent lacks them.
+    std::string missingToolsReason(const std::vector<std::string>& missing) const;
+
     /// `text` with every tool name a skill may use replaced by this agent's. Fenced code
     /// blocks are left as written: there the same word may be the code's own identifier.
     std::string withOwnToolNames(const std::string& text) const;
@@ -168,6 +175,7 @@ private:
     std::set<std::string> builtInSkillTools_;
     std::function<bool()> skillToolHost_;
     std::function<std::string(const std::string&)> servedTool_;
+    std::map<std::string, std::string> withheldTools_;
     std::string ownName(const std::string& required) const;
 
     mutable std::mutex loadedMutex_;

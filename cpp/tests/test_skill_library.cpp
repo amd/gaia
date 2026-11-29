@@ -299,6 +299,26 @@ TEST(SkillLibraryTest, ASkillWhoseToolsAreMissingIsLeftOutOfTheCatalogAndRefused
     EXPECT_EQ(byName["needs-python"]["missing_tools"], json::array({"run_python"}));
 }
 
+TEST(SkillLibraryTest, ASkillWhoseToolsThisPcWithholdsIsRefusedWithThePcsReason) {
+    TempTree t;
+    t.raw("user", "speaks", skillNeeding("speaks", "read_file,text_to_speech"));
+    t.raw("user", "speaks-and-flies", skillNeeding("speaks-and-flies", "text_to_speech,launch_the_drone"));
+    SkillLibrary lib({t.root("user", "user")});
+    lib.setToolView({{"read_file", "file_read"}}, [](const std::string& name) { return name == "file_read"; });
+    lib.setWithheldTools({{"text_to_speech", "GAIA's voice isn't offered on this system yet."}});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    const std::string why = reg.executeTool("load_skill", json{{"name", "speaks"}}).value("error", "");
+    EXPECT_NE(why.find("it needs text_to_speech, which aren't offered on this PC. GAIA's voice isn't offered"),
+              std::string::npos) << why;
+    EXPECT_EQ(why.find("this agent"), std::string::npos) << "another agent would not help: " << why;
+
+    // One tool no PC reason covers: the agent lacks it, and that is what is said.
+    const std::string mixed = reg.executeTool("load_skill", json{{"name", "speaks-and-flies"}}).value("error", "");
+    EXPECT_NE(mixed.find("tools this agent doesn't have"), std::string::npos) << mixed;
+}
+
 // Skills name the Python agent's tools; the model must read this agent's names.
 TEST(SkillLibraryTest, ALoadedSkillNamesThisAgentsTools) {
     TempTree t;

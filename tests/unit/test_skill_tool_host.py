@@ -423,7 +423,29 @@ def test_the_caller_tells_the_host_when_a_turn_begins(tmp_path):
     assert host.agent._turn_seq == 1
 
 
-def test_reading_a_document_aloud_is_not_served():
-    from gaia.skills.tool_host import TOOL_SETS
+def test_the_speech_tools_are_served_with_the_callers_model(tmp_path, monkeypatch):
+    """Rewording a document to be read aloud asks a model: the chat's own."""
+    from gaia.skills.tool_host import ToolSetHost
 
-    assert "dictation" not in TOOL_SETS
+    monkeypatch.setattr("gaia.config._current_platform", lambda: "linux")
+    host = ToolSetHost("dictation", [str(tmp_path)], model="Some-Chat-Model")
+    assert set(host.tools) == {"dictate_document", "text_to_speech"}
+    chat = host.agent._make_extraction_chat()
+    assert chat.config.model == "Some-Chat-Model"
+    assert chat.config.temperature == 0
+    assert host.agent._make_extraction_chat() is not chat, "a fresh client each time"
+    # The empty text is refused by the tool itself, before any model is asked.
+    refused = _call(host, "text_to_speech", {"text": "  "})
+    assert "must not be empty" in json.dumps(refused)
+
+
+def test_speech_is_not_served_where_gaia_has_not_proven_its_voice(monkeypatch):
+    """The Python agent withholds its voice on macOS; a served copy must too."""
+    from gaia.skills.tool_host import ToolSetHost, tool_sets
+
+    monkeypatch.setattr("gaia.config._current_platform", lambda: "darwin")
+    with pytest.raises(ValueError, match="aren't offered on macOS"):
+        ToolSetHost("dictation", [])
+    assert "dictation" not in tool_sets()
+    monkeypatch.setattr("gaia.config._current_platform", lambda: "win32")
+    assert tool_sets()["dictation"] == ["dictate_document", "text_to_speech"]

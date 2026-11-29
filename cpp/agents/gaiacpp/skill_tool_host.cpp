@@ -103,10 +103,15 @@ std::string skillToolHostCommand() { return resolved().command; }
 std::string skillToolHostProblem() { return resolved().problem; }
 
 json skillToolHostConfig(const std::string& command, const std::string& skillDir,
-                         const std::vector<std::string>& allowDirs, bool privateChat, bool webOff) {
+                         const std::vector<std::string>& allowDirs, bool privateChat, bool webOff,
+                         const std::string& model) {
     json args = {"skill", "tool-host", "--skill-dir", skillDir};
     if (privateChat) args.push_back("--private");
     if (webOff) args.push_back("--offline");
+    if (!model.empty()) {
+        args.push_back("--model");
+        args.push_back(model);
+    }
     for (const auto& dir : allowDirs) {
         args.push_back("--allow-dir");
         args.push_back(dir);
@@ -160,23 +165,55 @@ const std::map<std::string, std::vector<std::string>>& skillToolHostSets() {
 }
 
 json toolSetHostConfig(const std::string& command, const std::string& set,
-                       const std::vector<std::string>& allowDirs, bool privateChat, bool webOff) {
+                       const std::vector<std::string>& allowDirs, bool privateChat, bool webOff,
+                       const std::string& model) {
     json args = {"skill", "tool-host", "--tool-set", set};
     if (privateChat) args.push_back("--private");
     if (webOff) args.push_back("--offline");
+    // A tool that asks a model itself (rewording a document to read aloud) uses the chat's own.
+    if (!model.empty()) {
+        args.push_back("--model");
+        args.push_back(model);
+    }
     for (const auto& dir : allowDirs) {
         args.push_back("--allow-dir");
         args.push_back(dir);
     }
     // Transcribing or analysing a long recording may take two hours on the Python agent too.
-    const int timeout = set == "audio" ? 7230 : kSkillToolCallSeconds;
+    const int timeout = set == "audio" ? 7230 : set == "dictation" ? 3630 : kSkillToolCallSeconds;
     return {{"type", "stdio"}, {"command", command}, {"args", args}, {"timeout", timeout}};
+}
+
+std::string speechUnprovenReason(const std::string& platform) {
+#if defined(_WIN32)
+    const std::string here = "win32";
+#elif defined(__APPLE__)
+    const std::string here = "darwin";
+#else
+    const std::string here = "linux";
+#endif
+    const std::string p = platform.empty() ? here : platform;
+    if (p == "win32" || p == "linux") return "";
+    const std::string name = p == "darwin" ? "macOS" : p;
+    return "Reading aloud and dictation aren't offered on " + name +
+           " yet, because GAIA hasn't verified its local voice there. They work on Windows and Linux; follow "
+           "https://github.com/amd/gaia/issues/8831 for " + name + ".";
+}
+
+std::string noSpeechPrompt(const std::string& platform) {
+    const std::string reason = speechUnprovenReason(platform);
+    if (reason.empty()) return "";
+    return "\n\n**NO SPEECH OUTPUT ON THIS PC:** " + reason +
+           " Asked to read aloud, dictate, or turn text into spoken audio (MP3/WAV) → reply with that and stop. "
+           "Never make speech another way: no shell commands (`say`, ffmpeg), scripts, other tools, installs or "
+           "downloads.";
 }
 
 std::string toolSetOutputFolder(const std::string& set) {
     if (set == "audio") return "transcripts";
     if (set == "sd") return "cache/sd/images";
     if (set == "audio_generation") return "cache/audio/generations";
+    if (set == "dictation") return "cache/audio/generations";
     return "";
 }
 

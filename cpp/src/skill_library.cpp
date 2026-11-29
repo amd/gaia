@@ -213,6 +213,19 @@ std::vector<std::string> SkillLibrary::hostedTools(const Skill& skill) const {
     return names;
 }
 
+std::string SkillLibrary::missingToolsReason(const std::vector<std::string>& missing) const {
+    const bool allWithheld = !missing.empty() && std::all_of(missing.begin(), missing.end(), [this](const auto& t) {
+        return withheldTools_.count(t) > 0;
+    });
+    if (allWithheld) {
+        std::string names;
+        for (const auto& t : missing) names += (names.empty() ? "" : ", ") + t;
+        return "it needs " + names + ", which aren't offered on this PC. " + withheldTools_.at(missing.front());
+    }
+    return "it needs tools this agent doesn't have (" + json(missing).dump() + "), so it isn't available with this "
+           "agent yet.";
+}
+
 std::vector<std::string> SkillLibrary::missingTools(const Skill& skill) const {
     std::vector<std::string> missing;
     if (!hasTool_) return missing;
@@ -334,9 +347,8 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         if (!missing.empty()) {
             return json{{"status", "error"},
                         {"missing_tools", missing},
-                        {"error", "The '" + s.name + "' skill can't run here: it needs tools this agent doesn't "
-                                  "have (" + json(missing).dump() + "). Tell the user it isn't available with "
-                                  "this agent yet; don't improvise its steps."}};
+                        {"error", "The '" + s.name + "' skill can't run here: " + missingToolsReason(missing) +
+                                  " Tell the user this; don't improvise its steps."}};
         }
         json out = {{"status", "success"},
                     {"name", s.name},
@@ -640,8 +652,7 @@ void SkillLibrary::registerHubTools(ToolRegistry& registry, const std::string& d
             const std::vector<std::string> missing = missingTools(now->second);
             if (!missing.empty()) {
                 out["missing_tools"] = missing;
-                out["note"] = "Installed, but it can't run with this agent yet: it needs tools this agent "
-                              "doesn't have (" + json(missing).dump() + ").";
+                out["note"] = "Installed, but it can't run here yet: " + missingToolsReason(missing);
             }
         }
         return out;

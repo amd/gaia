@@ -41,7 +41,16 @@ std::map<std::string, std::vector<std::string>> parseToolSets(const std::string&
 
 /// The MCP server entry that starts the host for one tool set.
 json toolSetHostConfig(const std::string& command, const std::string& set,
-                       const std::vector<std::string>& allowDirs, bool privateChat = false, bool webOff = false);
+                       const std::vector<std::string>& allowDirs, bool privateChat = false, bool webOff = false,
+                       const std::string& model = "");
+
+/// Why GAIA's local voice isn't offered on `platform` ("darwin", "win32", "linux"; "" = this PC), "" where it is.
+/// Mirrors gaia.config.speech_output_unproven_reason.
+std::string speechUnprovenReason(const std::string& platform = "");
+
+/// The system-prompt block that says speech output is off on this PC; "" where the voice is offered.
+/// Mirrors gaia.agents.base.model_features.platform_withheld_prompt.
+std::string noSpeechPrompt(const std::string& platform = "");
 
 /// Where under GAIA's home this set saves what it makes ("transcripts"), or "" for a set that
 /// saves nothing there.
@@ -64,7 +73,8 @@ bool isSkillToolHostProbe(const std::string& output);
 /// The MCP server entry that starts the host for the skill in `skillDir`, with
 /// its tools held to `allowDirs`.
 json skillToolHostConfig(const std::string& command, const std::string& skillDir,
-                         const std::vector<std::string>& allowDirs, bool privateChat = false, bool webOff = false);
+                         const std::vector<std::string>& allowDirs, bool privateChat = false, bool webOff = false,
+                         const std::string& model = "");
 
 /// The MCP server name for a skill's host ("skill-rss-digest").
 std::string skillToolHostServer(const std::string& skill);

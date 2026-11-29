@@ -204,7 +204,7 @@ std::optional<std::string> GaiaAgent::rewriteUserInput(const std::string& typed)
     if (!mayLoad) {
         refusal = "skills are turned off for this run.";
     } else if (!missing.empty()) {
-        refusal = "it needs tools this agent doesn't have (" + json(missing).dump() + ").";
+        refusal = skills_->missingToolsReason(missing);
     } else {
         try {
             if (!skills_->loadSkill(name)) refusal = "it is no longer installed.";
@@ -319,6 +319,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         }
         skills_->setBuiltInSkillTools(builtInSkillTools());
         skills_->setSkillToolHost([this] { return !skillHostCommand().empty(); });
+        if (const std::string noVoice = speechUnprovenReason(); !noVoice.empty()) {
+            skills_->setWithheldTools({{"dictate_document", noVoice}, {"text_to_speech", noVoice}});
+        }
         skills_->setServedTools([this](const std::string& tool) {
             return servedToolName(toolSets(), tool, options_.webOff, this->config().compactFeatures());
         });
@@ -867,6 +870,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
                 : std::string()) +
+           noSpeechPrompt() +
            systemContext() +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
@@ -1144,7 +1148,7 @@ std::string GaiaAgent::startSkillToolHost(const std::string& name) {
         }
     }
     const json config = skillToolHostConfig(command, skill.directory(), foldersInUse(),
-                                            memoryOff() || memoryPrivate(), options_.webOff);
+                                            memoryOff() || memoryPrivate(), options_.webOff, this->config().modelId);
     if (!connectMcpServer(skillToolHostServer(name), config)) {
         return "the '" + name + "' skill's tools could not be started with " + command +
                " skill tool-host. Run `" + command + " skill tool-host --skill-dir " + skill.directory() +
@@ -1197,7 +1201,8 @@ std::string GaiaAgent::startToolSets(const Skill& skill) {
         }
         if (set.empty() || toolSetHosts_.count(set)) continue;
         const json config =
-            toolSetHostConfig(command, set, foldersInUse(), memoryOff() || memoryPrivate(), options_.webOff);
+            toolSetHostConfig(command, set, foldersInUse(), memoryOff() || memoryPrivate(), options_.webOff,
+                              this->config().modelId);
         if (!connectMcpServer(toolSetServer(set), config)) {
             return "the '" + skill.name + "' skill needs " + tool + ", and GAIA's " + set + " tools could not be "
                    "started with " + command + " skill tool-host. Run `" + command + " skill tool-host --tool-set " +

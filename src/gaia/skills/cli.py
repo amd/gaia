@@ -560,6 +560,12 @@ def _add_tool_host_parser(sub: argparse._SubParsersAction) -> None:
         help="The chat is private or has memory off: tools save no preferences.",
     )
     p_host.add_argument(
+        "--model",
+        default="",
+        metavar="ID",
+        help="The model the caller chats with, for a tool that asks a model itself.",
+    )
+    p_host.add_argument(
         "--offline",
         action="store_true",
         help="The caller runs with the web off: no online tool set is served, "
@@ -642,6 +648,7 @@ def _handle_tool_host(args: argparse.Namespace) -> int:
         args.private,
         tool_set=args.tool_set,
         offline=args.offline,
+        model=args.model,
     )
 
 

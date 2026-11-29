@@ -46,6 +46,11 @@ TEST(SkillToolHost, AToolSetIsStartedByNameAndItsToolsKeepAFunctionName) {
     EXPECT_EQ(skillToolHostConfig("gaia", "/s", {}, false, true)["args"],
               (json{"skill", "tool-host", "--skill-dir", "/s", "--offline"}));
     EXPECT_TRUE(toolSetGoesOnline("browser") && toolSetGoesOnline("email") && !toolSetGoesOnline("audio"));
+    EXPECT_EQ(toolSetHostConfig("gaia", "dictation", {"/w"}, false, false, "Qwen3.6-35B-A3B-GGUF")["args"],
+              (json{"skill", "tool-host", "--tool-set", "dictation", "--model", "Qwen3.6-35B-A3B-GGUF", "--allow-dir", "/w"}))
+        << "a tool that asks a model itself uses the chat's own";
+    EXPECT_EQ(toolSetHostConfig("gaia", "dictation", {})["timeout"], 3630);
+    EXPECT_EQ(toolSetOutputFolder("dictation"), "cache/audio/generations");
     EXPECT_EQ(toolSetOutputFolder("audio"), "transcripts");
     EXPECT_EQ(toolSetOutputFolder("sd"), "cache/sd/images");
     EXPECT_EQ(toolSetOutputFolder("audio_generation"), "cache/audio/generations");
@@ -105,4 +110,18 @@ TEST(SkillToolHost, AHostedToolsResultIsHandedOnAsTheToolReturnedIt) {
     const json twoParts = {{"content", {{{"type", "text"}, {"text", "a"}}, {{"type", "text"}, {"text", "b"}}}}};
     EXPECT_EQ(hostedToolResult(twoParts), twoParts);
     EXPECT_EQ(hostedToolResult("text"), json("text"));
+}
+
+TEST(SkillToolHost, SpeechIsOffWhereGaiaHasNotProvenItsVoice) {
+    EXPECT_EQ(speechUnprovenReason("win32"), "");
+    EXPECT_EQ(speechUnprovenReason("linux"), "");
+    EXPECT_EQ(noSpeechPrompt("linux"), "");
+    // The wording is the Python agent's own (gaia.config.speech_output_unproven_reason).
+    EXPECT_EQ(speechUnprovenReason("darwin"),
+              "Reading aloud and dictation aren't offered on macOS yet, because GAIA hasn't verified its local "
+              "voice there. They work on Windows and Linux; follow https://github.com/amd/gaia/issues/8831 for "
+              "macOS.");
+    const std::string note = noSpeechPrompt("darwin");
+    EXPECT_NE(note.find("NO SPEECH OUTPUT ON THIS PC"), std::string::npos);
+    EXPECT_NE(note.find("`say`"), std::string::npos);
 }
