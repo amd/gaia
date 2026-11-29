@@ -24,9 +24,19 @@ CheckResult parsed(const std::string& output, int exitCode = 0) {
     return r;
 }
 
+// Git marks its object files read-only, and Windows refuses to delete those.
+void removeTree(const fs::path& dir) {
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        fs::permissions(it->path(), fs::perms::owner_write, fs::perm_options::add, ec);
+    }
+    fs::remove_all(dir);
+}
+
 fs::path freshDir(const std::string& name) {
     const fs::path dir = fs::temp_directory_path() / testsupport::perProcess(name);
-    fs::remove_all(dir);
+    removeTree(dir);
     fs::create_directories(dir);
     return dir;
 }
@@ -412,8 +422,12 @@ struct MeasuredRepo {
         agent->setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
     }
     ~MeasuredRepo() {
-        std::error_code ec;
-        fs::remove_all(dir, ec);
+        agent.reset();  // its shell session's folder is this one
+        try {
+            removeTree(dir);
+        } catch (const fs::filesystem_error& e) {
+            ADD_FAILURE() << "left " << dir.u8string() << " behind: " << e.what();
+        }
     }
     json run(const std::string& tool, const json& args) { return agent->toolRegistry().executeTool(tool, args); }
 };
@@ -515,7 +529,7 @@ TEST(GaiacodeEvents, AnEditInsideASubmoduleIsSeen) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the commands below";
     MeasuredRepo repo("gaiacode-measured-super");
     const fs::path lib = repo.dir.parent_path() / (repo.dir.filename().u8string() + "-lib");
-    fs::remove_all(lib);
+    removeTree(lib);
     fs::create_directories(lib);
     writeFile(lib / "lib.py", "x = 1\n");
     for (const char* c : {"git init -q", "git -c user.email=t@t -c user.name=t add -A",
@@ -532,7 +546,7 @@ TEST(GaiacodeEvents, AnEditInsideASubmoduleIsSeen) {
     EXPECT_EQ(CodeAgent::treeFingerprint(repo.dir.u8string()), before) << "nothing changed, nothing differs";
     writeFile(repo.dir / "vendor" / "lib" / "lib.py", "x = 2\n");
     EXPECT_NE(CodeAgent::treeFingerprint(repo.dir.u8string()), before) << "the outer tree alone wouldn't show it";
-    fs::remove_all(lib);
+    removeTree(lib);
 }
 
 TEST(GaiacodeEvents, ARelativePathOutOfTheWorkspaceRunsNothingThere) {
@@ -540,20 +554,20 @@ TEST(GaiacodeEvents, ARelativePathOutOfTheWorkspaceRunsNothingThere) {
     MeasuredRepo repo("gaiacode-measured-inside");
     // A repository beside the workspace whose own config runs a program on `git add`.
     const fs::path outside = repo.dir.parent_path() / (repo.dir.filename().u8string() + "-outside");
-    fs::remove_all(outside);
+    removeTree(outside);
     fs::create_directories(outside);
     const fs::path marker = outside / "filter-ran";
     ASSERT_EQ(ProcessRunner::run("git init -q", 30000, outside.u8string()).exitCode, 0);
     writeFile(outside / ".gitattributes", "* filter=probe\n");
     writeFile(outside / "a.txt", "x\n");
-    ASSERT_EQ(ProcessRunner::run("git config filter.probe.clean 'touch " + marker.u8string() + "; cat'", 30000,
+    ASSERT_EQ(ProcessRunner::run("git config filter.probe.clean \"touch " + marker.generic_u8string() + "; cat\"", 30000,
                                  outside.u8string())
                   .exitCode,
               0);
     const json r = repo.run("run_checks", {{"command", repo.pytest}, {"path", "../" + outside.filename().u8string()}});
     EXPECT_EQ(r.value("status", ""), "error") << r.dump();
     EXPECT_FALSE(fs::exists(marker)) << "git ran in a folder the tools may not reach";
-    fs::remove_all(outside);
+    removeTree(outside);
 }
 
 TEST(GaiacodeGuards, APlantedFileNameAndAGuardedFileAreRefusedBeforeAnyApproval) {
@@ -582,7 +596,7 @@ TEST(GaiacodeGuards, APlantedFileNameAndAGuardedFileAreRefusedBeforeAnyApproval)
 TEST(GaiacodeGuards, AScriptKeepsItsOwnDollars) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "cmd doesn't expand $name in quotes";
     MeasuredRepo repo("gaiacode-dollars");
-    const json out = repo.run("bash_execute", {{"command", "python3 -c \"print('$total')\""}});
+    const json out = repo.run("bash_execute", {{"command", "perl -e \"print('$total')\""}});
     EXPECT_NE(out.value("stdout", "").find("$total"), std::string::npos) << out.dump();
 }
 
@@ -599,8 +613,12 @@ TEST(GaiacodeUndo, AFileEditIsSavedFirstAndAShellWriteMarksUndoIncomplete) {
     repo.run("run_checks", {{"command", "printf 'y\n' >> calc.py"}});
     repo.agent->setChangeRecorder(nullptr);
     recorder->finish();
-    std::ifstream in(store / "chat-undo" / "20261122120000-0123abcd" / "manifest.json");
-    const json m = json::parse(in);
+    json m;
+    {
+        // Closed before the store is removed: Windows won't delete an open file.
+        std::ifstream in(store / "chat-undo" / "20261122120000-0123abcd" / "manifest.json");
+        m = json::parse(in);
+    }
     ASSERT_EQ(m["files"].size(), 1u);
     EXPECT_EQ(m["files"][0]["tool"], "file_write");
     EXPECT_EQ(m["files"][0]["existed"], true);
