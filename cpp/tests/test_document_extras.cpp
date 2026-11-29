@@ -93,6 +93,48 @@ TEST(DocumentExtras, SectionsBreakOnLinesAndNeverExceedTheLimit) {
     EXPECT_EQ(cut[0], "a b c");
     EXPECT_EQ(cut[2], "g");
     EXPECT_TRUE(splitIntoSections("  \n\n", 5).empty());
+    // Text with no spaces is still cut: by size, between characters.
+    std::string unbroken;
+    for (int i = 0; i < 300; ++i) unbroken += "\xE6\x97\xA5";  // 300 three-byte characters, one "word"
+    const auto pieces = splitIntoSections(unbroken, 10);
+    ASSERT_GT(pieces.size(), 5u);
+    std::string joined;
+    for (const auto& piece : pieces) {
+        EXPECT_LE(piece.size(), 80u);
+        EXPECT_EQ(piece.size() % 3, 0u) << "cut inside a character";
+        joined += piece;
+    }
+    EXPECT_EQ(joined, unbroken);
+}
+
+// Notes on eighty sections don't fit one call either: they are read in sections too.
+TEST(DocumentExtras, NotesTooLongForOneCallAreReducedAgain) {
+    Folder f;
+    std::string text;
+    for (int i = 0; i < 400; ++i) text += "Line " + std::to_string(i) + " says alpha beta gamma delta epsilon zeta.\n";
+    const std::string file = f.put("huge.md", text);
+    Tools t(f);
+    t.words = 60;
+    // Each note is as long as a section, so one pass of notes can't be combined in one call.
+    DocumentExtrasHooks hooks;
+    std::size_t calls = 0, longest = 0;
+    hooks.ask = [&](const std::string& prompt, int) {
+        ++calls;
+        longest = std::max(longest, prompt.size());
+        return prompt.find("These are notes on each section") != std::string::npos
+                   ? std::string("FINAL")
+                   : std::string("note one two three four five six seven eight nine ten");
+    };
+    hooks.sectionWords = [] { return std::size_t{60}; };
+    ToolRegistry reg;
+    DocumentIndex docs;
+    docs.indexFile(file);
+    registerDocumentExtras(reg, docs, std::move(hooks));
+    const json r = reg.executeTool("summarize_document", {{"file_path", file}});
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(r["summary"], "FINAL");
+    EXPECT_LT(longest, 3000u) << "a call was sent more than a section holds";
+    EXPECT_GT(calls, r["sections_processed"].get<std::size_t>() + 1) << "the notes were reduced in a second pass";
 }
 
 TEST(DocumentExtras, AFolderIsIndexedAndTheStatusSaysWhatItHolds) {

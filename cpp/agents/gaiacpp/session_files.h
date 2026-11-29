@@ -34,6 +34,11 @@ std::string sessionTitle(const std::string& query);
 /// One message from the OpenAI-style JSON a turn is saved as.
 Message messageFromJson(const json& j);
 
+/// Removes the oldest whole turns until what is left is about `maxTokens` tokens (a third of
+/// its bytes, more than any tokenizer makes of it). The newest turn always stays. Returns how
+/// many turns were removed.
+std::size_t dropOldestTurnsToFit(std::vector<Message>& messages, std::size_t maxTokens);
+
 /// `<id>.sqlite3`: the turns the model replays when a session is reopened.
 class SessionHistoryFile {
 public:

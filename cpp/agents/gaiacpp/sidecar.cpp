@@ -553,6 +553,7 @@ private:
         cfg.cardSampling = true;  // the model's published sampling, as the Python agent sends
         cfg.silentMode = true;
         cfg.streaming = true;
+        cfg.maxSteps = opts_.maxSteps;
         cfg.maxHistoryMessages = 0;  // the UI fits history to the window
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
@@ -889,7 +890,9 @@ private:
             if (!admit(req, res, true)) return;
             memoryWrite(res, [&](MemoryStore& store) -> json {
                 const size_t knowledge = store.eraseAll();
-                const size_t conversations = ConversationStore(ConversationStore::defaultPath()).eraseAll();
+                const std::string turns = ConversationStore::defaultPath();
+                std::error_code ec;
+                const size_t conversations = fs::exists(fs::u8path(turns), ec) ? ConversationStore(turns).eraseAll() : 0;
                 return {{"status", "erased"}, {"knowledge", knowledge}, {"conversations", conversations}};
             });
         });

@@ -163,6 +163,16 @@ func (m FlagshipModel) switchProgram(choice string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if next.Native && m.reopened {
+		// An older gaiacpp keeps no sessions: it would start this one with none of what was said.
+		if bin, err := catalog.ResolveExecutable(next.BinaryPath, next.ID); err == nil && !client.NativeKeepsSessions(bin) {
+			m.chat.AppendStatus(fmt.Sprintf("Cannot switch to %s: this is a reopened session (--resume or /sessions), and the "+
+				"%s installed at %s is too old to keep sessions, so it could not carry this one on. Update GAIA, or switch "+
+				"from a new session. Nothing was changed: this session is still on %s and your saved choice is as it was.",
+				preflight.FlagshipAgentNative, catalog.NativeAgentBinary, bin, current))
+			return m, nil
+		}
+	}
 	if reason := m.nativeRefusal(next.Native); reason != "" {
 		m.chat.AppendStatus(reason + fmt.Sprintf(
 			" Nothing was changed: this session is still on %s and your saved choice is as it was.", current))

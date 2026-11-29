@@ -1313,6 +1313,12 @@ int main(int argc, char** argv) {
             so.port = cli.port;
             so.defaultModel = cli.model.empty() ? gaia::getEnvVar("GAIA_MODEL_ID") : cli.model;
             so.maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
+            // As the other modes read it: the flag, then GAIA_AGENT_MAX_STEPS, else the flagship's 1000.
+            if (cli.maxSteps > 0) {
+                so.maxSteps = cli.maxSteps;
+            } else if (const std::string env = gaia::getEnvVar("GAIA_AGENT_MAX_STEPS"); !env.empty()) {
+                so.maxSteps = toPositiveInt("GAIA_AGENT_MAX_STEPS", env);
+            }
             return gaia::runSidecar(so);
         }
         if (!cli.cwd.empty()) {

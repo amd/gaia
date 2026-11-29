@@ -530,6 +530,21 @@ TEST_F(FileToolsTest, FileSearch_ABadRegularExpressionIsNamedAndALongLineIsNotTr
     EXPECT_EQ(r["lines_over_4096_chars_not_tried"], 1) << "the skipped line is said, not hidden";
 }
 
+// (\w+\s?)+: on a line with no colon would never finish, and nothing can stop a search mid-line.
+TEST_F(FileToolsTest, FileSearch_ARepeatedGroupThatRepeatsIsRefusedBeforeItRuns) {
+    writeFile("words.txt", std::string(60, 'a') + " " + std::string(60, 'b') + "\n");
+    ToolInfo tool = FileIOTools::fileSearch();
+    for (const char* slow : {R"((\w+\s?)+:)", "(a+)+b", "(a*)*b", "((ab)+c)+d", "(x{2,})+y", "(a|b+)+c"}) {
+        const json r = tool.callback({{"pattern", "*"}, {"path", tempDir_.string()}, {"content_pattern", slow}, {"regex", true}});
+        ASSERT_TRUE(r.contains("error")) << slow;
+        EXPECT_NE(r["error"].get<std::string>().find("repeats a group that itself repeats"), std::string::npos) << r.dump();
+    }
+    for (const char* fine : {R"(def \w+\()", "(foo|bar)+", R"([a-z]+\d*)", R"((\+\+)?x)", "a{2,3}b", R"(\(a+\)+)", "[(a+)]+"}) {
+        const json r = tool.callback({{"pattern", "*"}, {"path", tempDir_.string()}, {"content_pattern", fine}, {"regex", true}});
+        EXPECT_FALSE(r.contains("error")) << fine << ": " << r.dump();
+    }
+}
+
 TEST_F(FileToolsTest, FileSearch_WithContentPattern) {
     writeFile("a.txt", "hello world\ngoodbye world\n");
     writeFile("b.txt", "nothing here\n");

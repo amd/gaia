@@ -717,8 +717,15 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
     agent_.setConfig(cfg);
-    // A reopened session carries on from what was said in it.
-    if (options_.history) agent_.setHistory(options_.history->load());
+    // A reopened session carries on from what was said in it: the newest turns that fit the
+    // window, since the agent only fits history once a turn has run. The rest stay in the file.
+    if (options_.history) {
+        std::vector<Message> saved = options_.history->load();
+        const AgentConfig loaded = agent_.config();
+        const int window = std::max(loaded.contextSize, loaded.loadedContextSize);
+        resumeLeftOut_ = dropOldestTurnsToFit(saved, window > 0 ? static_cast<size_t>(window) / 2 : 16384);
+        agent_.setHistory(std::move(saved));
+    }
 }
 
 StdioServer::~StdioServer() {
@@ -1225,7 +1232,13 @@ json StdioServer::runTurn(const std::string& query) {
         // The turn's own messages; when older turns were dropped to fit the window, its question and answer.
         const std::vector<Message>& all = agent_.history();
         std::vector<Message> turn;
-        if (all.size() > before && all[before].role == MessageRole::USER) {
+        if (status == "error") {
+            // An error message is not something the model said: only the question is kept.
+            Message asked;
+            asked.role = MessageRole::USER;
+            asked.content = query;
+            turn = {asked};
+        } else if (all.size() > before && all[before].role == MessageRole::USER) {
             turn.assign(all.begin() + static_cast<std::ptrdiff_t>(before), all.end());
         } else {
             Message asked, said;
@@ -1339,6 +1352,11 @@ int StdioServer::run() {
             log() << "[gaiacpp] full access ENABLED at launch: approval prompts are off" << std::endl;
         }
         write(statusEvent());
+        if (resumeLeftOut_ > 0) {
+            write({{"type", "status"},
+                   {"message", "This session is longer than the model's window, so its " + std::to_string(resumeLeftOut_) +
+                                   " oldest turns are not in view. They are still saved."}});
+        }
         reader_ = std::thread([this] { pumpStdin(); });
         for (;;) {
             Item item;

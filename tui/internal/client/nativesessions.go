@@ -32,8 +32,11 @@ func NativeKeepsSessions(bin string) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), nativeHelpTimeout)
 	defer cancel()
-	out, _ := exec.CommandContext(ctx, bin, "--help").CombinedOutput()
+	out, err := exec.CommandContext(ctx, bin, "--help").CombinedOutput()
 	keeps := bytes.Contains(out, []byte(HistoryFileFlag)) && bytes.Contains(out, []byte(SessionKindFlag))
-	nativeSessionsKnown[bin] = keeps
+	// A help that could not be read (a timeout, a missing file) is asked for again next time.
+	if err == nil || keeps {
+		nativeSessionsKnown[bin] = keeps
+	}
 	return keeps
 }

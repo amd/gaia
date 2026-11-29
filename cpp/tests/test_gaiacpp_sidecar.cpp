@@ -814,6 +814,24 @@ TEST_F(GaiacppSidecar, GaiaMaxTokensStillSetsTheReplyLimit) {
     EXPECT_EQ(sent[0].value("max_tokens", 0), 5000);
 }
 
+// The Python flagship allows 1,000 steps; a real fix-and-verify task passes 50.
+TEST_F(GaiacppSidecar, AChatTurnMayTakeMoreThanFiftySteps) {
+    for (int i = 0; i < 60; ++i) {
+        const fs::path file = work_ / ("part" + std::to_string(i) + ".txt");
+        std::ofstream(file) << "part " << i << "\n";
+        mock().pushResponse(toolReply("file_read", {{"path", file.string()}}));
+    }
+    mock().pushResponse(answerReply("Read all sixty parts."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-long", "Read every part.",
+                            {{"session_id", "chat-long"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    EXPECT_EQ(events.back()["answer"], "Read all sixty parts.") << events.back().dump().substr(0, 400);
+    EXPECT_EQ(events.back()["usage"]["steps"], 61);
+}
+
 // ---- 4. a tool turn ----
 
 TEST_F(GaiacppSidecar, ReadOnlyToolStreamsToolCallThenResultThenFinal) {

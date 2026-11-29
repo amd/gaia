@@ -251,6 +251,11 @@ size_t MemoryStore::eraseAll() {
         txn.commit();
     }
     db_->execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES('optimize')");
+    try {
+        db_->prepare("PRAGMA wal_checkpoint(TRUNCATE)").step();
+    } catch (const std::exception&) {
+        // Another agent has the file open mid-read: SQLite empties the journal at its next checkpoint.
+    }
     return removed;
 }
 

@@ -147,6 +147,29 @@ Message messageFromJson(const json& j) {
     return m;
 }
 
+std::size_t dropOldestTurnsToFit(std::vector<Message>& messages, std::size_t maxTokens) {
+    const auto bytesOf = [](const Message& m) {
+        std::size_t n = m.content.size() + 16;
+        for (const auto& call : m.toolCalls) n += call.name.size() + call.arguments.size();
+        return n;
+    };
+    // A turn starts at a message the user typed.
+    std::vector<std::size_t> starts;
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+        total += bytesOf(messages[i]);
+        if (messages[i].role == MessageRole::USER && messages[i].content.rfind("[Result from ", 0) != 0) starts.push_back(i);
+    }
+    std::size_t cut = 0, dropped = 0;
+    for (std::size_t t = 1; t < starts.size() && total / 3 > maxTokens; ++t) {
+        for (std::size_t i = cut; i < starts[t]; ++i) total -= bytesOf(messages[i]);
+        cut = starts[t];
+        ++dropped;
+    }
+    messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(cut));
+    return dropped;
+}
+
 // ---- SessionHistoryFile ----
 
 SessionHistoryFile::SessionHistoryFile(const std::string& path) {
@@ -232,7 +255,8 @@ SessionIndex::SessionIndex(const std::string& historyPath, const std::string& ki
         else CloseHandle(h);
     }
 #else
-    const int fd = ::open(lockPath.c_str(), O_RDWR | O_CREAT, 0600);
+    // Not inherited: a command left running in the background must not keep the session locked.
+    const int fd = ::open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd >= 0) {
         for (int attempt = 0; attempt < kAttempts && !held; ++attempt) {
             held = ::flock(fd, LOCK_EX | LOCK_NB) == 0;

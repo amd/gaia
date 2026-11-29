@@ -17,6 +17,9 @@ struct SidecarOptions {
     int port = 0;
     std::string defaultModel;  // used when a /query names none
     int maxHelpers = -1;       // delegate_task: -1 = sized to the model, 0 = no tool
+    // The step limit when a /query names none: a backstop for a runaway turn, high enough that
+    // real work never reaches it. The Python flagship's FLAGSHIP_MAX_STEPS.
+    int maxSteps = 1000;
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

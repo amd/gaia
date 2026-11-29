@@ -1792,6 +1792,40 @@ ToolInfo FileIOTools::fileSearch() {
     return info;
 }
 
+// Whether a regular expression repeats a group that holds a repeat of its own: (a+)+, (\w+ ?)*,
+// (x{2,})+. Those are the patterns whose matching time doubles with every extra character.
+static bool repeatsARepeatingGroup(const std::string& pattern) {
+    std::vector<bool> holdsRepeat;  // one entry per open group
+    bool inClass = false;
+    for (size_t i = 0; i < pattern.size(); ++i) {
+        const char c = pattern[i];
+        if (c == '\\') {
+            ++i;
+            continue;
+        }
+        if (inClass) {
+            inClass = c != ']';
+            continue;
+        }
+        if (c == '[') {
+            inClass = true;
+        } else if (c == '(') {
+            holdsRepeat.push_back(false);
+        } else if (c == ')') {
+            const bool inner = !holdsRepeat.empty() && holdsRepeat.back();
+            if (!holdsRepeat.empty()) holdsRepeat.pop_back();
+            const char next = i + 1 < pattern.size() ? pattern[i + 1] : '\0';
+            const bool repeated = next == '+' || next == '*' || next == '{';
+            if (inner && repeated) return true;
+            // A group that repeats, or holds one, is a repeat inside whatever encloses it.
+            if (!holdsRepeat.empty() && (inner || repeated)) holdsRepeat.back() = true;
+        } else if ((c == '+' || c == '*' || c == '{') && !holdsRepeat.empty() && i > 0 && pattern[i - 1] != ')') {
+            holdsRepeat.back() = true;
+        }
+    }
+    return false;
+}
+
 json FileIOTools::doFileSearch(const json& args) {
     try {
         static constexpr size_t kMaxPatternBytes = 512;
@@ -1829,6 +1863,13 @@ json FileIOTools::doFileSearch(const json& args) {
                 return json{{"error", "content_pattern is longer than " + std::to_string(kMaxRegexPattern) +
                                           " characters, which is more than a regular expression here may be."}};
             }
+            // A repeated group that itself repeats, such as (\w+\s?)+, can take longer than the
+            // age of the universe on one ordinary line, and nothing can interrupt it.
+            if (repeatsARepeatingGroup(contentPattern)) {
+                return json{{"error", "content_pattern repeats a group that itself repeats (such as (a+)+ or (\\w+ ?)*), "
+                                      "which can run without end on one line. Rewrite it without the nested "
+                                      "repeat, or search for a plain piece of the text instead."}};
+            }
             try {
                 contentRegex = std::regex(contentPattern, ignoreCase ? std::regex::ECMAScript | std::regex::icase
                                                                      : std::regex::ECMAScript);
@@ -1841,13 +1882,27 @@ json FileIOTools::doFileSearch(const json& args) {
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         }
         int longLinesSkipped = 0;
+        // A regular-expression search over a big tree is given this long, then says it stopped.
+        const auto regexDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        bool regexOutOfTime = false;
         const auto lineMatches = [&](const std::string& line) {
             if (asRegex) {
+                if (regexOutOfTime) return false;
+                if (std::chrono::steady_clock::now() > regexDeadline) {
+                    regexOutOfTime = true;
+                    return false;
+                }
                 if (line.size() > kMaxRegexLine) {
                     ++longLinesSkipped;
                     return false;
                 }
-                return std::regex_search(line, contentRegex);
+                try {
+                    return std::regex_search(line, contentRegex);
+                } catch (const std::regex_error&) {
+                    // The library gave up on this one line (its own complexity limit): the rest are still searched.
+                    ++longLinesSkipped;
+                    return false;
+                }
             }
             if (!ignoreCase) return line.find(contentPattern) != std::string::npos;
             std::string folded = line;
@@ -2016,6 +2071,10 @@ json FileIOTools::doFileSearch(const json& args) {
         if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
         if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
         if (longLinesSkipped > 0) result["lines_over_4096_chars_not_tried"] = longLinesSkipped;
+        if (regexOutOfTime) {
+            result["stopped_early"] = "The regular-expression search stopped at 20 seconds, so later files were not "
+                                      "searched. Narrow `path` or `pattern`, or search for plain text.";
+        }
         return result;
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_search failed: ") + e.what()}};

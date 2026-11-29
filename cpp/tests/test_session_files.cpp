@@ -211,3 +211,29 @@ TEST(SessionHistoryFile, ReadsATurnThePythonAgentSaved) {
     EXPECT_EQ(back[0].content, "hi");
     EXPECT_EQ(back[1].content, "hello");
 }
+
+// A long session reopened on a small window keeps its newest turns; the agent fits history only
+// after a turn has run, so without this the first request would not fit.
+TEST(SessionResume, OnlyTheNewestTurnsThatFitAreReplayed) {
+    std::vector<Message> saved;
+    for (int i = 0; i < 20; ++i) {
+        Message q, a;
+        q.role = MessageRole::USER;
+        q.content = "question " + std::to_string(i);
+        a.role = MessageRole::ASSISTANT;
+        a.content = std::string(3000, 'x');
+        saved.push_back(q);
+        saved.push_back(a);
+    }
+    const std::size_t dropped = dropOldestTurnsToFit(saved, 4000);  // about 12,000 bytes
+    EXPECT_GT(dropped, 10u);
+    ASSERT_FALSE(saved.empty());
+    EXPECT_EQ(saved.front().role, MessageRole::USER) << "a turn is never cut in half";
+    EXPECT_EQ(saved[saved.size() - 2].content, "question 19") << "the newest turn stays";
+    EXPECT_EQ(saved.size(), (20 - dropped) * 2);
+
+    std::vector<Message> small = {saved[saved.size() - 2], saved.back()};
+    EXPECT_EQ(dropOldestTurnsToFit(small, 10), 0u) << "the only turn stays however long it is";
+    std::vector<Message> none;
+    EXPECT_EQ(dropOldestTurnsToFit(none, 10), 0u);
+}

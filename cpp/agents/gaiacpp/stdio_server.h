@@ -121,6 +121,7 @@ private:
     json runModelCommand(const std::string& arg);
     json runSkillsCommand(const std::string& args);
     void sessionNotSaved(const std::string& why);
+    size_t resumeLeftOut_ = 0;  // turns of a reopened session that did not fit the window
     std::atomic<bool> toldSessionNotSaved_{false};
     json warmUp();
     json memoryDump();

@@ -114,33 +114,62 @@ std::vector<std::string> matchIndexedFiles(const std::map<std::string, std::size
 std::vector<std::string> splitIntoSections(const std::string& text, std::size_t maxWords) {
     std::vector<std::string> sections;
     if (maxWords == 0) maxWords = 1;
+    // Text written without spaces (Chinese, Japanese) is one "word" a line however long it is,
+    // so a section is also held to the bytes that many words would be.
+    const std::size_t maxBytes = maxWords * 8;
     std::string current;
     std::size_t words = 0;
-    std::istringstream lines(text);
-    std::string line;
     const auto flush = [&] {
         if (current.find_first_not_of(" \t\r\n") != std::string::npos) sections.push_back(current);
         current.clear();
         words = 0;
     };
+    // One piece no longer than a section, cut between words where there are any, else between characters.
+    const auto addPiece = [&](const std::string& piece, bool endOfLine) {
+        const std::size_t pieceWords = countWords(piece);
+        if (words + pieceWords > maxWords || current.size() + piece.size() > maxBytes) flush();
+        current += piece;
+        if (endOfLine) current += "\n";
+        words += pieceWords;
+    };
+    std::istringstream lines(text);
+    std::string line;
     while (std::getline(lines, line)) {
-        std::size_t lineWords = countWords(line);
-        if (lineWords > maxWords) {
-            // One line longer than a section: cut it between words.
-            flush();
-            std::istringstream in(line);
-            std::string word;
-            while (in >> word) {
-                if (words == maxWords) flush();
-                current += (current.empty() ? "" : " ") + word;
-                ++words;
-            }
-            flush();
+        if (countWords(line) <= maxWords && line.size() <= maxBytes) {
+            addPiece(line, true);
             continue;
         }
-        if (words + lineWords > maxWords) flush();
-        current += line + "\n";
-        words += lineWords;
+        flush();
+        std::size_t at = 0;
+        while (at < line.size()) {
+            // Up to maxWords words and maxBytes bytes, ending on a space or between characters.
+            std::size_t end = at, seen = 0, lastSpace = std::string::npos;
+            bool inWord = false;
+            while (end < line.size() && end - at < maxBytes) {
+                const bool space = std::isspace(static_cast<unsigned char>(line[end])) != 0;
+                if (space && inWord && ++seen == maxWords) break;
+                if (space) lastSpace = end;
+                inWord = !space;
+                ++end;
+            }
+            if (end < line.size() && end - at >= maxBytes) {
+                if (lastSpace != std::string::npos && lastSpace > at) {
+                    end = lastSpace;
+                } else {
+                    while (end > at + 1 && (static_cast<unsigned char>(line[end]) & 0xC0) == 0x80) --end;
+                }
+            }
+            std::string piece = line.substr(at, end - at);
+            const std::size_t first = piece.find_first_not_of(" \t");
+            piece = first == std::string::npos ? std::string() : piece.substr(first);
+            if (!piece.empty()) {
+                current = piece;
+                words = countWords(piece);
+                flush();
+            }
+            at = end;
+            while (at < line.size() && std::isspace(static_cast<unsigned char>(line[at]))) ++at;
+        }
     }
     flush();
     return sections;
@@ -304,7 +333,9 @@ void registerDocumentExtras(ToolRegistry& registry, DocumentIndex& docs, Documen
             const std::string cache = hooks->cacheDir ? hooks->cacheDir() : std::string();
             if (cache.empty()) return {{"status", "error"}, {"error", "output_path is required here: there is no cache folder to save to."}};
             fs::create_directories(fs::u8path(cache), ec);
-            out = (fs::u8path(cache) / (fs::u8path(source).stem().u8string() + "_extracted.md")).u8string();
+            // Two documents of one name in different folders each get a file.
+            const std::string tag = std::to_string(std::hash<std::string>{}(source) % 0xFFFFFF);
+            out = (fs::u8path(cache) / (fs::u8path(source).stem().u8string() + "_" + tag + "_extracted.md")).u8string();
         } else {
             if (hooks->checkPath) {
                 const std::string why = hooks->checkPath(out);
@@ -391,20 +422,33 @@ void registerDocumentExtras(ToolRegistry& registry, DocumentIndex& docs, Documen
                                                     " Use only what the document says.\n\n---\n" + text, 4096);
                 return finish(said, 1);
             }
+            // Notes on each part; when the notes are themselves too long for one call, notes on the notes.
+            std::vector<std::string> parts = sections;
             std::string notes;
-            for (std::size_t i = 0; i < sections.size(); ++i) {
-                if (hooks->stopped && hooks->stopped()) {
-                    return {{"status", "cancelled"},
-                            {"error", "Stopped after " + std::to_string(i) + " of " + std::to_string(sections.size()) +
-                                          " sections; no summary was produced."}};
+            for (int pass = 0;; ++pass) {
+                notes.clear();
+                for (std::size_t i = 0; i < parts.size(); ++i) {
+                    if (hooks->stopped && hooks->stopped()) {
+                        return {{"status", "cancelled"},
+                                {"error", "Stopped after " + std::to_string(i) + " of " + std::to_string(parts.size()) +
+                                              " sections; no summary was produced."}};
+                    }
+                    const std::string part = hooks->ask(
+                        "This is section " + std::to_string(i + 1) + " of " + std::to_string(parts.size()) +
+                            " of the document \"" + fileName + "\". Extract its key facts, numbers, decisions and names, "
+                            "keeping any [Page N] markers beside what they belong to. Write plain notes, at most 300 "
+                            "words, using only what this section says.\n\n---\n" + parts[i],
+                        2048);
+                    notes += "## Section " + std::to_string(i + 1) + "\n" + part + "\n\n";
                 }
-                const std::string part = hooks->ask(
-                    "This is section " + std::to_string(i + 1) + " of " + std::to_string(sections.size()) +
-                        " of the document \"" + fileName + "\". Extract its key facts, numbers, decisions and names, "
-                        "keeping any [Page N] markers beside what they belong to. Write plain notes, at most 300 "
-                        "words, using only what this section says.\n\n---\n" + sections[i],
-                    2048);
-                notes += "## Section " + std::to_string(i + 1) + "\n" + part + "\n\n";
+                parts = splitIntoSections(notes, perSection);
+                if (parts.size() <= 1) break;
+                if (pass == 3) {
+                    return {{"status", "error"},
+                            {"error", "This document is too long to summarize in one go at this model's context size (" +
+                                          std::to_string(totalWords) + " words). Summarize it a part at a time, or "
+                                          "load the model with a larger context."}};
+                }
             }
             const std::string said = hooks->ask("These are notes on each section of the document \"" + fileName +
                                                 "\", in order. Write one summary of the whole document from them. " +
