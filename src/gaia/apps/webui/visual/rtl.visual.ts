@@ -7911,16 +7911,17 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-/** The desktop app's browser pane, open beside ANSWER_SESSION on one example tab. */
-async function withBrowserPane(page: Page): Promise<void> {
-    await page.addInitScript((chat) => {
+/** The desktop app's browser pane, open beside ANSWER_SESSION on *tabs* example tabs, at *width* when given. */
+async function withBrowserPane(page: Page, tabs = 1, width?: number): Promise<void> {
+    await page.addInitScript(([chat, count, wide]) => {
         localStorage.setItem('gaia.browserPane.openChats', JSON.stringify([chat]));
-        const tab = {
-            id: 'tab-1', url: 'https://example.com/', title: 'Example Domain', loading: false,
+        if (wide) localStorage.setItem('gaia.browserPane.width', String(wide));
+        const list = Array.from({ length: count as number }, (_, i) => ({
+            id: `tab-${i + 1}`, url: 'https://example.com/', title: `Example Domain ${i + 1}`, loading: false,
             canGoBack: true, canGoForward: false, devToolsOpen: false, notice: null, openedBy: null,
             agentBusy: false, agentActing: false, control: 'shared', viewport: null, dialog: null,
-        };
-        const state = { chat, visible: true, occluded: false, tabs: [tab], activeTabId: 'tab-1', recent: [], picking: false, devServers: [] };
+        }));
+        const state = { chat, visible: true, occluded: false, tabs: list, activeTabId: 'tab-1', recent: [], picking: false, devServers: [] };
         const done = () => Promise.resolve();
         const none = () => () => {};
         Object.assign(window, {
@@ -7933,27 +7934,31 @@ async function withBrowserPane(page: Page): Promise<void> {
                 togglePicking: done, stopDevServer: done,
             },
         });
-    }, ANSWER_SESSION);
+    }, [ANSWER_SESSION, tabs, width ?? 0] as const);
 }
 
-test('the browser pane keeps its address field wide and its buttons clear of the window controls', async ({ page }) => {
+for (const [tabs, width] of [[1, undefined], [6, 360]] as const) test(`the browser pane keeps its address field wide and its buttons clear of the window controls (${tabs} tab${tabs > 1 ? 's' : ''})`, async ({ page }) => {
     await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => {
         await withWindowsControls(p);
-        await withBrowserPane(p);
+        await withBrowserPane(p, tabs, width);
     });
     await page.evaluate((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), WINDOW_CONTROLS_W);
     const address = page.getByRole('textbox', { name: 'Address' });
     await expect(address).toHaveValue('https://example.com/');
     const controls = { left: (page.viewportSize()?.width ?? 1440) - WINDOW_CONTROLS_W, bottom: 48 };
     const boxes = await page.locator('.bp-toolbar').evaluate((el) =>
-        [...el.querySelectorAll('button, input')].map((n) => {
+        [...el.querySelectorAll('button, input')].flatMap((n) => {
             const box = n.getBoundingClientRect();
-            return { name: n.getAttribute('aria-label') ?? n.textContent, right: box.right, top: box.top };
+            // A tab scrolled out of the tab row is clipped there; only its visible part counts.
+            const row = n.closest('.bp-tabs')?.getBoundingClientRect();
+            if (row && box.left >= row.right) return [];
+            const right = row ? Math.min(box.right, row.right) : box.right;
+            return [{ name: n.getAttribute('aria-label') ?? n.textContent, right, top: box.top }];
         }),
     );
     for (const box of boxes) {
         expect(box.right > controls.left && box.top < controls.bottom, JSON.stringify(box)).toBe(false);
     }
-    expect((await address.boundingBox())?.width ?? 0).toBeGreaterThan(200);
-    await page.locator('.bp-toolbar').screenshot({ path: test.info().outputPath('browser-pane-toolbar-en.png') });
+    expect((await address.boundingBox())?.width ?? 0).toBeGreaterThan(width ? 50 : 200);
+    await page.locator('.bp-toolbar').screenshot({ path: test.info().outputPath(`browser-pane-toolbar-${tabs}-tabs-en.png`) });
 });
