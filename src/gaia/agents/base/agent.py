@@ -12752,7 +12752,9 @@ Do NOT wrap conversational replies in JSON.
         """
         return getattr(self, "_original_user_input", None) or query or ""
 
-    def _answer_declines_the_work(self, answer: Optional[str]) -> bool:
+    def _answer_declines_the_work(
+        self, answer: Optional[str]  # pylint: disable=unused-argument
+    ) -> bool:
         """Whether *answer* turns the request down instead of answering it.
 
         Such an answer says nothing about the files the request names, so it is

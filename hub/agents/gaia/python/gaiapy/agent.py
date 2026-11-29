@@ -75,7 +75,8 @@ from gaiapy.research import (
 )
 
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest
-from gaia.agents.base.grounding import LOOK
+from gaia.agents.base.claims import absence_claim, read_claims
+from gaia.agents.base.grounding import UNREAD_NOTE_OPENER
 from gaia.agents.base.history import context_window
 from gaia.agents.base.project_map import ProjectMapMixin, is_code_repository
 from gaia.agents.base.skill_catalog import catalog_env_override
@@ -159,6 +160,9 @@ _CODING_HANDOFF = """**CODING WORK**
 {coding} is GAIA's coding agent. You are the general assistant: you have no code search and are not set up for work on a software project. When the user asks for that (fix a bug or add a feature in a codebase, refactor, review or explain a repository, make a test suite pass), do not start it and do not open the project's files. Say in two or three sentences that {coding} is GAIA's coding agent, and {how}
 A small self-contained job is still yours: one script, one config file, a snippet in the chat, a calculation in Python. Do it with your own tools and do not mention {coding}."""
 
+#: A hand-off is two or three sentences; a longer answer is doing something else.
+_HANDOFF_REPLY_MAX_CHARS = 800
+
 #: How the user reaches the coding agent, by the front-end this agent serves.
 #: ``{label}`` is the name the apps list it under.
 _CODING_SWITCH = {
@@ -170,13 +174,9 @@ _CODING_SWITCH = {
         "that they can switch to it by typing /agent {coding}. "
         "Do not suggest a shell command."
     ),
-    "cli": (
-        "that `gaia config set flagship_agent {coding}` selects it, or "
-        "Settings > Agent & model in the GAIA desktop app."
-    ),
 }
-#: The terminal UI's own agent and other callers that name no front-end: both
-#: apps' controls, since either may be on screen.
+#: Callers that name no front-end (the terminal UI's own agent) and a headless
+#: run, which always uses this agent: both apps' controls.
 _CODING_SWITCH_UNKNOWN = (
     "that they can switch to it by typing /agent {coding} in the GAIA terminal "
     "app, or under Settings > Agent & model in the GAIA desktop app, where it "
@@ -728,16 +728,24 @@ class GaiaAgent(
         return coding_handoff_prompt(getattr(self.config, "surface", None))
 
     def _answer_declines_the_work(self, answer: Optional[str]) -> bool:
-        """A hand-off reply: coding is handed off, no tool ran, it names the coding agent."""
+        """A hand-off reply: short, names the coding agent, claims nothing about files.
+
+        Only while coding is handed off and before any tool ran. An answer that
+        says it read something, or that something is missing, is held to the
+        read checks like any other.
+        """
         if not coding_handed_off() or getattr(self, "_turn_tool_executions", None):
             return False
-        return CODING_HARNESS in (answer or "")
+        text = answer or ""
+        if CODING_HARNESS not in text or len(text) > _HANDOFF_REPLY_MAX_CHARS:
+            return False
+        return not read_claims(text) and absence_claim(text) is None
 
     def _grounding_findings(self, answer, query, history) -> list:
         """A hand-off reply names files it was told not to open; that is no gap."""
         findings = super()._grounding_findings(answer, query, history)
         if findings and self._answer_declines_the_work(answer):
-            return [f for f in findings if f.gate != LOOK]
+            return [f for f in findings if not f.note.startswith(UNREAD_NOTE_OPENER)]
         return findings
 
     @property

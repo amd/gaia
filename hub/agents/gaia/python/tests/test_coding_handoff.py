@@ -11,7 +11,6 @@ the coding agent selectable as a beta, and coding handed off.
 from __future__ import annotations
 
 import dataclasses
-import subprocess
 
 import pytest
 from gaiapy.agent import (
@@ -73,7 +72,7 @@ def repo(tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
     (root / "app.py").write_text("print('hi')\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / ".git").mkdir()
     monkeypatch.setenv("GAIA_PROJECT_ROOT", str(root))
     monkeypatch.setenv("GAIA_PROJECT_CONTEXT", "full")
     return root
@@ -215,7 +214,8 @@ def test_fast_mode_has_nothing_to_hand_off(handed_off, make_agent):
             "gaia config",
         ),
         ("tui", "/agent gaiacode", "gaia config"),
-        ("cli", "gaia config set flagship_agent gaiacode", None),
+        # `gaia -p` always runs this agent, so no setting is named for it.
+        ("cli", "/agent gaiacode in the GAIA terminal app", "gaia config"),
         # The terminal UI's own agent names no front-end: both apps' controls.
         (None, "/agent gaiacode in the GAIA terminal app", "gaia config"),
         (None, "Settings > Agent & model in the GAIA desktop app", "gaia config"),
@@ -236,12 +236,6 @@ def test_the_agent_reads_its_surface_for_the_hand_off(monkeypatch, make_agent):
     _hand_off(monkeypatch, True)
     agent = make_agent(surface="agent_ui")
     assert agent.get_coding_handoff_system_prompt() == coding_handoff_prompt("agent_ui")
-
-
-def test_the_cli_switch_names_a_real_setting():
-    from gaia.config import GaiaConfig
-
-    assert "flagship_agent" in {f.name for f in dataclasses.fields(GaiaConfig)}
 
 
 def test_a_repository_pins_the_shell_only_while_this_agent_codes(
@@ -293,6 +287,9 @@ def test_a_hand_off_reply_is_not_sent_back_to_read_the_file(
     _hand_off(monkeypatch, True)
     agent = make_agent()
     assert _look_notes(agent, HAND_OFF_REPLY) == []
+    # Only the "didn't read it" finding goes; a false "it doesn't exist" stays.
+    missing = "tests/test_calc.py doesn't exist; switch to gaiacode for coding."
+    assert _look_notes(agent, missing) != []
     # A reply that is not the hand-off is still held to it.
     assert _look_notes(agent, "The bug is an off-by-one in calc.py.") != []
 
@@ -313,6 +310,13 @@ def test_only_a_hand_off_reply_declines_the_work(monkeypatch, make_agent):
     agent = make_agent()
     assert agent._answer_declines_the_work(HAND_OFF_REPLY) is True
     assert agent._answer_declines_the_work("The bug is in calc.py.") is False
+    # Naming the coding agent does not excuse a claim about a file.
+    for claim in (
+        "I read tests/test_calc.py and the bug is an off-by-one. Or use gaiacode.",
+        "calc.py doesn't exist in this project; for coding use gaiacode.",
+        "gaiacode is the coding agent. " + "The file says many things. " * 40,
+    ):
+        assert agent._answer_declines_the_work(claim) is False, claim
     assert agent._answer_declines_the_work(None) is False
     # Once a tool ran, the answer is about what it found, not a hand-off.
     agent._turn_tool_executions = [{"tool": "read_file"}]

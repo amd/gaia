@@ -749,7 +749,7 @@ def look_findings(
                 f"You haven't read {names} this turn{located} — read "
                 f"{'it' if len(missed) == 1 else 'them'} now, or say plainly that "
                 "you didn't.",
-                f"I didn't read {names} this turn",
+                f"{UNREAD_NOTE_OPENER}{names} this turn",
             )
         )
     if absent and not any(
@@ -767,6 +767,8 @@ def look_findings(
 
 
 _ABSENT_NOTE = "I said something doesn't exist without searching for it this turn"
+#: How the note for a request's file that nothing read opens.
+UNREAD_NOTE_OPENER = "I didn't read "
 
 
 # ---------------------------------------------------------------------------
