@@ -93,6 +93,41 @@ def _scope_roots(scope: str, host: Any = None) -> list:
     return [raw.expanduser().resolve()]
 
 
+def _found_header(
+    found: int, max_results: int, paths: list, scope: str, host: Any, source: str = ""
+) -> str:
+    """The first line of a find_files hit list, saying what the number means.
+
+    A list cut at ``max_results`` is not a count, and a wide scope mixes the
+    chat's own folders with the rest of the PC; both read as totals otherwise.
+    """
+    if found >= max_results:
+        header = (
+            f"Found more than {max_results} result(s){source}; listed are the "
+            f"first {max_results}"
+        )
+    else:
+        header = f"Found {found} result(s){source}"
+    notes = []
+    if found >= max_results:
+        notes.append(
+            f"{max_results} is where the list stops, not a total; to count "
+            "them, search a narrower scope or raise max_results"
+        )
+    if scope not in ("cwd",) and found:
+        own = [Path(r).expanduser().resolve() for r in search_roots(host)]
+        inside = sum(1 for path in paths if _path_in_roots(path, own))
+        if own and inside < found:
+            notes.append(
+                f"{inside} of them are in this chat's folders "
+                f"({', '.join(str(r) for r in own)}) and the rest are elsewhere "
+                "on the PC; for this folder alone, search with scope='cwd'"
+            )
+    if notes:
+        return header + ". Note: " + "; ".join(notes) + ".\n"
+    return header + ":\n"
+
+
 def _path_in_roots(path: str, roots: list) -> bool:
     """True when ``path`` is one of ``roots`` or lives beneath one."""
     if not roots:
@@ -815,7 +850,8 @@ class FileSystemToolsMixin:
                 query: File name, pattern (e.g. '*.pdf'), or content text
                 search_type: auto (picks a strategy), name (glob), content
                     (grep-like), or metadata (size/date/type only)
-                scope: smart (cwd, then home, then indexed dirs), home, cwd,
+                scope: smart (cwd, then home, then indexed dirs), home, cwd
+                    (only this chat's folders: use it to count files here),
                     everywhere (full drive, slow), or a specific path
                 file_types: Comma-separated extensions to filter, e.g. 'pdf,docx,txt'
                 size_range: Size filter, e.g. '>10MB', '<1KB', '1MB-100MB'
@@ -945,7 +981,14 @@ class FileSystemToolsMixin:
                         ][:max_results]
                         if index_results:
                             lines = [
-                                f"Found {len(index_results)} result(s) from index:\n"
+                                _found_header(
+                                    len(index_results),
+                                    max_results,
+                                    [r.get("path", "") for r in index_results],
+                                    scope,
+                                    self,
+                                    source=" from index",
+                                )
                             ]
                             for i, r in enumerate(index_results, 1):
                                 size_str = format_size(r.get("size", 0))
@@ -1112,7 +1155,15 @@ class FileSystemToolsMixin:
                         + index_note
                     )
 
-                lines = [f"Found {len(results)} result(s):\n"]
+                lines = [
+                    _found_header(
+                        len(results),
+                        max_results,
+                        [r.get("path", "") for r in results],
+                        scope,
+                        self,
+                    )
+                ]
                 for i, r in enumerate(results, 1):
                     size_str = format_size(r.get("size", 0))
                     mod_str = (
