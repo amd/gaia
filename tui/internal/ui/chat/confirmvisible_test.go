@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-
 	"github.com/amd/gaia/tui/internal/ui/components"
 )
 

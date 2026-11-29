@@ -198,11 +198,6 @@ func (m FlagshipModel) nativeRefusal(native bool) string {
 		return "Cannot switch to " + preflight.FlagshipAgentNative + ": this session was started with --use-claude. " +
 			client.NativeClaudeUnavailable
 	}
-	if m.reopened {
-		return "Cannot switch to " + preflight.FlagshipAgentNative + ": this is a reopened session (--resume or /sessions), and " +
-			catalog.NativeAgentBinary + " doesn't keep sessions yet, so it could not carry this one on. " +
-			"Switch from a new session instead."
-	}
 	return ""
 }
 

@@ -181,15 +181,17 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			}
 			args = append(append([]string{}, args...), "--model", model)
 		}
-		// Before the session flags: gaiacpp doesn't take them and exits on an unknown argument.
-		if agent.Native {
-			return NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil
-		}
-		if opts.HistoryFile != "" {
+		// gaiacpp keeps sessions in the same files and takes the same two flags, unless it is
+		// an older copy, which exits on an argument it doesn't know.
+		keepsSessions := !agent.Native || NativeKeepsSessions(bin)
+		if keepsSessions && opts.HistoryFile != "" {
 			args = append(append([]string{}, args...), HistoryFileFlag, opts.HistoryFile)
 		}
-		if opts.SessionKind != "" {
+		if keepsSessions && opts.SessionKind != "" {
 			args = append(args, SessionKindFlag, opts.SessionKind)
+		}
+		if agent.Native {
+			return NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil
 		}
 		if agent.CanonicalEvents {
 			return NewCanonicalSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil

@@ -55,9 +55,9 @@ type ownServer struct {
 	version string
 	srv     *httptest.Server
 
-	mu       sync.Mutex
-	models   []string
-	refused  []string
+	mu      sync.Mutex
+	models  []string
+	refused []string
 	writeTo string
 }
 

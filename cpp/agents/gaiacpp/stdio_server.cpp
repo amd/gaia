@@ -3,6 +3,8 @@
 
 #include "stdio_server.h"
 
+#include "session_files.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -715,6 +717,8 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
     agent_.setConfig(cfg);
+    // A reopened session carries on from what was said in it.
+    if (options_.history) agent_.setHistory(options_.history->load());
 }
 
 StdioServer::~StdioServer() {
@@ -723,7 +727,30 @@ StdioServer::~StdioServer() {
 
 std::ostream& StdioServer::log() { return options_.log ? *options_.log : std::cerr; }
 
+// The listing is a convenience for the host: failing to write it never costs the user a turn,
+// and never goes unsaid.
+void StdioServer::sessionNotSaved(const std::string& why) {
+    {
+        std::lock_guard<std::mutex> logLock(logMutex_);
+        log() << "[gaiacpp] could not save this session: " << why << std::endl;
+    }
+    if (hostGone_ || toldSessionNotSaved_.exchange(true)) return;
+    std::lock_guard<std::mutex> lock(outMutex_);
+    out_ << dumps(json{{"type", "status"},
+                       {"message", "Could not save this session (" + why + "); /sessions may show it out of date."}})
+         << "\n";
+    out_.flush();
+}
+
 void StdioServer::write(const json& event) {
+    if (options_.sessionIndex) {
+        // Before the line goes out, so a host that has already left still finds the outcome on disk.
+        try {
+            options_.sessionIndex->observe(event);
+        } catch (const std::exception& e) {
+            sessionNotSaved(e.what());
+        }
+    }
     const std::string type = event.value("type", "");
     const auto& known = eventTypes();
     if (std::find(known.begin(), known.end(), type) == known.end()) {
@@ -1183,9 +1210,37 @@ json StdioServer::runTurn(const std::string& query) {
         std::lock_guard<std::mutex> lock(mutex_);
         runId_ = "run-" + std::to_string(++turnCounter_);
     }
+    if (options_.sessionIndex) {
+        try {
+            options_.sessionIndex->turnStarted(query);
+        } catch (const std::exception& e) {
+            sessionNotSaved(e.what());
+        }
+    }
+    const size_t before = agent_.history().size();
     const json result = agent_.processQuery(query);
     const std::string answer = result.value("result", "");
     const std::string status = result.value("status", "success");
+    if (options_.history && status != "cancelled") {
+        // The turn's own messages; when older turns were dropped to fit the window, its question and answer.
+        const std::vector<Message>& all = agent_.history();
+        std::vector<Message> turn;
+        if (all.size() > before && all[before].role == MessageRole::USER) {
+            turn.assign(all.begin() + static_cast<std::ptrdiff_t>(before), all.end());
+        } else {
+            Message asked, said;
+            asked.role = MessageRole::USER;
+            asked.content = query;
+            said.role = MessageRole::ASSISTANT;
+            said.content = answer;
+            turn = {asked, said};
+        }
+        try {
+            options_.history->record(turn);
+        } catch (const std::exception& e) {
+            sessionNotSaved(e.what());
+        }
+    }
     if (status == "cancelled") return {{"type", "final"}, {"answer", ""}};
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
         return {{"type", "error"},
@@ -1219,6 +1274,13 @@ void StdioServer::clearConversation() {
     agent_.clearHistory();
     agent_.forgetConversation();
     grants_->clearAll();
+    // Clearing a session must not leave earlier turns to come back when it is reopened.
+    try {
+        if (options_.history) options_.history->clear();
+        if (options_.sessionIndex) options_.sessionIndex->cleared();
+    } catch (const std::exception& e) {
+        sessionNotSaved(e.what());
+    }
 }
 
 void StdioServer::runQuery(const std::string& query) {

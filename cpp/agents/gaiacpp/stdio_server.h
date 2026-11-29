@@ -32,6 +32,8 @@
 namespace gaia {
 
 class GaiaAgent;
+class SessionHistoryFile;
+class SessionIndex;
 
 struct StdioOptions {
     bool fullAccess = false;   // approval prompts off
@@ -51,6 +53,10 @@ struct StdioOptions {
     // Leave the process the moment the host is known to be gone, without
     // waiting for a model call or a tool that cannot be interrupted.
     bool exitWhenHostGone = false;
+    // A session kept on disk (--history-file): what the model replays when it is reopened.
+    std::shared_ptr<SessionHistoryFile> history;
+    // Its listing for a host (--session-kind); needs `history`.
+    std::shared_ptr<SessionIndex> sessionIndex;
 };
 
 /// "fireworks" or "amd" for a cloud model Lemonade routes to, "" for a local one.
@@ -114,6 +120,8 @@ private:
     json runTurn(const std::string& query);
     json runModelCommand(const std::string& arg);
     json runSkillsCommand(const std::string& args);
+    void sessionNotSaved(const std::string& why);
+    std::atomic<bool> toldSessionNotSaved_{false};
     json warmUp();
     json memoryDump();
     json switchableModels();

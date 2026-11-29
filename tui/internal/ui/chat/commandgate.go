@@ -50,10 +50,9 @@ func isQuitCommand(query string) bool {
 // nativeLacks is what gaiacpp does not do yet, by the command that needs it.
 // Each entry is checked against cpp/agents/gaiacpp/stdio_server.cpp.
 var nativeLacks = map[string]string{
-	"/sessions":         "keep sessions",
-	researchCommand:     "write research reports",
-	"/research-report":  "write research reports",
-	imageCommandPrefix:  "use GAIA's image settings",
+	researchCommand:    "write research reports",
+	"/research-report": "write research reports",
+	imageCommandPrefix: "use GAIA's image settings",
 }
 
 // nativeUnavailable is the refusal for a command gaiacpp cannot serve, or "".

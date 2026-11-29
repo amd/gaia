@@ -2649,6 +2649,54 @@ TEST_F(GaiacppStdioBinary, ClaudeFlagsAndUnknownFlagsFailLoudly) {
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
+// A session kept with --history-file carries on when the program is started with it again.
+TEST_F(GaiacppStdioBinary, AReopenedSessionRemembersWhatWasSaidAndIsListedForTheHost) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"Noted."},"finish_reason":"stop"}]})");
+    mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"It was zanzibar."},"finish_reason":"stop"}]})");
+    const fs::path history = dir_ / "sessions" / "0a1b2c3d4e5f6a7b.sqlite3";
+    const std::string flags = "-m mock-model --native-tools always --no-memory --no-skills --no-web --history-file \"" +
+                              history.string() + "\" --session-kind chat";
+
+    const ProcessResult first = run(mock.baseUrl(), flags, {R"({"gaia_query":"The code word is zanzibar."})"});
+    ASSERT_EQ(first.exitCode, 0) << first.stderr_output;
+    const ProcessResult second = run(mock.baseUrl(), flags, {R"({"gaia_query":"What was the code word?"})"});
+    ASSERT_EQ(second.exitCode, 0) << second.stderr_output;
+    EXPECT_NE(second.stdout_output.find("It was zanzibar."), std::string::npos) << second.stdout_output;
+
+    // The second process sent the first one's turn back to the model.
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const json sent = json::parse(bodies[1])["messages"];
+    std::string said;
+    for (const auto& m : sent) said += m.value("role", "") + ":" + (m["content"].is_string() ? m["content"].get<std::string>() : "") + "|";
+    EXPECT_NE(said.find("user:The code word is zanzibar.|assistant:Noted.|user:What was the code word?"), std::string::npos) << said;
+
+    std::ifstream metaFile(dir_ / "sessions" / "0a1b2c3d4e5f6a7b.json");
+    const json meta = json::parse(metaFile);
+    EXPECT_EQ(meta["title"], "The code word is zanzibar.");
+    EXPECT_EQ(meta["turns"], 2);
+    EXPECT_EQ(meta["status"], "done");
+    EXPECT_EQ(meta["pid"], 0) << "the process has exited";
+    std::ifstream lines(dir_ / "sessions" / "0a1b2c3d4e5f6a7b.jsonl");
+    std::string line;
+    std::vector<json> turns;
+    while (std::getline(lines, line)) turns.push_back(json::parse(line));
+    ASSERT_EQ(turns.size(), 2u);
+    EXPECT_EQ(turns[1], (json{{"user", "What was the code word?"}, {"answer", "It was zanzibar."}}));
+}
+
+TEST_F(GaiacppStdioBinary, ASessionListingNeedsAHistoryFileWithAHexName) {
+    bench::MockLlmServer mock;
+    const ProcessResult bare = run(mock.baseUrl(), "-m mock-model --no-memory --no-skills --session-kind chat", {});
+    EXPECT_EQ(bare.exitCode, 2);
+    EXPECT_NE(bare.stderr_output.find("--session-kind needs --history-file"), std::string::npos) << bare.stderr_output;
+    const ProcessResult named = run(mock.baseUrl(), "-m mock-model --no-memory --no-skills --history-file notes.sqlite3 --session-kind chat", {});
+    EXPECT_NE(named.exitCode, 0);
+    EXPECT_NE(named.stderr_output.find("hex id"), std::string::npos) << named.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 // ---- the built program on live pipes ----
 
 TEST_F(GaiacppStdioBinary, AShellCommandThatReadsStdinCannotEatTheNextQuery) {

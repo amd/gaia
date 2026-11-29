@@ -40,6 +40,7 @@
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "sidecar.h"
+#include "session_files.h"
 #include "stdio_server.h"
 
 #ifdef _WIN32
@@ -133,6 +134,8 @@ struct Cli {
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
+    std::string historyFile;                  // --stdio: the session's saved turns (<id>.sqlite3)
+    std::string sessionKind;                  // --stdio: list the session for a host under this kind
     std::vector<std::string> allowDirs;
     bool debug = false;
     bool dev = false;
@@ -225,6 +228,11 @@ void printUsage() {
         "  --accept-edits            File edits inside the working directory run\n"
         "                            without asking; everything else still asks\n"
         "  --dev                     Step-by-step status events, debug lines on stderr\n"
+        "  --history-file PATH       Keep the conversation in PATH (<id>.sqlite3) and\n"
+        "                            carry on from it when started with it again\n"
+        "                            (default: $GAIA_HISTORY_FILE)\n"
+        "  --session-kind KIND       List the session beside --history-file for a\n"
+        "                            host to show and reopen (chat, eval, ...)\n"
         "Other:\n"
         "  --debug, -v/--version, -h/--help\n\n"
         "Environment: GAIA_BASE_URL, GAIA_MODEL_ID, GAIA_API_KEY, LEMONADE_BASE_URL,\n"
@@ -343,6 +351,8 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--mcp") setMode(Cli::Mode::Mcp, a);
         else if (a == "--stdio") setMode(Cli::Mode::Stdio, a);
         else if (a == "--accept-edits") cli.acceptEdits = true;
+        else if (a == "--history-file") cli.historyFile = need(i, a);
+        else if (a == "--session-kind") cli.sessionKind = need(i, a);
         else if (a == "--dev") cli.dev = true;
         else if (a == "--use-claude" || a == "--claude-model") {
             usageError(a + " isn't supported: gaiacpp has no Claude provider and runs models through "
@@ -399,6 +409,13 @@ Cli parseArgs(int argc, char** argv) {
     }
     if (cli.prompt && !cli.promptFile.empty()) {
         usageError("pass a prompt argument or --prompt-file, not both");
+    }
+    if (cli.mode != Cli::Mode::Stdio && (!cli.historyFile.empty() || !cli.sessionKind.empty())) {
+        usageError("--history-file and --session-kind go with --stdio");
+    }
+    if (cli.mode == Cli::Mode::Stdio && cli.historyFile.empty()) cli.historyFile = gaia::getEnvVar("GAIA_HISTORY_FILE");
+    if (!cli.sessionKind.empty() && cli.historyFile.empty()) {
+        usageError("--session-kind needs --history-file: the listing is kept beside it");
     }
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
@@ -812,6 +829,20 @@ int runStdio(const Cli& cli) {
         gaia::GaiaAgent::Options options = agentOptions(cli, settings);
         // Here --full-access turns approval prompts off; it does not widen the folders.
         options.fullAccess = false;
+        // A kept session's turns are found again, and removed with it, under its own id.
+        std::shared_ptr<gaia::SessionHistoryFile> history;
+        std::shared_ptr<gaia::SessionIndex> sessionIndex;
+        if (!cli.historyFile.empty()) {
+            try {
+                if (!cli.sessionKind.empty()) {
+                    sessionIndex = std::make_shared<gaia::SessionIndex>(cli.historyFile, cli.sessionKind);
+                }
+                history = std::make_shared<gaia::SessionHistoryFile>(cli.historyFile);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("The session at " + cli.historyFile + " could not be opened: " + e.what());
+            }
+            options.sessionId = fs::u8path(cli.historyFile).stem().u8string();
+        }
         gaia::GaiaAgent agent(cfg, options);
         pinConfig(agent, cfg);
         if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
@@ -827,6 +858,8 @@ int runStdio(const Cli& cli) {
         so.nativeTools = launchMode;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
+        so.history = history;
+        so.sessionIndex = sessionIndex;
         gaia::StdioServer server(agent, std::cin, wire, so);
         g_agent = &agent;
         const int code = server.run();
