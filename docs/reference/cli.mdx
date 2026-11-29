@@ -2817,7 +2817,7 @@ gaia eval tasks gateway --port 8788                # One model gateway for a who
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--harness` | `gaia` | `gaia` (the flagship) or `claude-code` (`claude -p`) |
+| `--harness` | `gaia` | `gaia` (the flagship), `claude-code` (`claude -p`) or `gaiacpp` (the native agent; the binary on PATH or the one `GAIA_BENCH_GAIACPP` names) |
 | `--repeats` | `1` | Run the suite N times, into `<out>/r1`, `<out>/r2`… |
 | `--tasks` | all | Comma-separated task ids to run from the suite |
 | `--run-timeout` | `1800` | Wall-clock cap per task, the same for every harness |

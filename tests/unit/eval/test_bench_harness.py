@@ -372,3 +372,98 @@ def test_a_task_repository_cannot_replace_a_package_gaia_imports(tmp_path):
     assert proc.returncode == 2, proc.stderr[-2000:]
     assert "usage" in proc.stderr
     assert not marker.exists()
+
+
+GAIACPP_EVENTS = [
+    {"type": "status", "message": "Thinking"},
+    {"type": "tool_call", "tool": "bash_execute", "args": {"command": "pytest -q"}},
+    {
+        "type": "tool_result",
+        "tool": "bash_execute",
+        "data": {"exit_code": 0, "stdout": "4 passed in 0.02s\n"},
+        "preview": "4 passed",
+    },
+    {"type": "tool_call", "tool": "read_file", "args": {"path": "a.py"}},
+    {"type": "tool_result", "tool": "read_file", "preview": "x = 1"},
+    {
+        "type": "final",
+        "answer": "Fixed.",
+        "usage": {"input_tokens": 900, "cached_tokens": 600, "tokens": 40, "steps": 3},
+    },
+]
+
+
+def _gaiacpp_run(tmp_path, monkeypatch, events, timed_out=False, code=0):
+    binary = tmp_path / "gaiacpp"
+    binary.write_text("")
+    monkeypatch.setenv(harness.GAIACPP_ENV, str(binary))
+    seen = {}
+
+    def fake_launch(cmd, *, stdout_path, stdin_path, **kwargs):
+        seen.update(cmd=cmd, stdin=stdin_path.read_text(), env=kwargs["env"])
+        stdout_path.write_text("\n".join(json.dumps(e) for e in events))
+        return code, timed_out
+
+    monkeypatch.setattr(harness, "launch", fake_launch)
+    workdir = tmp_path / "work"
+    workdir.mkdir(exist_ok=True)
+    (tmp_path / "harness").mkdir(exist_ok=True)
+    run = harness.run_gaiacpp(
+        prompt="fix it",
+        model="fireworks.deepseek-v4p1-flash",
+        max_steps=50,
+        workdir=workdir,
+        harness_dir=tmp_path / "harness",
+        conditions=harness.Conditions(
+            time_limit_s=60,
+            path_prefix=(),
+            extra_env={},
+            gateway_url="http://127.0.0.1:9",
+        ),
+    )
+    return run, seen
+
+
+def test_gaiacpp_is_run_through_its_event_stream_and_the_gateway(tmp_path, monkeypatch):
+    run, seen = _gaiacpp_run(tmp_path, monkeypatch, GAIACPP_EVENTS)
+    assert seen["cmd"][1:3] == ["--stdio", "--full-access"]
+    assert seen["cmd"][seen["cmd"].index("--model") + 1] == (
+        "fireworks.deepseek-v4p1-flash"
+    )
+    assert json.loads(seen["stdin"]) == {"gaia_query": "fix it"}
+    assert seen["env"]["LEMONADE_BASE_URL"] == "http://127.0.0.1:9/api/v1"
+    assert (run.answer, run.steps, run.tool_calls) == ("Fixed.", 3, 2)
+    assert (run.input_tokens, run.cached_tokens, run.output_tokens) == (900, 600, 40)
+    assert not run.error
+
+
+def test_gaiacpp_tool_calls_read_like_the_python_agents(tmp_path, monkeypatch):
+    run, _seen = _gaiacpp_run(tmp_path, monkeypatch, GAIACPP_EVENTS)
+    calls = list(harness.transcripts.tool_calls(run.transcript))
+    assert [(name, args) for name, args, _result in calls] == [
+        ("bash_execute", {"command": "pytest -q"}),
+        ("read_file", {"path": "a.py"}),
+    ]
+    # A result with no data keeps its preview, so the record is never empty.
+    assert calls[0][2]["stdout"].startswith("4 passed") and calls[1][2] == "x = 1"
+
+
+def test_a_gaiacpp_run_with_no_answer_is_an_error_not_an_empty_pass(
+    tmp_path, monkeypatch
+):
+    events = GAIACPP_EVENTS[:3] + [{"type": "error", "message": "model refused"}]
+    run, _seen = _gaiacpp_run(tmp_path, monkeypatch, events, code=1)
+    assert run.error_kind == "failed" and "model refused" in run.error
+    assert run.tool_calls == 1
+    timed, _seen = _gaiacpp_run(tmp_path, monkeypatch, events[:3], timed_out=True)
+    assert "timed out after 60s" in timed.error
+
+
+def test_a_missing_gaiacpp_binary_says_how_to_get_one(tmp_path, monkeypatch):
+    monkeypatch.setenv(harness.GAIACPP_ENV, str(tmp_path / "nope"))
+    with pytest.raises(FileNotFoundError, match="is not a file"):
+        harness.gaiacpp_binary()
+    monkeypatch.delenv(harness.GAIACPP_ENV)
+    monkeypatch.setattr(harness.shutil, "which", lambda _name: None)
+    with pytest.raises(FileNotFoundError, match="GAIA_BENCH_GAIACPP"):
+        harness.gaiacpp_binary()

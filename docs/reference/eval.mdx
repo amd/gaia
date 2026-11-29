@@ -606,7 +606,7 @@ gaia eval tasks report runs/cc-opus runs/gaia-glm runs/cc-glm --out runs/report
 
 | Flag | What it does |
 |---|---|
-| `--harness gaia\|claude-code` | The agent under test: the flagship GaiaAgent, or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. |
+| `--harness gaia\|claude-code\|gaiacpp` | The agent under test: the flagship GaiaAgent, or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. `gaiacpp` runs the native agent through `gaiacpp --stdio`, the one mode that reports each tool call: the binary on PATH, or the one `GAIA_BENCH_GAIACPP` names. Its file tools stay inside the task folder whatever `--full-access` says, and it goes through the same gateway, time limit and grader |
 | `--repeats N` | Runs the suite N times into `<out>/r1`, `<out>/r2`… One run is noise: two Claude Code runs on one model have differed by 2× in wall time. |
 | `--tasks a,b` | Only these tasks of the suite. |
 | `--run-timeout S` | The wall-clock cap per task, the same for every harness (default 1800 s). A cap that binds measures the cap, not the model. |
@@ -727,6 +727,7 @@ pass with the real fix applied.
 ```bash
 gaia eval tasks run --suite gaia-fixes --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/fixes-gaia-deepseek
 gaia eval tasks run --suite gaia-fixes --harness claude-code --model claude-opus-5-5 --repeats 3 --out runs/fixes-cc-opus
+gaia eval tasks run --suite gaia-fixes --harness gaiacpp --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --out runs/fixes-gaiacpp-deepseek
 ```
 
 `gaia-features` asks the same of features rather than fixes. Its tasks are
