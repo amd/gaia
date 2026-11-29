@@ -494,6 +494,42 @@ TEST_F(FileToolsTest, FileSearch_ByNamePattern) {
     EXPECT_EQ(result["matches"].size(), 2u);
 }
 
+TEST_F(FileToolsTest, FileSearch_ContentPatternAsARegularExpression) {
+    writeFile("core.py", "def get_default(self):\n    pass\ndef lookup_default(self, name):\n    pass\nDEFAULT = 1\n");
+    writeFile("notes.txt", "the default is fine\n");
+    ToolInfo tool = FileIOTools::fileSearch();
+
+    json r = tool.callback({{"pattern", "*"}, {"path", tempDir_.string()},
+                            {"content_pattern", R"(def \w+_default\()"}, {"regex", true}});
+    ASSERT_FALSE(r.contains("error")) << r.dump();
+    EXPECT_EQ(r["total"], 2) << r.dump();
+    // As plain text the same pattern is looked for letter by letter, and isn't there.
+    r = tool.callback({{"pattern", "*"}, {"path", tempDir_.string()}, {"content_pattern", R"(def \w+_default\()"}});
+    EXPECT_EQ(r["total"], 0);
+
+    r = tool.callback({{"pattern", "*"}, {"path", tempDir_.string()}, {"content_pattern", "^default"},
+                       {"regex", true}, {"ignore_case", true}});
+    EXPECT_EQ(r["total"], 1) << "only the line that starts with DEFAULT";
+    r = tool.callback({{"pattern", "*"}, {"path", tempDir_.string()}, {"content_pattern", "DEFAULT"}, {"ignore_case", true}});
+    EXPECT_EQ(r["total"], 4) << r.dump();
+}
+
+TEST_F(FileToolsTest, FileSearch_ABadRegularExpressionIsNamedAndALongLineIsNotTried) {
+    ToolInfo tool = FileIOTools::fileSearch();
+    json bad = tool.callback({{"pattern", "*"}, {"path", tempDir_.string()}, {"content_pattern", "(unclosed"}, {"regex", true}});
+    ASSERT_TRUE(bad.contains("error"));
+    EXPECT_NE(bad["error"].get<std::string>().find("not a valid regular expression"), std::string::npos) << bad.dump();
+    EXPECT_TRUE(tool.callback({{"pattern", "*"}, {"path", tempDir_.string()}, {"regex", true}}).contains("error"));
+    EXPECT_TRUE(tool.callback({{"pattern", "*"}, {"path", tempDir_.string()},
+                               {"content_pattern", std::string(600, 'a')}, {"regex", true}}).contains("error"));
+
+    writeFile("min.js", std::string(200000, 'x') + "needle\nshort needle line\n");
+    const json r = tool.callback({{"pattern", "*.js"}, {"path", tempDir_.string()}, {"content_pattern", "need+le"}, {"regex", true}});
+    ASSERT_FALSE(r.contains("error")) << r.dump();
+    EXPECT_EQ(r["total"], 1);
+    EXPECT_EQ(r["lines_over_4096_chars_not_tried"], 1) << "the skipped line is said, not hidden";
+}
+
 TEST_F(FileToolsTest, FileSearch_WithContentPattern) {
     writeFile("a.txt", "hello world\ngoodbye world\n");
     writeFile("b.txt", "nothing here\n");
@@ -615,7 +651,10 @@ TEST_F(FileToolsTest, ToolInfo_FileSearchParams) {
     ToolInfo info = FileIOTools::fileSearch();
     EXPECT_EQ(info.name, "file_search");
     EXPECT_EQ(info.policy, ToolPolicy::ALLOW);
-    EXPECT_EQ(info.parameters.size(), 4u);
+    ASSERT_EQ(info.parameters.size(), 6u);
+    EXPECT_EQ(info.parameters[4].name, "regex");
+    EXPECT_FALSE(info.parameters[4].required);
+    EXPECT_EQ(info.parameters[5].name, "ignore_case");
     EXPECT_EQ(info.parameters[0].name, "pattern");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "path");

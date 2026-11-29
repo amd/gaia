@@ -19,6 +19,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -1769,7 +1770,8 @@ ToolInfo FileIOTools::fileSearch() {
         "containing '/' is matched against the path relative to the search "
         "root, otherwise against the file name. Files excluded by .gitignore "
         "and the .git directory are skipped. Optionally filter by "
-        "content_pattern (substring match within file contents).";
+        "content_pattern: a substring to find within file contents, or with "
+        "regex=true a regular expression (ECMAScript, matched per line).";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
@@ -1781,6 +1783,10 @@ ToolInfo FileIOTools::fileSearch() {
          "Substring to search for within matched files"},
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
          "Maximum number of results to return (default: 50)"},
+        {"regex", ToolParamType::BOOLEAN, /*required=*/false,
+         "Read content_pattern as a regular expression, e.g. 'def \\w+_default\\(' (default: false)"},
+        {"ignore_case", ToolParamType::BOOLEAN, /*required=*/false,
+         "Match content_pattern whatever the letter case (default: false)"},
     };
     info.callback = doFileSearch;
     return info;
@@ -1809,6 +1815,46 @@ json FileIOTools::doFileSearch(const json& args) {
         std::string contentPattern = args.value("content_pattern", "");
         int maxResults = args.value("max_results", 50);
         if (maxResults <= 0) maxResults = 50;
+        const bool asRegex = args.contains("regex") && args["regex"].is_boolean() && args["regex"].get<bool>();
+        const bool ignoreCase =
+            args.contains("ignore_case") && args["ignore_case"].is_boolean() && args["ignore_case"].get<bool>();
+        // A line longer than this is not tried against a regular expression: std::regex recurses
+        // once per character, and a minified file's one line would overflow the stack.
+        constexpr size_t kMaxRegexLine = 4096, kMaxRegexPattern = 500;
+        std::regex contentRegex;
+        std::string contentFolded = contentPattern;
+        if (asRegex) {
+            if (contentPattern.empty()) return json{{"error", "regex=true needs a content_pattern to read as one."}};
+            if (contentPattern.size() > kMaxRegexPattern) {
+                return json{{"error", "content_pattern is longer than " + std::to_string(kMaxRegexPattern) +
+                                          " characters, which is more than a regular expression here may be."}};
+            }
+            try {
+                contentRegex = std::regex(contentPattern, ignoreCase ? std::regex::ECMAScript | std::regex::icase
+                                                                     : std::regex::ECMAScript);
+            } catch (const std::regex_error& e) {
+                return json{{"error", "content_pattern is not a valid regular expression (" + std::string(e.what()) +
+                                          "). Fix it, or drop regex to search for it as plain text."}};
+            }
+        } else if (ignoreCase) {
+            std::transform(contentFolded.begin(), contentFolded.end(), contentFolded.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        }
+        int longLinesSkipped = 0;
+        const auto lineMatches = [&](const std::string& line) {
+            if (asRegex) {
+                if (line.size() > kMaxRegexLine) {
+                    ++longLinesSkipped;
+                    return false;
+                }
+                return std::regex_search(line, contentRegex);
+            }
+            if (!ignoreCase) return line.find(contentPattern) != std::string::npos;
+            std::string folded = line;
+            std::transform(folded.begin(), folded.end(), folded.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return folded.find(contentFolded) != std::string::npos;
+        };
 
         const fs::path searchDir = fs::u8path(searchPath);
         if (!fs::exists(searchDir)) {
@@ -1935,7 +1981,7 @@ json FileIOTools::doFileSearch(const json& args) {
                 int lineNum = 0;
                 while (std::getline(file, line)) {
                     ++lineNum;
-                    if (line.find(contentPattern) != std::string::npos) {
+                    if (lineMatches(line)) {
                         ++total;
                         if (static_cast<int>(matches.size()) < maxResults) {
                             json match;
@@ -1969,6 +2015,7 @@ json FileIOTools::doFileSearch(const json& args) {
         };
         if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
         if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
+        if (longLinesSkipped > 0) result["lines_over_4096_chars_not_tried"] = longLinesSkipped;
         return result;
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_search failed: ") + e.what()}};
