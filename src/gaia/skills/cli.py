@@ -515,11 +515,58 @@ def _add_marketplace_subparsers(sub: argparse._SubParsersAction) -> None:
     p_trust_remove = trust_sub.add_parser("remove", help="Stop trusting a key")
     p_trust_remove.add_argument("key_id", help="Key id to remove (see 'trust list')")
 
+    _add_tool_host_parser(sub)
+
 
 #: Subcommands that land, trust or sign skill code: never run by an agent.
 _TRUST_CHANGING = frozenset(
     {"promote", "install", "import", "add", "migrate", "create", "keygen", "publish"}
 )
+
+
+def _add_tool_host_parser(sub: argparse._SubParsersAction) -> None:
+    p_host = sub.add_parser(
+        "tool-host",
+        help="Serve one skill's own tools to another program over MCP (stdio)",
+        description=(
+            "Started by an agent that cannot import a skill's tools.py itself "
+            "(gaiacpp). Speaks MCP on stdin and stdout until the caller closes "
+            "the pipe. File access is held to the --allow-dir folders."
+        ),
+    )
+    p_host.add_argument("--skill-dir", help="The skill's folder (holds SKILL.md)")
+    p_host.add_argument(
+        "--allow-dir",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="A folder the skill's tools may read and write. Repeatable.",
+    )
+    p_host.add_argument(
+        "--private",
+        action="store_true",
+        help="The chat is private or has memory off: tools save no preferences.",
+    )
+    p_host.add_argument(
+        "--probe",
+        action="store_true",
+        help="Print a line saying this GAIA can host skill tools, and exit.",
+    )
+
+
+def _handle_tool_host(args: argparse.Namespace) -> int:
+    from gaia.skills import tool_host
+
+    if args.probe:
+        print(tool_host.PROBE_MARKER)
+        return EXIT_OK
+    if not args.skill_dir:
+        sys.stderr.write(
+            "gaia skill tool-host: --skill-dir is required. Pass the folder that "
+            "holds the skill's SKILL.md.\n"
+        )
+        return EXIT_USAGE
+    return tool_host.main(args.skill_dir, args.allow_dir, args.private)
 
 
 def _changes_trust(action: str, args: argparse.Namespace) -> bool:
@@ -561,6 +608,7 @@ def handle(args: argparse.Namespace) -> int:
         "publish": _handle_publish,
         "keygen": _handle_keygen,
         "trust": _handle_trust,
+        "tool-host": _handle_tool_host,
     }
     handler = handlers.get(action)
     if handler is None:

@@ -1,0 +1,269 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Serve one skill's own tools to another program, over MCP on stdio.
+
+A skill may ship tools as Python (``tools.py``). The Python agent imports them
+into its own process. An agent that is not Python, such as ``gaiacpp``, cannot,
+so it starts this host (``gaia skill tool-host --skill-dir <dir>``) and talks
+to it like any MCP server: ``initialize``, ``tools/list``, ``tools/call``, one
+JSON-RPC message per line.
+
+The host loads the skill the way the Python agent does
+(:func:`gaia.skills.loader.register_skill_tools`), so the manifest check, the
+permission gate and the tier ceiling all apply, and runs each call inside
+:func:`gaia.skills.context.bind`, so a tool's file access goes through a real
+:class:`gaia.security.PathValidator`. That validator is given the folders the
+caller named (``--allow-dir``) and nobody to ask: a path outside them is
+refused, never prompted for. A tool that needs a person's approval, a
+connector the Python agent holds, or the agent's own state is refused the same
+way, with the tool's own error.
+
+stdout carries only the protocol. Anything a tool prints goes to stderr.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import IO, Any, Dict, List, Optional
+
+PROTOCOL_VERSION = "2024-11-05"
+
+#: Printed by ``--probe``: a caller checks this before offering skills that need it.
+PROBE_MARKER = "gaia-skill-tool-host"
+
+_JSON_TYPES = {"string", "integer", "number", "boolean", "array", "object"}
+
+
+class _HostAgent:
+    """What a skill tool sees as its agent: the caller's folders, nobody to ask."""
+
+    def __init__(self, allowed_dirs: List[str], private: bool = False) -> None:
+        from gaia.security import PathValidator
+
+        self.path_validator = PathValidator(
+            allowed_paths=list(allowed_dirs), interactive_check=lambda: False
+        )
+        self._completion_evidence = None
+        # Read by memory_writes_refused: a private or memory-off chat saves nothing.
+        self._incognito = private
+
+
+def input_schema(entry: Dict[str, Any], declared: Dict[str, Dict[str, Any]]) -> dict:
+    """The JSON schema for one tool, from its registered parameters.
+
+    *declared* is the manifest's ``parameters`` for the same tool, which the
+    loader has already held the function's signature to; it fills in a type the
+    function left unannotated.
+    """
+    properties: Dict[str, Any] = {}
+    required: List[str] = []
+    for name, info in (entry.get("parameters") or {}).items():
+        kind = info.get("type") or (declared.get(name) or {}).get("type")
+        prop: Dict[str, Any] = {"type": kind} if kind in _JSON_TYPES else {}
+        if info.get("description"):
+            prop["description"] = info["description"]
+        if info.get("enum"):
+            prop["enum"] = list(info["enum"])
+        properties[name] = prop
+        if info.get("required", (declared.get(name) or {}).get("required", False)):
+            required.append(name)
+    return {"type": "object", "properties": properties, "required": required}
+
+
+class ToolHost:
+    """One skill's tools, answering MCP requests."""
+
+    def __init__(
+        self, skill_dir: str, allowed_dirs: List[str], private: bool = False
+    ) -> None:
+        from gaia.skills.capture import code_is_deferred, deferred_remedy
+        from gaia.skills.errors import SkillPermissionError
+        from gaia.skills.format import parse_skill_file
+        from gaia.skills.loader import register_skill_tools
+        from gaia.skills.manager import ROOT_USER, user_skills_dir
+
+        folder = Path(skill_dir).resolve()
+        user_root = user_skills_dir().resolve()
+        installed = folder.parent == user_root
+        self.skill = parse_skill_file(folder, root=ROOT_USER if installed else None)
+        # The gates the Python agent applies before it imports a skill's code:
+        # an installed skill must still match what its signature covered, and a
+        # captured skill's code stays inert until a person promotes it.
+        if installed:
+            from gaia.skills.drift import assert_no_fatal_drift
+
+            assert_no_fatal_drift(user_root, self.skill)
+        if code_is_deferred(self.skill):
+            raise SkillPermissionError(
+                f"Skill '{self.skill.name}' ships code nobody has approved yet, so "
+                f"its tools are not run. Review it, then run "
+                f"{deferred_remedy(self.skill)} in a terminal."
+            )
+        # Raises SkillValidationError / SkillPermissionError: a skill whose tools
+        # can't be trusted to load serves nothing.
+        entries = register_skill_tools(self.skill)
+        prefix = self.skill.name + "/"
+        self.tools = {name[len(prefix) :]: entry for name, entry in entries.items()}
+        self.declared = {tool.name: tool.parameters for tool in self.skill.gaia.tools}
+        self.agent = _HostAgent(allowed_dirs, private)
+
+    def listing(self) -> List[dict]:
+        return [
+            {
+                "name": name,
+                "description": entry.get("description") or "",
+                "inputSchema": input_schema(entry, self.declared.get(name, {})),
+            }
+            for name, entry in sorted(self.tools.items())
+        ]
+
+    def call(self, name: str, arguments: Dict[str, Any]) -> dict:
+        """Run one tool. A failure is the result, marked ``isError``, never a crash."""
+        from gaia.skills import context
+
+        entry = self.tools.get(name)
+        if entry is None:
+            return _text(
+                f"The '{self.skill.name}' skill has no tool named '{name}'. "
+                f"Its tools: {', '.join(sorted(self.tools)) or 'none'}.",
+                error=True,
+            )
+        # As the Python agent does before any skill tool runs: a path argument
+        # outside the caller's folders never reaches the tool body.
+        refusal = context.path_argument_refusal(self.agent, arguments)
+        if refusal is not None:
+            return _text(json.dumps(refusal, ensure_ascii=False), error=True)
+        try:
+            with context.bind(self.agent, self.skill) as call:
+                result = call.wrap(entry["function"])(**arguments)
+        except (SystemExit, KeyboardInterrupt) as exc:
+            # A tool must not be able to end the host for the skill's other tools.
+            return _text(f"{name} tried to exit ({type(exc).__name__}).", error=True)
+        except TypeError as exc:
+            # Almost always the model's arguments: say which, so it can call again.
+            return _text(f"{name} could not be called: {exc}", error=True)
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - reported to the caller as the tool's error
+            return _text(f"{name} failed: {type(exc).__name__}: {exc}", error=True)
+        if isinstance(result, str):
+            return _text(result)
+        try:
+            body = json.dumps(result, ensure_ascii=False, default=str)
+        except (TypeError, ValueError) as exc:
+            return _text(
+                f"{name} returned something that is not JSON: {exc}", error=True
+            )
+        out = _text(body)
+        if isinstance(result, dict):
+            out["structuredContent"] = json.loads(body)
+        return out
+
+
+def _text(text: str, *, error: bool = False) -> dict:
+    return {"content": [{"type": "text", "text": text}], "isError": error}
+
+
+def _reply(request_id: Any, result: Any = None, error: Optional[dict] = None) -> dict:
+    message: Dict[str, Any] = {"jsonrpc": "2.0", "id": request_id}
+    if error is not None:
+        message["error"] = error
+    else:
+        message["result"] = result
+    return message
+
+
+def handle(host: ToolHost, message: Dict[str, Any]) -> Optional[dict]:
+    """The reply to one JSON-RPC message, or ``None`` for a notification."""
+    method = message.get("method")
+    if "id" not in message:
+        return None
+    request_id = message["id"]
+    params = message.get("params") or {}
+    if not isinstance(params, dict):
+        return _reply(
+            request_id,
+            error={"code": -32602, "message": "params must be an object."},
+        )
+    if method == "initialize":
+        from gaia.version import __version__
+
+        return _reply(
+            request_id,
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {
+                    "name": f"gaia-skill-{host.skill.name}",
+                    "version": __version__,
+                },
+            },
+        )
+    if method == "ping":
+        return _reply(request_id, {})
+    if method == "tools/list":
+        return _reply(request_id, {"tools": host.listing()})
+    if method == "tools/call":
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(params.get("name"), str) or not isinstance(arguments, dict):
+            return _reply(
+                request_id,
+                error={
+                    "code": -32602,
+                    "message": "tools/call needs a tool name and an object of arguments.",
+                },
+            )
+        return _reply(request_id, host.call(params["name"], arguments))
+    return _reply(
+        request_id, error={"code": -32601, "message": f"Unknown method: {method}"}
+    )
+
+
+def serve(host: ToolHost, lines: IO[str], out: IO[str]) -> None:
+    """Answer requests from *lines* on *out* until the caller closes its end."""
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except ValueError:
+            reply: Optional[dict] = _reply(
+                None, error={"code": -32700, "message": "That line is not JSON."}
+            )
+        else:
+            reply = handle(host, message) if isinstance(message, dict) else None
+        if reply is not None:
+            out.write(json.dumps(reply, ensure_ascii=False) + "\n")
+            out.flush()
+
+
+def main(skill_dir: str, allowed_dirs: List[str], private: bool = False) -> int:
+    """Run the host on this process's stdin and stdout."""
+    # Keep the protocol's stdout to ourselves: a tool's print() must not corrupt it.
+    protocol = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    sys.stdout = sys.stderr
+    from gaia.logger import route_console_logging_to_stderr
+
+    route_console_logging_to_stderr()
+    host = ToolHost(skill_dir, allowed_dirs, private)
+    stdin = open(sys.stdin.fileno(), "r", encoding="utf-8", closefd=False)
+    serve(host, stdin, protocol)
+    return 0
+
+
+__all__ = [
+    "PROBE_MARKER",
+    "PROTOCOL_VERSION",
+    "ToolHost",
+    "handle",
+    "input_schema",
+    "main",
+    "serve",
+]

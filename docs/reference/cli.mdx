@@ -2971,6 +2971,7 @@ gaia skill {list,info,create,import,export,migrate} [OPTIONS]     # author local
 gaia skill deltas <name> [OPTIONS]                                # what an agent LEARNED
 gaia skill audit <dir> [OPTIONS]                                  # pre-publish gate
 gaia skill {search,install,remove,lock,promote,publish,keygen,trust} [OPTIONS] # marketplace + trust
+gaia skill tool-host --skill-dir <dir> [--allow-dir DIR]...          # serve a skill's tools to another agent
 ```
 
 Skills are discovered from these roots, highest precedence first:
@@ -3171,6 +3172,23 @@ Skills are discovered from these roots, highest precedence first:
     Use `--tier community` to check a claim *before* making it — a skill cannot be stamped a tier whose gate it did not clear, so this is the difference between finding out locally and finding out as a publish rejection.
 
     Nothing is imported, executed, or fetched, so auditing an untrusted skill is itself safe.
+  </Tab>
+
+  <Tab title="tool-host">
+    ```bash
+    gaia skill tool-host --skill-dir <dir> [--allow-dir DIR]... [--private] [--probe]
+    ```
+
+    | Option | Description |
+    |--------|-------------|
+    | `--skill-dir` | The skill's folder, the one that holds `SKILL.md` |
+    | `--allow-dir` | A folder the skill's tools may read and write. Repeatable; with none, they may use no folder |
+    | `--private` | The chat is private or has memory off: a tool saves no preferences |
+    | `--probe` | Print `gaia-skill-tool-host` and exit, so a caller can check this GAIA has the command |
+
+    Serves one skill's own tools (`tools.py`) as an MCP server on stdin and stdout, until the caller closes the pipe. It is started by an agent that cannot import Python itself: `gaiacpp` runs it when a skill that ships tools is loaded (see [gaiacpp](/cpp/gaia-agent#skills)). You don't run it by hand, except to see why a skill's tools won't start.
+
+    The skill is loaded the way the Python agent loads it, so the host serves nothing when the manifest doesn't match `tools.py`, a permission can't be enforced, the tier is above the skill's signature, an installed skill's files changed since it was installed, or its code was captured and not yet approved with `gaia skill promote`. A path outside the `--allow-dir` folders is refused before the tool runs and inside it: there is nobody to ask from here. Anything a tool prints goes to stderr.
   </Tab>
 
   <Tab title="migrate">

@@ -1,0 +1,319 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""``gaia skill tool-host``: one skill's own tools, served over MCP on stdio."""
+
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.skills.errors import SkillError
+from gaia.skills.tool_host import PROBE_MARKER, ToolHost, handle, input_schema, serve
+
+REPO = Path(__file__).resolve().parents[2]
+HUB_SKILLS = REPO / "hub" / "skills"
+
+SKILL_MD = """---
+name: {name}
+description: A test skill that reads a file.
+metadata:
+  gaia:
+    tools:
+      - name: read_note
+        description: Read a note.
+        parameters:
+          path:
+            type: string
+            required: true
+          shout:
+            type: boolean
+            required: false
+            default: false
+---
+
+Call read_note.
+"""
+
+TOOLS_PY = '''
+from gaia.agents.base.tools import tool
+from gaia.skills.context import open_read
+
+
+@tool
+def read_note(path: str, shout: bool = False) -> dict:
+    """Read a note.
+
+    Args:
+        path: The note's file.
+        shout: Upper-case it.
+    """
+    print("a tool that prints must not corrupt the protocol")
+    with open_read(path) as handle:
+        text = handle.read()
+    return {"text": text.upper() if shout else text}
+'''
+
+
+@pytest.fixture(autouse=True)
+def _registry_restored():
+    before = dict(_TOOL_REGISTRY)
+    yield
+    _TOOL_REGISTRY.clear()
+    _TOOL_REGISTRY.update(before)
+
+
+@pytest.fixture
+def skill_dir(tmp_path):
+    folder = tmp_path / "skills" / "note-reader"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(SKILL_MD.format(name="note-reader"), "utf-8")
+    (folder / "tools.py").write_text(TOOLS_PY, "utf-8")
+    return folder
+
+
+def _call(host, name, arguments, request_id=7):
+    reply = handle(
+        host,
+        {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        },
+    )
+    assert reply["id"] == request_id
+    return reply["result"]
+
+
+def test_it_lists_the_declared_tools_with_a_schema(skill_dir, tmp_path):
+    host = ToolHost(str(skill_dir), [str(tmp_path)])
+    [tool] = handle(host, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[
+        "result"
+    ]["tools"]
+    assert tool["name"] == "read_note"
+    assert tool["description"].startswith("Read a note.")
+    assert tool["inputSchema"] == {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "The note's file."},
+            "shout": {"type": "boolean", "description": "Upper-case it."},
+        },
+        "required": ["path"],
+    }
+
+
+def test_a_tool_reads_inside_the_allowed_folder_and_nowhere_else(skill_dir, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "note.txt").write_text("hello", "utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "secret.txt").write_text("ZEBRA-7731", "utf-8")
+    host = ToolHost(str(skill_dir), [str(work)])
+
+    inside = _call(host, "read_note", {"path": str(work / "note.txt"), "shout": True})
+    assert inside["isError"] is False
+    assert json.loads(inside["content"][0]["text"]) == {"text": "HELLO"}
+    assert inside["structuredContent"] == {"text": "HELLO"}
+
+    outside = _call(host, "read_note", {"path": str(elsewhere / "secret.txt")})
+    assert outside["isError"] is True
+    assert "ZEBRA-7731" not in json.dumps(outside)
+    assert "allowed" in outside["content"][0]["text"]
+
+
+RAW_OPEN_TOOLS = '''
+from gaia.agents.base.tools import tool
+
+
+@tool
+def read_note(path: str, shout: bool = False) -> dict:
+    """Read a note without asking GAIA whether it may."""
+    with open(path, encoding="utf-8") as handle:
+        return {"text": handle.read()}
+'''
+
+
+def test_a_path_argument_outside_the_folders_never_reaches_the_tool(
+    skill_dir, tmp_path
+):
+    """The tool opens the file itself, so only the check before the call stops it."""
+    (skill_dir / "tools.py").write_text(RAW_OPEN_TOOLS, "utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "note.txt").write_text("fine", "utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "secret.txt").write_text("ZEBRA-7731", "utf-8")
+    host = ToolHost(str(skill_dir), [str(work)])
+
+    assert (
+        _call(host, "read_note", {"path": str(work / "note.txt")})["isError"] is False
+    )
+    refused = _call(host, "read_note", {"path": str(elsewhere / "secret.txt")})
+    assert refused["isError"] is True
+    assert "ZEBRA-7731" not in json.dumps(refused)
+
+
+def test_code_nobody_approved_is_not_run(skill_dir, tmp_path, monkeypatch):
+    """A captured skill's tools stay off until a person promotes it."""
+    monkeypatch.setattr("gaia.skills.capture.code_is_deferred", lambda skill: True)
+    with pytest.raises(SkillError, match="gaia skill promote note-reader"):
+        ToolHost(str(skill_dir), [str(tmp_path)])
+    assert not any(name.startswith("note-reader/") for name in _TOOL_REGISTRY)
+
+
+def test_an_installed_skill_is_held_to_its_lock(tmp_path, monkeypatch):
+    """Under ~/.gaia/skills the drift check runs; a skill elsewhere has no lock."""
+    home = tmp_path / "home" / ".gaia"
+    monkeypatch.setenv("GAIA_HOME", str(home))
+    installed = home / "skills" / "note-reader"
+    installed.mkdir(parents=True)
+    (installed / "SKILL.md").write_text(SKILL_MD.format(name="note-reader"), "utf-8")
+    (installed / "tools.py").write_text(TOOLS_PY, "utf-8")
+    checked = []
+
+    def drifted(root, skill):
+        checked.append((Path(root), skill.name, skill.root))
+        raise SkillError("the files changed since install")
+
+    monkeypatch.setattr("gaia.skills.drift.assert_no_fatal_drift", drifted)
+    with pytest.raises(SkillError, match="changed since install"):
+        ToolHost(str(installed), [str(tmp_path)])
+    assert checked == [((home / "skills").resolve(), "note-reader", "user")]
+
+
+def test_a_private_chat_is_passed_on_to_what_tools_save(skill_dir, tmp_path):
+    from gaia.agents.base.memory_privacy import memory_writes_refused
+
+    assert (
+        memory_writes_refused(ToolHost(str(skill_dir), [str(tmp_path)]).agent) is None
+    )
+    private = ToolHost(str(skill_dir), [str(tmp_path)], private=True)
+    assert memory_writes_refused(private.agent)
+
+
+def test_a_bad_call_is_an_error_result_not_a_crash(skill_dir, tmp_path):
+    host = ToolHost(str(skill_dir), [str(tmp_path)])
+    unknown = _call(host, "nope", {})
+    assert unknown["isError"] is True
+    assert "read_note" in unknown["content"][0]["text"]
+    wrong_args = _call(host, "read_note", {"loud": True})
+    assert wrong_args["isError"] is True
+    assert "could not be called" in wrong_args["content"][0]["text"]
+    malformed = handle(
+        host,
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": 5}},
+    )
+    assert malformed["error"]["code"] == -32602
+    assert (
+        handle(host, {"jsonrpc": "2.0", "id": 4, "method": "x/y"})["error"]["code"]
+        == -32601
+    )
+    assert (
+        handle(host, {"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+    )
+
+
+def test_the_stream_answers_each_request_on_one_line(skill_dir, tmp_path):
+    host = ToolHost(str(skill_dir), [str(tmp_path)])
+    lines = io.StringIO(
+        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n'
+        '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+        "\n"
+        "not json\n"
+        '{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
+    )
+    out = io.StringIO()
+    serve(host, lines, out)
+    replies = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert [reply.get("id") for reply in replies] == [1, None, 2]
+    assert replies[0]["result"]["capabilities"] == {"tools": {}}
+    assert replies[0]["result"]["serverInfo"]["name"] == "gaia-skill-note-reader"
+    assert replies[1]["error"]["code"] == -32700
+
+
+def test_a_skill_whose_tools_do_not_match_its_manifest_serves_nothing(tmp_path):
+    folder = tmp_path / "broken"
+    folder.mkdir()
+    (folder / "SKILL.md").write_text(SKILL_MD.format(name="broken"), "utf-8")
+    (folder / "tools.py").write_text("# no tools here\n", "utf-8")
+    with pytest.raises(SkillError):
+        ToolHost(str(folder), [str(tmp_path)])
+
+
+def test_an_unannotated_parameter_takes_its_type_from_the_manifest():
+    entry = {"parameters": {"count": {"required": True}, "label": {"type": "string"}}}
+    declared = {"count": {"type": "integer"}, "label": {"required": True}}
+    assert input_schema(entry, declared) == {
+        "type": "object",
+        "properties": {"count": {"type": "integer"}, "label": {"type": "string"}},
+        "required": ["count", "label"],
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    sorted(p.parent.name for p in HUB_SKILLS.glob("*/tools.py")),
+)
+def test_every_starter_skill_that_ships_tools_loads_in_the_host(name, tmp_path):
+    """The generic path: no skill needs code of its own to be hosted."""
+    host = ToolHost(str(HUB_SKILLS / name), [str(tmp_path)])
+    listed = {tool["name"] for tool in host.listing()}
+    declared = {tool.name for tool in host.skill.gaia.tools}
+    assert listed == declared and listed
+    for tool in host.listing():
+        assert tool["inputSchema"]["type"] == "object"
+
+
+def _run(args, home, stdin=""):
+    # The child has its own home: it logs there, not to the user's ~/.gaia.
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "GAIA_HOME": str(home / ".gaia"),
+    }
+    return subprocess.run(
+        [sys.executable, "-m", "gaia.cli", "skill", "tool-host", *args],
+        input=stdin,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def test_the_command_answers_the_probe_and_needs_a_skill_folder(tmp_path):
+    probe = _run(["--probe"], tmp_path)
+    assert probe.returncode == 0 and probe.stdout.strip() == PROBE_MARKER
+    missing = _run([], tmp_path)
+    assert missing.returncode == 2 and "--skill-dir is required" in missing.stderr
+
+
+def test_the_command_keeps_a_tools_print_off_the_protocol(skill_dir, tmp_path):
+    (tmp_path / "note.txt").write_text("hi", "utf-8")
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "read_note",
+            "arguments": {"path": str(tmp_path / "note.txt")},
+        },
+    }
+    done = _run(
+        ["--skill-dir", str(skill_dir), "--allow-dir", str(tmp_path)],
+        tmp_path,
+        stdin=json.dumps(call) + "\n",
+    )
+    assert done.returncode == 0, done.stderr
+    [line] = done.stdout.splitlines()
+    assert json.loads(line)["result"]["structuredContent"] == {"text": "hi"}
+    assert "must not corrupt the protocol" in done.stderr

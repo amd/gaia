@@ -85,6 +85,13 @@ public:
     /// Such a tool is not missing, though the skill ships it as Python.
     void setBuiltInSkillTools(std::set<std::string> names) { builtInSkillTools_ = std::move(names); }
 
+    /// Asked whether the host can run a skill's other own tools some other way (a Python tool
+    /// host). While it answers true, no own tool counts as missing.
+    void setSkillToolHost(std::function<bool()> available) { skillToolHost_ = std::move(available); }
+
+    /// The tools `skill` ships that the host has not built in, by the skill's own names.
+    std::vector<std::string> hostedTools(const Skill& skill) const;
+
     std::vector<std::string> missingTools(const Skill& skill) const;
 
     /// `text` with every tool name a skill may use replaced by this agent's. Fenced code
@@ -150,6 +157,7 @@ private:
     std::map<std::string, std::string> toolAliases_;
     std::function<bool(const std::string&)> hasTool_;
     std::set<std::string> builtInSkillTools_;
+    std::function<bool()> skillToolHost_;
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam

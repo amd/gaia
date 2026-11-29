@@ -52,6 +52,9 @@ public:
         std::string embeddingModel;  // empty = keyword-only retrieval
         // Name the skill that clearly fits a request, in the user's message (needs the hint embedder).
         bool skillHints = false;
+        // Run a skill's own Python tools through `gaia skill tool-host` when that command is found.
+        bool skillToolHost = false;
+        std::string skillHostCommand;  // empty = the `gaia` on PATH (or GAIA_SKILL_HOST)
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
         // The chat this agent serves: its turns are kept under this id for search_past_conversations
@@ -346,6 +349,9 @@ private:
     bool hintFailureShown_ = false;
     std::string withSkillHint(const std::string& typed);
     void offerLoadedSkillTools();
+    std::string skillHostCommand() const;
+    std::string startSkillToolHost(const std::string& name);
+    std::set<std::string> skillHosts_;  // skills whose tool host is connected
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;
 

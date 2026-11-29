@@ -32,6 +32,7 @@
 #include "document_extras.h"
 #include "card_tools.h"
 #include "skill_grants.h"
+#include "skill_tool_host.h"
 #include "python_tool.h"
 #include "scratchpad_tools.h"
 
@@ -207,6 +208,10 @@ std::optional<std::string> GaiaAgent::rewriteUserInput(const std::string& typed)
         } catch (const std::exception& e) {
             refusal = e.what();
         }
+        if (refusal.empty()) {
+            refusal = startSkillToolHost(name);
+            if (!refusal.empty()) skills_->unloadSkill(name);
+        }
     }
     if (!refusal.empty()) {
         return command->lead + "[GAIA: the user typed /" + name + " to run the " + name +
@@ -298,6 +303,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
             toolRegistry().registerTool(std::move(tool));
         }
         skills_->setBuiltInSkillTools(std::move(builtIn));
+        skills_->setSkillToolHost([this] { return !skillHostCommand().empty(); });
         skills_->setToolView(skillToolAliases(), [this](const std::string& name) {
             return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name);
         });
@@ -1079,6 +1085,50 @@ void GaiaAgent::onTurnEnd(const std::string& typed, const json& result) {
     }
 }
 
+std::string GaiaAgent::skillHostCommand() const {
+    if (!options_.skillToolHost) return "";
+    return options_.skillHostCommand.empty() ? skillToolHostCommand() : options_.skillHostCommand;
+}
+
+// Starts the tool host for a skill that ships tools this agent has not built in. Returns why it
+// could not, or "" when the tools are ready or the skill has none.
+std::string GaiaAgent::startSkillToolHost(const std::string& name) {
+    if (!skills_) return "";
+    const auto found = skills_->skills().find(name);
+    if (found == skills_->skills().end()) return "";
+    const Skill& skill = found->second;
+    const std::vector<std::string> hosted = skills_->hostedTools(skill);
+    if (hosted.empty() || skillHosts_.count(name)) return "";
+    // As on the Python agent: code from a .claude/skills folder is another tool's, and is not run.
+    if (skill.root == "claude-project" || skill.root == "claude-import") {
+        return "the '" + name + "' skill comes from a .claude/skills folder and ships tools of its own, which GAIA "
+               "does not run from there. Install it with `gaia skill add` to use its tools.";
+    }
+    const std::string command = skillHostCommand();
+    if (command.empty()) {
+        return "the '" + name + "' skill's tools (" + json(hosted).dump() + ") are Python, and " +
+               (options_.skillToolHost ? skillToolHostProblem() : std::string("this run has no tool host for them."));
+    }
+    // A name the model's provider would reject fails every later request, not only this tool's calls.
+    for (const auto& tool : hosted) {
+        const std::string registered = skillToolHostToolName(name, tool);
+        if (registered.size() > 64) {
+            return "the '" + name + "' skill's tool " + tool + " would be named " + registered + ", " +
+                   std::to_string(registered.size()) + " characters where a tool name may have 64. Give the skill or "
+                   "the tool a shorter name.";
+        }
+    }
+    const json config =
+        skillToolHostConfig(command, skill.directory(), foldersInUse(), memoryOff() || memoryPrivate());
+    if (!connectMcpServer(skillToolHostServer(name), config)) {
+        return "the '" + name + "' skill's tools could not be started with " + command +
+               " skill tool-host. Run `" + command + " skill tool-host --skill-dir " + skill.directory() +
+               "` in a terminal to see why.";
+    }
+    skillHosts_.insert(name);
+    return "";
+}
+
 // A skill's built-in tools are offered while that skill is loaded, as the Python agent registers
 // a skill's tools on load.
 void GaiaAgent::offerLoadedSkillTools() {
@@ -1114,6 +1164,10 @@ void GaiaAgent::registerSkillTools() {
         json out = run(args);
         if (out.value("status", "") == "success") {
             const std::string loaded = out.value("name", "");
+            if (const std::string why = startSkillToolHost(loaded); !why.empty()) {
+                return json{{"status", "error"},
+                            {"error", "The skill was not loaded: " + why + " Tell the user that; don't improvise its steps."}};
+            }
             {
                 // load_skill hands the model the instructions without keeping the skill loaded.
                 std::lock_guard<std::mutex> lock(grantsMu_);
@@ -1123,8 +1177,10 @@ void GaiaAgent::registerSkillTools() {
             offerLoadedSkillTools();
             // The model is told which tools arrived with the skill, as the Python agent's load_skill tells it.
             json arrived = json::array();
+            const std::string hostPrefix = "mcp_" + skillToolHostServer(loaded) + "_";
             for (const auto& [name, info] : toolRegistry().allTools()) {
-                if (info.enabled && cardToolSkill(name) == loaded) arrived.push_back(name);
+                if (!info.enabled) continue;
+                if (cardToolSkill(name) == loaded || name.rfind(hostPrefix, 0) == 0) arrived.push_back(name);
             }
             if (!arrived.empty()) {
                 out["tools_registered"] = arrived;

@@ -1513,7 +1513,12 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         debugMode = config_.debug;
     }
     try {
-        auto client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, debugMode));
+        // "timeout": seconds one request may take, for a server whose tools run long.
+        int timeout = 30;
+        if (config.is_object() && config.contains("timeout") && config["timeout"].is_number_integer()) {
+            timeout = std::max(1, std::min(config["timeout"].get<int>(), 3600));
+        }
+        auto client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, timeout, debugMode));
         if (!client->connect()) {
             console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
             return false;

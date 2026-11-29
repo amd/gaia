@@ -3481,6 +3481,118 @@ TEST(GaiaAgentTest, WhenTheModelLoadsSuchASkillItIsToldItsToolsAreReady) {
     EXPECT_EQ(next.find("need the Python GAIA runtime"), std::string::npos) << "its tools are built in";
 }
 
+// A stand-in for `gaia skill tool-host`: answers the MCP handshake and serves one tool.
+struct FakeSkillHost {
+    Workdir dir;
+    std::string command;
+    FakeSkillHost() {
+        const fs::path script = dir.path / "fakehost.sh";
+        std::ofstream(script) << "#!/bin/sh\n"
+                                 "echo \"$@\" > \"" << (dir.path / "argv.txt").u8string() << "\"\n"
+                                 "while IFS= read -r line; do\n"
+                                 "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+                                 "  case \"$line\" in\n"
+                                 "    *'\"initialize\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"protocolVersion\\\":\\\"2024-11-05\\\",\\\"capabilities\\\":{\\\"tools\\\":{}},\\\"serverInfo\\\":{\\\"name\\\":\\\"fake\\\",\\\"version\\\":\\\"1\\\"}}}\";;\n"
+                                 "    *'\"tools/list\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"tools\\\":[{\\\"name\\\":\\\"build_deck\\\",\\\"description\\\":\\\"Build a deck.\\\",\\\"inputSchema\\\":{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"title\\\":{\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"title\\\"]}}]}}\";;\n"
+                                 "    *'\"tools/call\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"DECK_BUILT\\\"}],\\\"isError\\\":false}}\";;\n"
+                                 "  esac\n"
+                                 "done\n";
+        fs::permissions(script, fs::perms::owner_all);
+        command = script.u8string();
+    }
+    std::string argv() const {
+        std::ifstream in(dir.path / "argv.txt");
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    }
+};
+
+#ifndef _WIN32
+TEST(GaiaAgentTest, ASkillsPythonToolsRunThroughTheToolHost) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("slides", "    tools:\n      - name: build_deck\n        description: Build a deck.\n", "Call build_deck.");
+    FakeSkillHost host;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("load_skill", {{"name", "slides"}}));
+    mock.pushResponse(toolCall("mcp_skill-slides_build_deck", {{"title", "Q3"}}));
+    mock.pushResponse(answer("The deck is built."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillToolHost = true;
+    o.skillHostCommand = host.command;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+
+    bool offeredAsCommand = false;
+    for (const auto& command : agent.skillCommands()) offeredAsCommand = offeredAsCommand || command["name"] == "slides";
+    EXPECT_TRUE(offeredAsCommand) << "a host can run its tool, so the skill can run";
+
+    const json result = agent.processQuery("make a deck for Q3");
+
+    EXPECT_FALSE(offered(mock.receivedBodies().at(0), "mcp_skill-slides_build_deck")) << "not before the skill is loaded";
+    const std::string afterLoad = mock.receivedBodies().at(1);
+    EXPECT_TRUE(offered(afterLoad, "mcp_skill-slides_build_deck"));
+    EXPECT_NE(afterLoad.find("tools_registered"), std::string::npos);
+    EXPECT_EQ(afterLoad.find("need the Python GAIA runtime"), std::string::npos);
+    EXPECT_NE(mock.receivedBodies().at(2).find("DECK_BUILT"), std::string::npos) << "the tool's result reaches the model";
+    EXPECT_EQ(result.value("result", ""), "The deck is built.");
+    const std::string argv = host.argv();
+    EXPECT_NE(argv.find("skill tool-host --skill-dir "), std::string::npos) << argv;
+    EXPECT_NE(argv.find("--allow-dir " + w.path.u8string()), std::string::npos) << "held to the chat's folder: " << argv;
+}
+
+TEST(GaiaAgentTest, WithNoToolHostSuchASkillStaysUnavailable) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("slides", "    tools:\n      - name: build_deck\n        description: Build a deck.\n", "Never shown.");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Not available."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;  // skillToolHost is off
+    GaiaAgent agent(cfgFor(mock), o);
+    for (const auto& command : agent.skillCommands()) EXPECT_NE(command["name"], "slides");
+    agent.processQuery("/slides make a deck");
+    EXPECT_NE(lastUserMessage(mock.receivedBodies().at(0)).find("could not be turned on"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AHostedToolWhoseNameWouldBeTooLongRefusesTheLoad) {
+    Workdir w;
+    SkillHome skills;
+    const std::string tool = "extract_every_line_item_table_from_the_scanned_invoice";
+    skills.skill("invoices", "    tools:\n      - name: " + tool + "\n        description: Extract.\n", "Never shown.");
+    FakeSkillHost host;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("It can't be used."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillToolHost = true;
+    o.skillHostCommand = host.command;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("/invoices read this");
+    const std::string sent = lastUserMessage(mock.receivedBodies().at(0));
+    EXPECT_NE(sent.find("where a tool name may have 64"), std::string::npos) << sent;
+    EXPECT_TRUE(host.argv().empty()) << "the host is not started for a tool that can't be offered";
+}
+
+TEST(GaiaAgentTest, AToolHostThatWontStartRefusesTheLoadAndSaysWhy) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("slides", "    tools:\n      - name: build_deck\n        description: Build a deck.\n", "Never shown.");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("It could not be started."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillToolHost = true;
+    o.skillHostCommand = (w.path / "no-such-gaia").u8string();
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("/slides make a deck");
+    const std::string sent = lastUserMessage(mock.receivedBodies().at(0));
+    EXPECT_NE(sent.find("could not be turned on"), std::string::npos) << sent;
+    EXPECT_NE(sent.find("tools could not be started"), std::string::npos) << sent;
+    EXPECT_EQ(mock.receivedBodies().at(0).find("Never shown."), std::string::npos) << "its instructions are not loaded";
+}
+#endif
+
 TEST(GaiaAgentTest, ASkillThatCantRunHereIsReportedNotAttempted) {
     Workdir w;
     SkillHome skills;

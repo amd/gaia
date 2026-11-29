@@ -205,13 +205,19 @@ void SkillLibrary::setToolView(std::map<std::string, std::string> aliases,
     hasTool_ = std::move(has);
 }
 
+std::vector<std::string> SkillLibrary::hostedTools(const Skill& skill) const {
+    std::vector<std::string> names;
+    for (const auto& own : skill.toolNames()) {
+        if (!builtInSkillTools_.count(skill.namespacedToolName(own))) names.push_back(own);
+    }
+    return names;
+}
+
 std::vector<std::string> SkillLibrary::missingTools(const Skill& skill) const {
     std::vector<std::string> missing;
     if (!hasTool_) return missing;
-    // A skill's own tools are Python functions; only the ones the host built in can run here.
-    for (const auto& own : skill.toolNames()) {
-        if (!builtInSkillTools_.count(skill.namespacedToolName(own))) missing.push_back(own);
-    }
+    // A skill's own tools are Python functions: the host built some in, and may run the rest in a tool host.
+    if (!(skillToolHost_ && skillToolHost_())) missing = hostedTools(skill);
     for (const auto& required : skill.gaia.toolsRequired) {
         auto alias = toolAliases_.find(required);
         if (!hasTool_(alias == toolAliases_.end() ? required : alias->second)) missing.push_back(required);
@@ -317,11 +323,8 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                     {"tier", s.securityTier()},
                     {"instructions", withOwnToolNames(s.body)}};
         // Only the tools the host has not built in are out of reach.
-        std::vector<std::string> pythonOnly;
-        for (const auto& own : s.toolNames()) {
-            if (!builtInSkillTools_.count(s.namespacedToolName(own))) pythonOnly.push_back(own);
-        }
-        if (!pythonOnly.empty()) {
+        const std::vector<std::string> pythonOnly = hostedTools(s);
+        if (!pythonOnly.empty() && !(skillToolHost_ && skillToolHost_())) {
             out["note"] = "This skill also ships Python tools (" +
                           json(pythonOnly).dump() +
                           "), which need the Python GAIA runtime. Follow the instructions with "
