@@ -557,6 +557,7 @@ private:
         cfg.apiKey = server.apiKey;
         GaiaAgent::Options o;
         o.maxHelpers = opts_.maxHelpers;
+        o.codeHelper = opts_.codeHelper;
         if (roots.empty() && s.scoped) {
             // Detaching a chat's last file must not widen it to home: a folder GAIA owns grants nothing else.
             const std::string own = gaiaHome();

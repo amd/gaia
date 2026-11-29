@@ -65,7 +65,8 @@ public:
         int helperMaxSteps = 30;         // one helper's step budget
         int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
         // Offer the "code" helper: gaiacode's coding agent, for a coding part of a larger task.
-        bool codeHelper = true;
+        // Off unless asked for: no model is proven for gaiacode yet.
+        bool codeHelper = false;
     };
 
     /// Have a host ask the user before a tool is refused a path outside the
@@ -82,6 +83,9 @@ public:
 
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
+
+    /// Whether GAIA_CODE_HELPER asks for the "code" helper ("1" or "true").
+    static bool codeHelperFromEnv();
 
     DocumentIndex* documents() { return docs_.get(); }
 
@@ -292,6 +296,7 @@ private:
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     std::unique_ptr<SubAgents> helpers_;  // unset until delegate_task is built
+    std::atomic<bool> helperCall_{false};  // the tool check is judging a helper's call
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
 };

@@ -26,12 +26,30 @@ struct HelperWidth {
     std::string note;    // why the slot count is unknown
 };
 
+// The values below are the sub-agent contract (docs/spec/sub-agents.mdx), which the Python
+// agent follows too; tests/unit/test_subagents_contract_parity.py holds the three together.
+inline constexpr const char* kDelegateToolName = "delegate_task";
+/// The kind a task gets when it names none; every harness offers it first.
+inline constexpr const char* kDefaultHelperKind = "explore";
+/// The status phase an app shows on the running delegate_task row.
+inline constexpr const char* kHelperProgressPhase = "helpers";
 /// A hosted model serves far more requests at once than a local one has slots.
 inline constexpr int kCloudHelperWidth = 64;
 inline constexpr int kLocalHelperWidth = 8;
 inline constexpr int kMaxHelperTasks = 16;
 /// The most helpers one call runs once the tool has shared a many-file task out.
 inline constexpr int kMaxSharedHelpers = 64;
+/// A helper's step and time limits, unless its kind sets its own.
+inline constexpr int kHelperMaxSteps = 30;
+inline constexpr int kHelperTimeoutSeconds = 600;
+/// Most characters of one helper's conclusion, task echo and error in the result.
+inline constexpr int kConclusionChars = 2000;
+inline constexpr int kTaskEchoChars = 200;
+inline constexpr int kHelperErrorChars = 600;
+/// About 8,000 tokens of reading per helper when a many-file task is shared out.
+inline constexpr int kHelperShareBytes = 32768;
+/// A task smaller than this (about 10,000 tokens) is not worth spreading across helpers.
+inline constexpr int kWorthSpreadingBytes = 40000;
 
 /// True when modelId at baseUrl is served by a hosted provider, read off the names alone.
 GAIA_API bool isHostedModel(const std::string& modelId, const std::string& baseUrl);
@@ -71,7 +89,11 @@ struct HelperType {
     bool writes = false;
     /// A call that needs approval goes to the parent's user. False: nobody is asked and
     /// the call is refused. Either way none of the parent's saved "always allow" applies.
+    /// Only a kind that works alone may ask: the parent's prompt is answered on its thread.
     bool asksUser = false;
+    /// Rewrites a call before the parent's user is asked about it, for a tool the parent's
+    /// own approval card does not know: the card must show what will really run.
+    std::function<void(std::string& tool, json& args)> askAs;
     /// The helper's tool calls are kept for the parent's answer checks (calls()).
     bool reportsCalls = false;
     int maxSteps = 0;        // 0 = the parent's helper step budget
@@ -119,8 +141,8 @@ public:
     struct Options {
         /// -1 = as many helpers at once as the model serves, N = that many at once.
         int maxHelpers = -1;
-        int maxSteps = 30;         // one helper's step budget
-        int timeoutSeconds = 600;  // one helper's wall-clock limit
+        int maxSteps = kHelperMaxSteps;              // one helper's step budget
+        int timeoutSeconds = kHelperTimeoutSeconds;  // one helper's wall-clock limit
         /// The kinds offered; the first is used when a task names none. Empty = one plain reader.
         std::vector<HelperType> types;
         /// The parent's folders, checked against each task's paths and handed to helpers.

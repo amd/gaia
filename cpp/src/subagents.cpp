@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <stdexcept>
 #include <thread>
 
 #include "gaia/console.h"
@@ -20,9 +21,8 @@ namespace gaia {
 namespace fs = std::filesystem;
 
 namespace {
-constexpr size_t kConclusionChars = 2000;
-constexpr size_t kTaskEchoChars = 200;
-constexpr std::uintmax_t kWorthSpreadingBytes = 40000;  // about 10,000 tokens of reading
+constexpr size_t kConclusion = static_cast<size_t>(kConclusionChars);
+constexpr size_t kTaskEcho = static_cast<size_t>(kTaskEchoChars);
 
 std::string lowered(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
@@ -52,7 +52,7 @@ double rounded(double seconds) { return std::round(seconds * 10) / 10; }
 
 HelperType plainReader() {
     HelperType t;
-    t.name = "explore";
+    t.name = kDefaultHelperKind;
     t.summary = "reads and searches files";
     return t;
 }
@@ -154,6 +154,12 @@ std::optional<std::string> HelperAgent::announcedStepNote(const std::string& ans
 
 SubAgents::SubAgents(Agent& parent, Options options) : parent_(parent), options_(std::move(options)) {
     if (options_.types.empty()) options_.types.push_back(plainReader());
+    for (const auto& t : options_.types) {
+        if (t.asksUser && !t.exclusive) {
+            throw std::invalid_argument("Helper kind \"" + t.name +
+                                        "\" asks the user but does not work alone: set exclusive.");
+        }
+    }
 }
 
 const HelperType* SubAgents::typeNamed(const std::string& name) const {
@@ -167,7 +173,7 @@ const HelperType* SubAgents::typeNamed(const std::string& name) const {
 ToolInfo SubAgents::tool() {
     const bool kinds = options_.types.size() > 1;
     ToolInfo info;
-    info.name = "delegate_task";
+    info.name = kDelegateToolName;
     if (!kinds) {
         info.description =
             "Run read-only helpers side by side, each in its own context; returns each helper's "
@@ -329,8 +335,9 @@ json SubAgents::run(const json& args) {
     cfg.showPrompts = false;
     cfg.structuredEvents = false;
     cfg.maxSteps = options_.maxSteps;
-    // A helper's whole job is reading, so one file may take more of its window than the agent's own cap.
-    cfg.maxToolResultChars = (std::max)(cfg.maxToolResultChars, 60000);
+    // A helper's whole job is reading, so one file may take more of its window than the agent's own
+    // cap: up to about half the window (two characters a token), and never past 60,000 characters.
+    cfg.maxToolResultChars = (std::max)(cfg.maxToolResultChars, (std::min)(60000, cfg.contextSize * 2));
 
     ModelCapacity capacity;
     if (!isHostedModel(cfg.modelId, cfg.baseUrl)) capacity = parent_.lemonade().modelCapacity(cfg.modelId);
@@ -339,13 +346,15 @@ json SubAgents::run(const json& args) {
     const bool exclusive =
         std::any_of(tasks.begin(), tasks.end(), [](const Task& t) { return t.type->exclusive; });
     if (exclusive && width.width > 1) width = {1, "exclusive", ""};
+    // Sharing out exists to use helpers side by side; a call that runs one at a time gains nothing.
+    const bool shareOut = !exclusive;
     // A task that names more files than one helper should read is shared out, the same brief to each:
     // a small model hands everything to one helper, and a large one writes the same brief sixteen times.
     size_t sharedOut = 0;
     {
         // About 8,000 tokens of reading per helper, less on a small window: a helper given several
         // long files is slower and misses more than several helpers given one each.
-        std::uintmax_t share = static_cast<std::uintmax_t>(std::clamp(cfg.contextSize, 4096, 32768));
+        std::uintmax_t share = static_cast<std::uintmax_t>(std::clamp(cfg.contextSize, 4096, kHelperShareBytes));
         std::vector<Task> spread;
         bool widened = false;
         for (;;) {
@@ -356,7 +365,7 @@ json SubAgents::run(const json& args) {
             for (const Task& t : tasks) {
                 std::vector<std::uintmax_t> sizes;
                 // Only reading is shared out: a task that writes or runs commands is one piece of work.
-                bool allFiles = t.paths.size() > 1 && !t.type->exclusive && !t.type->writes;
+                bool allFiles = shareOut && t.paths.size() > 1 && !t.type->writes;
                 for (const auto& path : t.paths) {
                     if (!allFiles) break;
                     std::error_code ec;
@@ -408,7 +417,7 @@ json SubAgents::run(const json& args) {
             }
             // Helpers standing idle while one reads a lot is a waste: spread a sizeable task across the width.
             const size_t room = (std::min)(static_cast<size_t>(width.width), filesInLargest);
-            if (!widened && spread.size() < room && largest > kWorthSpreadingBytes) {
+            if (!widened && spread.size() < room && largest > static_cast<std::uintmax_t>(kWorthSpreadingBytes)) {
                 widened = true;
                 share = largest / room > 0 ? largest / room : 1;
                 continue;
@@ -423,7 +432,7 @@ json SubAgents::run(const json& args) {
     const size_t resultLimit = static_cast<size_t>((std::max)(cfg.toolResultCharLimit(), cfg.contextSize));
     size_t answerChars = 300;
     for (size_t each : {size_t{2000}, size_t{1500}, size_t{1100}, size_t{800}, size_t{600}, size_t{450}}) {
-        if (500 + tasks.size() * (each + kTaskEchoChars + 300) <= resultLimit) {
+        if (500 + tasks.size() * (each + kTaskEcho + 300) <= resultLimit) {
             answerChars = each;
             break;
         }
@@ -446,12 +455,12 @@ json SubAgents::run(const json& args) {
         const int timeoutSeconds = type.timeoutSeconds > 0 ? type.timeoutSeconds : options_.timeoutSeconds;
         const int maxSteps = type.maxSteps > 0 ? type.maxSteps : options_.maxSteps;
         const auto t0 = std::chrono::steady_clock::now();
-        json rec = {{"id", i + 1}, {"task", clipped(trimmed(tasks[i].label()), kTaskEchoChars)}};
+        json rec = {{"id", i + 1}, {"task", clipped(trimmed(tasks[i].label()), kTaskEcho)}};
         if (kinds) rec["agent"] = type.name;
         auto fail = [&rec](const std::string& reason, const std::string& detail) {
             rec["status"] = "failed";
             rec["reason"] = reason;
-            if (!detail.empty()) rec["error"] = clipped(detail, 600);
+            if (!detail.empty()) rec["error"] = clipped(detail, static_cast<size_t>(kHelperErrorChars));
         };
         try {
             if (parent_.isCancelled()) {
@@ -459,6 +468,9 @@ json SubAgents::run(const json& args) {
             } else {
                 AgentConfig helperCfg = cfg;
                 helperCfg.maxSteps = maxSteps;
+                // Declared before the helper, whose callbacks point at them.
+                std::atomic<long long> waitedMs{0};  // time the user took to answer approvals
+                std::atomic<bool> timedOut{false};
                 std::unique_ptr<Agent> helper = type.make ? type.make(helperCfg, HelperEnv{workspace})
                                                           : std::make_unique<HelperAgent>(helperCfg, workspace);
                 if (!helper) throw std::runtime_error("No " + type.name + " helper could be built.");
@@ -468,14 +480,16 @@ json SubAgents::run(const json& args) {
                 helper->setOutputHandler(std::make_unique<SilentConsole>(true));
                 helper->setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
                 helper->toolRegistry().removeTool("delegate_task");
-                // Time the user takes to answer an approval is not the helper's.
-                std::atomic<long long> waitedMs{0};
                 if (type.asksUser && askParent) {
-                    helper->setToolConfirmCallback([this, &askParent, &waitedMs](const std::string& tool, const json& a) {
+                    helper->setToolConfirmCallback([this, &askParent, &waitedMs, &type](const std::string& tool,
+                                                                                        const json& a) {
                         std::lock_guard<std::mutex> lock(askMu_);
                         if (parent_.isCancelled()) return ToolConfirmResult::UNATTENDED;
+                        std::string shownTool = tool;
+                        json shownArgs = a;
+                        if (type.askAs) type.askAs(shownTool, shownArgs);
                         const auto asked = std::chrono::steady_clock::now();
-                        const ToolConfirmResult answer = askParent(tool, a);
+                        const ToolConfirmResult answer = askParent(shownTool, shownArgs);
                         waitedMs += std::chrono::duration_cast<std::chrono::milliseconds>(
                                         std::chrono::steady_clock::now() - asked)
                                         .count();
@@ -488,7 +502,6 @@ json SubAgents::run(const json& args) {
                 const auto deadline = [t0, timeoutSeconds, &waitedMs] {
                     return t0 + std::chrono::seconds(timeoutSeconds) + std::chrono::milliseconds(waitedMs.load());
                 };
-                std::atomic<bool> timedOut{false};
                 helper->setCancelCheck([this, deadline, &timedOut] {
                     if (parent_.isCancelled()) return true;
                     if (std::chrono::steady_clock::now() < deadline()) return false;
@@ -582,7 +595,7 @@ json SubAgents::run(const json& args) {
             std::string progress = std::to_string(finished) + " of " + std::to_string(tasks.size()) +
                                    (tasks.size() == 1 ? " helper done" : " helpers done");
             if (failedSoFar > 0) progress += ", " + std::to_string(failedSoFar) + " failed";
-            parent_.console().printToolProgress("helpers", progress);
+            parent_.console().printToolProgress(kHelperProgressPhase, progress);
         } catch (...) {
             // The record above already holds the outcome; a log line that cannot be written must not end the process.
         }
@@ -686,13 +699,17 @@ json SubAgents::run(const json& args) {
     struct Sizes {
         size_t conclusion, task;
     };
-    static const Sizes kSteps[] = {{kConclusionChars, kTaskEchoChars}, {1500, kTaskEchoChars}, {1100, kTaskEchoChars},
-                                   {800, kTaskEchoChars},              {600, kTaskEchoChars},  {450, kTaskEchoChars},
-                                   {300, kTaskEchoChars},              {300, 60},              {200, 60},
-                                   {120, 40},                          {80, 40}};
+    static const Sizes kSteps[] = {{kConclusion, kTaskEcho}, {1500, kTaskEcho}, {1100, kTaskEcho}, {800, kTaskEcho},
+                                   {600, kTaskEcho},         {450, kTaskEcho},  {300, kTaskEcho},  {300, 60},
+                                   {200, 60},                {120, 40},         {80, 40}};
     for (const Sizes& size : kSteps) {
         for (size_t i = 0; i < records.size(); ++i) {
             records[i]["task"] = clipped(trimmed(tasks[i].label()), size.task);
+            // A failed helper's error shrinks with the rest, or sixteen of them outgrow a small window.
+            if (records[i].contains("error") && records[i]["error"].is_string()) {
+                records[i]["error"] = clipped(records[i]["error"].get<std::string>(),
+                                             (std::min)(static_cast<size_t>(kHelperErrorChars), size.conclusion));
+            }
             if (answers[i].empty()) continue;
             records[i]["conclusion"] = clipped(answers[i], size.conclusion);
             if (answers[i].size() > size.conclusion) {

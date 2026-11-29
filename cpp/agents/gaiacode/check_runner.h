@@ -47,6 +47,12 @@ bool looksLikeTestCommand(const std::string& command);
 /// The shell's folder as a native path: Git Bash on Windows reports /c/Users/....
 std::string nativeFolder(const std::string& cwd);
 
+/// What a run_checks call will run, as one shell line: `cd <its folder> && <its command>` when
+/// it names a folder, else the command, which is the project's own runner when it names none.
+/// `shellCwd` is where the agent's shell stands. `dir` gets the folder it runs in. "" when
+/// the arguments are malformed or no runner is found: the tool itself then refuses.
+std::string checkCommandLine(const json& args, const std::string& shellCwd, std::string* dir = nullptr);
+
 /// The run_checks tool. `session` is the agent's shell (its cwd and environment); `ws`
 /// confines `path` (null = full access).
 ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<const Workspace> ws);

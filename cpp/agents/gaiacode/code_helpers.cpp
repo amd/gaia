@@ -3,8 +3,11 @@
 
 #include "code_helpers.h"
 
+#include <algorithm>
+
 #include <gaia/git_tools.h>
 
+#include "../gaiacpp/bash_tools.h"
 #include "check_runner.h"
 #include "code_agent.h"
 
@@ -34,6 +37,13 @@ HelperType coderHelper(std::shared_ptr<ShellSession> shell, std::function<ToolPr
     t.reportsCalls = true;
     t.maxSteps = 60;
     t.timeoutSeconds = 1800;
+    // The parent has no run_checks: its user is asked about the shell line that will run.
+    t.askAs = [shell](std::string& tool, json& args) {
+        if (tool != "run_checks") return;
+        const std::string line = checkCommandLine(args, (shell ? *shell : BashTools::defaultSession()).cwd());
+        tool = "bash_execute";
+        args = json{{"command", line.empty() ? std::string("run_checks ") + args.dump() : line}};
+    };
     t.make = [shell, preCheck](const AgentConfig& cfg, const HelperEnv& env) -> std::unique_ptr<Agent> {
         CodeAgent::Options o;
         if (env.workspace) {

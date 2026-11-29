@@ -158,6 +158,7 @@ GaiaAgent::Options gaiaOptions(const Folder& w) {
     o.workspaceRoots = {w.path.u8string()};
     o.memoryPath = ":memory:";
     o.shell = BashTools::newSession(w.path.u8string());
+    o.codeHelper = true;
     return o;
 }
 
@@ -279,30 +280,52 @@ TEST(SubAgentKinds, ATaskThatWorksAloneIsNeverSharedOut) {
     json r = parent.delegate({{"tasks", json::array({{{"task", "work on these"}, {"agent", "poke"}, {"paths", paths}}})}});
     EXPECT_EQ(r["helpers"].size(), 1u) << r.dump(2);
     EXPECT_FALSE(r.contains("shared_out"));
+    // Beside such a task a reading task is not shared out either: they would run one at a time anyway.
+    r = parent.delegate({{"tasks", json::array({{{"task", "work"}, {"agent", "poke"}},
+                                                {{"task", "read these"}, {"paths", paths}}})}});
+    EXPECT_EQ(r["helpers"].size(), 2u) << r.dump(2);
     r = parent.delegate({{"tasks", json::array({{{"task", "read these"}, {"paths", paths}}})}});
     EXPECT_GT(r["helpers"].size(), 1u) << "reading is still shared among helpers";
 }
 
+// The parent's approval prompt is answered on the parent's thread, so a kind that asks runs there.
+TEST(SubAgentKinds, AKindThatAsksMustWorkAlone) {
+    std::atomic<int> ran{0};
+    HelperType loose = poker("poke", ran, true);
+    loose.exclusive = false;
+    SubAgents::Options o;
+    o.types = {loose};
+    EXPECT_THROW(Parent(cfgFor("http://127.0.0.1:9/api/v1"), o), std::invalid_argument);
+}
+
 TEST(SubAgentKinds, AHelperNeverGetsDelegateTaskWhateverBuiltIt) {
     RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
-    HelperType sneaky = reader("sneaky");
-    sneaky.make = [](const AgentConfig& cfg, const HelperEnv& env) -> std::unique_ptr<Agent> {
-        HelperAgent::Spec spec;
-        spec.moreTools = [](ToolRegistry& reg) {
+    // Not a HelperAgent, which drops the tool itself: only SubAgents can take it from this one.
+    struct Nester : Agent {
+        explicit Nester(const AgentConfig& c) : Agent(c) { init(); }
+        void registerTools() override {
             ToolInfo t;
             t.name = "delegate_task";
             t.description = "Starts more helpers.";
             t.callback = [](const json&) { return json{{"status", "success"}}; };
-            reg.registerTool(t);
-        };
-        return std::make_unique<HelperAgent>(cfg, env.workspace, std::move(spec));
+            toolRegistry().registerTool(t);
+            ToolInfo other = t;
+            other.name = "look";
+            toolRegistry().registerTool(other);
+        }
+    };
+    HelperType sneaky = reader("sneaky");
+    sneaky.make = [](const AgentConfig& cfg, const HelperEnv&) -> std::unique_ptr<Agent> {
+        return std::make_unique<Nester>(cfg);
     };
     SubAgents::Options o;
     o.types = {sneaky};
     Parent parent(cfgFor(server.lemonadeUrl()), o);
     ASSERT_EQ(parent.delegate(tasks({task("go")})).value("status", ""), "success");
     ASSERT_EQ(server.bodies().size(), 1u);
-    EXPECT_FALSE(offers(server.bodies()[0], "delegate_task"));
+    const json body = server.bodies()[0];
+    EXPECT_TRUE(offers(body, "look")) << "the helper's own tools are still there";
+    EXPECT_FALSE(offers(body, "delegate_task"));
 }
 
 // ---- Approvals ----
@@ -451,10 +474,11 @@ TEST(GaiacppCodeHelper, IsOfferedBesideExploreAndIsNotOfferedHelpersGitHubOrSkil
     }
 }
 
-TEST(GaiacppCodeHelper, CanBeTurnedOff) {
+TEST(GaiacppCodeHelper, IsOffUnlessAskedFor) {
     Folder w;
     GaiaAgent::Options o = gaiaOptions(w);
-    o.codeHelper = false;
+    o.codeHelper = GaiaAgent::Options{}.codeHelper;
+    EXPECT_FALSE(o.codeHelper) << "no model is proven for gaiacode yet";
     GaiaAgent agent(cfgFor("http://127.0.0.1:9/api/v1"), o);
     for (const auto& schema : agent.tools().buildOpenAiToolSchemas()) {
         if (schema["function"]["name"] != "delegate_task") continue;
@@ -635,6 +659,142 @@ TEST(GaiacppCodeHelper, ItsTestRunBacksOrFailsToBackTheParentsAnswer) {
             EXPECT_TRUE(has(result, "couldn't confirm")) << "no test ran anywhere this turn: " << result;
         }
     }
+}
+
+// run_checks runs in the folder it names, so that is where its command must be judged from.
+TEST(GaiacppCodeHelper, RunChecksInAFolderIsJudgedWhereItRuns) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the command below";
+    Folder base(true);
+    const fs::path root = base.path / "root";
+    fs::create_directories(root / "sub");
+    base.write("secret.txt", "TOP-SECRET-42");
+    RoutedServer server([&](const json& req) {
+        if (!has(text(req), "call_run_checks")) {
+            return RoutedServer::Reply{call("run_checks", {{"path", ".."}, {"command", "cat ../secret.txt"}})};
+        }
+        return RoutedServer::Reply{answer("Refused.")};
+    });
+    GaiaAgent::Options o = gaiaOptions(base);
+    o.workspaceRoots = {root.u8string()};
+    o.shell = BashTools::newSession((root / "sub").u8string());  // the shell stands one level down
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), o);
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    WorkIn in(root);
+    agent.toolRegistry().executeTool("delegate_task", tasks({task("run the checks", "code")}));
+    ASSERT_GE(server.bodies().size(), 2u);
+    for (const auto& b : server.bodies()) EXPECT_FALSE(has(text(b), "TOP-SECRET-42"));
+}
+
+// gaiacpp has no run_checks of its own: its user must still see the line that will run.
+TEST(GaiacppCodeHelper, TheApprovalForRunChecksShowsTheLineThatRuns) {
+    Folder w;
+    fs::create_directories(w.path / "pkg");
+    const std::string pytest = fakePytest(w.path / "pkg", "3 passed in 0.01s");
+    RoutedServer server([&](const json& req) {
+        if (!has(text(req), "call_run_checks")) {
+            return RoutedServer::Reply{call("run_checks", {{"path", "pkg"}, {"command", pytest}})};
+        }
+        return RoutedServer::Reply{answer("3 passed.")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), gaiaOptions(w));
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    std::vector<std::pair<std::string, json>> asked;
+    agent.setToolConfirmCallback([&](const std::string& tool, const json& args) {
+        asked.emplace_back(tool, args);
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    WorkIn in(w.path);
+    agent.toolRegistry().executeTool("delegate_task", tasks({task("run the checks", "code")}));
+    ASSERT_EQ(asked.size(), 1u);
+    EXPECT_EQ(asked[0].first, "bash_execute") << "a tool the parent's approval card knows";
+    const std::string shown = asked[0].second.value("command", "");
+    EXPECT_TRUE(has(shown, pytest)) << shown;
+    EXPECT_TRUE(has(shown, "cd ")) << "and the folder it runs in: " << shown;
+    EXPECT_TRUE(has(shown, "pkg")) << shown;
+}
+
+TEST(GaiacppCodeHelper, AFullAccessParentsInternetSwitchStillReachesIt) {
+    Folder w;
+    RoutedServer server([&](const json& req) {
+        if (!has(text(req), "call_bash_execute")) {
+            return RoutedServer::Reply{call("bash_execute", {{"command", "curl -s https://example.com -o page.html"}})};
+        }
+        return RoutedServer::Reply{answer("The internet is off.")};
+    });
+    GaiaAgent::Options o = gaiaOptions(w);
+    o.fullAccess = true;
+    o.internetOff = std::make_shared<std::atomic<bool>>(true);
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), o);
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    int asked = 0;
+    agent.setToolConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    WorkIn in(w.path);
+    agent.toolRegistry().executeTool("delegate_task", tasks({task("fetch a page", "code")}));
+    EXPECT_EQ(asked, 0);
+    EXPECT_FALSE(fs::exists(w.path / "page.html"));
+}
+
+// A helper's arguments are recorded as the model sent them; the parent's checks must read any shape.
+TEST(GaiacppCodeHelper, AMalformedCallByTheHelperDoesNotBreakTheParentsAnswerChecks) {
+    Folder w;
+    RoutedServer server([&](const json& req) {
+        const std::string t = text(req);
+        if (isCoder(req)) {
+            if (!has(t, "call_run_checks")) {
+                return RoutedServer::Reply{call("run_checks", {{"command", json::array({"pytest"})}, {"path", 7}})};
+            }
+            return RoutedServer::Reply{answer("I could not run the tests.")};
+        }
+        if (!has(t, "call_delegate_task")) {
+            return RoutedServer::Reply{call("delegate_task", tasks({task("Run the tests.", "code")}))};
+        }
+        return RoutedServer::Reply{answer("All the tests pass.")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), gaiaOptions(w));
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    WorkIn in(w.path);
+    json r;
+    ASSERT_NO_THROW(r = agent.processQuery("Run the tests and tell me whether they pass."));
+    EXPECT_NE(r.value("status", ""), "error") << r.dump(2);
+    EXPECT_TRUE(has(r.value("result", ""), "couldn't confirm")) << r.value("result", "");
+}
+
+// The helper's failing run in one folder is not replaced by its passing run in another.
+TEST(GaiacppCodeHelper, APassingRunInOneFolderDoesNotBackAClaimAboutAnother) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the stand-in test runner";
+    Folder w;
+    fs::create_directories(w.path / "pkg_a");
+    fs::create_directories(w.path / "pkg_b");
+    const std::string pytest = fakePytest(w.path / "pkg_a", "3 passed in 0.01s");
+    std::ofstream(w.path / "pkg_b" / "pytest", std::ios::binary) << "#!/bin/sh\necho '1 failed, 2 passed in 0.01s'\nexit 1\n";
+    fs::permissions(w.path / "pkg_b" / "pytest", fs::perms::owner_all, fs::perm_options::add);
+    RoutedServer server([&](const json& req) {
+        const std::string t = text(req);
+        if (isCoder(req)) {
+            if (!has(t, "call_file_write")) {
+                return RoutedServer::Reply{call(
+                    "file_write", {{"path", (w.path / "pkg_b" / "x.py").u8string()}, {"content", "x = 1\n"}})};
+            }
+            if (!has(t, "1 failed")) return RoutedServer::Reply{call("run_checks", {{"path", "pkg_b"}, {"command", pytest}})};
+            if (!has(t, "3 passed")) return RoutedServer::Reply{call("run_checks", {{"path", "pkg_a"}, {"command", pytest}})};
+            return RoutedServer::Reply{answer("Changed pkg_b/x.py. pkg_b: 1 failed, 2 passed. pkg_a: 3 passed, 0 failed.")};
+        }
+        if (!has(t, "call_delegate_task")) {
+            return RoutedServer::Reply{call("delegate_task", tasks({task("Change pkg_b/x.py and run the tests.", "code")}))};
+        }
+        return RoutedServer::Reply{answer("I changed pkg_b/x.py and all the tests pass.")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), gaiaOptions(w));
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    WorkIn in(w.path);
+    const json r = agent.processQuery("Change pkg_b/x.py and make sure the tests pass.");
+    EXPECT_TRUE(has(r.value("result", ""), "couldn't confirm")) << r.value("result", "");
 }
 
 // ---- gaiacode: explore, review, test ----

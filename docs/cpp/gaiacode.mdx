@@ -80,6 +80,7 @@ Exit codes: 0 when the run finished, 1 when it failed, 2 for a usage error.
 
 ## Helpers
 
+Helpers follow the [sub-agent contract](/spec/sub-agents) every GAIA harness shares.
 `delegate_task` hands a task to a helper that works in its own context and returns only its
 conclusion, so what a helper reads never fills gaiacode's own window. A call takes up to 16 tasks,
 each `{"task": "<the brief>", "agent": "<kind>", "paths": ["<file or folder>"]}`. A helper sees
@@ -91,7 +92,7 @@ only its brief, never the conversation.
 | `review` | Reads the uncommitted change for bugs and for callers and tests it missed, and reports only what it can point to | The same read tools | Side by side |
 | `test` | Runs the tests and works out why they fail | `file_read`, `file_search`, `run_checks` | Alone |
 
-No helper edits a file: gaiacode makes every change itself. A helper has no shell, no GitHub tools,
+No helper has an edit tool: gaiacode makes every change itself. A helper has no shell, no GitHub tools,
 no skills and no `delegate_task`, so helpers go one level deep, and it reads only inside the folders
 gaiacode may use. `explore` and `review` never ask for approval. The `test` helper's `run_checks`
 is put to you like gaiacode's own, a saved "always allow" does not cover it, and its command gets

@@ -184,7 +184,9 @@ void GaiaAgent::registerTools() {
             for (;;) {
                 const Workspace::Outside out = judge();
                 if (out.refusal.empty()) return "";
-                if (!askPathAccess_ || out.askPath.empty() || out.askPath == asked) return out.refusal;
+                if (!askPathAccess_ || helperCall_.load() || out.askPath.empty() || out.askPath == asked) {
+                    return out.refusal;
+                }
                 asked = out.askPath;
                 if (!askPathAccess_(asked)) {
                     return "Refused: the user did not allow GAIA to use " + asked +
@@ -444,7 +446,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "exact answer format, kept short. Do the work yourself when one command or script covers "
                       "it, when it is small, or when it writes. ") +
                       std::string(options_.codeHelper
-                           ? "The code helper is the one that writes: give it a self-contained coding job inside "
+                           ? "One kind of helper is not read-only. The code helper writes: give it a self-contained coding job inside "
                              "a larger task, such as a script or a small program with its tests, and say where "
                              "the files go and how to check them. It works alone and reports the files it "
                              "changed and the test result it saw. "

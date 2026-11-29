@@ -323,7 +323,7 @@ Lead with the result: what you changed (file names) and the test result you saw,
                "only its conclusion, so what it reads never fills yours. Use explore to find where something "
                "lives across many files, review to have your finished change read for bugs before you answer, "
                "and test to run the tests and work out why they fail. A helper sees only its brief: say what "
-               "to find and the answer format. Helpers never edit files: make every change yourself. Do small "
+               "to find and the answer format. No helper has an edit tool: make every change yourself. Do small "
                "lookups yourself. A helper can fail: read each status.\n";
     }
     if (skills_) out << "\n" << skills_->renderPrompt();

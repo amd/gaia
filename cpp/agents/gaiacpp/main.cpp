@@ -117,6 +117,7 @@ struct Cli {
     int ctxSize = 0;
     int maxTokens = 0;
     int maxHelpers = -1;  // -1 = not given
+    bool codeHelper = false;
     std::optional<double> temperature;
     bool skipPermissions = false;
     bool yes = false;
@@ -173,10 +174,13 @@ void printUsage() {
         "                            on disk (otherwise asked; refused with no terminal)\n"
         "  --cwd DIR                 Work in DIR\n"
         "  --max-steps N             Step budget (default 1000)\n"
-        "  --max-helpers N           Read-only helpers delegate_task runs at once. Default:\n"
-        "                            what the model serves (its slot count up to 4 locally,\n"
-        "                            8 on a cloud model). 0 turns the tool off\n"
+        "  --max-helpers N           Helpers delegate_task runs at once. Default: what the\n"
+        "                            model serves (its slot count up to 8 locally, 64 on a\n"
+        "                            cloud model). 0 turns the tool off\n"
         "                            (env GAIA_MAX_HELPERS)\n"
+        "  --code-helper             Also offer the code helper: gaiacode's coding agent, for\n"
+        "                            a coding job inside a larger task. Off by default: no\n"
+        "                            model is proven for it yet (env GAIA_CODE_HELPER=1)\n"
         "  --mcp-config FILE         Connect the MCP servers in FILE (mcp.json)\n"
         "  --vision-model ID         Model analyze_image uses (default: the main model)\n"
         "  --transcribe-model ID     Whisper model for transcribe_audio (e.g. Whisper-Base on Lemonade)\n"
@@ -337,6 +341,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
         else if (a == "--max-steps") cli.maxSteps = toPositiveInt(a, need(i, a));
         else if (a == "--max-helpers") cli.maxHelpers = toHelperCount(a, need(i, a));
+        else if (a == "--code-helper") cli.codeHelper = true;
         else if (a == "--cwd") cli.cwd = need(i, a);
         else if (a == "--mcp-config") cli.mcpConfig = need(i, a);
         else if (a == "--embedding-model") cli.embeddingModel = need(i, a);
@@ -664,6 +669,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.screenshots = cli.screenshots;
     o.fullAccess = cli.fullAccess;
     o.maxHelpers = settings.maxHelpers;
+    o.codeHelper = cli.codeHelper || gaia::GaiaAgent::codeHelperFromEnv();
     std::error_code ec;
     o.workspaceRoots.push_back(fs::current_path(ec).u8string());
     for (const auto& d : cli.allowDirs) {
@@ -1167,6 +1173,7 @@ int main(int argc, char** argv) {
             so.port = cli.port;
             so.defaultModel = cli.model.empty() ? gaia::getEnvVar("GAIA_MODEL_ID") : cli.model;
             so.maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
+            so.codeHelper = cli.codeHelper || gaia::GaiaAgent::codeHelperFromEnv();
             return gaia::runSidecar(so);
         }
         if (!cli.cwd.empty()) {

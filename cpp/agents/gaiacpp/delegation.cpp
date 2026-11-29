@@ -6,6 +6,7 @@
 
 #include "delegation.h"
 
+#include <atomic>
 #include <filesystem>
 #include <regex>
 
@@ -43,30 +44,41 @@ SubAgents::Options GaiaAgent::helperOptions() {
         o.types.push_back(code::coderHelper(options_.shell, [this, session]() -> ToolPreCheck {
             const ToolPreCheck own = toolRegistry().preCheck();
             if (!own) return {};
-            return [own, session](const ToolInfo& tool, const json& args) -> std::optional<json> {
+            return [this, own, session](const ToolInfo& tool, const json& args) -> std::optional<json> {
+                // A helper's call opens no new folder: its own tools would still refuse the place.
+                struct InHelper {
+                    std::atomic<bool>& flag;
+                    explicit InHelper(std::atomic<bool>& f) : flag(f) { flag.store(true); }
+                    ~InHelper() { flag.store(false); }
+                } inHelper{helperCall_};
                 if (tool.name != "run_checks") return own(tool, args);
-                // run_checks runs a shell command: the one it is given, else the project's own
-                // runner. Either is judged as this agent's shell command would be.
-                std::string command = args.is_object() && args.contains("command") && args["command"].is_string()
-                                          ? args["command"].get<std::string>()
-                                          : "";
-                if (command.empty()) {
-                    namespace fs = std::filesystem;
-                    fs::path dir = fs::u8path(code::nativeFolder((session ? *session : BashTools::defaultSession()).cwd()));
-                    if (args.is_object() && args.contains("path") && args["path"].is_string()) {
-                        const fs::path given = fs::u8path(args["path"].get<std::string>());
-                        dir = given.is_absolute() ? given : dir / given;
-                    }
-                    command = code::detectCheckCommand(dir);
+                // run_checks runs a shell line: `cd` to its folder, then the command it is given or
+                // the project's own runner. That line is judged as this agent's shell command would be.
+                std::string dir;
+                const std::string cwd = (session ? *session : BashTools::defaultSession()).cwd();
+                // The folder first: finding the project's runner reads files in it.
+                if (args.is_object() && args.contains("path") && args["path"].is_string() && workspace_) {
+                    const std::filesystem::path given = std::filesystem::u8path(args["path"].get<std::string>());
+                    const std::string full =
+                        (given.is_absolute() ? given : std::filesystem::u8path(code::nativeFolder(cwd)) / given)
+                            .u8string();
+                    const std::string why = workspace_->checkPath(full);
+                    if (!why.empty()) return json{{"status", "error"}, {"error", why}, {"executed", false}};
                 }
-                if (command.empty()) return std::nullopt;  // nothing to run: the tool says so
+                const std::string line = code::checkCommandLine(args, cwd, &dir);
+                if (line.empty()) return std::nullopt;  // malformed, or no runner: the tool says so
                 ToolInfo shell;
                 shell.name = "bash_execute";
-                return own(shell, json{{"command", command}});
+                return own(shell, json{{"command", line}});
             };
         }));
     }
     return o;
+}
+
+bool GaiaAgent::codeHelperFromEnv() {
+    const std::string v = getEnvVar("GAIA_CODE_HELPER");
+    return v == "1" || v == "true";
 }
 
 ToolInfo GaiaAgent::delegateTaskTool() {
@@ -92,7 +104,10 @@ void GaiaAgent::addHelperCalls(std::vector<CallSeen>& seen) const {
                 continue;
             }
             // run_checks reports the command it ran and what it printed, as a shell run does.
-            std::string command = c.args.is_object() ? c.args.value("command", "") : "";
+            // The arguments are as the model sent them, so any shape may be here.
+            std::string command = c.args.is_object() && c.args.contains("command") && c.args["command"].is_string()
+                                      ? c.args["command"].get<std::string>()
+                                      : "";
             if (command.empty()) {
                 static const std::regex ran(R"rx("command":"((?:[^"\\]|\\.)*)")rx");
                 static const std::regex escaped(R"(\\(.))");

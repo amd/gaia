@@ -111,6 +111,33 @@ std::string detectCheckCommand(const fs::path& dir) {
     return "";
 }
 
+std::string checkCommandLine(const json& args, const std::string& shellCwd, std::string* dirOut) {
+    if (!args.is_object()) return "";
+    for (const char* key : {"command", "path"}) {
+        if (args.contains(key) && !args[key].is_null() && !args[key].is_string()) return "";
+    }
+    fs::path dir = fs::u8path(nativeFolder(shellCwd));
+    const std::string path = args.value("path", "");
+    if (!path.empty()) {
+        const fs::path given = fs::u8path(path);
+        dir = given.is_absolute() ? given : dir / given;
+    }
+    if (dirOut) *dirOut = dir.u8string();
+    std::string command = args.value("command", "");
+    if (command.empty()) command = detectCheckCommand(dir);
+    if (command.empty() || path.empty()) return command;
+    std::string quoted = dir.u8string();
+#ifdef _WIN32
+    const bool posix = !BashTools::detectShell().empty();
+#else
+    const bool posix = true;
+#endif
+    if (!posix) return "cd /d \"" + quoted + "\" && " + command;
+    std::string single = "'";
+    for (char c : quoted) single += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return "cd " + single + "' && " + command;
+}
+
 void parseCheckOutput(const std::string& output, CheckResult& r) {
     std::smatch m;
     // pytest: "3 passed, 1 failed, 2 skipped in 0.12s"; errors are failures too.
@@ -440,6 +467,7 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
         constexpr size_t kTail = 8000;  // the summary and failures are at the end
         json out = {{"status", "success"},
                     {"command", r.command},
+                    {"cwd", dir.u8string()},
                     {"exit_code", r.exitCode},
                     {"timed_out", r.timedOut},
                     {"passed", r.passed},
