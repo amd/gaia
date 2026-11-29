@@ -59,10 +59,11 @@ const cycle = (frames, n) => Array(n).fill(frames).flat();
 function render(frame) {
     const grid = Array.from({ length: CELL }, () => new Uint8Array(CELL));
     const dot = (x, y) => { if (x >= 0 && x < CELL && y >= 0 && y < CELL) grid[y][x] = 1; };
-    frame.eyes.forEach(({ rows, dx, dy }, side) => {
+    frame.eyes.forEach(({ rows, dx, dy, at }, side) => {
         const [cx, cy] = HOME[side];
-        const x0 = cx - Math.floor((rows[0].length - 1) / 2) + dx;
-        const y0 = cy - Math.floor(rows.length / 2) + dy;
+        // An in-between eye names its top-left corner outright.
+        const x0 = at ? cx + at[0] : cx - Math.floor((rows[0].length - 1) / 2) + dx;
+        const y0 = at ? cy + at[1] : cy - Math.floor(rows.length / 2) + dy;
         rows.forEach((row, y) => [...row].forEach((ch, x) => { if (ch === '#') dot(x0 + x, y0 + y); }));
     });
     for (const [x, y] of frame.px) dot(x, y);
@@ -776,14 +777,32 @@ export const STATES = {
 /** Frames per row of the sheet. Animations run on from one row into the next, so no cell is wasted. */
 export const COLUMNS = 48;
 
-/** Frames drawn for each frame written above: the pose, then its in-betweens toward the next. */
-export const STEPS = 4;
+/**
+ * Frames drawn for each frame written above: the pose, then its in-betweens
+ * toward the next. Four, or two for an animation already written at 16 a
+ * second, so nothing runs faster than a screen can show.
+ */
+export const stepsFor = (fps) => (fps >= 16 ? 2 : 4);
 
-const lerp = (a, b, t) => Math.round(a + (b - a) * t);
+/** `t` of the way from `a` to `b` in whole pixels. Halves round away from `a`, so a move left steps when its mirror image does. */
+const lerp = (a, b, t) => a + Math.sign(b - a) * Math.round(Math.abs(b - a) * t);
 
-/** An eye `t` of the way from `a` to `b`: a rectangle's size and place, or a shape's place. Null when they don't blend. */
+/** A rectangular eye's edges around its resting point: left, top, right, bottom. */
+const edges = ({ rect: [w, h], dx, dy }) => {
+    const left = dx - Math.floor((w - 1) / 2), top = dy - Math.floor(h / 2);
+    return [left, top, left + w, top + h];
+};
+
+/**
+ * An eye `t` of the way from `a` to `b`. A rectangle moves each of its edges on
+ * its own, so it never wobbles through an off-centre size; a shape moves whole.
+ * Null when the two don't blend.
+ */
 function tweenEye(a, b, t) {
-    if (a.rect && b.rect) return R(lerp(a.rect[0], b.rect[0], t), lerp(a.rect[1], b.rect[1], t), lerp(a.dx, b.dx, t), lerp(a.dy, b.dy, t));
+    if (a.rect && b.rect) {
+        const [left, top, right, bottom] = edges(a).map((edge, i) => lerp(edge, edges(b)[i], t));
+        return { rows: Array(bottom - top).fill('#'.repeat(right - left)), at: [left, top], dx: 0, dy: 0 };
+    }
     if (a.shape && a.shape === b.shape) return S(a.shape, lerp(a.dx, b.dx, t), lerp(a.dy, b.dy, t));
     return null;
 }
@@ -799,12 +818,12 @@ function tween(a, b, t) {
 }
 
 /**
- * STEPS times the frames at STEPS times the rate: in-betweens after every
+ * `steps` times the frames at `steps` times the rate: in-betweens after every
  * frame, so moves and blinks glide instead of jumping. Same length in time; a
  * loop also blends its last frame back into its first, and a one-shot ends on
  * its own last frame.
  */
-export function smooth(frames, loop, steps = STEPS) {
+export function smooth(frames, loop, steps) {
     const out = frames.flatMap((frame, i) =>
         Array.from({ length: steps }, (_, k) => (k ? tween(frame, frames[i + 1] ?? frames[0], k / steps) : frame)));
     return loop ? out : out.slice(0, out.length - steps + 1);
@@ -814,9 +833,9 @@ export function smooth(frames, loop, steps = STEPS) {
 export function buildSheet() {
     const runs = Object.entries(STATES).flatMap(([state, { variants, fps, loop, pose }]) =>
         variants.map((frames, i) => ({
-            name: i ? `${state}${i + 1}` : state, state, frames: smooth(frames, loop), fps: fps * STEPS, loop,
+            name: i ? `${state}${i + 1}` : state, state, frames: smooth(frames, loop, stepsFor(fps)), fps: fps * stepsFor(fps), loop,
             // The still is the same frame as before smoothing; -1 is the last.
-            pose: STEPS * ((pose + frames.length) % frames.length),
+            pose: stepsFor(fps) * ((pose + frames.length) % frames.length),
         })));
     const total = runs.reduce((sum, run) => sum + run.frames.length, 0);
     const width = COLUMNS * CELL;

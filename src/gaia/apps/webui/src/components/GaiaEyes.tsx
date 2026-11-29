@@ -162,9 +162,11 @@ export function GaiaEyes({ phase, reaction = null, holdReaction = false, still =
         }
 
         let frame = 0;
+        let startedAt = Date.now();
         if (reacting && reactionKey) {
             play(reactionVariant?.key === reactionKey ? reactionVariant.name : pickVariant(state));
             reactionVariant = { key: reactionKey, name: el.dataset.variant as EyesAnimation };
+            startedAt = reactionStarted;
             frame = Math.max(0, Math.min(anim!.frames - 1, Math.floor(((Date.now() - reactionStarted) * anim!.fps) / 1000)));
         } else {
             play(pickVariant(state));
@@ -172,7 +174,8 @@ export function GaiaEyes({ phase, reaction = null, holdReaction = false, still =
         show(frame);
         el.dataset.playing = '';
         const timer = window.setInterval(() => {
-            frame += 1;
+            // By the clock, not by counting ticks: a late tick skips a frame instead of slowing the eyes.
+            frame = Math.max(frame, Math.round(((Date.now() - startedAt) * anim.fps) / 1000));
             if (frame >= anim.frames) {
                 if (!anim.loop) {
                     // A one-shot rests on its last frame.
@@ -183,6 +186,7 @@ export function GaiaEyes({ phase, reaction = null, holdReaction = false, still =
                 }
                 // Each time round, a different variation.
                 play(pickVariant(state));
+                startedAt = Date.now();
                 frame = 0;
             }
             show(frame);

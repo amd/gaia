@@ -8,7 +8,7 @@
 export const EYES_CELL = 16;
 export const EYES_COLUMNS = 48;
 export const EYES_SHEET_WIDTH = 768;
-export const EYES_SHEET_HEIGHT = 1584;
+export const EYES_SHEET_HEIGHT = 1488;
 
 /** Where each animation sits on the sheet: its first cell (counted along the rows), frame count, speed, and the still shown under reduced motion. */
 export const EYES_ANIMATIONS = {
@@ -65,19 +65,19 @@ export const EYES_ANIMATIONS = {
     impressed: { start: 4011, frames: 65, fps: 40, loop: false, pose: 12 },
     wink: { start: 4076, frames: 41, fps: 40, loop: false, pose: 8 },
     eyeroll: { start: 4117, frames: 57, fps: 40, loop: false, pose: 24 },
-    brain: { start: 4174, frames: 41, fps: 64, loop: false, pose: 40 },
-    heart: { start: 4215, frames: 41, fps: 64, loop: false, pose: 40 },
-    question: { start: 4256, frames: 41, fps: 64, loop: false, pose: 40 },
-    exclaim: { start: 4297, frames: 41, fps: 64, loop: false, pose: 40 },
-    star: { start: 4338, frames: 41, fps: 64, loop: false, pose: 40 },
-    sun: { start: 4379, frames: 41, fps: 64, loop: false, pose: 40 },
-    note: { start: 4420, frames: 41, fps: 64, loop: false, pose: 40 },
-    tear: { start: 4461, frames: 41, fps: 64, loop: false, pose: 40 },
-    bolt: { start: 4502, frames: 41, fps: 64, loop: false, pose: 40 },
-    cloud: { start: 4543, frames: 41, fps: 64, loop: false, pose: 40 },
-    sprout: { start: 4584, frames: 41, fps: 64, loop: false, pose: 40 },
-    moon: { start: 4625, frames: 41, fps: 64, loop: false, pose: 40 },
-    check: { start: 4666, frames: 41, fps: 64, loop: false, pose: 40 },
+    brain: { start: 4174, frames: 21, fps: 32, loop: false, pose: 20 },
+    heart: { start: 4195, frames: 21, fps: 32, loop: false, pose: 20 },
+    question: { start: 4216, frames: 21, fps: 32, loop: false, pose: 20 },
+    exclaim: { start: 4237, frames: 21, fps: 32, loop: false, pose: 20 },
+    star: { start: 4258, frames: 21, fps: 32, loop: false, pose: 20 },
+    sun: { start: 4279, frames: 21, fps: 32, loop: false, pose: 20 },
+    note: { start: 4300, frames: 21, fps: 32, loop: false, pose: 20 },
+    tear: { start: 4321, frames: 21, fps: 32, loop: false, pose: 20 },
+    bolt: { start: 4342, frames: 21, fps: 32, loop: false, pose: 20 },
+    cloud: { start: 4363, frames: 21, fps: 32, loop: false, pose: 20 },
+    sprout: { start: 4384, frames: 21, fps: 32, loop: false, pose: 20 },
+    moon: { start: 4405, frames: 21, fps: 32, loop: false, pose: 20 },
+    check: { start: 4426, frames: 21, fps: 32, loop: false, pose: 20 },
 } as const;
 
 export type EyesAnimation = keyof typeof EYES_ANIMATIONS;
