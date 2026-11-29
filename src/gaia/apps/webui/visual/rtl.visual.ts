@@ -798,7 +798,21 @@ for (const locale of ['en', 'ar']) {
             // The closed sidebar drawer waits off screen on a phone; judge the rest there.
             const problems = await audit(page);
             expect(width > 480 ? problems : problems.filter((p) => /composer|new-chat|scrolls sideways/.test(p))).toEqual([]);
+            // The chip opens its own menu, as the model chip does, not the whole of Settings.
             await chip.click();
+            const menu = page.locator('.agent-menu');
+            await expect(menu).toBeVisible();
+            await expect(page.locator('.settings-pane-title')).toHaveCount(0);
+            await expect(menu.getByRole('radio', { checked: true })).toContainText(locale === 'ar' ? 'سريع وخفيف' : 'Fast and light');
+            // The panel slides into the window after it opens; judge where it settles.
+            const view = page.viewportSize()!;
+            await expect.poll(async () => {
+                const box = await menu.boundingBox();
+                return !!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= view.width && box.y + box.height <= view.height;
+            }, { message: 'the agent menu runs off the screen' }).toBe(true);
+            await shot(page, `${hash ? 'chat' : 'new-chat'}-agent-menu-${width}-${locale}`);
+            if (width > 480) expect(await audit(page)).toEqual([]);
+            await menu.getByRole('button', { name: locale === 'ar' ? 'إعدادات الوكيل…' : 'Agent settings…' }).click();
             await expect(page.locator('.settings-pane-title')).toHaveText(locale === 'ar' ? /الوكيل والنموذج/ : /^Agent & model$/);
         });
     }

@@ -1,35 +1,106 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect } from 'react';
-import { Feather } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, Feather, Loader2 } from 'lucide-react';
 import { useT } from '../i18n/useT';
+import type { MessageKey, Param } from '../i18n/registry';
+import * as api from '../services/api';
 import { useActiveAgentStore } from '../stores/activeAgentStore';
 import { useChatStore } from '../stores/chatStore';
+import type { FlagshipAgent } from '../types';
+import { Popover } from './Popover';
+import { saveErrorParam } from './setup/AgentChoice';
 
-/** Says so while the Fast and light agent answers; the default agent shows nothing. */
+const AGENTS: { id: FlagshipAgent; label: MessageKey; note: MessageKey }[] = [
+    { id: 'gaiapy', label: 'setup.agent.gaiapy', note: 'agentMenu.gaiapyNote' },
+    { id: 'gaiacpp', label: 'setup.agent.gaiacpp', note: 'agentMenu.gaiacppNote' },
+];
+
+/** Says so while the Fast and light agent answers, with a menu to switch back; the default agent shows nothing. */
 export function AgentChip() {
     const t = useT();
     const current = useActiveAgentStore((s) => s.current);
     const refresh = useActiveAgentStore((s) => s.refresh);
+    const setCurrent = useActiveAgentStore((s) => s.setCurrent);
     const settingsOpen = useChatStore((s) => s.settingsSection !== null);
     const openSettings = useChatStore((s) => s.openSettings);
+    const anchor = useRef<HTMLButtonElement>(null);
+    const [open, setOpen] = useState(false);
+    const [switching, setSwitching] = useState<FlagshipAgent | null>(null);
+    const [error, setError] = useState<Param | null>(null);
+    const close = useCallback(() => setOpen(false), []);
 
-    // Re-read on close: Settings is where the agent is switched.
+    // Re-read on close: Settings is the other place the agent is switched.
     useEffect(() => {
         if (!settingsOpen) void refresh();
     }, [settingsOpen, refresh]);
 
+    const choose = async (id: FlagshipAgent) => {
+        if (id === current) return setOpen(false);
+        setSwitching(id);
+        setError(null);
+        try {
+            const updated = await api.updateSettings({ flagship_agent: id });
+            setCurrent(updated.flagship_agent);
+            setOpen(false);
+        } catch (err) {
+            // The menu stays open on a refusal, so the reason is read where the choice was made.
+            setError(saveErrorParam(err));
+        } finally {
+            setSwitching(null);
+        }
+    };
+
     if (current !== 'gaiacpp') return null;
     return (
-        <button
-            type="button"
-            className="composer-chip composer-chip-agent"
-            onClick={() => openSettings('model')}
-            title={t('composer.agentFastTitle')}
-        >
-            <Feather size={13} aria-hidden="true" />
-            <span className="composer-chip-label" dir="auto">{t('composer.agentFast')}</span>
-        </button>
+        <div className="composer-chip-wrap">
+            <button
+                ref={anchor}
+                type="button"
+                className="composer-chip composer-chip-agent"
+                onClick={() => setOpen((v) => !v)}
+                aria-haspopup="dialog"
+                aria-expanded={open}
+                title={t('composer.agentFastTitle')}
+            >
+                <Feather size={13} aria-hidden="true" />
+                <span className="composer-chip-label" dir="auto">{t('composer.agentFast')}</span>
+                <ChevronDown size={12} aria-hidden="true" />
+            </button>
+            <Popover open={open} onClose={close} anchor={anchor} label={t('agentMenu.label')} align="end" className="agent-menu">
+                {error && <div className="popover-message is-error" role="alert">{t('setup.agent.saveFailed', { error })}</div>}
+                <div role="radiogroup" aria-label={t('agentMenu.label')}>
+                    {AGENTS.map((a) => (
+                        <button
+                            key={a.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={current === a.id}
+                            className="popover-item"
+                            disabled={switching !== null}
+                            onClick={() => void choose(a.id)}
+                        >
+                            <span className="popover-item-check" aria-hidden="true">
+                                {switching === a.id ? <Loader2 size={13} className="spin" /> : current === a.id ? <Check size={13} /> : null}
+                            </span>
+                            <span className="popover-item-body">
+                                <span className="popover-item-title">{t(a.label)}</span>
+                                <span className="popover-item-note">{t(a.note)}</span>
+                            </span>
+                        </button>
+                    ))}
+                </div>
+                <div className="popover-divider" />
+                <button
+                    type="button"
+                    className="popover-item"
+                    onClick={() => { setOpen(false); openSettings('model'); }}
+                >
+                    <span className="popover-item-check" />
+                    <span className="popover-item-body"><span className="popover-item-title">{t('agentMenu.settings')}</span></span>
+                </button>
+            </Popover>
+        </div>
     );
 }

@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentChip } from '../AgentChip';
@@ -9,7 +9,7 @@ import composerCss from '../Composer.css?raw';
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
-import { AGENT_PROGRAMS } from '../../test/setupApiMocks';
+import { AGENT_PROGRAMS, SETTINGS } from '../../test/setupApiMocks';
 import { log } from '../../utils/logger';
 
 vi.mock('../../services/api');
@@ -22,7 +22,7 @@ beforeEach(() => {
 });
 
 describe('AgentChip', () => {
-    it('says Fast and light is the agent, and opens Settings at Agent & model', async () => {
+    it('says Fast and light is the agent, and opens a menu, not Settings', async () => {
         getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
         render(<AgentChip />);
         const chip = await screen.findByRole('button', { name: 'Fast and light · Beta' });
@@ -30,6 +30,41 @@ describe('AgentChip', () => {
         expect(chip).not.toHaveClass('is-on');
 
         await userEvent.click(chip);
+        expect(useChatStore.getState().settingsSection).toBeNull();
+        const menu = screen.getByRole('radiogroup', { name: 'Choose an agent' });
+        expect(within(menu).getByRole('radio', { name: /Fast and light/ })).toBeChecked();
+        expect(within(menu).getByRole('radio', { name: /Full-featured/ })).not.toBeChecked();
+    });
+
+    it('switches to Full-featured from the menu, and the chip goes away', async () => {
+        getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        vi.mocked(api.updateSettings).mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiapy' });
+        const { container } = render(<AgentChip />);
+        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light · Beta' }));
+        await userEvent.click(screen.getByRole('radio', { name: /Full-featured/ }));
+
+        expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' });
+        await waitFor(() => expect(container).toBeEmptyDOMElement());
+        expect(useActiveAgentStore.getState().current).toBe('gaiapy');
+    });
+
+    it('keeps the menu open and says why when the switch is refused', async () => {
+        getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        vi.mocked(api.updateSettings).mockRejectedValue(new Error('a chat is answering'));
+        render(<AgentChip />);
+        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light · Beta' }));
+        await userEvent.click(screen.getByRole('radio', { name: /Full-featured/ }));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('a chat is answering');
+        expect(screen.getByRole('radio', { name: /Fast and light/ })).toBeChecked();
+        expect(useActiveAgentStore.getState().current).toBe('gaiacpp');
+    });
+
+    it('leads to the full agent settings from the menu', async () => {
+        getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        render(<AgentChip />);
+        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light · Beta' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Agent settings…' }));
         expect(useChatStore.getState().settingsSection).toBe('model');
     });
 

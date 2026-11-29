@@ -49,7 +49,7 @@ const SAVE_ERRORS: Record<string, MessageKey> = {
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-function saveErrorParam(err: unknown): Param {
+export function saveErrorParam(err: unknown): Param {
     if (err instanceof api.ApiError && err.reason) {
         const key = SAVE_ERRORS[err.reason];
         if (key) return ref(key);
