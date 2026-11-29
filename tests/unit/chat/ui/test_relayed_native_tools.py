@@ -114,6 +114,15 @@ class TestApprovalCards:
 
         assert card["tool_label"] == GAIA_PROFILE.tool_labels["list_inbox"]
         assert "mcp" not in card["tool_label"]
+        assert card["tool"] == "list_inbox"
+        assert as_flagship_call("mcp_gaia-sd_generate_image", {"prompt": "a cat"}) == (
+            "generate_image",
+            {"prompt": "a cat"},
+        )
+        assert (
+            as_flagship_call("mcp_github_create_issue", {})[0]
+            == "mcp_github_create_issue"
+        )
         # The set's own name may hold an underscore.
         from gaia.ui.sidecar.native_tools import served_flagship_tool
 

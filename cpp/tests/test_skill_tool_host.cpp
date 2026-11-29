@@ -46,6 +46,11 @@ TEST(SkillToolHost, AToolSetIsStartedByNameAndItsToolsKeepAFunctionName) {
     EXPECT_EQ(skillToolHostConfig("gaia", "/s", {}, false, true)["args"],
               (json{"skill", "tool-host", "--skill-dir", "/s", "--offline"}));
     EXPECT_TRUE(toolSetGoesOnline("browser") && toolSetGoesOnline("email") && !toolSetGoesOnline("audio"));
+    EXPECT_EQ(toolSetOutputFolder("audio"), "transcripts");
+    EXPECT_EQ(toolSetOutputFolder("sd"), "cache/sd/images");
+    EXPECT_EQ(toolSetOutputFolder("audio_generation"), "cache/audio/generations");
+    EXPECT_EQ(toolSetOutputFolder("browser"), "") << "a download goes where the chat's folders allow";
+    EXPECT_EQ(toolSetOutputFolder("email"), "");
     EXPECT_TRUE(toolSetWithheldWhenCompact("email") && toolSetWithheldWhenCompact("sd") &&
                 !toolSetWithheldWhenCompact("browser"));
     EXPECT_EQ(toolSetToolName("email", "list_inbox"), "mcp_gaia-email_list_inbox");
@@ -71,4 +76,33 @@ TEST(SkillToolHost, TheListingOfToolSetsIsReadStrictly) {
     // A tool whose registered name would pass 64 characters is not offered.
     const std::string longTool(60, 'x');
     EXPECT_TRUE(parseToolSets("{\"email\": [\"" + longTool + "\"]}").empty());
+}
+
+TEST(SkillToolHost, AHostedToolsResultIsHandedOnAsTheToolReturnedIt) {
+    const json image = {{"status", "success"}, {"image_path", "/home/u/.gaia/cache/sd/images/cat.png"}};
+    // What the host sends: the tool's JSON as text, and the same object beside it.
+    EXPECT_EQ(hostedToolResult({{"content", {{{"type", "text"}, {"text", image.dump()}}}}, {"isError", false},
+                                {"structuredContent", image}}),
+              image);
+    EXPECT_EQ(hostedToolResult({{"content", {{{"type", "text"}, {"text", image.dump()}}}}}), image);
+    // A tool that returns text, a list, or a number.
+    EXPECT_EQ(hostedToolResult({{"content", {{{"type", "text"}, {"text", "Web search results for: x"}}}}}),
+              (json{{"status", "success"}, {"result", "Web search results for: x"}}));
+    EXPECT_EQ(hostedToolResult({{"content", {{{"type", "text"}, {"text", "[1, 2]"}}}}}),
+              (json{{"status", "success"}, {"result", {1, 2}}}));
+    // A failure: the tool's own error object is kept, the host's plain refusal becomes one.
+    const json refused = {{"status", "error"}, {"error", "Access denied"}, {"executed", false}};
+    EXPECT_EQ(hostedToolResult({{"content", {{{"type", "text"}, {"text", refused.dump()}}}}, {"isError", true}}), refused);
+    EXPECT_EQ(hostedToolResult({{"content", {{{"type", "text"}, {"text", "read_note failed: boom"}}}}, {"isError", true}}),
+              (json{{"status", "error"}, {"error", "read_note failed: boom"}}));
+    EXPECT_EQ(hostedToolResult({{"content", {{{"type", "text"}, {"text", "{\"ok\": true}"}}}}, {"isError", true},
+                                {"structuredContent", {{"ok", true}}}}),
+              (json{{"status", "error"}, {"error", "{\"ok\": true}"}}))
+        << "a failure is never read as the success beside it";
+    // Anything that is not the host's shape is left alone.
+    const json other = {{"error", "Not connected"}};
+    EXPECT_EQ(hostedToolResult(other), other);
+    const json twoParts = {{"content", {{{"type", "text"}, {"text", "a"}}, {{"type", "text"}, {"text", "b"}}}}};
+    EXPECT_EQ(hostedToolResult(twoParts), twoParts);
+    EXPECT_EQ(hostedToolResult("text"), json("text"));
 }

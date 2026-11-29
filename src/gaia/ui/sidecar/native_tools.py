@@ -86,6 +86,13 @@ def served_flagship_tool(tool: str, known: Any) -> str:
 
 def as_flagship_call(tool: str, args: Any) -> Tuple[str, Any]:
     """*tool* and *args* under the flagship's names; unchanged for any other tool."""
+    if tool.startswith("mcp_gaia-"):
+        # Imported here: the profile module is the heavier of the two.
+        from gaia.ui.sidecar.profiles import GAIA_PROFILE
+
+        served = served_flagship_tool(tool, GAIA_PROFILE.tool_labels)
+        if served:
+            return served, args
     if tool == "file_search":
         return _file_search(args)
     twin = _TWINS.get(tool)

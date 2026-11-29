@@ -1159,6 +1159,7 @@ std::string GaiaAgent::startSkillToolHost(const std::string& name) {
         ToolInfo info = toolRegistry().allTools().at(registered);
         toolRegistry().removeTool(registered);
         info.grantScope = [](const json&) { return std::string("skill"); };
+        info.callback = [inner = std::move(info.callback)](const json& args) { return hostedToolResult(inner(args)); };
         toolRegistry().registerTool(std::move(info));
     }
     return "";
@@ -1203,6 +1204,15 @@ std::string GaiaAgent::startToolSets(const Skill& skill) {
                    set + "` in a terminal to see why.";
         }
         toolSetHosts_.insert(set);
+        // A set saves what it makes into a folder of GAIA's own; the agent has to read it back
+        // (to summarise a transcript, to look at an image), as the Python agent reads its own.
+        const std::string made = toolSetOutputFolder(set);
+        if (workspace_ && !made.empty() && !gaiaHome().empty()) {
+            std::error_code failed;
+            const fs::path folder = fs::u8path(gaiaHome()) / fs::u8path(made);
+            fs::create_directories(folder, failed);
+            if (!failed) workspace_->addRoot(folder.u8string());
+        }
         for (const auto& brought : sets.at(set)) {
             const std::string registered = toolSetToolName(set, brought);
             if (!toolRegistry().hasTool(registered)) continue;
@@ -1213,6 +1223,7 @@ std::string GaiaAgent::startToolSets(const Skill& skill) {
             if (toolRegistry().hasTool(alias == skillToolAliases().end() ? brought : alias->second)) continue;
             // One approval may cover a tool for the rest of the chat.
             info.grantScope = [](const json&) { return std::string("tool"); };
+            info.callback = [inner = std::move(info.callback)](const json& args) { return hostedToolResult(inner(args)); };
             toolRegistry().registerTool(std::move(info));
         }
     }

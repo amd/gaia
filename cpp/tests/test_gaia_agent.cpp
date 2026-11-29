@@ -3543,6 +3543,8 @@ TEST(GaiaAgentTest, ASkillsPythonToolsRunThroughTheToolHost) {
     EXPECT_NE(afterLoad.find("tools_registered"), std::string::npos);
     EXPECT_EQ(afterLoad.find("need the Python GAIA runtime"), std::string::npos);
     EXPECT_NE(mock.receivedBodies().at(2).find("DECK_BUILT"), std::string::npos) << "the tool's result reaches the model";
+    EXPECT_EQ(mock.receivedBodies().at(2).find("\\\"type\\\":\\\"text\\\""), std::string::npos)
+        << "as the tool returned it, not inside the connector's envelope";
     EXPECT_EQ(result.value("result", ""), "The deck is built.");
     const std::string argv = host.argv();
     EXPECT_NE(argv.find("skill tool-host --skill-dir "), std::string::npos) << argv;
@@ -3599,6 +3601,35 @@ TEST(GaiaAgentTest, ASkillThatNeedsAPythonToolSetRunsWhenTheHostServesIt) {
     mock.pushResponse(answer("Again."));
     agent.processQuery("and again");
     EXPECT_EQ(host.turns(), 1);
+}
+
+TEST(GaiaAgentTest, TheTranscriptToolsOwnFolderCanBeReadOnceTheyAreInUse) {
+    Workdir w;
+    SkillHome skills;  // GAIA_HOME is its folder
+    skills.skill("listener", "    tools_required:\n      - build_deck\n", "Call build_deck.");
+    const fs::path transcript = skills.home.path / "transcripts" / "meeting.txt";
+    fs::create_directories(transcript.parent_path());
+    std::ofstream(transcript) << "Marcus owns the launch checklist.";
+    FakeSkillHost host;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillToolHost = true;
+    o.skillHostCommand = host.command;
+    o.skillToolSets = {{"audio", {"build_deck"}}};
+    GaiaAgent agent(cfgFor(mock), o);
+    const auto read = [&] {
+        return agent.toolRegistry().executeTool("file_read", json{{"path", transcript.u8string()}}).dump();
+    };
+
+    EXPECT_NE(read().find("outside the folders"), std::string::npos) << "not before the transcript tools are in use";
+    ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "listener"}})["status"], "success");
+    EXPECT_NE(read().find("Marcus owns the launch checklist."), std::string::npos) << read();
+    // Only that folder: the rest of GAIA's home stays closed.
+    std::ofstream(skills.home.path / "notes.txt") << "private";
+    EXPECT_NE(agent.toolRegistry().executeTool("file_read", json{{"path", (skills.home.path / "notes.txt").u8string()}})
+                  .dump().find("outside the folders"),
+              std::string::npos);
 }
 
 TEST(GaiaAgentTest, AnOnlineToolSetIsNotServedWithTheWebOffNorMailToACompactModel) {

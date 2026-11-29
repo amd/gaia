@@ -173,6 +173,13 @@ json toolSetHostConfig(const std::string& command, const std::string& set,
     return {{"type", "stdio"}, {"command", command}, {"args", args}, {"timeout", timeout}};
 }
 
+std::string toolSetOutputFolder(const std::string& set) {
+    if (set == "audio") return "transcripts";
+    if (set == "sd") return "cache/sd/images";
+    if (set == "audio_generation") return "cache/audio/generations";
+    return "";
+}
+
 bool toolSetGoesOnline(const std::string& set) { return set == "browser" || set == "email"; }
 
 bool toolSetWithheldWhenCompact(const std::string& set) { return set == "email" || set == "sd"; }
@@ -181,6 +188,27 @@ std::string toolSetServer(const std::string& set) { return "gaia-" + set; }
 
 std::string toolSetToolName(const std::string& set, const std::string& tool) {
     return "mcp_" + toolSetServer(set) + "_" + tool;
+}
+
+json hostedToolResult(const json& result) {
+    if (!result.is_object()) return result;
+    const bool failed = result.contains("isError") && result["isError"].is_boolean() && result["isError"].get<bool>();
+    if (!failed && result.contains("structuredContent") && result["structuredContent"].is_object()) {
+        return result["structuredContent"];
+    }
+    const auto content = result.find("content");
+    if (content == result.end() || !content->is_array() || content->size() != 1) return result;
+    const json& only = (*content)[0];
+    if (!only.is_object() || !only.contains("text") || !only["text"].is_string()) return result;
+    const std::string text = only["text"].get<std::string>();
+    const json parsed = json::parse(text, nullptr, false);
+    if (parsed.is_object()) {
+        // A refusal the tool wrote as an object keeps its fields; one the host wrote is plain text.
+        if (failed && !parsed.contains("error") && !parsed.contains("status")) return {{"status", "error"}, {"error", text}};
+        return parsed;
+    }
+    if (failed) return {{"status", "error"}, {"error", text}};
+    return {{"status", "success"}, {"result", parsed.is_discarded() ? json(text) : parsed}};
 }
 
 std::string toolSetToolOf(const std::map<std::string, std::vector<std::string>>& sets,

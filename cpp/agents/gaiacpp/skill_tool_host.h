@@ -43,6 +43,10 @@ std::map<std::string, std::vector<std::string>> parseToolSets(const std::string&
 json toolSetHostConfig(const std::string& command, const std::string& set,
                        const std::vector<std::string>& allowDirs, bool privateChat = false, bool webOff = false);
 
+/// Where under GAIA's home this set saves what it makes ("transcripts"), or "" for a set that
+/// saves nothing there.
+std::string toolSetOutputFolder(const std::string& set);
+
 /// Whether every tool of this set goes online (web, mail): not served with the web off.
 bool toolSetGoesOnline(const std::string& set);
 
@@ -71,6 +75,12 @@ std::string skillToolHostToolName(const std::string& skill, const std::string& t
 /// The tool behind a served name ("mcp_gaia-email_list_inbox" -> "list_inbox") given the sets
 /// that are served, or "" for any other name.
 std::string toolSetToolOf(const std::map<std::string, std::vector<std::string>>& sets, const std::string& registeredName);
+
+/// A hosted tool's result as the tool itself returned it. The host sends it in MCP's envelope
+/// ({"content": [{"type": "text", "text": "<json>"}]}); handed on like that, the model reads
+/// JSON inside a string and the apps can't find the fields they draw from (a saved image's
+/// path). A result that is not the host's shape comes back unchanged.
+json hostedToolResult(const json& result);
 
 /// What running a hosted tool is called on an approval card ("Run fetch_rss from the rss-digest
 /// skill"), or "" for a tool that is not a skill's hosted tool.
