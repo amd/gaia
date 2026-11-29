@@ -6,6 +6,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Questions about the GAIA app are answered from its guides.** Asked "how do
+  I turn on dark mode?" or "what does full access mean?", the agent used to
+  answer from the model's memory and describe menus the app doesn't have. A
+  new `app_help` tool returns the matching sections of the app's own guides
+  (the desktop app's in the Agent UI, the terminal app's in the TUI). In the
+  Agent UI its `tool_result` carries `render: "app_help"`: names of controls
+  and places the app draws as a switch, a choice or an **Open Settings**
+  button. The agent has no tool that changes a setting, and settings that
+  widen what it may do are offered as a button into Settings only.
+
 ## [0.3.7]
 
 Released with GAIA 0.27.0, and requires the `gaia` Python CLI 0.27.0+ on `PATH`.
