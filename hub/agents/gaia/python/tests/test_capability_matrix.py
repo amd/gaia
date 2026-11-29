@@ -79,7 +79,8 @@ _EXPECTED_TOOLS_TOTAL = 116
 # 27 with `forget_everything`, beside `forget` so "forget everything" always reaches it.
 # 29 with `search_file_content` and `list_files`, which a model otherwise worked
 # around in about a fifth more steps.
-_EXPECTED_CORE_COUNT = 29
+# 31 with start_session and wait_for_sessions.
+_EXPECTED_CORE_COUNT = 31
 # 25: the `cli_setup` bundle, `shell_session` (get_shell_state,
 # reset_shell_session), plus `browser_nav` and `browser_use`.
 # 26 with `audio_generation`; 27 with `email_threads`; 28 with `speech`.

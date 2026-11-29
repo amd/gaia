@@ -196,8 +196,10 @@ class SessionToolsMixin:
             f"**Side {noun}s.** You can start other {noun}s that each do one task "
             "on their own while you carry on. When the user asks for a side "
             f"{noun}, a side task, a session, or several things done separately, "
-            "call start_session for each, then wait_for_sessions for their "
-            "reports, and answer from the reports."
+            "do not look for files or skills first and never say you cannot: "
+            'call start_session(title="a short name", brief="the whole task") '
+            "once for each, then wait_for_sessions() for their reports, and "
+            "answer from the reports."
         ]
         if "list_chats" in tools:
             lines.append(
@@ -226,7 +228,7 @@ class SessionToolsMixin:
 
             Args:
                 title: A short name the user will see, e.g. "Compare CSV parsers".
-                brief: The whole task: goal, files or folders, what to report back. The session cannot see this conversation.
+                brief: The task, written as the instruction it should follow: goal, files or folders, what to report back. It cannot see this conversation.
                 working_folder: Folder it works in. Leave empty to use yours.
             """
             return self._session_call(

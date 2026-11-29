@@ -153,8 +153,10 @@ def test_core_is_the_list_every_session_starts_on():
         "search_web",
         "set_loop_state",
         "sleep",
+        "start_session",
         "summarize_document",
         "update_memory",
+        "wait_for_sessions",
         "write_file",
     }
 

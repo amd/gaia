@@ -239,6 +239,11 @@ FULL_CORE_TOOLS = frozenset(
         "request_user_input",
         "sleep",
         # finds any tool or skill the list lacks
+        # the prompt tells the model it can start side chats, so the two calls
+        # that does must be on the list whatever the selection picked; without
+        # them it wrote the call out as text, with guessed argument names
+        "start_session",
+        "wait_for_sessions",
         "search_tools",
         "read_tool_output",
         # the skill catalogue (#3764) tells the model to call this even when
