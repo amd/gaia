@@ -13,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gaia {
@@ -32,6 +33,11 @@ bool pytestRunIsCovered(const std::string& command);
 /// folder it runs in (absolute, `..`, a drive letter), bare or as a flag's value. nullopt
 /// otherwise, so the caller asks.
 std::optional<std::vector<std::string>> grantableWords(const std::string& command);
+
+/// `cd <folder> && <command>` split into the folder and the command, when the line has exactly
+/// that shape with a plainly written folder (no quotes, spaces or anything a shell expands).
+/// nullopt for any other line. The caller decides whether the folder may be used.
+std::optional<std::pair<std::string, std::string>> leadingCd(const std::string& command);
 
 /// What `gaia skill grant-check` printed means the command runs without asking.
 bool grantCheckAllows(const std::string& output);

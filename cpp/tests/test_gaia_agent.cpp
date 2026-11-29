@@ -3851,6 +3851,13 @@ TEST(GaiaAgentTest, ALoadedSkillsPytestGrantRunsAPlainTestRunUnasked) {
 
     EXPECT_FALSE(shellAsks(agent, "pytest -q"));
     EXPECT_FALSE(shellAsks(agent, "python -m pytest tests/test_a.py::test_one -x"));
+    // The way a model usually writes it, into a folder the chat may use; not into one it may not.
+    fs::create_directories(w.path / "sub");
+    EXPECT_FALSE(shellAsks(agent, "cd " + w.path.u8string() + " && pytest -q"));
+    EXPECT_FALSE(shellAsks(agent, "cd " + (w.path / "sub").u8string() + " && python3 -m pytest -q"));
+    EXPECT_TRUE(shellAsks(agent, "cd /etc && pytest -q"));
+    EXPECT_TRUE(shellAsks(agent, "cd " + (w.path / "no-such-folder").u8string() + " && pytest -q"));
+    EXPECT_TRUE(shellAsks(agent, "cd " + w.path.u8string() + " && pytest -q && git push"));
     // The grant is for a test run, not for whatever else is on the line or for another program.
     EXPECT_TRUE(shellAsks(agent, "pytest -q; rm -rf build"));
     EXPECT_TRUE(shellAsks(agent, "pytest --pdb"));
@@ -3937,6 +3944,33 @@ TEST(GaiaAgentTest, WithNoGaiaCommandAGrantedProgramStillAsks) {
     ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "triage"}})["status"], "success");
     EXPECT_TRUE(shellAsks(agent, "gh issue list"));
     EXPECT_FALSE(shellAsks(agent, "pytest -q")) << "pytest is judged without it";
+}
+#endif
+
+#ifndef _WIN32
+TEST(GaiaAgentTest, AnUnattendedRunStillRunsWhatALoadedSkillsGrantCovers) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("tester", "    permissions:\n      - shell:execute:pytest\n", "Run the tests.");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.unattended = true;
+    // Its own shell: these commands really run, and must not leave state in the one tests share.
+    o.shell = BashTools::newSession(w.path.u8string());
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto run = [&](const char* command) {
+        return agent.toolRegistry().executeTool("bash_execute", json{{"command", command}}).dump();
+    };
+    const char* const held = "needs a person's approval";
+
+    EXPECT_NE(run("pytest --version").find(held), std::string::npos) << "nothing is granted before a skill is loaded";
+    ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "tester"}})["status"], "success");
+    EXPECT_EQ(run("pytest -q").find(held), std::string::npos) << "the grant covers a plain test run";
+    // Only what the grant covers: another program, and a line the grant can't read, are still held.
+    EXPECT_NE(run("python3 -c 1").find(held), std::string::npos);
+    EXPECT_NE(run("pytest -q; python3 -c 1").find(held), std::string::npos);
 }
 #endif
 

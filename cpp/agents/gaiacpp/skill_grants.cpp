@@ -179,6 +179,27 @@ std::optional<std::vector<std::string>> grantableWords(const std::string& comman
     return words;
 }
 
+std::optional<std::pair<std::string, std::string>> leadingCd(const std::string& command) {
+    std::size_t at = command.find_first_not_of(' ');
+    if (at == std::string::npos || command.compare(at, 3, "cd ") != 0) return std::nullopt;
+    at = command.find_first_not_of(' ', at + 3);
+    if (at == std::string::npos) return std::nullopt;
+    std::size_t end = at;
+    while (end < command.size()) {
+        const unsigned char c = static_cast<unsigned char>(command[end]);
+        if (!(std::isalnum(c) || c == '_' || c == '.' || c == '-' || c == '/')) break;
+        ++end;
+    }
+    const std::string folder = command.substr(at, end - at);
+    std::size_t after = command.find_first_not_of(' ', end);
+    if (folder.empty() || folder[0] == '-' || after == std::string::npos || command.compare(after, 2, "&&") != 0) {
+        return std::nullopt;
+    }
+    after = command.find_first_not_of(' ', after + 2);
+    if (after == std::string::npos) return std::nullopt;
+    return std::make_pair(folder, command.substr(after));
+}
+
 bool grantCheckAllows(const std::string& output) {
     // One line of JSON; anything else (an older GAIA's usage text, an error) is not a yes.
     const std::size_t open = output.find('{');

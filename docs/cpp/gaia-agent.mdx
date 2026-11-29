@@ -255,7 +255,9 @@ These are the Python agent's functions, run on a stand-in that holds only the ch
 - the first word is a program a loaded skill granted;
 - everything the `pytest` grant requires also holds: a POSIX shell, no variable set in the session, every `PATH` entry a full path, no declined run this turn, no question left unanswered.
 
-So `git status`, `git diff`, `gh issue list` and `python3 tools/report.py` run unasked with the granting skill loaded, while `git commit`, `git push`, `python -c ...`, a script that reads a credential file, a script reached through a link out of the folder, and `git grep` (which the Python agent runs with credential files left out) still ask. The rules are asked each time, since a script can change between two runs; that costs a fraction of a second. With no `gaia` command that has `grant-check` (see the tool host above for how it is found), every such command asks, as before. A headless run with nobody to approve still refuses an interpreter outright.
+So `git status`, `git diff`, `gh issue list` and `python3 tools/report.py` run unasked with the granting skill loaded, while `git commit`, `git push`, `python -c ...`, a script that reads a credential file, a script reached through a link out of the folder, and `git grep` (which the Python agent runs with credential files left out) still ask. The rules are asked each time, since a script can change between two runs; that costs a fraction of a second. With no `gaia` command that has `grant-check` (see the tool host above for how it is found), every such command asks, as before.
+
+A grant also accepts the form a model usually writes, `cd <folder> && <command>`, when the folder is a real one the chat may use; the command is then judged as run in that folder. And it holds where nobody can approve: a headless run refuses an interpreter it cannot confine, but runs a command a loaded skill's grant covers.
 
 `gaiacpp skills install <name>[@version]` downloads a skill from the hub (`GAIA_HUB_URL`, default `https://hub.amd-gaia.ai`), checks the bundle against the SHA-256 the hub lists, and verifies its `SIGNATURE.json` the same way the Python runtime does: Ed25519 over every file's digest, checked against the built-in AMD key and `~/.gaia/skills/trusted-keys.json`. A signature that doesn't verify, or files that changed after signing, stop the install. The signature sets the skill's tier: AMD-signed skills are `verified`, ones signed by a key you trust are `community`, and unsigned ones or ones signed by an unknown key are `experimental`, which install only with `--allow-experimental`. `gaiacpp skills install <folder>` applies the same checks to a local folder. `gaiacpp skills list` and `gaiacpp skills remove <name>` do the rest.
 
@@ -308,7 +310,7 @@ gaiacpp --prompt-file prompt.txt
 
 `--time-limit SECONDS` stops the run at that many seconds, ending a model call or a command in flight: the result says so, the JSON carries `time_limit_reached: true` with status `incomplete`, and the run exits 1. The model is not warned before the limit. `--disallowed-tools TOOLS` takes tool names, comma- or space-separated, with `*` globs (`'web_fetch,git_*'`): those tools are neither shown to the model nor callable, and the JSON lists them as `withheld_tools`. A name that matches no tool ends the run before any model call, naming the tools there are. Both are the flags `gaia -p` takes, and both go with `-p` only.
 
-`--output-format json` prints one line:
+`--output-format json` prints one line (add `--include-conversation` for the run's messages and each tool call with its arguments and result, which `gaia eval tasks run --harness gaiacpp` reads):
 
 ```json
 {"result": "…", "status": "success", "is_error": false, "steps": 3, "tool_errors": 0,

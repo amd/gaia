@@ -383,7 +383,7 @@ private:
     std::string askModelOnce(const std::string& prompt, int maxTokens);
     void registerSkillTools();
     void grantFromSkill(const std::string& name, bool byCommand);
-    bool skillGrantCovers(const std::string& command, const ShellSession& session) const;
+    bool skillGrantCovers(const std::string& typed, const ShellSession& session) const;
     std::string sessionId_;
     std::unique_ptr<LemonadeClient> visionClient_;
 

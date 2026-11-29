@@ -604,7 +604,7 @@ gaia eval tasks report runs/cc-opus runs/gaia-glm runs/cc-glm --out runs/report
 
 | Flag | What it does |
 |---|---|
-| `--harness gaia\|claude-code` | The agent under test: the flagship GaiaAgent, or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. |
+| `--harness gaia\|gaiacpp\|claude-code` | The agent under test: the flagship GaiaAgent; the same agent run by its native program, as `gaiacpp -p --output-format json --include-conversation --dangerously-skip-permissions` (`GAIA_GAIACPP_PATH` names the binary, else the one on `PATH`), with its own GAIA home per task; or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. A `gaiacpp` run is scored from its own tool record, read under the flagship's tool names. The two differ in reach when nobody can approve: the Python agent runs a test command, while `gaiacpp` refuses an interpreter it cannot confine unless a loaded skill grants it or the run has `--full-access`. Compare them with `--full-access` (and `--fence`) on both, or expect `gaiacpp` to verify less. |
 | `--repeats N` | Runs the suite N times into `<out>/r1`, `<out>/r2`… One run is noise: two Claude Code runs on one model have differed by 2× in wall time. |
 | `--tasks a,b` | Only these tasks of the suite. |
 | `--run-timeout S` | The wall-clock cap per task, the same for every harness (default 1800 s). A cap that binds measures the cap, not the model. |

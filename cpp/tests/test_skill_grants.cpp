@@ -127,3 +127,17 @@ TEST(SkillGrants, OnlyAPlainAllowFromTheRulesIsAYes) {
     EXPECT_FALSE(grantCheckAllows("{\"outcome\": [\"allow\"]}"));
     EXPECT_FALSE(grantCheckAllows("{not json"));
 }
+
+TEST(SkillGrants, ALeadingCdIsSplitOffOnlyInItsPlainForm) {
+    const auto split = leadingCd("cd /work/proj && python3 -m pytest -q");
+    ASSERT_TRUE(split.has_value());
+    EXPECT_EQ(split->first, "/work/proj");
+    EXPECT_EQ(split->second, "python3 -m pytest -q");
+    EXPECT_EQ(leadingCd("  cd  sub/dir  &&  git status")->first, "sub/dir");
+    EXPECT_EQ(leadingCd("cd a && cd b && pytest")->second, "cd b && pytest") << "the rest is judged as written";
+    for (const char* no : {"pytest -q", "cd /work/proj", "cd /work/proj &&", "cd /work/proj; pytest", "cd /work/proj || pytest",
+                           "cd \"/work/my proj\" && pytest", "cd $HOME && pytest", "cd ~/proj && pytest",
+                           "cd - && pytest", "cd -P x && pytest", "cdx y && pytest", "cd a b && pytest", ""}) {
+        EXPECT_FALSE(leadingCd(no).has_value()) << no;
+    }
+}

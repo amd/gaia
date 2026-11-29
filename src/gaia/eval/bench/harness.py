@@ -41,6 +41,10 @@ log = get_logger(__name__)
 
 GAIA = "gaia"
 CLAUDE_CODE = "claude-code"
+#: The native flagship: the same agent run by its C++ program (`gaiacpp -p`).
+GAIACPP = "gaiacpp"
+#: Names the `gaiacpp` binary to benchmark, ahead of the one on PATH.
+GAIACPP_PATH_ENV = "GAIA_GAIACPP_PATH"
 
 #: What Claude Code sends as its key to the gateway, which drops it. Not a secret.
 GATEWAY_PLACEHOLDER = "gaia-bench-gateway"
@@ -116,7 +120,7 @@ def is_anthropic_model(model: str) -> bool:
 def conditions_env(conditions: Conditions, harness: str, model: str) -> Dict[str, str]:
     """The agent's environment. Both harnesses build it here, and only here."""
     extra = dict(conditions.extra_env)
-    if harness == GAIA:
+    if harness in (GAIA, GAIACPP):
         extra["LEMONADE_BASE_URL"] = f"{conditions.gateway_url}/api/v1"
     elif not is_anthropic_model(model):
         extra.update(
@@ -256,6 +260,157 @@ def run_gaia(
     run.output_tokens = int(outcome.get("output_tokens") or 0)
     run.cached_tokens = int(data.get("cached_tokens") or 0)
     run.error, run.error_kind = data.get("error") or "", data.get("error_kind") or ""
+    run.transcript = {
+        "prompt": prompt,
+        "answer": run.answer,
+        "conversation": conversation,
+    }
+    return run
+
+
+# ---------------------------------------------------------------------------
+# gaiacpp
+# ---------------------------------------------------------------------------
+
+
+def gaiacpp_binary() -> str:
+    """The `gaiacpp` to benchmark: ``GAIA_GAIACPP_PATH``, else the one on PATH.
+
+    Raises:
+        RuntimeError: there is none, with how to name one.
+    """
+    named = os.environ.get(GAIACPP_PATH_ENV, "").strip()
+    found = named or shutil.which("gaiacpp")
+    if not found or not Path(found).is_file():
+        raise RuntimeError(
+            "No gaiacpp to benchmark"
+            + (
+                f": {GAIACPP_PATH_ENV} names {named}, which is not a file."
+                if named
+                else " on PATH."
+            )
+            + f" Build it (cpp/README.md) and set {GAIACPP_PATH_ENV} to the binary."
+        )
+    return found
+
+
+def gaiacpp_command(
+    binary: str, prompt_file: Path, model: str, max_steps: int, conditions: Conditions
+) -> List[str]:
+    """One headless run that reports its tool record, as the Python child does."""
+    cmd = [
+        binary,
+        "-p",
+        "--prompt-file",
+        str(prompt_file),
+        "--model",
+        model,
+        "--base-url",
+        f"{conditions.gateway_url}/api/v1",
+        "--max-steps",
+        str(max_steps),
+        "--output-format",
+        "json",
+        "--include-conversation",
+        # Nobody answers a prompt in a benchmark run; the task folder is the fence.
+        "--dangerously-skip-permissions",
+    ]
+    if conditions.full_access:
+        cmd.append("--full-access")
+    return cmd
+
+
+def flagship_conversation(conversation: Any) -> List[Dict[str, Any]]:
+    """gaiacpp's tool record under the flagship's tool and argument names.
+
+    The scoring reads the record by the Python agent's names
+    (``run_shell_command``, ``edit_file``), so a ``bash_execute`` is read as
+    the same call the Python agent would have made.
+    """
+    from gaia.ui.sidecar.native_tools import as_flagship_call
+
+    out: List[Dict[str, Any]] = []
+    for entry in conversation if isinstance(conversation, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("role") != "tool":
+            out.append(dict(entry))
+            continue
+        name, args = as_flagship_call(
+            str(entry.get("name") or ""), entry.get("tool_args")
+        )
+        out.append({**entry, "name": name, "tool_args": args})
+    return out
+
+
+def run_gaiacpp(
+    *,
+    prompt: str,
+    model: str,
+    max_steps: int,
+    workdir: Path,
+    harness_dir: Path,
+    conditions: Conditions,
+) -> AgentRun:
+    """The native flagship in a child process, killed at the cap."""
+    prompt_file = harness_dir / "gaiacpp-prompt.txt"
+    prompt_file.write_text(prompt, encoding="utf-8")
+    stdout_path = harness_dir / "gaiacpp-stdout.log"
+    stderr_path = harness_dir / "gaiacpp-stderr.log"
+    env = conditions_env(conditions, GAIACPP, model)
+    # Its own home: memory, kept conversations and unpacked skills stay with the task.
+    home = harness_dir / "gaiacpp-home"
+    home.mkdir(parents=True, exist_ok=True)
+    env["GAIA_HOME"] = str(home)
+    cmd = _fenced(
+        gaiacpp_command(gaiacpp_binary(), prompt_file, model, max_steps, conditions),
+        conditions,
+    )
+    started = time.time()
+    code, timed_out = launch(
+        cmd,
+        env=env,
+        cwd=workdir,
+        timeout_s=conditions.time_limit_s,
+        stdout_path=stdout_path,
+        stderr_path=stderr_path,
+    )
+    run = AgentRun(wall_seconds=round(time.time() - started, 1), timed_out=timed_out)
+    text = (
+        stdout_path.read_text(encoding="utf-8", errors="replace")
+        if stdout_path.is_file()
+        else ""
+    )
+    data: Any = None
+    # The answer is the last line of stdout; progress went to stderr.
+    for line in reversed(text.strip().splitlines()):
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        break
+    if timed_out or not isinstance(data, dict):
+        run.transcript = {"prompt": prompt, "answer": "", "conversation": []}
+        run.error_kind = "failed"
+        run.error = (
+            f"timed out after {conditions.time_limit_s}s"
+            if timed_out
+            else f"gaiacpp exited {code} without a result: {_tail(stderr_path)}"
+        )
+        return run
+    conversation = flagship_conversation(data.get("conversation"))
+    run.answer = str(data.get("result") or "")
+    run.conversation = conversation
+    run.steps = int(data.get("num_steps") or 0)
+    run.tool_calls = sum(1 for m in conversation if m.get("role") == "tool")
+    run.input_tokens = int(data.get("input_tokens") or 0)
+    run.output_tokens = int(data.get("output_tokens") or 0)
+    run.cached_tokens = int(data.get("cached_tokens") or 0)
+    if data.get("is_error"):
+        run.error_kind = "failed"
+        run.error = (
+            f"gaiacpp ended with status {data.get('status')}: {run.answer[:300]}"
+        )
     run.transcript = {
         "prompt": prompt,
         "answer": run.answer,

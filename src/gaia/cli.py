@@ -2949,9 +2949,10 @@ afterwards (or `swebench <run_dir>` does, later).
     )
     tasks_run_parser.add_argument(
         "--harness",
-        choices=["gaia", "claude-code"],
+        choices=["gaia", "gaiacpp", "claude-code"],
         default="gaia",
-        help="Agent harness: the flagship GaiaAgent (default) or Claude Code (`claude -p`)",
+        help="Agent harness: the flagship GaiaAgent (default), its native program "
+        "(`gaiacpp -p`; GAIA_GAIACPP_PATH names the binary) or Claude Code (`claude -p`)",
     )
     tasks_run_parser.add_argument(
         "--repeats",

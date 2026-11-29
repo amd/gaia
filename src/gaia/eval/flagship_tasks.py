@@ -1239,6 +1239,15 @@ def _agent_step(
             harness_dir=root / "harness",
             conditions=conditions,
         )
+    if ctx.config.harness == harness.GAIACPP:
+        return harness.run_gaiacpp(
+            prompt=prompt,
+            model=model,
+            max_steps=task.max_steps,
+            workdir=workdir,
+            harness_dir=root / "harness",
+            conditions=conditions,
+        )
     return harness.run_gaia(
         prompt=prompt,
         model=model,

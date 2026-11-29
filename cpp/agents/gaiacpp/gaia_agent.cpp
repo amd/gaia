@@ -629,7 +629,10 @@ void GaiaAgent::registerTools() {
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
                                                   judged.outsidePath};
                     });
-                    if (why.empty() && !judged.opaque.empty() && options_.unattended) {
+                    // A command a loaded skill's grant covers needs nobody's approval, here as with a
+                    // person present: that is what the grant is for.
+                    if (why.empty() && !judged.opaque.empty() && options_.unattended &&
+                        !skillGrantCovers(args["command"].get<std::string>(), session)) {
                         const std::string command = args["command"].get<std::string>();
                         size_t cut = std::min<size_t>(command.size(), 80);
                         while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
@@ -1296,9 +1299,23 @@ void GaiaAgent::grantFromSkill(const std::string& name, bool byCommand) {
 
 // Only pytest, only as one plain run, only in a POSIX shell, and only where nothing the session
 // changed decides what it runs.
-bool GaiaAgent::skillGrantCovers(const std::string& command, const ShellSession& session) const {
+bool GaiaAgent::skillGrantCovers(const std::string& typed, const ShellSession& session) const {
     // cmd.exe reads quotes and finds programs differently from what the check assumes.
     if (BashTools::detectShell().empty()) return false;
+    // `cd <folder> && <command>` is how a model usually writes it: judged as the command, run in
+    // that folder, when the folder is a real one the chat may use.
+    std::string command = typed;
+    std::string cwd = session.cwd();
+    if (const auto moved = leadingCd(typed)) {
+        std::error_code ec;
+        fs::path folder = fs::u8path(moved->first);
+        if (folder.is_relative()) folder = fs::u8path(cwd) / folder;
+        folder = fs::weakly_canonical(folder, ec);
+        if (ec || !fs::is_directory(folder, ec)) return false;
+        if (workspace_ && !workspace_->judgePath(folder.u8string()).refusal.empty()) return false;
+        command = moved->second;
+        cwd = folder.u8string();
+    }
     // After a question nobody answered, nothing runs on the model's guess without being asked.
     if (hasUnansweredQuestion() || !skills_) return false;
     std::set<std::string> granted;
@@ -1318,7 +1335,7 @@ bool GaiaAgent::skillGrantCovers(const std::string& command, const ShellSession&
     const std::optional<std::vector<std::string>> words = pytest ? std::nullopt : grantableWords(command);
     if (!pytest && !words) return false;
     // A run the user declined this turn is not run for them under another heading.
-    if (tools().declinedRefusal("bash_execute", json{{"command", command}})) return false;
+    if (tools().declinedRefusal("bash_execute", json{{"command", typed}})) return false;
     // Any variable the session set could choose the program or what Python loads at startup.
     static const std::set<std::string> harmless = {"PWD", "OLDPWD", "SHLVL", "_", "COLUMNS", "LINES"};
     for (const auto& [name, value] : session.environment()) {
@@ -1335,7 +1352,7 @@ bool GaiaAgent::skillGrantCovers(const std::string& command, const ShellSession&
             if (!entry.empty() && entry[0] != '/') return false;
         }
     }
-    return pytest || grantRulesAllow(command, *words, granted, session.cwd());
+    return pytest || grantRulesAllow(command, *words, granted, cwd);
 }
 
 // Asks `gaia skill grant-check` whether the Python agent, with the same skills loaded and the same

@@ -102,6 +102,7 @@ struct Cli {
     std::optional<std::string> prompt;
     std::string promptFile;
     std::string outputFormat = "text";
+    bool includeConversation = false;
     std::string model;
     std::string baseUrl;
     std::string provider;
@@ -179,6 +180,8 @@ void printUsage() {
         "                            a flag-shaped prompt)\n"
         "  --prompt-file FILE        Read the prompt from FILE (not with an inline PROMPT)\n"
         "  --output-format FMT       text (default) or json\n"
+        "  --include-conversation    With -p --output-format json: add the run's messages and\n"
+        "                            tool calls with their results, for a benchmark to read\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
         "  --cwd DIR                 Work in DIR\n"
@@ -362,6 +365,7 @@ Cli parseArgs(int argc, char** argv) {
         }
         else if (a == "--prompt-file") { setMode(Cli::Mode::Print, a); cli.promptFile = need(i, a); }
         else if (a == "--output-format") cli.outputFormat = need(i, a);
+        else if (a == "--include-conversation") cli.includeConversation = true;
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
         else if (a == "--provider") cli.provider = need(i, a);
@@ -417,6 +421,9 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.mode == Cli::Mode::Stdio && cli.historyFile.empty()) cli.historyFile = gaia::getEnvVar("GAIA_HISTORY_FILE");
     if (!cli.sessionKind.empty() && cli.historyFile.empty()) {
         usageError("--session-kind needs --history-file: the listing is kept beside it");
+    }
+    if (cli.includeConversation && cli.outputFormat != "json") {
+        usageError("--include-conversation needs --output-format json");
     }
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
@@ -701,6 +708,33 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
 
 std::string readAll(std::istream& in) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// The run as a list of messages in the shape the Python agent's benchmark reads: each tool
+// result with the tool's name, the arguments it was called with, and what it returned.
+gaia::json conversationRecord(const std::vector<gaia::Message>& history) {
+    gaia::json out = gaia::json::array();
+    std::map<std::string, std::pair<std::string, gaia::json>> calls;  // call id -> name, arguments
+    for (const auto& m : history) {
+        if (m.role == gaia::MessageRole::TOOL) {
+            gaia::json entry = {{"role", "tool"}};
+            const auto call = m.toolCallId ? calls.find(*m.toolCallId) : calls.end();
+            entry["name"] = m.name ? *m.name : (call == calls.end() ? std::string() : call->second.first);
+            entry["tool_args"] = call == calls.end() ? gaia::json::object() : call->second.second;
+            const gaia::json parsed = gaia::json::parse(m.content, nullptr, false);
+            entry["content"] = parsed.is_discarded() ? gaia::json(m.content) : parsed;
+            out.push_back(std::move(entry));
+            continue;
+        }
+        const bool user = m.role == gaia::MessageRole::USER;
+        if (!user && m.role != gaia::MessageRole::ASSISTANT) continue;
+        for (const auto& call : m.toolCalls) {
+            gaia::json args = gaia::json::parse(call.arguments, nullptr, false);
+            calls[call.id] = {call.name, args.is_object() ? args : gaia::json::object()};
+        }
+        if (!m.content.empty()) out.push_back({{"role", user ? "user" : "assistant"}, {"content", m.content}});
+    }
+    return out;
 }
 
 // GAIA_SKILL_SUGGEST decides when set. Unset, hints are on, except with a cloud provider: their embedder is a local model.
@@ -1073,6 +1107,7 @@ int runPrint(const Cli& cli) {
     }
     if (cli.outputFormat == "json") {
         out["result"] = result.value("result", "");
+        if (cli.includeConversation) out["conversation"] = conversationRecord(agent.history());
         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     } else {
         std::cout << result.value("result", "") << std::endl;

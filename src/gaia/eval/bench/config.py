@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional
 
-HARNESSES = ("gaia", "claude-code")
+HARNESSES = ("gaia", "gaiacpp", "claude-code")
 METERS = ("fireworks",)
 
 ENV_WORK_ROOT = "GAIA_BENCH_WORK_ROOT"
