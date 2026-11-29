@@ -547,7 +547,7 @@ def _dispatch_one(
         )
 
     elif etype == "mood":
-        # Contract 2.31: the mood the model opened its reply with.
+        # Contract 2.33: the mood the model opened its reply with.
         handler._emit({"type": "mood", "mood": str(event.get("mood") or "")})
 
     elif etype == "context_usage":

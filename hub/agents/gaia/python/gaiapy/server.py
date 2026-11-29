@@ -390,7 +390,7 @@ class QueryRequest(_Strict):
     mood: bool = Field(
         default=False,
         description=(
-            "Ask the model to name its mood (contract >= 2.31). The prompt then "
+            "Ask the model to name its mood (contract >= 2.33). The prompt then "
             "asks for a one-word tag at the start of a reply; the agent removes "
             "the tag from the text and sends the word as a `mood` event. Send the "
             "same value on every turn of a session: it is part of the prompt."

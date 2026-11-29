@@ -720,7 +720,7 @@ class CanonicalTranslator:
         return []
 
     def _on_mood(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Pass the model's mood for this reply through unchanged (contract 2.31)."""
+        """Pass the model's mood for this reply through unchanged (contract 2.33)."""
         return [{"type": "mood", "mood": str(event.get("mood") or "")}]
 
     def _on_context_usage(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:

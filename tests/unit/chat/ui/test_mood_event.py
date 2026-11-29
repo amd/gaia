@@ -45,7 +45,7 @@ def test_the_relay_hands_it_to_the_agent_ui():
 
 
 @pytest.mark.parametrize(
-    "version, expected", [("2.31", True), ("3.0", True), ("2.30", False), (None, False)]
+    "version, expected", [("2.33", True), ("3.0", True), ("2.32", False), (None, False)]
 )
 def test_only_a_flagship_at_2_31_is_asked_for_its_mood(version, expected):
     assert mood_supported(GAIA_PROFILE, version) is expected
@@ -93,7 +93,7 @@ def _dispatch(monkeypatch, version):
 
 
 def test_a_new_enough_agent_is_asked_and_its_mood_reaches_the_ui(monkeypatch):
-    body, events = _dispatch(monkeypatch, "2.31")
+    body, events = _dispatch(monkeypatch, "2.33")
 
     assert body["mood"] is True
     assert {"type": "mood", "mood": "happy"} in events

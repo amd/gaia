@@ -776,42 +776,47 @@ export const STATES = {
 /** Frames per row of the sheet. Animations run on from one row into the next, so no cell is wasted. */
 export const COLUMNS = 48;
 
-const mid = (a, b) => Math.round((a + b) / 2);
+/** Frames drawn for each frame written above: the pose, then its in-betweens toward the next. */
+export const STEPS = 4;
 
-/** An eye halfway between `a` and `b`: a rectangle's size and place, or a shape's place. Null when they don't blend. */
-function tweenEye(a, b) {
-    if (a.rect && b.rect) return R(mid(a.rect[0], b.rect[0]), mid(a.rect[1], b.rect[1]), mid(a.dx, b.dx), mid(a.dy, b.dy));
-    if (a.shape && a.shape === b.shape) return S(a.shape, mid(a.dx, b.dx), mid(a.dy, b.dy));
+const lerp = (a, b, t) => Math.round(a + (b - a) * t);
+
+/** An eye `t` of the way from `a` to `b`: a rectangle's size and place, or a shape's place. Null when they don't blend. */
+function tweenEye(a, b, t) {
+    if (a.rect && b.rect) return R(lerp(a.rect[0], b.rect[0], t), lerp(a.rect[1], b.rect[1], t), lerp(a.dx, b.dx, t), lerp(a.dy, b.dy, t));
+    if (a.shape && a.shape === b.shape) return S(a.shape, lerp(a.dx, b.dx, t), lerp(a.dy, b.dy, t));
     return null;
 }
 
-/** The frame halfway between `a` and `b`, or `a` again when they don't blend (a new shape, a falling tear). */
-function tween(a, b) {
+/** The frame `t` of the way from `a` to `b`, or `a` again when they don't blend (a new shape, a falling tear). */
+function tween(a, b, t) {
     if (a.grow && b.grow && a.grow.icon === b.grow.icon) {
-        return growFrom(a.grow.icon, (a.grow.r + b.grow.r) / 2, mid(a.grow.dy, b.grow.dy));
+        return growFrom(a.grow.icon, a.grow.r + (b.grow.r - a.grow.r) * t, lerp(a.grow.dy, b.grow.dy, t));
     }
     if (a.eyes.length !== 2 || b.eyes.length !== 2 || JSON.stringify(a.px) !== JSON.stringify(b.px)) return a;
-    const eyes = a.eyes.map((eye, i) => tweenEye(eye, b.eyes[i]));
+    const eyes = a.eyes.map((eye, i) => tweenEye(eye, b.eyes[i], t));
     return eyes.every(Boolean) ? F(eyes[0], eyes[1], a.px) : a;
 }
 
 /**
- * Twice the frames at twice the rate: an in-between after every frame, so moves
- * and blinks glide instead of jumping. Same length in time; a loop also blends
- * its last frame back into its first, and a one-shot ends on its own last frame.
+ * STEPS times the frames at STEPS times the rate: in-betweens after every
+ * frame, so moves and blinks glide instead of jumping. Same length in time; a
+ * loop also blends its last frame back into its first, and a one-shot ends on
+ * its own last frame.
  */
-export function smooth(frames, loop) {
-    const out = frames.flatMap((frame, i) => [frame, tween(frame, frames[i + 1] ?? frames[0])]);
-    return loop ? out : out.slice(0, -1);
+export function smooth(frames, loop, steps = STEPS) {
+    const out = frames.flatMap((frame, i) =>
+        Array.from({ length: steps }, (_, k) => (k ? tween(frame, frames[i + 1] ?? frames[0], k / steps) : frame)));
+    return loop ? out : out.slice(0, out.length - steps + 1);
 }
 
 /** The sheet as one bit per pixel (1 = eye), every animation's frames in a run of cells, plus where each starts. */
 export function buildSheet() {
     const runs = Object.entries(STATES).flatMap(([state, { variants, fps, loop, pose }]) =>
         variants.map((frames, i) => ({
-            name: i ? `${state}${i + 1}` : state, state, frames: smooth(frames, loop), fps: fps * 2, loop,
+            name: i ? `${state}${i + 1}` : state, state, frames: smooth(frames, loop), fps: fps * STEPS, loop,
             // The still is the same frame as before smoothing; -1 is the last.
-            pose: 2 * ((pose + frames.length) % frames.length),
+            pose: STEPS * ((pose + frames.length) % frames.length),
         })));
     const total = runs.reduce((sum, run) => sum + run.frames.length, 0);
     const width = COLUMNS * CELL;

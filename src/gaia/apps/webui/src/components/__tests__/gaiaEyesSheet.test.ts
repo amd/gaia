@@ -65,12 +65,12 @@ describe("GAIA's eye sprite sheet", () => {
     it('glides between poses with an in-between frame', () => {
         const eye = (w: number, h: number, dx: number, dy: number) => ({ rows: Array(h).fill('#'.repeat(w)), dx, dy, rect: [w, h] });
         const frame = (e: ReturnType<typeof eye>) => ({ eyes: [e, e], px: [] });
-        const [a, between, b] = smooth([frame(eye(3, 5, 0, 0)), frame(eye(5, 1, 0, -4))], false);
+        const [a, between, b] = smooth([frame(eye(3, 5, 0, 0)), frame(eye(5, 1, 0, -4))], false, 2);
         expect(between.eyes[0]).toMatchObject({ rect: [4, 3], dx: 0, dy: -2 });
         // A one-shot ends on its own last frame; a loop blends back into its first.
         expect(b).toEqual(frame(eye(5, 1, 0, -4)));
         expect(a).toEqual(frame(eye(3, 5, 0, 0)));
-        expect(smooth([frame(eye(3, 5, 0, 0)), frame(eye(3, 5, 0, -4))], true)).toHaveLength(4);
+        expect(smooth([frame(eye(3, 5, 0, 0)), frame(eye(3, 5, 0, -4))], true, 2)).toHaveLength(4);
     });
 
     it('loops only the states where GAIA is working', () => {

@@ -481,8 +481,8 @@ GAIA_PROFILE = RelayProfile(
     min_surface_api_version=(2, 20),
     # 2.22 added /query's reasoning field.
     min_reasoning_api_version=(2, 22),
-    # 2.31 added /query's mood field and the mood event.
-    min_mood_api_version=(2, 31),
+    # 2.33 added /query's mood field and the mood event.
+    min_mood_api_version=(2, 33),
     # 2.21 added /query's final.context.
     min_context_api_version=(2, 21),
     context_upgrade_message=(
