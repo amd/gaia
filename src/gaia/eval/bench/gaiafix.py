@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import List, Mapping, Sequence, Tuple
 
 from gaia.eval.bench.git_runner import run_git
@@ -90,8 +90,18 @@ def validate(block: Mapping[str, object], where: str) -> None:
         ):
             raise ValueError(f"{where}: gaiafix.{key} must list {what}")
     for name in [*block["tests"], *block["reference_files"]]:  # type: ignore[misc]
-        parts = Path(name).parts
-        if Path(name).is_absolute() or ".." in parts or not parts:
+        # Repository paths, judged the same on every OS: on Windows "/etc/x"
+        # has no drive, so Path would not call it absolute.
+        posix, windows = PurePosixPath(name), PureWindowsPath(name)
+        parts = posix.parts
+        if (
+            posix.is_absolute()
+            or windows.is_absolute()
+            or windows.drive
+            or ".." in parts
+            or ".." in windows.parts
+            or not parts
+        ):
             raise ValueError(
                 f"{where}: gaiafix paths are relative to the repository; got {name!r}"
             )

@@ -262,6 +262,8 @@ def test_go_tests_run_per_package_inside_the_tui_module():
         ({"extra": 1}, "unknown gaiafix keys"),
         ({"tests": ["../outside/test_x.py"]}, "relative to the repository"),
         ({"tests": ["/etc/test_x.py"]}, "relative to the repository"),
+        ({"tests": ["C:/work/test_x.py"]}, "relative to the repository"),
+        ({"tests": ["..\\outside\\test_x.py"]}, "relative to the repository"),
     ],
 )
 def test_a_malformed_task_is_refused_with_the_reason(upstream, change, message):

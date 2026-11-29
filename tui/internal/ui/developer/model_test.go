@@ -314,7 +314,7 @@ func TestSpaceOnTheToolsRowForcesAllToolsAndWarns(t *testing.T) {
 			t.Errorf("missing %q:\n%s", want, got)
 		}
 	}
-	m = press(press(m, " "), " ")
+	press(press(m, " "), " ")
 	if len(f.tierWrites) != 3 || f.tierWrites[1] != "compact" || f.tierWrites[2] != "" {
 		t.Fatalf("space must go on to compact, then back to the model, wrote %v", f.tierWrites)
 	}

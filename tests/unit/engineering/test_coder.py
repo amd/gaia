@@ -172,8 +172,6 @@ def test_with_no_coder_named_the_saved_one_does_the_work(repo, tmp_path, monkeyp
 
 
 def test_a_saved_coder_gaia_cannot_run_is_refused(repo, tmp_path):
-    from gaia.config import GaiaConfig
-
     (tmp_path / "config.json").write_text('{"developer_coder": "cursor"}')
     with pytest.raises(coder.CoderError, match="developer_coder"):
         coder.start_fix("x", repo=repo, worktrees_dir=tmp_path / "f")
