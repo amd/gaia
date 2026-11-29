@@ -1949,6 +1949,8 @@ def main(argv: Optional[list] = None) -> int:
             "silent_mode": True,
             "streaming": True,
             "developer_mode": args.developer_mode,
+            # This wire is the terminal app's: answers name its keys, not a Settings dialog.
+            "surface": "tui",
         }
         if args.model:
             config_kwargs["model_id"] = args.model

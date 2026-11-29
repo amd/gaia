@@ -292,3 +292,59 @@ def test_a_card_alone_is_not_an_answer():
     from gaia.ui._chat_helpers import _NON_ANSWER_RENDERS
 
     assert app_help.APP_HELP_CARD_KIND in _NON_ANSWER_RENDERS
+
+
+def test_the_terminal_apps_wire_tells_the_agent_it_serves_the_terminal_app(
+    tmp_path, monkeypatch
+):
+    """The TUI starts the agent over stdio, so stdio must ask for the terminal guide."""
+    import io
+    import sys
+
+    pytest.importorskip("gaiapy")
+    import gaiapy.agent as agent_mod
+    from gaiapy import stdio
+
+    seen = {}
+
+    class _Config:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+    class _Stop(Exception):
+        pass
+
+    def _no_agent(config=None):
+        raise _Stop
+
+    monkeypatch.setattr(agent_mod, "GaiaAgentConfig", _Config)
+    monkeypatch.setattr(agent_mod, "GaiaAgent", _no_agent)
+    monkeypatch.setattr(agent_mod, "check_skill_set_selection", lambda: None)
+    monkeypatch.setattr(stdio, "_configure_logging", lambda out, dev=False: None)
+    monkeypatch.setattr(
+        stdio, "_exit_cleanly", lambda out: (_ for _ in ()).throw(_Stop())
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO("hello\n"))
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    try:
+        stdio.main(["--history-file", str(tmp_path / "h.sqlite3")])
+    except (_Stop, SystemExit):
+        pass
+    assert seen.get("surface") == "tui"
+
+
+def test_the_catalog_leaves_out_its_own_help_about_help():
+    """Those sections quote the very questions they describe and crowd out answers."""
+    from gaia.agents.tools.app_help_sections import SECTIONS
+
+    titles = [title for _app, title, _text in SECTIONS]
+    assert not [t for t in titles if "Ask GAIA about the app" in t]
+    assert not [t for t in titles if "Asking GAIA about the terminal app" in t]
+
+
+def test_the_terminal_app_is_answered_from_its_own_guide():
+    for topic in ("how do I reopen a session", "change theme"):
+        sections = _ask(topic, surface="tui")["sections"]
+        assert sections, topic
+        assert {s["app"] for s in sections} == {"GAIA terminal app"}

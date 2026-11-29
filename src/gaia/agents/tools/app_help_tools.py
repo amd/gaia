@@ -28,8 +28,9 @@ _ANSWER_RULE = (
 )
 
 _CARD_RULE = (
-    "Tell the user it is right here in the chat and they can use it now. You "
-    "changed nothing and cannot change app settings yourself."
+    "Tell the user it is right here in the chat and they can use it now, and "
+    "name where it lives in the app too. You changed nothing and cannot change "
+    "app settings yourself."
 )
 
 #: A desktop install has no ``gaia`` on PATH, so a command is no answer there.

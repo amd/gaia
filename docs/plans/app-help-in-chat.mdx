@@ -91,7 +91,9 @@ nothing the model writes can change what a control says or does.
 | Show resource usage in chats (`resource_usage`) | Switch | On this device |
 
 The server-kept control reads `GET /api/memory/settings` when it draws and
-writes with `PUT /api/memory/settings`, the calls Settings already makes. The
+writes with `PUT /api/memory/settings`, the calls Settings already makes. Every
+card in a chat shares that one value, reads it again when Settings or the
+Memory page closes, and offers Retry when the read fails. The
 device-kept ones read and write the app's own store, which is where they live.
 No endpoint was added.
 
@@ -120,7 +122,7 @@ inside the app, since a desktop install has no `gaia` command to type.
 |---|---|---|
 | Agent UI, agent in-process | Yes | Yes |
 | Agent UI, agent behind the daemon relay (`gaia-agent`) | Yes | Yes, once the agent binary carries the tool |
-| Terminal app | Yes, from the terminal guide, with the place named in words | No |
+| Terminal app (stdio, and the daemon transport) | Yes, from the terminal guide, with the place named in words | No |
 | `gaia chat`, `gaia -p`, the API server | Yes, both guides | No |
 | gaiacpp (Fast and light) | No. It has no `app_help` tool yet | No |
 
@@ -128,13 +130,14 @@ inside the app, since a desktop install has no `gaia` command to type.
 
 The tool and one system-prompt line are new, so these categories can move:
 `tool_selection`, `gaia_tool_selection`, `personality` and `gaia_core`. The
-risk to watch is a general-knowledge question answered with `app_help`. There
-is no scenario for app questions yet; one belongs in `gaia_tool_selection`.
+risk to watch is a general-knowledge question answered with `app_help`. The
+scenario `gaia_tool_selection/select_app_help` checks that both app questions
+call `app_help`, that a general question in between calls nothing, and that
+the answer never claims a setting was changed.
 
 ## Not built
 
 - `app_help` for gaiacpp.
-- An eval scenario for questions about the app.
 - Controls in the terminal app.
 - A Read aloud control, and controls for Notifications.
 - Help for the multi-chat groups and the Developer screen, until their guides

@@ -463,6 +463,8 @@ const messages: Messages = {
     'failedTurn.details': 'التفاصيل',
     'failedTurn.openSettings': 'افتح الإعدادات › {tab}',
     'appHelp.label': 'الإعدادات والشاشات المتعلقة بهذا',
+    'appHelp.memory.loadFailed': "تعذّرت قراءة هذا الإعداد: {reason}",
+    'appHelp.memory.saveFailed': "لم يتغيّر الإعداد: {reason}",
     'appHelp.open.memory': 'افتح الذاكرة',
     'appHelp.open.documents': 'افتح مكتبة المستندات',
     'appHelp.open.schedules': 'افتح المهام المجدولة',

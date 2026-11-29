@@ -1246,9 +1246,9 @@ class SSEOutputHandler(OutputHandler):
             event["render"] = CONNECT_CARD_KIND
             event["data"] = connect
         # Only GAIA's own help tool may put app controls in the chat.
-        elif self._last_tool_name == APP_HELP_TOOL and app_card_in(data) is not None:
+        elif self._last_tool_name == APP_HELP_TOOL and (app_card := app_card_in(data)):
             app_card = {
-                **app_card_in(data),
+                **app_card,
                 "success": success,
                 "status": "ok" if success else "error",
                 "display_message": event.get("summary") or "",

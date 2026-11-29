@@ -41,6 +41,12 @@ GUIDES: Tuple[Tuple[str, str], ...] = (
 #: Heading depth given to a titled tag, below any markdown heading.
 _TAG_LEVEL = 9
 
+#: Guide sections about asking GAIA for help: they quote the very questions
+#: they describe, so they would crowd out the answer.
+SKIPPED_HEADINGS = frozenset(
+    {"Ask GAIA about the app", "Asking GAIA about the terminal app"}
+)
+
 #: Longest text one catalog entry holds; a longer section is cut at paragraphs.
 MAX_CHARS = 1600
 
@@ -109,6 +115,8 @@ def sections_of(path: str, app: str) -> List[Dict[str, str]]:
         text = _clean(block)
         block.clear()
         if not text:
+            return
+        if any(name in SKIPPED_HEADINGS for _, name in trail):
             return
         heading = " › ".join([guide] + [name for _, name in trail])
         for piece in _split(text):

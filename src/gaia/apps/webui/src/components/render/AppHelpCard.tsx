@@ -1,7 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useId, useState, type ComponentType } from 'react';
+import { useEffect, useId, type ComponentType } from 'react';
+import { create } from 'zustand';
 import { Brain, Clock, FileText, Settings, type LucideIcon } from 'lucide-react';
 import * as memoryApi from '../../services/memoryApi';
 import { useChatStore } from '../../stores/chatStore';
@@ -146,34 +147,58 @@ function Choice<V extends string>({ label, value, options, onPick }: {
     );
 }
 
+/** The memory setting as the server last confirmed it, shared by every card in the chat. */
+interface MemorySwitchState {
+    enabled: boolean | null;
+    loading: boolean;
+    saving: boolean;
+    loadError: string | null;
+    saveError: string | null;
+    load: () => Promise<void>;
+    toggle: () => Promise<void>;
+}
+
+export const useMemorySwitch = create<MemorySwitchState>((set, get) => ({
+    enabled: null,
+    loading: false,
+    saving: false,
+    loadError: null,
+    saveError: null,
+    load: async () => {
+        if (get().loading) return;
+        set({ loading: true, loadError: null });
+        try {
+            set({ enabled: (await memoryApi.getMemorySettings()).memory_enabled });
+        } catch (err) {
+            set({ loadError: errorText(err) });
+        } finally {
+            set({ loading: false });
+        }
+    },
+    toggle: async () => {
+        const { enabled, saving } = get();
+        if (enabled === null || saving) return;
+        set({ saving: true, saveError: null });
+        try {
+            set({ enabled: (await memoryApi.updateMemorySettings({ memory_enabled: !enabled })).memory_enabled });
+        } catch (err) {
+            set({ saveError: errorText(err) });
+        } finally {
+            set({ saving: false });
+        }
+    },
+}));
+
 /** Shows only what the server last confirmed, never the value it was asked to save. */
 function MemoryControl() {
     const t = useT();
-    const [enabled, setEnabled] = useState<boolean | null>(null);
-    const [saving, setSaving] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const { enabled, loading, saving, loadError, saveError, load, toggle } = useMemorySwitch();
+    // Settings and the Memory page change it too: read it again when either closes.
+    const elsewhere = useChatStore((s) => s.settingsSection !== null || s.showMemoryDashboard);
 
     useEffect(() => {
-        let live = true;
-        memoryApi.getMemorySettings()
-            .then((s) => { if (live) setEnabled(s.memory_enabled); })
-            .catch((err) => { if (live) setError(errorText(err)); });
-        return () => { live = false; };
-    }, []);
-
-    const toggle = useCallback(async () => {
-        if (enabled === null) return;
-        setSaving(true);
-        setError(null);
-        try {
-            const saved = await memoryApi.updateMemorySettings({ memory_enabled: !enabled });
-            setEnabled(saved.memory_enabled);
-        } catch (err) {
-            setError(errorText(err));
-        } finally {
-            setSaving(false);
-        }
-    }, [enabled]);
+        if (!elsewhere) void load();
+    }, [elsewhere, load]);
 
     return (
         <>
@@ -181,10 +206,20 @@ function MemoryControl() {
                 label={t('settings.memory.remember')}
                 checked={enabled === true}
                 disabled={enabled === null || saving}
-                busy={saving}
+                busy={saving || loading}
                 onToggle={() => void toggle()}
             />
-            {error && <p className="render-apphelp__error" role="alert">{error}</p>}
+            {loadError && (
+                <p className="render-apphelp__error" role="alert">
+                    {t('appHelp.memory.loadFailed', { reason: loadError })}{' '}
+                    <button type="button" className="render-apphelp__where" onClick={() => void load()} disabled={loading}>
+                        {t('mem.retry')}
+                    </button>
+                </p>
+            )}
+            {saveError && !loadError && (
+                <p className="render-apphelp__error" role="alert">{t('appHelp.memory.saveFailed', { reason: saveError })}</p>
+            )}
         </>
     );
 }

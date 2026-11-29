@@ -282,11 +282,6 @@ SECTIONS = (
     ),
     (
         "agent_ui",
-        "Chatting with GAIA › Ask GAIA about the app",
-        'Ask how to do something in GAIA itself, such as "how do I turn on dark mode?",\n"where do I add an API key?" or "what does full access mean?". GAIA looks the\nanswer up in this guide instead of guessing, and puts what you need in the\nchat:\n\n- **A control you can click**, for Appearance, Language, **Remember across\n  chats** and **Show resource usage in chats**. It shows the setting as it is\n  now, and changes it when you click. GAIA itself never changes a setting.\n- **An Open Settings button** that lands on the right tab, or on the setting\n  itself. Anything that widens what GAIA may do, such as full access, Local\n  only, API keys or the model server, always opens in Settings and never gets\n  a switch in the chat.\n- **A button for a page**: Memory, the Document library or Scheduled tasks.\n\nThe terminal app answers the same questions from its own guide\nand names where to go; it shows no controls. The Fast and light agent\n(`gaiacpp`) doesn\'t look the guide up yet.',
-    ),
-    (
-        "agent_ui",
         "Chatting with GAIA › Images and audio",
         'An image the agent generates shows in the answer; click it to see it full size.\nImages you attach show as small tiles in the message; click one to see it full\nsize and use the arrows to step through the others in that message.\nMusic and sound effects it generates show a player with the file name and\nlength (see Local Music and Sound Effects). So does\nspeech the agent records: text it reads aloud, and a document it\ndictates into an MP3. When you ask for a copy in a folder\nof your own, the card also shows **Saved to** and, for a dictation rewritten for\nlistening, **Script saved to**. All of these still show when you reopen the chat. Only files GAIA saved in its own\ngeneration folders are shown this way. While a track is made, the step reads "Composing 30 s of\nmusic" or "Generating a 3 s sound effect". Ask GAIA to save it into a folder of\nyours and it puts a copy there too, never replacing a file that already exists;\neach track is listed under **Outputs** in the session panel. Speaking to GAIA through a microphone\nis not part of this; voice input is tracked in\n#702.\n\nRecordings and video links can be transcribed in a chat too; see Transcription & Recording Analysis.',
     ),
@@ -1254,11 +1249,6 @@ SECTIONS = (
         "tui",
         "Terminal UI › Troubleshooting",
         "`(default)` means Lemonade picked the backend; `unknown` means this Lemonade\ndoes not report it. GAIA offers only the backends it has tested: Vulkan for\nthe GPU (`gaia config set llamacpp_backend vulkan`, or Settings → Advanced →\nModel server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI\nNPU, chosen by picking that model. It applies the next time the chat model\nloads.",
-    ),
-    (
-        "tui",
-        "Terminal UI › Asking GAIA about the terminal app",
-        'Ask how to do something in the terminal app, such as "how do I switch models?"\nor "how do I reopen a session?", and GAIA looks the answer up in this guide\nbefore it replies. It names the key or command to use. It can\'t change a\nsetting for you.',
     ),
     (
         "tui",

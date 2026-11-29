@@ -464,6 +464,8 @@ export const enMessages = {
     'failedTurn.details': 'Details',
     'failedTurn.openSettings': 'Open Settings › {tab}',
     'appHelp.label': 'Settings and screens for this',
+    'appHelp.memory.loadFailed': "Couldn't read this setting: {reason}",
+    'appHelp.memory.saveFailed': "The setting wasn't changed: {reason}",
     'appHelp.open.memory': 'Open Memory',
     'appHelp.open.documents': 'Open Document library',
     'appHelp.open.schedules': 'Open Scheduled tasks',

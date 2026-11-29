@@ -10,11 +10,13 @@ import { stripIsolates } from '../../i18n/registry';
 import { useChatStore } from '../../stores/chatStore';
 import { useResourceMonitorStore } from '../../stores/resourceMonitorStore';
 import { RenderCard } from '../render/RenderCard';
+import { useMemorySwitch } from '../render/AppHelpCard';
 
 vi.mock('../../services/memoryApi');
 
 const mocked = vi.mocked(memoryApi);
 const initial = useChatStore.getState();
+const memoryInitial = useMemorySwitch.getState();
 
 const SETTINGS = { memory_enabled: true, mcp_memory_enabled: false, system_discovery_consent: false };
 
@@ -26,6 +28,7 @@ const button = (name: string) =>
 
 beforeEach(() => {
     vi.clearAllMocks();
+    useMemorySwitch.setState(memoryInitial, true);
     mocked.getMemorySettings.mockResolvedValue(SETTINGS);
 });
 
@@ -56,7 +59,7 @@ describe('the memory switch', () => {
         await waitFor(() => expect(toggle).toBeEnabled());
 
         fireEvent.click(toggle);
-        expect(await screen.findByRole('alert')).toHaveTextContent('Memory store is locked');
+        expect(await screen.findByRole('alert')).toHaveTextContent("The setting wasn't changed: Memory store is locked");
         expect(toggle).toBeChecked();
         expect(toggle).toBeEnabled();
     });
@@ -64,10 +67,47 @@ describe('the memory switch', () => {
     it('stays off and says why when the setting cannot be read', async () => {
         mocked.getMemorySettings.mockRejectedValue(new Error('Server not reachable'));
         show({ setting: 'memory' });
-        expect(await screen.findByRole('alert')).toHaveTextContent('Server not reachable');
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't read this setting: Server not reachable");
         const toggle = screen.getByRole('switch', { name: 'Remember across chats' });
         expect(toggle).toBeDisabled();
         expect(toggle).not.toBeChecked();
+    });
+
+    it('reads the setting again when Retry is pressed', async () => {
+        mocked.getMemorySettings.mockRejectedValueOnce(new Error('Server not reachable'));
+        show({ setting: 'memory' });
+        await screen.findByRole('alert');
+        fireEvent.click(button('Retry')!);
+        const toggle = screen.getByRole('switch', { name: 'Remember across chats' });
+        await waitFor(() => expect(toggle).toBeEnabled());
+        expect(toggle).toBeChecked();
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(mocked.getMemorySettings).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows the same value on every card in the chat', async () => {
+        mocked.updateMemorySettings.mockResolvedValue({ ...SETTINGS, memory_enabled: false });
+        render(
+            <>
+                <RenderCard render="app_help" data={{ kind: 'app_help', items: [{ setting: 'memory' }] }} />
+                <RenderCard render="app_help" data={{ kind: 'app_help', items: [{ setting: 'memory' }] }} />
+            </>,
+        );
+        const [first, second] = screen.getAllByRole('switch', { name: 'Remember across chats' });
+        await waitFor(() => expect(second).toBeEnabled());
+        fireEvent.click(first);
+        await waitFor(() => expect(second).not.toBeChecked());
+        expect(first).not.toBeChecked();
+    });
+
+    it('reads the setting again once Settings closes', async () => {
+        show({ setting: 'memory' });
+        const toggle = screen.getByRole('switch', { name: 'Remember across chats' });
+        await waitFor(() => expect(toggle).toBeChecked());
+        act(() => useChatStore.getState().openSettings('memory'));
+        mocked.getMemorySettings.mockResolvedValue({ ...SETTINGS, memory_enabled: false });
+        act(() => useChatStore.getState().closeSettings());
+        await waitFor(() => expect(toggle).not.toBeChecked());
     });
 
     it('links to the Memory tab, unless the card already opens it', async () => {

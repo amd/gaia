@@ -942,3 +942,8 @@ Over stdio the agent never sends `needs_confirmation.confirm_url` or
 itself on an error it synthesizes. It does send `tool_result.render` for the
 card tools (`guide`, `calculator`), and the TUI draws both: every line of a
 guide, and a calculator's results computed from its starting numbers.
+
+A stdio agent serves the terminal app, as if every turn had sent
+`surface: "tui"`: `app_help` answers from the terminal app's guide, and a mail
+or calendar tool that needs an account says to connect it in the desktop app
+under Settings › Connectors rather than naming a command.
