@@ -345,6 +345,7 @@ private:
     std::unique_ptr<SkillSuggester> skillHints_;
     bool hintFailureShown_ = false;
     std::string withSkillHint(const std::string& typed);
+    void offerLoadedSkillTools();
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;
 
@@ -356,6 +357,7 @@ private:
     // Skills whose grants are in force, and whether each came from a /name command (still loaded
     // is then checked each time) or from a load_skill call (in force until the conversation is cleared).
     std::map<std::string, bool> grantingSkills_;
+    std::set<std::string> skillsInUse_;  // skills the model loaded in this conversation
     std::string askModelOnce(const std::string& prompt, int maxTokens);
     void registerSkillTools();
     void grantFromSkill(const std::string& name, bool byCommand);

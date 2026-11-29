@@ -81,6 +81,10 @@ public:
 
     /// The tools `skill` needs that this agent lacks, by the skill's own names.
     /// Empty when it can run here, or when no tool view is set.
+    /// A skill's own tools this host implements itself, by registered name ("guides/show_recipe").
+    /// Such a tool is not missing, though the skill ships it as Python.
+    void setBuiltInSkillTools(std::set<std::string> names) { builtInSkillTools_ = std::move(names); }
+
     std::vector<std::string> missingTools(const Skill& skill) const;
 
     /// `text` with every tool name a skill may use replaced by this agent's. Fenced code
@@ -145,6 +149,7 @@ private:
 
     std::map<std::string, std::string> toolAliases_;
     std::function<bool(const std::string&)> hasTool_;
+    std::set<std::string> builtInSkillTools_;
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam

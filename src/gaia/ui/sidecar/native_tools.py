@@ -46,6 +46,14 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "get_mcp_prompt": "Reading a connector's prompt",
     "list_mcp_resources": "Listing a connector's resources",
     "read_mcp_resource": "Reading a connector's resource",
+    # The guides and calculators skills' tools, built into gaiacpp under names every provider accepts.
+    "guides_show_recipe": "Showing recipe",
+    "guides_show_workout": "Showing workout",
+    "guides_show_how_to": "Showing how-to",
+    "guides_show_checklist": "Showing checklist",
+    "guides_show_itinerary": "Showing itinerary",
+    "calculators_show_tip_calculator": "Showing tip calculator",
+    "calculators_show_loan_calculator": "Showing loan calculator",
 }
 
 #: Tools both agents name the same way, whose gaiacpp argument names differ.

@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "card_tools.h"
 #include "sidecar.h"
 
 #include <atomic>
@@ -170,7 +171,11 @@ public:
         if (title == "Tool Args") {
             emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}});
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data}});
+            json card;
+            const std::string render = cardFor(tool, data, card);
+            // A card is drawn from its own payload; the model still gets the whole result.
+            if (render.empty()) emit({{"type", "tool_result"}, {"tool", tool}, {"data", data}});
+            else emit({{"type", "tool_result"}, {"tool", tool}, {"render", render}, {"data", card}});
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }

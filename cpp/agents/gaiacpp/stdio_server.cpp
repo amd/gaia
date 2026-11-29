@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "card_tools.h"
 #include "stdio_server.h"
 
 #include "session_files.h"
@@ -557,7 +558,13 @@ public:
             json shown = data;
             const std::string dumped = dumps(data);
             if (dumped.size() > kMaxEventData) shown = {{"truncated", true}, {"text", clip(dumped, kMaxEventData)}};
-            server_.write({{"type", "tool_result"}, {"tool", tool_}, {"data", shown}, {"preview", previewOf(tool_, data)}});
+            json card;
+            const std::string render = cardFor(tool_, data, card);
+            if (render.empty()) {
+                server_.write({{"type", "tool_result"}, {"tool", tool_}, {"data", shown}, {"preview", previewOf(tool_, data)}});
+            } else {
+                server_.write({{"type", "tool_result"}, {"tool", tool_}, {"render", render}, {"data", card}});
+            }
         }
     }
     void printError(const std::string& m) override { status(m); }

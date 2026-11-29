@@ -78,6 +78,15 @@ var toolPhrases = map[string]toolPhrase{
 	"request_user_input": {Without: "Asking you a question"},
 	"sleep":              {Without: "Waiting"},
 
+	// Cards from the guides and calculators skills
+	"guides_show_recipe":               {With: "Showing recipe: %s", Without: "Showing recipe", Arg: "title"},
+	"guides_show_workout":              {With: "Showing workout: %s", Without: "Showing workout", Arg: "title"},
+	"guides_show_how_to":               {With: "Showing how-to: %s", Without: "Showing how-to", Arg: "title"},
+	"guides_show_checklist":            {With: "Showing checklist: %s", Without: "Showing checklist", Arg: "title"},
+	"guides_show_itinerary":            {With: "Showing itinerary: %s", Without: "Showing itinerary", Arg: "title"},
+	"calculators_show_tip_calculator":  {With: "Showing tip calculator: %s", Without: "Showing tip calculator", Arg: "title"},
+	"calculators_show_loan_calculator": {With: "Showing loan calculator: %s", Without: "Showing loan calculator", Arg: "title"},
+
 	// Documents beyond index and query
 	"summarize_document": {With: "Summarizing %s", Without: "Summarizing a document", Arg: "file_path"},
 	"index_directory":    {With: "Indexing the documents in %s", Without: "Indexing a folder of documents", Arg: "directory_path"},

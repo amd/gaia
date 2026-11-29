@@ -208,8 +208,10 @@ void SkillLibrary::setToolView(std::map<std::string, std::string> aliases,
 std::vector<std::string> SkillLibrary::missingTools(const Skill& skill) const {
     std::vector<std::string> missing;
     if (!hasTool_) return missing;
-    // A skill's own tools are Python functions; nothing here can run them.
-    for (const auto& own : skill.toolNames()) missing.push_back(own);
+    // A skill's own tools are Python functions; only the ones the host built in can run here.
+    for (const auto& own : skill.toolNames()) {
+        if (!builtInSkillTools_.count(skill.namespacedToolName(own))) missing.push_back(own);
+    }
     for (const auto& required : skill.gaia.toolsRequired) {
         auto alias = toolAliases_.find(required);
         if (!hasTool_(alias == toolAliases_.end() ? required : alias->second)) missing.push_back(required);
@@ -314,9 +316,14 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                     {"directory", s.directory()},
                     {"tier", s.securityTier()},
                     {"instructions", withOwnToolNames(s.body)}};
-        if (!s.isInstructionOnly()) {
+        // Only the tools the host has not built in are out of reach.
+        std::vector<std::string> pythonOnly;
+        for (const auto& own : s.toolNames()) {
+            if (!builtInSkillTools_.count(s.namespacedToolName(own))) pythonOnly.push_back(own);
+        }
+        if (!pythonOnly.empty()) {
             out["note"] = "This skill also ships Python tools (" +
-                          json(s.toolNames()).dump() +
+                          json(pythonOnly).dump() +
                           "), which need the Python GAIA runtime. Follow the instructions with "
                           "the tools you have.";
         }

@@ -30,6 +30,7 @@
 #include "file_extras.h"
 #include "wait_tool.h"
 #include "document_extras.h"
+#include "card_tools.h"
 #include "skill_grants.h"
 #include "python_tool.h"
 #include "scratchpad_tools.h"
@@ -214,6 +215,7 @@ std::optional<std::string> GaiaAgent::rewriteUserInput(const std::string& typed)
                (command->request.empty() ? "" : "\n\nTheir request was: " + command->request);
     }
     grantFromSkill(name, true);
+    offerLoadedSkillTools();
     rebuildSystemPrompt();  // the loaded skill's instructions are part of it now
     return command->lead + "[GAIA: the user typed /" + name + " to run the " + name +
            " skill. It is loaded and its instructions are in your system prompt. Follow them for this request. "
@@ -288,6 +290,14 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
         // Asked each time, so a tool withheld for this turn hides the skills that need it.
+        std::set<std::string> builtIn;
+        for (ToolInfo& tool : skillCardTools()) {
+            const std::string owner = cardToolSkill(tool.name);
+            builtIn.insert(owner + "/" + tool.name.substr(owner.size() + 1));  // as the skill names it
+            tool.enabled = false;  // offered once its skill is loaded
+            toolRegistry().registerTool(std::move(tool));
+        }
+        skills_->setBuiltInSkillTools(std::move(builtIn));
         skills_->setToolView(skillToolAliases(), [this](const std::string& name) {
             return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name);
         });
@@ -1069,6 +1079,30 @@ void GaiaAgent::onTurnEnd(const std::string& typed, const json& result) {
     }
 }
 
+// A skill's built-in tools are offered while that skill is loaded, as the Python agent registers
+// a skill's tools on load.
+void GaiaAgent::offerLoadedSkillTools() {
+    if (!skills_) return;
+    std::set<std::string> inUse;
+    {
+        std::lock_guard<std::mutex> lock(grantsMu_);
+        inUse = skillsInUse_;
+    }
+    std::vector<std::pair<std::string, bool>> changes;
+    for (const auto& [name, info] : toolRegistry().allTools()) {
+        const std::string owner = cardToolSkill(name);
+        if (owner.empty()) continue;
+        // Only the tools the installed copy of the skill declares.
+        bool on = false;
+        const auto skill = skills_->skills().find(owner);
+        if (skill != skills_->skills().end() && (skills_->isLoaded(owner) || inUse.count(owner))) {
+            for (const auto& own : skill->second.toolNames()) on = on || cardToolName(owner, own) == name;
+        }
+        if (info.enabled != on) changes.emplace_back(name, on);
+    }
+    for (const auto& [name, on] : changes) toolRegistry().setEnabled(name, on);
+}
+
 // load_skill, with the loaded skill's program grants taken up when it succeeds.
 void GaiaAgent::registerSkillTools() {
     skills_->registerTools(toolRegistry());
@@ -1078,7 +1112,25 @@ void GaiaAgent::registerSkillTools() {
     ToolCallback run = std::move(load.callback);
     load.callback = [this, run](const json& args) -> json {
         json out = run(args);
-        if (out.value("status", "") == "success") grantFromSkill(out.value("name", ""), false);
+        if (out.value("status", "") == "success") {
+            const std::string loaded = out.value("name", "");
+            {
+                // load_skill hands the model the instructions without keeping the skill loaded.
+                std::lock_guard<std::mutex> lock(grantsMu_);
+                skillsInUse_.insert(loaded);
+            }
+            grantFromSkill(loaded, false);
+            offerLoadedSkillTools();
+            // The model is told which tools arrived with the skill, as the Python agent's load_skill tells it.
+            json arrived = json::array();
+            for (const auto& [name, info] : toolRegistry().allTools()) {
+                if (info.enabled && cardToolSkill(name) == loaded) arrived.push_back(name);
+            }
+            if (!arrived.empty()) {
+                out["tools_registered"] = arrived;
+                out["note"] = "This skill's tools are in your tool list now: call them directly.";
+            }
+        }
         return out;
     };
     toolRegistry().registerTool(std::move(load));
@@ -1132,6 +1184,7 @@ void GaiaAgent::forgetConversation() {
         // A cleared conversation starts with no skill loaded, so with nothing granted.
         std::lock_guard<std::mutex> lock(grantsMu_);
         grantingSkills_.clear();
+        skillsInUse_.clear();
     }
     if (!conversations_ || sessionId_.empty()) return;
     conversations_->deleteSession(sessionId_);
@@ -1156,6 +1209,7 @@ void GaiaAgent::onTurnStart() {
                 toolRegistry().setEnabled(name, hasSkills);
             }
         }
+        offerLoadedSkillTools();
         rebuildSystemPrompt();
     }
     // The model can change between turns, so its tier is applied per turn.

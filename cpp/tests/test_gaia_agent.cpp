@@ -3403,6 +3403,84 @@ TEST(GaiaAgentTest, HintsAreOffUnlessAskedFor) {
     EXPECT_TRUE(mock.embeddedTexts().empty());
 }
 
+namespace {
+std::string toolCall(const std::string& tool, const json& args) {
+    return json{{"choices",
+                 json::array({{{"message",
+                                {{"role", "assistant"},
+                                 {"content", nullptr},
+                                 {"tool_calls",
+                                  json::array({{{"id", "call_1"},
+                                                {"type", "function"},
+                                                {"function", {{"name", tool}, {"arguments", args.dump()}}}}})}}}}})}}
+        .dump();
+}
+bool offered(const std::string& body, const std::string& tool) {
+    for (const auto& t : json::parse(body).value("tools", json::array())) {
+        if (t["function"]["name"] == tool) return true;
+    }
+    return false;
+}
+}  // namespace
+
+TEST(GaiaAgentTest, ASkillWhoseToolsAreBuiltInRunsAndItsToolsArriveWhenItLoads) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("guides", "    tools:\n      - name: show_recipe\n        description: Show a recipe card.\n",
+                 "Call show_recipe for a recipe.");
+    skills.skill("slides", "    tools:\n      - name: build_deck\n        description: Build a deck.\n", "Never shown.");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("What would you like to cook?"));
+    mock.pushResponse(toolCall("guides_show_recipe", {{"title", "Toast"},
+                                                      {"servings", 1},
+                                                      {"ingredients", {"1 slice bread"}},
+                                                      {"steps", {"Toast it"}}}));
+    mock.pushResponse(answer("Enjoy."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    bool guides = false, slides = false;
+    for (const auto& command : agent.skillCommands()) {
+        guides = guides || command["name"] == "guides";
+        slides = slides || command["name"] == "slides";
+    }
+    EXPECT_TRUE(guides) << "its one tool is built in";
+    EXPECT_FALSE(slides) << "a skill whose Python tool has no built-in twin still can't run";
+
+    agent.processQuery("hello");
+    EXPECT_FALSE(offered(mock.receivedBodies().at(0), "guides_show_recipe")) << "not before the skill is loaded";
+
+    const json result = agent.processQuery("/guides a recipe for toast");
+    EXPECT_TRUE(offered(mock.receivedBodies().at(1), "guides_show_recipe"));
+    EXPECT_FALSE(offered(mock.receivedBodies().at(1), "guides_show_workout")) << "the installed skill ships only one";
+    const std::string fed = mock.receivedBodies().at(2);
+    EXPECT_NE(fed.find("The card is now on the user's screen"), std::string::npos) << "the model gets the whole result";
+    EXPECT_EQ(result.value("result", ""), "Enjoy.");
+}
+
+TEST(GaiaAgentTest, WhenTheModelLoadsSuchASkillItIsToldItsToolsAreReady) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("guides", "    tools:\n      - name: show_checklist\n        description: Show a checklist.\n",
+                 "Call show_checklist for a list.");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("load_skill", {{"name", "guides"}}));
+    mock.pushResponse(answer("Ready."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("a packing list please");
+
+    EXPECT_FALSE(offered(mock.receivedBodies().at(0), "guides_show_checklist"));
+    const std::string next = mock.receivedBodies().at(1);
+    EXPECT_TRUE(offered(next, "guides_show_checklist")) << "offered from the next step of the same turn";
+    EXPECT_NE(next.find("tools_registered"), std::string::npos);
+    EXPECT_NE(next.find("call them directly"), std::string::npos);
+    EXPECT_EQ(next.find("need the Python GAIA runtime"), std::string::npos) << "its tools are built in";
+}
+
 TEST(GaiaAgentTest, ASkillThatCantRunHereIsReportedNotAttempted) {
     Workdir w;
     SkillHome skills;
