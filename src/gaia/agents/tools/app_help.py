@@ -82,6 +82,8 @@ class Control:
     label_key: str
     place: str
     keywords: Tuple[str, ...]
+    #: What a choice offers, as the app labels it; empty for a switch.
+    choices: Tuple[str, ...] = ()
 
 
 def _tab(section: str, *keywords: str) -> Place:
@@ -217,12 +219,14 @@ CONTROLS: Dict[str, Control] = {
         "settings.appearance",
         "settings.general",
         ("dark mode", "light mode", "dark theme", "light theme", "theme", "appearance"),
+        ("Light", "Dark", "Match system"),
     ),
     "language": Control(
         "Language",
         "settings.language",
         "settings.general",
         ("language", "arabic", "right to left"),
+        ("English", "العربية (Arabic)"),
     ),
     "resource_usage": Control(
         "Show resource usage in chats",
@@ -473,7 +477,9 @@ def describe_card(card: Dict[str, Any]) -> str:
     parts = []
     for item in card["items"]:
         if "setting" in item:
-            parts.append(f'a control for "{CONTROLS[item["setting"]].name}"')
+            control = CONTROLS[item["setting"]]
+            offers = f" ({', '.join(control.choices)})" if control.choices else ""
+            parts.append(f'a control for "{control.name}"{offers}')
         else:
             parts.append(f'a button that opens "{PLACES[item["open"]].name}"')
     return "; ".join(parts)

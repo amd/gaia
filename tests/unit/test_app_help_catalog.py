@@ -146,3 +146,11 @@ def test_search_keeps_to_the_app_it_is_asked_about():
 def test_three_results_are_three_subjects():
     titles = [s.title for s in app_help.search("undo file changes", ("agent_ui",))]
     assert len(titles) == len(set(titles)) == app_help.MAX_SECTIONS
+
+
+def test_a_choice_offers_what_the_app_labels_it():
+    english = _english()
+    themes = ("settings.theme.light", "settings.theme.dark", "settings.theme.system")
+    assert app_help.CONTROLS["appearance"].choices == tuple(english[k] for k in themes)
+    card = app_help.app_help_card(["appearance"], [])
+    assert '"Appearance" (Light, Dark, Match system)' in app_help.describe_card(card)
