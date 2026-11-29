@@ -36,11 +36,13 @@ std::string runGit(const std::string& command, std::string& failure) {
 #endif
     // These tools run without asking, and a repo's own config can name a program for git to start:
     // a file-system monitor, an external diff, a textconv filter.
-    std::string guarded = git + " -c core.fsmonitor=false " + command + close;
+    // Nor may a folder that only looks like a git directory (HEAD, config, objects) supply that config.
+    static const std::string kGuards = " -c core.fsmonitor=false -c safe.bareRepository=explicit ";
+    std::string guarded = git + kGuards + command + close;
     for (const char* sub : {"diff", "show", "log"}) {
         const size_t n = std::strlen(sub);
         if (command.compare(0, n, sub) == 0 && (command.size() == n || command[n] == ' ')) {
-            guarded = git + " -c core.fsmonitor=false " + sub + " --no-ext-diff --no-textconv" +
+            guarded = git + kGuards + sub + " --no-ext-diff --no-textconv" +
                       command.substr(n) + close;
         }
     }
@@ -187,7 +189,8 @@ json GitTools::doGitDiff(const json& args) {
     // Optional ref
     if (args.contains("ref") && args["ref"].is_string()) {
         std::string ref = args["ref"].get<std::string>();
-        if (!isSafeShellArg(ref)) {
+        // A leading dash would be read as an option, and one of them turns the external diff back on.
+        if (!isSafeShellArg(ref) || ref[0] == '-') {
             return json{{"error", "Invalid ref argument: contains unsafe characters."}};
         }
         cmd += " " + ref;
@@ -198,6 +201,12 @@ json GitTools::doGitDiff(const json& args) {
         std::string path = args["path"].get<std::string>();
         if (!isSafeShellArg(path)) {
             return json{{"error", "Invalid path argument: contains unsafe characters."}};
+        }
+        // The diff of a key or .env file is its contents, which file_read refuses to show.
+        const std::string name = path.substr(path.find_last_of("/\\") + 1);
+        if (isCredentialFileName(name)) {
+            return json{{"error", "'" + name + "' holds credentials, keys or secrets, so the agent may not show it. "
+                                  "Open it yourself if you need its contents."}};
         }
         cmd += " -- " + path;
     }
@@ -308,7 +317,7 @@ ToolInfo GitTools::gitShow() {
 json GitTools::doGitShow(const json& args) {
     std::string ref = args.value("ref", std::string("HEAD"));
 
-    if (!isSafeShellArg(ref)) {
+    if (!isSafeShellArg(ref) || ref[0] == '-') {
         return json{{"error", "Invalid ref argument: contains unsafe characters."}};
     }
     // HEAD:.env would hand over a committed file that file_read refuses to open.

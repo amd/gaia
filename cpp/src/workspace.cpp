@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/workspace.h"
+#include "gaia/ignore.h"
+#include "gaia/secrets.h"
+#include "gaia/security.h"
 #include "lower_ascii.h"
 
 #include <algorithm>
@@ -616,6 +619,73 @@ bool treeStaysInside(const fs::path& root, const Inside& inside) {
     return true;
 }
 
+// What a wildcard word hands a program that prints file contents: how many names in `folder` the shell
+// can expand it to, and whether one is a key or .env file, by its own name or as a link to one.
+struct WildcardRead {
+    size_t names = 0;
+    bool keyFile = false;
+    bool linkToKeyFile = false;
+};
+
+WildcardRead wildcardRead(const fs::path& folder, const std::string& word) {
+    WildcardRead read;
+    const fs::path pattern = fs::u8path(fromShellPath(word));
+    const std::string leaf = pattern.filename().u8string();
+    if (leaf.find_first_of("*?[") == std::string::npos) return read;
+    std::error_code ec;
+    size_t seen = 0;
+    for (fs::directory_iterator it(pattern.is_absolute() ? pattern.parent_path() : folder / pattern.parent_path(),
+                                   fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (++seen > 5000) return {seen, true, true};  // too many to tell
+        const std::string name = it->path().filename().u8string();
+        // The shell's * and ? pass over a dot file unless the pattern starts with the dot.
+        if (!name.empty() && name[0] == '.' && leaf[0] != '.') continue;
+        if (!shellWildcardMayMatch(leaf, name)) continue;
+        ++read.names;
+        if (isCredentialFileName(name)) read.keyFile = true;
+        std::error_code linkEc;
+        if (it->is_symlink(linkEc) &&
+            isCredentialFileName(fs::weakly_canonical(it->path(), linkEc).filename().u8string())) {
+            read.linkToKeyFile = true;
+        }
+    }
+    return read;
+}
+
+// For a search that prints matches without their file names, which is what hides a key file's lines.
+bool treeHoldsCredentialFile(const fs::path& root) {
+    std::error_code ec;
+    size_t seen = 0;
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (++seen > 20000) return true;
+        const std::string name = it->path().filename().u8string();
+        if (name == ".git" && it->is_directory(ec)) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (isCredentialFileName(name)) return true;
+    }
+    return false;
+}
+
+bool printsFileContents(const std::string& program) {
+    static const std::set<std::string> readers = {"cat", "head", "tail", "grep"};
+    return readers.count(program) > 0;
+}
+
+// grep -h / --no-filename: matches come back without the file they are from.
+bool dropsFileNames(const std::vector<std::string>& words) {
+    if (words[0] != "grep") return false;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (w.rfind("--no-f", 0) == 0) return true;
+        if (w.size() > 1 && w[0] == '-' && w[1] != '-' && w.find('h') != std::string::npos) return true;
+    }
+    return false;
+}
+
 // Programs that read the folder they run in when given no path, as the read-only check allows them.
 bool readsItsFolder(const std::vector<std::string>& words) {
     static const std::set<std::string> listers = {"ls", "dir", "find", "du"};
@@ -740,6 +810,11 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 for (const auto& folder : folders) {
                     if (relative && !folder.inside) return false;  // it could match any file there
                     if (!wildcardStaysInside(fs::u8path(folder.path), w, inside)) return false;
+                    if (!printsFileContents(words[0])) continue;
+                    const WildcardRead read = wildcardRead(fs::u8path(folder.path), w);
+                    // Reading several files, grep names the file on each line, and a key file's lines are hidden.
+                    const bool named = words[0] == "grep" && read.names > 1 && !dropsFileNames(words);
+                    if (read.linkToKeyFile || (read.keyFile && !named)) return false;
                 }
             }
             const size_t known = folders.size();
@@ -748,6 +823,11 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 const std::string abs = normalized(at);
                 if (inside(abs)) {
                     if (cd) folders.push_back({abs, true});
+                    // A link named notes.txt that leads to .env is read as .env.
+                    else if (printsFileContents(words[0]) &&
+                             isCredentialFileName(fs::u8path(abs).filename().u8string())) {
+                        return false;
+                    }
                     continue;
                 }
                 // The shell may stand beside an attached file and read it, nothing else there.
@@ -763,6 +843,23 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                     continue;
                 }
                 return false;
+            }
+        }
+        if (dropsFileNames(words) && readsItsFolder(words)) {
+            bool named = false;
+            for (size_t i = 1; i < words.size(); ++i) {
+                if (words[i].empty() || words[i][0] == '-') continue;
+                for (const auto& folder : folders) {
+                    const fs::path p = fs::u8path(expandHome(fromShellPath(words[i])));
+                    const fs::path dir = p.is_absolute() ? p : fs::u8path(folder.path) / p;
+                    std::error_code ec;
+                    if (!fs::is_directory(dir, ec)) continue;
+                    named = true;
+                    if (treeHoldsCredentialFile(dir)) return false;
+                }
+            }
+            for (const auto& folder : folders) {
+                if (!named && treeHoldsCredentialFile(fs::u8path(folder.path))) return false;
             }
         }
         // From an attached file's folder, a lister or recursive search reads every other upload there,

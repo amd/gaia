@@ -222,9 +222,9 @@ SkillJson parseYamlFloat(const std::string& raw) {
 
 /// Resolve a *plain* (unquoted) YAML scalar to its JSON type.
 SkillJson resolvePlainScalar(const std::string& text) {
-    if (isUnrepresentableScalar(text)) return text;
-    // No null, boolean or number is this long, and std::regex recurses once per character.
+    // No null, boolean, number or timestamp is this long, and std::regex recurses once per character.
     if (text.size() > 512) return text;
+    if (isUnrepresentableScalar(text)) return text;
     if (std::regex_match(text, nullPattern())) return nullptr;
     if (std::regex_match(text, boolPattern())) {
         return text == "yes" || text == "Yes" || text == "YES" || text == "true" ||

@@ -81,6 +81,14 @@ json newEntry(const fs::path& target, const std::string& tool) {
             {"after_sha256", nullptr}};
 }
 
+// The copies and the commands recorded in the store are the user's alone, whatever the files' own modes.
+void makePrivate(const fs::path& store) {
+    std::error_code ec;
+    fs::create_directories(store, ec);
+    if (!ec) fs::permissions(store, fs::perms::owner_all, ec);
+    if (ec) throw SnapshotError("can't make " + store.u8string() + " private: " + ec.message());
+}
+
 void blobName(char* buf, size_t n, size_t index, const char* suffix) {
     std::snprintf(buf, n, "%04zu.%s", index, suffix);
 }
@@ -108,6 +116,7 @@ void TurnRecorder::save() {
     std::error_code ec;
     fs::create_directories(dir_, ec);
     if (ec) throw SnapshotError("can't create " + dir_.u8string() + ": " + ec.message());
+    makePrivate(dir_.parent_path().parent_path());
     const fs::path path = dir_ / "manifest.json";
     const fs::path tmp = dir_ / "manifest.json.tmp";
     {
@@ -143,6 +152,7 @@ bool TurnRecorder::capture(const std::string& path, const std::string& tool) {
         if (fs::exists(target)) {
             char blob[32];
             blobName(blob, sizeof blob, manifest_["files"].size(), "before");
+            makePrivate(dir_.parent_path().parent_path());  // before the first copy lands in it
             fs::create_directories(dir_ / "blobs");
             fs::copy_file(target, dir_ / "blobs" / blob, fs::copy_options::overwrite_existing);
             entry["existed"] = true;

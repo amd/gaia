@@ -39,6 +39,10 @@ std::optional<GitHubRepo> parseRepoSlug(const std::string& slug);
 /// Whether a URL points at this machine (127.0.0.1, ::1, localhost).
 bool isLoopbackUrl(const std::string& url);
 
+/// Whether a redirect from the API at `apiBase` to `to` is fetched: an https address, or this
+/// machine when the API is itself a test server on this machine.
+bool redirectAllowed(const std::string& apiBase, const std::string& to);
+
 /// Where GitHub's API is, and the token for it, found the way the CLI finds them.
 struct GitHubAccess {
     std::string apiBase;      // "https://api.github.com", "https://<host>/api/v3", or a loopback override

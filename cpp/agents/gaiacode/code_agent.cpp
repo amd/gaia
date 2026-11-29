@@ -455,15 +455,17 @@ std::string shellQuoted(const std::string& v) {
 ProcessResult gitIn(const std::string& git, const std::string& folder,
                     const std::vector<std::pair<std::string, std::string>>& env, const std::string& args,
                     int timeoutMs) {
+    // No file-system monitor, and no config from a folder that only looks like a git directory.
+    static const std::string kGuards = "-c core.fsmonitor=false -c safe.bareRepository=explicit ";
 #ifdef _WIN32
     // cmd /c strips the outer quotes; each `set` lives only in that cmd.
     std::string line = "\"";
     for (const auto& [k, v] : env) line += "set \"" + k + "=" + v + "\"&& ";
-    line += shellQuoted(git) + " -C " + shellQuoted(folder) + " -c core.fsmonitor=false " + args + "\"";
+    line += shellQuoted(git) + " -C " + shellQuoted(folder) + " " + kGuards + args + "\"";
 #else
     std::string line;
     for (const auto& [k, v] : env) line += k + "=" + shellQuoted(v) + " ";
-    line += shellQuoted(git) + " -C " + shellQuoted(folder) + " -c core.fsmonitor=false " + args;
+    line += shellQuoted(git) + " -C " + shellQuoted(folder) + " " + kGuards + args;
 #endif
     return ProcessRunner::run(line, timeoutMs);
 }

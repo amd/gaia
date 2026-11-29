@@ -4,6 +4,9 @@
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/git_tools.h>
+#include <gaia/process.h>
+#include <filesystem>
+#include <random>
 #include <gaia/tool_registry.h>
 
 #include <string>
@@ -227,6 +230,39 @@ TEST(GitToolsTest, DiffRejectsUnsafeRef) {
     json args = {{"ref", "main && whoami"}};
     json result = info.callback(args);
     EXPECT_TRUE(result.contains("error"));
+}
+
+TEST(GitToolsTest, ARefIsNeverAnOption) {
+    for (const char* option : {"--ext-diff", "--textconv", "-p", "--no-index"}) {
+        const json shown = GitTools::gitShow().callback({{"ref", option}});
+        ASSERT_TRUE(shown.contains("error")) << option;
+        EXPECT_NE(shown["error"].get<std::string>().find("Invalid ref"), std::string::npos) << shown.dump();
+        const json diffed = GitTools::gitDiff().callback({{"ref", option}});
+        ASSERT_TRUE(diffed.contains("error")) << option;
+        EXPECT_NE(diffed["error"].get<std::string>().find("Invalid ref"), std::string::npos) << diffed.dump();
+    }
+}
+
+TEST(GitToolsTest, DiffDoesNotShowACredentialFile) {
+    for (const char* path : {".env", "config/.env", "keys/id_rsa"}) {
+        const json result = GitTools::gitDiff().callback({{"path", path}});
+        ASSERT_TRUE(result.contains("error")) << path;
+        EXPECT_NE(result["error"].get<std::string>().find("holds credentials"), std::string::npos) << result.dump();
+    }
+}
+
+TEST(GitToolsTest, AFolderThatOnlyLooksLikeAGitDirectoryIsNotRead) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("gaia-git-lookalike-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    const fs::path before = fs::current_path();
+    ASSERT_EQ(ProcessRunner::run("git init -q --bare .", 30000, dir.u8string()).exitCode, 0);
+    fs::current_path(dir);
+    const json status = GitTools::gitLog().callback(json::object());
+    fs::current_path(before);
+    fs::remove_all(dir);
+    ASSERT_TRUE(status.contains("error")) << status.dump();
+    EXPECT_NE(status["error"].get<std::string>().find("bare repository"), std::string::npos) << status.dump();
 }
 
 TEST(GitToolsTest, LogRejectsUnsafePath) {

@@ -195,6 +195,44 @@ bool staysInside(const Workspace& ws, const std::string& command, const std::str
 }
 }  // namespace
 
+TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
+    Dirs d;
+    const fs::path work = d.work;
+    fs::create_directories(work / "conf");
+    fs::create_directories(work / "src");
+    for (const char* name : {"notes.txt", "src/main.py", "conf/app.yaml"}) std::ofstream(work / name) << "x\n";
+    Workspace ws({work.string()});
+    const std::string cwd = work.string();
+    const std::vector<std::string> reads = {"cat *", "head -n 5 conf/*", "grep -rh KEY .", "grep -h KEY *.txt",
+                                            "tail conf/app.y*"};
+    for (const auto& ok : reads) EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok << " (no key file yet)";
+    for (const char* name : {"server.pem", "conf/.env", "conf/secrets.json"}) std::ofstream(work / name) << "k\n";
+    for (const char* asks : {"cat *", "cat serve?.pem", "head -n 5 conf/*", "grep KEY conf/sec*", "grep -rh KEY .",
+                             "grep -rh KEY conf", "grep -r --no-filename KEY .", "cat conf/secrets.jso[[:lower:]]",
+                             "cat *.pe[[:lower:]]", "grep -h KEY *"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    // grep names the file on each line when it reads several, and a key file's lines are hidden.
+    EXPECT_TRUE(staysInside(ws, "grep KEY *", cwd));
+#ifndef _WIN32
+    // A link with a plain name that leads to a key file is read as that file.
+    std::error_code ec;
+    fs::create_symlink(work / "conf" / ".env", work / "settings.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    for (const char* asks : {"cat settings.txt", "head settings.txt", "grep KEY settings.txt", "cat sett*.txt",
+                             "grep KEY *"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    EXPECT_TRUE(staysInside(ws, "ls -l settings.txt", cwd)) << "listing the link shows no contents";
+    fs::remove(work / "settings.txt");
+#endif
+    // Names only, a prefix that hides the line, a pattern no key file fits, a folder that holds none.
+    for (const char* ok : {"ls *", "ls conf/*", "grep -rn KEY .", "cat *.txt", "tail conf/app.y*", "grep -rh KEY src",
+                           "find . -name '*.pem'", "cat notes.txt"}) {
+        EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
+    }
+}
+
 TEST(WorkspaceTest, ReadsStayInside) {
     Dirs d;
     Workspace ws({d.work.string()});

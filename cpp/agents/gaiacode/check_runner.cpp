@@ -12,8 +12,10 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 #include <gaia/security.h>
+#include <gaia/tool_registry.h>
 
 #include "../gaiacpp/bash_tools.h"
 
@@ -380,6 +382,22 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
     info.grantScope = [](const json& args) {
         const std::string command = args.is_object() ? args.value("command", "") : "";
         return command.empty() ? std::string("the project's test runner") : shellCommandScope(command);
+    };
+    info.validateArgs = [session, schema = info.parameters](const std::string&, const json& args) -> json {
+        json a = ToolRegistry::coerceArgsToSchema(schema, args);
+        const std::string why = ToolRegistry::validateArgsAgainstSchema(schema, a);
+        if (!why.empty()) throw std::invalid_argument(why);
+        // Shown on the approval card: with no command given, the project's own files choose what runs.
+        if (a.is_object()) a.erase("runs");  // never a value the caller sent
+        if (a.is_object() && a.value("command", "").empty()) {
+            ShellSession& shell = session ? *session : BashTools::defaultSession();
+            fs::path dir = fs::u8path(nativeFolder(shell.cwd()));
+            const std::string path = a.value("path", "");
+            if (!path.empty()) dir = fs::u8path(path).is_absolute() ? fs::u8path(path) : dir / fs::u8path(path);
+            const std::string found = detectCheckCommand(dir);
+            if (!found.empty()) a["runs"] = found;
+        }
+        return a;
     };
     info.callback = [session, ws](const json& args) -> json {
         ShellSession& shell = session ? *session : BashTools::defaultSession();

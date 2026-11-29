@@ -123,6 +123,11 @@ bool isLoopbackUrl(const std::string& url) {
     return host == "127.0.0.1" || host == "localhost" || host == "::1";
 }
 
+bool redirectAllowed(const std::string& apiBase, const std::string& to) {
+    if (isLoopbackUrl(to)) return isLoopbackUrl(apiBase);  // a host on the network never sends a client here
+    return to.rfind("https://", 0) == 0;
+}
+
 GitHubEnvironment GitHubEnvironment::real() {
     GitHubEnvironment env;
     env.getEnv = [](const std::string& name) { return getEnvVar(name.c_str()); };
@@ -170,7 +175,9 @@ GitHubAccess resolveGitHubAccess(const GitHubRepo& repo, const GitHubEnvironment
 
 GitHubRepo repoFromGit(const std::string& folder) {
     for (const char* remote : {"upstream", "origin"}) {
-        const ProcessResult r = runTool("git", std::string("remote get-url ") + remote, folder);
+        // Only a real repository names the remote: a folder made to look like a git directory is passed over.
+        const ProcessResult r =
+            runTool("git", std::string("-c safe.bareRepository=explicit remote get-url ") + remote, folder);
         if (r.exitCode != 0) continue;
         if (const auto repo = parseRemote(r.stdout_output)) return *repo;
     }
@@ -237,7 +244,7 @@ public:
         HttpResponse r = callGet(path);
         if (r.status >= 300 && r.status < 400) {
             const std::string to = r.header("Location");
-            if (to.rfind("https://", 0) != 0 && !isLoopbackUrl(to)) {
+            if (!redirectAllowed(access_.apiBase, to)) {
                 throw std::runtime_error("GitHub redirected " + path + " somewhere unexpected; not following it.");
             }
             HttpClient plain(HttpClientConfig{});  // no Authorization: the blob store gets a signed URL, not the token
@@ -590,7 +597,8 @@ void registerGitHubTools(ToolRegistry& registry, std::function<std::string()> fo
                                   {"conclusion", state == "success" ? "success" : state}, {"job_id", nullptr},
                                   {"details", str(st, "target_url")}});
             }
-            json out = {{"status", "success"}, {"head_sha", sha}, {"failing", failing}, {"checks", checks}};
+            json out = {{"status", "success"}, {"note", kUntrusted}, {"head_sha", sha}, {"failing", failing},
+                        {"checks", checks}};
             if (!complete) out["checks_truncated"] = true;
             if (!statusesUnavailable.empty()) {
                 out["statuses_unavailable"] = "Commit statuses couldn't be read, so older CI may be missing: " +
@@ -661,7 +669,7 @@ void registerGitHubTools(ToolRegistry& registry, std::function<std::string()> fo
         ToolPolicy::CONFIRM, [mayWrite](const GitHubRepo& r, Api& api, GitHubAccess& access, const json& a) {
             const std::string title = str(a, "title"), body = str(a, "body"), head = str(a, "head");
             if (title.empty() || head.empty()) throw std::invalid_argument("title and head are required");
-            mayWrite("pr", access, title + "\n" + body);
+            mayWrite("pr", access, title + "\n" + body + "\n" + head + "\n" + str(a, "base"));
             std::string base = str(a, "base");
             if (base.empty()) {
                 base = str(api.get("/repos/" + r.slug()), "default_branch");
@@ -704,7 +712,7 @@ void registerGitHubTools(ToolRegistry& registry, std::function<std::string()> fo
                         throw std::invalid_argument("each comment needs path, a line of 1 or more, and body");
                     }
                     comments.push_back({{"path", path}, {"line", line}, {"side", "RIGHT"}, {"body", note}});
-                    text += "\n" + note;
+                    text += "\n" + path + "\n" + note;
                 }
             }
             // The commit the review read: its line numbers mean nothing on a later push.
@@ -736,14 +744,16 @@ void registerGitHubTools(ToolRegistry& registry, std::function<std::string()> fo
         ToolPolicy::CONFIRM, [mayWrite](const GitHubRepo& r, Api& api, GitHubAccess& access, const json& a) {
             const std::string title = str(a, "title"), body = str(a, "body");
             if (title.empty()) throw std::invalid_argument("title is required");
-            mayWrite("issue", access, title + "\n" + body);
             json issue = {{"title", title}, {"body", body}};
+            std::string text = title + "\n" + body;
             if (a.contains("labels") && a["labels"].is_array() && !a["labels"].empty()) {
                 for (const auto& l : a["labels"]) {
                     if (!l.is_string()) throw std::invalid_argument("labels must be names");
+                    text += "\n" + l.get<std::string>();
                 }
                 issue["labels"] = a["labels"];
             }
+            mayWrite("issue", access, text);
             const json out = api.post("/repos/" + r.slug() + "/issues", issue);
             return json{{"status", "success"}, {"number", out.value("number", 0)}, {"url", str(out, "html_url")}};
         }));

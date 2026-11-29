@@ -535,6 +535,41 @@ TEST(GaiacodeEvents, AnEditInsideASubmoduleIsSeen) {
     fs::remove_all(lib);
 }
 
+TEST(GaiacodeChecks, TheApprovalCardNamesTheRunnerTheProjectChose) {
+    const fs::path dir = freshDir("gaiacode-card-runner");
+    writeFile(dir / "package.json", R"({"scripts": {"test": "node run.js"}})");
+    writeFile(dir / "lib" / "go.mod", "module lib\n");
+    const ToolInfo tool = runChecksTool(BashTools::newSession(dir.u8string()), nullptr);
+    ASSERT_TRUE(tool.validateArgs.has_value());
+    EXPECT_EQ((*tool.validateArgs)("run_checks", json::object()).value("runs", ""), "npm test");
+    EXPECT_EQ((*tool.validateArgs)("run_checks", {{"path", "lib"}}).value("runs", ""), "go test ./...");
+    EXPECT_FALSE((*tool.validateArgs)("run_checks", {{"command", "make test"}}).contains("runs"))
+        << "a command that was given is already what the card shows";
+    EXPECT_EQ((*tool.validateArgs)("run_checks", {{"timeout_ms", "5000"}})["timeout_ms"], 5000);
+    EXPECT_EQ((*tool.validateArgs)("run_checks", {{"runs", "pytest"}}).value("runs", ""), "npm test")
+        << "the card shows what was found, never a value sent with the call";
+    EXPECT_FALSE((*tool.validateArgs)("run_checks", {{"command", "make test"}, {"runs", "pytest"}}).contains("runs"));
+    fs::remove_all(dir);
+}
+
+TEST(GaiacodeEvents, AFolderThatOnlyLooksLikeAGitDirectoryIsNotMeasured) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the commands below";
+    MeasuredRepo repo("gaiacode-measured-lookalike");
+    // HEAD, config and objects in a tracked folder, with a config of its own.
+    const fs::path inner = repo.dir / "fixtures" / "repo";
+    fs::create_directories(inner / "tree");
+    writeFile(inner / "tree" / ".gitattributes", "* filter=mark\n");
+    writeFile(inner / "tree" / "data.txt", "data\n");
+    for (const std::string& c : {std::string("git init -q --bare ."), std::string("git config core.bare false"),
+                                 "git config core.worktree \"" + (inner / "tree").generic_u8string() + "\"",
+                                 std::string("git config filter.mark.clean \"touch ran.txt; cat\"")}) {
+        ASSERT_EQ(ProcessRunner::run(c, 30000, inner.u8string()).exitCode, 0) << c;
+    }
+    EXPECT_FALSE(CodeAgent::treeFingerprint(inner.u8string()).has_value());
+    EXPECT_FALSE(fs::exists(inner / "tree" / "ran.txt")) << "its config named a program, which must not run";
+    EXPECT_TRUE(CodeAgent::treeFingerprint(repo.dir.u8string()).has_value()) << "the real repository is still measured";
+}
+
 TEST(GaiacodeEvents, ARelativePathOutOfTheWorkspaceRunsNothingThere) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the commands below";
     MeasuredRepo repo("gaiacode-measured-inside");

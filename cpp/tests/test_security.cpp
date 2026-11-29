@@ -314,6 +314,31 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
     }
 }
 
+TEST(ReadOnlyShellCommandTest, AFindWildcardThatCanNameAnActionAsks) {
+    // The shell expands the word before find reads it, and a file may be named -delete or -exec.
+    for (const char* no : {"find . -e* sh run.sh ';'", "find -d*", "find *", "find . -name *", "find . -[d]elete",
+                           "find . -o? rm {} ';'", "find . -files0-from list.txt", "find . -fprint?  out",
+                           // A character class is one character, whichever the shell decides.
+                           "find . -ex[[:lower:]]c touch x ';'", "find . -del[[:alpha:]]te", "find . -[!x]elete",
+                           "du --files0-from=list.txt", "wc -l --files0-from=list.txt"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
+    }
+    // A quoted wildcard is find's own pattern, and one that fits no action stays a read.
+    for (const char* ok : {"find . -name '*'", "find . -name \"*e*\"", "find . -name *.md", "find src/* -name x",
+                           "find . -name '*.py' -newer a.txt", "ls *", "cat *.md"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
+    }
+}
+
+TEST(ReadOnlyShellCommandTest, AWildcardIsMatchedAsTheShellMight) {
+    EXPECT_TRUE(shellWildcardMayMatch("-ex[[:lower:]]c", "-exec"));
+    EXPECT_TRUE(shellWildcardMayMatch("secrets.jso[[:lower:]]", "secrets.json"));
+    EXPECT_TRUE(shellWildcardMayMatch("id_rs[]a]", "id_rsa"));
+    EXPECT_TRUE(shellWildcardMayMatch("*.p[e", "x.p[e")) << "a bracket with no end is that character";
+    EXPECT_FALSE(shellWildcardMayMatch("*.md", "-exec"));
+    EXPECT_FALSE(shellWildcardMayMatch("src/[a-z]*", "-delete"));
+}
+
 TEST(ReadOnlyShellCommandTest, CmdExeTrustsOnlyBuiltins) {
     // cmd.exe runs find.bat from the current folder before the real find.
     for (const char* ok : {"dir", "DIR", "dir /s /b C:\\x", "dir /s /b C:\\Users\\x\\*.md", "type notes.txt",

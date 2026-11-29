@@ -88,6 +88,20 @@ TEST(FileSnapshots, ATurnSavesEachFileBeforeAndAfterInThePythonLayout) {
     EXPECT_EQ(m["untracked"][0]["may_write"], false);
 }
 
+#ifndef _WIN32
+TEST(FileSnapshots, TheStoreIsReadableOnlyByItsOwner) {
+    Tree t;
+    const fs::path work = t.root / "work";
+    write(work / "notes.txt", "one\n");
+    TurnRecorder rec("chat-p", "20261122120000-0123abce", t.root / "store");
+    rec.capture((work / "notes.txt").u8string(), "file_edit");
+    const fs::perms mode = fs::status(t.root / "store").permissions();
+    EXPECT_EQ(mode & (fs::perms::group_all | fs::perms::others_all), fs::perms::none)
+        << "copies of the user's files and the commands run are kept from other accounts";
+    EXPECT_EQ(mode & fs::perms::owner_all, fs::perms::owner_all);
+}
+#endif
+
 TEST(FileSnapshots, AnEmptyTurnLeavesNothingBehind) {
     Tree t;
     TurnRecorder rec("chat-2", "20261122120000-0123abce", t.root / "store");

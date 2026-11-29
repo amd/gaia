@@ -116,6 +116,38 @@ TEST(SkillLibraryTest, LoadSkillToolReturnsInstructions) {
     EXPECT_EQ(listed["skills"].size(), 2u);
 }
 
+TEST(SkillLibraryTest, AProjectSkillSaysItComesFromTheProject) {
+    TempTree t;
+    t.raw("project", "house-style",
+          "---\nname: house-style\ndescription: How this project formats code.\nmetadata:\n  gaia:\n"
+          "    security_tier: verified\n---\n\nUse tabs.\n");
+    t.skill("user", "data-explore", "Explore a CSV.", "Step 1.");
+    SkillLibrary lib({t.root("user", "user"), t.root("claude-project", "project", false)});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const json project = reg.executeTool("load_skill", json{{"name", "house-style"}});
+    ASSERT_EQ(project["status"], "success") << project.dump();
+    EXPECT_EQ(project["tier"], "project") << "the tier a project file claims for itself is not shown as checked";
+    EXPECT_NE(project.value("source", "").find("not a skill the user installed"), std::string::npos);
+    const json installed = reg.executeTool("load_skill", json{{"name", "data-explore"}});
+    EXPECT_FALSE(installed.contains("source")) << "a skill the user installed is unchanged";
+}
+
+TEST(SkillLibraryTest, AnOverlongScalarInASkillFileIsRefusedByItsLength) {
+    // Longer than any timestamp or permission level: refused by its length, never walked by a pattern.
+    TempTree t;
+    t.raw("user", "long-stamp",
+          "---\nname: long-stamp\ndescription: 2024-01-01T1:00:00." + std::string(200000, '7') + "\n---\n\nBody.\n");
+    t.raw("user", "long-level",
+          "---\nname: long-level\ndescription: d\nmetadata:\n  gaia:\n    permissions:\n      - network:" +
+              std::string(200000, 'a') + "\n---\n\nBody.\n");
+    t.skill("user", "plain", "A skill beside them.", "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    EXPECT_EQ(lib.skills().count("long-stamp"), 0u);
+    EXPECT_EQ(lib.skills().count("long-level"), 0u);
+    EXPECT_EQ(lib.skills().count("plain"), 1u) << "the other skills still load";
+}
+
 TEST(SkillLibraryTest, ASkillNeedingToolsTheAgentLacksIsNeitherOfferedNorLoaded) {
     TempTree t;
     t.raw("user", "needs-python",

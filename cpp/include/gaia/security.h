@@ -58,6 +58,10 @@ GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
 /// Workspace::readsStayInside(). Anything uncertain is false.
 GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell = true);
 
+/// Whether the shell could expand the wildcard word `pattern` to the file name `name`. Errs
+/// toward yes: a bracket expression, whatever is in it, is taken to match any one character.
+GAIA_API bool shellWildcardMayMatch(const std::string& pattern, const std::string& name);
+
 struct ToolInfo;
 
 /// Why `tool` must not run while the internet is off for a chat, or "" when

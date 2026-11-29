@@ -338,7 +338,8 @@ void validatePermission(const std::string& raw, const std::string& skillName) {
     }
 
     static const std::regex kToken(R"(^[a-z][a-z0-9_]*$)");
-    if (!std::regex_match(level, kToken) ||
+    // No level is this long, and std::regex recurses once per character.
+    if (level.size() > 64 || !std::regex_match(level, kToken) ||
         domainLevels().at(domain).count(level) == 0) {
         throw SkillValidationError(
             "Skill '" + skillName + "' declares permission " + pyRepr(raw) +

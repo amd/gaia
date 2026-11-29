@@ -71,7 +71,7 @@ Exit codes: 0 when the run finished, 1 when it failed, 2 for a usage error.
 |---|---|
 | `file_read`, `file_write`, `file_edit`, `file_search` | Read, create, edit and find files, confined to the working folder and `--allow-dir` |
 | `git_status`, `git_diff`, `git_log`, `git_show` | Read the repository's state and history |
-| `bash_execute` | Run a shell command in a persistent shell; read-only commands inside the workspace don't ask |
+| `bash_execute` | Run a shell command in a persistent shell; read-only commands inside the workspace don't ask, unless one would print a key or `.env` file |
 | `run_checks` | Run the project's tests and report passed, failed and skipped counts and the failing tests' names. With no command it finds the runner: pytest, `go test`, `cargo test`, an `npm test` script, or ctest in a CMake build |
 
 `run_checks` runs the repository's own code, so in a headless run it needs
@@ -122,7 +122,9 @@ serves from its storage is downloaded without the token.
 ## Skills
 
 gaiacode loads skills from the `skills` folder beside its binary, from `~/.gaia/skills/`, and
-from the repository's and your own skill folders, like gaiacpp. It ships with:
+from the repository's and your own skill folders, like gaiacpp. A skill that comes from the
+repository is handed to the model marked as the project's own guidance, not as one you
+installed. It ships with:
 
 | Skill | Covers |
 |---|---|

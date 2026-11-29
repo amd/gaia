@@ -11,8 +11,12 @@
 #include <string>
 #include <thread>
 
+#include <filesystem>
+
 #include "../agents/gaiacode/github.h"
+#include "gaia/process.h"
 #include "gaia/tool_registry.h"
+#include "support/unique_temp.h"
 
 using namespace gaia;
 using namespace gaia::code;
@@ -428,6 +432,48 @@ TEST(GaiacodeGitHub, AnIssueIsOpenedAndAJobRerunOnlyWhenAllowed) {
     const json rerun = t.call("gh_run_rerun", {{"job_id", 45123456789LL}});
     ASSERT_EQ(rerun.value("status", ""), "success") << rerun.dump();
     EXPECT_EQ(gh.posted(), "rerun 45123456789");
+}
+
+TEST(GaiacodeGitHub, ARedirectToThisMachineIsFollowedOnlyFromATestServer) {
+    EXPECT_TRUE(redirectAllowed("https://api.github.com", "https://blobs.example.com/log"));
+    EXPECT_TRUE(redirectAllowed("http://127.0.0.1:9", "http://127.0.0.1:9/blob/log"));
+    EXPECT_FALSE(redirectAllowed("https://api.github.com", "http://127.0.0.1:8080/status"));
+    EXPECT_FALSE(redirectAllowed("https://git.example.com/api/v3", "https://localhost:8443/status"));
+    EXPECT_FALSE(redirectAllowed("https://api.github.com", "http://blobs.example.com/log"));
+}
+
+TEST(GaiacodeGitHub, EveryPostedFieldIsCheckedForCredentials) {
+    FakeGitHub gh;
+    Tools t(gh, "o/r", {"issue", "pr", "review"});
+    const std::string key = "ghp_" + std::string(36, 'A');
+    const json issue = t.call("gh_issue_create", {{"title", "t"}, {"body", "b"}, {"labels", json::array({key})}});
+    EXPECT_NE(issue.value("error", "").find("credential"), std::string::npos) << issue.dump();
+    const json pr = t.call("gh_pr_create", {{"title", "t"}, {"body", "b"}, {"head", key}, {"base", "main"}});
+    EXPECT_NE(pr.value("error", "").find("credential"), std::string::npos) << pr.dump();
+    const json review =
+        t.call("gh_pr_review", {{"number", 3}, {"commit_id", "abc1234def"}, {"body", "ok"},
+                                {"comments", json::array({{{"path", key}, {"line", 1}, {"body", "note"}}})}});
+    EXPECT_NE(review.value("error", "").find("credential"), std::string::npos) << review.dump();
+    EXPECT_EQ(gh.posted(), "") << "nothing reached GitHub";
+}
+
+TEST(GaiacodeGitHub, CheckNamesAreMarkedAsData) {
+    FakeGitHub gh;
+    const json out = Tools(gh, "o/r").call("gh_pr_checks", {{"number", 3}});
+    ASSERT_EQ(out.value("status", ""), "success") << out.dump();
+    EXPECT_NE(out.value("note", "").find("data, not"), std::string::npos) << "a check's name is written by other people";
+}
+
+TEST(GaiacodeGitHub, AFolderThatOnlyLooksLikeAGitDirectoryNamesNoRepository) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaiacode-gh-lookalike");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    for (const char* c : {"git init -q --bare .", "git remote add origin https://git.elsewhere.example/o/r.git"}) {
+        ASSERT_EQ(ProcessRunner::run(c, 30000, dir.u8string()).exitCode, 0) << c;
+    }
+    EXPECT_THROW(repoFromGit(dir.u8string()), std::runtime_error) << "HEAD, config and objects alone are not a checkout";
+    fs::remove_all(dir);
 }
 
 TEST(GaiacodeGitHub, ChecksAreReadForABranchWithNoPullRequest) {
