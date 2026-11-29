@@ -28,6 +28,8 @@ def client():
 def _fake_agent_module(monkeypatch, skill_dirs):
     mod = types.ModuleType("gaiapy.agent")
     mod.ENGINEERING_SKILL = "gaia-harness-engineering"
+    # The agent decides what a host leaves out; the router only passes it on.
+    mod.host_excluded_skills = lambda: (mod.ENGINEERING_SKILL,)
     mod.GaiaAgent = type("GaiaAgent", (), {"SKILL_DIRS": skill_dirs})
     monkeypatch.setitem(sys.modules, "gaiapy.agent", mod)
 
