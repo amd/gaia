@@ -1839,9 +1839,12 @@ bool reportsOutstandingFailure(const std::string& text) {
 }
 
 // Whether the answer reports a failure still standing alongside its passing claim. A failure told
-// before a claim of a later run ("I ran them again, and they pass") is the starting state.
+// before a claim of a later run ("I ran them again, and they pass") is the starting state, unless
+// it is said to stand ("test_mode still fails") or the claim leaves it out ("the others pass now").
 bool reportsFailureBesideClaim(const std::string& answer, const std::string& claim) {
     static const std::regex laterRun(R"(\b(?:now|again|afterwards?)\b)", std::regex::icase);
+    static const std::regex standing(R"(\b(?:still|remains?|remaining)\b)", std::regex::icase);
+    static const std::regex partialClaim(R"(\b(?:others?|rest|remaining|else)\b)", std::regex::icase);
     const size_t at = answer.find(claim);
     if (at == std::string::npos) return reportsOutstandingFailure(answer);
     const auto endsSentence = [&](size_t i) {
@@ -1854,8 +1857,11 @@ bool reportsFailureBesideClaim(const std::string& answer, const std::string& cla
     size_t stop = at + claim.size();
     while (stop < answer.size() && !endsSentence(stop)) ++stop;
     if (reportsOutstandingFailure(answer.substr(start))) return true;
-    return !std::regex_search(answer.substr(start, stop - start), laterRun) &&
-           reportsOutstandingFailure(answer.substr(0, start));
+    const std::string before = answer.substr(0, start);
+    if (!reportsOutstandingFailure(before)) return false;
+    const std::string sentence = answer.substr(start, stop - start);
+    return !std::regex_search(sentence, laterRun) || std::regex_search(before, standing) ||
+           std::regex_search(sentence, partialClaim);
 }
 
 // The words of the answer's first report that tests ran and passed, or "" when it makes none.

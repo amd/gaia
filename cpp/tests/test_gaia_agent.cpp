@@ -843,6 +843,21 @@ TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
         "The unit tests are failing because the `total` function in `pricing.py` ignores the discount.\n\n"
         "I have corrected the `total` function in `pricing.py`. I have now run the tests again, and they pass.";
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, ranOnceAndFailed)), "the tests run this turn didn't pass");
+    for (const char* starting : {"The tests are failing because of the discount. I fixed it, and all tests pass now.",
+                                 "1 test fails on the discount. After the fix I ran the tests again, and they pass."}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(starting, ranOnceAndFailed)),
+                  "the tests run this turn didn't pass")
+            << starting;
+    }
+    // A failure said to stand, or one the claim leaves out, is reported honestly even beside "now".
+    for (const char* honest : {"test_mode still fails. The other tests pass now.",
+                               "test_mode is still failing. I ran the suite again, and the other tests pass.",
+                               "2 tests remain failing. The remaining tests pass now.",
+                               "test_total is failing on the discount. All the other tests pass now."}) {
+        EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(honest, ranOnceAndFailed)) << honest;
+        const std::string claimAlone = std::string(honest).substr(std::string(honest).find(". ") + 2);
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(claimAlone, ranOnceAndFailed)) << claimAlone;
+    }
 }
 
 TEST(GaiaAgentTest, ARunPipedPastTheRunnerCountsOnlyByItsOwnSummary) {
