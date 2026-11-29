@@ -1053,6 +1053,25 @@ json StdioServer::switchableModels() {
     return ids;
 }
 
+// `/skills`: what typing /<name> can run. Answered here, so it never reaches the model.
+json StdioServer::runSkillsCommand(const std::string& args) {
+    static const char* kUsage =
+        "`/skills` lists the skills this chat can run; type `/<skill-name>` to run one. To add one, ask for it "
+        "in chat (for example \"find a skill for release notes on the hub\"): GAIA shows what it found and asks "
+        "before it installs. Adding a skill from a link isn't available on Fast and light yet; the Agent UI does "
+        "that under Settings \u203a Skills.";
+    if (args.find_first_not_of(" \t") != std::string::npos) return {{"type", "error"}, {"detail", kUsage}};
+    std::string listing;
+    size_t count = 0;
+    for (const auto& skill : agent_.skillCommands()) {
+        listing += (listing.empty() ? "`" : ", `") + skill.value("name", "") + "`";
+        ++count;
+    }
+    return {{"type", "final"},
+            {"answer", "**Installed skills (" + std::to_string(count) + "):** " + (listing.empty() ? "none" : listing) +
+                           "\n\n" + kUsage}};
+}
+
 json StdioServer::runModelCommand(const std::string& arg) {
     const AgentConfig current = agent_.config();
     json models;
@@ -1217,6 +1236,8 @@ void StdioServer::runQuery(const std::string& query) {
             if (trimmed == "/model" || trimmed.rfind("/model ", 0) == 0) {
                 const size_t at = trimmed.find_first_not_of(' ', 6);
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
+            } else if (trimmed == "/skills" || trimmed.rfind("/skills ", 0) == 0) {
+                terminal = runSkillsCommand(trimmed.substr(7));
             } else {
                 terminal = runTurn(query);
             }

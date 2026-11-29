@@ -51,7 +51,6 @@ func isQuitCommand(query string) bool {
 // Each entry is checked against cpp/agents/gaiacpp/stdio_server.cpp.
 var nativeLacks = map[string]string{
 	"/sessions":         "keep sessions",
-	skillsCommandPrefix: "list or add skills on command",
 	researchCommand:     "write research reports",
 	"/research-report":  "write research reports",
 	imageCommandPrefix:  "use GAIA's image settings",

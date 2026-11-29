@@ -113,6 +113,7 @@ private:
     void runQuery(const std::string& query);
     json runTurn(const std::string& query);
     json runModelCommand(const std::string& arg);
+    json runSkillsCommand(const std::string& args);
     json warmUp();
     json memoryDump();
     json switchableModels();

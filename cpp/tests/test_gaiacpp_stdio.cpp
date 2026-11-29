@@ -2902,3 +2902,18 @@ TEST_F(GaiacppStdio, ClearingTheConversationForgetsWhatWasSaidInIt) {
     EXPECT_NE(fresh[0].sessionId, "tui-test") << "the new conversation is kept under a new id";
 }
 
+
+// /skills is answered by gaiacpp itself: it never reaches the model, and never promises a link install.
+TEST_F(GaiacppStdio, SkillsCommandListsWithoutAModelCall) {
+    start();
+    ask("/skills");
+    const json listed = waitTerminal(1);
+    ASSERT_TRUE(listed.is_object());
+    EXPECT_EQ(listed["type"], "final");
+    EXPECT_NE(listed.value("answer", "").find("**Installed skills (0):** none"), std::string::npos) << listed.dump();
+    ask("/skills add https://example.com/x");
+    const json refused = waitTerminal(2);
+    EXPECT_EQ(refused["type"], "error");
+    EXPECT_NE(refused.value("detail", "").find("isn't available on Fast and light yet"), std::string::npos) << refused.dump();
+    EXPECT_EQ(mock_.requestCount(), 0);
+}
