@@ -2093,9 +2093,11 @@ for (const locale of ['en', 'ar']) {
         await page.waitForFunction(() => '__send' in window);
 
         // Measured in one pass: a row can re-render between two separate calls.
+        // Only slots that are rendered count; one inside a folded part of the page has no box.
         const edges = async () => {
             const boxes = await page.locator('.agent-activity .step-glyph').evaluateAll((glyphs) =>
-                glyphs.map((g) => { const b = g.getBoundingClientRect(); return [b.x, b.width, b.height]; }));
+                glyphs.filter((g) => g.checkVisibility()).map((g) => { const b = g.getBoundingClientRect(); return [b.x, b.width, b.height]; }));
+            expect(boxes.length).toBeGreaterThanOrEqual(2);
             for (const [, width, height] of boxes) expect([width, height]).toEqual([16, 16]);
             return boxes.map(([x, width]) => (locale === 'ar' ? Math.round(x + width) : Math.round(x)));
         };
