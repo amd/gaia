@@ -272,6 +272,23 @@ def test_syslog_rfc5424_and_rfc3164(tmp_path):
     assert any("carry no year" in w for w in res.warnings)
 
 
+def test_a_level_after_the_timestamp_is_a_level_not_a_host(tmp_path):
+    lines = [
+        f"2025-03-04 10:{i:02d}:00 INFO api-svc: request handled" for i in range(40)
+    ]
+    lines[20:20] = [
+        "2025-03-04 10:20:30 FATAL auth-svc: keystore checksum mismatch KX-5531",
+        "2025-03-04 10:20:40 ERROR db-svc: connection reset by peer",
+    ]
+    res, f = _formats(tmp_path, "app.log", lines)
+    by_sev = {t.sev: t for t in res.an.tpls.values()}
+    assert 4 in by_sev and "keystore checksum mismatch" in by_sev[4].key
+    assert 3 in by_sev and "connection reset" in by_sev[3].key
+    assert not {"FATAL", "ERROR", "INFO"} & {
+        h for t in res.an.tpls.values() for h in t.hosts
+    }
+
+
 def test_syslog_year_rolls_over_at_new_year(tmp_path):
     lines = ["Dec 31 23:59:58 h-1 app: tick", "Jan  1 00:00:02 h-1 app: tick"]
     res, f = _formats(tmp_path, "a.log", lines)
