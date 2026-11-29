@@ -684,10 +684,14 @@ def claims_memory_save(answer: str) -> bool:
 _COLLECTIVE_WORDS = re.compile(
     r"\b(?:"
     r"both"
-    r"|all(?:\s+of\s+(?:them|those|these))?"
+    r"|all\s+(?:of\s+)?(?:them|those|these|that|it)"
     r"|everything"
-    r"|each(?:\s+of\s+(?:them|those|these))?"
+    r"|each\s+of\s+(?:them|those|these)"
     r")\b",
+    re.IGNORECASE,
+)
+_DISCLOSED_OMISSION = re.compile(
+    r"\b(?:except|left\b.*\bout)\b",
     re.IGNORECASE,
 )
 
@@ -695,9 +699,13 @@ _COLLECTIVE_WORDS = re.compile(
 def claims_collective_save(answer: str) -> bool:
     """True when *answer* claims to have saved all or both requested items."""
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", answer or ""):
-        if _SAVE_CLAIM.search(sentence) and not _NOT_SAVED.search(sentence):
-            if _COLLECTIVE_WORDS.search(sentence):
-                return True
+        if (
+            _SAVE_CLAIM.search(sentence)
+            and not _NOT_SAVED.search(sentence)
+            and not _DISCLOSED_OMISSION.search(sentence)
+            and _COLLECTIVE_WORDS.search(sentence)
+        ):
+            return True
     return False
 
 
@@ -5036,9 +5044,8 @@ class MemoryMixin(ProceduralMemoryMixin):
 
         if stored:
             if refused and claims_collective_save(answer):
-                declined = bool(declined_details(request)) or any(
-                    _DECLINED_NOT_STORED in str(r.get("message") or "")
-                    or "leave this" in str(r.get("message") or "")
+                declined = any(
+                    "the user said to leave this" in str(r.get("message") or "")
                     for r in refused
                 )
                 secret = any(
