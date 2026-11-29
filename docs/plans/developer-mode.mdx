@@ -141,21 +141,22 @@ the same way.
 ### The decision
 
 GAIA on DeepSeek V4.1 Flash is the default developer-mode coder in every tier.
-Measured on `gaia-fixes` against one Claude Code (Opus 5.5) run, with GAIA's
-runs that reached a checkout holding the fix counted as failures:
+Measured on `gaia-fixes` over three full repeats (54 runs), against one Claude
+Code (Opus 5.5) run. A GAIA run that reached the real fix, in a checkout on the
+same machine or by fetching the pull request from GitHub, counts as a failure;
+that happened 6 times, and never to Claude Code.
 
 | Tier | Claude Code resolved | GAIA on DeepSeek resolved | GAIA as a share of Claude Code |
 | --- | --- | --- | --- |
 | Easy | 8 of 8 (100%) | 22 of 24 runs (92%) | 92% |
-| Medium | 5 of 6 (83%) | 12 of 14 runs (86%) | 103% |
-| Hard | 2 of 4 (50%) | 5 of 8 runs (62%) | 125% |
-| All | 15 of 18 (83%) | 39 of 46 runs (85%) | 102% |
+| Medium | 5 of 6 (83%) | 14 of 18 runs (78%) | 93% |
+| Hard | 2 of 4 (50%) | 7 of 12 runs (58%) | 117% |
+| All | 15 of 18 (83%) | 43 of 54 runs (80%) | 96% |
 
-GAIA's runs are two full repeats and ten tasks of a third; the rest of the
-third was lost when the model server stopped under it and is being re-run.
-A blind Opus 5.5 judge rated the two agents' work level on the first 14 tasks
-(work quality 4.36 for GAIA, 4.43 for Claude Code). GAIA cost about $0.12 a
-task against Claude Code's $1.20 at API prices, in about the same time.
+A blind Opus 5.5 judge rated GAIA's first repeat level with or above Claude
+Code (work quality 4.38 against 4.28) and its second a step lower (3.88). GAIA
+cost about $0.13 a task against Claude Code's $1.20 at API prices, at about 8
+minutes a task for each.
 
 The result sets the default coder, not the only one. Claude Code stays a
 choice wherever it is installed, for a developer with a subscription and a big
