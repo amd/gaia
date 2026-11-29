@@ -402,6 +402,14 @@ def run_gaiacpp(
         "prompt": prompt,
         "answer": run.answer,
         "conversation": conversation,
+        # What the agent said besides tool calls and tokens (status, notices,
+        # errors), so why a run stopped can be read after its folder is gone.
+        "agent_events": [
+            e
+            for e in events
+            if e.get("type") not in ("token", "tool_call", "tool_result")
+            and e.get("message") != "Thinking"
+        ],
     }
     failed = next((e for e in reversed(events) if e.get("type") == "error"), None)
     if timed_out:

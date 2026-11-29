@@ -435,6 +435,9 @@ def test_gaiacpp_is_run_through_its_event_stream_and_the_gateway(tmp_path, monke
     assert (run.answer, run.steps, run.tool_calls) == ("Fixed.", 3, 2)
     assert (run.input_tokens, run.cached_tokens, run.output_tokens) == (900, 600, 40)
     assert not run.error
+    # Kept for reading why a run stopped, under a key that still reads as GAIA's.
+    assert [e["type"] for e in run.transcript["agent_events"]] == ["final"]
+    assert not harness.transcripts.is_claude_code(run.transcript)
 
 
 def test_gaiacpp_tool_calls_read_like_the_python_agents(tmp_path, monkeypatch):
