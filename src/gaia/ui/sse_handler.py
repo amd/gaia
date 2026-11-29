@@ -1359,8 +1359,11 @@ class SSEOutputHandler(OutputHandler):
             }
         )
 
-    def report_draft(self, tool: str, text: str):
-        self._emit({"type": "draft", "tool": tool, "text": text})
+    def report_draft(self, tool: str, text: str, target: str = ""):
+        event = {"type": "draft", "tool": tool, "text": text}
+        if target:
+            event["target"] = target
+        self._emit(event)
 
     # === Structured-render map (#2109) ===
 

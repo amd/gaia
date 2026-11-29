@@ -561,3 +561,52 @@ def test_index_document_path_arg_is_mapped_to_file_path():
         "index_document",
         python_call,
     )
+
+
+class TestDocumentDrafts:
+    """The document pane fills from a ``file_write`` while gaiacpp's model writes it."""
+
+    def test_a_file_being_written_reaches_the_ui_as_the_flagships_draft(self):
+        events = _relay(
+            {
+                "type": "draft",
+                "tool": "file_write",
+                "text": "# Plan\n\nFir",
+                "target": "/home/me/plan.md",
+            }
+        ).events
+
+        assert events == [
+            {
+                "type": "draft",
+                "tool": "write_file",
+                "text": "# Plan\n\nFir",
+                "target": "/home/me/plan.md",
+            }
+        ]
+
+    def test_a_draft_with_no_file_yet_carries_no_target(self):
+        [draft] = _relay(
+            {"type": "draft", "tool": "file_write", "text": "# Plan"}
+        ).events
+
+        assert draft == {"type": "draft", "tool": "write_file", "text": "# Plan"}
+
+    def test_the_draft_and_the_call_that_follows_name_the_same_tool(self):
+        handler = _relay(
+            {
+                "type": "draft",
+                "tool": "file_write",
+                "text": "# Plan",
+                "target": "/home/me/plan.md",
+            },
+            {
+                "type": "tool_call",
+                "tool": "file_write",
+                "args": {"path": "/home/me/plan.md", "content": "# Plan\n"},
+            },
+        )
+
+        draft, start, args = handler.events[:3]
+        assert draft["tool"] == start["tool"] == args["tool"] == "write_file"
+        assert args["args"]["file_path"] == draft["target"]
