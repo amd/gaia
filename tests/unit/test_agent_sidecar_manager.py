@@ -1042,8 +1042,12 @@ def test_a_dev_caller_reattaches_to_a_running_gaiacpp(monkeypatch, tmp_path):
     binary = tmp_path / fetch.native_flagship_executable_name()
     binary.write_bytes(b"not a real program")
     monkeypatch.setattr(fetch, "chosen_flagship", lambda: fetch.NATIVE_FLAGSHIP)
-    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: binary)
-    monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
+    monkeypatch.setattr(
+        fetch, "verified_native_flagship", lambda name="gaiacpp": binary
+    )
+    monkeypatch.setattr(
+        fetch, "native_flagship_version", lambda b, name="gaiacpp": "0.1.0"
+    )
     m, captured = _install_fake_spawn(monkeypatch, tmp_path)  # caller env is "dev"
     reg = _registry_around(m)
     checkout = str(m.spec.dev_src_dir)

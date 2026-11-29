@@ -117,7 +117,9 @@ AGENT_ID = "gaia"
 #: 2.32 added ``/query``'s one-shot ``time_limit``, ``disallowed_tools``,
 #: ``no_web``, ``no_skills``, ``skip_permissions`` and ``full_access`` (the
 #: ``gaia -p`` flags), and ``final.time_limit_reached`` / ``withheld_tools``.
-API_VERSION = "2.32"
+#: 2.33 added ``GET /v1/gaia/activity``: the answers running now, so another
+#: app can tell before it restarts the sidecar.
+API_VERSION = "2.33"
 
 #: ``/query`` fields that apply to one run only, so a request with a
 #: ``session_id`` may not carry them: they must never outlive that run.
@@ -784,7 +786,17 @@ class _RunRegistry:
         #: run_ids whose run has already ended, and the reason ``cancel`` does
         #: not tombstone them. Each keeps the documents a cancel left unloaded.
         self._finished: Dict[str, Optional[int]] = {}
+        #: Requests accepted whose run is not registered yet (agent being built).
+        self._starting = 0
         self._lock = threading.Lock()
+
+    def setup_started(self) -> None:
+        with self._lock:
+            self._starting += 1
+
+    def setup_ended(self) -> None:
+        with self._lock:
+            self._starting -= 1
 
     def add(self, run: _QueryRun) -> bool:
         """Register an in-flight run; returns whether it arrives pre-cancelled.
@@ -840,6 +852,11 @@ class _RunRegistry:
             if run is not None:
                 return run.documents_left()
             return self._finished.get(run_id)
+
+    def active(self) -> int:
+        """How many runs are in flight now, those still being set up included."""
+        with self._lock:
+            return len(self._runs) + self._starting
 
     def remove(self, run_id: str) -> None:
         """Retire a finished run, remembering the id so a late cancel knows it
@@ -1639,6 +1656,12 @@ async def debug_turns(limit: int = 20) -> Dict[str, Any]:
     return {"turns": list(RECENT_TURNS)[-limit:]}
 
 
+@router.get("/activity")
+async def activity() -> Dict[str, int]:
+    """The answers running now, from any app, so a restart can wait for them."""
+    return {"active_runs": _registry.active()}
+
+
 @router.get("/skills")
 async def skills() -> Dict[str, Any]:
     """The skills this agent can load, for the Agent UI's Skills settings.
@@ -2023,8 +2046,19 @@ async def query(request: QueryRequest):
     #: the live run it collided with.
     registered = False
 
+    # Counted by /activity from here: building the agent can take seconds.
+    _registry.setup_started()
+    setup_counted = True
+
+    def _setup_over() -> None:
+        nonlocal setup_counted
+        if setup_counted:
+            setup_counted = False
+            _registry.setup_ended()
+
     def _unwind_setup() -> None:
         """Undo the setup done so far, on a path that never reaches the loop."""
+        _setup_over()
         if registered:
             _registry.remove(request.run_id)
         if session is not None:
@@ -2232,6 +2266,7 @@ async def query(request: QueryRequest):
         run.withheld = withheld
         precancelled = _registry.add(run)
         registered = True
+        _setup_over()
         if session is not None:
             session.active_cancel = run.cancel_event
         agent._cancel_event = run.cancel_event
@@ -2258,6 +2293,10 @@ async def query(request: QueryRequest):
     except Exception as exc:
         _unwind_setup()
         raise _start_failure(exc, _wording_surface(request)) from exc
+    except BaseException:
+        # A cancelled request: only the count is settled here.
+        _setup_over()
+        raise
 
     def _process() -> None:
         if request.documents is not None:

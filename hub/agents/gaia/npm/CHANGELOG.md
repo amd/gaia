@@ -14,6 +14,10 @@ GAIA; finished work is no longer reported as untested, unsaved or unsourced; a
 conversation can't read another's documents; and the agent can turn a document
 into audio and drive the GAIA desktop browser pane.
 
+- **Another app can see whether the sidecar is mid-answer (contract 2.33).**
+  `GET /v1/gaia/activity` returns `{ "active_runs": n }`, counting every
+  caller's runs, so an app switching the agent program waits for answers in
+  progress instead of cutting them off by restarting the sidecar.
 - **`gaia -p` flags work on an installed GAIA (contract 2.32).** There the
   turn runs on this sidecar, which had no way to take a time limit, a tool
   restriction or a permission override, so `gaia -p` refused them and a
