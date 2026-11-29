@@ -129,8 +129,9 @@ describe('StartedChats', () => {
 describe('how many started chats fit the row', () => {
     it('gives each one room to be told apart, and always shows at least one', () => {
         expect(startedThatFit(1140)).toBe(4);
-        expect(startedThatFit(800)).toBe(3);
-        expect(startedThatFit(640)).toBe(2);
+        expect(startedThatFit(920)).toBe(3);
+        expect(startedThatFit(730)).toBe(2);
+        expect(startedThatFit(640)).toBe(1);
         expect(startedThatFit(300)).toBe(1);
         // Not measured yet (no layout): the usual four.
         expect(startedThatFit(0)).toBe(4);

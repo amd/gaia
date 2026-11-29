@@ -443,6 +443,10 @@ def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str
     if audio is not None:
         return audio
 
+    if name == "wait_for_sessions":
+        # Its one argument is a time limit in seconds: a bare "300" says nothing.
+        return _NARRATION_OVERRIDES[name]
+
     if is_private_memory_write(name, args):
         detail = None
     else:

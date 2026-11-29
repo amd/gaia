@@ -16,7 +16,7 @@ import type { Session } from '../types';
 /** Started chats shown before "+N more". */
 export const SHOWN_STARTED = 4;
 /** The least room a chat's button needs for its title to tell it from the others. */
-export const STARTED_CHAT_MIN_PX = 150;
+export const STARTED_CHAT_MIN_PX = 190;
 // The label, "+N more" and the header's own buttons beside the row.
 const STARTED_ROW_FIXED_PX = 340;
 
