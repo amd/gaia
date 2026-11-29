@@ -57,6 +57,13 @@ code_index dependencies missing. Install with: pip install -e '.[rag]'
 
 ## Using it from the flagship agent
 
+<Note>
+  This applies until coding is handed to GAIA's coding agent, `gaiacode`. From then the
+  flagship no longer registers these tools; the SDK, the mixin and
+  `gaia mcp code-index` are unchanged. See
+  [Coding moves to gaiacode](/reference/harnesses#coding-moves-to-gaiacode).
+</Note>
+
 The [`coding` skill](https://github.com/amd/gaia/blob/main/hub/skills/coding/SKILL.md) is what puts the code index in front of the flagship GAIA agent — it lists `search_code_index` among the tools a coding task needs, and directs the agent to run `index_codebase` once per repo before relying on semantic search. Ask the agent to work on a codebase and it calls these tools autonomously:
 
 | Tool | Description |

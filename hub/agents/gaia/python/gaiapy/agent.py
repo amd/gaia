@@ -75,6 +75,8 @@ from gaiapy.research import (
 )
 
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest
+from gaia.agents.base.claims import absence_claim, read_claims
+from gaia.agents.base.grounding import UNREAD_NOTE_OPENER
 from gaia.agents.base.history import context_window
 from gaia.agents.base.project_map import ProjectMapMixin, is_code_repository
 from gaia.agents.base.skill_catalog import catalog_env_override
@@ -109,6 +111,12 @@ from gaia.agents.tools.skill_library_tools import (
 )
 from gaia.config import GaiaConfig
 from gaia.connectors.providers.base import ConnectorRequirement
+from gaia.harnesses import (
+    CODING_HARNESS,
+    coding_agent_offered,
+    coding_handed_off,
+    harness,
+)
 from gaia.llm.hybrid import (
     HybridModelError,
     HybridRouter,
@@ -143,6 +151,74 @@ You are working in the code repository at the current directory. Work like a car
 - When you change code: find the root cause and fix it for every input it affects, not only the reported example; look for the same bug at other call sites; key the fix on the real condition, not a heuristic stand-in for it (keyword matching, special-casing one path or value). Keep the change focused, match the surrounding style, add or update tests for the behaviour, and run only the tests that cover what you changed (one file or test, not the whole suite) before you say it works. Say exactly what you ran and its result. When you only read, review or write prose, do not run tests unless one specific claim needs it.
 - Output: produce exactly the format the task asks for, written to the file it names. Lead with the finding or verdict; no preamble, no thanks, no restating the task.
 - Before you finish, re-read the task's requirements and the project's writing rules and check your draft against each one: right format, required sections present, length within limits, nothing the rules forbid. Fix what fails, then deliver."""
+
+#: The bundled skill for work on a codebase; the coding agent's once handed off.
+CODING_SKILL = "coding"
+
+#: Work that belongs to the coding agent, and what stays here.
+_CODING_HANDOFF = """**CODING WORK**
+{coding} is GAIA's coding agent. You are the general assistant: you have no code search and are not set up for work on a software project. When the user asks for that (fix a bug or add a feature in a codebase, refactor, review or explain a repository, make a test suite pass), do not start it and do not open the project's files. Say in two or three sentences that {coding} is GAIA's coding agent, and {how}
+A small self-contained job is still yours: one script, one config file, a snippet in the chat, a calculation in Python. Do it with your own tools and do not mention {coding}."""
+
+#: A hand-off is two or three sentences; a longer answer is doing something else.
+_HANDOFF_REPLY_MAX_CHARS = 800
+
+#: How the user reaches the coding agent, by the front-end this agent serves.
+#: ``{label}`` is the name the apps list it under.
+_CODING_SWITCH = {
+    "agent_ui": (
+        "that they can switch to it under Settings > Agent & model, where it "
+        'is listed as "{label}". Do not suggest a command.'
+    ),
+    "tui": (
+        "that they can switch to it by typing /agent {coding}. "
+        "Do not suggest a shell command."
+    ),
+}
+#: Callers that name no front-end (the terminal UI's own agent) and a headless
+#: run, which always uses this agent: both apps' controls.
+_CODING_SWITCH_UNKNOWN = (
+    "that they can switch to it by typing /agent {coding} in the GAIA terminal "
+    "app, or under Settings > Agent & model in the GAIA desktop app, where it "
+    'is listed as "{label}". Do not suggest a shell command.'
+)
+
+
+#: Added to the repository rules while the coding agent can be chosen but this
+#: agent still codes: say it exists when it helps, and never push it.
+_CODING_AGENT_NOTE = (
+    "- GAIA also has a coding agent, {coding} ({status}), built for work on a "
+    "code project. Do the work the user asked for yourself. Mention {coding} "
+    "only if the user asks which agent to use for coding, or once when a "
+    "coding task is beyond what you could finish: say {how}"
+)
+
+
+def _coding_switch(surface: Optional[str]) -> Tuple[Any, str]:
+    coding = harness(CODING_HARNESS)
+    how = _CODING_SWITCH.get(surface or "", _CODING_SWITCH_UNKNOWN)
+    return coding, how.format(coding=coding.name, label=coding.label)
+
+
+def coding_handoff_prompt(surface: Optional[str]) -> str:
+    """What the flagship tells a user who asks for project coding, on *surface*."""
+    coding, how = _coding_switch(surface)
+    return _CODING_HANDOFF.format(coding=coding.name, how=how)
+
+
+def coding_agent_note(surface: Optional[str]) -> str:
+    """The one line on the coding agent, while this agent still codes."""
+    coding, how = _coding_switch(surface)
+    return _CODING_AGENT_NOTE.format(coding=coding.name, status=coding.status, how=how)
+
+
+def host_excluded_skills(developer_mode: bool = False) -> Tuple[str, ...]:
+    """Bundled skills this host leaves out of every listing and catalogue."""
+    excluded: Tuple[str, ...] = () if developer_mode else (ENGINEERING_SKILL,)
+    if coding_handed_off():
+        excluded += (CODING_SKILL,)
+    return excluded
+
 
 #: This file's parent folders in a source checkout, nearest first.
 _CHECKOUT_LAYOUT = ("gaiapy", "python", "gaia", "agents", "hub")
@@ -603,7 +679,7 @@ class GaiaAgent(
         if getattr(self, "_skill_manager", None) is None:
             from gaia.skills import SkillManager
 
-            excluded = () if self.config.developer_mode else (ENGINEERING_SKILL,)
+            excluded = host_excluded_skills(self.config.developer_mode)
             if not self._browser_pane_attached:
                 excluded += (BROWSER_PANE_SKILL,)
             # The project's .claude/skills join the catalogue, as in Claude Code.
@@ -627,12 +703,50 @@ class GaiaAgent(
         source (the dev sidecar's cwd) and folders outside GAIA_ALLOWED_PATHS.
         Byte-stable for the session (prompt cache).
         """
+        if coding_handed_off():
+            return ""
         # Fast mode is the conversational path with no tools to work a repo with.
         if self.config.fast or not self._project_map_root():
             return ""
         if not self._full_project_context():
             return ""
+        if coding_agent_offered():
+            surface = getattr(self.config, "surface", None)
+            return f"{REPOSITORY_WORK_PROMPT}\n{coding_agent_note(surface)}"
         return REPOSITORY_WORK_PROMPT
+
+    def get_coding_handoff_system_prompt(self) -> str:
+        """Who does coding work, once it is handed to the coding agent.
+
+        Empty until then, and in fast mode, which has no tools to hand off.
+        Byte-stable for the session (prompt cache).
+        """
+        if not coding_handed_off() or self.config.fast:
+            return ""
+        if not self._profile_registers_tools():
+            return ""
+        return coding_handoff_prompt(getattr(self.config, "surface", None))
+
+    def _answer_declines_the_work(self, answer: Optional[str]) -> bool:
+        """A hand-off reply: short, names the coding agent, claims nothing about files.
+
+        Only while coding is handed off and before any tool ran. An answer that
+        says it read something, or that something is missing, is held to the
+        read checks like any other.
+        """
+        if not coding_handed_off() or getattr(self, "_turn_tool_executions", None):
+            return False
+        text = answer or ""
+        if CODING_HARNESS not in text or len(text) > _HANDOFF_REPLY_MAX_CHARS:
+            return False
+        return not read_claims(text) and absence_claim(text) is None
+
+    def _grounding_findings(self, answer, query, history) -> list:
+        """A hand-off reply names files it was told not to open; that is no gap."""
+        findings = super()._grounding_findings(answer, query, history)
+        if findings and self._answer_declines_the_work(answer):
+            return [f for f in findings if not f.note.startswith(UNREAD_NOTE_OPENER)]
+        return findings
 
     @property
     def _always_on_skill_names(self):
@@ -778,28 +892,34 @@ class GaiaAgent(
             # loaded skill that does not fit. It only ever stages one — activating
             # it is the user's own step through `gaia skill deltas --approve`.
             self.register_skill_learning_tools()
-            # The project map's root when there is one, so "is the index built?"
-            # and "index it" both mean the repository the task is about. Falling
-            # back to allowed_paths for the same reason that field rejects cwd: the
-            # daemon launches this sidecar with cwd = the package directory, so cwd
-            # would sandbox code search to the agent's own source tree.
-            allowed = getattr(self.config, "allowed_paths", None)
-            if allowed is None:
-                allowed = [str(Path.home())]
-            # Through the mixin, so both read the one cached resolution and can
-            # never end up describing two different trees.
-            index_root = self._project_map_root() or _code_search_start(allowed)
-            # The project root is where code search STARTS; allowed_paths is how far
-            # it may reach. Passing one value for both locked a session that began
-            # inside a repo to that repo (#3544).
-            self._init_code_index_state(repo_path=index_root, ceiling_paths=allowed)
-            self.register_code_index_tools()
+            # Code search belongs to the coding agent once coding is handed to it.
+            if not coding_handed_off():
+                self._register_code_search()
             self.register_email_tools()
         super()._register_tools()
         if engineering_tools:
             # Keep developer closures out of the process-global registry even
             # transiently: another WebUI agent may be constructing concurrently.
             self._instance_tools = {**self._tools_registry, **engineering_tools}
+
+    def _register_code_search(self) -> None:
+        """Register the code-index tools, scoped to the project and allowed_paths."""
+        # The project map's root when there is one, so "is the index built?"
+        # and "index it" both mean the repository the task is about. Falling
+        # back to allowed_paths for the same reason that field rejects cwd: the
+        # daemon launches this sidecar with cwd = the package directory, so cwd
+        # would sandbox code search to the agent's own source tree.
+        allowed = getattr(self.config, "allowed_paths", None)
+        if allowed is None:
+            allowed = [str(Path.home())]
+        # Through the mixin, so both read the one cached resolution and can
+        # never end up describing two different trees.
+        index_root = self._project_map_root() or _code_search_start(allowed)
+        # The project root is where code search STARTS; allowed_paths is how far
+        # it may reach. Passing one value for both locked a session that began
+        # inside a repo to that repo (#3544).
+        self._init_code_index_state(repo_path=index_root, ceiling_paths=allowed)
+        self.register_code_index_tools()
 
     def _profile_registers_tools(self) -> bool:
         """False on a profile whose spec registers no tool groups (#4103).
@@ -820,6 +940,8 @@ class GaiaAgent(
         though the project map tells the model which commands it accepts.
         """
         tools = set(ENGINEERING_TOOL_NAMES) if self.config.developer_mode else set()
+        if coding_handed_off():
+            return frozenset(tools)
         root = self._project_map_root()
         if root and is_code_repository(root):
             tools.add("run_shell_command")

@@ -1646,7 +1646,7 @@ async def skills() -> Dict[str, Any]:
     The bundled skills live inside the frozen binary, so a UI that does not
     have the agent package installed beside it can only list them from here.
     """
-    from gaiapy.agent import ENGINEERING_SKILL, GaiaAgent
+    from gaiapy.agent import GaiaAgent, host_excluded_skills
 
     from gaia.skills.errors import SkillError
     from gaia.skills.listing import skills_listing_for_agent
@@ -1654,7 +1654,7 @@ async def skills() -> Dict[str, Any]:
     try:
         # Off the event loop: discovery reads every skill folder.
         return await asyncio.to_thread(
-            skills_listing_for_agent, GaiaAgent, (ENGINEERING_SKILL,)
+            skills_listing_for_agent, GaiaAgent, host_excluded_skills()
         )
     except SkillError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc

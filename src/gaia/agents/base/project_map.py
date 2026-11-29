@@ -1249,10 +1249,11 @@ class ProjectMapMixin:
             return
         if not pm.is_repository or not self._auto_index_enabled():
             return
-        if self._code_index_is_built() is not False:
-            return
+        # Tool first: an agent without code search has no index state to read.
         index_tool = self._tool_names().get("index_codebase")
         if index_tool is None:
+            return
+        if self._code_index_is_built() is not False:
             return
 
         self._project_map_index_state = _RUNNING

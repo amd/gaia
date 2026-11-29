@@ -102,6 +102,12 @@ It answers **200** when ready and **503** when not, with a `hint` naming the fix
 
 ## Tool surface
 
+<Note>
+  The code-search tools and the `coding` skill described on this page are here
+  until coding is handed to GAIA's coding agent, `gaiacode`. See
+  [Coding moves to gaiacode](/reference/harnesses#coding-moves-to-gaiacode).
+</Note>
+
 On a larger model the default construction registers **106 tools** — the 70 of the Chat agent's `full` profile, `search_tools`, plus 8 skill-library tools, 8 live-browser tools, 8 read-only email tools, 4 code-search tools, 3 image-generation tools, 3 audio-generation tools, and `remember_skill_lesson`. Some register conditionally: `search_documentation` needs `npx` on your PATH, and the browser tools need the `browser` extra (`pip install "amd-gaia[browser]"`). A chat open in GAIA desktop also gets the bundled `browser-pane` skill, whose nine tools join the list only once it loads. Grouped by what they're for:
 
 | Area | Tools |
