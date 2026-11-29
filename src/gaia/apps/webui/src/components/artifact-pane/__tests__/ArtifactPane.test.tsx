@@ -5,9 +5,9 @@
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ArtifactPane, AUTOSAVE_MS, BUSY_RETRY_MS } from '../ArtifactPane';
+import { ArtifactPane, AUTOSAVE_MS } from '../ArtifactPane';
 import { DocumentCards } from '../DocumentCards';
-import { followDocumentEvent, leaveDocumentTurn, settleDocumentTurn, useArtifactStore } from '../../../stores/artifactStore';
+import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn, useArtifactStore } from '../../../stores/artifactStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { useSessionPanelStore } from '../../../stores/sessionPanelStore';
 import * as documents from '../../../services/artifactApi';
@@ -91,6 +91,8 @@ describe('ArtifactPane', () => {
         await openPlan();
         vi.useFakeTimers();
         await edit('# Plan\n\nMine.\n');
+        // The same line changed on disk.
+        read.mockResolvedValue(content({ content: '# Plan\n\nGAIA rewrote this.\n', version: 'v9' }));
         act(() => push({ type: 'changed', version: 'v9', size: 30 }));
         await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 3); });
         expect(save).not.toHaveBeenCalled();
@@ -105,8 +107,8 @@ describe('ArtifactPane', () => {
     it('drops the edit for the file on disk when the user takes the new version', async () => {
         await openPlan();
         await edit('# Plan\n\nMine.\n');
-        act(() => push({ type: 'changed', version: 'v9', size: 30 }));
         read.mockResolvedValue(content({ content: '# Plan\n\nTheirs.\n', version: 'v9' }));
+        act(() => push({ type: 'changed', version: 'v9', size: 30 }));
         fireEvent.click(await screen.findByRole('button', { name: 'Use the new version' }));
         await waitFor(() => expect((screen.getByRole('textbox', { name: 'Edit plan.md' }) as HTMLTextAreaElement).value).toBe('# Plan\n\nTheirs.\n'));
         expect(save).not.toHaveBeenCalled();
@@ -123,17 +125,23 @@ describe('ArtifactPane', () => {
         expect(save).toHaveBeenLastCalledWith(CHAT, PLAN, '# Plan\n\nMine.\n', 'v7');
     });
 
-    it('holds an edit while GAIA is working and saves it when the reply ends', async () => {
+    it('saves an edit while GAIA is working: the document is shared', async () => {
+        await openPlan();
+        vi.useFakeTimers();
+        act(() => useChatStore.setState({ isStreaming: true }));
+        await edit('# Plan\n\nMine.\n');
+        expect((screen.getByRole('textbox', { name: 'Edit plan.md' }) as HTMLTextAreaElement).readOnly).toBe(false);
+        await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10); });
+        expect(save).toHaveBeenCalledWith(CHAT, PLAN, '# Plan\n\nMine.\n', 'v1');
+        expect(screen.getByText('Saved')).toBeTruthy();
+    });
+
+    it('saves what was typed the moment a message is sent, so GAIA starts from it', async () => {
         await openPlan();
         vi.useFakeTimers();
         await edit('# Plan\n\nMine.\n');
-        act(() => useChatStore.setState({ isStreaming: true }));
-        await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 3); });
         expect(save).not.toHaveBeenCalled();
-        expect(screen.getByText(/Editing is paused while GAIA is working/)).toBeTruthy();
-        expect((screen.getByRole('textbox', { name: 'Edit plan.md' }) as HTMLTextAreaElement).readOnly).toBe(true);
-        act(() => useChatStore.setState({ isStreaming: false }));
-        await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10); });
+        act(() => beginDocumentTurn(CHAT));
         expect(save).toHaveBeenCalledWith(CHAT, PLAN, '# Plan\n\nMine.\n', 'v1');
     });
 
@@ -208,17 +216,42 @@ describe('ArtifactPane: an edit and a change to the file never overwrite each ot
     const editor = () => screen.getByRole('textbox', { name: 'Edit plan.md' }) as HTMLTextAreaElement;
     const bumpRefresh = () => act(() => useArtifactStore.setState((s) => ({ refresh: s.refresh + 1 })));
 
-    it('asks, instead of saving over it, when GAIA rewrote the file under unsaved text during a turn', async () => {
+    it('keeps both when GAIA and the user changed different lines, and saves the result', async () => {
+        read.mockResolvedValue(content({ content: '# Plan\n\nSaturday.\n\nSunday.\n', version: 'v1' }));
+        await openPlan();
+        vi.useFakeTimers();
+        await edit('# Plan\n\nSaturday, early.\n\nSunday.\n');
+        const box = editor();
+        box.setSelectionRange(24, 24);
+        // GAIA's tool adds a section at the end while the user is still typing.
+        read.mockResolvedValue(content({ content: '# Plan\n\nSaturday.\n\nSunday.\n\nMonday.\n', version: 'v9' }));
+        bumpRefresh();
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(editor().value).toBe('# Plan\n\nSaturday, early.\n\nSunday.\n\nMonday.\n');
+        expect(editor().selectionStart).toBe(24);
+        expect(screen.getByText('Merged with the newer version')).toBeTruthy();
+        await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10); });
+        expect(save).toHaveBeenCalledWith(CHAT, PLAN, '# Plan\n\nSaturday, early.\n\nSunday.\n\nMonday.\n', 'v9');
+    });
+
+    it('moves the caret with the text when GAIA adds lines above it', async () => {
+        read.mockResolvedValue(content({ content: '# Plan\n\nSunday.\n', version: 'v1' }));
+        await openPlan();
+        await edit('# Plan\n\nSunday, late.\n');
+        editor().setSelectionRange(21, 21);
+        read.mockResolvedValue(content({ content: '# Plan\n\nSaturday.\n\nSunday.\n', version: 'v9' }));
+        act(() => push({ type: 'changed', version: 'v9', size: 30 }));
+        await waitFor(() => expect(editor().value).toBe('# Plan\n\nSaturday.\n\nSunday, late.\n'));
+        expect(editor().value.slice(0, editor().selectionStart)).toBe('# Plan\n\nSaturday.\n\nSunday, late.');
+    });
+
+    it('asks, instead of saving over it, when GAIA rewrote the very lines the user is typing in', async () => {
         await openPlan();
         vi.useFakeTimers();
         await edit('# Plan\n\nMine.\n');
-        // A turn starts before the edit saved, and its tool rewrites the file.
-        act(() => useChatStore.setState({ isStreaming: true }));
         read.mockResolvedValue(content({ content: '# Plan\n\nGAIA rewrote this.\n', version: 'v9' }));
         bumpRefresh();
-        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-        act(() => push({ type: 'changed', version: 'v9', size: 30 }));
-        act(() => useChatStore.setState({ isStreaming: false }));
         await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 3); });
         expect(save).not.toHaveBeenCalled();
         expect(screen.getByRole('alert').textContent).toContain('This file changed on disk while you were editing.');
@@ -250,6 +283,7 @@ describe('ArtifactPane: an edit and a change to the file never overwrite each ot
         await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10); });
         fireEvent.change(editor(), { target: { value: '# Plan\n\nMine, and more.\n' } });
         act(() => push({ type: 'changed', version: 'v-other', size: 40 }));
+        read.mockResolvedValue(content({ content: '# Plan\n\nSomeone else.\n', version: 'v-other' }));
         await act(async () => { land({ path: PLAN, version: 'v2', size: 30, modified: 1 }); await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 3); });
         expect(screen.getByRole('alert').textContent).toContain('This file changed on disk');
         expect(save).toHaveBeenCalledTimes(1);
@@ -281,12 +315,11 @@ describe('ArtifactPane: an edit and a change to the file never overwrite each ot
     });
 
     it('keeps text it could not save when the document is closed, and shows it again on reopening', async () => {
+        save.mockRejectedValueOnce(refusal(423, 'locked'));
         await openPlan();
         await edit('# Plan\n\nMine.\n');
-        act(() => useChatStore.setState({ isStreaming: true }));
-        fireEvent.click(screen.getByRole('button', { name: 'Close document' }));
-        expect(save).not.toHaveBeenCalled();
-        act(() => useChatStore.setState({ isStreaming: false }));
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Close document' })); });
+        expect(save).toHaveBeenCalledTimes(1);
         act(() => useArtifactStore.getState().show(CHAT, PLAN));
         await screen.findByRole('heading', { name: 'Plan' });
         fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
@@ -295,29 +328,14 @@ describe('ArtifactPane: an edit and a change to the file never overwrite each ot
     });
 
     it('asks first when the file changed while unsaved text was off screen', async () => {
+        save.mockRejectedValueOnce(refusal(423, 'locked'));
         await openPlan();
         await edit('# Plan\n\nMine.\n');
-        act(() => useChatStore.setState({ isStreaming: true }));
-        fireEvent.click(screen.getByRole('button', { name: 'Close document' }));
-        act(() => useChatStore.setState({ isStreaming: false }));
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Close document' })); });
         read.mockResolvedValue(content({ content: '# Plan\n\nTheirs.\n', version: 'v9' }));
         act(() => useArtifactStore.getState().show(CHAT, PLAN));
         expect((await screen.findByRole('alert')).textContent).toContain('This file changed on disk');
-        expect(save).not.toHaveBeenCalled();
-    });
-
-    it('says editing is paused and tries again when the backend reports a turn this view did not know of', async () => {
-        save.mockRejectedValueOnce(refusal(409, 'busy'));
-        await openPlan();
-        vi.useFakeTimers();
-        await edit('# Plan\n\nMine.\n');
-        await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10); });
-        expect(screen.getByText(/Editing is paused while GAIA is working/)).toBeTruthy();
         expect(save).toHaveBeenCalledTimes(1);
-        await act(async () => { await vi.advanceTimersByTimeAsync(BUSY_RETRY_MS + 10); });
-        expect(save).toHaveBeenCalledTimes(2);
-        expect(screen.getByText('Saved')).toBeTruthy();
-        expect(screen.queryByText(/Editing is paused/)).toBeNull();
     });
 
     it('goes from the streamed draft to the file without flashing an error', async () => {

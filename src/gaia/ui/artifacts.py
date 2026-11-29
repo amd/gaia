@@ -7,16 +7,24 @@ files are served or saved here: the list comes from what the chat recorded
 (:mod:`gaia.ui.session_outputs`), never from a path the caller names. A save
 names the version it started from and is refused when the file has moved on,
 so the user and the agent never overwrite each other unseen.
+
+The user may save while a turn is running: the document is shared. Such a
+save is noted beside the chat's undo history, because the turn records the
+file as it stands when the turn ends and would otherwise take the user's
+edit for its own.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from gaia.agents.base import file_snapshots
 from gaia.agents.tools.text_files import text_encoding
 from gaia.logger import get_logger
 from gaia.security import protected_directory_of, read_block
@@ -38,6 +46,10 @@ MAX_BYTES = 1_000_000
 
 #: Saving re-encodes the whole file, so only encodings that hold any text.
 _EDITABLE_ENCODINGS = frozenset({"utf-8", "utf-8-sig", "ascii", "us-ascii"})
+
+#: Edits the user saved while a turn was running, kept beside the chat's snapshots.
+USER_EDITS_FILE = "user-edits.json"
+MAX_USER_EDITS = 500
 
 Stamp = Tuple[int, int]
 
@@ -300,6 +312,54 @@ def write_artifact(
         "size": len(data),
         "modified": os.stat(resolved).st_mtime,
     }
+
+
+def _user_edits_path(session_id: str) -> Path:
+    return file_snapshots.snapshots_root() / session_id / USER_EDITS_FILE
+
+
+def _read_user_edits(session_id: str) -> List[Dict[str, str]]:
+    try:
+        raw = _user_edits_path(session_id).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    edits = json.loads(raw)
+    if not isinstance(edits, list):
+        raise ValueError(f"{_user_edits_path(session_id)} is not a list of edits")
+    return edits
+
+
+def note_user_edit(session_id: str, path: str) -> None:
+    """Record that the user saved *path* while a turn was running in the chat."""
+    edits = _read_user_edits(session_id)
+    edits.append(
+        {
+            "path": path,
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+    )
+    write_bytes_atomic(
+        _user_edits_path(session_id),
+        json.dumps(edits[-MAX_USER_EDITS:]).encode("utf-8"),
+    )
+
+
+def user_edits_during(
+    session_id: str, started_at: Optional[str], finished_at: Optional[str]
+) -> List[str]:
+    """Files the user saved between a turn's start and its end, oldest first."""
+    if not started_at:
+        return []
+    start = datetime.fromisoformat(started_at)
+    end = datetime.fromisoformat(finished_at) if finished_at else None
+    paths: List[str] = []
+    for edit in _read_user_edits(session_id):
+        at = datetime.fromisoformat(edit["at"])
+        if at < start or (end is not None and at > end):
+            continue
+        if edit["path"] not in paths:
+            paths.append(edit["path"])
+    return paths
 
 
 def state_of(resolved: Path) -> Dict[str, Any]:

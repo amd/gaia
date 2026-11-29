@@ -1845,12 +1845,15 @@ agent at once, so they take effect on its next step.
     **Response:** `{"path", "version", "size", "modified"}`.
 
     The file is replaced in one step and keeps its line endings, byte-order
-    mark and permissions. **409** with `detail.status`:
+    mark and permissions. **409** with `detail.status` `conflict` when the file
+    is no longer `base_version`; `detail.version` is its version now, so the
+    client can merge or show both and save again against it.
 
-    - `conflict`: the file is no longer `base_version`. `detail.version` is its
-      version now, so the client can show both and save again against it.
-    - `busy`: a turn is running in the chat. A save inside a turn would be
-      recorded as the turn's own change, and undoing the turn would discard it.
+    A save is accepted while a turn is running in the chat: the agent re-reads
+    a file that changed since it last read it, so both edit one document. Such
+    a save is recorded beside the chat's undo history, and undoing that turn
+    then answers **409** `conflict` ("you edited it while GAIA was working")
+    until it is sent with `force`.
 
     **422** `read_only_encoding` / `read_only_hard_link`, **423** `locked`
     (another app holds the file), and the read refusals above.

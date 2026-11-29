@@ -229,23 +229,88 @@ def test_a_save_from_a_stale_version_is_a_conflict_and_changes_nothing(
     assert plan.read_text(encoding="utf-8") == "# Plan\n\nGAIA rewrote this.\n"
 
 
-def test_no_save_while_the_chat_is_running(client, session_id, home):
-    plan = home / "plan.md"
-    _wrote(client, session_id, plan)
-    base = _read(client, session_id, plan).json()["version"]
+def _during_a_turn(client, session_id, call):
+    """Run *call* while the chat's turn lock is held, as it is during a reply."""
     lock = client.app.state.session_locks.setdefault(session_id, asyncio.Lock())
 
     async def held():
         async with lock:
-            return await asyncio.to_thread(
-                _save, client, session_id, plan, "# Mine\n", base
-            )
+            return await asyncio.to_thread(call)
 
-    resp = asyncio.run(held())
+    return asyncio.run(held())
 
-    assert resp.status_code == 409
-    assert resp.json()["detail"]["status"] == "busy"
-    assert plan.read_text(encoding="utf-8").startswith("# Plan")
+
+def test_the_user_can_save_while_gaia_is_working(client, session_id, home):
+    plan = home / "plan.md"
+    _wrote(client, session_id, plan)
+    base = _read(client, session_id, plan).json()["version"]
+
+    resp = _during_a_turn(
+        client, session_id, lambda: _save(client, session_id, plan, "# Mine\n", base)
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert plan.read_text(encoding="utf-8") == "# Mine\n"
+
+
+def test_undo_asks_before_discarding_what_the_user_typed_during_the_turn(
+    client, session_id, home
+):
+    plan = home / "plan.md"
+    plan.write_text("# Plan\n", encoding="utf-8")
+    rec = fs.TurnRecorder(session_id, "t-shared", fs.snapshots_root())
+    rec.capture(plan, "edit_file")
+    plan.write_text("# Plan\n\nGAIA's part.\n", encoding="utf-8")
+    base = _read(client, session_id, plan).json()["version"]
+    saved = _during_a_turn(
+        client,
+        session_id,
+        lambda: _save(
+            client, session_id, plan, "# Plan\n\nGAIA's part.\n\nMine.\n", base
+        ),
+    )
+    assert saved.status_code == 200, saved.text
+    rec.finish()
+    undo_url = f"/api/sessions/{session_id}/changes/t-shared/undo"
+
+    refused = client.post(undo_url, json={})
+
+    assert refused.status_code == 409
+    detail = refused.json()["detail"]
+    assert detail["status"] == "conflict"
+    assert "You edited 1 file(s) while GAIA was working" in detail["message"]
+    assert detail["conflicts"] == [
+        {"path": str(plan), "reason": "you edited it while GAIA was working"}
+    ]
+    assert "Mine." in plan.read_text(encoding="utf-8")
+    assert (
+        client.post(f"/api/sessions/{session_id}/changes/undo", json={}).status_code
+        == 409
+    )
+
+    forced = client.post(undo_url, json={"force": True})
+    assert forced.status_code == 200, forced.text
+    assert plan.read_text(encoding="utf-8") == "# Plan\n"
+
+
+def test_an_edit_outside_a_turn_is_not_held_against_undo(client, session_id, home):
+    plan = home / "plan.md"
+    plan.write_text("# Plan\n", encoding="utf-8")
+    rec = fs.TurnRecorder(session_id, "t-alone", fs.snapshots_root())
+    rec.capture(plan, "edit_file")
+    plan.write_text("# Plan\n\nGAIA's part.\n", encoding="utf-8")
+    rec.finish()
+    other = home / "notes.md"
+    _wrote(client, session_id, other, "# Notes\n")
+    base = _read(client, session_id, other).json()["version"]
+    assert (
+        _save(client, session_id, other, "# Notes\n\nMine.\n", base).status_code == 200
+    )
+
+    undo = client.post(f"/api/sessions/{session_id}/changes/t-alone/undo", json={})
+
+    assert undo.status_code == 200, undo.text
+    assert plan.read_text(encoding="utf-8") == "# Plan\n"
 
 
 def test_no_save_over_mobile_access(client, session_id, home):

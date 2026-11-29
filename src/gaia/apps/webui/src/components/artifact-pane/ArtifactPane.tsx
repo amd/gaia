@@ -8,7 +8,7 @@
  * of the file the user has not seen.
  */
 
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { AlertTriangle, Check, Copy, FileText, FolderOpen, X } from 'lucide-react';
 import {
     clampDocWidth, documentName, dropUnsavedDocument, keepUnsavedDocument, samePath, takeUnsavedDocument, useArtifactStore, useChatDocuments,
@@ -24,6 +24,7 @@ import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useCopyFeedback } from '../../hooks/useCopyFeedback';
 import { requestErrorParam } from '../../utils/requestErrors';
+import { mergeText } from '../../utils/mergeText';
 import { log } from '../../utils/logger';
 import { RenderedContent } from '../MessageBubble';
 import { visibleName } from '../CalendarApproval';
@@ -66,12 +67,10 @@ type Loaded =
 
 type Saving = 'idle' | 'saving' | 'saved' | 'failed';
 
-/** How often a save the backend refused as busy is tried again. */
-export const BUSY_RETRY_MS = 3000;
-
 /** One document: what is on disk, what the user has typed over it, and how the two stand. */
-function useDocument(chat: string, path: string, busy: boolean) {
+function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAreaElement | null>) {
     const refresh = useArtifactStore((s) => s.refresh);
+    const flush = useArtifactStore((s) => s.flush);
     const [loaded, setLoadedState] = useState<Loaded>({ state: 'loading' });
     /** The user's text while it differs from the file's. */
     const [draft, setDraftState] = useState<string | null>(null);
@@ -79,15 +78,15 @@ function useDocument(chat: string, path: string, busy: boolean) {
     const [saveError, setSaveError] = useState<unknown>(null);
     /** The file's version on disk once it has moved past the one being edited. */
     const [conflict, setConflictState] = useState<string | null>(null);
-    /** The backend said a turn is running in the chat, whatever this view believes. */
-    const [refusedBusy, setRefusedBusy] = useState(false);
+    /** The newer version on disk was just folded into what the user is typing. */
+    const [merged, setMerged] = useState(false);
+    /** Where the caret belongs once a merge has changed the text under it. */
+    const caretAfterMerge = useRef<{ start: number; end: number } | null>(null);
 
     // Refs hold what an async callback must read at the time it runs, not when it was made.
     const loadedRef = useRef(loaded);
     const draftRef = useRef(draft);
     const conflictRef = useRef(conflict);
-    const busyRef = useRef(busy);
-    busyRef.current = busy;
     const setLoaded = (next: Loaded) => { loadedRef.current = next; setLoadedState(next); };
     const setDraft = (next: string | null) => { draftRef.current = next; setDraftState(next); };
     const setConflict = (next: string | null) => { conflictRef.current = next; setConflictState(next); };
@@ -105,18 +104,30 @@ function useDocument(chat: string, path: string, busy: boolean) {
             .then((doc) => {
                 if (!current) return;
                 const shown = loadedRef.current;
-                if (!discard && draftRef.current !== null && shown.state === 'ready') {
-                    // The file changed under unsaved text: ask, and keep editing the version the user saw.
-                    if (shown.doc.version !== doc.version) setConflict(doc.version);
+                const mine = draftRef.current;
+                if (!discard && mine !== null && shown.state === 'ready') {
+                    if (shown.doc.version === doc.version) return;
+                    // The file changed under unsaved text. Edits to different lines both stand;
+                    // edits to the same lines are the user's to settle, on the version they saw.
+                    const both = mergeText(shown.doc.content, mine, doc.content);
+                    if (both === null) {
+                        setConflict(doc.version);
+                        return;
+                    }
+                    const editor = editorRef.current;
+                    caretAfterMerge.current = editor ? { start: both.locate(editor.selectionStart), end: both.locate(editor.selectionEnd) } : null;
+                    setLoaded({ state: 'ready', doc });
+                    setDraft(both.text === doc.content ? null : both.text);
+                    setConflict(null);
+                    setMerged(true);
                     return;
                 }
                 setLoaded({ state: 'ready', doc });
-                if (discard || draftRef.current === null) {
+                if (discard || mine === null) {
                     setDraft(null);
                     setConflict(null);
                     setSaving('idle');
                     setSaveError(null);
-                    setRefusedBusy(false);
                 }
             })
             .catch((error) => {
@@ -125,7 +136,7 @@ function useDocument(chat: string, path: string, busy: boolean) {
                 setLoaded({ state: 'failed', error });
             });
         return () => { current = false; };
-    }, [chat, path]);
+    }, [chat, path, editorRef]);
 
     // Open: the file, plus anything typed here earlier that never reached the disk.
     useEffect(() => {
@@ -180,15 +191,12 @@ function useDocument(chat: string, path: string, busy: boolean) {
                 dropUnsavedDocument(chat, path);
                 if (!mounted.current) return;
                 setLoaded({ state: 'ready', doc: { ...cur.doc, content: text, version: saved.version, size: saved.size, modified: saved.modified } });
-                setRefusedBusy(false);
                 // Typing went on while the save was in flight: that text is still unsaved.
-                const typedOn = draftRef.current !== text;
-                if (!typedOn) setDraft(null);
-                // Something other than this save changed the file meanwhile.
-                const other = seenWhileSaving.current !== null && seenWhileSaving.current !== saved.version ? seenWhileSaving.current : null;
-                setConflict(typedOn ? other : null);
+                if (draftRef.current === text) setDraft(null);
+                setConflict(null);
                 setSaving('saved');
-                if (other && !typedOn) load();
+                // Something other than this save changed the file meanwhile.
+                if (seenWhileSaving.current !== null && seenWhileSaving.current !== saved.version) load();
             })
             .catch((error) => {
                 if (!mounted.current) {
@@ -198,10 +206,6 @@ function useDocument(chat: string, path: string, busy: boolean) {
                 const reason = reasonOf(error);
                 if (reason === 'conflict' && error instanceof ApiError && typeof error.body?.version === 'string') {
                     setConflict(error.body.version);
-                    setSaving('idle');
-                } else if (reason === 'busy') {
-                    // A turn is running in the chat; the edit is saved once it stops.
-                    setRefusedBusy(true);
                     setSaving('idle');
                 } else {
                     log.ui.error(`Could not save the document ${path}`, error);
@@ -213,7 +217,7 @@ function useDocument(chat: string, path: string, busy: boolean) {
                 inFlight.current = null;
                 const again = saveAgain.current;
                 saveAgain.current = false;
-                if (again && mounted.current && draftRef.current !== null && conflictRef.current === null && !busyRef.current) save();
+                if (again && mounted.current && draftRef.current !== null && conflictRef.current === null) save();
             });
     }, [chat, path, load]);
 
@@ -238,19 +242,23 @@ function useDocument(chat: string, path: string, busy: boolean) {
                 return;
             }
             if (cur.state === 'ready' && event.version === cur.doc.version) return;
-            if (draftRef.current === null) load();
-            else setConflict(event.version);
+            load();
         });
     }, [chat, path, watched, load]);
 
-    // Autosave: once typing pauses, unless the file moved on or the chat is working.
+    // Autosave: once typing pauses, unless the file moved on in a way the user must settle.
     const doc = loaded.state === 'ready' ? loaded.doc : null;
     const version = doc?.version;
     useEffect(() => {
-        if (draft === null || conflict !== null || busy || version === undefined) return;
-        const timer = setTimeout(() => save(), refusedBusy ? BUSY_RETRY_MS : AUTOSAVE_MS);
+        if (draft === null || conflict !== null || version === undefined) return;
+        const timer = setTimeout(() => save(), AUTOSAVE_MS);
         return () => clearTimeout(timer);
-    }, [draft, conflict, busy, version, refusedBusy, save]);
+    }, [draft, conflict, version, save]);
+
+    // A message was just sent: GAIA should start from what the user typed, not from a second ago.
+    useEffect(() => {
+        if (flush !== 0) save();
+    }, [flush, save]);
 
     // Leaving with unsaved text: save it if that is allowed now, and keep it for the next open either way.
     useEffect(() => () => {
@@ -259,19 +267,19 @@ function useDocument(chat: string, path: string, busy: boolean) {
         const cur = loadedRef.current;
         if (text === null || cur.state !== 'ready') return;
         keepUnsavedDocument(chat, path, { text, base: cur.doc.version });
-        if (!busyRef.current && conflictRef.current === null) save();
+        save();
     }, [chat, path, save]);
 
     return {
         loaded,
         doc,
         draft,
-        setDraft: (text: string) => { setDraft(doc && text === doc.content ? null : text); setSaving('idle'); },
+        setDraft: (text: string) => { setDraft(doc && text === doc.content ? null : text); setSaving('idle'); setMerged(false); },
         saving,
         saveError,
         conflict,
-        /** No save can land right now: a reply is running here, or the backend said one is. */
-        paused: busy || refusedBusy,
+        merged,
+        caretAfterMerge,
         saveNow: () => save(),
         keepMine: () => { if (conflictRef.current) save(conflictRef.current); },
         useTheirs: () => { dropUnsavedDocument(chat, path); load(true); },
@@ -288,6 +296,7 @@ function statusOf(doc: ReturnType<typeof useDocument>, writing: boolean, live: L
     if (doc.conflict) return { key: 'docPane.status.changedOnDisk', tone: 'warn' };
     if (doc.saving === 'failed') return { key: 'docPane.status.notSaved', tone: 'warn' };
     if (doc.saving === 'saving') return { key: 'docPane.status.saving', tone: 'quiet' };
+    if (doc.merged) return { key: 'docPane.status.merged', tone: 'ok' };
     if (doc.draft !== null) return { key: 'docPane.status.unsaved', tone: 'quiet' };
     if (doc.saving === 'saved') return { key: 'docPane.status.saved', tone: 'ok' };
     return null;
@@ -307,9 +316,8 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
         const cur = s.live[chat];
         return cur && samePath(cur.path, path) ? cur : undefined;
     });
-    // A reply is running in the chat on screen, which is this pane's chat.
-    const busy = useChatStore((s) => s.isStreaming);
-    const doc = useDocument(chat, path, busy);
+    const editorRef = useRef<HTMLTextAreaElement>(null);
+    const doc = useDocument(chat, path, editorRef);
     const [view, setView] = useState<View>('preview');
     const [copyState, copy] = useCopyFeedback();
     const [actionError, setActionError] = useState<string | null>(null);
@@ -334,6 +342,15 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
         if (el) stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     };
 
+    // A merge changed the text under the caret: put the caret back where the user was typing.
+    useLayoutEffect(() => {
+        const caret = doc.caretAfterMerge.current;
+        const editor = editorRef.current;
+        if (!caret || !editor) return;
+        doc.caretAfterMerge.current = null;
+        editor.setSelectionRange(caret.start, caret.end);
+    }, [doc.draft, doc.doc?.version, doc.caretAfterMerge]);
+
     // Leave Edit when it stops being possible, so nothing typed is silently dropped.
     useEffect(() => {
         if (view === 'edit' && !editable && doc.draft === null) setView('preview');
@@ -342,7 +359,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
     const onEditorKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
             e.preventDefault();
-            if (!busy && !doc.conflict) doc.saveNow();
+            doc.saveNow();
         } else if (e.key === 'Escape' && !overlay) {
             e.stopPropagation();
             setView('preview');
@@ -401,7 +418,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
                 <div className="dp-notice is-warn" role="alert">
                     <span>{t('docPane.conflict.message')}</span>
                     <span className="dp-notice-actions">
-                        <button type="button" className="btn-secondary dp-notice-btn" onClick={doc.keepMine} disabled={doc.paused}>{t('docPane.conflict.keepMine')}</button>
+                        <button type="button" className="btn-secondary dp-notice-btn" onClick={doc.keepMine}>{t('docPane.conflict.keepMine')}</button>
                         <button type="button" className="btn-secondary dp-notice-btn" onClick={doc.useTheirs}>{t('docPane.conflict.useTheirs')}</button>
                     </span>
                 </div>
@@ -414,7 +431,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
                     </span>
                 </div>
             )}
-            {doc.paused && (view === 'edit' || doc.draft !== null) && !writing && <p className="dp-notice" role="status">{t('docPane.paused')}</p>}
+            {writing && view === 'edit' && <p className="dp-notice" role="status">{t('docPane.paused')}</p>}
             {live?.status === 'stopped' && <p className="dp-notice is-warn" role="status">{t('docPane.stoppedNote')}</p>}
             {doc.loaded.state === 'deleted' && <p className="dp-notice is-warn" role="status">{t('docPane.deletedNote')}</p>}
             {readOnlyReason && view === 'preview' && <p className="dp-notice" role="status">{t(`docPane.readOnly.${readOnlyReason}`)}</p>}
@@ -433,15 +450,16 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
                     <p className="dp-empty" role="status">{t('docPane.loading')}</p>
                 ) : view === 'edit' && !writing ? (
                     <textarea
+                        ref={editorRef}
                         className="dp-editor"
                         dir="auto"
                         spellCheck={false}
                         value={shown}
-                        readOnly={busy || !editable}
+                        readOnly={!editable}
                         data-claims-escape=""
                         aria-label={t('docPane.editorLabel', { name })}
                         onChange={(e) => doc.setDraft(e.target.value)}
-                        onBlur={(e) => { if (doc.draft !== null && !busy && !doc.conflict && !e.currentTarget.closest('.document-pane')?.contains(e.relatedTarget)) doc.saveNow(); }}
+                        onBlur={(e) => { if (doc.draft !== null && !doc.conflict && !e.currentTarget.closest('.document-pane')?.contains(e.relatedTarget)) doc.saveNow(); }}
                         onKeyDown={onEditorKey}
                     />
                 ) : shown.trim() === '' ? (

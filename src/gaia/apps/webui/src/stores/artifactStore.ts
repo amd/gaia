@@ -131,6 +131,8 @@ interface ArtifactState {
     turn: Record<string, TurnDocument[] | undefined>;
     /** Bumped when a chat's documents may have changed on disk without a watcher seeing it. */
     refresh: number;
+    /** Bumped when unsaved text should reach the disk now: a message was just sent. */
+    flush: number;
     /** Show *path* in the chat's pane because the user asked. */
     show: (chat: string, path: string) => void;
     /** Show *path* because GAIA is writing it; honours every reason not to. */
@@ -187,6 +189,7 @@ export const useArtifactStore = create<ArtifactState>((set, get) => {
         live: {},
         turn: {},
         refresh: 0,
+        flush: 0,
         show: (chat, path) => {
             if (narrowWindow()) {
                 save(chat, withTab(chat, path, true));
@@ -251,7 +254,7 @@ export const useArtifactStore = create<ArtifactState>((set, get) => {
         },
         reload: () => {
             unsaved.clear();
-            set({ ...loadPersisted(), overlayOpen: false, live: {}, turn: {}, refresh: 0 });
+            set({ ...loadPersisted(), overlayOpen: false, live: {}, turn: {}, refresh: 0, flush: 0 });
         },
     };
 });
@@ -338,10 +341,13 @@ export function followDocumentEvent(chat: string, event: StreamEvent, replay = f
     return false;
 }
 
-/** A turn began: the last one's unfinished draft and cards are history. */
+/**
+ * A turn began: the last one's unfinished draft and cards are history, and
+ * what the user typed in the pane is saved so GAIA starts from it.
+ */
 export function beginDocumentTurn(chat: string): void {
     lastTool[chat] = undefined;
-    useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: undefined }, turn: { ...s.turn, [chat]: undefined } }));
+    useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: undefined }, turn: { ...s.turn, [chat]: undefined }, flush: s.flush + 1 }));
 }
 
 /** Text typed in the pane that has not reached the disk, kept while its document is off screen. */

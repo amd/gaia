@@ -7952,7 +7952,8 @@ for (const locale of ['ar', 'en'] as const) {
 
     test(`an edit in the document pane saves itself, and a change on disk asks first (${locale})`, async ({ page }) => {
         let doc!: Awaited<ReturnType<typeof withDocument>>;
-        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { doc = await withDocument(p); });
+        // The change on disk rewrites the lines the user is typing in, so it can't be merged.
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { doc = await withDocument(p, { changedText: '# Action items from Aug 28\n\nGAIA rewrote this file.\n' }); });
         await page.locator('.doc-card').click();
         const pane = page.locator('.document-pane.is-docked');
         await pane.getByRole('button', { name: words.edit }).click();

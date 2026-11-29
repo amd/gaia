@@ -89,6 +89,11 @@ async def _run(call, *args) -> Any:
         return await asyncio.to_thread(call, *args)
     except artifacts.ArtifactError as e:
         raise _refusal(e.status, e.code, e.detail, **e.extra) from e
+    except (OSError, ValueError) as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not record this edit for Undo: {e}",
+        ) from e
     except file_snapshots.SnapshotError as e:
         raise HTTPException(
             status_code=500,
@@ -124,25 +129,26 @@ async def save_artifact(
     request: Request,
     db: ChatDatabase = Depends(get_db),
 ):
-    """Save the user's edit; 409 with the current version when the file moved on."""
+    """Save the user's edit; 409 with the current version when the file moved on.
+
+    Allowed while a turn is running: the agent re-reads a file that changed
+    since it last read it, so both work on one document.
+    """
     _require_session(db, session_id)
-    lock = request.app.state.session_locks.setdefault(session_id, asyncio.Lock())
-    if lock.locked() or run_manager.is_running(session_id):
-        # A save inside a running turn would be recorded as the turn's own
-        # change, and undoing the turn would then discard it unasked.
-        raise _refusal(
-            409, "busy", "GAIA is still working in this chat. Save once it finishes."
-        )
-    # Held so a turn or an Undo cannot start halfway through the save.
-    async with lock:
-        return await _run(
-            artifacts.write_artifact,
-            db,
-            session_id,
-            body.path,
-            body.content,
-            body.base_version,
-        )
+    saved = await _run(
+        artifacts.write_artifact,
+        db,
+        session_id,
+        body.path,
+        body.content,
+        body.base_version,
+    )
+    lock = request.app.state.session_locks.get(session_id)
+    if (lock is not None and lock.locked()) or run_manager.is_running(session_id):
+        # The turn will record this file as it stands when it ends; Undo must
+        # know part of that is the user's.
+        await _run(artifacts.note_user_edit, session_id, saved["path"])
+    return saved
 
 
 @router.get("/api/sessions/{session_id}/artifacts/events")
