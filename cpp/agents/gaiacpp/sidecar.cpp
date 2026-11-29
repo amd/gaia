@@ -261,6 +261,11 @@ public:
     void printFinalAnswer(const std::string&, const UsageStats&) override {}
     void printCompletion(int, int) override {}
     void printStreamToken(const std::string& token) override { emit({{"type", "token"}, {"delta", token}}); }
+    void printTaskList(const json& state) override {
+        json ev = state;
+        ev["type"] = "task_list";
+        emit(ev);
+    }
     void printAnswerRetracted(const std::string&) override {
         emit({{"type", "status"},
               {"phase", "answer_check"},

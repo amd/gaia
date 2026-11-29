@@ -261,6 +261,7 @@ add_library(gaia_core
     src/http_client.cpp
     src/lemonade_client.cpp
     src/agent.cpp
+    src/plan_tracker.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
@@ -522,6 +523,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_clean_console.cpp
         tests/test_tool_integration.cpp
         tests/test_native_tool_calls.cpp
+        tests/test_plan_tracker.cpp
+        tests/test_plan_loop.cpp
         tests/test_decision.cpp
         tests/test_security.cpp
         tests/test_sse_parser.cpp

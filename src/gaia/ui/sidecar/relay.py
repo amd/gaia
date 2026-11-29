@@ -572,6 +572,8 @@ def _dispatch_one(
         handler._emit(
             {"type": "speed", "tokens": event.get("tokens"), "ms": event.get("ms")}
         )
+    elif etype == "task_list":
+        handler._emit(dict(event))
 
     elif etype == "context_usage":
         # A live measurement from a sidecar on contract 2.28, streamed before

@@ -383,6 +383,8 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
     c.featureTier           = j.value("featureTier",           c.featureTier);
+    c.plans                 = j.value("plans",                 c.plans);
+    c.planChangeTools       = j.value("planChangeTools",       c.planChangeTools);
     if (j.contains("apiKey")) {
         throw std::invalid_argument(
             "config must not carry an API key: name its environment variable in "
@@ -441,7 +443,9 @@ json AgentConfig::toJson() const {
         {"llmRetries",            llmRetries},
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},
-        {"featureTier",           featureTier}
+        {"featureTier",           featureTier},
+        {"plans",                 plans},
+        {"planChangeTools",       planChangeTools}
     };
 }
 

@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include <gaia/plan_tracker.h>
+
 #include <algorithm>
 #include <cctype>
 #include <atomic>
@@ -210,6 +212,9 @@ bool waitRequests(const bench::MockLlmServer& mock, int n) {
     while (mock.requestCount() < n && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
     return mock.requestCount() >= n;
 }
+
+// The request as the model gets it: the user's words, then the one-line plan hint.
+std::string asked(const std::string& text) { return text + gaia::kPlanHint; }
 
 std::string reply(const json& message) {
     return json{{"choices", json::array({{{"message", message}}})},
@@ -587,7 +592,7 @@ TEST_F(GaiacppStdio, AToolTurnReportsCallThenResultThenFinal) {
 
     // The multi-line query arrived as one question.
     const json first = json::parse(mock_.receivedBodies().at(0));
-    EXPECT_EQ(typed(first["messages"].back()["content"]), "what do my\nnotes say?");
+    EXPECT_EQ(typed(first["messages"].back()["content"]), asked("what do my\nnotes say?"));
 }
 
 TEST_F(GaiacppStdio, TheFinalUsageCountsToolCallsAndOmitsAZeroCount) {
@@ -763,9 +768,9 @@ TEST_F(GaiacppStdio, APlainLineAndAJsonLookingLineAreBothQueries) {
     ASSERT_TRUE(waitTerminal(3).is_object());
     const auto bodies = mock_.receivedBodies();
     ASSERT_EQ(bodies.size(), 3u);
-    EXPECT_EQ(typed(json::parse(bodies[0])["messages"].back()["content"]), "plain words, no JSON");
-    EXPECT_EQ(typed(json::parse(bodies[1])["messages"].back()["content"]), R"({"explain": "this object"})");
-    EXPECT_EQ(typed(json::parse(bodies[2])["messages"].back()["content"]), R"({"gaia_query": 5})");
+    EXPECT_EQ(typed(json::parse(bodies[0])["messages"].back()["content"]), asked("plain words, no JSON"));
+    EXPECT_EQ(typed(json::parse(bodies[1])["messages"].back()["content"]), asked(R"({"explain": "this object"})"));
+    EXPECT_EQ(typed(json::parse(bodies[2])["messages"].back()["content"]), asked(R"({"gaia_query": 5})"));
     EXPECT_EQ(waitTerminal(3)["answer"], "three");
 }
 
@@ -1678,14 +1683,14 @@ TEST_F(GaiacppStdio, ARequestCancelledDuringAModelCallIsNotPendingOnTheNextTurn)
     const json messages = json::parse(mock_.receivedBodies().at(1))["messages"];
     ASSERT_EQ(messages.size(), 4u) << messages.dump(2);
     EXPECT_EQ(messages[1]["role"], "user");
-    EXPECT_EQ(typed(messages[1]["content"]), "write a long essay about rivers");
+    EXPECT_EQ(typed(messages[1]["content"]), asked("write a long essay about rivers"));
     EXPECT_EQ(messages[2]["role"], "assistant");
     EXPECT_FALSE(messages[2].contains("tool_calls"));
     const std::string stopped = messages[2]["content"];
     ASSERT_GE(stopped.size(), kStopNote.size());
     EXPECT_EQ(stopped.substr(stopped.size() - kStopNote.size()), kStopNote) << stopped;
     EXPECT_EQ(messages[3]["role"], "user");
-    EXPECT_EQ(typed(messages[3]["content"]), "what is 2 + 2?");
+    EXPECT_EQ(typed(messages[3]["content"]), asked("what is 2 + 2?"));
 }
 
 TEST_F(GaiacppStdio, ACancelDuringAToolStepLeavesAValidConversationForTheNextTurn) {
@@ -1713,7 +1718,7 @@ TEST_F(GaiacppStdio, ACancelDuringAToolStepLeavesAValidConversationForTheNextTur
     EXPECT_EQ(messages[3]["tool_call_id"], messages[2]["tool_calls"][0]["id"]);
     EXPECT_EQ(messages[4]["content"], kStopNote);
     EXPECT_FALSE(messages[4].contains("tool_calls"));
-    EXPECT_EQ(typed(messages[5]["content"]), "what is 2 + 2?");
+    EXPECT_EQ(typed(messages[5]["content"]), asked("what is 2 + 2?"));
 }
 
 TEST_F(GaiacppStdio, ACancelForAQueryNotStartedYetEndsItWithoutRunningIt) {
@@ -2265,7 +2270,8 @@ TEST_F(GaiacppStdio, EveryNameOnTheWireIsInTheContract) {
         EXPECT_TRUE(wire["events"].contains(type)) << type << " is not a canonical event type";
     }
     const auto& types = StdioServer::eventTypes();
-    for (const char* needed : {"status", "token", "tool_call", "tool_result", "needs_confirmation", "final", "error"}) {
+    for (const char* needed :
+         {"status", "token", "tool_call", "tool_result", "task_list", "needs_confirmation", "final", "error"}) {
         EXPECT_NE(std::find(types.begin(), types.end(), needed), types.end()) << needed;
     }
     std::set<std::string> verbs;
@@ -2667,7 +2673,7 @@ TEST_F(GaiacppStdioBinary, SpeaksTheProtocolOverRealPipes) {
     EXPECT_EQ(terminals[2]["answer"], "second answer");
     EXPECT_EQ(prompts, 0u) << "--full-access turns approval prompts off";
     EXPECT_TRUE(fs::exists(dir_ / "work" / "made.txt"));
-    EXPECT_EQ(typed(json::parse(mock.receivedBodies().at(0))["messages"].back()["content"]), "write a\nfile");
+    EXPECT_EQ(typed(json::parse(mock.receivedBodies().at(0))["messages"].back()["content"]), asked("write a\nfile"));
 }
 
 TEST_F(GaiacppStdioBinary, StartsAndAnswersSentinelsWithNoModelServer) {
@@ -2934,4 +2940,49 @@ TEST_F(GaiacppStdioBinary, ARefusalNamesTheRealWorkingFolder) {
 #endif
     EXPECT_NE(refusal.find(work), std::string::npos) << "the folder list names " << work << ": " << refusal;
     EXPECT_EQ(refusal.find("--allow-dir"), std::string::npos) << "gaia-cli has no such flag: " << refusal;
+}
+
+TEST_F(GaiacppStdio, APlanReachesTheWireAsATaskListAndStaysOutOfTheAnswer) {
+    const fs::path notes = work_ / "notes.txt";
+    const fs::path meeting = work_ / "meeting.txt";
+    std::ofstream(notes) << "buy milk";
+    std::ofstream(meeting) << "buy milk";
+    const std::string plan = "Plan:\n1. Read notes.txt\n2. Read meeting.txt\n3. Tell the user what they say\n\n";
+    mock_.pushResponse(reply({{"role", "assistant"},
+                              {"content", plan + "Reading the notes."},
+                              {"tool_calls", json::array({{{"id", "c1"},
+                                                           {"type", "function"},
+                                                           {"function",
+                                                            {{"name", "file_read"},
+                                                             {"arguments", json{{"path", notes.string()}}.dump()}}}}})}}));
+    mock_.pushResponse(toolCall("file_read", {{"path", meeting.string()}}));
+    mock_.pushResponse(answer("Both say to buy milk."));
+    start();
+    ask("read notes.txt and meeting.txt and tell me what they say");
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "Both say to buy milk.");
+    EXPECT_EQ(final["usage"]["steps"], 3) << "a plan costs no model call of its own";
+
+    const auto all = events();
+    expectCanonical(all);
+    std::vector<json> lists;
+    for (const auto& e : all) {
+        if (e.value("type", "") == "task_list") {
+            lists.push_back(e);
+        } else {
+            EXPECT_EQ(e.dump().find("1. Read notes.txt"), std::string::npos) << "the plan's text leaked: " << e.dump();
+        }
+    }
+    ASSERT_GE(lists.size(), 2u);
+    EXPECT_EQ(lists.front()["source"], "plan");
+    ASSERT_EQ(lists.front()["items"].size(), 3u);
+    EXPECT_EQ(lists.front()["items"][0]["content"], "Read notes.txt");
+    EXPECT_EQ(lists.front()["items"][0]["status"], "in_progress");
+    const std::set<std::string> itemKeys = {"id", "content", "status", "started_at", "completed_at"};
+    for (const auto& item : lists.back()["items"]) {
+        EXPECT_EQ(item["status"], "completed") << lists.back().dump();
+        for (const auto& [key, value] : item.items()) EXPECT_TRUE(itemKeys.count(key)) << key;
+    }
+    EXPECT_EQ(all.back()["type"], "final") << "nothing follows the terminal event";
 }

@@ -28,6 +28,7 @@
 #include "lemonade_client.h"
 #include "mcp_client.h"
 #include "mcp_registry.h"
+#include "plan_tracker.h"
 #include "process.h"
 #include "security.h"
 #include "skill_sets.h"
@@ -407,6 +408,15 @@ protected:
         return std::nullopt;
     }
 
+    /// Whether to ask for a plan on a multi-step request and tick it (gaia/plan_tracker.h).
+    /// Default: AgentConfig::plans. An agent that plans whatever config it is handed overrides this.
+    virtual bool plansFor(const AgentConfig& cfg) const { return cfg.plans; }
+
+    /// The tools that change something, for the plan. Default: AgentConfig::planChangeTools.
+    virtual std::vector<std::string> planChangeToolsFor(const AgentConfig& cfg) const {
+        return cfg.planChangeTools;
+    }
+
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
@@ -588,6 +598,16 @@ private:
     int currentStep_ = 0;
     int totalPlanSteps_ = 0;
     int planIterations_ = 0;
+
+    // The plan of the request in flight, ticked from its tool results.
+    PlanTracker planTracker_;
+    bool planOn_ = false;     // plans apply to the turn in flight
+    bool planAsked_ = false;  // the user's own words ask for a plan
+    std::string lastReasoning_;  // the start of the last reply's thinking: a plan may be written there
+    void publishPlan();
+    /// Whether a plan in this answer recaps work the request already did: then it is
+    /// the task list, not something the user asked to read.
+    bool planOpensAnswerAfterWork() const;
 
     std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;

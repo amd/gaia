@@ -23,6 +23,7 @@ from .reasoning_tools import ReasoningEffortToolsMixin
 from .scratchpad_tools import ScratchpadToolsMixin
 from .screenshot_tools import ScreenshotToolsMixin
 from .shell_tools import ShellToolsMixin
+from .task_list_tools import TaskListMixin
 from .user_input_tools import UserInputToolsMixin
 from .wait_tools import WaitToolsMixin
 
@@ -43,6 +44,7 @@ __all__ = [
     "ScratchpadToolsMixin",
     "ScreenshotToolsMixin",
     "ShellToolsMixin",
+    "TaskListMixin",
     "UserInputToolsMixin",
     "WaitToolsMixin",
     "DictationToolsMixin",

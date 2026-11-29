@@ -48,8 +48,8 @@ _EMAIL_PKG_ROOT = (
 
 def test_canonical_vocabulary_is_the_frozen_set():
     # The canonical vocabulary plus `needs_input` and the additive-MINOR
-    # `reasoning` event introduced by contracts 2.6 and 2.22, plus the
-    # `context_usage` (2.28) and `speed` (2.33) readings.
+    # `reasoning` event introduced by contracts 2.6 and 2.22, the
+    # `context_usage` (2.28) and `speed` (2.33) readings, and `task_list` (§4.5).
     assert CANONICAL_EVENT_TYPES == frozenset(
         {
             "status",
@@ -61,6 +61,7 @@ def test_canonical_vocabulary_is_the_frozen_set():
             "speed",
             "needs_confirmation",
             "needs_input",
+            "task_list",
             "final",
             "error",
         }

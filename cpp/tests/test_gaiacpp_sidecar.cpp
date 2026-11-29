@@ -4018,4 +4018,62 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     EXPECT_NE(prompt.find("index_codebase", toolsPos), std::string::npos);
 }
 
+// ---- the plan ----
+
+TEST_F(GaiacppSidecar, APlanStreamsAsATaskListEventAndStaysOutOfTheAnswer) {
+    const fs::path note = work_ / "note.txt";
+    const fs::path other = work_ / "other.txt";
+    std::ofstream(other) << "hello again";
+    const auto native = [](const json& content, const std::string& path) {
+        const json call = {{"id", "c1"},
+                           {"type", "function"},
+                           {"function", {{"name", "file_read"}, {"arguments", json{{"path", path}}.dump()}}}};
+        return json{{"choices",
+                     json::array({{{"message",
+                                    {{"role", "assistant"}, {"content", content}, {"tool_calls", json::array({call})}}}}})},
+                    {"usage", {{"prompt_tokens", 120}, {"completion_tokens", 8}, {"total_tokens", 128}}}}
+            .dump();
+    };
+    const std::string plan = "Plan:\n1. Read note.txt\n2. Read other.txt\n3. Tell the user what they say\n\n";
+    mock().pushResponse(native(plan + "Reading the note.", note.string()));
+    mock().pushResponse(native(nullptr, other.string()));
+    mock().pushResponse(reply("Both files say hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-plan", "Read note.txt and other.txt and tell me what they say",
+                            {{"session_id", "chat-plan"},
+                             {"model", "Gemma-4-E4B-it-GGUF"},  // a model that calls tools natively
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(events.back()["answer"], "Both files say hello.");
+    EXPECT_EQ(events.back()["usage"]["steps"], 3) << "a plan costs no model call of its own";
+
+    std::vector<json> lists;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "task_list") {
+            lists.push_back(e);
+        } else {
+            EXPECT_EQ(e.dump().find("1. Read note.txt"), std::string::npos) << "the plan's text leaked: " << e.dump();
+        }
+    }
+    ASSERT_GE(lists.size(), 2u) << t.describe();
+    EXPECT_EQ(lists.front()["source"], "plan");
+    EXPECT_EQ(lists.front()["items"][0]["content"], "Read note.txt");
+    EXPECT_EQ(lists.front()["items"][0]["status"], "in_progress");
+    for (const auto& item : lists.back()["items"]) EXPECT_EQ(item["status"], "completed") << lists.back().dump();
+    for (const char* key : {"current_action", "action_started_at", "steps_since_update", "updated_at"}) {
+        EXPECT_TRUE(lists.back().contains(key)) << key;
+    }
+
+    // The model was asked for a plan in both places, and the request is saved as sent.
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_NE(sent[0]["messages"][0]["content"].get<std::string>().find("==== PLANS ===="), std::string::npos);
+    EXPECT_NE(sent[0]["messages"].back()["content"].get<std::string>().find("open your reply with the Plan: list"),
+              std::string::npos);
+}
+
 }  // namespace

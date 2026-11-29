@@ -4,6 +4,7 @@
 #include "gaia/agent.h"
 #include "gaia/http_client.h"
 #include "gaia/model_registry.h"
+#include "gaia/plan_tracker.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
@@ -664,8 +665,18 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
                     ? CONVERSATIONAL_FORMAT_TEMPLATE
                     : RESPONSE_FORMAT_TEMPLATE);
     }
+    // Constant text, so the prompt prefix stays the same from turn to turn.
+    if (plansFor(cfg) && willSendTools) oss << "\n" << kPlanInstruction << "\n";
 
     return oss.str();
+}
+
+void Agent::publishPlan() {
+    console_->printTaskList(planTracker_.taskList());
+}
+
+bool Agent::planOpensAnswerAfterWork() const {
+    return planOn_ && planTracker_.toolCalls() > 0 && !planTracker_.plannedThisRequest() && !planAsked_;
 }
 
 // ---- LLM Communication ----
@@ -930,8 +941,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         size_t reasonedWords = 0;
         bool inWord = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
+        std::string reasoned;  // the start of the thinking, where a plan would be
+        lastReasoning_.clear();
+        std::optional<PlanTextFilter> planFilter;
+        if (planOn_) planFilter.emplace();
         lemonade_.setReasoningCallback([&](const std::string& piece) {
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+            if (reasoned.size() < 32768) reasoned += piece;
             console_->printReasoningDelta(piece);
             for (const unsigned char ch : piece) {
                 const bool space = std::isspace(ch) != 0;
@@ -968,16 +984,25 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
-                [this, &accumulated](const std::string& token) {
+                [this, &accumulated, &planFilter](const std::string& token) {
                     if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
                     accumulated += token;
-                    console_->printStreamToken(token);
+                    if (!planFilter) {
+                        console_->printStreamToken(token);
+                        return;
+                    }
+                    const std::string shown = planFilter->feed(token);
+                    if (!shown.empty()) console_->printStreamToken(shown);
                 },
                 streamedToolCalls,
                 timeoutSec
             );
         } catch (const std::exception& e) {
             if (accumulated.empty() || cancelRequested()) throw;
+            if (planFilter) {
+                const std::string tail = planFilter->flush(true);
+                if (!tail.empty()) console_->printStreamToken(tail);
+            }
             console_->printStreamEnd();
             throw PartialStreamError(
                 std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
@@ -991,6 +1016,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         // field, which strict servers reject — and would break an agent that
         // explicitly opted out via NativeToolCalls::Never.
         if (!nativeTools) streamedToolCalls.clear();
+        if (planFilter) {
+            // A step of the work drops its plan, which the task list shows; an answer keeps its own.
+            const std::string tail = planFilter->flush(streamedToolCalls.empty() && !planOpensAnswerAfterWork());
+            if (!tail.empty()) console_->printStreamToken(tail);
+        }
 
         // A tool-calling model answers with tool_calls deltas and often no
         // content at all, so this is checked before the empty-stream error.
@@ -1001,6 +1031,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (cfg.debug) {
                 std::cerr << "[LLM] streamed tool_calls=" << streamedToolCalls.size() << std::endl;
             }
+            lastReasoning_ = std::move(reasoned);
             return {accumulated, summary.usage, std::move(streamedToolCalls), summary.finishReason};
         }
 
@@ -2363,6 +2394,31 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     onTurnStart();
     frameTurnContext(messages, turnStart, turnContext());
 
+    // Plans: asked for with the request, ticked from this turn's tool results.
+    planOn_ = plansFor(cfg) && cfg.useNativeToolCalls() && !tools_.enabledTools().empty();
+    struct PlanOff {
+        bool& on;
+        ~PlanOff() { on = false; }
+    } planOff{planOn_};
+    planAsked_ = asksForPlan(turnRequest_);
+    planTracker_.resetRequest();
+    if (planOn_) {
+        const std::vector<std::string> names = tools_.enabledTools();
+        const std::vector<std::string> changers = planChangeToolsFor(cfg);
+        planTracker_.configure({names.begin(), names.end()}, {changers.begin(), changers.end()});
+        // Saved with the request, so the next turn resends it exactly and the prompt cache holds.
+        Message& request = messages.back();
+        if (!request.parts.has_value()) {
+            request.content += kPlanHint;
+        } else {
+            for (auto part = request.parts->rbegin(); part != request.parts->rend(); ++part) {
+                if (part->kind != ContentPart::Kind::TEXT) continue;
+                part->text += kPlanHint;
+                break;
+            }
+        }
+    }
+
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
     // Judge the limit against the window the model is loaded with, as replyTokenLimit() does.
     const int window = std::max(cfg.contextSize, cfg.loadedContextSize);
@@ -2490,6 +2546,59 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         m.role = MessageRole::USER;
         m.content = "[Check before answering] " + *note;
         return m;
+    };
+    // A tool call finished: tick the plan, and ask for one once if the request is long without it.
+    auto notePlan = [&](const std::string& name, const json& args, const json& result, Message& toolMsg) {
+        if (!planOn_) return;
+        if (planTracker_.onToolResult(name, args, !toolFailure(result).has_value()) && planTracker_.hasSteps()) {
+            publishPlan();
+        }
+        if (planTracker_.needsReminder()) {
+            planTracker_.reminded = true;
+            // As a field when the result is a JSON object, so it is still one for whatever reads it back.
+            json result = json::parse(toolMsg.content, nullptr, false);
+            if (result.is_object() && !result.contains("agent_note")) {
+                result["agent_note"] = kPlanReminder;
+                toolMsg.content = result.dump(-1, ' ', false, json::error_handler_t::replace);
+            } else {
+                toolMsg.content += std::string("\n\n") + kPlanReminder;
+            }
+        }
+    };
+    // An answer given with plan steps still to do goes back once, naming them.
+    auto planGate = [&](const std::string& answer) -> std::optional<Message> {
+        if (!planOn_) return std::nullopt;
+        if (planOpensAnswerAfterWork()) {
+            const std::optional<std::vector<std::string>> plan = parsePlan(answer);
+            if (plan && planTracker_.setSteps(*plan)) {
+                // The work is done; there is nothing left to send it back for.
+                planTracker_.sentBack = true;
+                publishPlan();
+            }
+        }
+        // After an error a model sent back tends to argue, not finish.
+        if (!planTracker_.plannedThisRequest() || planTracker_.sentBack || planTracker_.hasFailed() ||
+            planTracker_.failedCalls() > 0 || stepsTaken >= stepsLimit) {
+            return std::nullopt;
+        }
+        // The model is asking the user something; that is theirs to answer.
+        const size_t last = answer.find_last_not_of(" \t\r\n");
+        if (last != std::string::npos && answer[last] == '?') return std::nullopt;
+        const std::vector<std::string> pending = planTracker_.unfinishedChecked();
+        if (pending.empty()) return std::nullopt;
+        planTracker_.sentBack = true;
+        if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "plan steps not done"}});
+        console_->printAnswerRetracted("Answer sent back: steps of the plan are not done yet");
+        Message m;
+        m.role = MessageRole::USER;
+        m.content = planSendBackNote(pending);
+        return m;
+    };
+    // The answer as the user reads it: the task list already shows the plan it adopted.
+    auto planAnswer = [&](const std::string& answer) {
+        if (!planOn_ || !planTracker_.plannedThisRequest()) return answer;
+        if (planTracker_.finish()) publishPlan();
+        return stripPlan(answer, &planTracker_.rawPlan());
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
     auto withUnresolved = [&](std::string answer) {
@@ -2741,10 +2850,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             malformedStreak = 0;
 
+            if (planOn_) {
+                std::optional<std::vector<std::string>> plan = parsePlan(response);
+                // Some models list the steps in their thinking, not in the reply.
+                if (!plan && !planTracker_.plannedThisRequest() && planTracker_.toolCalls() == 0) {
+                    plan = planFromThinking(lastReasoning_);
+                }
+                if (plan && planTracker_.setSteps(*plan)) publishPlan();
+            }
+
             // structuredEvents consumers (TUI/WebUI) expect a thought per step;
             // a native turn's reasoning is whatever prose came with the calls.
             if (!cfg.streaming || cfg.structuredEvents) {
-                console_->printThought(response);
+                console_->printThought(planOn_ ? stripPlan(response) : response);
             }
 
             bool loopDetected = false;
@@ -2794,6 +2912,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 toolMsg.name = tc.name;
                 toolMsg.toolCallId = tc.id;
                 toolMsg.content = recordToolOutput(toolResult, resultCharLimit(tc.name, cfg));
+                notePlan(tc.name, toolArgs, toolResult, toolMsg);
                 messages.push_back(toolMsg);
 
                 lastToolFailed = false;
@@ -2952,6 +3071,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // ---- Handle final answer ----
         if (parsed.answer.has_value()) {
+            if (auto back = planGate(parsed.answer.value())) {
+                messages.push_back(*back);
+                continue;
+            }
             if (auto pushback = reviewOnce(parsed.answer.value())) {
                 messages.push_back(*pushback);
                 continue;
@@ -2959,7 +3082,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
                 continue;
             }
-            finalAnswer = withUnresolved(parsed.answer.value());
+            finalAnswer = withUnresolved(planAnswer(parsed.answer.value()));
             markCutOff(llmResult.finishReason);
             if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, totalUsage);
             break;
@@ -3026,6 +3149,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             toolMsg.role = MessageRole::TOOL;
             toolMsg.name = toolName;
             toolMsg.content = recordToolOutput(toolResult, resultCharLimit(toolName, cfg));
+            notePlan(toolName, toolArgs, toolResult, toolMsg);
             messages.push_back(toolMsg);
 
             lastToolFailed = false;
@@ -3052,6 +3176,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // No tool call and no answer — treat response as conversational
         if (!parsed.toolName.has_value() && !parsed.answer.has_value()) {
+            if (auto back = planGate(response)) {
+                messages.push_back(*back);
+                continue;
+            }
             if (auto pushback = reviewOnce(response)) {
                 messages.push_back(*pushback);
                 continue;
@@ -3059,7 +3187,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
                 continue;
             }
-            finalAnswer = withUnresolved(response);
+            finalAnswer = withUnresolved(planAnswer(response));
             markCutOff(llmResult.finishReason);
             if (!cfg.streaming || cfg.structuredEvents) console_->printFinalAnswer(finalAnswer, totalUsage);
             break;
@@ -3151,6 +3279,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!done.empty()) finalAnswer += "\n\n" + done;
     }
 
+    if (planOn_ && planTracker_.plannedThisRequest() && planTracker_.finish()) publishPlan();
     console_->printCompletion(stepsTaken, stepsLimit);
 
     // Saved, a turn too large for the window would fail every later turn of the chat the same way.

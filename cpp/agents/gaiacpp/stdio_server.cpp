@@ -532,6 +532,12 @@ public:
         flushTokens();
         resetStream();
     }
+    void printTaskList(const json& state) override {
+        flushTokens();
+        json ev = state;
+        ev["type"] = "task_list";
+        server_.write(ev);
+    }
     void printAnswerRetracted(const std::string&) override {
         resetStream();
         server_.write({{"type", "status"},
@@ -641,8 +647,8 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 }
 
 const std::vector<std::string>& StdioServer::eventTypes() {
-    static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
-                                                   "needs_confirmation", "final", "error"};
+    static const std::vector<std::string> types = {"status",    "token", "tool_call", "tool_result",
+                                                   "task_list", "needs_confirmation", "final", "error"};
     return types;
 }
 

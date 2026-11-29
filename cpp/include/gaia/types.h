@@ -536,6 +536,14 @@ struct AgentConfig {
     /// is offered fewer tools and no prose copy of the tool list.
     std::string featureTier = "auto";
 
+    /// Ask for a plan on a multi-step request and tick it from the tool results
+    /// (gaia/plan_tracker.h). Applies only under native tool calling.
+    bool plans = false;
+
+    /// The tools that change something: a plan step that describes a change is
+    /// done only once one of these has succeeded.
+    std::vector<std::string> planChangeTools;
+
     /// Resolve featureTier against ``modelId``.
     GAIA_API bool compactFeatures() const;
 

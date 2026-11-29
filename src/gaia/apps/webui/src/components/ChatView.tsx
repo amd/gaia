@@ -40,6 +40,7 @@ import './ChatView.css';
 import { AgentChip } from './AgentChip';
 import { Composer } from './Composer';
 import { RunModeChip } from './RunModeChip';
+import { TaskListCard, parseTaskListEvent, pickTaskList } from './TaskListCard';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
@@ -153,6 +154,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     const session = sessions.find((s) => s.id === sessionId);
     const sessionKnown = session !== undefined;
+    const liveTaskList = useChatStore((s) => s.liveTaskLists[sessionId]);
+    const savedTaskList = session?.task_list;
+    const taskList = useMemo(() => pickTaskList(savedTaskList, liveTaskList), [savedTaskList, liveTaskList]);
     const [input, setInput] = useChatDraft(sessionId, session?.private);
     const inputNowRef = useRef(input);
     inputNowRef.current = input;
@@ -851,6 +855,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     if (event.tokens != null && event.ms != null) useLiveSpeedStore.getState().take(sessionId, event.tokens, event.ms);
                     return;
                 }
+                // The pinned card, not a step: it updates in place above the composer.
+                if (event.type === 'task_list') {
+                    const parsed = parseTaskListEvent(event);
+                    if ('error' in parsed) {
+                        // Keep the last good list rather than draw a broken one.
+                        log.chat.warn(`Ignored a malformed task_list event: ${parsed.error}`);
+                    } else {
+                        useChatStore.getState().setLiveTaskList(sessionId, parsed.state);
+                    }
+                    return;
+                }
                 // The agent emits nothing while it blocks on the user, so the next event ends the wait.
                 const waitsOnUser = event.type === 'permission_request' || event.type === 'needs_input';
                 if (useChatStore.getState().awaitingUser !== waitsOnUser) {
@@ -1449,7 +1464,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 lastMsgCountRef.current = server.length;
                 return false;
             }
-            if (row) await api.deleteMessagesFrom(sessionId, row.id);
+            if (row) {
+                await api.deleteMessagesFrom(sessionId, row.id);
+                // The backend dropped the list those turns wrote; so does the view.
+                useChatStore.getState().clearTaskList(sessionId);
+            }
             if (isStale()) {
                 // The question is gone from the server; the background dispatcher asks it again,
                 // unless the chat itself was deleted meanwhile.
@@ -1937,6 +1956,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     {lastIsConnectorError && lastMessage && (
                         <ConnectorRetryBanner key={lastMessage.id} content={lastMessage.content} providers={lastConnectProviders} accounts={lastConnectAccounts} onRetry={handleRetryLast} />
                     )}
+                    {taskList && <TaskListCard taskList={taskList} running={isStreaming} />}
                     <PermissionPrompt sessionId={sessionId} />
                     <ContextWarning usage={contextUsage} />
                     <OfflineNotice sessionId={sessionId} />

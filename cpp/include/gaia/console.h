@@ -100,6 +100,10 @@ public:
     /// Wire consoles emit the canonical `answer_check` retraction instead of
     /// leaking the internal review prompt; terminal consoles print `detail`.
     virtual void printAnswerRetracted(const std::string& detail) { printWarning(detail); }
+
+    /// The agent's plan for this request changed: `state` is the whole list, in the
+    /// shape of the canonical `task_list` event (PlanTracker::taskList). Default: nothing.
+    virtual void printTaskList(const json& /*state*/) {}
 };
 
 /// Terminal console with ANSI color output.

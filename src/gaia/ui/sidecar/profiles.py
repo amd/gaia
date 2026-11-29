@@ -386,6 +386,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "reset_shell_session": "Resetting the shell session",
     "sleep": "Waiting",
     "app_help": "Checking the app guide",
+    "update_tasks": "Updating the task list",
     "get_file_info": "Inspecting file",
     "list_recent_files": "Listing recent files",
     "search_file": "Searching files",

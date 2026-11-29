@@ -33,10 +33,10 @@ which is **not** the v2 contract below.
 
 This document defines two things and freezes the boundary between them:
 
-1. **The target wire contract** (sections 3 to 5): the twelve canonical event types
+1. **The target wire contract** (sections 3 to 5): the thirteen canonical event types
    plus the `/query` request body. Integrators depend on this and nothing else.
 2. **The translation map** (§6) — a total, source-exhaustive mapping from the
-   in-process handler's vocabulary onto the twelve canonical types, so the v2
+   in-process handler's vocabulary onto the thirteen canonical types, so the v2
    translation layer (built in #2016) can be implemented with **no source event
    left unmapped**.
 
@@ -217,13 +217,14 @@ as "no documents are indexed" about a file the user can see attached.
 
 ---
 
-## 4. The twelve canonical event types
+## 4. The thirteen canonical event types
 
 The contract is exactly these `type` values (design §0.2 — the original seven,
 plus `needs_input` added as an additive MINOR by #2469, `reasoning`, sent
 only on request, by contract 2.22, `context_usage`, streamed before the
-answer by contract 2.28, `draft`, a tool call's text as it is written, and
-`speed`, streamed while a local model writes, by contract 2.33).
+answer by contract 2.28, `draft`, a tool call's text as it is written,
+`speed`, streamed while a local model writes, by contract 2.33, and
+`task_list`, the plan pinned above the message box (§4.5)).
 No others are valid on
 the wire; a receiver applies the §7 unknown-type rule to anything else.
 
@@ -239,6 +240,7 @@ the wire; a receiver applies the §7 unknown-type rule to anything else.
 | `speed` | `{tokens, ms}` | show how fast the model is writing; **not terminal**. `tokens` written after the first, over `ms` milliseconds since it, at most twice a second while the model writes (contract ≥ 2.33). Sent only for a model that streams one token per delta (llama.cpp's GGUF builds), never for a cloud model, and not while a tool call's arguments stream. The measured speed comes with the turn's `performance` |
 | `needs_confirmation` | `{run_id, action, summary, confirm_id?, always_scope?, always_label?, risk?, tool_label?, args?, args_truncated?, prompt_context?, confirm_url?}` | show approve/deny; on approve continue per §0.4. **Terminal** under the stateless model. `risk` is `read`, `write`, `execute` or `destructive` — what the call does, read from its arguments; absent when the agent has no reading, and the client then labels by tool. `args` is the gated call's arguments exactly as the model sent them, each value capped at 64,000 characters (`args_truncated: true` when one was cut): `summary` shortens long code, so a client shows `args` to let the user read all of it, and a policy client matches its rules on `args` alone. What the agent adds to the prompt goes in `prompt_context`, never `args`: `working_directory` (where a shell call runs, when the model's arguments don't say it) `risk_note` (why the agent's checks don't cover the call), `file_path` (where a relative write lands) and `script` (for `execute_python_file`, the file's content as read when the prompt was built, capped at 400 lines with the rest counted in `hidden_lines`, or `unreadable` saying why there is none) |
 | `needs_input` | `{run_id, request_id, question, options, allow_free_text, sensitive?, respond_url, timeout_seconds?}` | show the question and its options; POST the answer to `respond_url`. **Not terminal** — the run resumes on the same stream (§5.1) |
+| `task_list` | `{items, source, current_action, action_started_at, steps_since_update, updated_at}` (§4.5) | replace the pinned task list above the composer. **Not terminal** |
 | `final` | `{answer, usage?, failed?, failure?, performance?, context?, context_error?, model_messages?, route?, session_created?, time_limit_reached?, withheld_tools?, skipped_tools?}` | finalize the message; terminal. `failed: true` means a model failure ended the turn and `answer` explains what happened and what is unfinished — record the run as failed, not done. `failure: "model_server_down"` means the local model server took no connection (cloud models go through it too), so offer to start it rather than blaming the cloud provider; older binaries never send `failure`. `performance` reports measured turn timings, `context` reports the context-meter payload, `context_error` explains why that measurement was unavailable, `model_messages` carries the model-facing trace when the caller sent `turns` (contract >= 2.25), `route` is a `hybrid` session's routing decision, whose `model` is the concrete model the turn ran on: bill and label the turn by it (contract >= 2.29), and `session_created: true` (contract >= 2.31) means the sidecar built a fresh agent for this turn — eviction, a restart, or first use — so a client tracking state that assumed the old agent instance survived (a path approved at a prompt) must drop only what it held *before this turn started*, not what this same turn's own prompt just approved. A one-shot run's `time_limit_reached: true` says its `time_limit` stopped the turn (treat it as incomplete), and `withheld_tools` lists the tools its restrictions withheld (contract >= 2.32). On a `surface: "cli"` run nobody can answer, a gated call is denied and the turn goes on; when a later tool call still succeeds, the answer stands with a note naming the skipped step and `skipped_tools` lists the denied tools |
 | `error` | `{detail, status, session_created?}` | surface the actionable error verbatim; terminal. `session_created` (contract >= 2.31): same meaning as on `final` — the agent was rebuilt this turn whether or not it produced an answer |
 
@@ -383,6 +385,19 @@ indistinguishable from a dead one.
     "type":   { "const": "speed" },
     "tokens": { "type": "integer", "minimum": 0 },  // written after the first token
     "ms":     { "type": "integer", "minimum": 0 }   // since the first token
+  } },
+
+// task_list (§4.5; not terminal)
+{ "type": "object",
+  "required": ["type", "items"],
+  "properties": {
+    "type":               { "const": "task_list" },
+    "items":              { "type": "array" },             // the whole list; replace, never merge
+    "source":             { "enum": ["agent", "plan"] },   // absent means "agent"
+    "current_action":     { "type": ["string", "null"] },
+    "action_started_at":  { "type": ["number", "null"] },
+    "steps_since_update": { "type": "integer" },
+    "updated_at":         { "type": ["number", "null"] }
   } }
 
 // final
@@ -517,6 +532,42 @@ wait has no deadline of its own unless the user set `GAIA_MODEL_LEASE_WAIT_S`.
 A phase lasts until the next phase, `token`, `tool_call` or `tool_result`. A
 receiver that shows narration separately should treat a phased `status` as
 state, not narration.
+
+### 4.5 `task_list` (additive)
+
+The plan for a multi-step request (`TaskListMixin`). By default the agent loop
+reads it from the model's reply and ticks it from tool results; with
+`GAIA_AGENT_PLANS=0` the model keeps it with `update_tasks`. Every change sends the **whole** list, so a receiver replaces
+what it shows; it never merges. The list belongs to the conversation, not the
+turn: it is saved with the session and carried into later turns.
+
+Both harnesses send it. `gaiacpp` sends the same fields with `source: "plan"`,
+always leaves `current_action` and `action_started_at` null, and does not save
+the list itself: a client that wants it after a restart keeps the last one it
+received, as the Agent UI does.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `items` | array | The steps, in order. Empty means the list was cleared. |
+| `items[].id` | int | 1-based position. |
+| `items[].content` | string | A short imperative step. |
+| `items[].status` | string | `pending`, `in_progress`, `completed` or `failed`. `failed` is set only by the agent loop, for a step whose action failed and has not been retried successfully. While any step is still to do exactly one is `in_progress`; when none is, none is. |
+| `items[].started_at` / `completed_at` | number? | Epoch seconds, `null` until it happens. |
+| `source` | string | `agent` when the model keeps the list with `update_tasks`; `plan` when the agent derived it from the reply's own `plan` field because the model did not call `update_tasks` that turn (never over an unfinished list the model kept earlier). A receiver labels a `plan` list as the agent's plan, not a list it keeps. Absent means `agent`. A list the agent loop read from a `Plan:` block in the reply and ticks from tool results is also `plan`. |
+| `current_action` | string? | What the agent is doing now ("Running command: pytest"). |
+| `action_started_at` | number? | Epoch seconds the current action began. |
+| `steps_since_update` | int | Tool calls since the model last changed the list. A receiver shows the list as stale once this passes a few steps, so a list the model stopped keeping never sits there looking current. |
+| `updated_at` | number | Epoch seconds of this change; the newer of two lists wins. |
+
+`current_action` is meaningful only while a turn runs. The agent clears it
+after its terminal event, which a stream reader never sees, so a receiver drops
+it itself at `final` or `error`. A stored copy may still carry the last action
+(a relayed or killed turn saves before that clear); a reader ignores it when no
+turn is running, and the agent drops it on restore.
+
+`steps_since_update` and the live action cover only a list the current turn is
+working on. An earlier request's list, finished or not, is left as it was
+until the model touches it again.
 
 ---
 
@@ -735,7 +786,8 @@ truth:** [`src/gaia/ui/sse_handler.py`](../../src/gaia/ui/sse_handler.py) on
 | `step` | `print_step_header` | **fold** | `status` | Step counter is progress narration; render as a `status` line (e.g. `"Step 3/20"`). No dedicated canonical type. |
 | `thinking` | `print_thought`, `print_streaming_text` (`<think>…</think>`) | **fold** / **map** | `status`, or `reasoning` | Reasoning narration, not final assistant text — never `token` (which is answer text the UI commits to the message). Folds to `status` unless the request set `reasoning: true` (contract ≥ 2.22), which maps it to `reasoning` unchanged, `retracts_answer` included. See §9 Q1, now resolved. |
 | `commentary` | `_emit` (before a `tool_start`) | **drop** | — | Re-derived from the `token` text by the receiving host's own handler, so the sidecar's copy would double it. |
-| `plan` | `print_plan` | **fold** | `status` | Plan preview is progress narration; join `steps` into one `status` message. |
+| `plan` | `print_plan` | **fold** | `status` | Plan preview is progress narration; join `steps` into one `status` message. When the model keeps no list, the same plan also reaches the pinned card as a `task_list` with `source: "plan"`. |
+| `task_list` | `print_task_list` | **map** | `task_list` | Passed through unchanged (§4.5). Handled before dispatch, like `tool_args`, so it never splits a `tool_call` from its arguments. |
 | `tool_args` | `pretty_print_json` (`title == "Arguments"`) | **fold** | `tool_call` | Merged into the preceding `tool_call` as `args` (§6.3), not a standalone event. |
 | `tool_result` | `pretty_print_json` (result branch) | **map** | `tool_result` | Direct. `result_data` (incl. nested `file_list` / `search_results`) → canonical `data`; `render` set from the sidecar's declared card type (replaces the #1000 fence hack). |
 | `tool_end` | `print_tool_complete` | **fold** | `tool_result` | Redundant terminator. The `tool_result` is the completion signal; if `tool_end` fires with no preceding result (skipped), synthesize a minimal `tool_result{tool, data:{}}` so completion is never lost. |
@@ -959,6 +1011,13 @@ to start. `<id>` must be hex, as the TUI mints it.
 Only real turns move the listing — sentinels and `/model` do not. Without
 `--session-kind` nothing is written. The TUI passes `chat`; other launchers name
 their own kind (`eval`, `scheduled`), which the TUI hides by default.
+
+The task list (§4.5) is saved in the session transcript (`--history-file`), so
+an agent started again on the same file starts with the same list. It writes
+one `task_list` right after the startup model ping; like that ping, the TUI
+reads it with the first turn it sends. The clear-conversation sentinel forgets
+the list. The TUI passes no `--history-file` today, so each launch starts with
+an empty list.
 
 Over stdio the agent never sends `needs_confirmation.confirm_url` or
 `error.source`. The TUI decodes them for other transports, and it sets `source`
