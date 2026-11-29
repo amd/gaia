@@ -3859,6 +3859,14 @@ TEST(GaiaAgentTest, ALoadedSkillsPytestGrantRunsAPlainTestRunUnasked) {
     EXPECT_TRUE(shellAsks(agent, "cd /etc && pytest -q"));
     EXPECT_TRUE(shellAsks(agent, "cd " + (w.path / "no-such-folder").u8string() + " && pytest -q"));
     EXPECT_TRUE(shellAsks(agent, "cd " + w.path.u8string() + " && pytest -q && git push"));
+    EXPECT_TRUE(shellAsks(agent, "cd " + (w.path / "sub").u8string() + "/.. && pytest -q")) << "a path that climbs";
+#ifndef _WIN32
+    // With CDPATH set the shell may go somewhere else than the folder that was checked.
+    setenv("CDPATH", w.path.u8string().c_str(), 1);
+    EXPECT_TRUE(shellAsks(agent, "cd " + w.path.u8string() + " && pytest -q"));
+    unsetenv("CDPATH");
+    EXPECT_FALSE(shellAsks(agent, "cd " + w.path.u8string() + " && pytest -q"));
+#endif
     // The grant is for a test run, not for whatever else is on the line or for another program.
     EXPECT_TRUE(shellAsks(agent, "pytest -q; rm -rf build"));
     EXPECT_TRUE(shellAsks(agent, "pytest --pdb"));

@@ -189,6 +189,7 @@ var actionTitles = map[string]string{
 	"take_screenshot": "Take a screenshot?",
 	"read_clipboard":  "Read your clipboard?",
 	"write_clipboard": "Replace your clipboard?",
+	"notify_desktop":  "Show this notification?",
 	"generate_image":  "Create this image?",
 	"forget":          "Forget this memory?",
 	"web_fetch":       "Open this web page?",

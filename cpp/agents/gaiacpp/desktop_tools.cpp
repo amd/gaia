@@ -101,21 +101,27 @@ json writeClipboard(const json& args) {
     if (command.empty()) return failed(kClipboardMissing);
     // The text reaches the program on its input, from a file only this user can read.
     std::error_code ec;
-    std::string pattern = (fs::temp_directory_path(ec) / "gaiacpp-clip-XXXXXX").string();
+    const fs::path temp = fs::temp_directory_path(ec);
+    if (ec) return failed("No temporary folder is available for the clipboard text (" + ec.message() + ").");
+    std::string pattern = (temp / "gaiacpp-clip-XXXXXX").string();
     const int fd = ::mkstemp(pattern.data());
     if (fd < 0) return failed("Could not make a temporary file for the clipboard text in " + pattern + ".");
     ::close(fd);
+    // Removed however this ends, a thrown error included.
+    struct Removed {
+        std::string path;
+        ~Removed() {
+            std::error_code gone;
+            fs::remove(path, gone);
+        }
+    } removed{pattern};
     {
         std::ofstream out(pattern, std::ios::binary | std::ios::trunc);
         out << text;
         out.close();
-        if (!out) {
-            fs::remove(pattern, ec);
-            return failed("Could not write the clipboard text to " + pattern + ".");
-        }
+        if (!out) return failed("Could not write the clipboard text to " + pattern + ".");
     }
     const ProcessResult ran = ProcessRunner::run(command + " < " + shellQuote(pattern), 10000);
-    fs::remove(pattern, ec);
     if (ran.exitCode != 0) return ranBadly(command.substr(0, command.find(' ')), ran);
     return {{"status", "success"}, {"message", "Copied " + std::to_string(chars(text)) + " characters to clipboard"}};
 }
@@ -219,7 +225,7 @@ std::vector<ToolInfo> desktopTools() {
                          {"message", ToolParamType::STRING, true, "Notification body text"},
                          {"timeout", ToolParamType::INTEGER, false,
                           "How long to show the notification in seconds (default: 5)"}};
-    notify.policy = ToolPolicy::ALLOW;
+    notify.policy = ToolPolicy::CONFIRM;  // as on the Python agent: its text appears as the system's own
     notify.callback = notifyDesktop;
     tools.push_back(std::move(notify));
 

@@ -477,8 +477,10 @@ class TestEveryGaiacppToolHasWords:
         assert not unlabeled, f"gaiacpp tools with no label: {unlabeled}"
 
     def test_every_gated_tool_is_marked_as_a_change_or_a_read(self, listed):
-        """A gated call writes or runs something, except the three that only read."""
-        reads = {"web_fetch", "take_screenshot", "read_clipboard"}
+        """A gated call writes or runs something, except those that only read or show."""
+        # notify_desktop changes nothing either: it asks because its text
+        # appears on screen as the system's own.
+        reads = {"web_fetch", "take_screenshot", "read_clipboard", "notify_desktop"}
         unmarked = [
             tool
             for tool in listed["gated"]

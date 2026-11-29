@@ -1311,6 +1311,8 @@ bool GaiaAgent::skillGrantCovers(const std::string& typed, const ShellSession& s
     std::string command = typed;
     std::string cwd = session.cwd();
     if (const auto moved = leadingCd(typed)) {
+        // With CDPATH set, the shell looks for a relative folder there first: not the one judged here.
+        if (!getEnvVar("CDPATH").empty()) return false;
         std::error_code ec;
         fs::path folder = fs::u8path(moved->first);
         if (folder.is_relative()) folder = fs::u8path(cwd) / folder;

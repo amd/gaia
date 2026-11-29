@@ -191,6 +191,14 @@ std::optional<std::pair<std::string, std::string>> leadingCd(const std::string& 
         ++end;
     }
     const std::string folder = command.substr(at, end - at);
+    // The shell drops `..` by the text of the path, a resolver after following links: with a link
+    // in the path the two land in different folders, so a path that climbs is not split off.
+    for (std::size_t part = 0; part <= folder.size();) {
+        const std::size_t next = folder.find('/', part);
+        if (folder.substr(part, next == std::string::npos ? std::string::npos : next - part) == "..") return std::nullopt;
+        if (next == std::string::npos) break;
+        part = next + 1;
+    }
     std::size_t after = command.find_first_not_of(' ', end);
     if (folder.empty() || folder[0] == '-' || after == std::string::npos || command.compare(after, 2, "&&") != 0) {
         return std::nullopt;

@@ -137,7 +137,8 @@ TEST(SkillGrants, ALeadingCdIsSplitOffOnlyInItsPlainForm) {
     EXPECT_EQ(leadingCd("cd a && cd b && pytest")->second, "cd b && pytest") << "the rest is judged as written";
     for (const char* no : {"pytest -q", "cd /work/proj", "cd /work/proj &&", "cd /work/proj; pytest", "cd /work/proj || pytest",
                            "cd \"/work/my proj\" && pytest", "cd $HOME && pytest", "cd ~/proj && pytest",
-                           "cd - && pytest", "cd -P x && pytest", "cdx y && pytest", "cd a b && pytest", ""}) {
+                           "cd - && pytest", "cd -P x && pytest", "cdx y && pytest", "cd a b && pytest", "",
+                           "cd .. && pytest", "cd link/../.. && pytest", "cd a/../b && pytest"}) {
         EXPECT_FALSE(leadingCd(no).has_value()) << no;
     }
 }

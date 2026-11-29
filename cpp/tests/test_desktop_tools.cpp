@@ -26,7 +26,7 @@ TEST(DesktopTools, TheFourToolsCarryThePythonNamesAndAskWhereTheClipboardIsTouch
     ASSERT_EQ(tools.size(), 4u);
     EXPECT_EQ(tools.at("read_clipboard").policy, ToolPolicy::CONFIRM) << "what was last copied may be a password";
     EXPECT_EQ(tools.at("write_clipboard").policy, ToolPolicy::CONFIRM);
-    EXPECT_EQ(tools.at("notify_desktop").policy, ToolPolicy::ALLOW);
+    EXPECT_EQ(tools.at("notify_desktop").policy, ToolPolicy::CONFIRM) << "its text appears as the system's own";
     EXPECT_EQ(tools.at("list_windows").policy, ToolPolicy::ALLOW);
 }
 

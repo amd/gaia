@@ -71,6 +71,7 @@
     "forget",
     "generate_image",
     "install_skill",
+    "notify_desktop",
     "read_clipboard",
     "remove_skill",
     "run_python",
