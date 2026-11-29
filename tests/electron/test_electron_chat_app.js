@@ -981,7 +981,7 @@ describe('Chat App Integration', () => {
       expect(EN_MESSAGES['row.confirmDeleteUnsentAria.other']).toBe('Confirm delete {title} and its {n} unsent messages');
       expectTranslated(sidebarContent, ": t('row.confirmDeleteAria', { title: shownTitle }))", 'row.confirmDeleteAria', 'Confirm delete {title}');
       expectTranslated(sidebarContent, ": t('row.deleteAria', { title: shownTitle })}", 'row.deleteAria', 'Delete {title}');
-      expectTranslated(sidebarContent, '<nav className="sb-list" id="sb-chat-list" aria-label={t(\'sidebar.recent\')}>', 'sidebar.recent', 'Recent chats');
+      expectTranslated(sidebarContent, '<nav ref={listRef} className="sb-list" id="sb-chat-list" aria-label={t(\'sidebar.recent\')}>', 'sidebar.recent', 'Recent chats');
     });
 
     it('should have aria-current on active session', () => {
