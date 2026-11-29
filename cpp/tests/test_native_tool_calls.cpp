@@ -432,6 +432,19 @@ TEST(ModelRegistryTest, ThinkingMatchesTheSharedProbes) {
     }
 }
 
+// tests/unit/test_cpp_model_registry_mirror.py checks Python against the same file.
+TEST(ModelRegistryTest, LowestReasoningEffortMatchesTheSharedProbes) {
+    std::ifstream in(std::string(GAIA_TEST_FIXTURES_DIR) + "/cloud_lowest_reasoning_effort.json");
+    ASSERT_TRUE(in) << "missing cpp/tests/fixtures/cloud_lowest_reasoning_effort.json";
+    const json probes = json::parse(in).at("probes");
+    ASSERT_FALSE(probes.empty());
+    for (auto it = probes.begin(); it != probes.end(); ++it) {
+        const std::optional<std::string> want =
+            it.value().is_null() ? std::nullopt : std::optional<std::string>(it.value().get<std::string>());
+        EXPECT_EQ(cloudLowestReasoningEffort(it.key()), want) << "model id: \"" << it.key() << "\"";
+    }
+}
+
 TEST(NativeToolCallsTest, NonToolCallingModelKeepsTheResponseFormatTemplate) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);

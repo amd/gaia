@@ -455,6 +455,8 @@ struct AgentConfig {
     /// Send the model card's own sampling (knownSampling) in place of `temperature` when
     /// the model has one. gaiacpp turns it on unless the user chose a temperature.
     bool cardSampling = false;
+    /// Sent as ``reasoning_effort`` when set; empty sends none.
+    std::string reasoningEffort;
 
     /// Reply shape requested on the prompt-JSON path. Ignored under native
     /// tool calling.

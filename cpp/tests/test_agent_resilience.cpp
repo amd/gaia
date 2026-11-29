@@ -650,6 +650,56 @@ TEST(AgentStreaming, AReplyThatWasAllThinkingIsRecoveredByAskingForOneSmallStep)
     EXPECT_EQ(json::parse(bodies[2])["max_tokens"], 32768) << "the smaller limit is for the nudged ask only";
 }
 
+// A cloud model asked again after thinking through its whole reply runs at its
+// lowest reasoning effort, and keeps it once that has happened twice, as gaiapy does.
+TEST(AgentStreaming, ACloudModelThatThoughtThroughItsReplyIsAskedAgainAtItsLowestEffort) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({delta({{"reasoning_content", "Thinking at great length"}}, "length")}));
+    mock.pushSseStream(sse({delta({{"reasoning_content", "Still thinking"}}, "length")}));
+    const json callDelta = {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                         {"function", {{"name", "add"}, {"arguments", R"({"a":1,"b":2})"}}}}})}};
+    mock.pushSseStream(sse({delta(callDelta, "tool_calls")}));
+    mock.pushSseStream(sse({delta({{"content", "The sum is 3."}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.modelId = "fireworks.deepseek-v4p1-flash";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.maxTokens = 32768;
+    cfg.contextSize = 131072;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_FALSE(json::parse(bodies[0]).contains("reasoning_effort")) << "the provider's own mode first";
+    EXPECT_EQ(json::parse(bodies[1])["reasoning_effort"], "none");
+    EXPECT_EQ(json::parse(bodies[2])["reasoning_effort"], "none");
+    EXPECT_EQ(json::parse(bodies[3])["reasoning_effort"], "none") << "kept for the rest of the turn after two";
+}
+
+// A model with no known lowest effort gets the nudge without a reasoning_effort it might refuse.
+TEST(AgentStreaming, AModelWithNoKnownLowestEffortIsNudgedWithoutOne) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({delta({{"reasoning_content", "Thinking at great length"}}, "length")}));
+    mock.pushSseStream(sse({delta({{"content", "Done."}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.modelId = "fireworks.glm-5p3-flash";
+    cfg.maxTokens = 32768;
+    cfg.contextSize = 131072;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("go");
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_FALSE(json::parse(bodies[1]).contains("reasoning_effort"));
+}
+
 // A limit reached with no thinking behind it is a full context window; a nudge can't help it.
 TEST(AgentStreaming, AReplyLimitWithNoThinkingBehindItIsNotNudged) {
     bench::MockLlmServer mock;

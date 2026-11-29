@@ -137,3 +137,20 @@ def test_the_cpp_sampling_table_matches_python():
         "kSampling in cpp/src/model_registry.cpp and MODEL_SAMPLING_PROFILES "
         "differ; mirror the change in the same commit"
     )
+
+
+REASONING_PROBES = (
+    REPO_ROOT / "cpp" / "tests" / "fixtures" / "cloud_lowest_reasoning_effort.json"
+)
+
+
+def test_python_lowers_reasoning_as_the_shared_probes_expect():
+    # The C++ ModelRegistryTest reads the same file, so both agents lower alike.
+    import json
+
+    from gaia.llm.lemonade_client import cloud_lowest_reasoning_effort
+
+    probes = json.loads(REASONING_PROBES.read_text(encoding="utf-8"))["probes"]
+    assert probes
+    got = {model_id: cloud_lowest_reasoning_effort(model_id) for model_id in probes}
+    assert got == probes

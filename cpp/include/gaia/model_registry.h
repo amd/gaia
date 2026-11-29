@@ -58,6 +58,12 @@ GAIA_API std::optional<bool> knownToolCalling(const std::string& modelId);
 /// whose template has no such switch, so the request carries none.
 GAIA_API std::optional<bool> knownThinking(const std::string& modelId);
 
+/// The lowest ``reasoning_effort`` cloud ``modelId`` is known to accept, or nothing
+/// for a local model or a cloud family not listed (gateways refuse values a model
+/// doesn't support). Mirrors ``_CLOUD_LOWEST_REASONING_EFFORT`` in Python's
+/// lemonade_client; tests/fixtures/cloud_lowest_reasoning_effort.json pins both.
+GAIA_API std::optional<std::string> cloudLowestReasoningEffort(const std::string& modelId);
+
 /// The sampling ``modelId``'s card publishes for the mode it runs in (temperature,
 /// top_p, top_k, min_p and penalties), or nothing for a model without a profile.
 /// Mirrors ``MODEL_SAMPLING_PROFILES`` in Python and picks the mode the way

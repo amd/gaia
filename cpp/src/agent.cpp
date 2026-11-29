@@ -757,6 +757,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     if (const auto thinking = knownThinking(cfg.modelId)) {
         requestBody["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
     }
+    if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
 
     json msgArray = json::array();
 
@@ -2304,6 +2305,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // few lines and one tool call, and a second runaway costs minutes instead of a quarter hour.
     AgentConfig nudgedCfg = cfg;
     nudgedCfg.maxTokens = std::min(cfg.maxTokens, std::max(4096, cfg.replyTokenLimit() / 4));
+    // A cloud model that thought through its whole reply is asked again at its
+    // lowest effort, and keeps it after a second such reply, as the Python agent does.
+    AgentConfig lowEffortCfg = cfg;
+    if (const auto effort = cloudLowestReasoningEffort(cfg.modelId)) {
+        nudgedCfg.reasoningEffort = *effort;
+        lowEffortCfg.reasoningEffort = *effort;
+    }
     bool nudgedNext = false;
     // A hosted provider may refuse a message field it doesn't know; local models take their reasoning back.
     const bool keepReasoning = cfg.modelId.rfind("fireworks.", 0) != 0 && cfg.modelId.rfind("amd.", 0) != 0;
@@ -2461,7 +2469,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         LlmResult llmResult;
         const auto llmStarted = std::chrono::steady_clock::now();
         try {
-            const AgentConfig& stepCfg = shortNext ? shortCfg : nudgedNext ? nudgedCfg : cfg;
+            const AgentConfig& stepCfg = shortNext       ? shortCfg
+                                         : nudgedNext    ? nudgedCfg
+                                         : thinkingNudges >= 2 ? lowEffortCfg
+                                                         : cfg;
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
             nudgedNext = false;
