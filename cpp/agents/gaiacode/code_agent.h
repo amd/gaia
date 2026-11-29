@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <gaia/agent.h>
+#include <gaia/document_index.h>
 #include <gaia/file_snapshots.h>
 #include <gaia/process.h>
 #include <gaia/skill_library.h>
@@ -89,8 +90,11 @@ protected:
 private:
     /// `tool` with its callback reporting what it did to the turn's events.
     ToolInfo observed(ToolInfo tool);
+    /// index_codebase and search_code over code_.
+    void registerCodeTools(std::shared_ptr<const Workspace> ws);
 
     Options options_;
+    std::unique_ptr<DocumentIndex> code_;
     mutable std::mutex eventsMu_;
     std::vector<TurnEvent> events_;
 };

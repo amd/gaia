@@ -8,7 +8,7 @@ icon: "sparkles"
   **First time here?** Complete the [C++ Framework Setup](/cpp/setup) guide first.
 </Info>
 
-`gaiacpp` is the general-purpose GAIA agent as one native binary: it reads and writes files, works through documents and data with the programs on the PC, runs shell commands, edits code and fetches web pages. It needs no Python runtime, starts instantly, and stays around 15 MB of memory through a multi-step task.
+`gaiacpp` is the general-purpose GAIA agent as one native binary: it reads and writes files, works through documents and data with the programs on the PC, runs shell commands and fetches web pages. Coding work in a repository is [gaiacode](/cpp/gaiacode)'s. It needs no Python runtime, starts instantly, and stays around 15 MB of memory through a multi-step task.
 
 It is one of the GAIA agent's [two harnesses](/reference/harnesses); the other, `gaiapy`, is the Python one and the default.
 
@@ -114,7 +114,7 @@ Any [`AgentConfig`](/cpp/api-reference) field is accepted. The extras are `provi
 
 ### Where the agent may work
 
-The file, git and shell tools are confined to the working directory (`--cwd`) and any folder added with `--allow-dir DIR`. The prompt tells the model which folders it has. `--full-access` removes the confinement.
+The file and shell tools are confined to the working directory (`--cwd`) and any folder added with `--allow-dir DIR`. The prompt tells the model which folders it has. `--full-access` removes the confinement.
 
 **File tools.** A path outside the folders is refused. A link or Windows junction inside the folder that leads outside it is treated as outside, and so is one that can't be followed (a loop): file search and folder indexing walk into no folder link at all. A file write is judged by where it would land: every link and junction on the way is followed, including one to a file or folder that doesn't exist yet, and a path whose landing can't be worked out (an unreadable link, a loop) is refused. `file_write` and `file_edit` also refuse a file that has a second name (a hard link), because that name may lie outside the folders and the write would change it too. Reading such a file is allowed: it is a file in the folder.
 
@@ -149,7 +149,7 @@ This is a check of the command's text, not a sandbox. What it does not do:
 
 OS-level isolation, which would make the boundary hold for unchecked commands too, is tracked in [#4609](https://github.com/amd/gaia/issues/4609).
 
-Every tool result is masked before the model, the console and the step log see it, and before `POST /v1/tools/:name` returns it, error text included: provider tokens (GitHub, GitLab, AWS, Google, Slack, and `sk-` keys), the `user:password@` part of a URL and secret query values such as `?access_token=` become `[redacted]`, a PEM private key block becomes `[redacted private key]`, and a line a search printed from a credential file (`./.env:3:...`) keeps its file name and loses the rest. `file_read`, `file_write` and `file_edit` refuse a credential file by name (`.env`, `id_rsa`, `*.pem`, `*.key` and the like), `git_show` refuses one named in a `ref:path`, a content search skips those files, and a write that would put `[redacted]` where the file holds the real secret is refused. This is a backstop, not a guarantee: a shell command that prints a credential file is not refused, though a plain read of one (`cat .env`) asks first where other reads don't.
+Every tool result is masked before the model, the console and the step log see it, and before `POST /v1/tools/:name` returns it, error text included: provider tokens (GitHub, GitLab, AWS, Google, Slack, and `sk-` keys), the `user:password@` part of a URL and secret query values such as `?access_token=` become `[redacted]`, a PEM private key block becomes `[redacted private key]`, and a line a search printed from a credential file (`./.env:3:...`) keeps its file name and loses the rest. `file_read`, `file_write` and `file_edit` refuse a credential file by name (`.env`, `id_rsa`, `*.pem`, `*.key` and the like), a content search skips those files, and a write that would put `[redacted]` where the file holds the real secret is refused. This is a backstop, not a guarantee: a shell command that prints a credential file is not refused, though a plain read of one (`cat .env`) asks first where other reads don't.
 
 ### Documents
 
@@ -157,7 +157,7 @@ Every tool result is masked before the model, the console and the step log see i
 
 ### Code
 
-`index_codebase` indexes a project (default: the working folder), honoring `.gitignore` and skipping `.git`, `node_modules`, virtual environments, build output and files over 1 MB. `search_code` then finds code by keywords or, with an embedding model, by meaning, and returns file paths and snippets. Code has its own index, so document questions never rank source files.
+gaiacpp has no git or code-search tools: those moved to [gaiacode](/cpp/gaiacode), GAIA's coding agent. gaiacpp still reads and edits files and runs commands, so it can fix a script or a config file; for work on a code project and its tests, it points you to gaiacode.
 
 ### Models
 
@@ -437,7 +437,7 @@ The release build links OpenSSL statically on every platform and, on Linux, the 
 ## What the agent loop handles
 
 - **Tool protocol:** native tool calls for every model GAIA lists and for any model Lemonade labels `tool-calling` (cloud models included); other models are asked for the call as JSON in text. `--native-tools always` or `never` overrides this.
-- **Small models get a smaller prompt:** a compact model (Gemma 4, the small Qwen, LFM, Nemotron and Granite builds) is not offered the git, code-index, `update_memory`, `forget` and `env_inspect` tools, which the shell and file tools cover, and its prompt leaves out the prose copy of the tool list that the tool schemas already carry. Its replies are capped at 4096 tokens: its real replies stay under about 2,000, and a longer one is a runaway repetition that would otherwise run for many minutes. That cuts the prompt every step re-reads by about a third, which matters most on the NPU, where nothing of the prompt is cached between steps. `--feature-tier full` or `compact` (or `featureTier`, `GAIA_FEATURE_TIER`) overrides the choice.
+- **Small models get a smaller prompt:** a compact model (Gemma 4, the small Qwen, LFM, Nemotron and Granite builds) is not offered the `update_memory`, `forget` and `env_inspect` tools, which the shell and file tools cover, and its prompt leaves out the prose copy of the tool list that the tool schemas already carry. Its replies are capped at 4096 tokens: its real replies stay under about 2,000, and a longer one is a runaway repetition that would otherwise run for many minutes. That cuts the prompt every step re-reads by about a third, which matters most on the NPU, where nothing of the prompt is cached between steps. `--feature-tier full` or `compact` (or `featureTier`, `GAIA_FEATURE_TIER`) overrides the choice.
 - **One agent on the NPU at a time:** a FastFlowLM model's first call in a turn takes a machine-wide lock that is kept until the turn ends, so two agents on the NPU take turns instead of each running several times slower and re-reading its prompt on every call. A waiting agent says so, and may wait for the whole of the other agent's turn, long commands included; the lock is given up while an agent waits for the user to approve a tool.
 - **A model already loaded:** before each request the agent checks that its model is loaded at its context size and loads it if not. Speech, transcription and embedding models loaded beside it don't trigger a reload, and a cloud model is never reloaded.
 - **Knows what is in the folder:** the prompt lists the working folder two levels deep (up to 60 names, hidden files left out) as it was when the turn began, so a small model reads the files that are there in place of guessing names. The home folder and a drive root are not listed.
