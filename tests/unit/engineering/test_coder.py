@@ -105,10 +105,10 @@ def test_gaia_is_asked_headless_on_deepseek_inside_the_worktree(repo, tmp_path):
     assert result.worktree in flags[1]
     assert flags[2:4] == ["--model", DEEPSEEK]
     assert flags[4:6] == ["--output-format", "json"]
-    assert "--dangerously-skip-permissions" in flags
+    # Full access, as the eval measured it: guarded, it cannot run the tests.
+    assert "--full-access" in flags
     assert flags[flags.index("--time-limit") + 1] == "1800"
-    # Never the reach outside its folder, and never a hand-off of its own.
-    assert "--full-access" not in argv
+    # Never a hand-off of its own.
     assert kwargs["env"]["GAIA_DEVELOPER_MODE"] == "0"
     assert kwargs["timeout"] == 1860
     assert (result.coder, result.model) == ("gaia", DEEPSEEK)

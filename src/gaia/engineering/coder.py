@@ -170,7 +170,10 @@ def gaia_command(prompt: str, model: str, time_limit_s: int) -> List[str]:
         model,
         "--output-format",
         "json",
-        "--dangerously-skip-permissions",
+        # Guarded, GAIA's shell refuses test runners, and a fix it cannot test
+        # is a guess. This is the reach `claude -p` gets here, and the one the
+        # gaia-fixes eval measured.
+        "--full-access",
         "--time-limit",
         str(time_limit_s),
     ]

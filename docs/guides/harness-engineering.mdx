@@ -78,9 +78,11 @@ gaia engineering fix "The schedule card says Runs: 1 while the first run is stil
 GAIA cuts a git worktree from the commit you are running, under `~/gaia-fixes`,
 and runs the flagship headless in it on `fireworks.deepseek-v4p1-flash`. When it
 ends, GAIA prints the branch, the folder and the files it changed, and applies
-nothing to the GAIA you are running. The coder runs with your permissions and
-approves its own tool calls; it is told to stay in the worktree and not to
-commit or push, and GAIA tells you if it committed anyway. Review the worktree
+nothing to the GAIA you are running. The coder runs with full access, as
+`gaia -p --full-access` does: your permissions, its own tool calls approved,
+and the shell free to run test suites and build tools, which it needs to check
+its fix. That is the same reach `--coder claude-code` has. It is told to stay in
+the worktree and not to commit or push, and GAIA tells you if it committed anyway. Review the worktree
 with `git diff`, then merge the branch or delete it.
 
 `--coder claude-code` runs the same problem through the Claude Code CLI

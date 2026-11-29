@@ -23,6 +23,10 @@ Requires the `gaia` Python CLI 0.27.0+ on `PATH`.
   model while developer mode is on, as `GAIA_FEATURE_TIER` does; the environment
   variable outranks it, and
   a chat rebuilds its agent when the saved value changes.
+- **GAIA as the coder runs with full access.** Guarded, its shell refused test
+  runners, so a fix could not be checked; it now gets the reach `claude -p`
+  already had as the other coder, which is also what the `gaia-fixes` eval
+  measured.
 - **`gaia -p` flags work on an installed GAIA (contract 2.32).** There the
   turn runs on this sidecar, which had no way to take a time limit, a tool
   restriction or a permission override, so `gaia -p` refused them and a
