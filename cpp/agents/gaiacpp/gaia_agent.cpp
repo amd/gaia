@@ -442,8 +442,14 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "in paths: the tool shares them among helpers, so do not write the brief again for each "
                       "file. Otherwise give one task per piece. Make a brief complete: what to find and the "
                       "exact answer format, kept short. Do the work yourself when one command or script covers "
-                      "it, when it is small, or when it writes. "
-                      "When helpers come back, answer from their conclusions: do not read the same material again "
+                      "it, when it is small, or when it writes. ") +
+                      std::string(options_.codeHelper
+                           ? "The code helper is the one that writes: give it a self-contained coding job inside "
+                             "a larger task, such as a script or a small program with its tests, and say where "
+                             "the files go and how to check them. It works alone and reports the files it "
+                             "changed and the test result it saw. "
+                           : "") +
+                      std::string("When helpers come back, answer from their conclusions: do not read the same material again "
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
                 : std::string()) +
@@ -702,10 +708,7 @@ void GaiaAgent::onTurnStart() {
         const bool offer = !compact || options_.maxHelpers > 0;
         if (toolRegistry().isEnabled("delegate_task") != offer) toolRegistry().setEnabled("delegate_task", offer);
     }
-    {
-        std::lock_guard<std::mutex> lock(helperMu_);
-        helperTotals_ = HelperTotals{};
-    }
+    if (helpers_) helpers_->resetTurn();
     std::error_code ec;
     std::string listing = folderListing(fs::current_path(ec));
     // Only an agent that can hand work out needs to know how much reading there is.
@@ -2479,6 +2482,7 @@ std::string GaiaAgent::describeWork(const std::vector<CallSeen>& calls) {
 std::string GaiaAgent::workSoFar() const {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    addHelperCalls(seen);
     return describeWork(seen);
 }
 
@@ -3182,6 +3186,7 @@ std::optional<std::string> GaiaAgent::unrunCommandNote(const std::string& reques
 std::optional<std::string> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    addHelperCalls(seen);
     const auto test = unsupportedTestClaim(reviewedPart(answer), seen, turnRequest());
     if (!test) return std::nullopt;
     std::string why = test->second;
@@ -3389,6 +3394,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
 
     std::vector<CallSeen> seen;
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    addHelperCalls(seen);
     const auto testClaim = unsupportedTestClaim(answer, seen, turnRequest());
     if (testClaim) {
         notes.push_back("Your answer says \"" + testClaim->first + "\", but " + testClaim->second +

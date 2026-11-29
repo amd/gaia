@@ -311,6 +311,9 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// Runs helpers on this agent's behalf: its step log, output store and tool-call record.
+    friend class SubAgents;
+
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
     /// This exists because virtual dispatch doesn't work from base constructors in C++.

@@ -17,6 +17,8 @@
 #include <gaia/file_snapshots.h>
 #include <gaia/process.h>
 #include <gaia/skill_library.h>
+#include <gaia/subagents.h>
+#include <gaia/tool_registry.h>
 #include <gaia/workspace.h>
 
 namespace gaia::code {
@@ -40,6 +42,14 @@ public:
         std::set<std::string> githubWrites;
         /// Load SKILL.md skills (bundled beside the binary, and the user's).
         bool skills = true;
+        /// delegate_task: -1 = as many helpers at once as the model serves, 0 = no such tool,
+        /// N = that many at once.
+        int maxHelpers = -1;
+        int helperMaxSteps = 30;         // one helper's step budget
+        int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
+        /// An owner's check, run before this agent's own on every tool call (for an agent
+        /// that runs CodeAgent as its helper: its switches and folders still apply).
+        ToolPreCheck preCheck;
     };
 
     CodeAgent(const AgentConfig& config, Options options);
@@ -67,12 +77,16 @@ public:
     /// What this turn's tool calls did so far, in order.
     std::vector<TurnEvent> events() const;
 
+    /// What this turn's helpers did and used, for the run's JSON output.
+    json helperStats() const;
+
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
     void onTurnStart() override;
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
+    UsageStats sideUsage() const override;
 
 public:
     bool recordsChanges() const override { return true; }
@@ -85,9 +99,12 @@ private:
     ToolInfo observed(ToolInfo tool);
     /// Why a shell command or file write must not run, by the checks gaiacpp shares; "" when it may.
     std::string guardRefusal(const std::string& tool, const json& args) const;
+    /// The kinds of helper gaiacode offers: explore and review only read, test runs the checks.
+    SubAgents::Options helperOptions(std::shared_ptr<const Workspace> ws);
 
     Options options_;
     std::unique_ptr<SkillLibrary> skills_;
+    std::unique_ptr<SubAgents> helpers_;  // unset when delegate_task is off
     /// The folders the tools are confined to; null with full access.
     std::shared_ptr<const Workspace> ws_;
     mutable std::mutex recorderMu_;

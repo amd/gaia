@@ -56,6 +56,7 @@ struct Cli {
     bool skipPermissions = false;
     bool fullAccess = false;
     int maxSteps = 0;
+    int maxHelpers = -1;  // -1 = not given
 };
 
 const char* kUsage =
@@ -77,6 +78,8 @@ const char* kUsage =
     "  --output-format FMT          text (default) or json\n"
     "  --dangerously-skip-permissions  Run tools that would ask (shell, writes, run_checks)\n"
     "  --max-steps N                Step limit for the run\n"
+    "  --max-helpers N              Helpers delegate_task runs at once; 0 turns helpers off.\n"
+    "                               Default: sized to the model (env GAIA_MAX_HELPERS)\n"
     "  --repo OWNER/NAME            GitHub repository to work on (default: the upstream, else origin, remote)\n"
     "  --allow-github-writes KINDS  GitHub writes this run may make: comment, pr, review, issue, rerun\n"
     "                               (comma-separated)\n"
@@ -92,6 +95,14 @@ const char* kUsage =
 std::string need(int& i, int argc, char** argv, const std::string& flag) {
     if (i + 1 >= argc) usageError(flag + " needs a value");
     return argv[++i];
+}
+
+// A helper count from a flag or the environment: a whole number from 0 to 64.
+int helperCount(const std::string& from, const std::string& v) {
+    if (v.empty() || v.size() > 2 || v.find_first_not_of("0123456789") != std::string::npos || std::stoi(v) > 64) {
+        usageError(from + " must be a whole number from 0 to 64, got " + v);
+    }
+    return std::stoi(v);
 }
 
 Cli parse(int argc, char** argv) {
@@ -151,6 +162,8 @@ Cli parse(int argc, char** argv) {
                 usageError("--max-steps must be a whole number, got " + v);
             }
             if (cli.maxSteps < 1) usageError("--max-steps must be at least 1");
+        } else if (a == "--max-helpers") {
+            cli.maxHelpers = helperCount(a, need(i, argc, argv, a));
         } else {
             usageError("unknown option " + a);
         }
@@ -158,6 +171,10 @@ Cli parse(int argc, char** argv) {
     if (cli.outputFormat != "text" && cli.outputFormat != "json") usageError("--output-format must be text or json");
     if (!cli.print) {
         usageError("only the headless run (-p) exists so far; the interactive mode comes with the harness routing");
+    }
+    if (cli.maxHelpers < 0) {
+        const std::string v = gaia::getEnvVar("GAIA_MAX_HELPERS");
+        if (!v.empty()) cli.maxHelpers = helperCount("GAIA_MAX_HELPERS", v);
     }
     if (cli.model.empty()) cli.model = gaia::getEnvVar("GAIA_MODEL_ID");
     if (cli.model.empty()) {
@@ -212,6 +229,7 @@ int run(const Cli& cli) {
     options.repo = cli.repo;
     options.githubWrites = cli.githubWrites;
     options.skills = !cli.noSkills;
+    options.maxHelpers = cli.maxHelpers;
 
     gaia::AgentConfig cfg;
     cfg.modelId = cli.model;
@@ -268,6 +286,8 @@ int run(const Cli& cli) {
                           {"error_count", result.value("tool_errors", 0)},
                           {"input_tokens", usage.value("prompt_tokens", 0)},
                           {"output_tokens", usage.value("completion_tokens", 0)}};
+        const gaia::json helpers = agent.helperStats();
+        if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     } else {
         std::cout << result.value("result", "") << std::endl;

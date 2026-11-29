@@ -283,6 +283,7 @@ add_library(gaia_core
     src/api_server.cpp
     src/web_tools.cpp
     src/workspace.cpp
+    src/subagents.cpp
     src/shell_guard.cpp
     src/shell_guards.cpp
     src/file_snapshots.cpp
@@ -412,6 +413,11 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
+        # gaiacode's coding agent, which gaiacpp runs as its "code" helper.
+        agents/gaiacode/code_agent.cpp
+        agents/gaiacode/code_helpers.cpp
+        agents/gaiacode/check_runner.cpp
+        agents/gaiacode/github.cpp
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/bash_tools.cpp
@@ -460,6 +466,7 @@ if(GAIA_BUILD_GAIACODE)
     add_executable(gaiacode
         agents/gaiacode/main.cpp
         agents/gaiacode/code_agent.cpp
+        agents/gaiacode/code_helpers.cpp
         agents/gaiacode/check_runner.cpp
         agents/gaiacode/github.cpp
         agents/gaiacpp/bash_tools.cpp
@@ -540,6 +547,12 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/bash_tools.cpp
+        # gaiacpp's "code" helper is gaiacode's coding agent.
+        agents/gaiacode/code_agent.cpp
+        agents/gaiacode/code_helpers.cpp
+        agents/gaiacode/check_runner.cpp
+        agents/gaiacode/github.cpp
+        tests/test_subagents.cpp
         tests/test_console.cpp
         tests/test_http_client.cpp
         tests/test_lemonade_client.cpp
@@ -610,9 +623,6 @@ if(GAIA_BUILD_TESTS)
             tests/test_gaiacode.cpp
             tests/test_gaiacode_cli.cpp
             tests/test_gaiacode_github.cpp
-            agents/gaiacode/code_agent.cpp
-            agents/gaiacode/check_runner.cpp
-            agents/gaiacode/github.cpp
         )
         target_compile_definitions(tests_mock PRIVATE GAIACODE_BIN="$<TARGET_FILE:gaiacode>")
         add_dependencies(tests_mock gaiacode)

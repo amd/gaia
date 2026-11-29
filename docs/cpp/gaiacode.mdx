@@ -58,6 +58,7 @@ gaiacode -p "fix the failing test in stats.py" --model Qwen3.6-35B-A3B-GGUF \
 | `--output-format FMT` | `text` (default) or `json`, with the same field names as `gaiacpp -p` |
 | `--dangerously-skip-permissions` | Run tools that would ask: shell commands that change things, file writes, `run_checks` |
 | `--max-steps N` | Step limit for the run (default 200) |
+| `--max-helpers N` | Helpers `delegate_task` runs at once, from 0 to 64; `0` turns helpers off. Default: sized to the model (`GAIA_MAX_HELPERS`) |
 | `--repo [HOST/]OWNER/NAME` | GitHub repository to work on (HOST for GitHub Enterprise); default: the `upstream` remote, else `origin` |
 | `--allow-github-writes KINDS` | GitHub writes this run may make: `comment`, `pr`, `review`, `issue`, `rerun` (comma-separated) |
 | `--no-github` | No GitHub tools |
@@ -76,6 +77,33 @@ Exit codes: 0 when the run finished, 1 when it failed, 2 for a usage error.
 
 `run_checks` runs the repository's own code, so in a headless run it needs
 `--dangerously-skip-permissions`.
+
+## Helpers
+
+`delegate_task` hands a task to a helper that works in its own context and returns only its
+conclusion, so what a helper reads never fills gaiacode's own window. A call takes up to 16 tasks,
+each `{"task": "<the brief>", "agent": "<kind>", "paths": ["<file or folder>"]}`. A helper sees
+only its brief, never the conversation.
+
+| Kind | What it does | Tools | Runs |
+|---|---|---|---|
+| `explore` (the default) | Finds where something lives across many files | `file_read`, `file_search`, the four `git_*` read tools | Side by side |
+| `review` | Reads the uncommitted change for bugs and for callers and tests it missed, and reports only what it can point to | The same read tools | Side by side |
+| `test` | Runs the tests and works out why they fail | `file_read`, `file_search`, `run_checks` | Alone |
+
+No helper edits a file: gaiacode makes every change itself. A helper has no shell, no GitHub tools,
+no skills and no `delegate_task`, so helpers go one level deep, and it reads only inside the folders
+gaiacode may use. `explore` and `review` never ask for approval. The `test` helper's `run_checks`
+is put to you like gaiacode's own, a saved "always allow" does not cover it, and its command gets
+the same checks. A run it makes is part of the turn's record: gaiacode can say the tests pass after
+a helper's green run and cannot after a red one, and the undo record is told a command ran.
+
+How many run at once follows the model, as in [gaiacpp](/cpp/gaia-agent#helpers): 64 on a cloud
+model, a local model's slot count up to 8, one on the NPU or when the server does not say, and one
+for any call with a `test` task. A helper has 30 steps and 10 minutes (15 for `test`), and stopping
+gaiacode stops its helpers. Each helper comes back `ok`, `partial` or `failed` with a reason; a
+failed helper is never reported as a success. The JSON output of a run that used helpers has a
+`helpers` object with their counts and token use.
 
 A cloned repository is someone else's text, so some commands are refused before any approval, with
 the same checks gaiacpp makes. A command that uses a file name holding shell syntax (`x;rm -rf ~`)
