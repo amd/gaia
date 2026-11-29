@@ -213,8 +213,7 @@ class EngineeringToolsMixin:
                         "This GAIA has no source code to fix: it is an installed "
                         "build, not a clone. To have GAIA fix itself, run it from a "
                         "clone of https://github.com/amd/gaia (setup: "
-                        "https://amd-gaia.ai/docs/reference/dev), or run `gaia "
-                        "engineering fix --repo <clone>` from a terminal."
+                        "https://amd-gaia.ai/docs/reference/dev)."
                     ),
                 }
             args = {

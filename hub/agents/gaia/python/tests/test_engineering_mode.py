@@ -500,5 +500,7 @@ def test_a_fix_in_an_installed_build_is_refused_before_asking(registered, monkey
     out = call("start_gaia_fix", problem="x is wrong")
     assert out["status"] == "error"
     assert "installed build" in out["error"] and "clone" in out["error"]
-    assert "--repo <clone>" in out["error"] and "terminal" in out["error"]
+    assert "clone of https://github.com/amd/gaia" in out["error"]
+    # A chat can't pass flags, so the refusal names no command to type.
+    assert "--repo" not in out["error"] and "terminal" not in out["error"]
     console.confirm_tool_execution.assert_not_called()
