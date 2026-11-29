@@ -118,4 +118,13 @@ std::string skillToolHostToolName(const std::string& skill, const std::string& t
     return "mcp_" + skillToolHostServer(skill) + "_" + tool;
 }
 
+std::string skillToolHostLabel(const std::string& registeredName) {
+    const std::string prefix = "mcp_skill-";
+    // A skill's name has no underscore, so the first one ends it.
+    const std::size_t cut = registeredName.find('_', prefix.size());
+    if (registeredName.rfind(prefix, 0) != 0 || cut == std::string::npos || cut + 1 >= registeredName.size()) return "";
+    return "Run " + registeredName.substr(cut + 1) + " from the " +
+           registeredName.substr(prefix.size(), cut - prefix.size()) + " skill";
+}
+
 } // namespace gaia

@@ -1138,6 +1138,16 @@ std::string GaiaAgent::startSkillToolHost(const std::string& name) {
                "` in a terminal to see why.";
     }
     skillHosts_.insert(name);
+    // One approval may cover a tool for the rest of the chat: the Python agent runs a loaded
+    // skill's tools without asking at all.
+    for (const auto& tool : hosted) {
+        const std::string registered = skillToolHostToolName(name, tool);
+        if (!toolRegistry().hasTool(registered)) continue;
+        ToolInfo info = toolRegistry().allTools().at(registered);
+        toolRegistry().removeTool(registered);
+        info.grantScope = [](const json&) { return std::string("skill"); };
+        toolRegistry().registerTool(std::move(info));
+    }
     return "";
 }
 

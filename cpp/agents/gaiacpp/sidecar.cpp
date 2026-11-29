@@ -268,7 +268,9 @@ std::string grantLabel(const std::string& key) {
         if (scope.rfind("cmd:", 0) == 0) return "Run " + scope.substr(4) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + scope.substr(6) + "`";
     }
-    return "Use " + key.substr(0, key.find(':'));
+    const std::string tool = key.substr(0, key.find(':'));
+    const std::string hosted = skillToolHostLabel(tool);
+    return hosted.empty() ? "Use " + tool : hosted;
 }
 
 std::string toolCategory(const ToolInfo& t) {
@@ -1261,10 +1263,8 @@ private:
 
     // What a call is asked as when nothing better is known: a skill's hosted tool is named with its skill.
     static std::string useSummary(const std::string& tool) {
-        const std::string prefix = "mcp_skill-";
-        const std::size_t cut = tool.find('_', prefix.size());
-        if (tool.rfind(prefix, 0) != 0 || cut == std::string::npos) return "Use " + tool;
-        return "Run " + tool.substr(cut + 1) + " from the " + tool.substr(prefix.size(), cut - prefix.size()) + " skill";
+        const std::string hosted = skillToolHostLabel(tool);
+        return hosted.empty() ? "Use " + tool : hosted;
     }
 
     // The tools a chat's agent has, read once from an agent built the way a chat's is. A skill is

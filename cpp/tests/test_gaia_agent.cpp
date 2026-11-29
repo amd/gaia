@@ -3539,6 +3539,11 @@ TEST(GaiaAgentTest, ASkillsPythonToolsRunThroughTheToolHost) {
     const std::string argv = host.argv();
     EXPECT_NE(argv.find("skill tool-host --skill-dir "), std::string::npos) << argv;
     EXPECT_NE(argv.find("--allow-dir " + w.path.u8string()), std::string::npos) << "held to the chat's folder: " << argv;
+    const ToolInfo* hosted = agent.tools().findTool("mcp_skill-slides_build_deck");
+    ASSERT_NE(hosted, nullptr);
+    EXPECT_EQ(hosted->policy, ToolPolicy::CONFIRM) << "each call asks";
+    ASSERT_TRUE(static_cast<bool>(hosted->grantScope)) << "one answer may cover the tool for the chat";
+    EXPECT_EQ(hosted->grantScope(json::object()), "skill");
 }
 
 TEST(GaiaAgentTest, WithNoToolHostSuchASkillStaysUnavailable) {

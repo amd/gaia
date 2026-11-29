@@ -29,4 +29,8 @@ TEST(SkillToolHost, OnlyACommandThatAnswersTheProbeCounts) {
 TEST(SkillToolHost, AServerNameThatKeepsItsToolsInsideAFunctionName) {
     EXPECT_EQ(skillToolHostServer("rss-digest"), "skill-rss-digest");
     EXPECT_EQ(skillToolHostToolName("rss-digest", "fetch_rss"), "mcp_skill-rss-digest_fetch_rss");
+    EXPECT_EQ(skillToolHostLabel("mcp_skill-rss-digest_fetch_rss"), "Run fetch_rss from the rss-digest skill");
+    EXPECT_EQ(skillToolHostLabel("mcp_github_create_issue"), "") << "a connector's tool is not a skill's";
+    EXPECT_EQ(skillToolHostLabel("mcp_skill-broken"), "");
+    EXPECT_EQ(skillToolHostLabel("bash_execute"), "");
 }

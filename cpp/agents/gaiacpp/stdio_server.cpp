@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "skill_tool_host.h"
 #include "card_tools.h"
 #include "stdio_server.h"
 
@@ -434,7 +435,9 @@ std::string grantLabel(const std::string& key) {
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
     }
-    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
+    const std::string tool = key.substr(0, key.find(':'));
+    const std::string hosted = skillToolHostLabel(tool);
+    return visible(hosted.empty() ? "Use " + tool : hosted, Shown::Name);
 }
 
 // The field as a string, "" when absent; a value of another type is a malformed message.

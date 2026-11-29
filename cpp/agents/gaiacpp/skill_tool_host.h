@@ -44,4 +44,8 @@ std::string skillToolHostServer(const std::string& skill);
 /// The name a hosted tool is registered under ("mcp_skill-rss-digest_fetch_rss").
 std::string skillToolHostToolName(const std::string& skill, const std::string& tool);
 
+/// What running a hosted tool is called on an approval card ("Run fetch_rss from the rss-digest
+/// skill"), or "" for a tool that is not a skill's hosted tool.
+std::string skillToolHostLabel(const std::string& registeredName);
+
 } // namespace gaia
