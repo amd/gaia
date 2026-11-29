@@ -33,7 +33,7 @@ namespace fs = std::filesystem;
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
-    : Agent(config), options_(options) {
+    : Agent(config), options_(options), plans_(plansEnabled()) {
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>();
         setSkillLoader(skills_.get());
@@ -70,6 +70,14 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 }
 
 GaiaAgent::~GaiaAgent() = default;
+
+bool GaiaAgent::plansFor(const AgentConfig&) const {
+    return plans_;
+}
+
+std::vector<std::string> GaiaAgent::planChangeToolsFor(const AgentConfig&) const {
+    return {"file_write", "file_edit"};
+}
 
 void GaiaAgent::registerTools() {
     std::shared_ptr<Workspace> ws;

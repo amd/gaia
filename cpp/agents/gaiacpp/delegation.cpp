@@ -248,6 +248,7 @@ json GaiaAgent::delegateTasks(const json& args) {
     cfg.debug = false;
     cfg.showPrompts = false;
     cfg.structuredEvents = false;
+    cfg.plans = false;  // a helper does one piece of the plan; the list is the agent's
     cfg.maxSteps = options_.helperMaxSteps;
     // A helper's whole job is reading, so one file may take more of its window than the agent's own cap.
     cfg.maxToolResultChars = (std::max)(cfg.maxToolResultChars, 60000);
