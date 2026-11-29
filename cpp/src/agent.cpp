@@ -1127,7 +1127,10 @@ json contextMeasure(const std::vector<Message>& messages, size_t systemBytes, si
     }
     const long room = std::max(0L, historyRoom(window, maxTokens));
     const long system = tokensOf(systemBytes), definitions = tokensOf(schemaBytes);
-    const long tools = definitions + tokensOf(toolBytes), history = tokensOf(talkBytes);
+    const long tools = definitions + tokensOf(toolBytes);
+    // The conversation takes what rounding the other parts left over, so the parts add up to the whole.
+    const long whole = tokensOf(systemBytes + schemaBytes + toolBytes + talkBytes);
+    const long history = std::max(tokensOf(talkBytes), whole - system - tools);
     const long historyUsed = tokensOf(toolBytes + talkBytes);
     // The prompt and the tool definitions come out of the same room the conversation uses.
     const long budget = std::max(0L, room - system - definitions);

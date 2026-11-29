@@ -97,6 +97,12 @@ public:
     /// tool. Skills are written with the Python names.
     static const std::map<std::string, std::string>& skillToolAliases();
 
+    /// The skill tools this agent has built in, as skills name them ("guides/show_recipe").
+    static std::set<std::string> builtInSkillTools();
+    /// Whether a skill that ships tools of its own can run them here: every one is built in,
+    /// or `hostAvailable` and the skill does not come from a .claude/skills folder.
+    static bool canRunOwnTools(const SkillLibrary& library, const Skill& skill, bool hostAvailable);
+
     /// Have a host ask the user before a tool is refused a path outside the
     /// folders: `ask` returns true to let that path in for the agent's lifetime.
     /// Never set, such a call is refused with the terminal's --allow-dir advice.

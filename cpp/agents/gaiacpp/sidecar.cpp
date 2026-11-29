@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "skill_tool_host.h"
 #include "card_tools.h"
 #include "sidecar.h"
 
@@ -684,7 +685,7 @@ private:
                    {"run_id", run->id},
                    {"action", tool},
                    {"summary", shell ? "Run: " + args.value("command", "")
-                                     : pathAccess ? pathAccessQuestion(args) : "Use " + tool},
+                                     : pathAccess ? pathAccessQuestion(args) : useSummary(tool)},
                    {"confirm_id", confirmId},
                    {"args", args}};
         if (!pathAccess) {
@@ -1258,6 +1259,14 @@ private:
         }
     }
 
+    // What a call is asked as when nothing better is known: a skill's hosted tool is named with its skill.
+    static std::string useSummary(const std::string& tool) {
+        const std::string prefix = "mcp_skill-";
+        const std::size_t cut = tool.find('_', prefix.size());
+        if (tool.rfind(prefix, 0) != 0 || cut == std::string::npos) return "Use " + tool;
+        return "Run " + tool.substr(cut + 1) + " from the " + tool.substr(prefix.size(), cut - prefix.size()) + " skill";
+    }
+
     // The tools a chat's agent has, read once from an agent built the way a chat's is. A skill is
     // listed only when gaiacpp has every tool it needs: the page and the / menu offer what can run.
     static const std::set<std::string>& chatToolNames() {
@@ -1280,8 +1289,13 @@ private:
             SkillLibrary lib(gaiacppSkillRoots());
             const std::set<std::string>& tools = chatToolNames();
             lib.setToolView(GaiaAgent::skillToolAliases(), [&tools](const std::string& name) { return tools.count(name) > 0; });
+            // As a chat's agent decides it: a skill's own tools run when they are built in or a tool host can run them.
+            lib.setBuiltInSkillTools(GaiaAgent::builtInSkillTools());
+            const bool host = !skillToolHostCommand().empty();
             json skills = json::array(), unavailable = json::array();
             for (const auto& [name, s] : lib.skills()) {
+                const bool runsOwn = GaiaAgent::canRunOwnTools(lib, s, host);
+                lib.setSkillToolHost([runsOwn] { return runsOwn; });
                 const std::vector<std::string> missing = lib.missingTools(s);
                 if (!missing.empty()) {
                     unavailable.push_back({{"name", s.name}, {"missing_tools", missing}});

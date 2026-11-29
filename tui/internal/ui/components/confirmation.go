@@ -210,6 +210,12 @@ func ActionTitle(action string) string {
 	if title, ok := actionTitles[action]; ok {
 		return title
 	}
+	// A tool a skill brought, run through its tool host: mcp_skill-<skill>_<tool>.
+	if rest, ok := strings.CutPrefix(action, "mcp_skill-"); ok {
+		if skill, _, found := strings.Cut(rest, "_"); found && skill != "" {
+			return "Run this " + skill + " skill tool?"
+		}
+	}
 	// A connector's tools are named at runtime; the body shows the call.
 	if strings.HasPrefix(action, "mcp_") {
 		return "Use this connector tool?"

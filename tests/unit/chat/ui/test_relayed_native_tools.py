@@ -96,6 +96,19 @@ class TestApprovalCards:
         assert card["summary"] == "pytest -q"
         assert card["args"] == {"command": "pytest -q"}
 
+    def test_a_skills_hosted_tool_is_named_with_its_skill(self):
+        [card] = _relay(
+            _prompt(
+                "mcp_skill-log-triage_triage_logs",
+                {"paths": ["app.log"]},
+                summary="Run triage_logs from the log-triage skill",
+            )
+        ).events
+
+        assert card["tool_label"] == "the log-triage skill's triage logs tool"
+        assert card["summary"] == "Run triage_logs from the log-triage skill"
+        assert "mcp" not in card["tool_label"]
+
     def test_an_edit_carries_its_before_and_after(self):
         [card] = _relay(
             _prompt(

@@ -176,7 +176,15 @@ _ANSWER_USAGE_KEYS = (
 )
 
 
+#: A tool gaiacpp runs for a skill through its tool host: mcp_skill-<skill>_<tool>.
+_SKILL_HOST_TOOL = re.compile(r"^mcp_skill-(?P<skill>[a-z0-9-]+)_(?P<tool>.+)$")
+
+
 def _humanize_tool(tool: str) -> str:
+    hosted = _SKILL_HOST_TOOL.match(tool)
+    if hosted:
+        what = hosted["tool"].replace("_", " ").strip()
+        return f"the {hosted['skill']} skill's {what} tool"
     return tool.replace("_", " ").strip() or "tool"
 
 

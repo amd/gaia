@@ -290,19 +290,31 @@ const std::map<std::string, std::string>& GaiaAgent::skillToolAliases() {
     return aliases;
 }
 
+std::set<std::string> GaiaAgent::builtInSkillTools() {
+    std::set<std::string> names;
+    for (const ToolInfo& tool : skillCardTools()) {
+        const std::string owner = cardToolSkill(tool.name);
+        names.insert(owner + "/" + tool.name.substr(owner.size() + 1));
+    }
+    return names;
+}
+
+bool GaiaAgent::canRunOwnTools(const SkillLibrary& library, const Skill& skill, bool hostAvailable) {
+    if (library.hostedTools(skill).empty()) return true;
+    // Code from a .claude/skills folder is another tool's, and is not run.
+    return hostAvailable && skill.root != "claude-project" && skill.root != "claude-import";
+}
+
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
         // Asked each time, so a tool withheld for this turn hides the skills that need it.
-        std::set<std::string> builtIn;
         for (ToolInfo& tool : skillCardTools()) {
-            const std::string owner = cardToolSkill(tool.name);
-            builtIn.insert(owner + "/" + tool.name.substr(owner.size() + 1));  // as the skill names it
             tool.enabled = false;  // offered once its skill is loaded
             toolRegistry().registerTool(std::move(tool));
         }
-        skills_->setBuiltInSkillTools(std::move(builtIn));
+        skills_->setBuiltInSkillTools(builtInSkillTools());
         skills_->setSkillToolHost([this] { return !skillHostCommand().empty(); });
         skills_->setToolView(skillToolAliases(), [this](const std::string& name) {
             return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name);

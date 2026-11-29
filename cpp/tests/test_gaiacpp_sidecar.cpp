@@ -553,6 +553,38 @@ TEST_F(GaiacppSidecar, TheSkillsListLeavesOutASkillWhoseToolsAreMissing) {
     }
 }
 
+// A skill that ships tools of its own is listed when gaiacpp can run them: built in, or through a tool host.
+TEST_F(GaiacppSidecar, TheSkillsListOffersASkillWhoseOwnToolsCanRun) {
+    const auto skill = [this](const std::string& name, const std::string& tool) {
+        const fs::path dir = root_ / "home" / "skills" / name;
+        fs::create_directories(dir);
+        std::ofstream(dir / "SKILL.md", std::ios::binary)
+            << "---\nname: " << name << "\ndescription: A test skill that ships " << tool
+            << ".\nmetadata:\n  gaia:\n    tools:\n      - name: " << tool << "\n        description: Does it.\n---\n\n# "
+            << name << "\n\nDo the thing.\n";
+    };
+    skill("guides", "show_recipe");   // built into gaiacpp
+    skill("slides", "build_deck");    // Python only
+    // No tool host in this run: only the built-in one can be offered.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_SKILL_HOST", std::string("0")}}));
+
+    auto r = client().Get("/v1/gaia/skills", {{"Authorization", std::string("Bearer ") + kToken}});
+    ASSERT_TRUE(r);
+    ASSERT_EQ(r->status, 200) << r->body;
+    const json body = json::parse(r->body);
+    std::set<std::string> listed;
+    for (const auto& s : body["skills"]) listed.insert(s["name"].get<std::string>());
+    EXPECT_EQ(listed.count("guides"), 1u) << r->body.substr(0, 600);
+    EXPECT_EQ(listed.count("slides"), 0u);
+    bool held = false;
+    for (const auto& s : body["unavailable"]) {
+        if (s["name"] != "slides") continue;
+        held = true;
+        EXPECT_EQ(s["missing_tools"], json::array({"build_deck"}));
+    }
+    EXPECT_TRUE(held) << r->body.substr(0, 600);
+}
+
 TEST_F(GaiacppSidecar, TokenFileIsReadAndTheKeychainSecretFileIsRemoved) {
     const fs::path tokenFile = root_ / "sidecar.token";
     const fs::path secretFile = root_ / "keychain.secret";
