@@ -249,6 +249,19 @@
     {"request": "I need a deck for Monday's all-hands: where we are, what slipped, what is next", "expected": ["slide-decks"], "acceptable": ["office-docs"]},
     {"request": "Add a closing slide with our contact details to launch.pptx and fix the fonts so they match", "expected": ["slide-decks"], "acceptable": ["office-docs", "file-ops"]},
     {"request": "Build a PowerPoint from the company template for the sales kickoff, about eight slides", "expected": ["slide-decks"], "acceptable": ["office-docs"]},
-    {"request": "Shorten my conference slides to fit fifteen minutes and tell me which ones you would cut", "expected": ["slide-decks"], "acceptable": ["office-docs"]}
+    {"request": "Shorten my conference slides to fit fifteen minutes and tell me which ones you would cut", "expected": ["slide-decks"], "acceptable": ["office-docs"]},
+    {"request": "Build me a landing page for my neighbourhood bakery as a single HTML file", "expected": ["ui-design"], "acceptable": ["file-ops", "coding"]},
+    {"request": "Design a dashboard page that shows my home energy use with a chart", "expected": ["ui-design"], "acceptable": ["data-explore"]},
+    {"request": "Mock up the settings screen for a habit-tracking app in HTML", "expected": ["ui-design"], "acceptable": ["coding"]},
+    {"request": "Make our pricing page look more professional: better fonts, colours and spacing", "expected": ["ui-design"], "acceptable": ["file-ops", "coding"]},
+    {"request": "I need a one-page website for my dog-walking business with a dark mode", "expected": ["ui-design"], "acceptable": ["coding"]},
+    {"request": "Create an HTML slide deck I can present from the browser, five slides on our launch plan", "expected": ["ui-design"], "acceptable": ["slide-decks"]},
+    {"request": "Restyle this web page so it works on a phone and the text is easier to read", "expected": ["ui-design"], "acceptable": ["file-ops", "coding"]},
+    {"request": "Put together a portfolio homepage for a wedding photographer", "expected": ["ui-design"], "acceptable": ["coding"]},
+    {"request": "Sketch a sign-up form mockup with good contrast and clear error messages", "expected": ["ui-design"], "acceptable": ["coding"]},
+    {"request": "Design a status page for our internal service showing uptime and incidents", "expected": ["ui-design"], "acceptable": ["coding"]},
+    {"request": "What is the difference between UI design and UX design?", "expected": [], "acceptable": []},
+    {"request": "Why do designers say serif fonts are harder to read on screens?", "expected": [], "acceptable": []},
+    {"request": "What is a colour palette and how do designers choose one?", "expected": [], "acceptable": []}
   ]
 }

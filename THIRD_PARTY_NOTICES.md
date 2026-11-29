@@ -53,3 +53,12 @@ published upstream release linked below.
   OpenSSL/Kerberos (keyutils-libs 1.6.3).
 - **Copyright:** Copyright (C) Red Hat, Inc. Written by David Howells.
 - **Source:** https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git/tag/?h=v1.6.3
+
+## ui-ux-pro-max-skill design data
+
+- **Ships in:** every GAIA agent package and binary, and the `ui-design` skill on the
+  hub, as the seven unmodified `.csv` tables in `hub/skills/ui-design/data/`. This entry
+  is under the MIT License, not the LGPL; its text ships beside the data in
+  [hub/skills/ui-design/data/LICENSE](hub/skills/ui-design/data/LICENSE).
+- **Copyright:** Copyright (c) 2024 Next Level Builder.
+- **Source:** https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/tree/968fb3156775cd86f2b2be8652fa25971b9ecacd/src/ui-ux-pro-max/data

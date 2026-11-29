@@ -160,6 +160,24 @@ TEST(SkillLibraryTest, RealHubSkillsParse) {
     }
 }
 
+TEST(SkillLibraryTest, UiDesignWorksWithoutItsPythonTools) {
+    // Its tools.py cannot run here, so the body must name a tool-free path that ships.
+    const fs::path hub = fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "hub" / "skills";
+    if (!fs::is_directory(hub / "ui-design")) GTEST_SKIP() << "hub/skills/ui-design not present in this checkout";
+    SkillLibrary lib({SkillRoot{"agent-bundled", hub.string(), true, false}});
+    const Skill s = lib.loadFull("ui-design");
+    EXPECT_FALSE(s.isInstructionOnly());
+    EXPECT_NE(s.body.find("If that tool is not among your tools"), std::string::npos);
+    for (const char* tool : {"`file_read`", "`file_write`", "`file_edit`"}) {
+        EXPECT_NE(s.body.find(tool), std::string::npos) << tool;
+    }
+    for (const char* ref : {"without-tools.md", "page.md", "dashboard.md", "slides.md"}) {
+        const std::string named = std::string("references/") + ref;
+        EXPECT_NE(s.body.find(named), std::string::npos) << named;
+        EXPECT_TRUE(fs::is_regular_file(fs::path(s.directory()) / "references" / ref)) << named;
+    }
+}
+
 TEST(SkillLibraryTest, InstallValidatesCopiesAndReplaces) {
     TempTree t;
     t.skill("src", "data-explore", "Explore a CSV.", "Version one.");

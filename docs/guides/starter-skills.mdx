@@ -659,6 +659,37 @@ reference of its own.
   charts and pictures for a deck. It warns about an empty document, a document
   with no headings, a deck with no slides and slides with no title.
 
+### ui-design
+
+Designs a web page and writes it as one self-contained HTML file: a landing
+page, a dashboard with charts, a UI mockup or an HTML slide deck. It picks a
+visual style, a colour palette, a font pairing and a layout for the product
+before any HTML is written, so the page has a light and a dark theme, a
+responsive layout and readable contrast.
+
+- **Demonstrates** — a skill that ships its own data. Seven tables of styles,
+  palettes, font pairings, chart types, landing patterns and UX rules sit in
+  the skill's `data/` folder, and its tools search them. The always-loaded
+  `SKILL.md` stays short; the page, dashboard and slide skeletons are
+  reference files read when needed.
+- **Consumes** — `write_file`, `read_file`, `edit_file`.
+- **Provides** — `ui-design/design_brief` (style, layout, light and dark
+  colour tokens and fonts for a product, as CSS ready to paste),
+  `ui-design/search_design_data` (one table at a time) and
+  `ui-design/check_contrast` (the WCAG ratio of two colours).
+- **Configure** — nothing. Ask for a page, or type `/ui-design` first.
+- **Note** — pages use no network: fonts fall back to ones already on the PC
+  unless you ask for web fonts, and charts are inline SVG. The tools read
+  only the skill's own tables. For a PowerPoint file use `slide-decks`. The
+  native `gaiacpp` agent cannot run a skill's Python tools, so there the
+  skill works from its instructions: a reference file holds eight ready
+  palettes with both themes. `gaiacpp` reads reference files only when the
+  skill's folder is one it may use (`--allow-dir`); without that it builds
+  from the rules in `SKILL.md` and chooses its own colours. The
+  tables come from the MIT-licensed
+  [ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill)
+  project; see [Attribution](#attribution).
+
 ### dictation
 
 Turns a document (PDF, Word, Excel, text or Markdown) into an MP3 you can
@@ -809,3 +840,9 @@ to the skills runtime, `source-watch`, `price-watch`, `check-in`, and
   `license`, `metadata`) unchanged and adds a top-level `version` plus its own
   `metadata.gaia` namespace, so every skill here remains a valid standard skill
   that a non-GAIA runtime can read.
+- **[ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill)**
+  (MIT, Copyright (c) 2024 Next Level Builder) — the design tables the
+  `ui-design` skill searches are copied unmodified from this project. Its
+  licence ships beside them in
+  [`hub/skills/ui-design/data/`](https://github.com/amd/gaia/tree/main/hub/skills/ui-design/data).
+  The skill's instructions, reference files and tools are GAIA's own.
