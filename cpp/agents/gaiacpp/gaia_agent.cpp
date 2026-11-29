@@ -633,11 +633,7 @@ std::string GaiaAgent::textSizeOf(const fs::path& dir) {
         if (name.empty() || name[0] == '.' || name == "node_modules" || name == "__pycache__") return true;
         std::error_code ec;
         const fs::file_status st = e.symlink_status(ec);
-        if (ec || fs::is_symlink(st)) return true;
-#ifdef _MSC_VER
-        if (st.type() == fs::file_type::junction) return true;
-#endif
-        return false;
+        return ec || fs::is_symlink(st) || isLinkPath(e.path().u8string());
     };
     for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end && files < kMaxFiles; it.increment(ec)) {

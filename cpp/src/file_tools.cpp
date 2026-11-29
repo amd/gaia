@@ -24,6 +24,7 @@
 
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
+#include "gaia/workspace.h"
 
 namespace fs = std::filesystem;
 
@@ -285,9 +286,9 @@ std::string notAFileReason(const std::string& path) {
 /// Judged by the real file's name, so a link called notes.txt to .env is refused too.
 std::string credentialFileReason(const std::string& path) {
     const fs::path given = fs::u8path(path);
-    std::error_code ec;
-    const fs::path real = fs::weakly_canonical(given, ec);
-    const std::string name = (ec ? given : real).filename().u8string();
+    // Followed link by link, the same on every compiler: a library may not report a Windows link.
+    const std::string real = resolveWriteTarget(path);
+    const std::string name = (real.empty() ? given : fs::u8path(real)).filename().u8string();
     if (!isCredentialFileName(name)) return "";
     return "'" + name + "' holds credentials, keys or secrets, so the agent may not read or change it. "
            "Open it yourself if you need its contents.";
@@ -1814,16 +1815,16 @@ json FileIOTools::doFileSearch(const json& args) {
         // to their own directory, so a nested file cannot affect a sibling.
         GitignoreMatcher ignore = GitignoreMatcher::forDirectory(searchPath);
 
-        std::error_code rootEc;
-        const fs::path root = fs::canonical(searchDir, rootEc);
-        if (rootEc) {
-            return json{{"error", "Cannot resolve search path " + searchPath + ": " + rootEc.message()}};
+        const std::string rootReal = realPathOf(searchPath);
+        if (rootReal.empty()) {
+            return json{{"error", "Cannot resolve search path " + searchPath + ": it could not be opened."}};
         }
+        const fs::path root = fs::u8path(rootReal);
         // By resolved path, not by is_symlink: a Windows junction is not a symlink.
         const auto resolvesInsideRoot = [&root](const fs::path& entry) {
-            std::error_code linkEc;
-            const fs::path target = fs::canonical(entry, linkEc);
-            if (linkEc) return false;
+            const std::string real = realPathOf(entry.u8string());
+            if (real.empty()) return false;
+            const fs::path target = fs::u8path(real);
             const fs::path fromRoot = target.lexically_relative(root);
             return !fromRoot.empty() && *fromRoot.begin() != fs::path("..");
         };
@@ -1855,7 +1856,7 @@ json FileIOTools::doFileSearch(const json& args) {
             if (it->is_directory(ec) && !ec) {
                 // A folder link is never walked, even one that stays inside: it can loop back on itself.
                 const fs::file_status linkStatus = it->symlink_status(ec);
-                bool folderLink = ec || fs::is_symlink(linkStatus);
+                bool folderLink = ec || fs::is_symlink(linkStatus) || isLinkPath(entryPath.u8string());
 #ifdef _MSC_VER
                 folderLink = folderLink || linkStatus.type() == fs::file_type::junction;
 #endif
@@ -1885,7 +1886,7 @@ json FileIOTools::doFileSearch(const json& args) {
             if (ec) { ec.clear(); continue; }
 
             // A file's own folder was checked on the way in, so only a link can lead out.
-            const bool fileLink = it->is_symlink(ec) || ec;
+            const bool fileLink = it->is_symlink(ec) || ec || isLinkPath(entryPath.u8string());
             ec.clear();
             if (fileLink && !resolvesInsideRoot(entryPath)) continue;
 

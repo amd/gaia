@@ -578,7 +578,7 @@ TEST(WorkspaceTest, AWriteThroughADanglingLinkInAnyPartOfThePathIsJudgedByItsTar
     Dirs d;
     Workspace ws({d.work.string()});
     makeFolderLink(d.other / "not-yet", d.work / "gone");
-    ASSERT_FALSE(fs::exists(d.work / "gone")) << "the link dangles";
+    ASSERT_TRUE(realPathOf((d.work / "gone").string()).empty()) << "the link dangles";
     EXPECT_NE(ws.checkPath((d.work / "gone" / "new.txt").string()), "");
     EXPECT_NE(ws.checkPath((d.work / "gone" / "a" / "b" / "new.txt").string()), "") << "the folders would be made outside";
     EXPECT_NE(ws.checkPath((d.work / "fresh" / ".." / "gone" / "new.txt").string()), "")
@@ -604,6 +604,25 @@ TEST(WorkspaceTest, AWriteThroughADanglingLinkInAnyPartOfThePathIsJudgedByItsTar
     for (const fs::path& link : {d.work / "gone", d.work / "outer", d.other / "inner" / "next", d.work / "alias"}) {
         fs::remove(link, ec);
     }
+}
+
+TEST(WorkspaceTest, AFolderLinkIsSeenAndFollowedWhateverCompilerBuiltThis) {
+    // A junction on Windows, which some C++ libraries report as a plain folder.
+    Dirs d;
+    { std::ofstream(d.other / "private.txt") << "x"; }
+    makeFolderLink(d.other, d.work / "jump");
+    EXPECT_TRUE(isLinkPath((d.work / "jump").string()));
+    EXPECT_FALSE(isLinkPath((d.work / "sub").string()));
+    EXPECT_FALSE(isLinkPath((d.work / "not-there").string()));
+    EXPECT_TRUE(sameFile(realPathOf((d.work / "jump").string()), d.other));
+    EXPECT_TRUE(sameFile(resolveWriteTarget((d.work / "jump" / "private.txt").string()), d.other / "private.txt"));
+    Workspace ws({d.work.string()});
+    EXPECT_FALSE(ws.contains((d.work / "jump" / "private.txt").string()));
+    EXPECT_NE(ws.checkPath((d.work / "jump" / "new.txt").string()), "");
+    EXPECT_TRUE(Workspace::holdsLinks(d.work.string()));
+    EXPECT_FALSE(ws.linksStayInside(d.work.string()));
+    std::error_code ec;
+    fs::remove(d.work / "jump", ec);
 }
 
 TEST(WorkspaceTest, ResolveWriteTargetAgreesWithWhereTheSystemPutsTheFile) {
