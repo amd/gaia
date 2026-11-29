@@ -19,31 +19,36 @@
 #include <gaia/skill_library.h>
 #include <gaia/workspace.h>
 
+#include "../../apps/gaia_agent.h"
+
 namespace gaia::code {
 
 /// What a tool call of the turn did, as the test-claim check needs it, in order.
 enum class TurnEvent { Edit, TestsPassed, TestsFailed };
 
-class CodeAgent : public Agent {
+class CodeAgent : public GaiaAgent {
 public:
-    struct Options {
-        /// Folders the tools may touch; empty = the working directory. Ignored with fullAccess.
-        std::vector<std::string> workspaceRoots;
-        bool fullAccess = false;
-        /// The shell commands and checks run in; unset = one per process.
-        std::shared_ptr<ShellSession> shell;
+    /// The folders, shell, skills and per-chat switches come from GaiaAgent::Options.
+    struct Options : GaiaAgent::Options {
         /// GitHub tools (gh_*); off for a run that must not reach GitHub.
         bool github = true;
         /// "owner/name" to work on instead of the git remotes' repository.
         std::string repo;
         /// GitHub writes this run may make: "comment", "pr".
         std::set<std::string> githubWrites;
-        /// Load SKILL.md skills (bundled beside the binary, and the user's).
-        bool skills = true;
+        /// Each GitHub write is put to a person even with approvals off: set where the kinds
+        /// were allowed by default rather than named by the user.
+        bool githubWritesAlwaysAsk = false;
     };
 
     CodeAgent(const AgentConfig& config, Options options);
     ~CodeAgent() override;
+
+    const char* program() const override { return "gaiacode"; }
+    std::vector<std::string> capabilities() const override;
+    /// File edits are copied before their first change each turn, for undo.
+    bool recordsChanges() const override { return true; }
+    bool alwaysAsks(const std::string& tool) const override;
 
     /// Whether the answer says the tests (or the build) pass.
     static bool claimsTestsPass(const std::string& answer);
@@ -74,24 +79,18 @@ protected:
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
 
-public:
-    bool recordsChanges() const override { return true; }
-    void setChangeRecorder(std::shared_ptr<TurnRecorder> recorder) override;
-
-protected:
+    ToolInfo adapt(ToolInfo tool) override;
+    std::optional<json> preCheck(const ToolInfo& tool, const json& args) override;
+    std::optional<json> switchRefusal(const ToolInfo& tool, const json& args) const override;
+    bool isShellTool(const std::string& name) const override { return name == "bash_execute" || name == "run_checks"; }
+    bool acknowledgesGuard(const std::string& request) const override;
+    bool rescansHostileNames() const override { return true; }
 
 private:
     /// `tool` with its callback reporting what it did to the turn's events.
     ToolInfo observed(ToolInfo tool);
-    /// Why a shell command or file write must not run, by the checks gaiacpp shares; "" when it may.
-    std::string guardRefusal(const std::string& tool, const json& args) const;
 
     Options options_;
-    std::unique_ptr<SkillLibrary> skills_;
-    /// The folders the tools are confined to; null with full access.
-    std::shared_ptr<const Workspace> ws_;
-    mutable std::mutex recorderMu_;
-    std::shared_ptr<TurnRecorder> recorder_;
     mutable std::mutex eventsMu_;
     std::vector<TurnEvent> events_;
 };

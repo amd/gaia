@@ -27,7 +27,7 @@
 #include "gaia/api_server.h"
 #include "gaia/process.h"
 #include "gaia/types.h"
-#include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/assistant_agent.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
 
@@ -126,19 +126,19 @@ TEST(LongInput, NamedFilesMatchesThePatternItReplaced) {
         for (auto it = std::sregex_iterator(text.begin(), text.end(), namedFile); it != std::sregex_iterator(); ++it) {
             expected.push_back(it->str());
         }
-        EXPECT_EQ(gaia::GaiaAgent::namedFiles(text), expected) << text;
+        EXPECT_EQ(gaia::AssistantAgent::namedFiles(text), expected) << text;
     }
 }
 
 TEST(LongInput, NamedFilesIsLinear) {
     for (const auto& [name, text] : pathologicalShapes(1 << 20)) {
         const auto start = Clock::now();
-        gaia::GaiaAgent::namedFiles(text);
+        gaia::AssistantAgent::namedFiles(text);
         EXPECT_LT(secondsSince(start), 0.5) << name;
     }
     const std::string many = repeated("a.md.", 1 << 20);
     const auto start = Clock::now();
-    EXPECT_EQ(gaia::GaiaAgent::namedFiles(many).size(), 1u);
+    EXPECT_EQ(gaia::AssistantAgent::namedFiles(many).size(), 1u);
     EXPECT_LT(secondsSince(start), 0.5);
 }
 

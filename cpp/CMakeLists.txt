@@ -410,12 +410,13 @@ option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
 if(GAIA_BUILD_GAIA_AGENT)
     add_executable(gaiacpp
         agents/gaiacpp/main.cpp
-        agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/assistant_agent.cpp
         agents/gaiacpp/delegation.cpp
-        agents/gaiacpp/sidecar.cpp
-        agents/gaiacpp/stdio_server.cpp
-        agents/gaiacpp/bash_tools.cpp
-        agents/gaiacpp/gaia_setup.cpp
+        apps/sidecar.cpp
+        apps/stdio_server.cpp
+        apps/bash_tools.cpp
+        apps/gaia_agent.cpp
+        apps/gaia_setup.cpp
     )
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
     # and the release checks read it back from `gaiacpp --version`.
@@ -453,7 +454,7 @@ if(GAIA_BUILD_GAIA_AGENT)
 endif()
 
 # ---------------------------------------------------------------------------
-# gaiacode: the native coding agent (in development; headless run only)
+# gaiacode: the native coding agent (headless, the TUI's stdio child, the daemon's sidecar)
 # ---------------------------------------------------------------------------
 option(GAIA_BUILD_GAIACODE "Build the gaiacode agent" ON)
 if(GAIA_BUILD_GAIACODE)
@@ -462,7 +463,11 @@ if(GAIA_BUILD_GAIACODE)
         agents/gaiacode/code_agent.cpp
         agents/gaiacode/check_runner.cpp
         agents/gaiacode/github.cpp
-        agents/gaiacpp/bash_tools.cpp
+        apps/bash_tools.cpp
+        apps/gaia_agent.cpp
+        apps/sidecar.cpp
+        apps/stdio_server.cpp
+        apps/gaia_setup.cpp
     )
     # Bundled skills sit beside the binary, where SkillLibrary looks first.
     add_custom_command(TARGET gaiacode POST_BUILD
@@ -471,6 +476,17 @@ if(GAIA_BUILD_GAIACODE)
     set(GAIACODE_VERSION "${PROJECT_VERSION}" CACHE STRING "Version gaiacode reports")
     target_compile_definitions(gaiacode PRIVATE GAIACODE_VERSION="${GAIACODE_VERSION}")
     target_link_libraries(gaiacode PRIVATE gaia::gaia_core)
+    if(httplib_FOUND)
+        target_link_libraries(gaiacode PRIVATE httplib::httplib)
+    else()
+        target_include_directories(gaiacode SYSTEM PRIVATE
+            $<TARGET_PROPERTY:httplib::httplib,INTERFACE_INCLUDE_DIRECTORIES>)
+    endif()
+    # httplib's classes must match gaia_core's build of them (ODR).
+    if(OpenSSL_FOUND)
+        target_compile_definitions(gaiacode PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+        target_link_libraries(gaiacode PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    endif()
     if(WIN32)
         target_link_libraries(gaiacode PRIVATE psapi ws2_32)
         # The same UTF-8 code page manifest as gaiacpp, for paths outside the legacy code page.
@@ -537,9 +553,10 @@ if(GAIA_BUILD_TESTS)
         tests/test_memory_store.cpp
         tests/test_skill_signing.cpp
         tests/test_media_tools.cpp
-        agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/assistant_agent.cpp
         agents/gaiacpp/delegation.cpp
-        agents/gaiacpp/bash_tools.cpp
+        apps/bash_tools.cpp
+        apps/gaia_agent.cpp
         tests/test_console.cpp
         tests/test_http_client.cpp
         tests/test_lemonade_client.cpp
@@ -599,8 +616,8 @@ if(GAIA_BUILD_TESTS)
     if(GAIA_BUILD_GAIA_AGENT)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_cli.cpp tests/test_gaiacpp_sidecar.cpp)
         target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp)
-        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
-        target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp apps/gaia_setup.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp apps/stdio_server.cpp)
         target_compile_definitions(tests_mock PRIVATE GAIACPP_BIN="$<TARGET_FILE:gaiacpp>")
         add_dependencies(tests_mock gaiacpp)
     endif()
@@ -610,10 +627,14 @@ if(GAIA_BUILD_TESTS)
             tests/test_gaiacode.cpp
             tests/test_gaiacode_cli.cpp
             tests/test_gaiacode_github.cpp
+            tests/test_gaiacode_apps.cpp
             agents/gaiacode/code_agent.cpp
             agents/gaiacode/check_runner.cpp
             agents/gaiacode/github.cpp
         )
+        if(NOT GAIA_BUILD_GAIA_AGENT)
+            target_sources(tests_mock PRIVATE apps/stdio_server.cpp)
+        endif()
         target_compile_definitions(tests_mock PRIVATE GAIACODE_BIN="$<TARGET_FILE:gaiacode>")
         add_dependencies(tests_mock gaiacode)
     endif()

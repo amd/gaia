@@ -3,6 +3,7 @@
 
 #include "sidecar.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -33,13 +34,9 @@
 #include <gaia/skill_library.h>
 
 #include "bash_tools.h"
-#include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "gaia_agent.h"
 #include "wire_util.h"
-
-#ifndef GAIACPP_VERSION
-#define GAIACPP_VERSION "0.0.0-dev"
-#endif
 
 namespace fs = std::filesystem;
 
@@ -58,8 +55,20 @@ constexpr const char* kApiVersion = "2.27";
 // version because the contracts between 2.27 and 2.32 are not all implemented.
 const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools", "no_web",
                                                  "no_skills", "skip_permissions", "full_access"};
-// Shown by the Agent UI's context meter in place of a measurement.
-constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't report what fills its context.";
+// Heads the list of attached files the sidecar adds for a harness with no document index.
+constexpr const char* kAttachedHeader = "\n\nAttached files (read them with your file tools):";
+
+// Whether an earlier user message is the sidecar's own list naming `path` on a line of its own.
+bool listsAttachedFile(const std::string& message, const std::string& path) {
+    const size_t header = message.find(kAttachedHeader);
+    if (header == std::string::npos) return false;
+    const std::string line = "\n- " + path;
+    for (size_t at = message.find(line, header); at != std::string::npos; at = message.find(line, at + 1)) {
+        const size_t end = at + line.size();
+        if (end == message.size() || message[end] == '\n') return true;
+    }
+    return false;
+}
 constexpr auto kKeepalive = std::chrono::seconds(10);
 constexpr int kStreamWorkers = 64;
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
@@ -89,6 +98,7 @@ struct Run {
     bool unattended = false;     // nobody can answer an approval on this turn
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
+    bool refusedNeedsPerson = false;  // and no flag pre-approves that tool
     bool skipPermissions = false;  // gated tools run unasked; a path outside still isn't granted
     int timeLimit = 0;             // seconds, 0 = none
     std::atomic<bool> timedOut{false};
@@ -346,11 +356,14 @@ struct BadRequest : std::runtime_error {
 
 class Sidecar {
 public:
-    explicit Sidecar(SidecarOptions opts) : opts_(std::move(opts)) {}
+    explicit Sidecar(SidecarOptions opts) : opts_(std::move(opts)) {
+        if (!opts_.makeAgent) throw std::logic_error("runSidecar needs SidecarOptions::makeAgent");
+        if (opts_.program.empty()) throw std::logic_error("runSidecar needs SidecarOptions::program");
+    }
 
     int run() {
         if (!loopbackName(opts_.host)) {
-            throw std::runtime_error("gaiacpp sidecar only listens on this PC: --host must be 127.0.0.1, localhost "
+            throw std::runtime_error(opts_.program + " sidecar only listens on this PC: --host must be 127.0.0.1, localhost "
                                      "or ::1, not " + opts_.host + ".");
         }
         token_ = loadToken();
@@ -384,14 +397,15 @@ public:
         int port = opts_.port;
         if (port > 0) {
             if (!server_.bind_to_port(opts_.host, port)) {
-                throw std::runtime_error("gaiacpp sidecar can't bind " + opts_.host + ":" + std::to_string(port) +
+                throw std::runtime_error(opts_.program + " sidecar can't bind " + opts_.host + ":" + std::to_string(port) +
                                          " (in use?). The daemon picks the port; to run by hand, pass a free --port.");
             }
         } else {
             port = server_.bind_to_any_port(opts_.host);
-            if (port <= 0) throw std::runtime_error("gaiacpp sidecar can't bind a port on " + opts_.host);
+            if (port <= 0) throw std::runtime_error(opts_.program + " sidecar can't bind a port on " + opts_.host);
         }
-        std::cerr << "gaiacpp " GAIACPP_VERSION " sidecar (api " << kApiVersion << ") on http://" << opts_.host
+        std::cerr << opts_.program << " " << opts_.version << " sidecar (api " << kApiVersion << ") on http://"
+                  << opts_.host
                   << ":" << port << std::endl;
         server_.listen_after_bind();
         return 0;
@@ -419,13 +433,13 @@ private:
         return env;
     }
 
-    // The daemon hands over a keychain secret file the agent must remove; gaiacpp doesn't use it.
-    static void dropKeychainSecret() {
+    // The daemon hands over a keychain secret file the agent must remove; a native harness doesn't use it.
+    void dropKeychainSecret() const {
         const std::string f = getEnvVar("GAIA_HOST_KEYCHAIN_SECRET_FILE");
         if (!f.empty()) {
             std::error_code ec;
             fs::remove(f, ec);
-            if (ec) std::cerr << "gaiacpp: could not remove the keychain secret file " << f << ": " << ec.message() << std::endl;
+            if (ec) std::cerr << opts_.program << ": could not remove the keychain secret file " << f << ": " << ec.message() << std::endl;
         }
     }
 
@@ -528,7 +542,16 @@ private:
         return m;
     }
 
-    std::string defaultModel() const { return opts_.defaultModel.empty() ? resolveGaiaModel() : opts_.defaultModel; }
+    // "" when the harness has no model to fall back to and none was named at launch.
+    std::string defaultModel() const {
+        if (!opts_.defaultModel.empty()) return opts_.defaultModel;
+        return opts_.fallbackModel ? opts_.fallbackModel() : std::string();
+    }
+
+    // Shown by the Agent UI's context meter in place of a measurement.
+    std::string noContextMeasure() const {
+        return "Not available yet: " + opts_.program + " doesn't report what fills its context.";
+    }
 
     // Build (or rebuild, when the chat's folders or attached documents changed) the session's agent.
     // Only called while the session holds its busy flag.
@@ -556,11 +579,10 @@ private:
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
         GaiaAgent::Options o;
-        o.maxHelpers = opts_.maxHelpers;
         if (roots.empty() && s.scoped) {
             // Detaching a chat's last file must not widen it to home: a folder GAIA owns grants nothing else.
             const std::string own = gaiaHome();
-            o.workspaceRoots = {((own.empty() ? fs::temp_directory_path() : fs::u8path(own)) / "gaiacpp-no-folders").u8string()};
+            o.workspaceRoots = {((own.empty() ? fs::temp_directory_path() : fs::u8path(own)) / (opts_.program + "-no-folders")).u8string()};
         } else if (roots.empty()) {
             // Roots are UTF-8; the environment's narrow strings are the code page on Windows.
 #ifdef _WIN32
@@ -574,8 +596,7 @@ private:
             o.workspaceRoots.assign(roots.begin(), roots.end());
         }
         o.workspaceRoots.insert(o.workspaceRoots.end(), s.approved.begin(), s.approved.end());
-        // As gaiacpp -p applies the same flags.
-        o.webTools = !s.noWeb;
+        // As a headless run applies the same flags.
         o.webOff = s.noWeb;
         o.skills = !s.noSkills;
         o.fullAccess = s.fullAccess;
@@ -585,7 +606,8 @@ private:
         if (!s.shell) s.shell = BashTools::newSession();
         o.shell = s.shell;
         Session* raw = &s;
-        auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        auto agent = opts_.makeAgent(cfg, o);
+        if (!agent) throw std::logic_error("SidecarOptions::makeAgent returned no agent");
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
@@ -636,17 +658,22 @@ private:
 
     // Park the agent thread until the UI decides.
     ToolConfirmResult confirm(Session& s, const std::string& tool, const json& args) {
-        if (s.bypass.load()) return ToolConfirmResult::ALLOW_ONCE;
+        // What a harness says a person must always approve is asked about even with approvals off.
+        const bool mustAsk = s.agent && s.agent->alwaysAsks(tool);
+        if (s.bypass.load() && !mustAsk) return ToolConfirmResult::ALLOW_ONCE;
         std::shared_ptr<Run> run;
         {
             std::lock_guard<std::mutex> lock(s.currentMu);
             run = s.current;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
-        if (run->skipPermissions && tool != kPathAccessPrompt) return ToolConfirmResult::ALLOW_ONCE;
+        if (run->skipPermissions && tool != kPathAccessPrompt && !mustAsk) return ToolConfirmResult::ALLOW_ONCE;
         if (run->unattended) {
             // Parking here would wait on a card nobody will ever see: end the turn instead.
-            if (run->refusedAction.empty()) run->refusedAction = tool;
+            if (run->refusedAction.empty()) {
+                run->refusedAction = tool;
+                run->refusedNeedsPerson = mustAsk;
+            }
             run->cancel();
             return ToolConfirmResult::UNATTENDED;
         }
@@ -769,12 +796,12 @@ private:
         });
         server_.Get("/version", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, false)) return;
-            sendJson(res, 200, {{"apiVersion", kApiVersion}, {"agentVersion", GAIACPP_VERSION},
+            sendJson(res, 200, {{"apiVersion", kApiVersion}, {"agentVersion", opts_.version},
                                 {"capabilities", capabilities()}});
         });
         server_.Get("/v1/gaia/version", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, false)) return;
-            sendJson(res, 200, {{"apiVersion", kApiVersion}, {"version", GAIACPP_VERSION}, {"agent", "gaia"},
+            sendJson(res, 200, {{"apiVersion", kApiVersion}, {"version", opts_.version}, {"agent", "gaia"},
                                 {"capabilities", capabilities()}});
         });
         server_.Get("/v1/gaia/init", [this](const httplib::Request& req, httplib::Response& res) {
@@ -834,6 +861,11 @@ private:
         server_.Get("/v1/gaia/skills", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             skillsList(res);
+        });
+        // The answers running now, from any caller, so a restart can wait for them.
+        server_.Get("/v1/gaia/activity", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            sendJson(res, 200, {{"active_runs", undelivered_.load()}});
         });
         server_.Post("/v1/gaia/query", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -905,7 +937,7 @@ private:
             if (!admit(req, res, true)) return;
             const std::string id = req.matches[1];
             if (!findRun(id)) return sendDetail(res, 404, "No run " + id + " in flight");
-            sendDetail(res, 409, "gaiacpp takes messages between turns, not during one");
+            sendDetail(res, 409, opts_.program + " takes messages between turns, not during one");
         });
         server_.Post(R"(/v1/gaia/sessions/([^/]+)/bypass)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -990,7 +1022,12 @@ private:
     static json unattendedRefusal(const Run& run) {
         const bool path = run.refusedAction == kPathAccessPrompt;
         std::string answer;
-        if (run.surface == "cli") {
+        if (run.refusedNeedsPerson) {
+            // No flag lets this through: only a person at a card can.
+            answer = "I stopped before running '" + run.refusedAction +
+                     "' because a person has to approve it each time, and this run has nobody to ask. "
+                     "Ask in a GAIA chat, where the approval card can be answered.";
+        } else if (run.surface == "cli") {
             // Worded as the Python agent words it: gaia -p passes these flags to either.
             const std::string remedy =
                 path ? "Re-run with --full-access to grant paths outside the current folder for this run (it "
@@ -1016,15 +1053,16 @@ private:
     }
 
     // The final of a turn its time limit stopped: not a failure, but not the whole answer either.
-    static json timeLimitFinal(const Run& run) {
+    json timeLimitFinal(const Run& run) const {
         return {{"type", "final"},
                 {"answer", "Stopped at the " + std::to_string(run.timeLimit) +
                                "-second time limit (--time-limit) before the turn finished."},
                 {"time_limit_reached", true},
-                {"context_error", kNoContextMeasure}};
+                {"context_error", noContextMeasure()}};
     }
 
-    static json capabilities() { return {{"one_shot_fields", kOneShotFields}}; }
+    // What this sidecar serves beyond its contract version: the one-shot fields, and /activity.
+    static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"activity", true}}; }
 
     // A one-shot field: absent or null reads as false; anything but a boolean is the caller's mistake.
     static bool flagField(const json& body, const char* key) {
@@ -1058,8 +1096,8 @@ private:
     }
 
     // What a caller may do with this store, and whose it is: the Python agent keeps another.
-    static json memoryStoreInfo() {
-        return {{"agent", "gaiacpp"},
+    json memoryStoreInfo() const {
+        return {{"agent", opts_.program},
                 {"path", MemoryStore::defaultPath()},
                 {"capabilities", json::array({"search", "create", "edit", "delete"})}};
     }
@@ -1078,6 +1116,7 @@ private:
 
     // One change to the store: the store's own refusal (empty or credential-shaped text, unknown category) is a 422.
     void memoryWrite(httplib::Response& res, const std::function<json(MemoryStore&)>& change) {
+        if (!opts_.memory) return sendDetail(res, 404, opts_.program + " keeps no memory");
         try {
             MemoryStore store(MemoryStore::defaultPath());
             sendJson(res, 200, change(store));
@@ -1086,11 +1125,14 @@ private:
         } catch (const std::invalid_argument& e) {
             sendDetail(res, 422, e.what());
         } catch (const std::exception& e) {
-            sendDetail(res, 500, std::string("gaiacpp could not change its memory: ") + e.what());
+            sendDetail(res, 500, opts_.program + " could not change its memory: " + e.what());
         }
     }
 
     void memoryDump(const httplib::Request& req, httplib::Response& res) {
+        if (!opts_.memory) {
+            return sendJson(res, 200, {{"available", false}, {"reason", opts_.program + " keeps no memory."}});
+        }
         try {
             const std::string path = MemoryStore::defaultPath();
             std::error_code ec;
@@ -1189,7 +1231,7 @@ private:
         if (hasTurns && !body["context"].empty()) throw BadRequest(422, "send turns or context, not both");
         const std::string provider = body.value("provider", "");
         if (!provider.empty() && provider != "lemonade" && provider != "local") {
-            throw BadRequest(400, "gaiacpp runs models through Lemonade only; provider '" + provider + "' isn't supported");
+            throw BadRequest(400, opts_.program + " runs models through Lemonade only; provider '" + provider + "' isn't supported");
         }
         const std::string sid = body.contains("session_id") && body["session_id"].is_string()
                                     ? body["session_id"].get<std::string>() : "";
@@ -1224,6 +1266,9 @@ private:
         const std::string undoTurn = undoRequested ? body["changes_turn_id"].get<std::string>() : "";
         const bool reasoning = body.value("reasoning", false);
         const std::string model = body.value("model", "");
+        if (model.empty() && opts_.defaultModel.empty() && !opts_.fallbackModel) {
+            throw BadRequest(400, opts_.program + " has no default model: choose a model for this chat.");
+        }
         int maxSteps = 0;
         if (body.contains("max_steps") && !body["max_steps"].is_null()) {
             const json& m = body["max_steps"];
@@ -1295,6 +1340,9 @@ private:
 
         auto run = std::make_shared<Run>();
         run->id = runId;
+        // Held until the stream's last event is written (or the request is refused): /activity's count.
+        ++undelivered_;
+        const std::shared_ptr<void> delivering(nullptr, [this](void*) { --undelivered_; });
         // As on the Python agent: a card needs a chat to hold the answer and a caller who can give one.
         run->unattended = sid.empty() || (body.contains("can_answer_questions") &&
                                           body["can_answer_questions"].is_boolean() &&
@@ -1306,7 +1354,7 @@ private:
             std::lock_guard<std::mutex> lock(runsMu_);
             if (runs_.count(runId)) throw BadRequest(409, "Duplicate run_id " + runId);
             if (runs_.size() >= kMaxOpenTurns) {
-                throw BadRequest(503, "gaiacpp already has " + std::to_string(kMaxOpenTurns) +
+                throw BadRequest(503, opts_.program + " already has " + std::to_string(kMaxOpenTurns) +
                                           " turns running or waiting. Send this again when one of them finishes.");
             }
             runs_[runId] = run;
@@ -1408,7 +1456,7 @@ private:
                 }
                 ensureAgent(*s, server);
                 if (s->temporary) {
-                    if (s->noWeb) withheld.push_back("web_fetch");
+                    if (s->noWeb && s->agent->offers("web")) withheld.push_back("web_fetch");
                     if (s->noSkills && !SkillLibrary().skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
@@ -1441,6 +1489,18 @@ private:
                 }
                 const std::string unreadable = indexDocuments(*s, documents, hasDocuments);
                 if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
+                std::string asked = text;
+                if (!s->agent->documents()) {
+                    // The UI resends the conversation each turn: name only files it doesn't already mention.
+                    std::string fresh;
+                    for (const auto& d : documents) {
+                        const bool named = std::any_of(history.begin(), history.end(), [&](const Message& m) {
+                            return m.role == MessageRole::USER && listsAttachedFile(m.content, d);
+                        });
+                        if (!named) fresh += "\n- " + d;
+                    }
+                    if (!fresh.empty()) asked += kAttachedHeader + fresh;
+                }
                 AgentConfig cfg = s->agent->config();
                 if (!model.empty()) cfg.modelId = model;
                 // Cloud models behind Lemonade speak native tool calls.
@@ -1480,7 +1540,7 @@ private:
                     }
                     ~StopLimiter() { stop(); }
                 } stopLimiter{limitMu, limitCv, turnOver, limiter};
-                json r = s->agent->processQuery(text, maxSteps);
+                json r = s->agent->processQuery(asked, maxSteps);
                 stopLimiter.stop();  // a finished answer is never relabelled as stopped at the limit
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 json usage = {{"steps", r.value("steps_taken", 0)}, {"tools_used", s->console->toolsUsed()},
@@ -1498,7 +1558,7 @@ private:
                     terminal = {{"type", "final"}, {"answer", ""}};
                 } else {
                     terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage},
-                                {"context_error", kNoContextMeasure}};
+                                {"context_error", noContextMeasure()}};
                     if (r.value("status", "success") == "error") {
                         terminal["failed"] = true;
                         terminal["failure"] = r.value("error", r.value("result", "The turn failed"));
@@ -1583,7 +1643,7 @@ private:
 
         res.set_header("Cache-Control", "no-cache");
         res.set_chunked_content_provider(
-            "text/event-stream; charset=utf-8", [this, run, s](size_t, httplib::DataSink& sink) {
+            "text/event-stream; charset=utf-8", [this, run, s, delivering](size_t, httplib::DataSink& sink) {
                 auto last = std::chrono::steady_clock::now();
                 auto stopRun = [&] { run->cancel(); };  // the client went away: stop the run
                 for (;;) {
@@ -1677,7 +1737,8 @@ private:
         for (const auto& d : documents) {
             if (!s.indexed.count(d)) pending.push_back(d);
         }
-        if (pending.empty()) return "";
+        // A harness with no document index reads an attachment with its file tools.
+        if (pending.empty() || !s.agent->documents()) return "";
         std::string unreadable;
         json names = json::array();
         for (const auto& d : pending) names.push_back(fs::path(d).filename().string());
@@ -1757,6 +1818,8 @@ private:
     std::map<std::string, std::shared_ptr<Session>> sessions_;
     std::string lemonadeKey_;
     std::mutex runsMu_;
+    /// Runs whose answer hasn't been fully sent yet.
+    std::atomic<long long> undelivered_{0};
     std::map<std::string, std::shared_ptr<Run>> runs_;
     std::set<std::string> earlyCancels_;
     std::deque<std::string> earlyCancelOrder_;

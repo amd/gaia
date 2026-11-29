@@ -70,8 +70,10 @@ GitHubRepo repoFromGit(const std::string& folder);
 
 /// Register the gh_* tools. `repoOverride` ("owner/name") wins over the git remotes;
 /// `writes` lists the write kinds allowed; `folder` returns the shell's current folder.
+/// While `offline` returns true (the chat's internet is off) every tool refuses.
 void registerGitHubTools(ToolRegistry& registry, std::function<std::string()> folder,
                          std::string repoOverride, GitHubWriteKinds writes,
-                         GitHubEnvironment env = GitHubEnvironment::real());
+                         GitHubEnvironment env = GitHubEnvironment::real(),
+                         std::function<bool()> offline = nullptr);
 
 }  // namespace gaia::code

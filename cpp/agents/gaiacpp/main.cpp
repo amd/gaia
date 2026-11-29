@@ -32,10 +32,10 @@
 #include <gaia/repl.h>
 #include <gaia/session.h>
 
-#include "gaia_agent.h"
-#include "gaia_setup.h"
-#include "sidecar.h"
-#include "stdio_server.h"
+#include "assistant_agent.h"
+#include "../../apps/gaia_setup.h"
+#include "../../apps/sidecar.h"
+#include "../../apps/stdio_server.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -650,8 +650,8 @@ std::string readAll(std::istream& in) {
 }
 
 // The working directory first (relative paths resolve there), then --allow-dir.
-gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) {
-    gaia::GaiaAgent::Options o;
+gaia::AssistantAgent::Options agentOptions(const Cli& cli, const Settings& settings) {
+    gaia::AssistantAgent::Options o;
     o.embeddingModel = settings.embeddingModel;
     o.transcribeModel = settings.transcribeModel;
     o.audioBaseUrl = settings.audioBaseUrl;
@@ -674,7 +674,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
 }
 
 // For a run where a switch answers the approvals and no person does.
-gaia::GaiaAgent::Options unattended(gaia::GaiaAgent::Options o) {
+gaia::AssistantAgent::Options unattended(gaia::AssistantAgent::Options o) {
     o.unattended = true;
     return o;
 }
@@ -718,7 +718,7 @@ int runMcp(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;
-    gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
+    gaia::AssistantAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
     agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
         if (!skip) {
@@ -732,26 +732,6 @@ int runMcp(const Cli& cli) {
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
     server.run();
     return 0;
-}
-
-// False once stdout is a pipe nobody reads any more.
-bool stdoutHasReader() {
-#ifdef _WIN32
-    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    if (out == nullptr || out == INVALID_HANDLE_VALUE) return false;
-    if (GetFileType(out) != FILE_TYPE_PIPE) return true;
-    // An empty write reaches no reader but still fails on a broken pipe.
-    DWORD written = 0;
-    if (WriteFile(out, "", 0, &written, nullptr)) return true;
-    const DWORD err = GetLastError();
-    return err != ERROR_BROKEN_PIPE && err != ERROR_NO_DATA;
-#else
-    struct pollfd p {};
-    p.fd = STDOUT_FILENO;
-    p.events = POLLOUT;
-    if (poll(&p, 1, 0) < 0) return true;
-    return (p.revents & (POLLERR | POLLHUP | POLLNVAL)) == 0;
-#endif
 }
 
 // The GAIA terminal UI's agent child: queries and controls on stdin, events on stdout.
@@ -770,10 +750,10 @@ int runStdio(const Cli& cli) {
         cfg.debug = cli.debug || cli.dev;
         const gaia::NativeToolCalls launchMode = cfg.nativeToolCalls;
         gaia::applyStdioModel(cfg, cfg.modelId, launchMode);
-        gaia::GaiaAgent::Options options = agentOptions(cli, settings);
+        gaia::AssistantAgent::Options options = agentOptions(cli, settings);
         // Here --full-access turns approval prompts off; it does not widen the folders.
         options.fullAccess = false;
-        gaia::GaiaAgent agent(cfg, options);
+        gaia::AssistantAgent agent(cfg, options);
         pinConfig(agent, cfg);
         if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
 
@@ -781,12 +761,13 @@ int runStdio(const Cli& cli) {
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
         so.acceptEdits = cli.acceptEdits;
         so.dev = cli.dev;
+        so.program = "gaiacpp";
         so.agentVersion = GAIACPP_VERSION;
         // UTF-8, as the server reads it: workspaceRoots holds the code page's spelling.
         so.editRoots = {gaia::workingFolderUtf8()};
         so.memory = options.memory;
         so.nativeTools = launchMode;
-        so.hostAlive = stdoutHasReader;
+        so.hostAlive = gaia::stdoutHasReader;
         so.exitWhenHostGone = true;
         gaia::StdioServer server(agent, std::cin, wire, so);
         g_agent = &agent;
@@ -825,7 +806,7 @@ int runPrint(const Cli& cli) {
     checkModelOnDisk(cli, settings);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;  // stdout carries only the answer
-    gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
+    gaia::AssistantAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
@@ -930,7 +911,7 @@ int runServe(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;
-    gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
+    gaia::AssistantAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // No person at the keyboard: the client that started the server owns safety.
@@ -986,7 +967,7 @@ int runServe(const Cli& cli) {
 int runInteractive(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     checkModelOnDisk(cli, settings);
-    gaia::GaiaAgent agent(settings.cfg, cli.skipPermissions ? unattended(agentOptions(cli, settings)) : agentOptions(cli, settings));
+    gaia::AssistantAgent agent(settings.cfg, cli.skipPermissions ? unattended(agentOptions(cli, settings)) : agentOptions(cli, settings));
     pinConfig(agent, settings.cfg);
     if (cli.skipPermissions) {
         agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
@@ -1166,7 +1147,17 @@ int main(int argc, char** argv) {
             so.host = cli.host;
             so.port = cli.port;
             so.defaultModel = cli.model.empty() ? gaia::getEnvVar("GAIA_MODEL_ID") : cli.model;
-            so.maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
+            so.program = "gaiacpp";
+            so.version = GAIACPP_VERSION;
+            so.fallbackModel = gaia::resolveGaiaModel;
+            const int maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
+            so.makeAgent = [maxHelpers](const gaia::AgentConfig& cfg, const gaia::GaiaAgent::Options& chat) {
+                gaia::AssistantAgent::Options o;
+                static_cast<gaia::GaiaAgent::Options&>(o) = chat;
+                o.maxHelpers = maxHelpers;
+                o.webTools = !chat.webOff;  // as gaiacpp -p --no-web
+                return std::unique_ptr<gaia::GaiaAgent>(std::make_unique<gaia::AssistantAgent>(cfg, o));
+            };
             return gaia::runSidecar(so);
         }
         if (!cli.cwd.empty()) {

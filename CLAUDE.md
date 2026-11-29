@@ -660,6 +660,12 @@ Agent UI and the TUI drive either one.
 | `gaiapy` | The Python harness: every tool and feature, the default | `hub/agents/gaia/python/gaiapy/` on the framework in `src/gaia/` | `gaia-agent` (also `gaiapy` from a pip install) |
 | `gaiacpp` | The native C++ harness: fast and light, fewer features, beta | `cpp/agents/gaiacpp/` on the framework in `cpp/` | `gaiacpp` |
 
+The native harnesses share one base class, `GaiaAgent` in `cpp/apps/` (folders,
+confined file and shell tools, call checks, skills, per-chat switches), next to
+the sidecar and stdio servers that drive any harness through it. `AssistantAgent`
+(gaiacpp) and `CodeAgent` (gaiacode) add only their own tools on top: put a
+shared behaviour in the base, never a copy in each.
+
 `flagship_agent` in `~/.gaia/config.json` (`gaiapy` or `gaiacpp`) picks one;
 unset, the Python harness runs. The list lives in one table,
 [`src/gaia/harnesses.py`](src/gaia/harnesses.py), mirrored for the TUI in

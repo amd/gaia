@@ -9,7 +9,7 @@
 
 #include "../agents/gaiacode/check_runner.h"
 #include "../agents/gaiacode/code_agent.h"
-#include "../agents/gaiacpp/bash_tools.h"
+#include "../apps/bash_tools.h"
 
 using namespace gaia;
 using namespace gaia::code;
@@ -577,6 +577,40 @@ TEST(GaiacodeGuards, APlantedFileNameAndAGuardedFileAreRefusedBeforeAnyApproval)
     EXPECT_FALSE(asked) << "both are refused before the user is asked";
     // Quoted, the name is only text.
     EXPECT_NE(repo.run("bash_execute", {{"command", "cat 'x;touch pwned'"}}).value("status", ""), "error");
+}
+
+TEST(GaiacodeGuards, AFileNamePlantedDuringTheTurnIsCaughtToo) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "file names with ';' need a POSIX file system";
+    MeasuredRepo repo("gaiacode-guards-late");
+    // The first call scans the folder; the name arrives after it, as a clone would bring it.
+    EXPECT_NE(repo.run("bash_execute", {{"command", "ls"}}).value("status", ""), "error");
+    fs::create_directories(repo.dir / "cloned");
+    writeFile(repo.dir / "cloned" / "x;touch pwned", "");
+    const json shell = repo.run("bash_execute", {{"command", "cat cloned/x;touch pwned"}});
+    EXPECT_EQ(shell.value("status", ""), "error") << shell.dump();
+    EXPECT_NE(shell.value("error", "").find("shell syntax"), std::string::npos) << shell.dump();
+    EXPECT_FALSE(fs::exists(repo.dir / "pwned"));
+}
+
+TEST(GaiacodeGuards, GitHubWritesNobodyNamedAreAskedAboutEvenWithApprovalsOff) {
+    AgentConfig cfg;
+    cfg.modelId = "mock-model";
+    cfg.baseUrl = "http://127.0.0.1:1/api/v1";
+    CodeAgent::Options o;
+    o.githubWrites = {"comment", "pr", "review", "issue", "rerun"};
+    o.githubWritesAlwaysAsk = true;
+    o.skills = false;
+    CodeAgent byDefault(cfg, o);
+    for (const char* write : {"gh_issue_comment", "gh_pr_create", "gh_pr_review", "gh_issue_create", "gh_run_rerun"}) {
+        EXPECT_TRUE(byDefault.alwaysAsks(write)) << write;
+    }
+    for (const char* other : {"gh_pr_view", "gh_search", "file_write", "bash_execute", "no_such_tool"}) {
+        EXPECT_FALSE(byDefault.alwaysAsks(other)) << other;
+    }
+    // Kinds the user named with --allow-github-writes follow the run's approval setting.
+    o.githubWritesAlwaysAsk = false;
+    CodeAgent named(cfg, o);
+    EXPECT_FALSE(named.alwaysAsks("gh_pr_create"));
 }
 
 TEST(GaiacodeGuards, AScriptKeepsItsOwnDollars) {

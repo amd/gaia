@@ -27,6 +27,14 @@ sources here too.
 macOS legs. `gaia` is `gaiacpp`, the general-purpose GAIA agent (multi-file, in
 `agents/`); the others are single-file demos in `examples/`.
 
+`gaiacpp` and `gaiacode` share one base class, `GaiaAgent` in
+[`../apps/`](../apps): the folders the tools may touch, the file and shell tools
+kept to them, the checks a call passes before it runs, skills, and the switches
+an app sets per chat. `AssistantAgent` (gaiacpp) and `CodeAgent` (gaiacode)
+derive from it and add their own tools, prompt and answer checks. The sidecar
+and stdio servers in `../apps/` drive either through `GaiaAgent`, so a tool that
+belongs to one program is never built into the other.
+
 `gaiacpp` is also packaged for Lemonade's agent host, as a release archive with
 a pinned checksum, by [`packaging/package_lemonade.py`](../packaging/package_lemonade.py).
 
