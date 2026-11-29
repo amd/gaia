@@ -36,6 +36,7 @@
 #include <unistd.h>
 #endif
 
+#include "gaia/conversation_store.h"
 #include "gaia/types.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
@@ -438,6 +439,7 @@ TEST_F(GaiacppSidecar, EveryTokenRouteRefusesAMissingOrWrongToken) {
         {"POST", "/v1/gaia/memory"},
         {"PUT", "/v1/gaia/memory/m1"},
         {"DELETE", "/v1/gaia/memory/m1"},
+        {"DELETE", "/v1/gaia/memory"},
         {"GET", "/v1/gaia/skills"},
         {"POST", "/v1/gaia/query"},
         {"POST", "/v1/gaia/query/auth-run/cancel"},
@@ -1569,6 +1571,35 @@ TEST_F(GaiacppSidecar, RunIdEqualToAChatsIdDoesNotTakeOverThatChat) {
 }
 
 // The Memory page works on gaiacpp's own store: list, search, add, edit, forget.
+// "Delete all memories" on the Memory page: the facts, and what chats said.
+TEST_F(GaiacppSidecar, EraseRemovesEveryMemoryAndEveryKeptConversation) {
+    {
+        gaia::ConversationStore turns((root_ / "home" / "conversations-cpp.db").string());
+        turns.storeTurn("chat-1", "user", "The gate code is on the calendar.");
+        turns.storeTurn("chat-2", "assistant", "Noted about the gate.");
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const char* body : {R"({"content":"I prefer metric units.","category":"preference"})",
+                             R"({"content":"My sister lives in Tromso.","category":"fact"})"}) {
+        auto add = send("POST", "/v1/gaia/memory", bearer(), body);
+        ASSERT_TRUE(add);
+        ASSERT_EQ(add->status, 200) << add->body;
+    }
+
+    auto erased = send("DELETE", "/v1/gaia/memory", bearer());
+    ASSERT_TRUE(erased);
+    ASSERT_EQ(erased->status, 200) << erased->body;
+    EXPECT_EQ(json::parse(erased->body), (json{{"status", "erased"}, {"knowledge", 2}, {"conversations", 2}}));
+
+    auto listed = send("GET", "/v1/gaia/memory", bearer());
+    ASSERT_TRUE(listed);
+    EXPECT_EQ(json::parse(listed->body).value("total", -1), 0) << listed->body;
+    gaia::ConversationStore turns((root_ / "home" / "conversations-cpp.db").string());
+    EXPECT_EQ(turns.count(), 0u);
+    // Erasing is not deleting the chats: they may go on being kept.
+    EXPECT_TRUE(turns.storeTurn("chat-1", "user", "a new start"));
+}
+
 TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInGaiacppsOwnStore) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
@@ -1578,7 +1609,7 @@ TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInGaiacppsOwnSto
     json ej = json::parse(empty->body);
     EXPECT_EQ(ej["available"], false);
     EXPECT_EQ(ej["store"]["agent"], "gaiacpp");
-    EXPECT_EQ(ej["store"]["capabilities"], json::array({"search", "create", "edit", "delete"}));
+    EXPECT_EQ(ej["store"]["capabilities"], json::array({"search", "create", "edit", "delete", "erase"}));
 
     auto add = send("POST", "/v1/gaia/memory", bearer(),
                     R"({"content":"My sister's name is Odalys and she lives in Tromso.","category":"fact"})");

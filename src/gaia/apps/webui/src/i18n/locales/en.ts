@@ -3769,7 +3769,7 @@ export const enMessages = {
     'mem.store.unknown': "GAIA didn't say which agent's memory this is. Restart GAIA, then open Memory again.",
     'mem.store.pythonOnly.goals': "Goals work on Full-featured's memory and aren't available while Fast and light is your agent.",
     'mem.store.pythonOnly.profile': "Profile setup works on Full-featured's memory and isn't available while Fast and light is your agent.",
-    'mem.store.pythonOnly.advanced': "The Advanced tools work on Full-featured's memory and aren't available while Fast and light is your agent.",
+    'mem.store.pythonOnly.advanced': "Most Advanced tools work on Full-featured's memory and aren't available while Fast and light is your agent. Turning memory on or off and deleting all memories work here.",
     'mem.about.retry': 'Try again',
     'mem.about.empty': "GAIA hasn't saved anything about you yet.",
     'mem.about.emptyHint': 'Tell it in a chat (“remember that I live in Calgary”) or add something above.',

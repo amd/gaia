@@ -9,7 +9,7 @@ export const PYTHON_MEMORY_STORE: MemoryStore = {
     other_available: false,
     supports: {
         due_dates: true, sources: true, sensitive_toggle: true, recategorize: true,
-        goals: true, profile: true, advanced: true,
+        goals: true, profile: true, advanced: true, erase_all: true,
     },
 };
 
@@ -19,6 +19,6 @@ export const NATIVE_MEMORY_STORE: MemoryStore = {
     other_available: true,
     supports: {
         due_dates: false, sources: false, sensitive_toggle: false, recategorize: false,
-        goals: false, profile: false, advanced: false,
+        goals: false, profile: false, advanced: false, erase_all: true,
     },
 };

@@ -59,6 +59,9 @@ public:
     bool update(const std::string& id, const std::string& content);
     bool forget(const std::string& id);
 
+    /// Removes every entry. Returns how many there were.
+    size_t eraseAll();
+
     /// The entry with this id, or nullopt.
     std::optional<MemoryEntry> find(const std::string& id);
     size_t count();

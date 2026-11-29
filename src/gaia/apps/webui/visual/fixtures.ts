@@ -765,7 +765,7 @@ export async function withMemory(page: Page, { enabled = true, empty = false, fa
     const answers: Record<string, unknown> = {
         'GET /memory/store': {
             agent, other_available: otherAvailable,
-            supports: { due_dates: can, sources: can, sensitive_toggle: can, recategorize: can, goals: can, profile: can, advanced: can },
+            supports: { due_dates: can, sources: can, sensitive_toggle: can, recategorize: can, goals: can, profile: can, advanced: can, erase_all: true },
         },
         'GET /memory/settings': { memory_enabled: enabled, mcp_memory_enabled: false, system_discovery_consent: false },
         'GET /memory/stats': {

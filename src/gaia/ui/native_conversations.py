@@ -23,31 +23,17 @@ def _home() -> Path:
     return gaia_home()
 
 
-#: The line that stands for every chat.
-EVERYTHING = "*"
-
-
-def forget_everything() -> bool:
-    """Queue every kept turn for removal; False when gaiacpp keeps none."""
-    return _queue(EVERYTHING)
-
-
 def forget_session(session_id: str) -> bool:
     """Queue *session_id*'s turns for removal; False when gaiacpp keeps none.
 
     Raises ``OSError`` when the list cannot be written: the caller must not
     report the chat as deleted while its turns can still be searched.
     """
-    if not session_id or session_id == EVERYTHING:
-        raise ValueError(f"Not a session id: {session_id!r}")
-    return _queue(session_id)
-
-
-def _queue(session_id: str) -> bool:
     home = _home()
     if not (home / STORE_NAME).is_file():
         return False
-    if any(c in session_id for c in "\r\n"):
+    # "*" is gaiacpp's word for every chat; a chat id is never that.
+    if not session_id or session_id == "*" or any(c in session_id for c in "\r\n"):
         raise ValueError(f"Not a session id: {session_id!r}")
     # Appended in one write, so a list gaiacpp is taking aside never holds half an id.
     fd = os.open(home / PENDING_NAME, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)

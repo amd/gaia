@@ -238,6 +238,22 @@ bool MemoryStore::forget(const std::string& id) {
     return removed;
 }
 
+size_t MemoryStore::eraseAll() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Overwritten in the file, not left in free pages.
+    db_->prepare("PRAGMA secure_delete=ON").step();
+    size_t removed = 0;
+    {
+        Transaction txn(*db_, Transaction::Behavior::Immediate);
+        db_->execute("DELETE FROM knowledge");
+        removed = static_cast<size_t>(db_->changes());
+        db_->execute("DELETE FROM knowledge_fts");
+        txn.commit();
+    }
+    db_->execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES('optimize')");
+    return removed;
+}
+
 std::optional<MemoryEntry> MemoryStore::find(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto s = db_->prepare("SELECT k.id, k.category, k.content, k.domain, k.entity, k.sensitive, k.created_at, "

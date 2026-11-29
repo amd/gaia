@@ -36,7 +36,6 @@ from gaia.agents.base.memory_store import (
 )
 from gaia.ui.memory_settings import MEMORY_ENABLED_KEY, memory_enabled
 
-from .. import native_conversations
 from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..security import require_ui_header as _require_ui_header
@@ -302,6 +301,8 @@ _GAIACPP_SUPPORT_KEYS = (
     "profile",
     "advanced",
 )
+# What gaiacpp's store offers that the page shows a control for.
+_GAIACPP_OFFERS = ("erase_all",)
 _GAIACPP_TOO_OLD = (
     "This gaiacpp is too old to change its memory from the app. Update gaiacpp "
     "under Settings › Agent & model, then try again."
@@ -651,12 +652,15 @@ def memory_store_info() -> Dict:
         return {
             "agent": _GAIACPP,
             "other_available": True,
-            "supports": {key: False for key in _GAIACPP_SUPPORT_KEYS},
+            "supports": {
+                **{key: False for key in _GAIACPP_SUPPORT_KEYS},
+                **{key: True for key in _GAIACPP_OFFERS},
+            },
         }
     return {
         "agent": _GAIAPY,
         "other_available": fetch.native_flagship() is not None,
-        "supports": {key: True for key in _GAIACPP_SUPPORT_KEYS},
+        "supports": {key: True for key in _GAIACPP_SUPPORT_KEYS + _GAIACPP_OFFERS},
     }
 
 
@@ -1328,32 +1332,26 @@ def prune_memory(days: int = Query(90, ge=7, le=365)) -> Dict:
         raise HTTPException(500, f"Prune failed: {type(exc).__name__}")
 
 
-@router.delete(
-    "/api/memory/all",
-    dependencies=[
-        Depends(_require_ui_header),
-        _python_memory_only("erase-everything action"),
-    ],
-)
+@router.delete("/api/memory/all", dependencies=[Depends(_require_ui_header)])
 def clear_all_memory() -> Dict:
     """Permanently delete all knowledge, tool history, and conversation data.
 
     This is irreversible.  Returns counts of deleted rows per table:
-    ``{knowledge: int, tool_history: int, conversations: int}``.
+    ``{knowledge: int, tool_history: int, conversations: int}``. While gaiacpp
+    is the agent it erases gaiacpp's own store: its memories and what its chats
+    said. The Python store is left alone, as with every other route here.
     """
+    proxy = _gaiacpp_memory()
+    if proxy is not None:
+        _gaiacpp_require(proxy, "erase")
+        reply = _gaiacpp_call("erase its memory", proxy.erase_memory)
+        return {
+            "knowledge": int(reply.get("knowledge") or 0),
+            "tool_history": 0,
+            "conversations": int(reply.get("conversations") or 0),
+        }
     try:
-        cleared = _get_store().clear_all()
-        # gaiacpp keeps its own copy of what chats said; erasing everything means that too.
-        native_conversations.forget_everything()
-        return cleared
-    except OSError as exc:
-        logger.error("[memory router] could not queue gaiacpp's conversations: %s", exc)
-        raise HTTPException(
-            500,
-            "GAIA's memory was erased, but the conversations the Fast and light "
-            f"agent keeps could not be queued for removal ({exc}). Run "
-            "`gaiacpp --forget-conversations` to erase them.",
-        ) from exc
+        return _get_store().clear_all()
     except MemoryScrubError as exc:
         logger.error("[memory router] clear_all scrub failed: %s", exc)
         raise HTTPException(500, str(exc)) from exc

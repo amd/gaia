@@ -2537,6 +2537,8 @@ export function MemoryDashboard() {
                                         </button>
                                     )}
                                 </div>
+                                </>}
+                                {store?.supports.erase_all && (
                                 <div className="mem-setting-row mem-setting-row-danger">
                                     <div className="mem-setting-info">
                                         <span className="mem-setting-label">{t('mem.settings.deleteAll')}</span>
@@ -2583,7 +2585,7 @@ export function MemoryDashboard() {
                                         </button>
                                     )}
                                 </div>
-                                </>}
+                                )}
                             </div>
 
                             {/* DB size footer */}

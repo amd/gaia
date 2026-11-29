@@ -7405,7 +7405,9 @@ for (const locale of ['ar', 'en']) {
                 await checkMemory(page, locale, `native-${name}`);
             }
             await expect(page.locator('.mem-toggle')).toHaveCount(1);
-            await expect(page.locator('.mem-maintenance-wrap, .mem-knowledge-table, .mem-btn-danger')).toHaveCount(0);
+            await expect(page.locator('.mem-maintenance-wrap, .mem-knowledge-table')).toHaveCount(0);
+            // Deleting everything it keeps is the one destructive control its store offers.
+            await expect(page.locator('.mem-btn-danger')).toHaveCount(1);
             expect(refused).toEqual([]);
         });
 

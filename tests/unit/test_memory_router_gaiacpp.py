@@ -26,7 +26,7 @@ from gaia.ui.sidecar.profiles import GAIA_PROFILE
 PYTHON_FACT = "The Python agent knows the user's dog is Rex"
 CPP_FACT = "gaiacpp knows the user drinks oolong tea"
 
-ALL_CAPABILITIES = ("search", "create", "edit", "delete")
+ALL_CAPABILITIES = ("search", "create", "edit", "delete", "erase")
 
 
 def _row(
@@ -138,6 +138,13 @@ class FakeGaiacpp:
         self._maybe_fail()
         self.rows.remove(self._find(memory_id, f"/v1/gaia/memory/{memory_id}"))
         return {"status": "deleted", "id": memory_id}
+
+    def erase_memory(self):
+        self.calls.append(("erase_memory", {}))
+        self._maybe_fail()
+        erased = len(self.rows)
+        self.rows.clear()
+        return {"status": "erased", "knowledge": erased, "conversations": 7}
 
     def writes(self):
         return [c for c in self.calls if c[0] != "memory"]
@@ -278,6 +285,7 @@ def test_store_says_gaiacpp_and_what_its_memory_cannot_do(
             "goals": False,
             "profile": False,
             "advanced": False,
+            "erase_all": True,
         },
     }
 
@@ -301,6 +309,7 @@ def test_store_says_gaiapy_and_whether_gaiacpp_is_installed(
             "goals": True,
             "profile": True,
             "advanced": True,
+            "erase_all": True,
         },
     }
 
@@ -557,6 +566,17 @@ def test_edit_and_delete_reach_gaiacpp_and_leave_the_python_store_alone(
     assert _python_rows(python_store) == [PYTHON_FACT]
 
 
+def test_erase_everything_erases_gaiacpps_store_and_leaves_the_python_one(
+    client, gaiacpp, python_store
+):
+    erased = client.delete("/api/memory/all", headers={"X-Gaia-UI": "1"})
+    assert erased.status_code == 200, erased.text
+    assert erased.json() == {"knowledge": 1, "tool_history": 0, "conversations": 7}
+    assert gaiacpp.writes() == [("erase_memory", {})]
+    assert gaiacpp.rows == []
+    assert _python_rows(python_store) == [PYTHON_FACT]
+
+
 @pytest.mark.parametrize(
     "body, message",
     [
@@ -739,7 +759,6 @@ PYTHON_ONLY = [
     ("post", "/api/memory/commit-inference", {"items": []}, "profile discovery"),
     ("post", "/api/memory/admin/clear", {"scope": "all"}, "eval reset tools"),
     ("post", "/api/memory/admin/seed", {"items": []}, "eval reset tools"),
-    ("delete", "/api/memory/all", None, "erase-everything action"),
     ("post", "/api/memory/reinitialize", None, "start-over action"),
     ("post", "/api/memory/refresh-system-context", None, "facts about this PC"),
 ]
@@ -775,6 +794,7 @@ def test_every_python_store_route_is_either_served_for_gaiacpp_or_guarded():
         ("put", "/api/memory/knowledge/{knowledge_id}"),
         ("delete", "/api/memory/knowledge/{knowledge_id}"),
         ("get", "/api/memory/knowledge/{knowledge_id}"),
+        ("delete", "/api/memory/all"),
         ("get", "/api/memory/embedder"),
         ("put", "/api/memory/embedder"),
         ("get", "/api/memory/settings"),

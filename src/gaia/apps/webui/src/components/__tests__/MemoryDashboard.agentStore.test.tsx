@@ -114,11 +114,11 @@ describe('Memory page with gaiacpp selected', () => {
         expect(screen.queryByRole('button', { name: /Start Scan/i })).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
-        expect(screen.getByText("The Advanced tools work on Full-featured's memory and aren't available while Fast and light is your agent.")).toBeInTheDocument();
+        expect(screen.getByText("Most Advanced tools work on Full-featured's memory and aren't available while Fast and light is your agent. Turning memory on or off and deleting all memories work here.")).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Maintenance actions' })).not.toBeInTheDocument();
         expect(screen.queryByText('Knowledge browser')).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'Delete all' })).not.toBeInTheDocument();
-        // Memory on/off works for both agents, so its switch stays.
+        // Memory on/off and deleting everything work for both agents, so those two stay.
+        expect(screen.getByRole('button', { name: 'Delete all' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /Remember across chats is on/ })).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: 'Refresh dashboard' }));
@@ -181,6 +181,20 @@ describe('Memory page with the Python agent selected', () => {
         fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
         expect(await screen.findByRole('button', { name: 'Maintenance actions' })).toBeInTheDocument();
         expect(screen.queryByText(/aren't available while Fast and light is your agent/)).not.toBeInTheDocument();
+    });
+
+    it('still lets the user delete everything gaiacpp keeps, from the Advanced tab', async () => {
+        mockedApi.clearAllMemory.mockResolvedValue({ knowledge: 2, tool_history: 0, conversations: 9 });
+        await openNative();
+        fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
+
+        expect(await screen.findByText('Delete all memories')).toBeInTheDocument();
+        // The tools that only work on Full-featured's memory stay out.
+        expect(screen.queryByRole('button', { name: 'Maintenance actions' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Delete all' }));
+        expect(mockedApi.clearAllMemory).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Yes, delete all' }));
+        await waitFor(() => expect(mockedApi.clearAllMemory).toHaveBeenCalledTimes(1));
     });
 
     it('says gaiacpp keeps a separate memory once gaiacpp has one', async () => {

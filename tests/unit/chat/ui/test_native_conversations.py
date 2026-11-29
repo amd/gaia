@@ -53,13 +53,11 @@ def test_a_list_that_cannot_be_written_stops_the_chat_delete(home, monkeypatch):
         native_conversations.forget_session("chat-1")
 
 
-def test_erasing_everything_is_one_line_that_stands_for_every_chat(home):
+def test_the_word_for_every_chat_is_not_a_chat_id(home):
     (home / native_conversations.STORE_NAME).write_bytes(b"")
-    assert native_conversations.forget_everything() is True
-    pending = home / native_conversations.PENDING_NAME
-    assert pending.read_text(encoding="utf-8") == "*\n"
     with pytest.raises(ValueError):
         native_conversations.forget_session("*")
+    assert not (home / native_conversations.PENDING_NAME).exists()
 
 
 def test_gaiacpp_strips_the_same_folder_note_the_app_adds():

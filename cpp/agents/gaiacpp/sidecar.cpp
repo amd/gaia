@@ -884,6 +884,15 @@ private:
                 return {{"status", "created"}, {"id", id}};
             });
         });
+        // "Delete all memories" on the Memory page: every remembered fact, and what chats said.
+        server_.Delete("/v1/gaia/memory", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            memoryWrite(res, [&](MemoryStore& store) -> json {
+                const size_t knowledge = store.eraseAll();
+                const size_t conversations = ConversationStore(ConversationStore::defaultPath()).eraseAll();
+                return {{"status", "erased"}, {"knowledge", knowledge}, {"conversations", conversations}};
+            });
+        });
         server_.Put(R"(/v1/gaia/memory/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             const std::string id = req.matches[1];
@@ -1162,7 +1171,7 @@ private:
     static json memoryStoreInfo() {
         return {{"agent", "gaiacpp"},
                 {"path", MemoryStore::defaultPath()},
-                {"capabilities", json::array({"search", "create", "edit", "delete"})}};
+                {"capabilities", json::array({"search", "create", "edit", "delete", "erase"})}};
     }
 
     static json memoryBody(const httplib::Request& req) {

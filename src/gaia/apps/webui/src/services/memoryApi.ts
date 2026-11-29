@@ -59,6 +59,8 @@ export interface MemoryStoreSupports {
     goals: boolean;
     profile: boolean;
     advanced: boolean;
+    /** The store can be erased whole from the page. */
+    erase_all: boolean;
 }
 
 /** Whose memory the endpoints below serve: the selected agent's. */
@@ -78,7 +80,7 @@ export class MemoryStoreUnknownError extends Error {
 }
 
 const SUPPORT_FLAGS: (keyof MemoryStoreSupports)[] = [
-    'due_dates', 'sources', 'sensitive_toggle', 'recategorize', 'goals', 'profile', 'advanced',
+    'due_dates', 'sources', 'sensitive_toggle', 'recategorize', 'goals', 'profile', 'advanced', 'erase_all',
 ];
 
 export async function getMemoryStore(): Promise<MemoryStore> {

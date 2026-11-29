@@ -195,3 +195,14 @@ TEST(MemoryStoreTest, AnEntryIsFoundByItsIdHoweverManyThereAre) {
     EXPECT_FALSE(store.find("no-such-id").has_value());
 }
 
+TEST(MemoryStoreTest, EraseAllLeavesNothingToRecallOrSearch) {
+    MemoryStore store(":memory:");
+    store.remember("The cabin is near Lake Vesper");
+    store.remember("I prefer window seats", "preference");
+    EXPECT_EQ(store.eraseAll(), 2u);
+    EXPECT_EQ(store.count(), 0u);
+    EXPECT_TRUE(store.recall("cabin Vesper").empty());
+    EXPECT_EQ(store.eraseAll(), 0u);
+    EXPECT_FALSE(store.remember("a new fact").empty()) << "the store still works";
+}
+
