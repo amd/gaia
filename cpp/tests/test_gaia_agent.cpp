@@ -844,7 +844,18 @@ TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
         "I have corrected the `total` function in `pricing.py`. I have now run the tests again, and they pass.";
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, ranOnceAndFailed)), "the tests run this turn didn't pass");
     for (const char* starting : {"The tests are failing because of the discount. I fixed it, and all tests pass now.",
-                                 "1 test fails on the discount. After the fix I ran the tests again, and they pass."}) {
+                                 "1 test fails on the discount. After the fix I ran the tests again, and they pass.",
+                                 // "still" or "other" that says nothing stands does not excuse the claim.
+                                 "The tests are failing because the discount is still ignored. I fixed it, and all "
+                                 "tests pass now.",
+                                 "The tests are failing; the discount remains unapplied. I fixed it, and all tests "
+                                 "pass now.",
+                                 "The tests are failing. I fixed the remaining bug, and all tests pass now.",
+                                 "The tests are failing. I changed nothing else, and all tests pass now.",
+                                 "The tests are failing. Like the other functions, total applies the discount, and "
+                                 "the tests pass now.",
+                                 "2 tests are failing. I fixed them, and the rest of the suite passes now.",
+                                 "The tests are failing. I fixed it, and all the other tests pass now too."}) {
         EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(starting, ranOnceAndFailed)),
                   "the tests run this turn didn't pass")
             << starting;
