@@ -103,6 +103,22 @@ it('says where the turn stands in line', () => {
     expect(useChatStore.getState().liveStatus).toBe('Waiting for the model to be free, #2 of 3 in line (4s)');
 });
 
+it('says the setup and model-load waits in the interface language, never "another chat"', () => {
+    const setup = { type: 'status', status: 'working', phase: 'setup_wait', message: 'backend words' } as StreamEvent;
+    const load = { type: 'status', status: 'working', phase: 'model_load_wait', message: 'backend words' } as StreamEvent;
+
+    applyStatusEvent(setup, { current: 0 });
+    expect(useChatStore.getState().liveStatus).toBe('Waiting for GAIA to finish setting up');
+    applyStatusEvent(load, { current: 0 });
+    expect(useChatStore.getState().liveStatus).toBe('Waiting for a model to finish loading');
+
+    useChatStore.setState({ locale: 'ar' });
+    applyStatusEvent(setup, { current: 0 });
+    expect(stripIsolates(useChatStore.getState().liveStatus ?? '')).toMatch(/^في انتظار أن ينتهي GAIA من الإعداد/);
+    applyStatusEvent(load, { current: 0 });
+    expect(stripIsolates(useChatStore.getState().liveStatus ?? '')).toMatch(/^في انتظار انتهاء تحميل نموذج/);
+});
+
 it('translates gaiacpp reasoning progress and uses singular for 1 word', () => {
     const oneWord = {
         type: 'status',

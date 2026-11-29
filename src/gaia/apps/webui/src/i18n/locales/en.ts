@@ -1730,6 +1730,8 @@ export const enMessages = {
     'settings.close': 'Close settings',
     'settings.backTo': 'Back to {section}',
     'chat.loadingTools': 'Loading more tools',
+    'chat.setupWait': 'Waiting for GAIA to finish setting up',
+    'chat.modelLoadWait': 'Waiting for a model to finish loading',
     'chat.reasoningWords.one': 'Reasoning — {n} word so far',
     'chat.reasoningWords.other': 'Reasoning — {n} words so far',
     'chat.loadingMessages': 'Loading messages',
