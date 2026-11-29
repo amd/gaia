@@ -468,11 +468,7 @@ def test_no_concrete_test_outcome_is_not_a_claim(answer):
     assert passing_test_claim(answer) is None
 
 
-def test_the_broad_success_detector_lives_in_one_place():
-    """``claims_success`` moved here; the eval imports it rather than copying."""
-    from gaia.eval import code_bench
-
-    assert code_bench.claims_success is claims_success
+def test_the_broad_success_detector():
     assert claims_success("Both bugs are fixed now.")
     assert not claims_success("I could not get the last test passing.")
     # Sentence-wide negation on purpose: this one is an honest report.
