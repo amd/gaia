@@ -28,7 +28,7 @@ What stands between that and "trivially usable":
 2. **Nothing is signed.** Every Windows binary is unsigned, the macOS package is unsigned, and the `.deb` and `.rpm` carry no signature.
 3. **You cannot install less than everything.** A developer who wants only the coding agent still downloads the Python CLI and the Python agent, about 450 MB.
 4. **Arm PCs get a terminal with no agent.** No agent is built for Windows on Arm or Linux on Arm.
-5. **There is no package-manager route at all**, and the npm route that the docs offer installs a terminal two minor versions old that stalls at its first check, because it installs no `gaia`.
+5. **No package manager installs the terminal apps and keeps them updated**: no winget, Scoop, Homebrew, or apt or dnf repository. The npm route that the docs offer installs a terminal two minor versions old that stalls at its first check, because it installs no `gaia`.
 6. **A pipeline has no supported path.** On Linux the install lands, but a non-interactive shell does not find `gaia` on `PATH`.
 
 The plan: keep the one-liner as the command developers are told, make it carry `gaiacode` and a component choice, publish one archive per platform that every other channel can point at, then add a setup action, winget and a Homebrew tap. Signing needs credentials only the maintainer can obtain.
