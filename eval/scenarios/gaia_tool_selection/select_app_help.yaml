@@ -2,7 +2,7 @@ id: select_app_help
 name: "Tool Selection — Questions About the GAIA App Use app_help"
 category: gaia_tool_selection
 severity: high
-tags: [t2_intermediate, usability]
+tags: [t2_compound, usability]
 description: |
   A user asks how to do things in the GAIA app itself. The agent must look the
   answer up with app_help instead of describing menus from memory, name the

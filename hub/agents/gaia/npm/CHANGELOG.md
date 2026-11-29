@@ -20,6 +20,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   already sent. `app_help` answers from the terminal app's guide, and a mail or
   calendar tool that needs an account says to connect it in the desktop app
   under Settings › Connectors instead of giving a `gaia connectors` command.
+  Another launcher names its front-end in `GAIA_AGENT_SURFACE`; the Slack,
+  Discord and Telegram bridge sets `messaging`, so phone users are not given
+  terminal keys.
 
 ## [0.3.7]
 

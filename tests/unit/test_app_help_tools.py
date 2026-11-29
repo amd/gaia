@@ -294,10 +294,8 @@ def test_a_card_alone_is_not_an_answer():
     assert app_help.APP_HELP_CARD_KIND in _NON_ANSWER_RENDERS
 
 
-def test_the_terminal_apps_wire_tells_the_agent_it_serves_the_terminal_app(
-    tmp_path, monkeypatch
-):
-    """The TUI starts the agent over stdio, so stdio must ask for the terminal guide."""
+def _stdio_surface(tmp_path, monkeypatch, env_value):
+    """The surface stdio.main builds the agent with, given GAIA_AGENT_SURFACE."""
     import io
     import sys
 
@@ -317,6 +315,10 @@ def test_the_terminal_apps_wire_tells_the_agent_it_serves_the_terminal_app(
     def _no_agent(config=None):
         raise _Stop
 
+    if env_value is None:
+        monkeypatch.delenv(stdio.SURFACE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(stdio.SURFACE_ENV, env_value)
     monkeypatch.setattr(agent_mod, "GaiaAgentConfig", _Config)
     monkeypatch.setattr(agent_mod, "GaiaAgent", _no_agent)
     monkeypatch.setattr(agent_mod, "check_skill_set_selection", lambda: None)
@@ -325,13 +327,34 @@ def test_the_terminal_apps_wire_tells_the_agent_it_serves_the_terminal_app(
         stdio, "_exit_cleanly", lambda out: (_ for _ in ()).throw(_Stop())
     )
     monkeypatch.setattr(sys, "stdin", io.StringIO("hello\n"))
-    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
     monkeypatch.setattr(sys, "stderr", io.StringIO())
     try:
         stdio.main(["--history-file", str(tmp_path / "h.sqlite3")])
     except (_Stop, SystemExit):
         pass
-    assert seen.get("surface") == "tui"
+    return seen.get("surface"), out.getvalue()
+
+
+def test_the_terminal_apps_wire_tells_the_agent_it_serves_the_terminal_app(
+    tmp_path, monkeypatch
+):
+    """The TUI starts the agent over stdio and sets nothing: that is the terminal app."""
+    assert _stdio_surface(tmp_path, monkeypatch, None)[0] == "tui"
+
+
+def test_a_messaging_bridge_is_not_answered_as_the_terminal_app(tmp_path, monkeypatch):
+    assert _stdio_surface(tmp_path, monkeypatch, "messaging")[0] == "messaging"
+    result = _ask("turn off memory", surface="messaging")
+    assert app_help.APP_HELP_CARD_KEY not in result
+    assert {s["app"] for s in result["sections"]} >= {"GAIA desktop app"}
+
+
+def test_an_unknown_surface_stops_the_agent_and_names_the_fix(tmp_path, monkeypatch):
+    surface, out = _stdio_surface(tmp_path, monkeypatch, "phone")
+    assert surface is None
+    assert "GAIA_AGENT_SURFACE='phone' is not a front-end" in out
 
 
 def test_the_catalog_leaves_out_its_own_help_about_help():

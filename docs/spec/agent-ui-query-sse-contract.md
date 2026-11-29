@@ -946,4 +946,7 @@ guide, and a calculator's results computed from its starting numbers.
 A stdio agent serves the terminal app, as if every turn had sent
 `surface: "tui"`: `app_help` answers from the terminal app's guide, and a mail
 or calendar tool that needs an account says to connect it in the desktop app
-under Settings › Connectors rather than naming a command.
+under Settings › Connectors rather than naming a command. Another launcher names
+its front-end in `GAIA_AGENT_SURFACE` (`tui`, `agent_ui`, `cli` or
+`messaging`); the messaging bridge sets `messaging`, which gets both guides and
+no card. Any other value stops the agent with an error naming the allowed ones.
