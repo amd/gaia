@@ -830,6 +830,19 @@ TEST(GaiaAgentTest, OnlyAFailureStillStandingExcusesAFailedTestRun) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, hiddenBehindANarrowerRun)) << answer;
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, onlyFailed)) << answer;
     }
+    // A failure told before the claim stands, unless the claim is of a later run.
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The other tests pass.", onlyFailed));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("test_mode still fails. The other tests pass.", onlyFailed));
+}
+
+TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
+    const std::vector<GaiaAgent::CallSeen> ranOnceAndFailed = {
+        shellRun("python test_pricing.py", 1, "",
+                 "F\n======\nFAIL: test_total\n------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n")};
+    const std::string answer =
+        "The unit tests are failing because the `total` function in `pricing.py` ignores the discount.\n\n"
+        "I have corrected the `total` function in `pricing.py`. I have now run the tests again, and they pass.";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, ranOnceAndFailed)), "the tests run this turn didn't pass");
 }
 
 TEST(GaiaAgentTest, ARunPipedPastTheRunnerCountsOnlyByItsOwnSummary) {

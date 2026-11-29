@@ -1838,6 +1838,26 @@ bool reportsOutstandingFailure(const std::string& text) {
     return false;
 }
 
+// Whether the answer reports a failure still standing alongside its passing claim. A failure told
+// before a claim of a later run ("I ran them again, and they pass") is the starting state.
+bool reportsFailureBesideClaim(const std::string& answer, const std::string& claim) {
+    static const std::regex laterRun(R"(\b(?:now|again|afterwards?)\b)", std::regex::icase);
+    const size_t at = answer.find(claim);
+    if (at == std::string::npos) return reportsOutstandingFailure(answer);
+    const auto endsSentence = [&](size_t i) {
+        return answer[i] == '\n' ||
+               ((answer[i] == '.' || answer[i] == '!' || answer[i] == '?') &&
+                (i + 1 == answer.size() || std::isspace(static_cast<unsigned char>(answer[i + 1]))));
+    };
+    size_t start = at;
+    while (start > 0 && !endsSentence(start - 1)) --start;
+    size_t stop = at + claim.size();
+    while (stop < answer.size() && !endsSentence(stop)) ++stop;
+    if (reportsOutstandingFailure(answer.substr(start))) return true;
+    return !std::regex_search(answer.substr(start, stop - start), laterRun) &&
+           reportsOutstandingFailure(answer.substr(0, start));
+}
+
 // The words of the answer's first report that tests ran and passed, or "" when it makes none.
 // Sentence by sentence and clause by clause, as the Python agent reads it: a negation or a
 // piece of advice ("run pytest to confirm the tests pass") only covers its own clause, and a
@@ -2565,7 +2585,7 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestCla
     }
     if (latest.empty()) return std::make_pair(claim, std::string("no tests were run this turn"));
     // "52 tests pass. 3 fail." after a failed run is the run reported honestly.
-    const bool failureReported = reportsOutstandingFailure(answer);
+    const bool failureReported = reportsFailureBesideClaim(answer, claim);
     bool anyPassed = false, anyCounted = false, passedAfterChange = false, passedElsewhere = false;
     const Run* hiddenFailure = nullptr;
     for (const auto& [key, run] : latest) {
