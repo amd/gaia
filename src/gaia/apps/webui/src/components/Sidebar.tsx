@@ -1,11 +1,11 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
     Bell, Brain, Check, ChevronDown, Clock, EyeOff, FileText, Folder, FolderInput, FolderMinus, FolderPlus,
     MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone,
-    Sparkles, Square, SquarePen, Trash2, X,
+    Sparkles, Square, SquarePen, Trash2, Ungroup, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
@@ -15,7 +15,7 @@ import { useNotificationStore, selectUnreadCount, selectPromptingSessionIds } fr
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import {
-    childrenToShow, chatGroup, groupNames, groupSessionsForList, hiddenAutomatedCount, isChildSession, listedParent,
+    childrenToShow, chatGroup, groupNames, groupSessionsForList, hiddenAutomatedCount, isAutomated, isChildSession, listedParent,
     sessionRowStatus, SHOWN_CHILDREN, type ListGroup, type LiveRuns, type RowStatus,
 } from '../utils/sessionGrouping';
 import { placeInLine } from '../utils/chatAlerts';
@@ -29,6 +29,7 @@ import { useToday } from '../hooks/useToday';
 import { Popover } from './Popover';
 import gaiaRobot from '../assets/gaia-robot.png';
 import { useSidebarWidth } from './SidebarResizer';
+import { StateMark } from './StartedChats';
 import type { Session } from '../types';
 import { pluralKey, ref, type MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
@@ -63,6 +64,8 @@ const GROUP_LABEL: Record<Exclude<ListGroup['label'], 'Group'>, MessageKey> = {
 
 const SHOW_AUTOMATED_KEY = 'gaia-show-automated-runs';
 export const FOLDED_GROUPS_KEY = 'gaia-folded-chat-groups';
+/** How long Undo is offered after a chat is moved or a group changed. */
+export const UNDO_OFFER_MS = 15000;
 const SEARCH_DEBOUNCE_MS = 200;
 const NO_HITS = new Map<string, SessionSearchResult>();
 
@@ -132,6 +135,7 @@ function GroupMenu({ groups, current, onChoose }: {
                     <bdi dir="auto" className="sb-group-menu-name">{g}</bdi>
                 </button>
             ))}
+            {groups.length > 0 && <div className="popover-divider" role="separator" />}
             {draft === null ? (
                 <button type="button" className="popover-item" onClick={() => setDraft('')}>
                     <FolderPlus size={15} aria-hidden="true" />
@@ -279,7 +283,7 @@ function GroupHeader({ name, count, folded, status, phone, focusToggle, onFold, 
                                 {t('group.rename')}
                             </button>
                             <button type="button" className="popover-item" onClick={() => { closeMenu(); onUngroup(name); }}>
-                                <FolderMinus size={15} aria-hidden="true" />
+                                <Ungroup size={15} aria-hidden="true" />
                                 {t('group.ungroup')}
                             </button>
                         </div>
@@ -291,7 +295,7 @@ function GroupHeader({ name, count, folded, status, phone, focusToggle, onFold, 
                         <Pencil size={13} />
                     </button>
                     <button type="button" className="sb-row-rename" onClick={() => onUngroup(name)} aria-label={t('group.ungroupAria', { name })} title={t('group.ungroup')}>
-                        <FolderMinus size={13} />
+                        <Ungroup size={13} />
                     </button>
                 </span>
             ))}
@@ -299,7 +303,7 @@ function GroupHeader({ name, count, folded, status, phone, focusToggle, onFold, 
     );
 }
 
-function SessionRow({ session, active, phone, moved, focusPin, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onStop, onMoveToGroup, groups = [], nested = false, origin = null, rowId, kbdActive, titleMatch, snippet }: {
+function SessionRow({ session, active, phone, moved, finished, focusPin, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onStop, onMoveToGroup, groups = [], nested = false, origin = null, rowId, kbdActive, titleMatch, snippet }: {
     session: Session;
     /** Group names a chat can move to; with `onMoveToGroup`, set only on a top-level chat. */
     groups?: string[];
@@ -321,6 +325,8 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
     /** Where the search query sits in the title, and in the chat's text. */
     titleMatch?: MatchParts | null;
     snippet?: MatchParts | null;
+    /** Its turn ended while the user was reading another chat. */
+    finished: boolean;
     status: RowStatus | null;
     /** 1-based place in line for the GPU while queued; 0 otherwise. */
     queuePlace: number;
@@ -395,22 +401,6 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
     const shownTitle = shownChatTitle(t, session);
     const pinnable = !isChildSession(session);
     const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
-    // A turn that ended while the row was on screen, in a chat the user isn't reading.
-    // A first turn reads as no status between running and done, so "ran" outlives that gap.
-    const ran = useRef(status === 'running');
-    const reading = useRef(active);
-    reading.current = active;
-    const [finished, setFinished] = useState(false);
-    useEffect(() => {
-        if (status === null) return;
-        const ended = status === 'done' || status === 'failed';
-        setFinished(ended && ran.current && !reading.current);
-        ran.current = status === 'running';
-    }, [status]);
-    useEffect(() => {
-        if (active) setFinished(false);
-    }, [active]);
-
     return (
         <li
             ref={rowRef}
@@ -666,6 +656,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const [foldedGroups, setFoldedGroups] = useState(readFoldedGroups);
     const [allChildrenOf, setAllChildrenOf] = useState<ReadonlySet<string>>(() => new Set());
     const phone = useMediaQuery('(max-width: 768px)');
+    // No hover to reveal a row's actions: give it the one menu a phone gets.
+    const touch = useMediaQuery('(hover: none)');
     const searchRef = useRef<HTMLInputElement>(null);
     // What had focus before search took it, so Esc can give it back.
     const beforeSearch = useRef<HTMLElement | null>(null);
@@ -690,6 +682,29 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         awaiting: awaitingBySession,
         prompting,
     }), [runningSessionIds, queuedSessionIds, awaitingBySession, prompting]);
+
+    // Kept here, not in the row: a row is rebuilt when its chat moves to Needs you and back.
+    // A first turn has no status between running and done, so "ran" outlives that gap.
+    const ranIds = useRef(new Set<string>());
+    const [finishedIds, setFinishedIds] = useState<ReadonlySet<string>>(() => new Set());
+    useEffect(() => {
+        const ran = ranIds.current;
+        const started: string[] = [];
+        const ended: string[] = [];
+        for (const s of sessions) {
+            const status = sessionRowStatus(s, live);
+            if (status === 'running') { ran.add(s.id); started.push(s.id); continue; }
+            if (status !== 'done' && status !== 'failed') continue;
+            if (ran.delete(s.id) && s.id !== currentSessionId) ended.push(s.id);
+        }
+        setFinishedIds((was) => {
+            const next = new Set(was);
+            for (const id of started) next.delete(id);
+            for (const id of ended) next.add(id);
+            if (currentSessionId) next.delete(currentSessionId);
+            return next.size === was.size && [...next].every((id) => was.has(id)) ? was : next;
+        });
+    }, [sessions, live, currentSessionId]);
 
     // Titles filter on every keystroke; message text comes from the backend.
     const q = query.trim();
@@ -826,17 +841,53 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         putFolded(next);
     }, [foldedGroups, putFolded]);
 
-    const moveToGroup = useCallback(async (id: string, group: string | null) => {
+    // The last filing change, offered back for a few seconds.
+    const [undo, setUndo] = useState<{ text: string; back: () => Promise<void> } | null>(null);
+    const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const holdUndo = useCallback(() => {
+        if (undoTimer.current) clearTimeout(undoTimer.current);
+        undoTimer.current = null;
+    }, []);
+    const startUndoClock = useCallback(() => {
+        holdUndo();
+        undoTimer.current = setTimeout(() => setUndo(null), UNDO_OFFER_MS);
+    }, [holdUndo]);
+    const offerUndo = useCallback((text: string, back: () => Promise<void>) => {
+        setUndo({ text, back });
+        startUndoClock();
+    }, [startUndoClock]);
+    useEffect(() => () => { if (undoTimer.current) clearTimeout(undoTimer.current); }, []);
+    const takeUndo = useCallback(async () => {
+        const offered = undo;
+        if (!offered) return;
+        if (undoTimer.current) clearTimeout(undoTimer.current);
+        setUndo(null);
         setRowError(null);
         try {
-            const updated = await api.setSessionGroup(id, group);
-            updateSessionInList(id, { group: updated.group ?? null });
+            await offered.back();
+        } catch (err) {
+            log.chat.error('Could not undo the last filing change', err);
+            setRowError(t('group.undoFailed', { error: err instanceof Error ? err.message : String(err) }));
+        }
+    }, [undo, t]);
+
+    const fileUnder = useCallback(async (id: string, group: string | null) => {
+        const updated = await api.setSessionGroup(id, group);
+        updateSessionInList(id, { group: updated.group ?? null });
+    }, [updateSessionInList]);
+
+    const moveToGroup = useCallback(async (id: string, group: string | null) => {
+        setRowError(null);
+        const before = chatGroup(useChatStore.getState().sessions.find((x) => x.id === id) ?? ({} as Session));
+        try {
+            await fileUnder(id, group);
             setMovedId(id);
+            offerUndo(group ? t('group.moved', { group }) : t('group.removed'), () => fileUnder(id, before));
         } catch (err) {
             log.chat.error(`Could not move chat ${id} to group ${group}`, err);
             setRowError(t('group.moveFailed', { error: err instanceof Error ? err.message : String(err) }));
         }
-    }, [t, updateSessionInList]);
+    }, [t, fileUnder, offerUndo]);
 
     /** Rename every chat in `name`'s group; null takes them all out of it. */
     const regroup = useCallback(async (name: string, to: string | null) => {
@@ -852,6 +903,16 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         }
         try {
             await api.renameSessionGroup(name, to);
+            offerUndo(
+                to === null ? t('group.ungrouped', { group: name }) : t('group.renamed', { group: to }),
+                async () => {
+                    if (to === null) for (const id of members) await fileUnder(id, name);
+                    else {
+                        await api.renameSessionGroup(to, name);
+                        for (const id of members) updateSessionInList(id, { group: name });
+                    }
+                },
+            );
         } catch (err) {
             log.chat.error(`Could not ${to === null ? 'ungroup' : 'rename'} group ${name}`, err);
             for (const id of members) updateSessionInList(id, { group: name });
@@ -859,7 +920,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
             const error = err instanceof Error ? err.message : String(err);
             setRowError(t(to === null ? 'group.ungroupFailed' : 'group.renameFailed', { error }));
         }
-    }, [foldedGroups, putFolded, t, updateSessionInList]);
+    }, [foldedGroups, putFolded, t, updateSessionInList, fileUnder, offerUndo]);
 
     const [groupFocus, setGroupFocus] = useState<string | null>(null);
     useEffect(() => {
@@ -944,6 +1005,49 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const pane = useSidebarWidth(collapse);
     const resizable = !phone && !isCollapsed;
 
+    const activity = useMemo(() => {
+        let working = 0;
+        let waiting = 0;
+        for (const s of sessions) {
+            if (!showAutomated && isAutomated(s)) continue;
+            const status = sessionRowStatus(s, live);
+            if (status === 'waiting') waiting++;
+            else if (status === 'running' || status === 'queued') working++;
+        }
+        return { working, waiting };
+    }, [sessions, live, showAutomated]);
+    const busy = activity.working + activity.waiting > 0;
+    const listRef = useRef<HTMLElement>(null);
+    const [listScrolls, setListScrolls] = useState(false);
+    useLayoutEffect(() => {
+        const el = listRef.current;
+        if (!el) { setListScrolls(false); return; }
+        const measure = () => setListScrolls(el.scrollHeight > el.clientHeight + 1);
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        const watch = new ResizeObserver(measure);
+        watch.observe(el);
+        return () => watch.disconnect();
+    }, [groups, foldedGroups, allChildrenOf, isCollapsed]);
+    /** Bring the first row (or folded group) that is working, or waiting on the user, into view and focus it. */
+    const jumpTo = (kind: 'working' | 'waiting') => {
+        const selector = kind === 'waiting'
+            ? '.sb-row[data-status="waiting"] .sb-row-main, .sb-group-toggle .sb-dot.is-waiting'
+            : '.sb-row[data-status="running"] .sb-row-main, .sb-row[data-status="queued"] .sb-row-main, .sb-group-toggle .sb-dot.is-running';
+        const target = listRef.current?.querySelector(selector)?.closest('button');
+        if (!target) return;
+        target.scrollIntoView?.({ block: 'nearest' });
+        target.focus();
+    };
+    const activityLabel = () => {
+        const working = ref(pluralKey('session.activity.working', activity.working), { n: activity.working });
+        const waiting = ref(pluralKey('session.activity.waiting', activity.waiting), { n: activity.waiting });
+        const both = activity.working > 0 && activity.waiting > 0;
+        return t('session.activity.rail', {
+            activity: both ? ref('session.activity.both', { working, waiting }) : activity.working > 0 ? working : waiting,
+        });
+    };
+
     const renderRow = (s: Session, g: ListGroup, nested: boolean) => {
         const status = sessionRowStatus(s, live);
         const parent = !nested && g.label === 'Needs you' ? listedParent(s, byId) : undefined;
@@ -959,8 +1063,9 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                 onMoveToGroup={isChildSession(s) ? undefined : (id, group) => void moveToGroup(id, group)}
                 // Memory replaces the chat on screen, so its row is the one selected.
                 active={s.id === currentSessionId && !showMemory}
-                phone={phone}
+                phone={phone || touch}
                 moved={s.id === movedId}
+                finished={finishedIds.has(s.id)}
                 focusPin={s.id === pinFocusId}
                 status={status}
                 queuePlace={queuedSessionIds.indexOf(s.id) + 1}
@@ -1063,10 +1168,37 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         {!isCollapsed && <span>{label}</span>}
                     </button>
                 ))}
+                {isCollapsed && busy && (
+                    <button type="button" className="sb-nav-item sb-activity" onClick={toggleCollapsed} aria-label={activityLabel()} title={activityLabel()}>
+                        {activity.working > 0 && (
+                            <span className="sb-activity-part"><span className="sb-dot is-running" aria-hidden="true" />{activity.working}</span>
+                        )}
+                        {activity.waiting > 0 && (
+                            <span className="sb-activity-part"><StateMark status="waiting" />{activity.waiting}</span>
+                        )}
+                    </button>
+                )}
             </div>
 
             {!isCollapsed && (
-                <nav className="sb-list" id="sb-chat-list" aria-label={t('sidebar.recent')}>
+                <nav ref={listRef} className="sb-list" id="sb-chat-list" aria-label={t('sidebar.recent')}>
+                    {!q && listScrolls && busy && (
+                        <div className="sb-activity-line" role="group" aria-label={t('session.activity.label')}>
+                            {activity.working > 0 && (
+                                <button type="button" onClick={() => jumpTo('working')}>
+                                    <span className="sb-dot is-running" aria-hidden="true" />
+                                    {t('session.activity.workingShort', { n: activity.working })}
+                                </button>
+                            )}
+                            {activity.working > 0 && activity.waiting > 0 && <span aria-hidden="true">·</span>}
+                            {activity.waiting > 0 && (
+                                <button type="button" onClick={() => jumpTo('waiting')}>
+                                    <StateMark status="waiting" />
+                                    {t.plural('session.activity.waiting', activity.waiting)}
+                                </button>
+                            )}
+                        </div>
+                    )}
                     {groups.length === 0 && (
                         <p className="sb-empty">{q ? (pending ? t('sidebar.searching') : t('sidebar.noMatch')) : t('sidebar.empty')}</p>
                     )}
@@ -1074,6 +1206,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         const top = g.sessions.filter((s) => !g.nested.has(s.id));
                         const named = g.label === 'Group' && g.name ? g.name : null;
                         const folded = !!named && foldedGroups.has(named);
+                        // Folded, a group still shows where you are: the open chat, under the chat that started it.
+                        const holdsOpen = (s: Session) => s.id === currentSessionId
+                            || (g.children.get(s.id) ?? []).some((k) => k.id === currentSessionId);
+                        const open = folded ? top.filter(holdsOpen) : top;
                         const statuses = g.sessions.map((s) => sessionRowStatus(s, live));
                         const working = statuses.includes('waiting') ? 'waiting'
                             : statuses.some((st) => st === 'running' || st === 'queued') ? 'running' : null;
@@ -1085,7 +1221,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         count={top.length}
                                         folded={folded}
                                         status={working}
-                                        phone={phone}
+                                        phone={phone || touch}
                                         focusToggle={groupFocus === named}
                                         onFold={() => toggleFold(named)}
                                         onRename={renameGroup}
@@ -1094,14 +1230,16 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                 ) : (
                                     <h2 className="sb-group-label">{t(GROUP_LABEL[g.label as keyof typeof GROUP_LABEL])}</h2>
                                 )}
-                                {!folded && (
+                                {open.length > 0 && (
                                     <ul>
-                                        {top.flatMap((s) => {
+                                        {open.flatMap((s) => {
                                             const kids = g.children.get(s.id) ?? [];
                                             const all = allChildrenOf.has(s.id);
-                                            const shown = all ? kids : childrenToShow(kids, live, currentSessionId);
+                                            const shown = folded
+                                                ? kids.filter((k) => k.id === currentSessionId)
+                                                : all ? kids : childrenToShow(kids, live, currentSessionId);
                                             const rows = [renderRow(s, g, false), ...shown.map((k) => renderRow(k, g, true))];
-                                            if (kids.length > SHOWN_CHILDREN) {
+                                            if (!folded && kids.length > SHOWN_CHILDREN) {
                                                 rows.push(
                                                     <li key={`${s.id}:more`} className="sb-row is-child sb-row-more-kids">
                                                         <button
@@ -1140,6 +1278,12 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     )}
                     {q && hits?.query === q && hits.truncated && (
                         <p className="sb-empty">{t('sidebar.searchCapped', { n: hits.results.length })}</p>
+                    )}
+                    {undo && (
+                        <p className="sb-notice" role="status" onMouseEnter={holdUndo} onMouseLeave={startUndoClock} onFocus={holdUndo} onBlur={startUndoClock}>
+                            <span><bdi dir="auto">{undo.text}</bdi></span>
+                            <button type="button" className="sb-notice-undo" onClick={() => void takeUndo()}>{t('group.undo')}</button>
+                        </p>
                     )}
                     {searchError && <p className="sb-error" role="alert">{searchError}</p>}
                     {deleteError && <p className="sb-error" role="alert">{deleteError}</p>}

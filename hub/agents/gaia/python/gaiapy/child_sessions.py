@@ -127,6 +127,7 @@ class ProcessSessionHost:
                     session_index.KIND_CHAT,
                     self._parent_id,
                     title,
+                    folder,
                 )
                 self._spawn(child, brief_message(brief, self._parent_title()))
             except BaseException:
@@ -155,7 +156,12 @@ class ProcessSessionHost:
                 return "after_current_turn"
             if child is None:
                 meta = self._saved_child(session_id)
-                child = _Child(session_id, meta["title"], self._cwd)
+                # The folder it was started in, checked again: it may be gone.
+                folder = self._folder_inside_parent(meta.get("folder") or None)
+                # Idle, not working: no process of this host is running it.
+                child = _Child(
+                    session_id, meta["title"], folder, state=_saved_row(meta)["state"]
+                )
                 self._children[session_id] = child
         # Outside the lock: its last process may take seconds to exit.
         self._wait_gone(child)
@@ -300,8 +306,8 @@ class ProcessSessionHost:
                 continue
             try:
                 proc.stdin.close()
-            except OSError:
-                pass
+            except OSError as exc:
+                logger.debug("Session %s: closing its stdin: %s", child.session_id, exc)
             try:
                 proc.wait(timeout=EXIT_GRACE_SECONDS)
             except subprocess.TimeoutExpired:
@@ -335,7 +341,7 @@ class ProcessSessionHost:
         target = os.path.realpath(os.path.expanduser(folder))
         if not os.path.isdir(target):
             raise SessionHostError(f"{target} is not a folder on this PC.")
-        if target != self._cwd and not target.startswith(self._cwd + os.sep):
+        if not _inside(target, self._cwd):
             raise SessionHostError(
                 f"{target} is outside the folder this chat works in "
                 f"({self._cwd}). A started session can only work inside it."
@@ -459,6 +465,11 @@ class ProcessSessionHost:
                 try:
                     event = json.loads(line)
                 except ValueError:
+                    logger.warning(
+                        "Session %s wrote a line that is not an event: %.200s",
+                        child.session_id,
+                        line.rstrip(),
+                    )
                     continue
                 if not isinstance(event, dict):
                     continue
@@ -468,8 +479,8 @@ class ProcessSessionHost:
                         child.prompt = event
                         child.state = STATE_WAITING
                     elif kind in ("final", "error"):
-                        ended = True
-                        self._turn_ended(child, kind, event)
+                        # A queued message starts another turn in this process.
+                        ended = not self._turn_ended(child, kind, event)
         finally:
             proc.wait()
             with self._lock:
@@ -484,7 +495,8 @@ class ProcessSessionHost:
                     )
                     child.unread.append(child.report)
 
-    def _turn_ended(self, child: _Child, kind: str, event: Dict[str, Any]) -> None:
+    def _turn_ended(self, child: _Child, kind: str, event: Dict[str, Any]) -> bool:
+        """Record the turn's end; True when a queued message started the next one."""
         child.prompt = None
         if kind == "final":
             child.report = str(event.get("answer") or "")
@@ -504,14 +516,25 @@ class ProcessSessionHost:
                 )
                 child.state = STATE_FAILED
                 child.report += f"\n\n(A later message could not be delivered: {exc})"
-                return
+                return False
             child.state = STATE_WORKING
-            return
+            return True
         # Nothing more to run: closing stdin lets it exit and free its lock.
         try:
             proc.stdin.close()
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug("Session %s: closing its stdin: %s", child.session_id, exc)
+        return False
+
+
+def _inside(target: str, root: str) -> bool:
+    """Whether *target* is *root* or under it, the way this OS compares paths."""
+    target, root = os.path.normcase(target), os.path.normcase(root)
+    try:
+        return os.path.commonpath([target, root]) == root
+    except ValueError:
+        # Different drives have no common path.
+        return False
 
 
 def _saved_row(meta: Dict[str, Any]) -> Dict[str, Any]:
@@ -524,5 +547,5 @@ def _saved_row(meta: Dict[str, Any]) -> Dict[str, Any]:
         "title": meta.get("title") or "",
         "state": state,
         "report_pending": False,
-        "working_folder": None,
+        "working_folder": meta.get("folder") or None,
     }

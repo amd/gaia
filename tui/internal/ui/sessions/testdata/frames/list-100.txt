@@ -2,7 +2,10 @@
   Sessions
   Chats only. Press a to include eval and scheduled runs.
 
+  Needs you
   › ! waiting on you    Clean up ~/Downloads and archive old in…  open in another window · 12m ago
+
+  Other sessions
     ● running           Draft the release notes for v0.25.0                this session · just now
     ✓ done              Summarise the Q3 board pack into five bullets                       3h ago
     ✗ failed            Triage my inbox                                                     1d ago

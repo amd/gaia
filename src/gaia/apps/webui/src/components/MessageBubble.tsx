@@ -5,6 +5,7 @@ import React, { createContext, useCallback, useContext, useId, useLayoutEffect, 
 import type { Components } from 'react-markdown';
 import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
+import { useShallow } from 'zustand/react/shallow';
 import { SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
 import { AttachmentLink } from './AttachmentLink';
 import remarkGfm from 'remark-gfm';
@@ -41,7 +42,8 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { describeFailedTurn, failedTurnDetails } from '../utils/failedTurn';
 import { splitUploadedImages } from '../utils/messageImages';
-import { parseSessionNote } from '../utils/sessionNotes';
+import { parseSessionNote, type SessionReport } from '../utils/sessionNotes';
+import { openChat } from '../utils/openChat';
 import { ImageThumbs } from './ImageThumbs';
 import {
     buildCitationIndex, docForToken, findCitations, findPages,
@@ -645,6 +647,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         [message.content, message.role],
     );
     const userText = sessionNote ? sessionNote.text : message.content;
+    const reports = sessionNote?.kind === 'report' ? sessionNote.reports : null;
     const userParts = useMemo(
         () => (message.role === 'user' ? splitUploadedImages(userText) : null),
         [userText, message.role],
@@ -665,7 +668,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const readAloudId = `${message.session_id}:${message.id}`;
     const [copyState, copy] = useCopyFeedback();
     const [confirmDelete, setConfirmDelete] = useState(false);
-    const collapsibleUser = message.role === 'user' && isLongUserMessage(userText);
+    const collapsibleUser = message.role === 'user' && !reports && isLongUserMessage(userText);
     const excerpt = useMemo(() => (collapsibleUser ? messageExcerpt(userText) : null), [collapsibleUser, userText]);
     const [userExpanded, setUserExpanded] = useState(false);
     const userBodyId = useId();
@@ -804,7 +807,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                 <div className="msg-body">
                     {sessionNote && (
                         <p className="msg-session-note-label">
-                            {t(sessionNote.kind === 'brief' ? 'session.note.brief' : 'session.note.report')}
+                            {sessionNote.kind === 'brief' ? t('session.note.brief') : t.plural('session.note.report', reports?.length ?? 1)}
                         </p>
                     )}
                     {/* The turn as a timeline; the live line sits where the next step will appear */}
@@ -847,6 +850,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             onCancel={() => { setPendingDrop(null); onEditCancel?.(); }}
                             confirming={pendingDrop !== null && !isStreaming}
                         />
+                    ) : reports ? (
+                        <SessionReports reports={reports} parentId={message.session_id} />
                     ) : collapsibleUser ? (
                         <>
                             {!userExpanded && excerpt ? (
@@ -1452,5 +1457,70 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
         </WrittenFilesContext.Provider>
         </CitationContext.Provider>
         </StreamingContext.Provider>
+    );
+}
+
+/** Each report in a report note: the chat that wrote it, how it ended, and what it said. */
+function SessionReports({ reports, parentId }: { reports: SessionReport[]; parentId: string }) {
+    const t = useT();
+    const kids = useChatStore(useShallow((s) => s.sessions.filter((x) => x.parent_session_id === parentId)));
+    return (
+        <div className="msg-session-reports">
+            {reports.map((r, i) => {
+                const child = kids.find((k) => k.title === r.title);
+                const title = markStrayDirection(r.title);
+                return (
+                    <section key={i} className="msg-session-report">
+                        <p className="msg-session-report-head">
+                            {child ? (
+                                <button type="button" className="msg-session-report-title" onClick={() => openChat(child.id)} dir="auto">
+                                    <bdi>{title}</bdi>
+                                </button>
+                            ) : (
+                                <bdi className="msg-session-report-title" dir="auto">{title}</bdi>
+                            )}
+                            <span className={`msg-session-report-state is-${r.state}`}>{t(`session.state.${r.state}`)}</span>
+                        </p>
+                        {r.body === null
+                            ? <p className="msg-session-report-empty">{t('session.report.noAnswer')}</p>
+                            : <ReportBody text={r.body} />}
+                    </section>
+                );
+            })}
+        </div>
+    );
+}
+
+/** A report's text, folded when long the way a long note is. */
+function ReportBody({ text }: { text: string }) {
+    const t = useT();
+    const shown = useMemo(() => markStrayDirection(text), [text]);
+    const long = isLongUserMessage(text);
+    const excerpt = useMemo(() => (long ? messageExcerpt(text) : null), [long, text]);
+    const [expanded, setExpanded] = useState(false);
+    const id = useId();
+    if (!long) return <RenderedContent content={shown} />;
+    return (
+        <>
+            {!expanded && excerpt ? (
+                <div id={id} className="msg-excerpt md-content">
+                    <div className="msg-excerpt-lines" dir="auto">{excerpt.head}</div>
+                    <div className="msg-excerpt-gap">{t.plural('msg.moreLines', excerpt.hidden)}</div>
+                    <div className="msg-excerpt-lines" dir="auto">{excerpt.tail}</div>
+                </div>
+            ) : (
+                <div id={id} className={`msg-collapsible${expanded ? '' : ' is-collapsed'}`}>
+                    <RenderedContent content={shown} />
+                </div>
+            )}
+            <ExpandToggle
+                expanded={expanded}
+                onToggle={() => setExpanded(!expanded)}
+                controls={id}
+                collapsedLabel={t.hint(t('msg.showAll'), sizeLabel(t, text))}
+                expandedLabel={t('msg.showLess')}
+                className="msg-expand-toggle"
+            />
+        </>
     );
 }

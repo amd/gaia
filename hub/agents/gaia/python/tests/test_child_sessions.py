@@ -67,6 +67,8 @@ FAKE_AGENT = textwrap.dedent("""
             emit({"type": "final", "answer": "cancelled=" + answer["gaia_control"]})
         elif "FAIL" in query:
             emit({"type": "error", "detail": "the model server is down"})
+        elif "DIE" in query:
+            sys.exit(9)
         else:
             emit({"type": "final", "answer": "did: " + query.splitlines()[1]})
     index.closed()
@@ -492,7 +494,7 @@ def test_sessions_from_an_earlier_run_are_still_listed_and_readable(
             "title": "Kid",
             "state": "done",
             "report_pending": False,
-            "working_folder": None,
+            "working_folder": later._cwd,
         }
     ]
     assert later.report(row["id"])["report"] == "did: count the files"
@@ -554,3 +556,84 @@ def test_the_host_files_pins_and_renames_listed_chats_on_disk(host, history):
         with pytest.raises(SessionHostError):
             call()
     assert session_index.read_meta(history, "cccccccc00000003")["title"] == "Eval: x"
+
+
+# ── Review fixes ─────────────────────────────────────────────────────────
+
+
+def test_an_agent_that_dies_in_a_queued_turn_is_failed_not_left_working(host):
+    row = host.start("Kid", "SLOW first", None)
+    assert host.send(row["id"], "DIE now") == "after_current_turn"
+
+    host.stop(row["id"])  # ends the first turn; the queue was cleared with it
+    _until(host, row["id"], "stopped")
+
+    second = host.start("Other", "SLOW first", None)
+    assert host.send(second["id"], "DIE now") == "after_current_turn"
+    with host._lock:
+        child = host._children[second["id"]]
+        host._write(child, {"gaia_control": "noop"})  # answers SLOW; its turn ends
+    _until(host, second["id"], "failed")
+    assert "exited before it answered" in host.report(second["id"])["report"]
+
+
+def test_a_message_after_a_restart_runs_the_session_in_its_own_folder(
+    history, workdir, fake_agent
+):
+    first = _host(history, workdir, fake_agent)
+    try:
+        row = first.start("Kid", "count", str(workdir / "pkg"))
+        _until(first, row["id"], "done")
+    finally:
+        first.close()
+    assert session_index.read_meta(history, row["id"])["folder"] == str(
+        (workdir / "pkg").resolve()
+    )
+
+    later = _host(history, workdir, fake_agent)
+    try:
+        assert later.list()[0]["working_folder"] == str((workdir / "pkg").resolve())
+        assert later.send(row["id"], "again") == "new_turn"
+        _until(later, row["id"], "done")
+        assert later.report(row["id"])["report"].startswith("did: ")
+        assert later._children[row["id"]].working_folder == str(
+            (workdir / "pkg").resolve()
+        )
+        (workdir / "pkg").rmdir()
+        other = later.start("Gone", "count", None)
+        _until(later, other["id"], "done")
+    finally:
+        later.close()
+
+
+def test_a_folder_that_is_gone_is_refused_after_a_restart(history, workdir, fake_agent):
+    first = _host(history, workdir, fake_agent)
+    try:
+        row = first.start("Kid", "count", str(workdir / "pkg"))
+        _until(first, row["id"], "done")
+    finally:
+        first.close()
+    (workdir / "pkg").rmdir()
+
+    later = _host(history, workdir, fake_agent)
+    try:
+        with pytest.raises(SessionHostError, match="is not a folder"):
+            later.send(row["id"], "again")
+    finally:
+        later.close()
+
+
+@pytest.mark.parametrize(
+    "target,root,inside",
+    [
+        ("/repo/pkg", "/repo", True),
+        ("/repo", "/repo", True),
+        ("/repository", "/repo", False),
+        ("/elsewhere", "/repo", False),
+        ("/usr/lib", "/", True),
+    ],
+)
+def test_inside_compares_paths_not_prefixes(target, root, inside):
+    from gaiapy.child_sessions import _inside
+
+    assert _inside(target, root) is inside

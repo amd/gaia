@@ -5,7 +5,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FOLDED_GROUPS_KEY, Sidebar } from '../Sidebar';
+import { FOLDED_GROUPS_KEY, Sidebar, UNDO_OFFER_MS } from '../Sidebar';
 import { useChatStore } from '../../stores/chatStore';
 import { useModelStore } from '../../stores/modelStore';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -98,6 +98,21 @@ describe('Groups in the sidebar', () => {
         fireEvent.click(workToggle());
         expect(rowTitles()).toContain('Parsers');
         expect(JSON.parse(localStorage.getItem(FOLDED_GROUPS_KEY)!)).toEqual([]);
+    });
+
+    it('keeps the open chat in view inside a folded group, under the chat that started it', () => {
+        mockedApi.markSessionRead.mockResolvedValue({} as never);
+        useChatStore.setState({ currentSessionId: 'k1' });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(workToggle());
+        expect(workToggle()).toHaveAttribute('aria-expanded', 'false');
+        expect(titlesIn(sectionOf(/^Work/))).toEqual(['Parsers', 'Compare CSV parsers']);
+
+        act(() => useChatStore.setState({ currentSessionId: 'w2' }));
+        expect(titlesIn(sectionOf(/^Work/))).toEqual(['Quarterly numbers']);
+
+        act(() => useChatStore.setState({ currentSessionId: 'o' }));
+        expect(titlesIn(sectionOf(/^Work/))).toEqual([]);
     });
 
     it('still lists and folds chats when site data is blocked', () => {
@@ -262,6 +277,92 @@ describe('Groups in the sidebar', () => {
         expect(screen.queryByRole('button', { name: /^Work/ })).not.toBeInTheDocument();
         const today = within(list()).getByRole('heading', { name: 'Today' }).closest('section')!;
         expect(titlesIn(today)).toEqual(expect.arrayContaining(['Parsers', 'Quarterly numbers', 'Other chat']));
+    });
+
+    it('offers Undo after a move, and puts the chat back where it was', async () => {
+        mockedApi.setSessionGroup.mockImplementation(async (id, group) => chat(id, 'Other chat', { group }));
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Move Other chat to a group' }));
+        fireEvent.click(within(screen.getByRole('dialog', { name: 'Move to group' })).getByRole('button', { name: 'Trips' }));
+
+        const status = (await screen.findByText('Moved to Trips')).closest('p')!;
+        expect(status).toHaveAttribute('role', 'status');
+        fireEvent.click(within(status).getByRole('button', { name: 'Undo' }));
+
+        await waitFor(() => expect(mockedApi.setSessionGroup).toHaveBeenLastCalledWith('o', null));
+        await waitFor(() => expect(titlesIn(sectionOf(/^Trips/))).toEqual(['Lisbon hotels']));
+        expect(screen.queryByText('Moved to Trips')).not.toBeInTheDocument();
+    });
+
+    it('undoes an ungroup by filing each chat back, and a rename by renaming back', async () => {
+        mockedApi.renameSessionGroup.mockResolvedValue({ changed: 2 });
+        mockedApi.setSessionGroup.mockImplementation(async (id, group) => chat(id, id, { group }));
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Ungroup Work' }));
+        fireEvent.click(within((await screen.findByText('Ungrouped Work')).closest('p')!).getByRole('button', { name: 'Undo' }));
+        await waitFor(() => expect(mockedApi.setSessionGroup.mock.calls).toEqual([['p', 'Work'], ['w2', 'Work']]));
+        await waitFor(() => expect(screen.getByRole('button', { name: /^Work/ })).toBeInTheDocument());
+
+        fireEvent.click(screen.getByRole('button', { name: 'Rename group Trips' }));
+        const field = screen.getByRole('textbox');
+        fireEvent.change(field, { target: { value: 'Travel' } });
+        fireEvent.keyDown(field, { key: 'Enter' });
+        fireEvent.click(within((await screen.findByText('Renamed to Travel')).closest('p')!).getByRole('button', { name: 'Undo' }));
+        await waitFor(() => expect(mockedApi.renameSessionGroup).toHaveBeenLastCalledWith('Travel', 'Trips'));
+        await waitFor(() => expect(screen.getByRole('button', { name: /^Trips/ })).toBeInTheDocument());
+    });
+
+    it('keeps Undo on offer while the pointer or the keyboard is on it', async () => {
+        vi.useFakeTimers();
+        mockedApi.setSessionGroup.mockResolvedValueOnce(chat('o', 'Other chat', { group: 'Trips' }));
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Move Other chat to a group' }));
+        fireEvent.click(within(screen.getByRole('dialog', { name: 'Move to group' })).getByRole('button', { name: 'Trips' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+        const notice = screen.getByText('Moved to Trips').closest('p')!;
+
+        fireEvent.mouseEnter(notice);
+        await act(async () => { await vi.advanceTimersByTimeAsync(UNDO_OFFER_MS * 2); });
+        expect(screen.getByText('Moved to Trips')).toBeInTheDocument();
+        fireEvent.mouseLeave(notice);
+        fireEvent.focus(within(notice).getByRole('button', { name: 'Undo' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(UNDO_OFFER_MS * 2); });
+        expect(screen.getByText('Moved to Trips')).toBeInTheDocument();
+        fireEvent.blur(within(notice).getByRole('button', { name: 'Undo' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(UNDO_OFFER_MS); });
+        expect(screen.queryByText('Moved to Trips')).not.toBeInTheDocument();
+    });
+
+    it('gives a touch screen of any width the one row menu, since nothing can hover', () => {
+        Object.defineProperty(window, 'matchMedia', {
+            configurable: true,
+            value: (query: string) => ({ matches: query === '(hover: none)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+        });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'More actions for Other chat' }));
+        expect(screen.getByRole('button', { name: 'Move to group' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Move Other chat to a group' })).not.toBeInTheDocument();
+    });
+
+    it('withdraws the Undo offer after a few seconds, and says so when undoing fails', async () => {
+        vi.useFakeTimers();
+        mockedApi.setSessionGroup.mockResolvedValueOnce(chat('o', 'Other chat', { group: 'Trips' }));
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Move Other chat to a group' }));
+        fireEvent.click(within(screen.getByRole('dialog', { name: 'Move to group' })).getByRole('button', { name: 'Trips' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+        expect(screen.getByText('Moved to Trips')).toBeInTheDocument();
+        await act(async () => { await vi.advanceTimersByTimeAsync(UNDO_OFFER_MS); });
+        expect(screen.queryByText('Moved to Trips')).not.toBeInTheDocument();
+
+        mockedApi.setSessionGroup.mockResolvedValueOnce(chat('o', 'Other chat', { group: null }));
+        fireEvent.click(screen.getByRole('button', { name: 'Move Other chat to a group' }));
+        fireEvent.click(within(screen.getByRole('dialog', { name: 'Move to group' })).getByRole('button', { name: 'Remove from group' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+        mockedApi.setSessionGroup.mockRejectedValueOnce(new Error('Database is locked'));
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+        expect(screen.getByRole('alert')).toHaveTextContent('Could not undo: Database is locked');
     });
 
     it('says so when a rename or ungroup fails, and puts the group back', async () => {

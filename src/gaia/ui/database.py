@@ -886,20 +886,36 @@ class ChatDatabase:
         return row is not None
 
     def set_session_group(self, session_id: str, group: str | None) -> bool:
-        """File a chat under *group*, or under none. Leaves ``updated_at`` alone."""
+        """File a chat under *group*, or under none. Leaves ``updated_at`` alone.
+
+        A group that exists under another capitalisation keeps its spelling, so
+        "work" joins "Work" instead of starting a second group.
+        """
         with self._transaction():
             cur = self._conn.execute(
                 "UPDATE sessions SET group_name = ? WHERE id = ?",
-                (group or None, session_id),
+                (self._existing_group(group) if group else None, session_id),
             )
         return cur.rowcount > 0
+
+    def _existing_group(self, name: str, besides: str | None = None) -> str:
+        """*name* as an existing group spells it, ignoring case; else *name*."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT group_name FROM sessions WHERE group_name IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            known = row["group_name"]
+            if known != besides and known.casefold() == name.casefold():
+                return known
+        return name
 
     def rename_session_group(self, name: str, new_name: str | None) -> int:
         """Rename a group, or with no *new_name* empty it. Returns chats changed."""
         with self._transaction():
+            target = self._existing_group(new_name, besides=name) if new_name else None
             cur = self._conn.execute(
                 "UPDATE sessions SET group_name = ? WHERE group_name = ?",
-                (new_name or None, name),
+                (target, name),
             )
         return cur.rowcount
 

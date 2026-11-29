@@ -109,6 +109,18 @@ describe('Child sessions in the sidebar', () => {
         expect(rowOf('Compare CSV parsers')).toHaveClass('is-finished');
     });
 
+    it('marks a turn that ended at a permission prompt as finished', () => {
+        render(<Sidebar onNewChat={vi.fn()} />);
+        act(() => useChatStore.setState({ runningSessionIds: ['k1'], awaitingBySession: { k1: 'permission' } }));
+        expect(rowOf('Compare CSV parsers')).toHaveAttribute('data-status', 'waiting');
+
+        act(() => useChatStore.setState((st) => ({
+            runningSessionIds: [], awaitingBySession: {},
+            sessions: st.sessions.map((x) => (x.id === 'k1' ? { ...x, last_run_status: 'done', unread: true } : x)),
+        })));
+        expect(rowOf('Compare CSV parsers')).toHaveClass('is-finished');
+    });
+
     it('does not mark the chat being read as finished', () => {
         useChatStore.setState({ currentSessionId: 'k1' });
         render(<Sidebar onNewChat={vi.fn()} />);

@@ -10,6 +10,7 @@ package sessions
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -658,6 +659,10 @@ func (m Model) View() string {
 		hint = "enter save · esc cancel"
 	case m.grouping != "":
 		hint = "enter save · empty removes it from its group · esc cancel"
+		if names := m.groupNames(); len(names) > 0 {
+			// Its own line: the keys below must not be pushed off a narrow window.
+			lines = append(lines, "", dim.Render("Your groups: "+strings.Join(names, ", ")))
+		}
 	}
 	var wrapped []string
 	for _, line := range lines {
@@ -665,6 +670,21 @@ func (m Model) View() string {
 	}
 	wrapped = append(wrapped, "", dim.Render(ansi.Truncate(hint, w, "…")))
 	return lipgloss.NewStyle().Padding(1, 2).Render(strings.Join(wrapped, "\n"))
+}
+
+// groupNames is every group in the listing, by name, so a new session can
+// join one without retyping it differently.
+func (m Model) groupNames() []string {
+	seen := map[string]bool{}
+	var names []string
+	for _, s := range m.listing.Sessions {
+		if s.Group != "" && s.Parent == "" && !seen[s.Group] {
+			seen[s.Group] = true
+			names = append(names, s.Group)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // listHints are the key hints under the list, longest first; the first that
@@ -704,6 +724,8 @@ func (m Model) headings(w int) [][]string {
 func (m Model) heading(i, w int) string {
 	name := "Other sessions"
 	switch sec := m.section[i]; {
+	case sec.NeedsYou:
+		name = "Needs you"
 	case sec.Pinned:
 		name = "Pinned"
 	case sec.Group != "":

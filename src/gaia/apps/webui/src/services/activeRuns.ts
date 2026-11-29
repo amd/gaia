@@ -23,13 +23,34 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 let idleDelay = BUSY_INTERVAL_MS;
 let generation = 0;
 let stopCurrent: (() => void) | null = null;
+let reloadSessions: (() => Promise<void>) | null = null;
+let reloading: Promise<void> | null = null;
+/** Ids a reload was already asked for, so one that stays unknown never asks again. */
+const askedFor = new Set<string>();
+
+/** A chat another chat just started runs before the list poll knows it: read the list once. */
+function reloadForUnknown(): void {
+    if (!reloadSessions || reloading) return;
+    const s = useChatStore.getState();
+    const known = new Set(s.sessions.map((x) => x.id));
+    const ids = [...s.runningSessionIds, ...s.queuedSessionIds, ...Object.keys(s.awaitingBySession)];
+    const fresh = ids.filter((id) => !known.has(id) && !askedFor.has(id));
+    if (fresh.length === 0) return;
+    for (const id of fresh) askedFor.add(id);
+    reloading = reloadSessions()
+        .catch((err) => log.api.warn('Could not reload the chat list for a chat that just started', err))
+        .finally(() => { reloading = null; });
+}
 
 /** Fetch once now; concurrent callers share the request in flight. */
 export function refreshActiveRuns(): Promise<void> {
     if (inFlight) return inFlight;
     const requestedAt = Date.now();
     inFlight = api.getActiveRuns()
-        .then((runs) => useChatStore.getState().setActiveRuns(runs, requestedAt))
+        .then((runs) => {
+            useChatStore.getState().setActiveRuns(runs, requestedAt);
+            reloadForUnknown();
+        })
         .catch((err) => {
             log.api.warn('Could not read which chats are running', err);
             if (isNetworkError(err)) useChatStore.getState().loseActiveRuns();
@@ -68,9 +89,14 @@ export function wakeActiveRunsPoll(): void {
     schedule(++generation);
 }
 
-/** Start the app's single poll; returns its stop. Starting again replaces the old one. */
-export function startActiveRunsPoll(): () => void {
+/**
+ * Start the app's single poll; returns its stop. Starting again replaces the old one.
+ * `onUnknownSession` reloads the chat list when a run names a chat it lacks.
+ */
+export function startActiveRunsPoll({ onUnknownSession }: { onUnknownSession?: () => Promise<void> } = {}): () => void {
     stopCurrent?.();
+    reloadSessions = onUnknownSession ?? null;
+    askedFor.clear();
     const unsubscribe = useChatStore.subscribe((s, prev) => {
         if (s.isStreaming && !prev.isStreaming) wakeActiveRunsPoll();
     });
@@ -82,7 +108,10 @@ export function startActiveRunsPoll(): () => void {
         timer = null;
         unsubscribe();
         window.removeEventListener('focus', onFocus);
-        if (stopCurrent === stop) stopCurrent = null;
+        if (stopCurrent === stop) {
+            stopCurrent = null;
+            reloadSessions = null;
+        }
     };
     stopCurrent = stop;
     idleDelay = BUSY_INTERVAL_MS;

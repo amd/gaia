@@ -340,6 +340,47 @@
     background: var(--danger);
 }
 
+/* Collapsed, the rail still says how many chats work or wait; it opens the list. */
+.sb-activity {
+    flex-direction: column;
+    gap: 3px;
+    margin-block-start: 6px;
+    padding-block-start: 8px;
+    border-block-start: 1px solid var(--border);
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+.sb-activity-part,
+.sb-activity-line button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+/* Over a list that scrolls: what is working or waiting, each a jump to its first row. */
+.sb-activity-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 4px;
+    padding: 2px 8px 4px;
+    color: var(--text-muted);
+    font-size: 11.5px;
+}
+.sb-activity-line button {
+    padding-block: 2px;
+    padding-inline: 4px;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+}
+.sb-activity-line button:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
 @keyframes sb-dot-pulse {
     50% { opacity: 0.35; }
 }
@@ -712,6 +753,41 @@
 
 .sb-error {
     color: var(--danger);
+}
+
+/* Stays in view at the foot of a long list while Undo is on offer. */
+.sb-notice {
+    position: sticky;
+    inset-block-end: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-block-start: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    font-size: 12.5px;
+}
+
+.sb-notice > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.sb-notice-undo {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 500;
+}
+
+.sb-notice-undo:hover {
+    background: var(--bg-hover);
 }
 
 .sb-bottom {

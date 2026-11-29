@@ -483,6 +483,34 @@ def test_the_owner_files_itself_without_moving_in_the_list(tmp_path):
     assert meta["updated_at"] == before and meta["status"] == "running"
 
 
+def test_a_group_keeps_its_spelling_whatever_case_is_typed(tmp_path):
+    first = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    second = SessionIndex(str(tmp_path / "5e550002.sqlite3"), "chat")
+    first.turn_started("q")
+    second.turn_started("q")
+
+    session_index.file_session(tmp_path, "5e550001", group="Work")
+    session_index.file_session(tmp_path, "5e550002", group="work")
+    assert session_index.read_meta(tmp_path, "5e550002")["group"] == "Work"
+
+    second.file(group="WORK")
+    assert _meta(second)["group"] == "Work"
+    first.closed()
+    second.closed()
+
+
+def test_a_listing_remembers_the_folder_a_started_session_works_in(tmp_path):
+    session_index.create_listing(
+        tmp_path, "5e550002", "chat", "5e550001", "Kid", "/repo/pkg"
+    )
+    assert session_index.read_meta(tmp_path, "5e550002")["folder"] == "/repo/pkg"
+
+    owner = SessionIndex(str(tmp_path / "5e550002.sqlite3"), "chat", "5e550001", "Kid")
+    owner.turn_started("q")
+    assert _meta(owner)["folder"] == "/repo/pkg"
+    owner.closed()
+
+
 def test_a_new_listing_is_in_no_group_and_not_pinned(tmp_path):
     index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
     index.turn_started("q")

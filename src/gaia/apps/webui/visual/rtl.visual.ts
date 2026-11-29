@@ -12,7 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, withSettingsPanes, withoutFlagship, withAgentPrograms, withChildSessions, CHILD_TITLES, withChatGroups, CHAT_GROUPS, withManyChildSessions, MANY_CHILD_TITLES, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, withSettingsPanes, withoutFlagship, withAgentPrograms, withChildSessions, withStartedChats, CHILD_TITLES, withChatGroups, CHAT_GROUPS, withManyChildSessions, MANY_CHILD_TITLES, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
@@ -7936,7 +7936,7 @@ for (const locale of ['ar', 'en']) {
         await expect(origin.locator('.task-origin-link')).toHaveText(CHILD_TITLES.parent);
         const note = page.locator('.msg-session-note');
         await expect(note).toHaveCount(1);
-        await expect(note.locator('.msg-session-note-label')).toContainText(locale === 'ar' ? 'من المحادثة التي بدأت هذه المحادثة' : 'From the session that started this chat');
+        await expect(note.locator('.msg-session-note-label')).toContainText(locale === 'ar' ? 'من المحادثة التي بدأت هذه المحادثة' : 'From the chat that started this one');
         await expect(page.locator('.messages-column')).not.toContainText('[session-brief]');
         await expect(note.locator('.msg-action-btn:has(.lucide-pencil), .msg-action-btn:has(.lucide-refresh-cw)'), 'no Edit or Resend on a note').toHaveCount(0);
         // A note reads from the inline-start edge, unlike the user's own bubble at the end.
@@ -7958,12 +7958,102 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChildSessions(p, 'parent'));
         const note = page.locator('.msg-session-note');
         await expect(note).toHaveCount(1);
-        await expect(note.locator('.msg-session-note-label')).toContainText(locale === 'ar' ? 'تقرير من محادثة بدأتها هذه المحادثة' : 'Report from a session this chat started');
+        await expect(note.locator('.msg-session-note-label')).toContainText(locale === 'ar' ? 'تقرير من محادثة بدأتها هذه المحادثة' : 'Report from a chat this one started');
         await expect(page.locator('.messages-column')).not.toContainText('[session-report]');
         await expect(page.locator('.task-origin')).toHaveCount(0);
         await shot(page, `parent-session-report-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.msg-session-note-label')).toEqual([]);
+    });
+
+    test(`a parent chat lists the chats it started with their state, and reads their reports as one block each (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withStartedChats);
+        const started = page.locator('.task-started');
+        await expect(started).toBeVisible();
+        const chats = started.locator('.task-started-chat');
+        await expect(chats).toHaveCount(3);
+        await expect(chats.locator('.task-started-title')).toHaveText([CHILD_TITLES.running, CHILD_TITLES.long, CHILD_TITLES.arabic]);
+        await expect(chats.nth(0)).toHaveAttribute('data-status', 'running');
+        await expect(chats.nth(1)).toHaveAttribute('data-status', 'done');
+        await expect(chats.nth(2)).toHaveAttribute('data-status', 'waiting');
+        await expect(chats.nth(0)).toHaveAttribute('aria-label', locale === 'ar' ? /تعمل/ : `${CHILD_TITLES.running}, Working`);
+        await expect(chats.nth(2).locator('.task-started-needs')).toHaveText(locale === 'ar' ? 'بانتظارك' : 'Needs you');
+        await expect(started.locator('.task-started-alert')).toContainText(locale === 'ar' ? 'محادثة بدأتها هذه المحادثة بانتظارك' : 'A chat this one started needs you');
+        await expect(page.locator('.task-origin')).toHaveCount(0);
+
+        // Two reports, one block each, with nothing written for the model left in.
+        const note = page.locator('.msg-session-note');
+        await expect(note).toHaveCount(1);
+        await expect(note.locator('.msg-session-note-label')).toContainText(locale === 'ar' ? 'تقارير من محادثات بدأتها هذه المحادثة' : 'Reports from chats this one started');
+        const reports = note.locator('.msg-session-report');
+        await expect(reports).toHaveCount(2);
+        await expect(reports.nth(0).locator('button.msg-session-report-title')).toHaveText(CHILD_TITLES.long);
+        await expect(reports.nth(0).locator('.msg-session-report-state')).toContainText(locale === 'ar' ? 'اكتملت' : 'Done');
+        await expect(reports.nth(1).locator('button.msg-session-report-title')).toHaveText(CHILD_TITLES.arabic);
+        await expect(reports.nth(1).locator('.msg-session-report-state')).toContainText(locale === 'ar' ? 'بانتظارك' : 'Needs you');
+        await expect(page.locator('.messages-column')).not.toContainText('Report from session');
+        await expect(page.locator('.messages-column')).not.toContainText('These reports were written');
+
+        // At full width and in a narrow window, the row wraps inside the header; nothing runs past it.
+        for (const width of [1280, 900]) {
+            await page.setViewportSize({ width, height: 900 });
+            await nextFrames(page);
+            const layout = await page.locator('.task-header-left').evaluate((left) => {
+                const box = left.getBoundingClientRect();
+                const row = left.querySelector('.task-started-row')!;
+                const items = [...row.querySelectorAll('.task-started-label, .task-started-chat, .task-started-more')];
+                const outside = items.filter((el) => {
+                    const r = el.getBoundingClientRect();
+                    return r.left < box.left - 1 || r.right > box.right + 1 || r.left < 0 || r.right > innerWidth;
+                }).map((el) => el.textContent);
+                const cut = [...left.querySelectorAll('.task-started-needs, .task-started-label, .task-started-alert')]
+                    .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
+                const lines = new Set(items.map((el) => Math.round(el.getBoundingClientRect().top))).size;
+                const needed = items.reduce((sum, el) => sum + el.getBoundingClientRect().width, 0) > row.clientWidth;
+                return { outside, cut, overflows: row.scrollWidth > row.clientWidth + 1, wrappedWhenNeeded: !needed || lines > 1 };
+            });
+            expect(layout, `the started row at ${width}px`).toEqual({ outside: [], cut: [], overflows: false, wrappedWhenNeeded: true });
+            const cards = await reports.evaluateAll((els) => els.map((el) => {
+                const r = el.getBoundingClientRect();
+                const column = el.closest('.messages-column')!.getBoundingClientRect();
+                return r.left >= column.left - 1 && r.right <= column.right + 1 && el.scrollWidth <= el.clientWidth + 1;
+            }));
+            expect(cards, `each report fits the column at ${width}px`).toEqual([true, true]);
+            await shot(page, `parent-started-chats-${width}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+        }
+        if (locale === 'ar') {
+            expect(await untranslated(page, '.task-started', 'bdi')).toEqual([]);
+            expect(await untranslated(page, '.msg-session-note', '.msg-session-report-title, bdi, .md-content')).toEqual([]);
+        }
+
+        // A title opens that chat.
+        await chats.nth(1).click();
+        await expect(page.locator('.sb-row.is-active')).toContainText(CHILD_TITLES.long);
+    });
+
+    test(`the collapsed sidebar still shows chats working and waiting, and opens the list (${locale})`, async ({ page }) => {
+        await page.addInitScript(() => window.localStorage.setItem('gaia-chat-sidebar-collapsed', 'true'));
+        await open(page, `#${ANSWER_SESSION}`, locale, withStartedChats);
+        const rail = page.locator('.sb.is-collapsed');
+        await expect(rail).toBeVisible();
+        await expect(page.locator('.sb-list')).toHaveCount(0);
+        const activity = rail.locator('.sb-activity');
+        await expect(activity).toBeVisible();
+        await expect(activity.locator('.sb-activity-part')).toHaveText(['1', '1']);
+        await expect(activity.locator('.sb-dot.is-running')).toHaveCount(1);
+        await expect(activity.locator('.state-mark.is-waiting')).toHaveCount(1);
+        await expect(activity).toHaveAttribute('aria-label', locale === 'ar' ? /عرض قائمة المحادثات/ : '1 chat working, 1 needs you. Show the chat list');
+        const r = (await rail.boundingBox())!;
+        const a = (await activity.boundingBox())!;
+        expect(a.x >= r.x - 1 && a.x + a.width <= r.x + r.width + 1, 'the indicator sits inside the rail').toBe(true);
+        expect(a.y + a.height, 'the indicator ends inside the window').toBeLessThanOrEqual(page.viewportSize()!.height);
+        await shot(page, `collapsed-sidebar-activity-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-actions')).toEqual([]);
+        await activity.click();
+        await expect(page.locator('.sb')).not.toHaveClass(/is-collapsed/);
+        await expect(page.locator('.sb-list')).toBeVisible();
     });
 }
 

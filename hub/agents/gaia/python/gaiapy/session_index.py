@@ -190,6 +190,8 @@ class SessionIndex:
             # Where the session list files it; set by file_session, never here.
             "group": "",
             "pinned": False,
+            # The folder a started session works in; "" for the launch folder.
+            "folder": "",
         }
         self._query = ""
         self._in_turn = False
@@ -212,6 +214,7 @@ class SessionIndex:
                 "title_custom",
                 "group",
                 "pinned",
+                "folder",
             ):
                 if key in saved:
                     self._meta[key] = saved[key]
@@ -305,7 +308,9 @@ class SessionIndex:
         """
         with self._lock:
             if group is not None:
-                self._meta["group"] = " ".join(str(group).split())
+                self._meta["group"] = existing_group(
+                    self.meta_path.parent, " ".join(str(group).split())
+                )
             if pinned is not None:
                 self._meta["pinned"] = bool(pinned)
             if self.meta_path.exists():
@@ -359,7 +364,12 @@ def read_all(directory: Path) -> list:
 
 
 def create_listing(
-    directory: Path, session_id: str, kind: str, parent: str, title: str
+    directory: Path,
+    session_id: str,
+    kind: str,
+    parent: str,
+    title: str,
+    folder: str = "",
 ) -> None:
     """List a session before its agent starts, so it shows and renames at once.
 
@@ -382,6 +392,7 @@ def create_listing(
         "title_custom": True,
         "group": "",
         "pinned": False,
+        "folder": folder,
     }
     Path(directory).mkdir(parents=True, exist_ok=True)
     _write_private(
@@ -433,12 +444,26 @@ def file_session(
             "under it; file the session that started it instead"
         )
     if group is not None:
-        meta["group"] = " ".join(str(group).split())
+        meta["group"] = existing_group(directory, " ".join(str(group).split()))
     if pinned is not None:
         meta["pinned"] = bool(pinned)
     _write_private(
         Path(directory) / f"{session_id}.json", json.dumps(meta, ensure_ascii=False)
     )
+
+
+def existing_group(directory: Path, name: str) -> str:
+    """*name* as a listed session already spells that group, ignoring case.
+
+    "work" joins "Work" instead of starting a second group.
+    """
+    if not name:
+        return name
+    for meta in read_all(directory):
+        known = str(meta.get("group") or "")
+        if known.casefold() == name.casefold():
+            return known
+    return name
 
 
 def report_failure(index: SessionIndex, exc: OSError, out=None) -> None:

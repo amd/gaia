@@ -19,5 +19,7 @@
     ✓ done              Clean up ~/Downloads and archive old installers                    12m ago
     ✗ failed            Triage my inbox                                                     1d ago
 
+  Your groups: Work, رحلات العائلة
+
   enter save · empty removes it from its group · esc cancel
 

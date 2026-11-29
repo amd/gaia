@@ -486,7 +486,7 @@ function App() {
         return () => clearInterval(t);
     }, [setSessions]);
 
-    useEffect(() => startActiveRunsPoll(), []);
+    useEffect(() => startActiveRunsPoll({ onUnknownSession: () => reloadSessions.current() }), []);
     // Schedules run unattended: a failed run raises a notification even with the panel closed.
     useEffect(() => {
         const load = () => { void useScheduleStore.getState().loadSchedules(); };

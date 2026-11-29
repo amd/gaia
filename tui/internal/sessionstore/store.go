@@ -74,6 +74,8 @@ type Session struct {
 	Group string
 	// Pinned keeps the session at the top of the list.
 	Pinned bool
+	// Folder is where a started session works; empty for the launch folder.
+	Folder string
 }
 
 // Working reports whether a turn is in flight: an agent holds the session and
@@ -105,6 +107,7 @@ type indexFile struct {
 	// Absent from indexes written before groups and pins existed.
 	Group  string `json:"group"`
 	Pinned bool   `json:"pinned"`
+	Folder string `json:"folder"`
 }
 
 var idPattern = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
@@ -224,12 +227,15 @@ const MaxGroupName = 40
 // Section is the heading a row is listed under. The zero value is the
 // sessions that are neither pinned nor in a group.
 type Section struct {
-	Pinned bool
-	Group  string
+	// NeedsYou holds a session waiting on the user, or one that started such
+	// a session. It comes before everything else, wherever it is filed.
+	NeedsYou bool
+	Pinned   bool
+	Group    string
 }
 
 // Filed reports whether the section has a heading of its own.
-func (s Section) Filed() bool { return s.Pinned || s.Group != "" }
+func (s Section) Filed() bool { return s.NeedsYou || s.Pinned || s.Group != "" }
 
 // SectionOf is where a session is filed. A pin wins over a group, and a
 // session another one started has no place of its own.
@@ -244,6 +250,9 @@ func SectionOf(s Session) Section {
 }
 
 func sectionBefore(a, b Section) bool {
+	if a.NeedsYou != b.NeedsYou {
+		return a.NeedsYou
+	}
 	if a.Pinned != b.Pinned {
 		return a.Pinned
 	}
@@ -265,8 +274,8 @@ type Row struct {
 	Section Section
 }
 
-// Tree orders a listing into sections: pinned sessions, then each group by
-// name, then the rest. Within a section top-level sessions keep the order they
+// Tree orders a listing into sections: sessions that need the user, pinned
+// sessions, then each group by name, then the rest. Within a section top-level sessions keep the order they
 // came in, and each session sits directly under the one that started it,
 // oldest first. A session whose parent is not in the listing is top-level.
 func Tree(sessions []Session) []Row {
@@ -283,8 +292,19 @@ func Tree(sessions []Session) []Row {
 		}
 		children[s.Parent] = append(children[s.Parent], s)
 	}
+	section := func(s Session) Section {
+		if s.Status == StatusWaiting {
+			return Section{NeedsYou: true}
+		}
+		for _, kid := range children[s.ID] {
+			if kid.Status == StatusWaiting {
+				return Section{NeedsYou: true}
+			}
+		}
+		return SectionOf(s)
+	}
 	sort.SliceStable(top, func(i, j int) bool {
-		return sectionBefore(SectionOf(top[i]), SectionOf(top[j]))
+		return sectionBefore(section(top[i]), section(top[j]))
 	})
 	for _, kids := range children {
 		sort.SliceStable(kids, func(i, j int) bool {
@@ -308,7 +328,7 @@ func Tree(sessions []Session) []Row {
 		}
 	}
 	for _, s := range top {
-		place(s, 0, SectionOf(s))
+		place(s, 0, section(s))
 	}
 	// Sessions that name each other as parent have no top-level ancestor.
 	for _, s := range sessions {
@@ -369,6 +389,7 @@ func readIndex(path string, held Held) (Session, error) {
 		TitleCustom: f.TitleCustom,
 		Group:       f.Group,
 		Pinned:      f.Pinned,
+		Folder:      f.Folder,
 	}
 	switch s.Status {
 	case StatusRunning, StatusWaiting, StatusDone, StatusFailed:

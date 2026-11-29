@@ -211,6 +211,22 @@ ones are working, and where is the one I want.
 
 With *reduce motion* on, none of it moves; the dots and labels carry the state.
 
+The same answer is given where the list can't be seen:
+
+- **In the chat that started them:** a *Started:* row under the title lists each
+  started chat with its state as a shape (dot, check, cross, alert) and opens it on a
+  click. When one waits on the user, a line above the row says so, so a parent that is
+  waiting on it never looks hung.
+- **A long list:** a line at the top counts the chats working and the ones that need
+  the user; each count jumps to the first such row.
+- **A collapsed sidebar:** the same two counts on the rail; clicking opens the list.
+- **A chat GAIA starts is listed at once:** the sidebar reloads its list as soon as a
+  running chat it has not seen is reported, not at the next five-second refresh.
+
+Briefs and reports are stored with a closing paragraph written for the model. The
+transcript leaves that paragraph out, and shows a report as one block per chat: its
+title, which opens it, how it ended, and what it said.
+
 **Where it is.** A chat can be filed under a **group**, a name the user or GAIA picks.
 
 - Groups are listed after *Pinned* and before the recency groups, by name. A group can
@@ -223,7 +239,15 @@ With *reduce motion* on, none of it moves; the dots and labels carry the state.
 - A chat that started more than five sessions shows five and a *Show N more* row. The
   five are the open one, then ones working, waiting or unread, then the newest.
 - A group is only a name on its chats. Renaming it renames it on all of them, and a
-  group with no chats is gone.
+  group with no chats is gone. A name that differs only in capitals joins the
+  existing group.
+- A folded group still shows the chat that is open, under the chat that started it.
+- After a move, a rename or an ungroup done by hand, *Undo* is offered for fifteen
+  seconds, and for as long as the pointer or the keyboard is on it. What GAIA files is
+  undone by asking it ("undo that"): each filing tool returns what the chat's group,
+  pin or title was before.
+- On a screen that can't hover, every row has one **⋯** menu with the same actions,
+  at any width.
 
 **GAIA can do the filing.** Both hosts can file chats, so the mixin adds three tools in
 both apps, part of the same `sessions` feature (a host that could not would get none of
@@ -247,7 +271,8 @@ can't file or rename a private chat other than the one it is running in.
 Every session in `GET /api/sessions` carries `group`.
 
 **The TUI** keeps the group and the pin in each session's index file (`group`,
-`pinned`). `/sessions` lists *Pinned* first, then each group by name, then the rest;
+`pinned`). `/sessions` lists *Needs you* first (a session waiting on the user, or one
+that started it), then *Pinned*, then each group by name, then the rest;
 `p` pins or unpins the selected session and `g` asks for its group. Its agent takes two
 more control messages on stdin, `group_session` and `pin_session`. The TUI has no
 private chats, so there `list_chats` leaves out only eval and scheduled runs. It doesn't

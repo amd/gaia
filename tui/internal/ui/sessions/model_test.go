@@ -712,8 +712,13 @@ func TestEveryKindIsFiledTheSameWay(t *testing.T) {
 }
 
 func TestAListWithNothingFiledHasNoHeadings(t *testing.T) {
-	view := plain(familyPanel(t, family(t), "bbbb0001", 100, 24).View())
-	for _, heading := range []string{"Pinned", "Other sessions"} {
+	dir := seed(t,
+		idx{id: "dddd0001", title: "Summarise the changelog", status: "done", ago: 5 * time.Hour, turns: 2},
+		idx{id: "dddd0002", title: "Compare CSV parsers", status: "done", ago: time.Minute, turns: 1, parent: "dddd0001", born: 4 * time.Minute},
+		idx{id: "dddd0003", title: "Plan the offsite", status: "failed", ago: 24 * time.Hour, turns: 1},
+	)
+	view := plain(panel(t, dir, "", false, 100, 24).View())
+	for _, heading := range []string{"Needs you", "Pinned", "Other sessions"} {
 		if strings.Contains(view, heading) {
 			t.Errorf("an unfiled list shows %q:\n%s", heading, view)
 		}
@@ -897,5 +902,27 @@ func TestAScrolledListStillNamesTheSectionOnScreen(t *testing.T) {
 	list := strings.SplitN(view, "\n", 5)[4]
 	if !strings.HasPrefix(list, "  Work\n") {
 		t.Fatalf("the first row shown has no heading above it:\n%s", view)
+	}
+}
+
+func TestASessionWaitingOnYouComesFirstWhereverItIsFiled(t *testing.T) {
+	dir := seed(t,
+		idx{id: "eeee0001", title: "Pinned and quiet", status: "done", ago: time.Hour, turns: 1, pinned: true},
+		idx{id: "eeee0002", title: "Grouped, its side task waits", status: "done", ago: 2 * time.Hour, turns: 1, group: "Work"},
+		idx{id: "eeee0003", title: "Side task", status: "waiting", ago: time.Minute, pid: 301, turns: 1, parent: "eeee0002", born: 3 * time.Minute},
+		idx{id: "eeee0004", title: "Plain", status: "done", ago: 3 * time.Hour, turns: 1},
+	)
+	m := New(dir, "", false, func(lock string) (bool, error) {
+		return strings.TrimSuffix(filepath.Base(lock), ".lock") == "eeee0003", nil
+	}, 100, 24).WithClock(func() time.Time { return epoch })
+	m = send(t, m, m.Init()())
+
+	if got, want := listedIDs(m), "eeee0002,eeee0003,eeee0001,eeee0004"; got != want {
+		t.Fatalf("order %s, want %s", got, want)
+	}
+	view := plain(m.View())
+	needs, pinned := strings.Index(view, "\n  Needs you\n"), strings.Index(view, "\n  Pinned\n")
+	if needs < 0 || pinned < 0 || needs > pinned {
+		t.Fatalf("Needs you is not headed above Pinned:\n%s", view)
 	}
 }

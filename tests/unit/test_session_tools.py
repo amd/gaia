@@ -517,7 +517,12 @@ def test_move_files_a_chat_under_the_cleaned_group_name(agent, host):
         "move_chat_to_group", {"chat": "Tax notes", "group": "  Home   admin "}
     )
 
-    assert result == {"status": "success", "chat": "c2", "group": "Home admin"}
+    assert result == {
+        "status": "success",
+        "chat": "c2",
+        "group": "Home admin",
+        "previous_group": "Money",
+    }
     assert host.named("set_group") == [("set_group", "c2", "Home admin")]
 
 
@@ -536,6 +541,14 @@ def test_this_names_the_chat_the_agent_runs_in(agent, host):
         ("set_pinned", "c1", True),
         ("set_pinned", "c2", False),
     ]
+
+
+def test_a_pin_says_what_it_was_so_it_can_be_undone(agent):
+    unpinned = agent._execute_tool("pin_chat", {"chat": "c2", "pinned": False})
+    pinned = agent._execute_tool("pin_chat", {"chat": "this"})
+
+    assert unpinned["pinned"] is False and unpinned["was_pinned"] is True
+    assert pinned["pinned"] is True and pinned["was_pinned"] is False
 
 
 def test_a_started_session_is_not_filed_apart_from_its_parent(agent, host):
@@ -587,7 +600,12 @@ def test_rename_reaches_this_chat_and_other_chats(agent, host):
         "rename_session", {"session": "Tax notes", "title": "Taxes 2026"}
     )
 
-    assert this == {"status": "success", "chat": "c1", "title": "Japan"}
+    assert this == {
+        "status": "success",
+        "chat": "c1",
+        "title": "Japan",
+        "previous_title": "Trip plan",
+    }
     assert other["chat"] == "c2"
     assert host.named("rename_chat") == [
         ("rename_chat", "c1", "Japan"),

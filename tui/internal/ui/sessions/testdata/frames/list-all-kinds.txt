@@ -2,8 +2,11 @@
   Sessions
   Every kind, eval and scheduled runs included.
 
+  Needs you
   › ! waiting on you    Morning briefing               open in another window · scheduled · 5m ago
     ! waiting on you    Clean up ~/Downloads and archive old in…  open in another window · 12m ago
+
+  Other sessions
     ● running           Draft the release notes for v0.25.0                this session · just now
     ✓ done              Nightly eval: rag_quality                                    eval · 1h ago
     ✓ done              Summarise the Q3 board pack into five bullets                       3h ago

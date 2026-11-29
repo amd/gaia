@@ -174,11 +174,19 @@ class ChildSessions:
             "report": "\n\n".join(a for a in answers if a),
         }
 
-    def take_reports(self, parent_id: str) -> List[Dict[str, Any]]:
-        """Unread reports of the parent's children whose turns have ended."""
+    def take_reports(
+        self, parent_id: str, *, asked_for: bool = True
+    ) -> List[Dict[str, Any]]:
+        """Unread reports of the parent's children whose turns have ended.
+
+        Not *asked_for* (a wake nobody called for) leaves out a child whose
+        latest turn the user typed: that answer was for the user.
+        """
         reports = []
         for session in self.db.list_child_sessions(parent_id):
             if not session.get("report_pending"):
+                continue
+            if not asked_for and session["id"] in self._user_driven:
                 continue
             if self.state(session) in (STATE_WORKING, STATE_WAITING):
                 continue
@@ -391,8 +399,10 @@ class ChildSessions:
                 exc,
             )
             return
+        from ._chat_helpers import _spawn_background
+
         # After the run's task is gone, so the session reads as free.
-        asyncio.get_running_loop().create_task(self._settle(session_id, parent_id))
+        _spawn_background(self._settle(session_id, parent_id))
 
     async def _settle(self, session_id: str, parent_id: Optional[str]) -> None:
         try:
@@ -455,7 +465,7 @@ class ChildSessions:
                     MAX_WAKES_WITHOUT_USER,
                 )
                 return
-            reports = self.take_reports(parent_id)
+            reports = self.take_reports(parent_id, asked_for=False)
             try:
                 await self.start_turn(parent_id, report_block(reports), by_parent=False)
             except BaseException:

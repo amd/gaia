@@ -3,7 +3,7 @@
 
 import { useChatStore } from '../stores/chatStore';
 import { useT } from '../i18n/useT';
-import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
+import { openChat } from '../utils/openChat';
 import { shownTitle } from '../utils/sessionTitle';
 import type { Session } from '../types';
 
@@ -13,17 +13,11 @@ export function SessionOrigin({ session }: { session: Session | undefined }) {
     const parentId = session?.parent_session_id;
     const parent = useChatStore((s) => (parentId ? s.sessions.find((x) => x.id === parentId) : undefined));
     if (!session || !parent) return null;
-    const open = () => {
-        const { currentSessionId, setCurrentSession, setMessages } = useChatStore.getState();
-        void cleanupAbandonedDraft(currentSessionId);
-        setCurrentSession(parent.id);
-        setMessages([]);
-    };
     const title = shownTitle(t, parent);
     return (
         <p className="task-origin">
             <span>{t('session.startedBy')}</span>
-            <button type="button" className="task-origin-link" onClick={open} title={title} dir="auto">
+            <button type="button" className="task-origin-link" onClick={() => openChat(parent.id)} title={title} dir="auto">
                 <bdi>{title}</bdi>
             </button>
         </p>

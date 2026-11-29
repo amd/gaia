@@ -397,7 +397,12 @@ class SessionToolsMixin:
                 raise
             chat = self._resolve_chat(host, session)
             host.rename_chat(chat["id"], title)
-            return {"status": "success", "chat": chat["id"], "title": title}
+            return {
+                "status": "success",
+                "chat": chat["id"],
+                "title": title,
+                "previous_title": chat["title"],
+            }
         if any(r["title"] == title and r["id"] != row["id"] for r in host.list()):
             raise SessionHostError(
                 f"Another session you started is already titled {title!r}."
@@ -451,12 +456,23 @@ class SessionToolsMixin:
         group = checked_group(group)
         row = self._top_level_chat(host, chat)
         host.set_group(row["id"], group or None)
-        return {"status": "success", "chat": row["id"], "group": group or None}
+        # What it was, so "undo that" can put it back.
+        return {
+            "status": "success",
+            "chat": row["id"],
+            "group": group or None,
+            "previous_group": row.get("group"),
+        }
 
     def _pin_chat(self, host: ChatOrganizer, chat: str, pinned: bool) -> Dict[str, Any]:
         row = self._top_level_chat(host, chat)
         host.set_pinned(row["id"], bool(pinned))
-        return {"status": "success", "chat": row["id"], "pinned": bool(pinned)}
+        return {
+            "status": "success",
+            "chat": row["id"],
+            "pinned": bool(pinned),
+            "was_pinned": bool(row.get("pinned")),
+        }
 
     def _stop_session(self, host: SessionHost, session: str) -> Dict[str, Any]:
         row = self._resolve_session(host, session)

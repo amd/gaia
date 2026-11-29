@@ -955,6 +955,10 @@ session under (`""` for none) and whether it is kept at the top. Only
 `updated_at` alone, and the owner's next write keeps what they wrote. A listing
 written before these fields existed reads as `""` and `false`.
 
+`folder` is the folder a started session works in, written when it is listed, so
+a message sent to it after the app restarts runs it there again; `""` means the
+folder the agent was launched in.
+
 Over stdio the agent never sends `needs_confirmation.confirm_url` or
 `error.source`. The TUI decodes them for other transports, and it sets `source`
 itself on an error it synthesizes. It does send `tool_result.render` for the

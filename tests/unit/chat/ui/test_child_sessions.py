@@ -958,3 +958,63 @@ async def test_an_eval_run_can_name_itself_but_is_not_listed_to_others(service, 
 
     assert [r["id"] for r in own if r["current"]] == [run["id"]]
     assert run["id"] not in {r["id"] for r in others}
+
+
+# ── Review fixes ─────────────────────────────────────────────────────────
+
+
+async def test_the_delivery_task_is_held_until_it_is_done(service, db, monkeypatch):
+    """A bare create_task can be collected while it waits on the session's lock."""
+    held = []
+    real = helpers._spawn_background
+
+    def spawn(coro):
+        task = real(coro)
+        held.append(task)
+        return task
+
+    monkeypatch.setattr(helpers, "_spawn_background", spawn)
+    parent = _parent(db)
+    child = db.create_session(title="Kid", parent_session_id=parent["id"])
+
+    service.on_run_finished(db, child["id"])
+
+    assert len(held) == 1 and held[0] in helpers._background_tasks
+    await _settle()
+    assert held[0].done() and held[0] not in helpers._background_tasks
+
+
+async def test_a_wake_leaves_the_answer_the_user_asked_a_child_for(service, db):
+    parent = _parent(db)
+    typed = db.create_session(title="Typed into", parent_session_id=parent["id"])
+    asked = db.create_session(title="Asked by parent", parent_session_id=parent["id"])
+    service.note_user_turn(typed["id"])
+    await service.start_turn(typed["id"], "typed by the user", by_parent=False)
+    await _settle()
+
+    await service.start_turn(asked["id"], "from the parent", by_parent=True)
+    await _settle()
+
+    woken = [t for t in service.turns.started if t[0] == parent["id"]]
+    assert len(woken) == 1
+    assert "Asked by parent" in woken[0][1] and "Typed into" not in woken[0][1]
+    assert db.get_session(typed["id"])["report_pending"] == 1, "still waits to be read"
+    assert db.get_session(asked["id"])["report_pending"] == 0
+    # Asking for the reports takes that one too.
+    assert [r["title"] for r in service.take_reports(parent["id"])] == ["Typed into"]
+
+
+def test_a_group_keeps_its_spelling_whatever_case_is_typed(db):
+    a = db.create_session(title="A")
+    b = db.create_session(title="B")
+    c = db.create_session(title="C")
+    db.set_session_group(a["id"], "Work")
+    db.set_session_group(b["id"], "work")
+    db.set_session_group(c["id"], "Play")
+
+    assert db.get_session(b["id"])["group_name"] == "Work"
+    # Changing only the case of a group renames it; merging into another keeps that one's spelling.
+    assert db.rename_session_group("Work", "WORK") == 2
+    assert db.get_session(a["id"])["group_name"] == "WORK"
+    assert db.rename_session_group("Play", "work") == 1
+    assert db.get_session(c["id"])["group_name"] == "WORK"
