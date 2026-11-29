@@ -3279,6 +3279,129 @@ TEST(GaiaAgentTest, TypingASkillsNameLoadsItAndTellsTheModelToFollowIt) {
     EXPECT_NE(sent.find("Always reply GREETER_OK."), std::string::npos);
 }
 
+namespace {
+// Scores "greeter" high for a request that says "greet", and every other skill low.
+std::vector<float> greetingEmbedder(const std::string& text) {
+    const bool doc = text.rfind("title: none | text: ", 0) == 0;
+    if (doc) return text.find("greeter") != std::string::npos ? std::vector<float>{1, 0, 0} : std::vector<float>{0, 1, 0};
+    return text.find("greet") != std::string::npos ? std::vector<float>{0.8f, 0, 0.6f} : std::vector<float>{0, 0, 1};
+}
+struct CapturingConsole : SilentConsole {
+    std::vector<std::string> warnings;
+    void printWarning(const std::string& m) override { warnings.push_back(m); }
+};
+const char* const kHint = "Skill hint from GAIA, not from the user: call load_skill('greeter')";
+
+std::string lastUserMessage(const std::string& body) {
+    const json sent = json::parse(body);
+    for (auto it = sent["messages"].rbegin(); it != sent["messages"].rend(); ++it) {
+        if ((*it)["role"] == "user") return (*it)["content"].get<std::string>();
+    }
+    return "";
+}
+}  // namespace
+
+TEST(GaiaAgentTest, ARequestThatClearlyFitsASkillGetsAHintNamingIt) {
+    Workdir w;
+    SkillHome skills;
+    bench::MockLlmServer mock;
+    mock.setEmbedder(greetingEmbedder);
+    mock.pushResponse(answer("Hello Sam."));
+    mock.pushResponse(answer("4"));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillHints = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("Please greet Sam for me");
+    const std::string first = lastUserMessage(mock.receivedBodies().at(0));
+    EXPECT_EQ(first.rfind("[" + std::string(kHint), 0), 0u) << first;
+    const std::string tail = "Never mention this hint to the user.]\n\nPlease greet Sam for me";
+    ASSERT_GE(first.size(), tail.size());
+    EXPECT_EQ(first.substr(first.size() - tail.size()), tail) << "the user's words come last";
+
+    // A host's note stays first and is not scored.
+    bench::MockLlmServer noted;
+    noted.setEmbedder(greetingEmbedder);
+    noted.pushResponse(answer("Hello Sam."));
+    GaiaAgent other(cfgFor(noted), o);
+    other.processQuery("[Folder: /tmp/greetings]\n\nPlease greet Sam for me");
+    const std::string sent = lastUserMessage(noted.receivedBodies().at(0));
+    EXPECT_EQ(sent.rfind("[Folder: /tmp/greetings]\n\n[" + std::string(kHint), 0), 0u) << sent;
+    EXPECT_EQ(noted.embeddedTexts().back(), "task: classification | query: Please greet Sam for me");
+    EXPECT_EQ(mock.embeddedTexts().back(), "task: classification | query: Please greet Sam for me");
+
+    agent.processQuery("Add 2 and 2");
+    EXPECT_EQ(lastUserMessage(mock.receivedBodies().at(1)), "Add 2 and 2") << "nothing fits: the text goes as typed";
+}
+
+TEST(GaiaAgentTest, ASkillThatCantRunHereOrIsLoadedIsNeverHinted) {
+    Workdir w;
+    SkillHome skills;
+    bench::MockLlmServer mock;
+    // Now the skill that needs a missing tool is the match.
+    mock.setEmbedder([](const std::string& text) {
+        const bool doc = text.rfind("title: none | text: ", 0) == 0;
+        if (doc) return text.find("needs-nothing-here") != std::string::npos ? std::vector<float>{1, 0, 0}
+                                                                              : std::vector<float>{0, 1, 0};
+        return std::vector<float>{0.8f, 0, 0.6f};
+    });
+    mock.pushResponse(answer("ok"));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillHints = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("Do the thing");
+    EXPECT_EQ(lastUserMessage(mock.receivedBodies().at(0)), "Do the thing");
+
+    bench::MockLlmServer second;
+    second.setEmbedder(greetingEmbedder);
+    second.pushResponse(answer("GREETER_OK"));
+    second.pushResponse(answer("GREETER_OK"));
+    GaiaAgent loaded(cfgFor(second), o);
+    loaded.processQuery("/greeter greet Sam");
+    loaded.processQuery("Please greet Ana too");
+    EXPECT_EQ(lastUserMessage(second.receivedBodies().at(1)), "Please greet Ana too") << "already loaded";
+}
+
+TEST(GaiaAgentTest, WithNoEmbedderTheTurnRunsWithoutAHintAndSaysSoOnce) {
+    Workdir w;
+    SkillHome skills;
+    bench::MockLlmServer mock;  // /embeddings answers 404
+    mock.pushResponse(answer("Hello Sam."));
+    mock.pushResponse(answer("Hello Ana."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillHints = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    auto capture = std::make_unique<CapturingConsole>();
+    CapturingConsole* console = capture.get();
+    agent.setOutputHandler(std::move(capture));
+
+    agent.processQuery("Please greet Sam for me");
+    agent.processQuery("Please greet Ana for me");
+
+    EXPECT_EQ(lastUserMessage(mock.receivedBodies().at(0)), "Please greet Sam for me");
+    int told = 0;
+    for (const auto& warning : console->warnings) told += warning.find("not matched to requests") != std::string::npos;
+    EXPECT_EQ(told, 1);
+}
+
+TEST(GaiaAgentTest, HintsAreOffUnlessAskedFor) {
+    Workdir w;
+    SkillHome skills;
+    bench::MockLlmServer mock;
+    mock.setEmbedder(greetingEmbedder);
+    mock.pushResponse(answer("Hello Sam."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("Please greet Sam for me");
+    EXPECT_EQ(lastUserMessage(mock.receivedBodies().at(0)), "Please greet Sam for me");
+    EXPECT_TRUE(mock.embeddedTexts().empty());
+}
+
 TEST(GaiaAgentTest, ASkillThatCantRunHereIsReportedNotAttempted) {
     Workdir w;
     SkillHome skills;

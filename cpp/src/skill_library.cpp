@@ -35,13 +35,20 @@ namespace gaia {
 namespace {
 
 // Mirrors Python's skill_catalog.CATALOG_HEADER in intent.
+// The Python agent's catalogue header (skill_catalog.CATALOG_HEADER), with this agent's one grant as the example.
 constexpr const char* kCatalogHeader =
     "==== SKILLS ====\n"
-    "Installed skills. Each carries instructions for a kind of work. Call load_skill "
-    "for every skill whose description matches any part of the request before you "
-    "start that part, then follow its instructions.";
+    "Installed skills. Each carries instructions for a kind of work; some "
+    "pre-approve a program (such as pytest) — until the skill is loaded, each of its "
+    "commands waits for the user's approval. Skills combine: "
+    "call load_skill for EVERY skill whose description matches any part of the "
+    "request — what it reads (files, data, logs, notes, the web) and what it "
+    "produces (a deck, workbook, document, report). When several match, load "
+    "each one before starting, even if they overlap — also when you realise it "
+    "partway through. A skill shown below as (loaded) is loaded; do not load it again.";
 
-constexpr size_t kCatalogDescriptionChars = 240;
+// Above every starter skill's description, as in the Python agent.
+constexpr size_t kCatalogDescriptionChars = 480;
 
 std::string executableDir() {
 #ifdef _WIN32

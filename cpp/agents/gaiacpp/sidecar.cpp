@@ -580,6 +580,7 @@ private:
         o.webTools = !s.noWeb;
         o.webOff = s.noWeb;
         o.skills = !s.noSkills;
+        o.skillHints = opts_.skillHints;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;

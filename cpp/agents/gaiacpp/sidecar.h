@@ -20,6 +20,7 @@ struct SidecarOptions {
     // The step limit when a /query names none: a backstop for a runaway turn, high enough that
     // real work never reaches it. The Python flagship's FLAGSHIP_MAX_STEPS.
     int maxSteps = 1000;
+    bool skillHints = false;  // name the skill that clearly fits a request
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

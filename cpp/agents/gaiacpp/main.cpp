@@ -236,7 +236,8 @@ void printUsage() {
         "Other:\n"
         "  --debug, -v/--version, -h/--help\n\n"
         "Environment: GAIA_BASE_URL, GAIA_MODEL_ID, GAIA_API_KEY, LEMONADE_BASE_URL,\n"
-        "LEMONADE_API_KEY, FIREWORKS_API_KEY (with --provider fireworks).\n";
+        "LEMONADE_API_KEY, FIREWORKS_API_KEY (with --provider fireworks),\n"
+        "GAIA_SKILL_SUGGEST (0 = never name a matching skill in the request).\n";
 }
 
 [[noreturn]] void usageError(const std::string& msg) {
@@ -702,10 +703,21 @@ std::string readAll(std::istream& in) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
+// GAIA_SKILL_SUGGEST decides when set. Unset, hints are on, except with a cloud provider: their embedder is a local model.
+bool skillHintsWanted(bool cloudProvider) {
+    std::string v = gaia::getEnvVar("GAIA_SKILL_SUGGEST");
+    const auto first = v.find_first_not_of(" \t\r\n");
+    v = first == std::string::npos ? "" : v.substr(first, v.find_last_not_of(" \t\r\n") - first + 1);
+    for (char& ch : v) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (v.empty()) return !cloudProvider;
+    return v == "1" || v == "true" || v == "yes" || v == "on";
+}
+
 // The working directory first (relative paths resolve there), then --allow-dir.
 gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) {
     gaia::GaiaAgent::Options o;
     o.embeddingModel = settings.embeddingModel;
+    o.skillHints = skillHintsWanted(settings.cfg.baseUrl == kFireworksUrl);
     o.transcribeModel = settings.transcribeModel;
     o.audioBaseUrl = settings.audioBaseUrl;
     o.imageModel = settings.imageModel;
@@ -1319,6 +1331,7 @@ int main(int argc, char** argv) {
             } else if (const std::string env = gaia::getEnvVar("GAIA_AGENT_MAX_STEPS"); !env.empty()) {
                 so.maxSteps = toPositiveInt("GAIA_AGENT_MAX_STEPS", env);
             }
+            so.skillHints = skillHintsWanted(false);
             return gaia::runSidecar(so);
         }
         if (!cli.cwd.empty()) {

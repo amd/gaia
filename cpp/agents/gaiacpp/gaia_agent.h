@@ -26,6 +26,7 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
+#include "skill_suggester.h"
 #include "turn_changes.h"
 
 #include <atomic>
@@ -49,6 +50,8 @@ public:
         bool unattended = false;
         bool documents = true;       // index_document / query_documents
         std::string embeddingModel;  // empty = keyword-only retrieval
+        // Name the skill that clearly fits a request, in the user's message (needs the hint embedder).
+        bool skillHints = false;
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
         // The chat this agent serves: its turns are kept under this id for search_past_conversations
@@ -338,6 +341,10 @@ private:
     ToolInfo requestUserInputTool();
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;
+    std::unique_ptr<LemonadeClient> hintClient_;
+    std::unique_ptr<SkillSuggester> skillHints_;
+    bool hintFailureShown_ = false;
+    std::string withSkillHint(const std::string& typed);
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;
 

@@ -149,14 +149,21 @@ ToolInfo GaiaAgent::requestUserInputTool() {
     return info;
 }
 
-std::optional<GaiaAgent::SkillCommand> GaiaAgent::parseSkillCommand(const std::string& text) {
-    // Notes a host puts before what the user typed: one bracketed line each, a blank line after.
+namespace {
+// Where the user's own words start: after the notes a host puts first, one bracketed line each, a blank line after.
+std::size_t hostNotesEnd(const std::string& text) {
     std::size_t at = 0;
     while (at < text.size() && text[at] == '[') {
         const std::size_t close = text.find("]\n\n", at);
         if (close == std::string::npos || text.find('\n', at) < close) break;
         at = close + 3;
     }
+    return at;
+}
+}  // namespace
+
+std::optional<GaiaAgent::SkillCommand> GaiaAgent::parseSkillCommand(const std::string& text) {
+    const std::size_t at = hostNotesEnd(text);
     if (at >= text.size() || text[at] != '/') return std::nullopt;
     std::size_t end = at + 1;
     const auto wordChar = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
@@ -175,10 +182,15 @@ std::optional<GaiaAgent::SkillCommand> GaiaAgent::parseSkillCommand(const std::s
 
 std::optional<std::string> GaiaAgent::rewriteUserInput(const std::string& typed) {
     if (!skills_) return std::nullopt;
+    const auto hinted = [&]() -> std::optional<std::string> {
+        std::string sent = withSkillHint(typed);
+        if (sent == typed) return std::nullopt;
+        return sent;
+    };
     const std::optional<SkillCommand> command = parseSkillCommand(typed);
-    if (!command) return std::nullopt;
+    if (!command) return hinted();
     const auto found = skills_->skills().find(command->name);
-    if (found == skills_->skills().end()) return std::nullopt;  // not a skill: the text goes as typed
+    if (found == skills_->skills().end()) return hinted();  // not a skill: the text goes as typed
     const std::string& name = command->name;
 
     std::string refusal;
@@ -209,6 +221,33 @@ std::optional<std::string> GaiaAgent::rewriteUserInput(const std::string& typed)
            (command->request.empty() ? "No request was typed after the command. Start the skill; if it needs "
                                        "something from the user first, ask for it."
                                      : command->request);
+}
+
+std::string GaiaAgent::withSkillHint(const std::string& typed) {
+    if (!skillHints_ || !skills_) return typed;
+    if (!toolRegistry().hasTool("load_skill") || !toolRegistry().isEnabled("load_skill")) return typed;
+    std::map<std::string, SuggestableSkill> candidates;
+    std::set<std::string> held;
+    for (const auto& [name, skill] : skills_->skills()) {
+        if (skill.root == "claude-project" || skill.root == "claude-import") continue;
+        SuggestableSkill entry;
+        entry.description = skill.description;
+        const auto pairs = skill.gaia.extra.find("pairs_with");
+        if (pairs != skill.gaia.extra.end() && pairs->is_array()) {
+            for (const auto& other : *pairs) {
+                if (other.is_string()) entry.pairsWith.push_back(other.get<std::string>());
+            }
+        }
+        candidates.emplace(name, std::move(entry));
+        // A skill this agent can't run still sets the bar (the scores were measured with every
+        // skill present), and is never named.
+        if (skills_->isLoaded(name) || !skills_->missingTools(skill).empty()) held.insert(name);
+    }
+    // Score the user's words alone, and put the hint ahead of them like the host's notes: a line
+    // after the request reads as the last thing the user said.
+    const std::size_t at = hostNotesEnd(typed);
+    const std::string line = renderSkillSuggestion(skillHints_->suggest(typed.substr(at), candidates, held));
+    return line.empty() ? typed : typed.substr(0, at) + "[" + line + "]\n\n" + typed.substr(at);
 }
 
 json GaiaAgent::skillCommands() const {
@@ -278,6 +317,23 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                                      "or run with --no-memory to work without one.");
         }
         sessionId_ = options_.sessionId;
+    }
+    if (options_.skills && options_.skillHints) {
+        hintClient_ = std::make_unique<LemonadeClient>();
+        skillHints_ = std::make_unique<SkillSuggester>([this](const std::vector<std::string>& texts) {
+            const AgentConfig c = this->config();
+            hintClient_->setBaseUrl(c.baseUrl);
+            hintClient_->setApiKey(c.apiKey);
+            // A hint is not worth a long wait: a server that doesn't answer costs the turn seconds, not minutes.
+            return hintClient_->embeddings(kSkillHintEmbedder, texts, 32, 15);
+        });
+        skillHints_->onFailure = [this](const std::string& why) {
+            if (hintFailureShown_) return;  // once: the skill list is still in the prompt
+            hintFailureShown_ = true;
+            console().printWarning(std::string("Skills are listed but not matched to requests: the embedder ") + kSkillHintEmbedder +
+                         " did not answer (" + why + "). Run `gaia init` to install it, or set GAIA_SKILL_SUGGEST=0 "
+                         "to stop trying.");
+        };
     }
     if (options_.documents) {
         EmbedFunction embed;
