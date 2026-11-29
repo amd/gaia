@@ -24,6 +24,9 @@ from typing import Optional, Tuple
 
 DEFAULT_HARNESS = "gaiapy"
 
+#: GAIA's coding agent. Once it is runnable the general agents hand coding to it.
+CODING_HARNESS = "gaiacode"
+
 UNPROVEN_HARNESS_ENV = "GAIA_UNPROVEN_HARNESS"
 
 
@@ -60,6 +63,21 @@ def harness(name: Optional[str]) -> Optional[Harness]:
         if h.name == name:
             return h
     return None
+
+
+def coding_agent_offered() -> bool:
+    """Whether users can choose the coding agent, read from the table alone.
+
+    While False the general agents keep their own coding tools; ``GAIA_UNPROVEN_HARNESS``
+    does not count, since it offers nothing to a user.
+    """
+    coding = harness(CODING_HARNESS)
+    if coding is None:
+        raise LookupError(
+            f"{CODING_HARNESS!r} is missing from HARNESSES in gaia/harnesses.py; "
+            "the general agents read it to decide who does coding work."
+        )
+    return coding.runnable
 
 
 class HarnessUnavailableError(Exception):

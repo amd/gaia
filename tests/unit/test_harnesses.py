@@ -8,11 +8,14 @@ from pathlib import Path
 
 import pytest
 
+import gaia.harnesses as harnesses
 from gaia.config import GaiaConfig
 from gaia.harnesses import (
+    CODING_HARNESS,
     DEFAULT_HARNESS,
     HARNESSES,
     HarnessUnavailableError,
+    coding_agent_offered,
     harness,
     require_runnable,
 )
@@ -73,3 +76,40 @@ def test_without_the_override_a_saved_gaiacode_still_refuses(monkeypatch):
     monkeypatch.delenv("GAIA_UNPROVEN_HARNESS", raising=False)
     with pytest.raises(HarnessUnavailableError):
         require_runnable("gaiacode")
+
+
+def _with_coding_row(monkeypatch, **changes):
+    monkeypatch.setattr(
+        harnesses,
+        "HARNESSES",
+        tuple(
+            dataclasses.replace(h, **changes) if h.name == CODING_HARNESS else h
+            for h in HARNESSES
+        ),
+    )
+
+
+def test_the_coding_agent_is_not_offered_while_its_row_is_not_runnable():
+    assert CODING_HARNESS == "gaiacode"
+    assert coding_agent_offered() is False
+
+
+def test_marking_the_coding_agent_runnable_offers_it(monkeypatch):
+    _with_coding_row(monkeypatch, runnable=True)
+    assert coding_agent_offered() is True
+
+
+def test_the_eval_override_does_not_offer_the_coding_agent(monkeypatch):
+    """It lets an eval lane start gaiacode; no user can choose it that way."""
+    monkeypatch.setenv("GAIA_UNPROVEN_HARNESS", CODING_HARNESS)
+    assert coding_agent_offered() is False
+
+
+def test_a_table_without_the_coding_agent_is_an_error_not_a_guess(monkeypatch):
+    monkeypatch.setattr(
+        harnesses,
+        "HARNESSES",
+        tuple(h for h in HARNESSES if h.name != CODING_HARNESS),
+    )
+    with pytest.raises(LookupError, match="gaiacode"):
+        coding_agent_offered()

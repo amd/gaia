@@ -30,11 +30,11 @@ def list_skills() -> Dict[str, Any]:
     from gaia.skills.listing import skills_listing_for_agent
 
     try:
-        from gaiapy.agent import ENGINEERING_SKILL, GaiaAgent
+        from gaiapy.agent import GaiaAgent, host_excluded_skills
     except ImportError:
         return _skills_from_agent()
     try:
-        return skills_listing_for_agent(GaiaAgent, (ENGINEERING_SKILL,))
+        return skills_listing_for_agent(GaiaAgent, host_excluded_skills())
     except SkillError as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
 

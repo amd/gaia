@@ -432,3 +432,54 @@ def test_start_screen_skips_research_card_on_gaiacpp(monkeypatch, tmp_path):
     config_mod.GaiaConfig.save_key("flagship_agent", fetch.PYTHON_FLAGSHIP)
     py_result = ss.start_screen(_Db([]), [{"name": n} for n in STARTER], choosable=True)
     assert "research-report" in _skills(py_result["cards"])
+
+
+def test_no_code_card_when_the_active_agent_does_not_code():
+    ctx = ss.Context(STARTER, 0, False, "my-project", coding=False)
+    assert _skills(ss.pick_cards(ctx)) == ["research-report", "summarize", "check-in"]
+
+
+def _save_flagship(tmp_path, name):
+    # Written directly: `config set` refuses a harness this version can't run.
+    import json
+
+    (tmp_path / "config.json").write_text(
+        json.dumps({"flagship_agent": name}), encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize(
+    "offered, flagship, shown",
+    [
+        (False, "gaiapy", True),  # today: the general agents still code
+        (False, "gaiacpp", True),
+        (True, "gaiapy", False),  # the coding agent is offered: only it codes
+        (True, "gaiacpp", False),
+        (True, "gaiacode", True),
+    ],
+)
+def test_the_code_card_follows_who_does_coding(
+    monkeypatch, tmp_path, offered, flagship, shown
+):
+    import dataclasses
+
+    import gaia.harnesses as harnesses
+
+    monkeypatch.setattr(
+        harnesses,
+        "HARNESSES",
+        tuple(
+            (
+                dataclasses.replace(h, runnable=offered)
+                if h.name == harnesses.CODING_HARNESS
+                else h
+            )
+            for h in harnesses.HARNESSES
+        ),
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ss, "_mail_connected", lambda: False)
+    _save_flagship(tmp_path, flagship)
+
+    result = ss.start_screen(_Db([]), [{"name": n} for n in STARTER], choosable=True)
+    assert ("coding" in _skills(result["cards"])) is shown
