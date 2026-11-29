@@ -2196,8 +2196,8 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 """
 
         app_help_rule = (
-            "- How to use GAIA itself (settings, screens, buttons) → call "
-            "`app_help` first; never answer from memory.\n"
+            "- Using GAIA, the app you run in (settings, sessions, models) → "
+            "call `app_help` first; never answer from memory.\n"
             if "app_help" in spec.tool_groups
             else ""
         )

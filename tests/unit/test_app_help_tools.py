@@ -200,8 +200,8 @@ def test_no_other_tool_can_put_app_controls_in_the_chat():
 
 
 APP_HELP_RULE = (
-    "- How to use GAIA itself (settings, screens, buttons) → call `app_help` "
-    "first; never answer from memory."
+    "- Using GAIA, the app you run in (settings, sessions, models) → call "
+    "`app_help` first; never answer from memory."
 )
 
 
