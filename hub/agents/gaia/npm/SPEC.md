@@ -714,8 +714,8 @@ makes `run_shell_command` always-on for the session instead of semantically
 selected. Neither affects the wire contract — they change what the agent
 knows, what tools it is offered, and what the first turn costs.
 
-Code search and the always-on shell apply until GAIA offers its coding agent,
-`gaiacode`. From then this agent registers no code-search tools and answers a
+Code search and the always-on shell apply until coding is handed to GAIA's coding
+agent, `gaiacode`. From then this agent registers no code-search tools and answers a
 request for work on a code project by naming `gaiacode`; see
 [Coding moves to gaiacode](https://amd-gaia.ai/docs/reference/harnesses#coding-moves-to-gaiacode).
 

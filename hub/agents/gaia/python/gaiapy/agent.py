@@ -109,7 +109,12 @@ from gaia.agents.tools.skill_library_tools import (
 )
 from gaia.config import GaiaConfig
 from gaia.connectors.providers.base import ConnectorRequirement
-from gaia.harnesses import CODING_HARNESS, coding_agent_offered, harness
+from gaia.harnesses import (
+    CODING_HARNESS,
+    coding_agent_offered,
+    coding_handed_off,
+    harness,
+)
 from gaia.llm.hybrid import (
     HybridModelError,
     HybridRouter,
@@ -145,7 +150,7 @@ You are working in the code repository at the current directory. Work like a car
 - Output: produce exactly the format the task asks for, written to the file it names. Lead with the finding or verdict; no preamble, no thanks, no restating the task.
 - Before you finish, re-read the task's requirements and the project's writing rules and check your draft against each one: right format, required sections present, length within limits, nothing the rules forbid. Fix what fails, then deliver."""
 
-#: The bundled skill for work on a codebase; the coding agent's job once offered.
+#: The bundled skill for work on a codebase; the coding agent's once handed off.
 CODING_SKILL = "coding"
 
 #: Work that belongs to the coding agent, and what stays here.
@@ -169,22 +174,47 @@ _CODING_SWITCH = {
         "Settings > Agent & model in the GAIA desktop app."
     ),
 }
-#: A caller GAIA can't see the screen of (a service request): name the agent only.
-_CODING_SWITCH_UNKNOWN = "that the app's agent setting selects it."
+#: The terminal UI's own agent and other callers that name no front-end: both
+#: apps' controls, since either may be on screen.
+_CODING_SWITCH_UNKNOWN = (
+    "that they can switch to it by typing /agent {coding} in the GAIA terminal "
+    "app, or under Settings > Agent & model in the GAIA desktop app, where it "
+    'is listed as "{label}". Do not suggest a shell command.'
+)
+
+
+#: Added to the repository rules while the coding agent can be chosen but this
+#: agent still codes: say it exists when it helps, and never push it.
+_CODING_AGENT_NOTE = (
+    "- GAIA also has a coding agent, {coding} ({status}), built for work on a "
+    "code project. Do the work the user asked for yourself. Mention {coding} "
+    "only if the user asks which agent to use for coding, or once when a "
+    "coding task is beyond what you could finish: say {how}"
+)
+
+
+def _coding_switch(surface: Optional[str]) -> Tuple[Any, str]:
+    coding = harness(CODING_HARNESS)
+    how = _CODING_SWITCH.get(surface or "", _CODING_SWITCH_UNKNOWN)
+    return coding, how.format(coding=coding.name, label=coding.label)
 
 
 def coding_handoff_prompt(surface: Optional[str]) -> str:
     """What the flagship tells a user who asks for project coding, on *surface*."""
-    coding = harness(CODING_HARNESS)
-    how = _CODING_SWITCH.get(surface or "", _CODING_SWITCH_UNKNOWN)
-    how = how.format(coding=coding.name, label=coding.label)
+    coding, how = _coding_switch(surface)
     return _CODING_HANDOFF.format(coding=coding.name, how=how)
+
+
+def coding_agent_note(surface: Optional[str]) -> str:
+    """The one line on the coding agent, while this agent still codes."""
+    coding, how = _coding_switch(surface)
+    return _CODING_AGENT_NOTE.format(coding=coding.name, status=coding.status, how=how)
 
 
 def host_excluded_skills(developer_mode: bool = False) -> Tuple[str, ...]:
     """Bundled skills this host leaves out of every listing and catalogue."""
     excluded: Tuple[str, ...] = () if developer_mode else (ENGINEERING_SKILL,)
-    if coding_agent_offered():
+    if coding_handed_off():
         excluded += (CODING_SKILL,)
     return excluded
 
@@ -672,22 +702,25 @@ class GaiaAgent(
         source (the dev sidecar's cwd) and folders outside GAIA_ALLOWED_PATHS.
         Byte-stable for the session (prompt cache).
         """
-        if coding_agent_offered():
+        if coding_handed_off():
             return ""
         # Fast mode is the conversational path with no tools to work a repo with.
         if self.config.fast or not self._project_map_root():
             return ""
         if not self._full_project_context():
             return ""
+        if coding_agent_offered():
+            surface = getattr(self.config, "surface", None)
+            return f"{REPOSITORY_WORK_PROMPT}\n{coding_agent_note(surface)}"
         return REPOSITORY_WORK_PROMPT
 
     def get_coding_handoff_system_prompt(self) -> str:
-        """Who does coding work, once the coding agent can be chosen.
+        """Who does coding work, once it is handed to the coding agent.
 
         Empty until then, and in fast mode, which has no tools to hand off.
         Byte-stable for the session (prompt cache).
         """
-        if not coding_agent_offered() or self.config.fast:
+        if not coding_handed_off() or self.config.fast:
             return ""
         if not self._profile_registers_tools():
             return ""
@@ -837,8 +870,8 @@ class GaiaAgent(
             # loaded skill that does not fit. It only ever stages one — activating
             # it is the user's own step through `gaia skill deltas --approve`.
             self.register_skill_learning_tools()
-            # Code search belongs to the coding agent once users can choose it.
-            if not coding_agent_offered():
+            # Code search belongs to the coding agent once coding is handed to it.
+            if not coding_handed_off():
                 self._register_code_search()
             self.register_email_tools()
         super()._register_tools()
@@ -885,7 +918,7 @@ class GaiaAgent(
         though the project map tells the model which commands it accepts.
         """
         tools = set(ENGINEERING_TOOL_NAMES) if self.config.developer_mode else set()
-        if coding_agent_offered():
+        if coding_handed_off():
             return frozenset(tools)
         root = self._project_map_root()
         if root and is_code_repository(root):

@@ -16,6 +16,7 @@ from gaia.harnesses import (
     HARNESSES,
     HarnessUnavailableError,
     coding_agent_offered,
+    coding_handed_off,
     harness,
     require_runnable,
 )
@@ -89,27 +90,44 @@ def _with_coding_row(monkeypatch, **changes):
     )
 
 
-def test_the_coding_agent_is_not_offered_while_its_row_is_not_runnable():
+def test_today_the_coding_agent_is_neither_offered_nor_given_coding():
     assert CODING_HARNESS == "gaiacode"
     assert coding_agent_offered() is False
+    assert coding_handed_off() is False
+    assert not any(h.owns_coding for h in HARNESSES)
 
 
-def test_marking_the_coding_agent_runnable_offers_it(monkeypatch):
+def test_letting_users_choose_the_coding_agent_hands_nothing_off(monkeypatch):
+    """Selectable as a beta: the general agents keep their coding tools."""
     _with_coding_row(monkeypatch, runnable=True)
     assert coding_agent_offered() is True
+    assert coding_handed_off() is False
 
 
-def test_the_eval_override_does_not_offer_the_coding_agent(monkeypatch):
+def test_owns_coding_is_the_switch_that_hands_coding_off(monkeypatch):
+    _with_coding_row(monkeypatch, runnable=True, owns_coding=True)
+    assert coding_handed_off() is True
+
+
+def test_coding_cannot_go_to_an_agent_nobody_can_choose(monkeypatch):
+    _with_coding_row(monkeypatch, runnable=False, owns_coding=True)
+    with pytest.raises(ValueError, match="not runnable"):
+        coding_handed_off()
+
+
+def test_the_eval_override_neither_offers_nor_hands_off(monkeypatch):
     """It lets an eval lane start gaiacode; no user can choose it that way."""
     monkeypatch.setenv("GAIA_UNPROVEN_HARNESS", CODING_HARNESS)
     assert coding_agent_offered() is False
+    assert coding_handed_off() is False
 
 
-def test_a_table_without_the_coding_agent_is_an_error_not_a_guess(monkeypatch):
+@pytest.mark.parametrize("read", [coding_agent_offered, coding_handed_off])
+def test_a_table_without_the_coding_agent_is_an_error_not_a_guess(monkeypatch, read):
     monkeypatch.setattr(
         harnesses,
         "HARNESSES",
         tuple(h for h in HARNESSES if h.name != CODING_HARNESS),
     )
     with pytest.raises(LookupError, match="gaiacode"):
-        coding_agent_offered()
+        read()

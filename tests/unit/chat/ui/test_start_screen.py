@@ -449,17 +449,20 @@ def _save_flagship(tmp_path, name):
 
 
 @pytest.mark.parametrize(
-    "offered, flagship, shown",
+    "runnable, owns_coding, flagship, shown",
     [
-        (False, "gaiapy", True),  # today: the general agents still code
-        (False, "gaiacpp", True),
-        (True, "gaiapy", False),  # the coding agent is offered: only it codes
-        (True, "gaiacpp", False),
-        (True, "gaiacode", True),
+        (False, False, "gaiapy", True),  # today: the general agents code
+        (False, False, "gaiacpp", True),
+        (True, False, "gaiapy", True),  # selectable beta: they still do
+        (True, False, "gaiacpp", True),
+        (True, False, "gaiacode", True),
+        (True, True, "gaiapy", False),  # handed off: only the coding agent
+        (True, True, "gaiacpp", False),
+        (True, True, "gaiacode", True),
     ],
 )
 def test_the_code_card_follows_who_does_coding(
-    monkeypatch, tmp_path, offered, flagship, shown
+    monkeypatch, tmp_path, runnable, owns_coding, flagship, shown
 ):
     import dataclasses
 
@@ -470,7 +473,7 @@ def test_the_code_card_follows_who_does_coding(
         "HARNESSES",
         tuple(
             (
-                dataclasses.replace(h, runnable=offered)
+                dataclasses.replace(h, runnable=runnable, owns_coding=owns_coding)
                 if h.name == harnesses.CODING_HARNESS
                 else h
             )

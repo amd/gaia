@@ -788,7 +788,7 @@ class ChatAgentConfig:
     # Session persistence (UI session ID for cross-turn document retention)
     ui_session_id: Optional[str] = None
     # The front-end serving this session: "agent_ui", "tui", "cli", or None
-    # when the caller didn't say. Only "agent_ui" changes the prompt today.
+    # when the caller didn't say. It picks app-specific wording in the prompt.
     surface: Optional[str] = None
     # Memory starts off (private chat / memory off in the UI): the embedder
     # loads only once memory is actually used.

@@ -57,11 +57,17 @@ installer left on `PATH`, still runs. The Agent UI's Agent card tags it
 
 `gaiacode` is GAIA's coding agent: a third, native harness built for work on a
 code project. It is in development and can't be chosen in this version, so
-today `gaiapy` still does that work with its code search and `coding` skill.
+today `gaiapy` does that work with its code search and `coding` skill.
 
-In the version that offers `gaiacode`, `gaiapy` leaves project coding to it:
+It arrives in two steps, and only the second changes what `gaiapy` does:
 
-| | While `gaiacode` can't be chosen | Once it can |
+1. **`gaiacode` can be chosen, as a beta.** `gaiapy` keeps every coding tool.
+   Inside a code project its instructions gain one line saying `gaiacode`
+   exists and where to switch; it mentions it only when asked which agent to
+   use for coding, or when a coding task is beyond it.
+2. **Coding is handed to `gaiacode`.** `gaiapy` leaves project coding to it:
+
+| | Until coding is handed off | After |
 |---|---|---|
 | Code-search tools (`index_codebase`, `search_code_index`, `get_index_status`, `clear_code_index`) | Registered | Not registered |
 | The bundled `coding` skill | Listed and loadable | Left out |
@@ -74,8 +80,9 @@ Asked then to fix a bug or add a feature in a codebase, `gaiapy` says that
 in the Agent UI, `/agent` in the terminal UI. It still fixes a single script or
 config file itself, with its file tools, the shell and `run_python`.
 
-One switch decides which column applies: `runnable` on the `gaiacode` row of
-`src/gaia/harnesses.py`, read by `coding_agent_offered()`.
+Both steps are fields on the `gaiacode` row of `src/gaia/harnesses.py`:
+`runnable` for the first, `owns_coding` for the second, read by
+`coding_agent_offered()` and `coding_handed_off()`.
 
 ## What the two share
 

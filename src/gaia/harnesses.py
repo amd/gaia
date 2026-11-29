@@ -24,7 +24,8 @@ from typing import Optional, Tuple
 
 DEFAULT_HARNESS = "gaiapy"
 
-#: GAIA's coding agent. Once it is runnable the general agents hand coding to it.
+#: GAIA's coding agent. The general agents hand coding to it once its row
+#: sets ``owns_coding``, which is a later step than letting users choose it.
 CODING_HARNESS = "gaiacode"
 
 UNPROVEN_HARNESS_ENV = "GAIA_UNPROVEN_HARNESS"
@@ -40,6 +41,9 @@ class Harness:
     #: "recommended" or "beta".
     status: str
     runnable: bool
+    #: Project coding lives in this harness alone: the general agents drop
+    #: their coding tools and point users to it. Set when it leaves beta.
+    owns_coding: bool = False
 
 
 HARNESSES: Tuple[Harness, ...] = (
@@ -65,19 +69,39 @@ def harness(name: Optional[str]) -> Optional[Harness]:
     return None
 
 
-def coding_agent_offered() -> bool:
-    """Whether users can choose the coding agent, read from the table alone.
-
-    While False the general agents keep their own coding tools; ``GAIA_UNPROVEN_HARNESS``
-    does not count, since it offers nothing to a user.
-    """
+def _coding_harness() -> Harness:
     coding = harness(CODING_HARNESS)
     if coding is None:
         raise LookupError(
             f"{CODING_HARNESS!r} is missing from HARNESSES in gaia/harnesses.py; "
             "the general agents read it to decide who does coding work."
         )
-    return coding.runnable
+    return coding
+
+
+def coding_agent_offered() -> bool:
+    """Whether users can choose the coding agent, read from the table alone.
+
+    ``GAIA_UNPROVEN_HARNESS`` does not count: it offers nothing to a user.
+    Being offered changes no general agent's tools; see :func:`coding_handed_off`.
+    """
+    return _coding_harness().runnable
+
+
+def coding_handed_off() -> bool:
+    """Whether project coding lives in the coding agent alone.
+
+    While False the general agents keep their own coding tools, whether or not
+    the coding agent can be chosen.
+    """
+    coding = _coding_harness()
+    if coding.owns_coding and not coding.runnable:
+        raise ValueError(
+            f"HARNESSES in gaia/harnesses.py gives coding to {CODING_HARNESS}, "
+            "which is not runnable: users would have no agent that codes. Set "
+            "runnable=True on its row, or owns_coding=False."
+        )
+    return coding.owns_coding
 
 
 class HarnessUnavailableError(Exception):

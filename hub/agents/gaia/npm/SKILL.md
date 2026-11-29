@@ -711,7 +711,7 @@ Two consequences an integrator needs to plan for:
   of local embedding, and each search until then reports its progress so the
   agent greps meanwhile. A task that never searches pays nothing.
   `GAIA_PROJECT_MAP_AUTO_INDEX=1` builds it in the background at task start
-  instead. This applies until GAIA offers its coding agent, `gaiacode`; from
+  instead. This applies until coding is handed to GAIA's coding agent, `gaiacode`; from
   then the agent has no code search and names `gaiacode` for work on a code
   project. See [Coding moves to gaiacode](https://amd-gaia.ai/docs/reference/harnesses#coding-moves-to-gaiacode).
 

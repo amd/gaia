@@ -45,8 +45,8 @@ class Context:
     gaia_folder: bool = False
     #: The active flagship agent can search the web (gaiacpp cannot yet).
     web_search: bool = True
-    #: The active agent does coding: any agent until the coding agent is
-    #: offered, then only the coding agent.
+    #: The active agent does coding: any agent until coding is handed to the
+    #: coding agent, then only that one.
     coding: bool = True
 
 
@@ -189,7 +189,7 @@ def start_screen(db, skills: List[Dict[str, Any]], choosable: bool) -> Dict[str,
     """The cards and working folder for a new chat; *skills* is ``/api/skills``."""
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
     from gaia.daemon.sidecars import fetch
-    from gaia.harnesses import CODING_HARNESS, coding_agent_offered
+    from gaia.harnesses import CODING_HARNESS, coding_handed_off
 
     folder = working_folder(choosable)
     flagship = fetch.saved_flagship()
@@ -202,6 +202,6 @@ def start_screen(db, skills: List[Dict[str, Any]], choosable: bool) -> Dict[str,
         folder_name=folder["name"],
         gaia_folder=folder["gaia_folder"],
         web_search=flagship != fetch.NATIVE_FLAGSHIP,
-        coding=not coding_agent_offered() or flagship == CODING_HARNESS,
+        coding=not coding_handed_off() or flagship == CODING_HARNESS,
     )
     return {"cards": pick_cards(ctx), "working_folder": folder}

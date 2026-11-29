@@ -16,6 +16,8 @@ type Harness struct {
 	Label    string `json:"label"`
 	Status   string `json:"status"`
 	Runnable bool   `json:"runnable"`
+	// OwnsCoding: project coding lives in this harness alone (gaia/harnesses.py).
+	OwnsCoding bool `json:"owns_coding"`
 }
 
 //go:embed harnesses.json
