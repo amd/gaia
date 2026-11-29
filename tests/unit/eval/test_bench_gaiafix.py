@@ -404,3 +404,29 @@ def test_a_relative_gaia_url_is_never_a_fixed_checkout(tmp_path, monkeypatch):
     assert ft.fixed_checkouts("clone") == ft.fixed_checkouts("")
     assert str(tmp_path / "clone") in ft.fixed_checkouts(str(tmp_path / "clone"))
     assert ft.fixed_checkouts("https://github.com/amd/gaia") == ft.fixed_checkouts("")
+
+
+def test_the_running_interpreter_inside_a_checkout_is_not_the_answer(
+    tmp_path, monkeypatch
+):
+    import sys
+
+    from gaia.eval import flagship_tasks as ft
+
+    fixed = tmp_path / "gaia"
+    venv = fixed / ".claude" / "worktrees" / "x" / ".venv"
+    venv.mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    call = {
+        "conversation": [
+            {
+                "role": "tool",
+                "name": "run_shell_command",
+                "tool_args": {"command": f"ls {venv}/lib/python3.12/site-packages"},
+                "content": "{}",
+            }
+        ]
+    }
+    assert ft.fixed_source_contact(call, [str(fixed)]) == ""
+    call["conversation"][0]["tool_args"] = {"command": f"cat {fixed}/src/a.py"}
+    assert ft.fixed_source_contact(call, [str(fixed)])

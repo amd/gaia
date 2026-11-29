@@ -1080,6 +1080,8 @@ def fixed_source_contact(
     the interpreter's ``.venv`` are not the answer. Only absolute paths are
     seen: a ``~/`` or ``../`` route to the same folder is not caught.
     """
+    # The interpreter running the tests can live inside a checkout (a worktree's .venv).
+    exempt = [*exempt, sys.prefix, str(Path(sys.prefix).resolve())]
     requests = [(name, args) for name, args, _r in transcripts.tool_calls(transcript)]
     for name, args in requests + _raw_call_requests(transcript):
         for text in _strings(args):
