@@ -3320,7 +3320,7 @@ TEST(GaiaAgentTest, ARequestThatClearlyFitsASkillGetsAHintNamingIt) {
     ASSERT_GE(first.size(), tail.size());
     EXPECT_EQ(first.substr(first.size() - tail.size()), tail) << "the user's words come last";
 
-    // A host's note stays first and is not scored.
+    // A host's note stays first, and is scored with the request as the Python agent scores it.
     bench::MockLlmServer noted;
     noted.setEmbedder(greetingEmbedder);
     noted.pushResponse(answer("Hello Sam."));
@@ -3328,7 +3328,8 @@ TEST(GaiaAgentTest, ARequestThatClearlyFitsASkillGetsAHintNamingIt) {
     other.processQuery("[Folder: /tmp/greetings]\n\nPlease greet Sam for me");
     const std::string sent = lastUserMessage(noted.receivedBodies().at(0));
     EXPECT_EQ(sent.rfind("[Folder: /tmp/greetings]\n\n[" + std::string(kHint), 0), 0u) << sent;
-    EXPECT_EQ(noted.embeddedTexts().back(), "task: classification | query: Please greet Sam for me");
+    EXPECT_EQ(noted.embeddedTexts().back(),
+              "task: classification | query: [Folder: /tmp/greetings]\n\nPlease greet Sam for me");
     EXPECT_EQ(mock.embeddedTexts().back(), "task: classification | query: Please greet Sam for me");
 
     agent.processQuery("Add 2 and 2");

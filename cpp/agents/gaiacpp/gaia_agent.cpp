@@ -243,10 +243,11 @@ std::string GaiaAgent::withSkillHint(const std::string& typed) {
         // skill present), and is never named.
         if (skills_->isLoaded(name) || !skills_->missingTools(skill).empty()) held.insert(name);
     }
-    // Score the user's words alone, and put the hint ahead of them like the host's notes: a line
-    // after the request reads as the last thing the user said.
+    // Scored with the host's notes, as the Python agent scores it: a chat's folder note is part of
+    // what says the request is work on a project. The hint goes ahead of the user's words, since a
+    // line after the request reads as the last thing the user said.
     const std::size_t at = hostNotesEnd(typed);
-    const std::string line = renderSkillSuggestion(skillHints_->suggest(typed.substr(at), candidates, held));
+    const std::string line = renderSkillSuggestion(skillHints_->suggest(typed, candidates, held));
     return line.empty() ? typed : typed.substr(0, at) + "[" + line + "]\n\n" + typed.substr(at);
 }
 
