@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -685,11 +686,22 @@ bool abbreviates(const std::string& word, const char* option) {
 // back without the file they are from. A count or a list of names (-c, -l, -L, -q) prints no line at all.
 bool dropsFileNames(const std::vector<std::string>& words) {
     if (words[0] != "grep") return false;
+    // Long options whose value may be the next word, which is then no option whatever it looks like.
+    static const char* const takesValue[] = {"--regexp",        "--file",         "--max-count",   "--label",
+                                             "--binary-files",  "--devices",      "--directories", "--context",
+                                             "--after-context", "--before-context", "--include",   "--exclude",
+                                             "--exclude-dir",   "--exclude-from"};
     bool drops = false;
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
+        if (w == "--") break;  // the rest are the pattern and the files
         if (w.size() < 2 || w[0] != '-') continue;
         if (w[1] == '-') {
+            if (w.find('=') == std::string::npos &&
+                std::any_of(std::begin(takesValue), std::end(takesValue),
+                            [&](const char* option) { return abbreviates(w, option); })) {
+                ++i;
+            }
             if (abbreviates(w, "--count") || abbreviates(w, "--files-with-matches") ||
                 abbreviates(w, "--files-without-match") || abbreviates(w, "--quiet") || abbreviates(w, "--silent")) {
                 return false;
@@ -698,7 +710,9 @@ bool dropsFileNames(const std::vector<std::string>& words) {
             continue;
         }
         // Letters after one that takes a value (-e, -f, -m, -A...) are that value, not more options.
-        const std::string flags = w.substr(1, w.find_first_of("efmABCdD", 1) - 1);
+        const size_t valued = w.find_first_of("efmABCdD", 1);
+        const std::string flags = w.substr(1, valued - 1);
+        if (valued == w.size() - 1) ++i;  // its value is the next word
         if (flags.find_first_of("clLq") != std::string::npos) return false;
         drops = drops || flags.find_first_of("hz") != std::string::npos;
     }

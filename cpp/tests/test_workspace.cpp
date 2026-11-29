@@ -211,7 +211,8 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
                              "grep -rh KEY conf", "grep -r --no-filename KEY .", "cat conf/secrets.jso[[:lower:]]",
                              "cat *.pe[[:lower:]]", "grep -h KEY *", "grep --rec -h KEY .",
                              "grep --dir=recurse -h KEY .", "grep -z KEY *", "grep -rz KEY conf",
-                             "grep -rh -ecl ."}) {
+                             "grep -rh -ecl .", "grep -rh -- -c .", "grep -rh -e -c .", "grep -rh --regexp -l .",
+                             "grep -rhA 2 -e -q ."}) {
         EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
     }
     // grep names the file on each line when it reads several, and a key file's lines are hidden;
