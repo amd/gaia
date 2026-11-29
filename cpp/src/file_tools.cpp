@@ -1897,10 +1897,10 @@ json FileIOTools::doFileSearch(const json& args) {
 
             bool nameMatches;
             if (pathPattern) {
-                std::error_code relEc;
-                fs::path rel = fs::relative(entryPath, root, relEc);
+                // From the folder as the caller spelled it: the system may spell the same folder another way.
+                const fs::path rel = entryPath.lexically_relative(searchDir);
                 const std::string relStr =
-                    relEc ? entryPath.generic_u8string() : rel.generic_u8string();
+                    rel.empty() ? entryPath.generic_u8string() : rel.generic_u8string();
                 nameMatches = globMatch(pattern, relStr, globOpts);
             } else {
                 nameMatches = globMatch(pattern, filename, globOpts);

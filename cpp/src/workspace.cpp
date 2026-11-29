@@ -38,7 +38,15 @@ bool isLinkPath(const std::string& path) {
 #ifdef _WIN32
     // Not every C++ library reports a junction, or a link at all, on Windows.
     const DWORD attributes = GetFileAttributesW(p.c_str());
-    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return false;
+    // Only a symbolic link or a junction leads elsewhere: a cloud-synced file is a reparse point too.
+    std::wstring name = p.native();
+    while (name.size() > 1 && (name.back() == L'\\' || name.back() == L'/')) name.pop_back();
+    WIN32_FIND_DATAW found;
+    const HANDLE search = FindFirstFileW(name.c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE) return true;  // a reparse point that can't be told apart
+    FindClose(search);
+    return found.dwReserved0 == IO_REPARSE_TAG_SYMLINK || found.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT;
 #else
     return false;
 #endif
@@ -785,7 +793,7 @@ bool dropsFileNames(const std::vector<std::string>& words) {
     static const char* const takesValue[] = {"--regexp",        "--file",         "--max-count",   "--label",
                                              "--binary-files",  "--devices",      "--directories", "--context",
                                              "--after-context", "--before-context", "--include",   "--exclude",
-                                             "--exclude-dir",   "--exclude-from"};
+                                             "--exclude-dir",   "--exclude-from", "--group-separator"};
     bool drops = false;
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
@@ -804,8 +812,8 @@ bool dropsFileNames(const std::vector<std::string>& words) {
             drops = drops || abbreviates(w, "--no-filename") || abbreviates(w, "--null-data");
             continue;
         }
-        // Letters after one that takes a value (-e, -f, -m, -A...) are that value, not more options.
-        const size_t valued = w.find_first_of("efmABCdD", 1);
+        // Letters after one that takes a value (-e, -f, -m, -A, -X...) are that value, not more options.
+        const size_t valued = w.find_first_of("efmABCdDX", 1);
         const std::string flags = w.substr(1, valued - 1);
         if (valued == w.size() - 1) ++i;  // its value is the next word
         if (flags.find_first_of("clLq") != std::string::npos) return false;

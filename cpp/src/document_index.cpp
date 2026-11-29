@@ -248,7 +248,7 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
         }
         if (dir || !it->is_regular_file(ec)) continue;
         // A link can lead out of the folder the user granted.
-        if (it->is_symlink(ec)) continue;
+        if (it->is_symlink(ec) || isLinkPath(p.u8string())) continue;
         bool document = false;
         if (!indexableExtension(p, withDocuments, &document)) continue;
         if (ignore.isIgnored(p.u8string(), false)) {
