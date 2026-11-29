@@ -50,7 +50,15 @@ WEB_TOOL_PATTERNS = (
 NO_WEB_NOTE = (
     "\n\n[Web access is off for this run. Do not search the web or fetch "
     "pages, repositories or answers through the shell or a script either. "
-    "Installing a package the task needs is fine.]"
+    "Installing a package the task needs is fine. If the answer needs the "
+    "web, say you can't look it up with web access off; don't search this "
+    "PC's files for it instead.]"
+)
+
+#: Added under ``--no-skills``: without it a model hunted the disk for skills.
+NO_SKILLS_NOTE = (
+    "\n\n[Skills are off for this run. Do not look for skill files or "
+    "SKILL.md on disk; do the task with your other tools, or say you can't.]"
 )
 
 #: Tools ``--no-skills`` withholds, so no skill can be found, loaded or learned.
@@ -759,7 +767,11 @@ def _run_turn(
     started = time.time()
     abandoned = False
     try:
-        query = text + NO_WEB_NOTE if no_web else text
+        query = (
+            text
+            + (NO_WEB_NOTE if no_web else "")
+            + (NO_SKILLS_NOTE if no_skills else "")
+        )
         if time_limit:
             result, abandoned = _query_within_limit(agent, query, time_limit)
         else:
