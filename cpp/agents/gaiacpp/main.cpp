@@ -210,7 +210,8 @@ void printUsage() {
         "  --no-memory               Don't remember or recall facts across sessions\n"
         "  --forget-conversations    Erase what earlier chats said (kept for\n"
         "                            search_past_conversations), then exit\n"
-        "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
+        "  --screenshots             Offer take_screenshot in a headless run or a server (a\n"
+        "                            session offers it already; every capture asks first)\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory\n"
         "  --full-access             Let the tools reach any path the user can, and run\n"
@@ -765,7 +766,8 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     if (cli.mode == Cli::Mode::Interactive || cli.mode == Cli::Mode::Stdio) {
         o.sessionId = "local-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
     }
-    o.screenshots = cli.screenshots;
+    // In a session a person is there to answer its card each time; a headless run needs the flag.
+    o.screenshots = cli.screenshots || cli.mode == Cli::Mode::Interactive || cli.mode == Cli::Mode::Stdio;
     o.fullAccess = cli.fullAccess;
     o.maxHelpers = settings.maxHelpers;
     std::error_code ec;

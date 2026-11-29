@@ -194,7 +194,7 @@ Before a headless or interactive run, `gaiacpp` checks Lemonade's catalog for th
 
 `transcribe_audio` turns a recording (wav, mp3, m4a, ogg, flac, webm) into text through the endpoint's `/audio/transcriptions`, and `generate_image` saves a PNG made by `/images/generations`. Lemonade serves both. Each tool exists only when its model is set: `--transcribe-model` (for example `Whisper-Base`) and `--image-model` (for example `SDXL-Turbo`), or `transcribeModel` / `imageModel` in the settings file; `audioBaseUrl` sends transcription to a different host. A failed request is reported with the server's reason.
 
-`--screenshots` adds `take_screenshot`, which saves the screen to a PNG in the working folder (PowerShell on Windows, `screencapture` on macOS, `grim`, `gnome-screenshot`, `scrot` or ImageMagick on Linux) for `analyze_image` to read. It is off by default and asks before each capture, because a screenshot can show anything on screen.
+`take_screenshot` saves the screen to a PNG in the working folder. It is offered in a session (the desktop app, the terminal UI, the interactive prompt), where every capture asks first; a headless run or a server offers it only with `--screenshots`. It uses the desktop's own program (PowerShell on Windows, `screencapture` on macOS, `grim`, `gnome-screenshot`, `scrot` or ImageMagick on Linux) and `analyze_image` can read the result. It asks before each capture because a screenshot can show anything on screen.
 
 ### Memory
 
