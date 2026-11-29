@@ -96,7 +96,11 @@ def run_environment(
     env = dict(base)
     env["PYTHONUTF8"] = "1"
     if gaiacode_binary:
-        env["GAIACODE_EXE"] = gaiacode_binary
+        # The runner starts in the ai-pc-evals checkout, so a path relative to
+        # here would point nowhere there; a bare name is left for PATH.
+        given = Path(gaiacode_binary).expanduser()
+        is_path = given.exists() or given.parent != Path(".")
+        env["GAIACODE_EXE"] = str(given.resolve()) if is_path else gaiacode_binary
     if base_url:
         env["KW_LOCAL_BASE_URL"] = base_url
     env.setdefault("KW_GAIA_PYTHON", gaia_python or sys.executable)
@@ -177,6 +181,8 @@ def write_report(
 ) -> Dict[str, Path]:
     """Ask ai-pc-evals' report tool for the run's results: ``results.json`` and
     ``report.html`` in *out_dir*. Every figure in them is the grader's."""
+    # Absolute, because the report tool runs in the ai-pc-evals checkout.
+    out_dir = out_dir.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     results, page = out_dir / "results.json", out_dir / "report.html"
     done = subprocess.run(

@@ -100,7 +100,7 @@ def test_the_environment_points_the_runner_at_gaiacode_and_this_checkout():
         {"PATH": "p"}, gaiacode_binary="/b/gaiacode", base_url="http://h/v1"
     )
     assert (
-        env["GAIACODE_EXE"] == "/b/gaiacode"
+        env["GAIACODE_EXE"] == str(Path("/b/gaiacode").resolve())
         and env["KW_LOCAL_BASE_URL"] == "http://h/v1"
     )
     assert env["KW_GAIA_PYTHON"] == sys.executable and env["PYTHONUTF8"] == "1"
@@ -112,6 +112,29 @@ def test_the_environment_points_the_runner_at_gaiacode_and_this_checkout():
         kept["KW_GAIA_PYTHON"] == "/mine" and kept["KW_CODING_URL_AMD_GAIA"] == "/clone"
     )
     assert "GAIACODE_EXE" not in kept and "KW_LOCAL_BASE_URL" not in kept
+
+
+def test_relative_paths_mean_the_folder_the_command_was_typed_in(
+    checkout, tmp_path, monkeypatch
+):
+    """The runner and the report tool start in the ai-pc-evals checkout, so a
+    relative binary or output folder must not be read against that folder."""
+    here = tmp_path / "gaia"
+    (here / "build").mkdir(parents=True)
+    (here / "build" / "gaiacode").write_text("", encoding="utf-8")
+    monkeypatch.chdir(here)
+    env = suites.run_environment({}, gaiacode_binary="build/gaiacode")
+    assert Path(env["GAIACODE_EXE"]) == (here / "build" / "gaiacode").resolve()
+    # A bare name is a program on PATH, not a file here.
+    assert suites.run_environment({}, gaiacode_binary="gaiacode")["GAIACODE_EXE"] == (
+        "gaiacode"
+    )
+    run_dir = checkout / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    written = suites.write_report(checkout, sys.executable, run_dir, Path("out"), {})
+    assert written["report"] == (here / "out" / "report.html").resolve()
+    assert written["report"].is_file() and written["results"].is_file()
+    assert not (checkout / "out").exists()
 
 
 def test_a_missing_gaiacode_binary_stops_the_run_before_any_task(tmp_path):
