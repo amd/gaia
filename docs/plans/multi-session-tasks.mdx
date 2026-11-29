@@ -103,9 +103,11 @@ tools also sit in two bundles (`sessions`, `chat_filing`) for per-turn tool sele
 the notes each host writes for the model (briefs, reports, the wait result) use that
 app's word, and the model's answers repeat it.
 
-The tools need a model that can plan across sessions. They are a new `sessions` feature
-in `model_features.py`, on for the `full` tier and **off for the `compact` tier**
-(Gemma-4-E4B, Qwen3.5 4B and 2B) until that tier passes evals for it.
+The tools need a model that can plan across sessions. They are a `sessions` feature in
+`model_features.py`, on for both tiers. A model that fails the side-chat eval
+(`select_side_chats`) lists the feature in its `withheld_features`: Qwen3.5 2B, which
+did both jobs itself and gave a wrong total, and Gemma 4 E2B on the NPU, which hasn't
+run it. Gemma 4 E4B passed it twice and Qwen3.5 4B once.
 
 ## 5. How a result gets back
 

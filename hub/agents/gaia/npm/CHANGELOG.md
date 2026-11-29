@@ -8,12 +8,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.27.0+ on `PATH`.
 
-- **Side chats inside GAIA's apps.** In the Agent UI and the terminal UI, on a
-  full-tier model, the agent gets ten more tools (116 in all): seven to start a
+- **Side chats inside GAIA's apps.** In the Agent UI and the terminal UI, on
+  any model but Qwen3.5 2B and Gemma 4 E2B, the agent gets ten more tools (116 in all): seven to start a
   side chat on a task, message it, wait for its report and stop it, and three
   to group, pin and rename the user's chats. They need a session host, so they
-  are never registered over `/query` and this surface still has 106; a compact
-  model never gets them.
+  are never registered over `/query` and this surface still has 106. Those two
+  small models go without them until they pass the side-chat eval.
 - **`gaia -p` flags work on an installed GAIA (contract 2.32).** There the
   turn runs on this sidecar, which had no way to take a time limit, a tool
   restriction or a permission override, so `gaia -p` refused them and a

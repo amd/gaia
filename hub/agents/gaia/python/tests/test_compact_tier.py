@@ -24,6 +24,7 @@ from gaia.llm.lemonade_client import (
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
     NPU_DEFAULT_MODEL_NAME,
+    TINY_DEFAULT_MODEL_NAME,
 )
 from gaia.skills.errors import SkillUnavailableError
 
@@ -40,11 +41,7 @@ SKILLS_ON_WITHHELD_TOOLS = (
 def _core_withheld():
     """Withheld tools the agent registers itself; a skill's own (``x/y``) join
     only when it loads, and a compact model can't load that skill."""
-    return {
-        name
-        for name in withheld_tools(COMPACT)
-        if "/" not in name and name not in FEATURE_TOOLS["sessions"]
-    }
+    return {name for name in withheld_tools(COMPACT) if "/" not in name}
 
 
 @contextlib.contextmanager
@@ -82,7 +79,7 @@ def test_gemma_loses_exactly_the_compact_features_tools(gemma, full_tools):
     # Every name in the table is a real tool, or the table is guarding nothing.
     assert withheld <= full_tools, sorted(withheld - full_tools)
     assert full_tools - set(gemma._tools_registry) == withheld
-    skill_tools = withheld_tools(COMPACT) - withheld - FEATURE_TOOLS["sessions"]
+    skill_tools = withheld_tools(COMPACT) - withheld
     assert skill_tools and all(
         t.split("/")[0] in {"calendar", "send-email"} for t in skill_tools
     )
@@ -245,8 +242,8 @@ def test_a_session_started_on_claude_keeps_every_feature(monkeypatch, full_tools
         assert set(agent._tools_registry) == full_tools
 
 
-def test_session_tools_need_a_host_and_a_full_tier_model():
-    """They register only with a session host, and a compact model still loses them."""
+def test_session_tools_need_a_host_and_a_model_that_passed_their_eval():
+    """They register only with a session host; Gemma passed their eval, the 2B didn't."""
 
     class _Host:
         """Never called: registration only checks that a host is present."""
@@ -260,17 +257,19 @@ def test_session_tools_need_a_host_and_a_full_tier_model():
         assert sessions <= set(large._tools_registry)
     with _agent(LARGE_DEFAULT_MODEL_NAME, session_host=_Host()) as plain:
         assert sessions - set(plain._tools_registry) == set(ORGANIZE_TOOL_NAMES)
-    with _agent(DEFAULT_MODEL_NAME, session_host=_Host()) as gemma:
-        assert not sessions & set(gemma._tools_registry)
+    with _agent(DEFAULT_MODEL_NAME, session_host=_FilingHost()) as gemma:
+        assert sessions <= set(gemma._tools_registry)
+    with _agent(TINY_DEFAULT_MODEL_NAME, session_host=_FilingHost()) as tiny:
+        assert not sessions & set(tiny._tools_registry)
     with _agent(LARGE_DEFAULT_MODEL_NAME) as hostless:
         assert not sessions & set(hostless._tools_registry)
 
 
 @pytest.mark.parametrize("dynamic_tools", [False, True])
-def test_a_compact_model_reads_the_same_prompt_and_tools_with_a_session_host(
+def test_a_model_without_side_chats_reads_the_same_prompt_and_tools_with_a_host(
     dynamic_tools,
 ):
-    """The eval baseline is a compact model: an app's session host must not move it."""
+    """A session host adds nothing for a model that withholds side chats."""
 
     class _FilingHost:
         noun = "chat"
@@ -278,11 +277,23 @@ def test_a_compact_model_reads_the_same_prompt_and_tools_with_a_session_host(
         def chats(self):
             return []
 
-    with _agent(DEFAULT_MODEL_NAME, dynamic_tools) as without:
+    with _agent(TINY_DEFAULT_MODEL_NAME, dynamic_tools) as without:
         prompt, tools = without._compose_system_prompt(), set(without._tools_registry)
     with _agent(
-        DEFAULT_MODEL_NAME, dynamic_tools, session_host=_FilingHost()
+        TINY_DEFAULT_MODEL_NAME, dynamic_tools, session_host=_FilingHost()
     ) as with_host:
         assert with_host._compose_system_prompt() == prompt
         assert set(with_host._tools_registry) == tools
         assert "Side chats" not in prompt
+
+
+def test_gemma_with_a_session_host_is_told_about_side_chats():
+    class _FilingHost:
+        noun = "chat"
+
+        def chats(self):
+            return []
+
+    with _agent(DEFAULT_MODEL_NAME, session_host=_FilingHost()) as gemma:
+        assert "Side chats" in gemma._compose_system_prompt()
+        assert {"start_session", "wait_for_sessions"} <= set(gemma._tools_registry)

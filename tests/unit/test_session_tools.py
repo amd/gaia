@@ -227,8 +227,8 @@ def test_registered_as_a_composable_mixin():
 
 def test_the_feature_tier_names_exactly_these_tools():
     assert FEATURE_TOOLS["sessions"] == frozenset(SESSION_TOOL_NAMES)
-    assert FULL.sessions is True and COMPACT.sessions is False
-    assert set(SESSION_TOOL_NAMES) <= withheld_tools(COMPACT)
+    assert FULL.sessions is True and COMPACT.sessions is True
+    assert not set(SESSION_TOOL_NAMES) & withheld_tools(COMPACT)
     assert not set(SESSION_TOOL_NAMES) & withheld_tools(FULL)
 
 
