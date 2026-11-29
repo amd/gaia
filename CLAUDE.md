@@ -759,7 +759,7 @@ New agents are Python classes inheriting from `Agent` (see [`src/gaia/agents/bas
 | `wait` | `gaia.agents.tools.wait_tools.WaitToolsMixin` | `sleep` up to 300 s, e.g. until a rate limit resets; ends early on Stop |
 | `user_input` | `gaia.agents.tools.user_input_tools.UserInputToolsMixin` | `request_user_input`: ask the user a question mid-turn; silence is never taken as an answer |
 | `reasoning_effort` | `gaia.agents.tools.reasoning_tools.ReasoningEffortToolsMixin` | `set_reasoning_effort` low/medium/high per step, on models that grade reasoning (gpt-oss) |
-| `sessions` | `gaia.agents.tools.session_tools.SessionToolsMixin` | Start other sessions and steer them: brief, message, wait for reports, rename, stop |
+| `sessions` | `gaia.agents.tools.session_tools.SessionToolsMixin` | Start other sessions and steer them: brief, message, wait for reports, rename, stop; file the user's chats into groups and pin them |
 
 When adding a new tool mixin, register it in `KNOWN_TOOLS` so other agents can compose it by name.
 

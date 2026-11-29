@@ -19,6 +19,7 @@ from gaia.agents.base.model_features import (
     withheld_tools,
 )
 from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.agents.tools.session_tools import ORGANIZE_TOOL_NAMES
 from gaia.llm.lemonade_client import (
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
@@ -250,9 +251,15 @@ def test_session_tools_need_a_host_and_a_full_tier_model():
     class _Host:
         """Never called: registration only checks that a host is present."""
 
+    class _FilingHost(_Host):
+        def chats(self):
+            return []
+
     sessions = set(FEATURE_TOOLS["sessions"])
-    with _agent(LARGE_DEFAULT_MODEL_NAME, session_host=_Host()) as large:
+    with _agent(LARGE_DEFAULT_MODEL_NAME, session_host=_FilingHost()) as large:
         assert sessions <= set(large._tools_registry)
+    with _agent(LARGE_DEFAULT_MODEL_NAME, session_host=_Host()) as plain:
+        assert sessions - set(plain._tools_registry) == set(ORGANIZE_TOOL_NAMES)
     with _agent(DEFAULT_MODEL_NAME, session_host=_Host()) as gemma:
         assert not sessions & set(gemma._tools_registry)
     with _agent(LARGE_DEFAULT_MODEL_NAME) as hostless:

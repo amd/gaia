@@ -22,7 +22,13 @@ from gaia.ui import _chat_helpers as helpers
 from gaia.ui import child_sessions as module
 from gaia.ui import followups
 from gaia.ui import permissions as session_permissions
-from gaia.ui.child_sessions import MAX_WAKES_WITHOUT_USER, ChildSessions, host_for
+from gaia.ui.child_sessions import (
+    MAX_LISTED_CHATS,
+    MAX_WAKES_WITHOUT_USER,
+    ChildSessions,
+    UiSessionHost,
+    host_for,
+)
 from gaia.ui.database import ChatDatabase
 from gaia.ui.run_manager import run_manager
 from gaia.ui.server import create_app
@@ -776,3 +782,179 @@ def test_a_child_cannot_start_children_over_the_api(client):
 
     assert refused.status_code == 409
     assert "cannot start sessions of its own" in refused.json()["detail"]
+
+
+# ── Groups, and an agent filing the user's chats ─────────────────────────
+
+
+def test_an_existing_database_gains_the_group_column(tmp_path):
+    path = tmp_path / "chat.db"
+    ChatDatabase(str(path)).close()
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE sessions DROP COLUMN group_name")
+    conn.commit()
+    conn.close()
+
+    database = ChatDatabase(str(path))
+    try:
+        created = database.create_session(title="Old")
+        assert database.set_session_group(created["id"], "Work")
+        assert database.get_session(created["id"])["group_name"] == "Work"
+    finally:
+        database.close()
+
+
+def test_a_group_is_set_cleared_and_renamed_without_touching_recency(db):
+    a = db.create_session(title="A")
+    b = db.create_session(title="B")
+    stamp = db.get_session(a["id"])["updated_at"]
+
+    db.set_session_group(a["id"], "Work")
+    db.set_session_group(b["id"], "Work")
+    assert db.rename_session_group("Work", "Office") == 2
+    assert db.get_session(a["id"])["group_name"] == "Office"
+    assert db.get_session(a["id"])["updated_at"] == stamp
+
+    db.set_session_group(a["id"], None)
+    assert db.get_session(a["id"])["group_name"] is None
+    assert db.rename_session_group("Office", None) == 1
+    assert db.get_session(b["id"])["group_name"] is None
+
+
+async def test_the_host_lists_chats_without_private_or_automated_ones(service, db):
+    this = _parent(db, private=True)
+    plain = db.create_session(title="Plain")
+    db.set_session_group(plain["id"], "Work")
+    db.set_session_pinned(plain["id"], True)
+    secret = db.create_session(title="Secret")
+    db.update_session(secret["id"], private=True)
+    db.create_session(title="Nightly", kind="scheduled")
+    kid = db.create_session(title="Kid", parent_session_id=this["id"])
+    host = UiSessionHost(this["id"], service)
+
+    rows = {r["id"]: r for r in host.chats()}
+
+    assert set(rows) == {this["id"], plain["id"], kid["id"]}
+    assert rows[this["id"]]["current"] is True
+    assert rows[plain["id"]] == {
+        "id": plain["id"],
+        "title": "Plain",
+        "group": "Work",
+        "pinned": True,
+        "state": "stopped",
+        "current": False,
+        "started_by": None,
+    }
+    assert rows[kid["id"]]["started_by"] == this["id"]
+
+
+async def test_the_host_files_only_chats_it_lists(service, db):
+    this = _parent(db)
+    plain = db.create_session(title="Plain")
+    secret = db.create_session(title="Secret")
+    db.update_session(secret["id"], private=True)
+    host = UiSessionHost(this["id"], service)
+
+    host.set_group(plain["id"], "Work")
+    host.set_pinned(plain["id"], True)
+    host.rename_chat(this["id"], "Renamed")
+
+    assert db.get_session(plain["id"])["group_name"] == "Work"
+    assert db.get_session(plain["id"])["pinned"] == 1
+    renamed = db.get_session(this["id"])
+    assert renamed["title"] == "Renamed" and renamed["title_is_custom"] == 1
+    for call in (
+        lambda: host.set_group(secret["id"], "Work"),
+        lambda: host.set_pinned(secret["id"], True),
+        lambda: host.rename_chat(secret["id"], "Seen"),
+    ):
+        with pytest.raises(SessionHostError):
+            call()
+    untouched = db.get_session(secret["id"])
+    assert untouched["title"] == "Secret" and not untouched["group_name"]
+
+
+def test_the_group_endpoint_files_a_chat_and_lists_it(client):
+    chat = client.post("/api/sessions", json={"title": "Main chat"}).json()
+    assert chat["group"] is None
+
+    moved = client.put(
+        f"/api/sessions/{chat['id']}/group", json={"group": "  Home   admin "}
+    )
+    assert moved.status_code == 200 and moved.json()["group"] == "Home admin"
+    listed = client.get("/api/sessions").json()["sessions"]
+    assert [s["group"] for s in listed if s["id"] == chat["id"]] == ["Home admin"]
+
+    cleared = client.put(f"/api/sessions/{chat['id']}/group", json={"group": ""})
+    assert cleared.json()["group"] is None
+
+
+def test_the_group_endpoint_refuses_what_it_cannot_file(client):
+    chat = client.post("/api/sessions", json={"title": "Main chat"}).json()
+    kid = client.post(
+        f"/api/sessions/{chat['id']}/children", json={"title": "Kid", "brief": "b"}
+    ).json()
+
+    assert (
+        client.put("/api/sessions/nope/group", json={"group": "X"}).status_code == 404
+    )
+    long_name = client.put(
+        f"/api/sessions/{chat['id']}/group", json={"group": "g" * 41}
+    )
+    assert long_name.status_code == 400 and "40" in long_name.json()["detail"]
+    child = client.put(f"/api/sessions/{kid['id']}/group", json={"group": "X"})
+    assert child.status_code == 400 and "started it" in child.json()["detail"]
+
+
+def test_a_group_is_renamed_and_emptied_over_http(client):
+    ids = [client.post("/api/sessions", json={"title": t}).json()["id"] for t in "AB"]
+    for sid in ids:
+        client.put(f"/api/sessions/{sid}/group", json={"group": "Work"})
+
+    renamed = client.put(
+        "/api/session-groups", json={"name": "Work", "new_name": "Office"}
+    )
+    assert renamed.json() == {"changed": 2}
+    emptied = client.put("/api/session-groups", json={"name": "Office"})
+    assert emptied.json() == {"changed": 2}
+    assert client.put("/api/session-groups", json={"name": " "}).status_code == 400
+    groups = {s["group"] for s in client.get("/api/sessions").json()["sessions"]}
+    assert groups == {None}
+
+
+async def test_a_pile_of_eval_runs_does_not_hide_the_users_chats(service, db):
+    """The cap counts chats the agent may file, not every row in the table."""
+    this = _parent(db)
+    old = db.create_session(title="Old chat")
+    for i in range(MAX_LISTED_CHATS + 5):
+        db.create_session(title=f"Eval: {i}", kind="eval")
+    host = UiSessionHost(this["id"], service)
+
+    assert {r["id"] for r in host.chats()} == {this["id"], old["id"]}
+    host.set_pinned(old["id"], True)
+    assert db.get_session(old["id"])["pinned"] == 1
+
+
+async def test_a_chat_past_the_cap_is_still_filed_by_id(service, db):
+    this = _parent(db)
+    oldest = db.create_session(title="Oldest")
+    for i in range(MAX_LISTED_CHATS):
+        db.create_session(title=f"Chat {i}")
+    host = UiSessionHost(this["id"], service)
+
+    rows = host.chats()
+    assert len(rows) == MAX_LISTED_CHATS
+    assert oldest["id"] not in {r["id"] for r in rows}
+    host.set_group(oldest["id"], "Archive")
+    assert db.get_session(oldest["id"])["group_name"] == "Archive"
+
+
+async def test_an_eval_run_can_name_itself_but_is_not_listed_to_others(service, db):
+    run = db.create_session(title="Eval: tidy", kind="eval")
+    chat = _parent(db)
+
+    own = UiSessionHost(run["id"], service).chats()
+    others = UiSessionHost(chat["id"], service).chats()
+
+    assert [r["id"] for r in own if r["current"]] == [run["id"]]
+    assert run["id"] not in {r["id"] for r in others}

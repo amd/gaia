@@ -885,3 +885,54 @@ export async function withChildSessions(page: Page, opened: 'parent' | 'child', 
     await page.route((url) => url.pathname.replace(/^\/api/, '') in parentAnswers, (route) =>
         route.fulfill({ json: parentAnswers[new URL(route.request().url()).pathname.replace(/^\/api/, '')] }));
 }
+
+/** Two of the user's groups, one Latin and one Arabic; the Arabic one is folded with a chat running in it. */
+export const CHAT_GROUPS = { latin: 'Kestrel trail crew', arabic: 'رحلة الصيف' } as const;
+export const GROUPED_RUNNING = 'a1b2c3d4-0000-4000-8000-000000000003';
+
+export async function withChatGroups(page: Page): Promise<void> {
+    const groupOf: Record<string, string> = {
+        [ANSWER_SESSION]: CHAT_GROUPS.latin,
+        'a1b2c3d4-0000-4000-8000-000000000002': CHAT_GROUPS.latin,
+        [GROUPED_RUNNING]: CHAT_GROUPS.arabic,
+        'a1b2c3d4-0000-4000-8000-000000000004': CHAT_GROUPS.arabic,
+    };
+    const sessions = SESSIONS.map((s) => ({ ...s, kind: 'chat', parent_session_id: null, report_pending: false, group: groupOf[s.id] ?? null }));
+    await page.addInitScript((folded) => {
+        window.localStorage.setItem('gaia-folded-chat-groups', JSON.stringify([folded]));
+    }, CHAT_GROUPS.arabic);
+    await page.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+        ? route.fulfill({ json: { sessions, total: sessions.length } })
+        : route.fallback()));
+    await page.route('**/api/chat/active', (route) =>
+        route.fulfill({ json: { session_ids: [GROUPED_RUNNING], queued: [], awaiting_user: {} } }));
+}
+
+/** The open chat started eight others; the oldest still runs, so it stays in view. */
+export const MANY_CHILD_TITLES = [
+    'Read the trail-crew sign-up sheet',
+    'Collect the August 28 weather forecast',
+    'مقارنة أسعار الحافلات',
+    'Draft the gear checklist',
+    'Check the ranger station hours',
+    'List carpool drivers',
+    'تلخيص ملاحظات الاجتماع',
+    'Find the permit form',
+] as const;
+
+export async function withManyChildSessions(page: Page): Promise<void> {
+    const ids = MANY_CHILD_TITLES.map((_, i) => `c0ffee00-0000-4000-8000-0000000001${String(i).padStart(2, '0')}`);
+    const sessions = [
+        { ...session(ANSWER_SESSION, CHILD_TITLES.parent, 1, 6), kind: 'chat', parent_session_id: null, report_pending: false, group: null },
+        ...MANY_CHILD_TITLES.map((title, i) => ({
+            ...session(ids[i], title, 1, 2), created_at: iso(40 - i), kind: 'chat', parent_session_id: ANSWER_SESSION,
+            report_pending: false, group: null, last_run_status: i === 0 ? null : 'done',
+        })),
+        ...SESSIONS.slice(1).map((s) => ({ ...s, kind: 'chat', parent_session_id: null, report_pending: false, group: null })),
+    ];
+    await page.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+        ? route.fulfill({ json: { sessions, total: sessions.length } })
+        : route.fallback()));
+    await page.route('**/api/chat/active', (route) =>
+        route.fulfill({ json: { session_ids: [ids[0]], queued: [], awaiting_user: {} } }));
+}

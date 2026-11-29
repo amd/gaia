@@ -3,8 +3,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-    Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeftClose, PanelLeftOpen,
-    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, Square, SquarePen, Trash2, X,
+    Bell, Brain, Check, ChevronDown, Clock, EyeOff, FileText, Folder, FolderInput, FolderMinus, FolderPlus,
+    MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone,
+    Sparkles, Square, SquarePen, Trash2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
@@ -14,12 +15,13 @@ import { useNotificationStore, selectUnreadCount, selectPromptingSessionIds } fr
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import {
-    groupSessionsForList, hiddenAutomatedCount, isChildSession, listedParent, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
+    childrenToShow, chatGroup, groupNames, groupSessionsForList, hiddenAutomatedCount, isChildSession, listedParent,
+    sessionRowStatus, SHOWN_CHILDREN, type ListGroup, type LiveRuns, type RowStatus,
 } from '../utils/sessionGrouping';
 import { placeInLine } from '../utils/chatAlerts';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
-import { MAX_SESSION_TITLE_CHARS } from '../utils/constants';
+import { MAX_GROUP_NAME_CHARS, MAX_SESSION_TITLE_CHARS } from '../utils/constants';
 import { shownTitle as shownChatTitle } from '../utils/sessionTitle';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -49,7 +51,7 @@ const STATUS_LABEL: Record<RowStatus, MessageKey> = {
     failed: 'row.status.failed',
 };
 
-const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
+const GROUP_LABEL: Record<Exclude<ListGroup['label'], 'Group'>, MessageKey> = {
     'Needs you': 'sidebar.group.needsYou',
     Pinned: 'sidebar.group.pinned',
     Today: 'sidebar.group.today',
@@ -60,6 +62,7 @@ const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
 };
 
 const SHOW_AUTOMATED_KEY = 'gaia-show-automated-runs';
+export const FOLDED_GROUPS_KEY = 'gaia-folded-chat-groups';
 const SEARCH_DEBOUNCE_MS = 200;
 const NO_HITS = new Map<string, SessionSearchResult>();
 
@@ -76,10 +79,231 @@ function readShowAutomated(): boolean {
     }
 }
 
+function readFoldedGroups(): Set<string> {
+    try {
+        const raw = localStorage.getItem(FOLDED_GROUPS_KEY);
+        const names: unknown = raw ? JSON.parse(raw) : [];
+        if (!Array.isArray(names)) throw new Error(`${FOLDED_GROUPS_KEY} is not a list`);
+        return new Set(names.filter((n): n is string => typeof n === 'string'));
+    } catch (err) {
+        log.system.warn('Folded chat groups unreadable; showing every group open.', err);
+        return new Set();
+    }
+}
+
+function saveFoldedGroups(names: ReadonlySet<string>): void {
+    try {
+        localStorage.setItem(FOLDED_GROUPS_KEY, JSON.stringify([...names]));
+    } catch (err) {
+        log.system.warn('Folded chat groups not saved; they will open again on reload.', err);
+    }
+}
+
+/** A group name on one line, as the backend stores it. */
+const cleanGroupName = (name: string) => name.replace(/\s+/g, ' ').trim().slice(0, MAX_GROUP_NAME_CHARS).trim();
+
 const resultRowId = (id: string) => `sb-result-${id}`;
 
-function SessionRow({ session, active, phone, moved, focusPin, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onStop, nested = false, origin = null, rowId, kbdActive, titleMatch, snippet }: {
+/** The groups a chat can move to, a new one, and out of its own. */
+function GroupMenu({ groups, current, onChoose }: {
+    groups: string[];
+    current: string | null;
+    onChoose: (group: string | null) => void;
+}) {
+    const t = useT();
+    const [draft, setDraft] = useState<string | null>(null);
+    const [invalid, setInvalid] = useState(false);
+    const save = () => {
+        const name = cleanGroupName(draft ?? '');
+        if (!name) { setInvalid(true); return; }
+        onChoose(name);
+    };
+    return (
+        <div className="sb-row-menu sb-group-menu">
+            {groups.map((g) => (
+                <button
+                    key={g}
+                    type="button"
+                    className="popover-item"
+                    aria-current={g === current ? 'true' : undefined}
+                    onClick={() => onChoose(g)}
+                >
+                    {g === current ? <Check size={15} aria-hidden="true" /> : <Folder size={15} aria-hidden="true" />}
+                    <bdi dir="auto" className="sb-group-menu-name">{g}</bdi>
+                </button>
+            ))}
+            {draft === null ? (
+                <button type="button" className="popover-item" onClick={() => setDraft('')}>
+                    <FolderPlus size={15} aria-hidden="true" />
+                    {t('group.new')}
+                </button>
+            ) : (
+                <input
+                    className="sb-row-edit sb-group-new"
+                    value={draft}
+                    maxLength={MAX_GROUP_NAME_CHARS}
+                    onChange={(e) => { setDraft(e.target.value); setInvalid(false); }}
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); save(); }
+                    }}
+                    {...CLAIMS_ESCAPE}
+                    autoFocus
+                    placeholder={t.bare('group.name')}
+                    aria-label={t('group.name')}
+                    aria-invalid={invalid || undefined}
+                    dir="auto"
+                />
+            )}
+            {current && (
+                <button type="button" className="popover-item" onClick={() => onChoose(null)}>
+                    <FolderMinus size={15} aria-hidden="true" />
+                    {t('group.remove')}
+                </button>
+            )}
+        </div>
+    );
+}
+
+/** A user's group: folds, and can be renamed or emptied. */
+function GroupHeader({ name, count, folded, status, phone, focusToggle, onFold, onRename, onUngroup }: {
+    name: string;
+    /** Renamed by keyboard and remounted under its new name: focus its toggle once. */
+    focusToggle: boolean;
+    /** Chats filed under it. */
+    count: number;
+    folded: boolean;
+    /** Shown while folded: work going on inside it. */
+    status: 'running' | 'waiting' | null;
+    phone: boolean;
+    onFold: () => void;
+    onRename: (name: string, draft: string, byKey: boolean) => void;
+    onUngroup: (name: string) => void;
+}) {
+    const t = useT();
+    const [draft, setDraft] = useState<string | null>(null);
+    const [menuOpen, setMenuOpen] = useState(false);
+    const moreRef = useRef<HTMLButtonElement>(null);
+    const toggleRef = useRef<HTMLButtonElement>(null);
+    const settled = useRef(false);
+    const refocus = useRef(false);
+    const editing = draft !== null;
+    const startEdit = () => { settled.current = false; setDraft(name); };
+    const finishEdit = (save: boolean, byKey = false) => {
+        if (draft === null || settled.current) return;
+        settled.current = true;
+        refocus.current = byKey;
+        setDraft(null);
+        if (save) onRename(name, draft, byKey);
+    };
+    useEffect(() => {
+        if (!editing && refocus.current) {
+            refocus.current = false;
+            toggleRef.current?.focus();
+        }
+    }, [editing]);
+    useEffect(() => {
+        if (focusToggle) toggleRef.current?.focus();
+    }, [focusToggle]);
+    const closeMenu = useCallback(() => setMenuOpen(false), []);
+    const keepFocus = (e: React.PointerEvent | React.MouseEvent) => e.preventDefault();
+    const dotLabel = status === 'waiting' ? t('group.needsYou') : status === 'running' ? t('group.working') : null;
+
+    return (
+        <div className={`sb-group-head${editing ? ' is-editing' : ''}`}>
+            {editing ? (
+                <input
+                    className="sb-row-edit sb-group-edit"
+                    value={draft}
+                    maxLength={MAX_GROUP_NAME_CHARS}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onBlur={() => finishEdit(true)}
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); finishEdit(true, true); }
+                        if (e.key === 'Escape') { e.preventDefault(); finishEdit(false, true); }
+                    }}
+                    {...CLAIMS_ESCAPE}
+                    autoFocus
+                    onFocus={(e) => e.currentTarget.select()}
+                    aria-label={t('group.renameAria', { name })}
+                    dir="auto"
+                />
+            ) : (
+                <h2 className="sb-group-label sb-group-title">
+                    <button
+                        ref={toggleRef}
+                        type="button"
+                        className="sb-group-toggle"
+                        aria-expanded={!folded}
+                        onClick={onFold}
+                        onDoubleClick={startEdit}
+                    >
+                        <ChevronDown size={13} className="sb-group-chevron" aria-hidden="true" />
+                        <bdi dir="auto" className="sb-group-name">{name}</bdi>
+                        <span className="sb-group-count">
+                            <span aria-hidden="true">{count}</span>
+                            <span className="sb-sr-only">{t.plural('group.count', count)}</span>
+                        </span>
+                        {folded && status && dotLabel && (
+                            <span className={`sb-dot is-${status}`} role="img" aria-label={dotLabel} title={dotLabel} />
+                        )}
+                    </button>
+                </h2>
+            )}
+            {phone && editing && (
+                <>
+                    <button type="button" className="sb-row-edit-btn is-save" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => finishEdit(true)} aria-label={t('row.saveName')}>
+                        <Check size={18} aria-hidden="true" />
+                    </button>
+                    <button type="button" className="sb-row-edit-btn" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => finishEdit(false)} aria-label={t('row.cancelRename')}>
+                        <X size={18} aria-hidden="true" />
+                    </button>
+                </>
+            )}
+            {!editing && (phone ? (
+                <>
+                    <button
+                        ref={moreRef}
+                        type="button"
+                        className="sb-row-more"
+                        onClick={() => setMenuOpen((o) => !o)}
+                        aria-haspopup="dialog"
+                        aria-expanded={menuOpen}
+                        aria-label={t('group.moreActions', { name })}
+                    >
+                        <MoreHorizontal size={18} aria-hidden="true" />
+                    </button>
+                    <Popover open={menuOpen} onClose={closeMenu} anchor={moreRef} label={t('group.actions')} placement="below" align="end">
+                        <div className="sb-row-menu">
+                            <button type="button" className="popover-item" onClick={() => { closeMenu(); startEdit(); }}>
+                                <Pencil size={15} aria-hidden="true" />
+                                {t('group.rename')}
+                            </button>
+                            <button type="button" className="popover-item" onClick={() => { closeMenu(); onUngroup(name); }}>
+                                <FolderMinus size={15} aria-hidden="true" />
+                                {t('group.ungroup')}
+                            </button>
+                        </div>
+                    </Popover>
+                </>
+            ) : (
+                <span className="sb-row-actions sb-group-actions">
+                    <button type="button" className="sb-row-rename" onClick={startEdit} aria-label={t('group.renameAria', { name })} title={t('group.rename')}>
+                        <Pencil size={13} />
+                    </button>
+                    <button type="button" className="sb-row-rename" onClick={() => onUngroup(name)} aria-label={t('group.ungroupAria', { name })} title={t('group.ungroup')}>
+                        <FolderMinus size={13} />
+                    </button>
+                </span>
+            ))}
+        </div>
+    );
+}
+
+function SessionRow({ session, active, phone, moved, focusPin, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onStop, onMoveToGroup, groups = [], nested = false, origin = null, rowId, kbdActive, titleMatch, snippet }: {
     session: Session;
+    /** Group names a chat can move to; with `onMoveToGroup`, set only on a top-level chat. */
+    groups?: string[];
+    onMoveToGroup?: (id: string, group: string | null) => void;
     /** Shown indented under its parent. */
     nested?: boolean;
     /** The parent's title, for a child listed away from it. */
@@ -115,6 +339,13 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
     const [menuOpen, setMenuOpen] = useState(false);
     const moreRef = useRef<HTMLButtonElement>(null);
     const closeMenu = useCallback(() => { setMenuOpen(false); setConfirm(false); }, []);
+    const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+    const groupRef = useRef<HTMLButtonElement>(null);
+    const closeGroupMenu = useCallback(() => setGroupMenuOpen(false), []);
+    const chooseGroup = (group: string | null) => {
+        setGroupMenuOpen(false);
+        if (group !== chatGroup(session)) onMoveToGroup?.(session.id, group);
+    };
     const [draft, setDraft] = useState<string | null>(null);
     const editing = draft !== null;
     const settled = useRef(false);
@@ -164,11 +395,26 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
     const shownTitle = shownChatTitle(t, session);
     const pinnable = !isChildSession(session);
     const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
+    // A turn that ended while the row was on screen, in a chat the user isn't reading.
+    // A first turn reads as no status between running and done, so "ran" outlives that gap.
+    const ran = useRef(status === 'running');
+    const reading = useRef(active);
+    reading.current = active;
+    const [finished, setFinished] = useState(false);
+    useEffect(() => {
+        if (status === null) return;
+        const ended = status === 'done' || status === 'failed';
+        setFinished(ended && ran.current && !reading.current);
+        ran.current = status === 'running';
+    }, [status]);
+    useEffect(() => {
+        if (active) setFinished(false);
+    }, [active]);
 
     return (
         <li
             ref={rowRef}
-            className={`sb-row${nested ? ' is-child' : ''}${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}`}
+            className={`sb-row${nested ? ' is-child' : ''}${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${status === 'running' ? ' is-running' : ''}${finished ? ' is-finished' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}`}
             data-status={dot ?? undefined}
         >
             {editing ? (
@@ -254,9 +500,9 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                         ref={moreRef}
                         type="button"
                         className="sb-row-more"
-                        onClick={() => (menuOpen ? closeMenu() : setMenuOpen(true))}
+                        onClick={() => (menuOpen || groupMenuOpen ? (closeMenu(), closeGroupMenu()) : setMenuOpen(true))}
                         aria-haspopup="dialog"
-                        aria-expanded={menuOpen}
+                        aria-expanded={menuOpen || groupMenuOpen}
                         aria-label={t('row.moreActions', { title: shownTitle })}
                     >
                         <MoreHorizontal size={18} aria-hidden="true" />
@@ -271,6 +517,12 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                                 <button type="button" className="popover-item" onClick={() => { closeMenu(); onStop(session.id); }}>
                                     <Square size={15} aria-hidden="true" />
                                     {t('row.stop')}
+                                </button>
+                            )}
+                            {onMoveToGroup && (
+                                <button type="button" className="popover-item" onClick={() => { closeMenu(); setGroupMenuOpen(true); }}>
+                                    <FolderInput size={15} aria-hidden="true" />
+                                    {t('group.moveTo')}
                                 </button>
                             )}
                             {pinnable && (
@@ -317,6 +569,20 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                             <Square size={12} />
                         </button>
                     )}
+                    {!editing && onMoveToGroup && (
+                        <button
+                            ref={groupRef}
+                            type="button"
+                            className="sb-row-move"
+                            onClick={() => setGroupMenuOpen((o) => !o)}
+                            aria-haspopup="dialog"
+                            aria-expanded={groupMenuOpen}
+                            aria-label={t('group.moveToAria', { title: shownTitle })}
+                            title={t('group.moveTo')}
+                        >
+                            <FolderInput size={13} />
+                        </button>
+                    )}
                     {pinnable && (
                         <button
                             ref={pinRef}
@@ -350,6 +616,11 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                             : <Trash2 size={13} />}
                     </button>
                 </span>
+            )}
+            {onMoveToGroup && (
+                <Popover open={groupMenuOpen} onClose={closeGroupMenu} anchor={phone ? moreRef : groupRef} label={t('group.moveTo')} placement="below" align="end">
+                    <GroupMenu groups={groups} current={chatGroup(session)} onChoose={chooseGroup} />
+                </Popover>
             )}
         </li>
     );
@@ -392,6 +663,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const [deleteError, setDeleteError] = useState<string | null>(null);
     const [rowError, setRowError] = useState<string | null>(null);
     const [showAutomated, setShowAutomated] = useState(readShowAutomated);
+    const [foldedGroups, setFoldedGroups] = useState(readFoldedGroups);
+    const [allChildrenOf, setAllChildrenOf] = useState<ReadonlySet<string>>(() => new Set());
     const phone = useMediaQuery('(max-width: 768px)');
     const searchRef = useRef<HTMLInputElement>(null);
     // What had focus before search took it, so Esc can give it back.
@@ -459,6 +732,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         return groupSessionsForList(list, live, { showAutomated, nest: !q, now: today });
     }, [sessions, q, contentHits, live, showAutomated, today]);
     const byId = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
+    const allGroups = useMemo(() => groupNames(sessions), [sessions]);
     const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
     const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
 
@@ -541,6 +815,63 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         }
     }, [updateSessionInList]);
 
+    const putFolded = useCallback((next: Set<string>) => {
+        setFoldedGroups(next);
+        saveFoldedGroups(next);
+    }, []);
+
+    const toggleFold = useCallback((name: string) => {
+        const next = new Set(foldedGroups);
+        if (!next.delete(name)) next.add(name);
+        putFolded(next);
+    }, [foldedGroups, putFolded]);
+
+    const moveToGroup = useCallback(async (id: string, group: string | null) => {
+        setRowError(null);
+        try {
+            const updated = await api.setSessionGroup(id, group);
+            updateSessionInList(id, { group: updated.group ?? null });
+            setMovedId(id);
+        } catch (err) {
+            log.chat.error(`Could not move chat ${id} to group ${group}`, err);
+            setRowError(t('group.moveFailed', { error: err instanceof Error ? err.message : String(err) }));
+        }
+    }, [t, updateSessionInList]);
+
+    /** Rename every chat in `name`'s group; null takes them all out of it. */
+    const regroup = useCallback(async (name: string, to: string | null) => {
+        const members = useChatStore.getState().sessions.filter((x) => chatGroup(x) === name).map((x) => x.id);
+        setRowError(null);
+        for (const id of members) updateSessionInList(id, { group: to });
+        const before = foldedGroups;
+        if (before.has(name)) {
+            const next = new Set(before);
+            next.delete(name);
+            if (to) next.add(to);
+            putFolded(next);
+        }
+        try {
+            await api.renameSessionGroup(name, to);
+        } catch (err) {
+            log.chat.error(`Could not ${to === null ? 'ungroup' : 'rename'} group ${name}`, err);
+            for (const id of members) updateSessionInList(id, { group: name });
+            if (before.has(name)) putFolded(new Set(before));
+            const error = err instanceof Error ? err.message : String(err);
+            setRowError(t(to === null ? 'group.ungroupFailed' : 'group.renameFailed', { error }));
+        }
+    }, [foldedGroups, putFolded, t, updateSessionInList]);
+
+    const [groupFocus, setGroupFocus] = useState<string | null>(null);
+    useEffect(() => {
+        if (groupFocus) setGroupFocus(null);
+    }, [groupFocus]);
+    const renameGroup = useCallback((name: string, draft: string, byKey: boolean) => {
+        const to = cleanGroupName(draft);
+        if (!to || to === name) return;
+        if (byKey) setGroupFocus(to);
+        void regroup(name, to);
+    }, [regroup]);
+
     const stop = useCallback(async (id: string) => {
         setRowError(null);
         try {
@@ -612,6 +943,44 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const collapse = useCallback(() => setSidebarCollapsed(true), [setSidebarCollapsed]);
     const pane = useSidebarWidth(collapse);
     const resizable = !phone && !isCollapsed;
+
+    const renderRow = (s: Session, g: ListGroup, nested: boolean) => {
+        const status = sessionRowStatus(s, live);
+        const parent = !nested && g.label === 'Needs you' ? listedParent(s, byId) : undefined;
+        const canStop = status === 'running' || status === 'queued' || status === 'waiting';
+        return (
+            <SessionRow
+                key={s.id}
+                session={s}
+                nested={nested}
+                origin={parent ? shownChatTitle(t, parent) : null}
+                onStop={isChildSession(s) && canStop ? (id) => void stop(id) : undefined}
+                groups={allGroups}
+                onMoveToGroup={isChildSession(s) ? undefined : (id, group) => void moveToGroup(id, group)}
+                // Memory replaces the chat on screen, so its row is the one selected.
+                active={s.id === currentSessionId && !showMemory}
+                phone={phone}
+                moved={s.id === movedId}
+                focusPin={s.id === pinFocusId}
+                status={status}
+                queuePlace={queuedSessionIds.indexOf(s.id) + 1}
+                unsent={messageQueues[s.id]?.length ?? 0}
+                failed={messageQueues[s.id]?.filter((m) => m.state === 'failed').length ?? 0}
+                onSelect={select}
+                onDelete={remove}
+                onPin={(id, pinned, follow, byKeyboard) => {
+                    if (follow) setMovedId(id);
+                    if (byKeyboard) setPinFocusId(id);
+                    void pin(id, pinned);
+                }}
+                onRename={(id, title) => void rename(id, title)}
+                rowId={q ? resultRowId(s.id) : undefined}
+                kbdActive={picked?.id === s.id}
+                titleMatch={q ? splitMatch(s.title, q) : null}
+                snippet={contentHits.get(s.id)?.field === 'message' ? contentHits.get(s.id)!.snippet : null}
+            />
+        );
+    };
 
     const nav = [
         { key: 'memory', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
@@ -701,49 +1070,62 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     {groups.length === 0 && (
                         <p className="sb-empty">{q ? (pending ? t('sidebar.searching') : t('sidebar.noMatch')) : t('sidebar.empty')}</p>
                     )}
-                    {groups.map((g) => (
-                        <section key={g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}`}>
-                            <h2 className="sb-group-label">{t(GROUP_LABEL[g.label])}</h2>
-                            <ul>
-                                {g.sessions.map((s) => {
-                                    const status = sessionRowStatus(s, live);
-                                    const nested = g.nested.has(s.id);
-                                    const parent = !nested && g.label === 'Needs you' ? listedParent(s, byId) : undefined;
-                                    const canStop = status === 'running' || status === 'queued' || status === 'waiting';
-                                    return (
-                                        <SessionRow
-                                            key={s.id}
-                                            session={s}
-                                            nested={nested}
-                                            origin={parent ? shownChatTitle(t, parent) : null}
-                                            onStop={isChildSession(s) && canStop ? (id) => void stop(id) : undefined}
-                                            // Memory replaces the chat on screen, so its row is the one selected.
-                                            active={s.id === currentSessionId && !showMemory}
-                                            phone={phone}
-                                            moved={s.id === movedId}
-                                            focusPin={s.id === pinFocusId}
-                                            status={status}
-                                            queuePlace={queuedSessionIds.indexOf(s.id) + 1}
-                                            unsent={messageQueues[s.id]?.length ?? 0}
-                                            failed={messageQueues[s.id]?.filter((m) => m.state === 'failed').length ?? 0}
-                                            onSelect={select}
-                                            onDelete={remove}
-                                            onPin={(id, pinned, follow, byKeyboard) => {
-                                                if (follow) setMovedId(id);
-                                                if (byKeyboard) setPinFocusId(id);
-                                                void pin(id, pinned);
-                                            }}
-                                            onRename={(id, title) => void rename(id, title)}
-                                            rowId={q ? resultRowId(s.id) : undefined}
-                                            kbdActive={picked?.id === s.id}
-                                            titleMatch={q ? splitMatch(s.title, q) : null}
-                                            snippet={contentHits.get(s.id)?.field === 'message' ? contentHits.get(s.id)!.snippet : null}
-                                        />
-                                    );
-                                })}
-                            </ul>
-                        </section>
-                    ))}
+                    {groups.map((g) => {
+                        const top = g.sessions.filter((s) => !g.nested.has(s.id));
+                        const named = g.label === 'Group' && g.name ? g.name : null;
+                        const folded = !!named && foldedGroups.has(named);
+                        const statuses = g.sessions.map((s) => sessionRowStatus(s, live));
+                        const working = statuses.includes('waiting') ? 'waiting'
+                            : statuses.some((st) => st === 'running' || st === 'queued') ? 'running' : null;
+                        return (
+                            <section key={named ? `group:${named}` : g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}${named ? ' is-named' : ''}${folded ? ' is-folded' : ''}`}>
+                                {named ? (
+                                    <GroupHeader
+                                        name={named}
+                                        count={top.length}
+                                        folded={folded}
+                                        status={working}
+                                        phone={phone}
+                                        focusToggle={groupFocus === named}
+                                        onFold={() => toggleFold(named)}
+                                        onRename={renameGroup}
+                                        onUngroup={(name) => void regroup(name, null)}
+                                    />
+                                ) : (
+                                    <h2 className="sb-group-label">{t(GROUP_LABEL[g.label as keyof typeof GROUP_LABEL])}</h2>
+                                )}
+                                {!folded && (
+                                    <ul>
+                                        {top.flatMap((s) => {
+                                            const kids = g.children.get(s.id) ?? [];
+                                            const all = allChildrenOf.has(s.id);
+                                            const shown = all ? kids : childrenToShow(kids, live, currentSessionId);
+                                            const rows = [renderRow(s, g, false), ...shown.map((k) => renderRow(k, g, true))];
+                                            if (kids.length > SHOWN_CHILDREN) {
+                                                rows.push(
+                                                    <li key={`${s.id}:more`} className="sb-row is-child sb-row-more-kids">
+                                                        <button
+                                                            type="button"
+                                                            className="sb-row-main sb-more-kids"
+                                                            aria-expanded={all}
+                                                            onClick={() => setAllChildrenOf((was) => {
+                                                                const next = new Set(was);
+                                                                if (!next.delete(s.id)) next.add(s.id);
+                                                                return next;
+                                                            })}
+                                                        >
+                                                            {all ? t('group.showFewer') : t.plural('group.showMore', kids.length - shown.length)}
+                                                        </button>
+                                                    </li>,
+                                                );
+                                            }
+                                            return rows;
+                                        })}
+                                    </ul>
+                                )}
+                            </section>
+                        );
+                    })}
                     {hiddenCount > 0 && (
                         <button
                             type="button"

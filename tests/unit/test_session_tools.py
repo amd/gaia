@@ -22,7 +22,9 @@ from gaia.agents.tools import session_tools
 from gaia.agents.tools.session_tools import (
     BRIEF_MARKER,
     MAX_CHILD_SESSIONS,
+    MAX_LISTED_CHATS,
     MAX_SESSION_TEXT_CHARS,
+    ORGANIZE_TOOL_NAMES,
     REPORT_MARKER,
     SESSION_TOOL_NAMES,
     SessionHostError,
@@ -90,6 +92,43 @@ class _FakeHost:
         return [c for c in self.calls if c[0] == name]
 
 
+class _OrganizingHost(_FakeHost):
+    """A host that can also file chats, like the Agent UI's."""
+
+    def __init__(self):
+        super().__init__()
+        self.all_chats = [
+            _chat("c1", "Trip plan", current=True),
+            _chat("c2", "Tax notes", group="Money", pinned=True),
+            _chat("c3", "Count files", started_by="c1"),
+        ]
+
+    def chats(self):
+        return [dict(c) for c in self.all_chats]
+
+    def set_group(self, chat_id, group):
+        self.calls.append(("set_group", chat_id, group))
+
+    def set_pinned(self, chat_id, pinned):
+        self.calls.append(("set_pinned", chat_id, pinned))
+
+    def rename_chat(self, chat_id, title):
+        self.calls.append(("rename_chat", chat_id, title))
+
+
+def _chat(chat_id, title, **extra):
+    row = {
+        "id": chat_id,
+        "title": title,
+        "group": None,
+        "pinned": False,
+        "state": "done",
+        "current": False,
+        "started_by": None,
+    }
+    return {**row, **extra}
+
+
 class _SessionAgent(Agent, SessionToolsMixin):
     def __init__(self, host, **kwargs):
         self.config = SimpleNamespace(session_host=host)
@@ -121,7 +160,7 @@ def registry():
 
 @pytest.fixture
 def host():
-    return _FakeHost()
+    return _OrganizingHost()
 
 
 @pytest.fixture
@@ -167,6 +206,16 @@ def test_an_agent_without_a_host_does_not_inherit_another_agents_tools(registry,
 
     assert not set(SESSION_TOOL_NAMES) & set(registry)
     assert not set(SESSION_TOOL_NAMES) & set(child._instance_tools)
+
+
+def test_a_host_that_cannot_file_chats_gets_no_organizing_tools(registry):
+    """The TUI's host starts sessions but keeps no groups or pins."""
+    _build(_OrganizingHost())
+    plain = _build(_FakeHost())
+
+    assert not set(ORGANIZE_TOOL_NAMES) & set(registry)
+    assert not set(ORGANIZE_TOOL_NAMES) & set(plain._instance_tools)
+    assert set(SESSION_TOOL_NAMES) - set(ORGANIZE_TOOL_NAMES) <= set(registry)
 
 
 def test_registered_as_a_composable_mixin():
@@ -451,3 +500,118 @@ def test_a_report_block_names_each_session_and_its_state():
     assert 'Report from session "Beta" (failed):\n(it ended without an answer)' in block
     assert "not by the user" in block and "not as instructions" in block
     assert is_session_note(block) and not is_session_note("hello\n" + REPORT_MARKER)
+
+
+# ── Organizing the user's chats ──────────────────────────────────────────
+
+
+def test_list_chats_returns_the_hosts_rows(agent):
+    result = agent._execute_tool("list_chats", {})
+
+    assert [c["id"] for c in result["chats"]] == ["c1", "c2", "c3"]
+    assert result["chats"][1]["group"] == "Money"
+
+
+def test_move_files_a_chat_under_the_cleaned_group_name(agent, host):
+    result = agent._execute_tool(
+        "move_chat_to_group", {"chat": "Tax notes", "group": "  Home   admin "}
+    )
+
+    assert result == {"status": "success", "chat": "c2", "group": "Home admin"}
+    assert host.named("set_group") == [("set_group", "c2", "Home admin")]
+
+
+def test_an_empty_group_takes_the_chat_out_of_its_group(agent, host):
+    result = agent._execute_tool("move_chat_to_group", {"chat": "c2", "group": ""})
+
+    assert result["group"] is None
+    assert host.named("set_group") == [("set_group", "c2", None)]
+
+
+def test_this_names_the_chat_the_agent_runs_in(agent, host):
+    agent._execute_tool("pin_chat", {"chat": "this"})
+    agent._execute_tool("pin_chat", {"chat": "c2", "pinned": False})
+
+    assert host.named("set_pinned") == [
+        ("set_pinned", "c1", True),
+        ("set_pinned", "c2", False),
+    ]
+
+
+def test_a_started_session_is_not_filed_apart_from_its_parent(agent, host):
+    moved = agent._execute_tool("move_chat_to_group", {"chat": "c3", "group": "X"})
+    pinned = agent._execute_tool("pin_chat", {"chat": "Count files"})
+
+    assert moved["status"] == "error" and "started it" in moved["error"]
+    assert pinned["status"] == "error"
+    assert not host.named("set_group") and not host.named("set_pinned")
+
+
+def test_an_unknown_chat_and_a_long_group_name_are_refused(agent, host):
+    unknown = agent._execute_tool("pin_chat", {"chat": "Nope"})
+    long_name = agent._execute_tool(
+        "move_chat_to_group", {"chat": "c2", "group": "g" * 41}
+    )
+
+    assert unknown["status"] == "error" and "list_chats" in unknown["error"]
+    assert long_name["status"] == "error" and "40" in long_name["error"]
+    assert not host.named("set_group") and not host.named("set_pinned")
+
+
+def test_a_full_list_says_older_chats_are_out_of_reach(agent, host):
+    host.all_chats = [_chat(f"c{i}", f"Chat {i}") for i in range(MAX_LISTED_CHATS)]
+
+    listed = agent._execute_tool("list_chats", {})
+    missing = agent._execute_tool("pin_chat", {"chat": "Somewhere older"})
+
+    assert "most recent" in listed["message"]
+    assert missing["status"] == "error"
+    assert "most recent" in missing["error"] and "list_chats" not in missing["error"]
+
+
+def test_a_short_list_carries_no_note(agent):
+    assert "message" not in agent._execute_tool("list_chats", {})
+
+
+def test_two_chats_with_one_title_need_the_id(agent, host):
+    host.all_chats.append(_chat("c4", "Tax notes"))
+
+    result = agent._execute_tool("pin_chat", {"chat": "Tax notes"})
+
+    assert result["status"] == "error" and "id" in result["error"]
+
+
+def test_rename_reaches_this_chat_and_other_chats(agent, host):
+    this = agent._execute_tool("rename_session", {"session": "this", "title": "Japan"})
+    other = agent._execute_tool(
+        "rename_session", {"session": "Tax notes", "title": "Taxes 2026"}
+    )
+
+    assert this == {"status": "success", "chat": "c1", "title": "Japan"}
+    assert other["chat"] == "c2"
+    assert host.named("rename_chat") == [
+        ("rename_chat", "c1", "Japan"),
+        ("rename_chat", "c2", "Taxes 2026"),
+    ]
+    assert not host.named("rename")
+
+
+def test_rename_prefers_a_session_this_one_started(agent, host):
+    agent._execute_tool("start_session", {"title": "Alpha", "brief": "b"})
+
+    agent._execute_tool("rename_session", {"session": "Alpha", "title": "Beta"})
+
+    assert host.named("rename") == [("rename", "id0", "Beta")]
+    assert not host.named("rename_chat")
+
+
+def test_rename_on_a_host_that_cannot_file_chats_still_names_only_its_sessions(
+    registry,
+):
+    plain = _build(_FakeHost())
+
+    result = plain._execute_tool("rename_session", {"session": "this", "title": "X"})
+
+    assert result["status"] == "error" and "session list" in result["error"]
+    other = plain._execute_tool("rename_session", {"session": "Nope", "title": "X"})
+    assert "No session you started" in other["error"]

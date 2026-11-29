@@ -50,6 +50,8 @@ export interface Session {
     parent_session_id?: string | null;
     /** This chat has a report its parent hasn't read yet. */
     report_pending?: boolean;
+    /** The user's group the chat is filed under in the list; null for none. */
+    group?: string | null;
 }
 
 export type SessionKind = 'chat' | 'eval' | 'scheduled';

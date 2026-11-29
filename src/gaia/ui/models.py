@@ -544,6 +544,8 @@ class SessionResponse(BaseModel):
     inference_description: Optional[str] = None
     # The chat list as a queue (#5221).
     pinned: bool = False
+    # The group the chat is filed under in the chat list; None for none.
+    group: Optional[str] = None
     # A turn finished since the user last opened the chat.
     unread: bool = False
     # How the last turn ended: "done", "failed" or "stopped"; None before any.
@@ -584,6 +586,23 @@ class ChildSessionResponse(BaseModel):
 
 class ChildSessionListResponse(BaseModel):
     sessions: List[ChildSessionResponse]
+
+
+class SessionGroupRequest(BaseModel):
+    """File a chat under a group; an empty or missing name takes it out."""
+
+    group: Optional[str] = None
+
+
+class RenameSessionGroupRequest(BaseModel):
+    """Rename a group; an empty or missing ``new_name`` empties it."""
+
+    name: str
+    new_name: Optional[str] = None
+
+
+class RenameSessionGroupResponse(BaseModel):
+    changed: int
 
 
 class SessionPinRequest(BaseModel):

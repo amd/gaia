@@ -79,6 +79,63 @@ describe('Child sessions in the sidebar', () => {
         expect(rowOf('Check quoted-field tests')).toHaveAttribute('data-status', 'failed');
     });
 
+    it('marks only a working chat as running, and one that just ended as finished', () => {
+        render(<Sidebar onNewChat={vi.fn()} />);
+        expect(rowOf('Compare CSV parsers')).toHaveClass('is-running');
+        expect(rowOf('Parsers')).not.toHaveClass('is-running');
+        // Failed before the list was opened: nothing just happened.
+        expect(rowOf('Check quoted-field tests')).not.toHaveClass('is-finished');
+
+        act(() => useChatStore.setState((st) => ({
+            runningSessionIds: [],
+            sessions: st.sessions.map((x) => (x.id === 'k1' ? { ...x, last_run_status: 'done', unread: true } : x)),
+        })));
+        expect(rowOf('Compare CSV parsers')).not.toHaveClass('is-running');
+        expect(rowOf('Compare CSV parsers')).toHaveClass('is-finished');
+
+        act(() => useChatStore.setState({ runningSessionIds: ['k1'] }));
+        expect(rowOf('Compare CSV parsers')).not.toHaveClass('is-finished');
+    });
+
+    it('marks a first turn as finished though it has no status for a moment', () => {
+        render(<Sidebar onNewChat={vi.fn()} />);
+        act(() => useChatStore.setState({ runningSessionIds: [] }));
+        expect(rowOf('Compare CSV parsers')).not.toHaveAttribute('data-status');
+        expect(rowOf('Compare CSV parsers')).not.toHaveClass('is-finished');
+
+        act(() => useChatStore.setState((st) => ({
+            sessions: st.sessions.map((x) => (x.id === 'k1' ? { ...x, last_run_status: 'done', unread: true } : x)),
+        })));
+        expect(rowOf('Compare CSV parsers')).toHaveClass('is-finished');
+    });
+
+    it('does not mark the chat being read as finished', () => {
+        useChatStore.setState({ currentSessionId: 'k1' });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        act(() => useChatStore.setState((st) => ({
+            runningSessionIds: [],
+            sessions: st.sessions.map((x) => (x.id === 'k1' ? { ...x, last_run_status: 'done' } : x)),
+        })));
+        expect(rowOf('Compare CSV parsers')).not.toHaveClass('is-finished');
+
+        // Leaving that chat afterwards doesn't light the row it was read in.
+        act(() => useChatStore.setState({ currentSessionId: 'o' }));
+        expect(rowOf('Compare CSV parsers')).not.toHaveClass('is-finished');
+    });
+
+    it('drops the finished mark once the chat is opened', () => {
+        mockedApi.markSessionRead.mockResolvedValue({} as never);
+        render(<Sidebar onNewChat={vi.fn()} />);
+        act(() => useChatStore.setState((st) => ({
+            runningSessionIds: [],
+            sessions: st.sessions.map((x) => (x.id === 'k1' ? { ...x, last_run_status: 'done', unread: true } : x)),
+        })));
+        expect(rowOf('Compare CSV parsers')).toHaveClass('is-finished');
+        act(() => useChatStore.setState({ currentSessionId: 'k1' }));
+        act(() => useChatStore.setState({ currentSessionId: 'o' }));
+        expect(rowOf('Compare CSV parsers')).not.toHaveClass('is-finished');
+    });
+
     it('offers Stop only while a child runs, and stops that child', async () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         expect(screen.queryByRole('button', { name: 'Stop Check quoted-field tests' })).not.toBeInTheDocument();

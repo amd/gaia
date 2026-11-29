@@ -449,6 +449,126 @@
     color: var(--accent-yellow);
 }
 
+/* ── The user's groups ── */
+.sb-group-head {
+    position: relative;
+    display: flex;
+    align-items: center;
+    border-radius: var(--radius-md);
+}
+
+.sb-group-head:hover,
+.sb-group-head:focus-within {
+    background: var(--bg-hover);
+}
+
+.sb-group-head:hover .sb-row-actions,
+.sb-group-head:focus-within .sb-row-actions {
+    position: static;
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.sb-group-head:hover .sb-row-rename,
+.sb-group-head:focus-within .sb-row-rename {
+    opacity: 1;
+}
+
+.sb-group-title {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+}
+
+.sb-group-toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    min-height: 28px;
+    padding: 6px 8px 4px;
+    border-radius: var(--radius-md);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+}
+
+.sb-group-toggle:hover {
+    color: var(--text-primary);
+}
+
+.sb-group-chevron {
+    flex-shrink: 0;
+    transition: transform var(--duration) var(--ease);
+}
+
+.sb-group-toggle[aria-expanded="false"] .sb-group-chevron {
+    transform: rotate(-90deg);
+}
+
+.sb-group-toggle[aria-expanded="false"]:dir(rtl) .sb-group-chevron {
+    transform: rotate(90deg);
+}
+
+/* User text: cut at its own end, whichever script it is in. */
+.sb-group-name {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+
+.sb-group-count {
+    position: relative;
+    flex-shrink: 0;
+    margin-inline-start: 2px;
+    font-weight: 400;
+}
+
+.sb-group-toggle .sb-dot {
+    margin-inline-start: 4px;
+}
+
+.sb-group-edit {
+    min-height: 28px;
+    margin-block: 2px;
+    font-size: 12.5px;
+}
+
+.sb-group-menu .sb-group-new {
+    width: calc(100% - 6px);
+    margin-block: 2px;
+}
+
+.sb-group-menu-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.sb-group-menu .popover-item[aria-current="true"] {
+    font-weight: 500;
+}
+
+/* "Show more" under a parent with many started chats. */
+.sb-more-kids {
+    flex-wrap: wrap;
+    color: var(--text-muted);
+    font-size: 12.5px;
+}
+
+.sb-more-kids:hover {
+    color: var(--text-primary);
+}
+
+@media (max-width: 768px) {
+    .sb-group-toggle,
+    .sb-more-kids {
+        min-height: 44px;
+    }
+}
+
 .sb-filter {
     display: block;
     width: 100%;
@@ -466,6 +586,7 @@
 }
 
 .sb-row-rename,
+.sb-row-move,
 .sb-row-stop,
 .sb-row-pin,
 .sb-row-delete {
@@ -482,13 +603,16 @@
 }
 
 .sb-row-rename,
+.sb-row-move,
 .sb-row-stop,
 .sb-row-pin {
     margin-inline-end: 0;
 }
 
 .sb-row:hover .sb-row-rename,
+.sb-row:hover .sb-row-move,
 .sb-row:focus-within .sb-row-rename,
+.sb-row:focus-within .sb-row-move,
 .sb-row:hover .sb-row-stop,
 .sb-row:focus-within .sb-row-stop,
 .sb-row:hover .sb-row-pin,
@@ -500,6 +624,7 @@
 }
 
 .sb-row-rename:hover,
+.sb-row-move:hover,
 .sb-row-stop:hover,
 .sb-row-pin:hover {
     color: var(--text-primary);

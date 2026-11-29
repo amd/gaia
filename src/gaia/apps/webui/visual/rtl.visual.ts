@@ -12,7 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, withSettingsPanes, withoutFlagship, withAgentPrograms, withChildSessions, CHILD_TITLES, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, withSettingsPanes, withoutFlagship, withAgentPrograms, withChildSessions, CHILD_TITLES, withChatGroups, CHAT_GROUPS, withManyChildSessions, MANY_CHILD_TITLES, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
@@ -7888,6 +7888,19 @@ for (const locale of ['ar', 'en']) {
         });
         expect(long).toEqual({ direction: 'ltr', firstShown: true });
 
+        // Only the working chat's title sweeps. Every title still fades where it is cut.
+        const sweep = (row: typeof parent) => row.locator('.sb-row-title').evaluate((el) => {
+            const style = getComputedStyle(el);
+            return { sweeps: style.animationName.includes('statusShimmer'), fades: /fade-cut-inline|sbTitleFade/.test(style.animationName) };
+        });
+        expect(await sweep(children.nth(0)), 'nothing sweeps with reduced motion').toEqual({ sweeps: false, fades: true });
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        expect(await sweep(children.nth(0))).toEqual({ sweeps: true, fades: true });
+        expect(await children.nth(0).locator('.sb-row-title').evaluate((el) => getComputedStyle(el).maskImage)).toContain('gradient');
+        for (const still of [parent, children.nth(1), children.nth(2)]) expect(await sweep(still)).toEqual({ sweeps: false, fades: true });
+        await shot(page, `child-sessions-sweep-${locale}`);
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+
         // Stop sits with the row's other actions, and a child has no pin.
         const running = children.nth(0);
         await running.hover();
@@ -7951,6 +7964,120 @@ for (const locale of ['ar', 'en']) {
         await shot(page, `parent-session-report-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.msg-session-note-label')).toEqual([]);
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`the user's groups list under their names, one folded with a chat running inside (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withChatGroups);
+        const named = page.locator('.sb-group.is-named');
+        await expect(named).toHaveCount(2);
+        const latin = named.filter({ has: page.locator('.sb-group-name', { hasText: CHAT_GROUPS.latin }) });
+        const arabic = named.filter({ has: page.locator('.sb-group-name', { hasText: CHAT_GROUPS.arabic }) });
+        await expect(latin.locator('.sb-group-toggle')).toHaveAttribute('aria-expanded', 'true');
+        await expect(latin.locator('.sb-row')).toHaveCount(2);
+        await expect(arabic.locator('.sb-group-toggle')).toHaveAttribute('aria-expanded', 'false');
+        await expect(arabic.locator('.sb-row')).toHaveCount(0);
+
+        // Groups sit between Pinned and the recency groups.
+        const labels = await page.locator('.sb-list .sb-group').evaluateAll((els) => els.map((el) => (el.classList.contains('is-named') ? 'group' : 'recency')));
+        expect(labels.slice(0, 2)).toEqual(['group', 'group']);
+        expect(labels.slice(2).every((l) => l === 'recency')).toBe(true);
+
+        // A folded group still shows that work is going on inside it, inside its header.
+        const head = arabic.locator('.sb-group-head');
+        const dot = head.locator('.sb-dot.is-running');
+        await expect(dot).toBeVisible();
+        await expect(dot).toHaveAttribute('aria-label', locale === 'ar' ? /تعمل/ : 'A chat in this group is working');
+        const h = (await head.boundingBox())!;
+        const d = (await dot.boundingBox())!;
+        expect(d.x >= h.x - 1 && d.x + d.width <= h.x + h.width + 1, 'the dot sits inside its header').toBe(true);
+        await expect(latin.locator('.sb-group-head .sb-dot'), 'an open group shows its rows instead').toHaveCount(0);
+
+        // The folded chevron points at the reading direction's end.
+        const turn = await arabic.locator('.sb-group-chevron').evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).b);
+        expect(locale === 'ar' ? turn > 0.5 : turn < -0.5).toBe(true);
+
+        // Names are user text: their own direction, never cut when short.
+        for (const g of [latin, arabic]) {
+            const name = g.locator('.sb-group-name');
+            await expect(name).toHaveAttribute('dir', 'auto');
+            expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        }
+        expect(await arabic.locator('.sb-group-name').evaluate((el) => getComputedStyle(el).direction)).toBe('rtl');
+        expect(await latin.locator('.sb-group-name').evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
+
+        // Rename and Ungroup show on hover, inside the header, beside a name that still fits.
+        await latin.locator('.sb-group-head').hover();
+        const actions = latin.locator('.sb-group-actions button');
+        await expect(actions).toHaveCount(2);
+        const lh = (await latin.locator('.sb-group-head').boundingBox())!;
+        for (const box of await actions.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect))) {
+            expect(box.width).toBeGreaterThan(0);
+            expect(box.x >= lh.x - 1 && box.x + box.width <= lh.x + lh.width + 1, 'an action sits inside the header').toBe(true);
+        }
+        expect(await latin.locator('.sb-group-name').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await shot(page, `chat-groups-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-list', '.sb-row-title, bdi')).toEqual([]);
+    });
+
+    test(`Move to group opens a menu of groups inside the window (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withChatGroups);
+        const row = page.locator('.sb-group.is-named .sb-row').filter({ hasText: 'Draft volunteer email' });
+        await row.hover();
+        await row.locator('.sb-row-move').click();
+        const menu = page.locator('.popover:has(.sb-group-menu)');
+        await expect(menu).toBeVisible();
+        const items = menu.locator('.popover-item');
+        // Both groups, New group…, and Remove from group for a chat already in one.
+        await expect(items).toHaveCount(4);
+        await expect(menu.locator('.popover-item[aria-current="true"] bdi')).toHaveText(CHAT_GROUPS.latin);
+        const box = (await menu.boundingBox())!;
+        const view = page.viewportSize()!;
+        expect(box.x, 'menu starts inside the window').toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, 'menu ends inside the window').toBeLessThanOrEqual(view.width);
+        expect(box.y + box.height, 'menu ends above the window bottom').toBeLessThanOrEqual(view.height);
+        const cut = await items.evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent));
+        expect(cut, 'no menu item is cut').toEqual([]);
+        await shot(page, `chat-group-move-menu-${locale}`);
+
+        await menu.getByRole('button', { name: locale === 'ar' ? /مجموعة جديدة/ : 'New group…' }).click();
+        const input = menu.locator('.sb-group-new');
+        await expect(input).toBeFocused();
+        const ib = (await input.boundingBox())!;
+        const mb = (await menu.boundingBox())!;
+        expect(ib.x >= mb.x - 1 && ib.x + ib.width <= mb.x + mb.width + 1, 'the name field fits the menu').toBe(true);
+        await shot(page, `chat-group-new-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-group-menu', 'bdi')).toEqual([]);
+    });
+
+    test(`a parent with eight started chats shows five and "Show 3 more" (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withManyChildSessions);
+        const children = page.locator('.sb-row.is-child:not(.sb-row-more-kids)');
+        await expect(children).toHaveCount(5);
+        await expect(children.first()).toContainText(MANY_CHILD_TITLES[0]);
+        await expect(children.first()).toHaveAttribute('data-status', 'running');
+        const more = page.locator('.sb-more-kids');
+        await expect(more).toHaveText(locale === 'ar' ? /عرض المزيد: 3/ : 'Show 3 more');
+        await expect(more).toHaveAttribute('aria-expanded', 'false');
+
+        // Inset like a child, and its label never cut.
+        const parent = (await page.locator('.sb-row').filter({ hasText: CHILD_TITLES.parent }).first().boundingBox())!;
+        const box = (await page.locator('.sb-row-more-kids').boundingBox())!;
+        const startGap = locale === 'ar' ? parent.x + parent.width - (box.x + box.width) : box.x - parent.x;
+        expect(startGap, 'Show more is inset like a child').toBeGreaterThanOrEqual(10);
+        expect(await more.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await shot(page, `many-child-sessions-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-list', '.sb-row-title, bdi')).toEqual([]);
+
+        await more.click();
+        await expect(children).toHaveCount(8);
+        await expect(more).toHaveText(locale === 'ar' ? /عرض أقل/ : 'Show fewer');
+        await shot(page, `many-child-sessions-all-${locale}`);
+        expect(await audit(page)).toEqual([]);
     });
 }
 

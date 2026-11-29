@@ -4471,6 +4471,44 @@
     "title": "RemoveModelRequest",
     "type": "object"
   },
+  "RenameSessionGroupRequest": {
+    "description": "Rename a group; an empty or missing ``new_name`` empties it.",
+    "properties": {
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "new_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "New Name"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "title": "RenameSessionGroupRequest",
+    "type": "object"
+  },
+  "RenameSessionGroupResponse": {
+    "properties": {
+      "changed": {
+        "title": "Changed",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "changed"
+    ],
+    "title": "RenameSessionGroupResponse",
+    "type": "object"
+  },
   "ResourceUsage": {
     "properties": {
       "cpu": {
@@ -4997,6 +5035,24 @@
     "title": "SelectModelRequest",
     "type": "object"
   },
+  "SessionGroupRequest": {
+    "description": "File a chat under a group; an empty or missing name takes it out.",
+    "properties": {
+      "group": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Group"
+      }
+    },
+    "title": "SessionGroupRequest",
+    "type": "object"
+  },
   "SessionListResponse": {
     "description": "List of sessions.",
     "properties": {
@@ -5081,6 +5137,17 @@
           }
         ],
         "title": "Effective Model"
+      },
+      "group": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Group"
       },
       "id": {
         "title": "Id",

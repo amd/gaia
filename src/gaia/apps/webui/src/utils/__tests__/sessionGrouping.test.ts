@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest';
-import { groupSessionsByRecency, groupSessionsForList, listedParent, sessionRowStatus, type LiveRuns } from '../sessionGrouping';
+import { childrenToShow, groupNames, groupSessionsByRecency, groupSessionsForList, listedParent, sessionRowStatus, type LiveRuns } from '../sessionGrouping';
 import type { Session } from '../../types';
 
 // Local time, so day boundaries match the function's calendar-day math in any TZ.
@@ -178,5 +178,95 @@ describe('groupSessionsForList: child sessions', () => {
         expect(listedParent(byId.get('b')!, byId)?.id).toBe('a');
         expect(listedParent(byId.get('c')!, byId)).toBeUndefined();
         expect(listedParent(byId.get('self')!, byId)).toBeUndefined();
+    });
+});
+
+describe('groupSessionsForList: the user\'s groups', () => {
+    const idle: LiveRuns = { running: [], queued: [], awaiting: {}, prompting: [] };
+    const filed = (id: string, group: string | null, updated: Date = NOW): Session => ({ ...at(id, updated), group });
+    const child = (id: string, parent: string, extra: Partial<Session> = {}): Session => ({
+        ...at(id, NOW), parent_session_id: parent, created_at: '2026-09-29T09:00:00Z', ...extra,
+    });
+    const shape = (groups: ReturnType<typeof groupSessionsForList>) =>
+        groups.map((g) => [g.name ?? g.label, g.sessions.map((s) => (g.nested.has(s.id) ? `  ${s.id}` : s.id))]);
+
+    it('lists each group by name after Pinned and before recency, newest first inside', () => {
+        const sessions = [
+            filed('plain', null),
+            filed('w-old', 'Work', daysAgo(3)),
+            filed('t1', 'Trips'),
+            filed('w-new', 'Work'),
+            { ...filed('pinned', null), pinned: true },
+            filed('ar', 'رحلة'),
+        ];
+        expect(shape(groupSessionsForList(sessions, idle, { now: NOW }))).toEqual([
+            ['Pinned', ['pinned']],
+            ...[['Trips', ['t1']], ['Work', ['w-new', 'w-old']], ['رحلة', ['ar']]]
+                .sort((a, b) => (a[0] as string).localeCompare(b[0] as string)),
+            ['Today', ['plain']],
+        ]);
+        expect(groupSessionsForList(sessions, idle, { now: NOW }).find((g) => g.name === 'Work')?.label).toBe('Group');
+    });
+
+    it('keeps a pinned chat under Pinned and a waiting chat under Needs you, group kept', () => {
+        const sessions = [{ ...filed('pin', 'Work'), pinned: true }, filed('asks', 'Work'), filed('w', 'Work')];
+        const groups = groupSessionsForList(sessions, { ...idle, awaiting: { asks: 'question' } }, { now: NOW });
+        expect(shape(groups)).toEqual([['Needs you', ['asks']], ['Pinned', ['pin']], ['Work', ['w']]]);
+        expect(groups[0].sessions[0].group).toBe('Work');
+    });
+
+    it('drops a group whose chats are all pinned or waiting', () => {
+        const groups = groupSessionsForList([{ ...filed('pin', 'Work'), pinned: true }], idle, { now: NOW });
+        expect(shape(groups)).toEqual([['Pinned', ['pin']]]);
+    });
+
+    it('keeps children under their parent in its group, ignoring the child\'s own group', () => {
+        const sessions = [filed('p', 'Work'), child('k', 'p', { group: 'Trips' }), filed('o', null)];
+        expect(shape(groupSessionsForList(sessions, idle, { now: NOW }))).toEqual([
+            ['Work', ['p', '  k']],
+            ['Today', ['o']],
+        ]);
+        expect(groupNames(sessions)).toEqual(['Work']);
+    });
+
+    it('files an orphaned child by recency, not by its own group', () => {
+        const sessions = [child('k', 'gone', { group: 'Trips' })];
+        expect(shape(groupSessionsForList(sessions, idle, { now: NOW }))).toEqual([['Today', ['k']]]);
+    });
+
+    it('leaves search results out of the groups', () => {
+        const sessions = [filed('w', 'Work'), filed('o', null)];
+        expect(shape(groupSessionsForList(sessions, idle, { now: NOW, nest: false }))).toEqual([['Today', ['w', 'o']]]);
+    });
+
+    it('treats a blank group as none', () => {
+        expect(shape(groupSessionsForList([filed('b', '  ')], idle, { now: NOW }))).toEqual([['Today', ['b']]]);
+    });
+});
+
+describe('childrenToShow', () => {
+    const idle: LiveRuns = { running: [], queued: [], awaiting: {}, prompting: [] };
+    const kids = Array.from({ length: 8 }, (_, i): Session => ({
+        ...at(`k${i}`, NOW), parent_session_id: 'p', created_at: new Date(2026, 8, 29, 9, i).toISOString(),
+    }));
+    const ids = (list: Session[]) => list.map((s) => s.id);
+
+    it('shows every child up to five', () => {
+        expect(ids(childrenToShow(kids.slice(0, 5), idle, null))).toEqual(['k0', 'k1', 'k2', 'k3', 'k4']);
+    });
+
+    it('shows the five most recently started, oldest first', () => {
+        expect(ids(childrenToShow(kids, idle, null))).toEqual(['k3', 'k4', 'k5', 'k6', 'k7']);
+    });
+
+    it('puts working, queued, waiting and unread children first', () => {
+        const list = kids.map((k) => (k.id === 'k1' ? { ...k, unread: true } : k));
+        const live = { ...idle, running: ['k0'], queued: ['k2'], prompting: ['k3'] };
+        expect(ids(childrenToShow(list, live, null))).toEqual(['k0', 'k1', 'k2', 'k3', 'k7']);
+    });
+
+    it('always shows the open chat', () => {
+        const live = { ...idle, running: ['k3', 'k4', 'k5', 'k6', 'k7'] };
+        expect(ids(childrenToShow(kids, live, 'k0'))).toEqual(['k0', 'k4', 'k5', 'k6', 'k7']);
     });
 });

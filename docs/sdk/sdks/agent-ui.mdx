@@ -951,6 +951,21 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     chat keeps its place in the recency groups. **Response:** `SessionResponse`
   </Accordion>
 
+  <Accordion title="PUT /api/sessions/{session_id}/group">
+    File a chat under a group in the chat list (`{"group": "Work"}`), or take it
+    out (`{"group": null}` or an empty name). A group is a name of at most 40
+    characters and exists while a chat carries it. Leaves `updated_at` alone.
+    `400` for a name over 40 characters, and for a session another session
+    started: file the one that started it.
+    **Response:** `SessionResponse`
+  </Accordion>
+
+  <Accordion title="PUT /api/session-groups">
+    Rename a group on every chat in it: `{"name": "Work", "new_name": "Office"}`.
+    With no `new_name` the chats leave the group. `400` for an empty `name` or a
+    `new_name` over 40 characters. **Response:** `{"changed": 2}`
+  </Accordion>
+
   <Accordion title="POST /api/sessions/{session_id}/read">
     Clear the chat's `unread` flag; the UI calls it when the chat is opened.
     Every finished turn sets `unread` and `last_run_status`. A chat titled
@@ -991,7 +1006,8 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
 </AccordionGroup>
 
 A session in `GET /api/sessions` carries `parent_session_id` (the session that
-started it, or `null`) and `report_pending`. Stop a started session with
+started it, or `null`), `report_pending` and `group` (the group it is filed under, or
+`null`). Stop a started session with
 `POST /api/chat/cancel` and rename it with `PUT /api/sessions/{session_id}`. See
 [Multi-Session Tasks](/plans/multi-session-tasks) for how reports return.
 

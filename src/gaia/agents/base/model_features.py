@@ -76,6 +76,9 @@ FEATURE_TOOLS: Dict[str, FrozenSet[str]] = {
             "read_session_report",
             "rename_session",
             "stop_session",
+            "list_chats",
+            "move_chat_to_group",
+            "pin_chat",
         }
     ),
 }

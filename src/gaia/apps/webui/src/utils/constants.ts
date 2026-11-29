@@ -14,6 +14,10 @@ export const DEFAULT_MODEL_NAME = 'Gemma-4-E4B-it-GGUF';
  *  Must match `MAX_SESSION_TITLE_CHARS` in `gaia.ui.models`. */
 export const MAX_SESSION_TITLE_CHARS = 200;
 
+/** Longest group name the backend accepts. Must match `MAX_GROUP_NAME_CHARS` in
+ *  `gaia.agents.tools.session_tools`. */
+export const MAX_GROUP_NAME_CHARS = 40;
+
 /** Max spinner duration (ms) for model load operations (5 min safety reset). */
 export const LOAD_SPINNER_TIMEOUT_MS = 300_000;
 

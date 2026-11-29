@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from gaia.agents.tools.session_tools import (
     MAX_CHILD_SESSIONS,
+    MAX_LISTED_CHATS,
     STATE_DONE,
     STATE_FAILED,
     STATE_STOPPED,
@@ -130,6 +131,26 @@ class ChildSessions:
             "report_pending": bool(session.get("report_pending")),
             "working_folder": env["folders"][0] if env["folders"] else None,
         }
+
+    def chats(self, current_id: str) -> List[Dict[str, Any]]:
+        """The user's chats for an agent filing them, newest first."""
+        return [
+            {
+                "id": s["id"],
+                "title": s["title"],
+                "group": s.get("group_name") or None,
+                "pinned": bool(s.get("pinned")),
+                "state": self.state(s),
+                "current": s["id"] == current_id,
+                "started_by": s.get("parent_session_id") or None,
+            }
+            for s in self.db.list_filable_chats(current_id, MAX_LISTED_CHATS)
+        ]
+
+    def listed_chat(self, current_id: str, chat_id: str) -> None:
+        """Refuse a chat :meth:`chats` would never list, e.g. a private one."""
+        if not self.db.is_filable_chat(current_id, chat_id):
+            raise SessionHostError(f"No listed chat has the id {chat_id!r}.")
 
     def children(self, parent_id: str) -> List[Dict[str, Any]]:
         return [self.row(s) for s in self.db.list_child_sessions(parent_id)]
@@ -499,6 +520,21 @@ class UiSessionHost:
 
     def pump(self, agent: Any) -> None:
         """Nothing to serve: a child's prompts are answered in its own chat."""
+
+    def chats(self) -> List[Dict]:
+        return self._service.chats(self._parent_id)
+
+    def set_group(self, chat_id: str, group: Optional[str]) -> None:
+        self._service.listed_chat(self._parent_id, chat_id)
+        self._service.db.set_session_group(chat_id, group)
+
+    def set_pinned(self, chat_id: str, pinned: bool) -> None:
+        self._service.listed_chat(self._parent_id, chat_id)
+        self._service.db.set_session_pinned(chat_id, pinned)
+
+    def rename_chat(self, chat_id: str, title: str) -> None:
+        self._service.listed_chat(self._parent_id, chat_id)
+        self._service.db.update_session(chat_id, title=title, title_is_custom=True)
 
 
 def host_for(session_id: Optional[str]) -> Optional[UiSessionHost]:

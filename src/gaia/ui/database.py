@@ -299,6 +299,7 @@ _CHAT_SCHEMA_COLUMNS = {
     "sessions": {
         "agent_type",
         "device",
+        "group_name",
         "kind",
         "mail_provider",
         "parent_session_id",
@@ -589,6 +590,8 @@ class ChatDatabase:
         # ended turns that session has not been handed yet.
         self._add_column("sessions", "parent_session_id", "TEXT")
         self._add_column("sessions", "report_pending", "INTEGER NOT NULL DEFAULT 0")
+        # The group a chat is filed under in the chat list; NULL for none.
+        self._add_column("sessions", "group_name", "TEXT")
 
         # Chat search: content folded for case and accents, filled lazily by
         # search_sessions. Any writer that edits content marks it stale.
@@ -854,6 +857,51 @@ class ChatDatabase:
                 (1 if pinned else 0, session_id),
             )
         return cur.rowcount > 0
+
+    def list_filable_chats(self, current_id: str, limit: int) -> List[Dict[str, Any]]:
+        """Chats an agent in *current_id* may file, newest first.
+
+        Its own chat always; otherwise no private chat and no eval or scheduled run.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT * FROM sessions
+                   WHERE id = ?
+                      OR (COALESCE(kind, 'chat') = 'chat' AND COALESCE(private, 0) = 0)
+                   ORDER BY updated_at DESC, rowid DESC
+                   LIMIT ?""",
+                (current_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def is_filable_chat(self, current_id: str, chat_id: str) -> bool:
+        """Whether :meth:`list_filable_chats` would list *chat_id*, at any limit."""
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT 1 FROM sessions
+                   WHERE id = ? AND (id = ? OR (COALESCE(kind, 'chat') = 'chat'
+                                                AND COALESCE(private, 0) = 0))""",
+                (chat_id, current_id),
+            ).fetchone()
+        return row is not None
+
+    def set_session_group(self, session_id: str, group: str | None) -> bool:
+        """File a chat under *group*, or under none. Leaves ``updated_at`` alone."""
+        with self._transaction():
+            cur = self._conn.execute(
+                "UPDATE sessions SET group_name = ? WHERE id = ?",
+                (group or None, session_id),
+            )
+        return cur.rowcount > 0
+
+    def rename_session_group(self, name: str, new_name: str | None) -> int:
+        """Rename a group, or with no *new_name* empty it. Returns chats changed."""
+        with self._transaction():
+            cur = self._conn.execute(
+                "UPDATE sessions SET group_name = ? WHERE group_name = ?",
+                (new_name or None, name),
+            )
+        return cur.rowcount
 
     def mark_session_read(self, session_id: str) -> bool:
         """Clear a chat's unread flag (the user opened it)."""

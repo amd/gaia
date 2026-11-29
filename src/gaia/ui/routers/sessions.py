@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from gaia.agents.base import file_snapshots
 from gaia.agents.tools.session_tools import (
     SessionHostError,
+    checked_group,
     checked_text,
     checked_title,
 )
@@ -52,6 +53,9 @@ from ..models import (
     ChildSessionResponse,
     CreateSessionRequest,
     MessageListResponse,
+    RenameSessionGroupRequest,
+    RenameSessionGroupResponse,
+    SessionGroupRequest,
     SessionListResponse,
     SessionMessageRequest,
     SessionPinRequest,
@@ -664,6 +668,48 @@ async def pin_session(
     if not db.set_session_pinned(session_id, request.pinned):
         raise HTTPException(status_code=404, detail="Session not found")
     return await _session_response(db, db.get_session(session_id))
+
+
+@router.put("/api/sessions/{session_id}/group", response_model=SessionResponse)
+async def set_session_group(
+    session_id: str,
+    request: SessionGroupRequest,
+    db: ChatDatabase = Depends(get_db),
+):
+    """File a chat under a group in the chat list, or take it out of its group."""
+    session = db.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session.get("parent_session_id"):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This chat was started by another chat and is listed under it. "
+                "Move the chat that started it instead."
+            ),
+        )
+    db.set_session_group(session_id, _group_name(request.group))
+    return await _session_response(db, db.get_session(session_id))
+
+
+@router.put("/api/session-groups", response_model=RenameSessionGroupResponse)
+async def rename_session_group(
+    request: RenameSessionGroupRequest,
+    db: ChatDatabase = Depends(get_db),
+):
+    """Rename a group of chats; with no new name, take every chat out of it."""
+    name = _group_name(request.name)
+    if not name:
+        raise HTTPException(status_code=400, detail="Name the group to rename.")
+    changed = db.rename_session_group(name, _group_name(request.new_name))
+    return RenameSessionGroupResponse(changed=changed)
+
+
+def _group_name(name: str | None) -> str | None:
+    try:
+        return checked_group(name) or None
+    except SessionHostError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.post("/api/sessions/{session_id}/read", response_model=SessionResponse)

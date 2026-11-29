@@ -110,6 +110,8 @@ export interface ApiSchemas {
   PullRequestRequest: PullRequestRequest;
   QuickLink: QuickLink;
   RemoveModelRequest: RemoveModelRequest;
+  RenameSessionGroupRequest: RenameSessionGroupRequest;
+  RenameSessionGroupResponse: RenameSessionGroupResponse;
   ResourceUsage: ResourceUsage;
   RestartRequest: RestartRequest;
   RetryChoiceRequest: RetryChoiceRequest;
@@ -123,6 +125,7 @@ export interface ApiSchemas {
   ScriptedUserRequest: ScriptedUserRequest;
   SearchSnippet: SearchSnippet;
   SelectModelRequest: SelectModelRequest;
+  SessionGroupRequest: SessionGroupRequest;
   SessionListResponse: SessionListResponse;
   SessionMessageRequest: SessionMessageRequest;
   SessionPinRequest: SessionPinRequest;
@@ -1313,6 +1316,16 @@ export interface PullRequestRequest {
 export interface RemoveModelRequest {
   model_id: string;
 }
+/**
+ * Rename a group; an empty or missing ``new_name`` empties it.
+ */
+export interface RenameSessionGroupRequest {
+  name: string;
+  new_name?: string | null;
+}
+export interface RenameSessionGroupResponse {
+  changed: number;
+}
 export interface ResourceUsage {
   cpu?: CpuUsage | null;
   devices?: DeviceUsage[];
@@ -1420,6 +1433,12 @@ export interface SelectModelRequest {
   model: string;
 }
 /**
+ * File a chat under a group; an empty or missing name takes it out.
+ */
+export interface SessionGroupRequest {
+  group?: string | null;
+}
+/**
  * List of sessions.
  */
 export interface SessionListResponse {
@@ -1435,6 +1454,7 @@ export interface SessionResponse {
   device?: string;
   document_ids?: string[];
   effective_model?: string | null;
+  group?: string | null;
   id: string;
   inference_description?: string | null;
   inference_provider?: string | null;

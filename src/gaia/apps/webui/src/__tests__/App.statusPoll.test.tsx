@@ -108,6 +108,20 @@ const BUSY: Partial<SystemStatus> = {
     start_command: 'lemond --start',
 };
 
+describe('chat list poll', () => {
+    it('picks up a chat filed under a group elsewhere, which leaves its time untouched', async () => {
+        fakeTimers();
+        mocked.listSessions.mockResolvedValue({ sessions: [session()], total: 1 });
+        render(<App />);
+        await advance(100);
+        expect(useChatStore.getState().sessions[0].group ?? null).toBeNull();
+
+        mocked.listSessions.mockResolvedValue({ sessions: [session({ group: 'Work' })], total: 1 });
+        await advance(5_000);
+        expect(useChatStore.getState().sessions[0].group).toBe('Work');
+    });
+});
+
 describe('system status poll', () => {
     it('never has more than one status request in flight', async () => {
         fakeTimers();

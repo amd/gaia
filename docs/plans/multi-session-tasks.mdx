@@ -81,6 +81,8 @@ One mixin, `SessionToolsMixin` (`sessions` in `KNOWN_TOOLS`,
 | `stop_session(session)` | Stops its running turn. The transcript stays. |
 
 `session` is the id `start_session` returned, or the session's exact title.
+`rename_session` also takes `"this"`, or any listed chat, where the host files chats
+(section 10).
 
 The tools talk to a **session host**, the one thing each app implements:
 
@@ -194,7 +196,60 @@ Rename is the existing `PUT /api/sessions/{id}` and stop is the existing
 The TUI's agent takes two new control messages on stdin, `rename_session` and
 `stop_session`, and writes `parent` and `title_custom` into a session's index file.
 
-## 10. Out of scope for v1
+## 10. Finding and filing many sessions
+
+Once a person has many chats, the list has to answer two questions at a glance: which
+ones are working, and where is the one I want.
+
+**Which ones are working.** In the Agent UI's chat list:
+
+| State | What the row does |
+|---|---|
+| Working | A brighter band sweeps its title, the same one the chat's status line uses. Nothing else in the list moves. |
+| Waiting on the user | Its dot rings twice, then is still. The row is already under *Needs you*. |
+| Just finished, in a chat the user isn't reading | The row is washed with the accent once. |
+| Waiting in line, done, failed | Still. |
+
+With *reduce motion* on, none of it moves; the dots and labels carry the state.
+
+**Where it is.** A chat can be filed under a **group**, a name the user or GAIA picks.
+
+- Groups are listed after *Pinned* and before the recency groups, by name. A group can
+  be folded shut; a folded group still shows a dot when a chat inside it is working or
+  waiting.
+- A pinned chat is shown under *Pinned* and keeps its group. A chat that needs the user
+  is shown under *Needs you* and keeps its group.
+- A started session can't be filed or pinned by itself: it stays under the chat that
+  started it, so filing the parent moves them together.
+- A chat that started more than five sessions shows five and a *Show N more* row. The
+  five are the open one, then ones working, waiting or unread, then the newest.
+- A group is only a name on its chats. Renaming it renames it on all of them, and a
+  group with no chats is gone.
+
+**GAIA can do the filing.** Where the host can file chats (the Agent UI), the mixin adds
+three tools, part of the same `sessions` feature:
+
+| Tool | What it does |
+|---|---|
+| `list_chats()` | The user's chats: id, title, group, pinned, state. Private chats and eval or scheduled runs are left out, except the chat GAIA is in. At most the 200 most recent; past that it says older ones are out of reach. |
+| `move_chat_to_group(chat, group)` | Files a chat under a group, creating it if new. An empty group takes the chat out. |
+| `pin_chat(chat, pinned)` | Pins or unpins a chat. |
+
+`chat` is an id, an exact title, or `"this"` for the chat GAIA is in. None of the three
+is gated: they change labels, not content, and each is undone from the chat list. GAIA
+can't file or rename a private chat other than the one it is running in.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `PUT` | `/api/sessions/{id}/group` | File a chat: `{group}`; empty or `null` takes it out |
+| `PUT` | `/api/session-groups` | Rename a group: `{name, new_name}`; no `new_name` empties it |
+
+Every session in `GET /api/sessions` carries `group`.
+
+The TUI has no groups or pins in v1: its `/sessions` list is by recency, with started
+sessions nested, and its agent doesn't get the three filing tools.
+
+## 11. Out of scope for v1
 
 - Session tools for the relayed agent and for gaiacpp (section 8). The relay needs one
   new `/query` field carrying the Agent UI server's address.
@@ -205,5 +260,7 @@ The TUI's agent takes two new control messages on stdin, `rename_session` and
 - Waking an idle parent in the TUI.
 - Children on a schedule, and children that outlive a TUI parent's process: closing the
   parent's chat stops its running children. Their transcripts stay and reopen.
+- Groups and pins in the TUI, groups inside groups, and a manual order for groups or
+  for the chats in one.
 - Sharing a child's context window, memory or documents with the parent. A brief is
   the only thing a child starts with.

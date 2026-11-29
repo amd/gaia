@@ -55,6 +55,8 @@ DELIVERIES = {
     "new_turn": "It started a new turn on this message.",
 }
 
+#: Tools that file the user's chats; registered only when the host can do it.
+ORGANIZE_TOOL_NAMES = ("list_chats", "move_chat_to_group", "pin_chat")
 SESSION_TOOL_NAMES = (
     "start_session",
     "list_sessions",
@@ -63,7 +65,13 @@ SESSION_TOOL_NAMES = (
     "read_session_report",
     "rename_session",
     "stop_session",
+    *ORGANIZE_TOOL_NAMES,
 )
+MAX_GROUP_NAME_CHARS = 40
+#: The most chats list_chats returns, newest first.
+MAX_LISTED_CHATS = 200
+#: How a tool call names the chat the agent is running in.
+THIS_CHAT = "this"
 
 
 class SessionHostError(Exception):
@@ -95,6 +103,27 @@ class SessionHost(Protocol):
 
     def pump(self, agent: Any) -> None:
         """Serve the sessions once during a wait, e.g. relay a permission prompt."""
+
+
+class ChatOrganizer(Protocol):
+    """A host that can also file the user's chats: group, pin and rename them."""
+
+    def chats(self) -> List[Dict]:
+        """Rows ``{id, title, group, pinned, state, current, started_by}``, newest first.
+
+        Private chats and eval or scheduled runs are left out.
+        """
+
+    def set_group(self, chat_id: str, group: Optional[str]) -> None: ...
+
+    def set_pinned(self, chat_id: str, pinned: bool) -> None: ...
+
+    def rename_chat(self, chat_id: str, title: str) -> None: ...
+
+
+def organizer_of(host: Any) -> Optional[ChatOrganizer]:
+    """*host* as an organizer, or None when it cannot file chats (the TUI's)."""
+    return host if callable(getattr(host, "chats", None)) else None
 
 
 def brief_message(brief: str, parent_title: str) -> str:
@@ -142,6 +171,7 @@ class SessionToolsMixin:
 
     Tools provided: start_session, list_sessions, send_session_message,
     wait_for_sessions, read_session_report, rename_session, stop_session.
+    On a host that can file chats: list_chats, move_chat_to_group, pin_chat.
 
     The host comes from ``config.session_host``. Without one (a session that
     was itself started by another, or a surface with no host) nothing is
@@ -226,10 +256,10 @@ class SessionToolsMixin:
 
         @tool(display_label="Renaming a session")
         def rename_session(session: str, title: str) -> Dict[str, Any]:
-            """Rename a session you started.
+            """Rename a session you started, or this chat when the user asks.
 
             Args:
-                session: Its id or current exact title.
+                session: Its id or current exact title, or "this" for this chat.
                 title: The new short name.
             """
             return self._session_call(
@@ -244,6 +274,38 @@ class SessionToolsMixin:
                 session: Its id or exact title.
             """
             return self._session_call(lambda host: self._stop_session(host, session))
+
+        if organizer_of(self._session_host()) is None:
+            for name in ORGANIZE_TOOL_NAMES:
+                _TOOL_REGISTRY.pop(name, None)
+            return
+
+        @tool(display_label="Listing chats")
+        def list_chats() -> Dict[str, Any]:
+            """List the user's chats: id, title, group, whether pinned, and state. Use it before organizing them. Private chats are not listed."""
+            return self._session_call(self._list_chats)
+
+        @tool(display_label="Moving a chat to a group")
+        def move_chat_to_group(chat: str, group: str = "") -> Dict[str, Any]:
+            """File one of the user's chats under a named group in the chat list. The group is created if it is new.
+
+            Args:
+                chat: Its id or exact title, or "this" for this chat.
+                group: The group's name. Leave empty to take the chat out of its group.
+            """
+            return self._session_call(
+                lambda host: self._move_chat_to_group(host, chat, group)
+            )
+
+        @tool(display_label="Pinning a chat")
+        def pin_chat(chat: str, pinned: bool = True) -> Dict[str, Any]:
+            """Pin one of the user's chats to the top of the chat list, or unpin it.
+
+            Args:
+                chat: Its id or exact title, or "this" for this chat.
+                pinned: False to unpin.
+            """
+            return self._session_call(lambda host: self._pin_chat(host, chat, pinned))
 
     def _session_call(self, action) -> Dict[str, Any]:
         host = self._session_host()
@@ -323,13 +385,78 @@ class SessionToolsMixin:
         self, host: SessionHost, session: str, title: str
     ) -> Dict[str, Any]:
         title = checked_title(title)
-        row = self._resolve_session(host, session)
+        try:
+            row = self._resolve_session(host, session)
+        except SessionHostError:
+            if organizer_of(host) is None:
+                if (session or "").strip().lower() in ("", THIS_CHAT):
+                    raise SessionHostError(
+                        "This app can't rename the chat you are in from here. "
+                        "Tell the user to rename it in the session list."
+                    ) from None
+                raise
+            chat = self._resolve_chat(host, session)
+            host.rename_chat(chat["id"], title)
+            return {"status": "success", "chat": chat["id"], "title": title}
         if any(r["title"] == title and r["id"] != row["id"] for r in host.list()):
             raise SessionHostError(
                 f"Another session you started is already titled {title!r}."
             )
         host.rename(row["id"], title)
         return {"status": "success", "session": row["id"], "title": title}
+
+    def _list_chats(self, host: ChatOrganizer) -> Dict[str, Any]:
+        rows = host.chats()
+        result: Dict[str, Any] = {"status": "success", "chats": rows}
+        if len(rows) >= MAX_LISTED_CHATS:
+            result["message"] = _OLDER_CHATS_NOTE
+        return result
+
+    def _resolve_chat(self, host: ChatOrganizer, chat: str) -> Dict:
+        wanted = (chat or "").strip()
+        rows = host.chats()
+        if wanted.lower() in ("", THIS_CHAT):
+            match = [r for r in rows if r.get("current")]
+        else:
+            match = [r for r in rows if r["id"] == wanted]
+            match = match or [r for r in rows if r["title"] == wanted]
+        if len(match) == 1:
+            return match[0]
+        if len(match) > 1:
+            raise SessionHostError(
+                f"{len(match)} chats are titled {wanted!r}. Use the id from "
+                "list_chats instead."
+            )
+        if len(rows) >= MAX_LISTED_CHATS:
+            raise SessionHostError(
+                f"No listed chat has the id or title {wanted!r}. {_OLDER_CHATS_NOTE}"
+            )
+        raise SessionHostError(
+            f"No chat has the id or title {wanted!r}. Call list_chats for the "
+            f'ids, or use "{THIS_CHAT}" for this chat.'
+        )
+
+    def _top_level_chat(self, host: ChatOrganizer, chat: str) -> Dict:
+        row = self._resolve_chat(host, chat)
+        if row.get("started_by"):
+            raise SessionHostError(
+                f'{row["title"]!r} was started by another chat and is listed '
+                "under it. Move or pin the chat that started it instead."
+            )
+        return row
+
+    def _move_chat_to_group(
+        self, host: ChatOrganizer, chat: str, group: str
+    ) -> Dict[str, Any]:
+        group = checked_group(group)
+        row = self._top_level_chat(host, chat)
+        host.set_group(row["id"], group or None)
+        return {"status": "success", "chat": row["id"], "group": group or None}
+
+    def _pin_chat(self, host: ChatOrganizer, chat: str, pinned: bool) -> Dict[str, Any]:
+        row = self._top_level_chat(host, chat)
+        host.set_pinned(row["id"], bool(pinned))
+        return {"status": "success", "chat": row["id"], "pinned": bool(pinned)}
 
     def _stop_session(self, host: SessionHost, session: str) -> Dict[str, Any]:
         row = self._resolve_session(host, session)
@@ -432,6 +559,23 @@ def checked_title(title: str) -> str:
         )
     if cleaned in (BRIEF_MARKER, REPORT_MARKER):
         raise SessionHostError(f"{cleaned!r} is reserved; pick another title.")
+    return cleaned
+
+
+_OLDER_CHATS_NOTE = (
+    f"Only the {MAX_LISTED_CHATS} most recent chats are listed. An older one "
+    "can't be reached from here: the user can file it from the chat list."
+)
+
+
+def checked_group(name: Optional[str]) -> str:
+    """A group name on one line, or "" for no group."""
+    cleaned = " ".join(str(name or "").split())
+    if len(cleaned) > MAX_GROUP_NAME_CHARS:
+        raise SessionHostError(
+            f"A group name is at most {MAX_GROUP_NAME_CHARS} characters; "
+            f"got {len(cleaned)}."
+        )
     return cleaned
 
 
