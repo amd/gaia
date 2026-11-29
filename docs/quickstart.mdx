@@ -141,7 +141,7 @@ Install GAIA globally with a single command. It needs no Python, no package mana
     <Tip>
       After installation, reload your shell config, then run:
       ```bash
-      source ~/.bashrc  # or ~/.zshrc
+      source ~/.bashrc  # or the file the installer names when it finishes
       gaia-cli
       ```
       The first launch asks where chat should run before anything downloads.
@@ -161,8 +161,10 @@ $env:GAIA_RELEASE_TAG = "v0.27.0"; irm https://amd-gaia.ai/install.ps1 | iex
 Remove-Item Env:GAIA_RELEASE_TAG   # or the next run pins it too
 ```
 
-In a script or a pipeline, add `~/.gaia/bin` to `PATH` yourself: the installer
-writes it to your shell's startup file, which a non-interactive shell does not read.
+In a script or a pipeline on Linux or macOS, add `~/.gaia/bin` to `PATH` yourself:
+the installer writes it to your shell's startup file, which a non-interactive shell
+does not read. On Windows the session that ran the installer finds `gaia` at once;
+a later pipeline step needs `%USERPROFILE%\.gaia\bin` added.
 
 ---
 
