@@ -29,6 +29,7 @@
 #include "embedded_skills.h"
 #include "file_extras.h"
 #include "wait_tool.h"
+#include "document_extras.h"
 #include "skill_grants.h"
 #include "python_tool.h"
 #include "scratchpad_tools.h"
@@ -429,6 +430,22 @@ void GaiaAgent::registerTools() {
         docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(
                                                       [ws](const std::string& p) { return ws->checkPath(p); })
                                                 : std::function<std::string(const std::string&)>());
+        DocumentExtrasHooks extras;
+        if (ws) extras.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
+        extras.ask = [this](const std::string& prompt, int maxTokens) { return askModelOnce(prompt, maxTokens); };
+        extras.sectionWords = [this]() -> std::size_t {
+            const AgentConfig c = this->config();
+            const int window = std::max(c.contextSize, c.loadedContextSize);
+            // Half a word a token leaves room for the instructions, the reply and a dense document.
+            return window > 8192 ? static_cast<std::size_t>(window - 6144) / 2 : 1000;
+        };
+        extras.stopped = [this] { return isCancelled(); };
+        extras.cacheDir = [] {
+            const std::string home = gaiaHome();
+            return home.empty() ? std::string() : (fs::u8path(home) / "cache" / "gaiacpp-documents").u8string();
+        };
+        extras.beforeWrite = recordingChange("dump_document");
+        registerDocumentExtras(toolRegistry(), *docs_, std::move(extras));
     }
     if (skills_ && !skills_->skills().empty()) {
         registerSkillTools();
@@ -1304,6 +1321,26 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         return out;
     };
     toolRegistry().registerTool(std::move(search));
+}
+
+// One question to the chat's model outside the conversation, for a tool that needs the model's help.
+std::string GaiaAgent::askModelOnce(const std::string& prompt, int maxTokens) {
+    const AgentConfig c = this->config();
+    LemonadeClient client;
+    client.setBaseUrl(c.baseUrl);
+    client.setApiKey(c.apiKey);
+    Message m;
+    m.role = MessageRole::USER;
+    m.content = prompt;
+    json body = {{"model", c.modelId}, {"max_tokens", maxTokens}, {"temperature", 0.2}, {"messages", json::array({m.toJson()})}};
+    // A summary needs no long deliberation, and thinking would spend the reply limit.
+    if (knownThinking(c.modelId)) body["chat_template_kwargs"] = {{"enable_thinking", false}};
+    const json resp = json::parse(client.chatCompletions(body));
+    const std::string text = stripReasoning(resp.at("choices").at(0).at("message").value("content", ""));
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+        throw std::runtime_error("the model " + c.modelId + " returned no text");
+    }
+    return text;
 }
 
 void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {

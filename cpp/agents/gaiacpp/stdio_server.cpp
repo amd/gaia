@@ -79,6 +79,10 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
     if (tool == "sleep") return "Waiting";
+    if (tool == "summarize_document") return "Summarizing " + argOf(args, "file_path");
+    if (tool == "index_directory") return "Indexing the documents in " + argOf(args, "directory_path");
+    if (tool == "dump_document") return "Saving the text of " + argOf(args, "file_name");
+    if (tool == "rag_status") return "Checking the document index";
     if (tool == "search_past_conversations") return "Searching earlier conversations";
     if (tool == "delegate_task") {
         const size_t n = args.is_object() && args.contains("tasks") && args["tasks"].is_array() ? args["tasks"].size() : 0;

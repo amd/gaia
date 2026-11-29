@@ -349,6 +349,7 @@ private:
     // Skills whose grants are in force, and whether each came from a /name command (still loaded
     // is then checked each time) or from a load_skill call (in force until the conversation is cleared).
     std::map<std::string, bool> grantingSkills_;
+    std::string askModelOnce(const std::string& prompt, int maxTokens);
     void registerSkillTools();
     void grantFromSkill(const std::string& name, bool byCommand);
     bool skillGrantCovers(const std::string& command, const ShellSession& session) const;

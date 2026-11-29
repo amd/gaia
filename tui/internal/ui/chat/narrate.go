@@ -78,6 +78,12 @@ var toolPhrases = map[string]toolPhrase{
 	"request_user_input": {Without: "Asking you a question"},
 	"sleep":              {Without: "Waiting"},
 
+	// Documents beyond index and query
+	"summarize_document": {With: "Summarizing %s", Without: "Summarizing a document", Arg: "file_path"},
+	"index_directory":    {With: "Indexing the documents in %s", Without: "Indexing a folder of documents", Arg: "directory_path"},
+	"dump_document":      {With: "Saving the text of %s", Without: "Saving a document's text", Arg: "file_name"},
+	"rag_status":         {Without: "Checking the document index"},
+
 	// Earlier turns, kept for when they drop out of view
 	"search_past_conversations": {With: "Searching earlier conversations for %s", Without: "Searching earlier conversations", Arg: "query"},
 

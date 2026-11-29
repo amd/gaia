@@ -133,6 +133,7 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"replace_function":    RiskWrite,
 	"update_gaia_md":      RiskWrite,
 	"install_skill":       RiskWrite,
+	"dump_document":       RiskWrite,
 	"remove_skill":        RiskWrite,
 	// Erases every memory and past conversation; nothing brings them back.
 	"forget_everything": RiskDestructive,
@@ -168,6 +169,7 @@ var actionTitles = map[string]string{
 	"replace_function":     "Edit this file?",
 	"update_gaia_md":       "Update GAIA.md?",
 	"install_skill":        "Install this skill?",
+	"dump_document":        "Save this document's text to a file?",
 	"remove_skill":         "Remove this skill?",
 	"forget_everything":    "Erase all of GAIA's memory?",
 	"allow_path_access":    "Allow access to this location?",
