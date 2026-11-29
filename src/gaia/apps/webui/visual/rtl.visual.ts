@@ -3959,8 +3959,11 @@ for (const locale of ['en', 'ar']) {
         expect(box.y + box.height).toBeLessThanOrEqual(800);
         const last = menu.locator('button').last();
         await expect(last).toBeInViewport();
-        const row = (await last.boundingBox())!;
-        expect(row.y + row.height).toBeLessThanOrEqual(box.y + box.height + 1);
+        // Measured once the scroll has settled: on a loaded machine it lands a frame late.
+        await expect.poll(async () => {
+            const row = (await last.boundingBox())!;
+            return row.y + row.height - (box.y + box.height);
+        }, 'the last row ends inside the menu').toBeLessThanOrEqual(1);
         // Verified rows to download come before untested ones.
         const tags = await menu.locator('.popover-subheading ~ .popover-row .mc-chip').evaluateAll((chips) => chips.map((c) => c.classList.contains('is-verified')));
         expect(tags[0]).toBe(true);
