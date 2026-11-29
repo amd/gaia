@@ -76,6 +76,45 @@ def test_a_list_cut_at_max_results_says_it_is_not_a_total(project):
     assert out.count(".py (") == 25
 
 
+def test_exactly_max_results_matches_is_a_full_count_not_a_cut_list(project):
+    for i in range(25):
+        (project / f"m{i:02}.py").write_text("x = 1\n")
+
+    out = _find_files([str(project)])("*.py", scope="cwd", max_results=25)
+
+    assert out.splitlines()[0] == "Found 25 result(s):"
+
+
+def test_a_cut_index_list_says_so_and_a_full_one_does_not(project):
+    rows = [project / f"report_{i:02}.txt" for i in range(6)]
+    for path in rows:
+        path.write_text("numbers\n")
+
+    cut = _find_files([str(project)], index=_Index(rows))(
+        "report", scope=str(project), max_results=5
+    )
+    full = _find_files([str(project)], index=_Index(rows[:5]))(
+        "report", scope=str(project), max_results=5
+    )
+
+    assert cut.splitlines()[0].startswith(
+        "Found more than 5 result(s) from index; listed are the first 5."
+    )
+    assert cut.count("report_") == 5
+    assert full.splitlines()[0] == "Found 5 result(s) from index:"
+
+
+def test_a_named_folder_is_never_steered_away_from(project, tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "a.csv").write_text("x\n")
+
+    out = _find_files([str(project), str(data)])("*.csv", scope=str(data))
+
+    assert "search with scope='cwd'" not in out
+    assert out.splitlines()[0] == "Found 1 result(s):"
+
+
 def test_a_complete_list_reads_as_before(project):
     for name in ("a.py", "b.py", "c.py"):
         (project / name).write_text("x = 1\n")
