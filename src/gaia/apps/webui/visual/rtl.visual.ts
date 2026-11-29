@@ -7994,7 +7994,7 @@ for (const locale of ['ar', 'en']) {
         await expect(page.locator('.messages-column')).not.toContainText('Report from session');
         await expect(page.locator('.messages-column')).not.toContainText('These reports were written');
 
-        // At full width and in a narrow window, the row wraps inside the header; nothing runs past it.
+        // At full width and in a narrow window, the row stays one line inside the header: titles give way, marks don't.
         for (const width of [1280, 900]) {
             await page.setViewportSize({ width, height: 900 });
             await nextFrames(page);
@@ -8008,11 +8008,13 @@ for (const locale of ['ar', 'en']) {
                 }).map((el) => el.textContent);
                 const cut = [...left.querySelectorAll('.task-started-needs, .task-started-label, .task-started-alert')]
                     .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
-                const lines = new Set(items.map((el) => Math.round(el.getBoundingClientRect().top))).size;
-                const needed = items.reduce((sum, el) => sum + el.getBoundingClientRect().width, 0) > row.clientWidth;
-                return { outside, cut, overflows: row.scrollWidth > row.clientWidth + 1, wrappedWhenNeeded: !needed || lines > 1 };
+                // One line: every item overlaps every other vertically, whatever its own height.
+                const boxes = items.map((el) => el.getBoundingClientRect());
+                const lines = Math.max(...boxes.map((r) => r.top)) < Math.min(...boxes.map((r) => r.bottom)) ? 1 : 2;
+                const squeezed = [...row.querySelectorAll('.task-started-chat')].filter((el) => el.getBoundingClientRect().width < 40).map((el) => el.textContent);
+                return { outside, cut, overflows: row.scrollWidth > row.clientWidth + 1, lines, squeezed };
             });
-            expect(layout, `the started row at ${width}px`).toEqual({ outside: [], cut: [], overflows: false, wrappedWhenNeeded: true });
+            expect(layout, `the started row at ${width}px`).toEqual({ outside: [], cut: [], overflows: false, lines: 1, squeezed: [] });
             const cards = await reports.evaluateAll((els) => els.map((el) => {
                 const r = el.getBoundingClientRect();
                 const column = el.closest('.messages-column')!.getBoundingClientRect();
@@ -8076,13 +8078,13 @@ for (const locale of ['ar', 'en']) {
 
         // A folded group still shows that work is going on inside it, inside its header.
         const head = arabic.locator('.sb-group-head');
-        const dot = head.locator('.sb-dot.is-running');
+        const dot = head.locator('.sb-state.is-running');
         await expect(dot).toBeVisible();
         await expect(dot).toHaveAttribute('aria-label', locale === 'ar' ? /تعمل/ : 'A chat in this group is working');
         const h = (await head.boundingBox())!;
         const d = (await dot.boundingBox())!;
         expect(d.x >= h.x - 1 && d.x + d.width <= h.x + h.width + 1, 'the dot sits inside its header').toBe(true);
-        await expect(latin.locator('.sb-group-head .sb-dot'), 'an open group shows its rows instead').toHaveCount(0);
+        await expect(latin.locator('.sb-group-head .sb-state'), 'an open group shows its rows instead').toHaveCount(0);
 
         // The folded chevron points at the reading direction's end.
         const turn = await arabic.locator('.sb-group-chevron').evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).b);
@@ -8230,3 +8232,30 @@ for (const locale of ['ar', 'en']) {
         await card.screenshot({ path: info.outputPath(`dictation-card-${locale}.png`) });
     });
 }
+
+
+// A touch screen wider than a phone: nothing can hover, so a row's actions must not depend on it.
+test.describe('a touch screen at desktop width', () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 1024, height: 768 } });
+    for (const locale of ['en', 'ar']) {
+        test(`every chat row has one menu holding Move to group, since nothing can hover (${locale})`, async ({ page }) => {
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChatGroups(p));
+            expect(await page.evaluate(() => matchMedia('(hover: none)').matches), 'the test browser really cannot hover').toBe(true);
+            const row = page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' });
+            await expect(row).toBeVisible();
+            await expect(row.locator('.sb-row-move')).toHaveCount(0);
+            const more = row.locator('.sb-row-more');
+            await expect(more).toBeVisible();
+            await more.tap();
+            const menu = page.locator('.sb-row-menu');
+            await expect(menu).toBeVisible();
+            const items = await menu.locator('.popover-item').allTextContents();
+            expect(items.some((text) => /Move to group|نقل إلى مجموعة/.test(text)), `the menu offers Move to group: ${items.join(' | ')}`).toBe(true);
+            const box = (await menu.boundingBox())!;
+            expect(box.x >= 0 && box.x + box.width <= 1024, 'the menu stays inside the window').toBe(true);
+            // A group's own actions are reachable the same way.
+            await expect(page.locator('.sb-group-head .sb-row-more').first()).toBeVisible();
+            await shot(page, `touch-row-menu-${locale}`);
+        });
+    }
+});

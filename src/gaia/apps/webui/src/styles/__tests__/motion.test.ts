@@ -101,7 +101,7 @@ describe('motion system', () => {
         expect(sweeping).toContain('.sb-row.is-running .sb-row-title');
         expect(sweeping.filter((selector) => selector.includes('.sb-row'))).toEqual(['.sb-row.is-running .sb-row-title']);
         // Waiting on the user and a finished turn each play once, then stop.
-        expect(css).toMatch(/\.sb-dot\.is-waiting::after\s*\{[^}]*animation:\s*sbNeedsYou[^;}]*\b2\s*;/);
+        expect(css).toMatch(/\.sb-state\.is-waiting::after\s*\{[^}]*animation:\s*sbNeedsYou[^;}]*\b2\s*;/);
         expect(css).toMatch(/\.sb-row\.is-finished\s*\{[^}]*animation:\s*spAppearWash(?![^;}]*infinite)/);
     });
 

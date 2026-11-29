@@ -589,6 +589,36 @@ FULL_BUNDLES = [
     # and without them in reach the model pulled chunks with query_documents and
     # asked the user what to dig into instead of summarizing. These tools are
     # one pipeline; they have to arrive together.
+    # One pipeline: starting a session is no use without waiting on its report.
+    ToolBundle(
+        name="sessions",
+        members=frozenset(
+            {
+                "start_session",
+                "list_sessions",
+                "send_session_message",
+                "wait_for_sessions",
+                "read_session_report",
+                "rename_session",
+                "stop_session",
+            }
+        ),
+        description=(
+            "Start another chat or session that does a side task on its own "
+            "(a side chat, sub-task, background task, delegating work, doing "
+            "several things separately or side by side), message it, wait for "
+            "it, read its report, stop it, or rename it or this chat."
+        ),
+    ),
+    ToolBundle(
+        name="chat_filing",
+        members=frozenset({"list_chats", "move_chat_to_group", "pin_chat"}),
+        description=(
+            "Organize the user's chat list: list their chats, file a chat "
+            "under a group or folder, pin or unpin a chat, tidy up, sort or "
+            "clean up chats."
+        ),
+    ),
     ToolBundle(
         name="media_transcription",
         members=frozenset(
@@ -616,7 +646,7 @@ FULL_BUNDLES = [
 
 # Bundle members a healthy ``full`` registry may legitimately lack. Handed to
 # ToolLoader as ``optional_tools`` so ``validate_registry`` tolerates exactly
-# these and still fails loudly on a typo or a deleted tool. Four structural
+# these and still fails loudly on a typo or a deleted tool. Five structural
 # reasons, not "it might be missing, who knows":
 #
 # 1. Environment-conditional registration -- ``search_documentation`` needs npx
@@ -683,6 +713,19 @@ FULL_OPTIONAL_TOOLS = frozenset(
         "generate_music",
         "generate_sound_effect",
         "list_audio_generation_models",
+        # 5. Host-gated registration -- the session tools register only for a
+        #    session with a host (not one another session started), and the
+        #    three filing tools only when that host can file chats.
+        "start_session",
+        "list_sessions",
+        "send_session_message",
+        "wait_for_sessions",
+        "read_session_report",
+        "rename_session",
+        "stop_session",
+        "list_chats",
+        "move_chat_to_group",
+        "pin_chat",
     }
 )
 

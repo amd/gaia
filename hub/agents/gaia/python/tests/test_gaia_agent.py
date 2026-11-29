@@ -45,6 +45,13 @@ from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 MANIFEST = Path(__file__).resolve().parent.parent / "gaia-agent.yaml"
 
 
+class _FilingHost:
+    """Never called: registration only checks for a host that can file chats."""
+
+    def chats(self):
+        return []
+
+
 @pytest.fixture(scope="module")
 def tool_surfaces():
     """``(core, full)`` tool names — memory off, then memory on.
@@ -55,7 +62,10 @@ def tool_surfaces():
     with isolated_registry(), pytest.MonkeyPatch.context() as mp:
         mp.setenv("GAIA_MEMORY_DISABLED", "1")
         mp.setattr(BrowserUseToolsMixin, "_pane_at_startup", lambda self: (True, True))
-        agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
+        # In an app: a session host that can file chats, as both apps give it.
+        agent = GaiaAgent(
+            config=GaiaAgentConfig(silent_mode=True, session_host=_FilingHost())
+        )
         agent._register_tools()
         core = sorted(agent._tools_registry.keys())
 

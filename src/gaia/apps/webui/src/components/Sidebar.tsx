@@ -248,7 +248,9 @@ function GroupHeader({ name, count, folded, status, phone, focusToggle, onFold, 
                             <span className="sb-sr-only">{t.plural('group.count', count)}</span>
                         </span>
                         {folded && status && dotLabel && (
-                            <span className={`sb-dot is-${status}`} role="img" aria-label={dotLabel} title={dotLabel} />
+                            <span className={`sb-state is-${status}`} role="img" aria-label={dotLabel} title={dotLabel}>
+                                <StateMark status={status} />
+                            </span>
                         )}
                     </button>
                 </h2>
@@ -439,7 +441,11 @@ function SessionRow({ session, active, phone, moved, finished, focusPin, status,
                     aria-label={[shownTitle, label, waiting, unread ? t('row.unread') : null, origin && `${t('session.startedBy')} ${origin}`, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
                     title={shownTitle}
                 >
-                    {dot && <span className={`sb-dot is-${dot}`} aria-hidden="true" title={label} />}
+                    {dot && (
+                        <span className={`sb-state is-${dot}`} title={label}>
+                            <StateMark status={dot} stopped={session.last_run_status === 'stopped'} />
+                        </span>
+                    )}
                     {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
                     {snippet || note || origin ? (
                         <span className="sb-row-text">

@@ -29,9 +29,10 @@ export type SessionNote =
     | { kind: 'report'; text: string; reports: SessionReport[] | null };
 
 const NO_ANSWER = '(it ended without an answer)';
-const BRIEF_TRAILER = /^\(This (?:brief|message) came from (?:the GAIA session ".*"|a GAIA session), not from the user\.[\s\S]*\)$/;
-const REPORT_TRAILER = /^\(These reports were written by sessions you started, not by the user\.[\s\S]*\)$/;
-const REPORT_HEADER = /^Report from session "(.*)" \((working|waiting|done|failed|stopped)\):\r?$/;
+// "session" is what notes stored before the Agent UI wrote "chat" say.
+const BRIEF_TRAILER = /^\(This (?:brief|message) came from (?:the GAIA (?:chat|session) ".*"|a GAIA (?:chat|session)), not from the user\.[\s\S]*\)$/;
+const REPORT_TRAILER = /^\(These reports were written by (?:chats|sessions) you started, not by the user\.[\s\S]*\)$/;
+const REPORT_HEADER = /^Report from (?:chat|session) "(.*)" \((working|waiting|done|failed|stopped)\):\r?$/;
 const FENCE = /^\s*(```|~~~)/;
 
 /** `text` without its last paragraph when that paragraph matches `trailer`. */

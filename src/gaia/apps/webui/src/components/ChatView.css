@@ -99,15 +99,18 @@
     color: var(--accent-yellow);
     font-weight: 500;
 }
+/* One line at any width: the titles give way, the state marks and "+N more" never do. */
 .task-started-row {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: 2px 4px;
+    gap: 4px;
     min-width: 0;
     color: var(--text-muted);
 }
-.task-started-label { flex: none; margin-inline-end: 2px; }
+.task-started-label,
+.task-started-more { flex: none; margin-inline-end: 2px; }
+.task-started-chat { flex: 0 1 auto; }
 .task-started-chat,
 .task-started-more {
     display: inline-flex;

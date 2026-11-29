@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 from gaia.agents.tools.session_tools import (
     MAX_CHILD_SESSIONS,
     MAX_LISTED_CHATS,
+    NOUN_CHAT,
     STATE_DONE,
     STATE_FAILED,
     STATE_STOPPED,
@@ -239,7 +240,9 @@ class ChildSessions:
                 internet_off=env["internet_off"],
             )
             await self.start_turn(
-                child["id"], brief_message(brief, parent["title"]), by_parent=True
+                child["id"],
+                brief_message(brief, parent["title"], NOUN_CHAT),
+                by_parent=True,
             )
         except BaseException:
             # A session is made whole or not at all.
@@ -333,7 +336,7 @@ class ChildSessions:
         """Hand *message* from the parent to its child; see ``SessionHost.send``."""
         session = self.child_of(parent_id, session_id)
         parent = self.db.get_session(parent_id) or {}
-        text = followup_message(message, parent.get("title") or "")
+        text = followup_message(message, parent.get("title") or "", NOUN_CHAT)
         if run_manager.is_running(session_id):
             delivered = await asyncio.to_thread(followups.deliver, session_id, text)
             if delivered:
@@ -467,7 +470,9 @@ class ChildSessions:
                 return
             reports = self.take_reports(parent_id, asked_for=False)
             try:
-                await self.start_turn(parent_id, report_block(reports), by_parent=False)
+                await self.start_turn(
+                    parent_id, report_block(reports, NOUN_CHAT), by_parent=False
+                )
             except BaseException:
                 for child in children:
                     db.set_pending_reports(child["id"], child["report_pending"])
@@ -491,6 +496,9 @@ child_sessions = ChildSessions()
 
 class UiSessionHost:
     """``SessionHost`` for one Agent UI chat; called from its agent's thread."""
+
+    #: The Agent UI calls a session a chat everywhere the user reads.
+    noun = NOUN_CHAT
 
     def __init__(self, parent_id: str, service: ChildSessions = child_sessions):
         self._parent_id = parent_id

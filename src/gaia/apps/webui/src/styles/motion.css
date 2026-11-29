@@ -46,11 +46,11 @@
     }
 }
 
-/* A chat that starts waiting on the user rings its dot twice, then is still. */
-.sb-dot.is-waiting {
+/* A chat that starts waiting on the user rings its mark twice, then is still. */
+.sb-state.is-waiting {
     position: relative;
 }
-.sb-dot.is-waiting::after {
+.sb-state.is-waiting::after {
     content: '';
     position: absolute;
     inset: 0;

@@ -171,6 +171,16 @@ _SALIENT_ARG_KEYS = (
 #: Tools whose derived phrase reads badly or loses the point. Kept deliberately
 #: small — the generic deriver is the contract, this is the exception list.
 _NARRATION_OVERRIDES = {
+    "start_session": "Starting a side chat",
+    "list_sessions": "Checking the chats it started",
+    "send_session_message": "Messaging a side chat",
+    "wait_for_sessions": "Waiting for the side chats",
+    "read_session_report": "Reading a side chat's report",
+    "rename_session": "Renaming a chat",
+    "stop_session": "Stopping a side chat",
+    "list_chats": "Listing your chats",
+    "move_chat_to_group": "Moving a chat to a group",
+    "pin_chat": "Pinning a chat",
     "trust_project_folder": "Asking to trust this folder",
     "list_skills": "Checking your installed skills",
     "list_directory": "Listing folder contents",

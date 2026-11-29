@@ -633,3 +633,53 @@ def test_rename_on_a_host_that_cannot_file_chats_still_names_only_its_sessions(
     assert result["status"] == "error" and "session list" in result["error"]
     other = plain._execute_tool("rename_session", {"session": "Nope", "title": "X"})
     assert "No session you started" in other["error"]
+
+
+# ── The words the model reads ────────────────────────────────────────────
+
+
+def test_notes_say_session_unless_the_app_says_chat():
+    reports = [{"title": "Alpha", "state": "done", "report": "found 3"}]
+
+    assert 'Report from session "Alpha" (done):' in report_block(reports)
+    assert 'Report from chat "Alpha" (done):' in report_block(reports, "chat")
+    assert "written by chats you started" in report_block(reports, "chat")
+    assert 'the GAIA chat "Main"' in brief_message("b", "Main", "chat")
+    assert "back to that chat." in brief_message("b", "Main", "chat")
+    assert "a GAIA chat, not from the user" in followup_message("m", "", "chat")
+    assert 'the GAIA session "Main"' in brief_message("b", "Main")
+
+
+def test_a_wait_tells_the_model_what_the_user_calls_them(agent, host, clock):
+    agent._execute_tool("start_session", {"title": "Alpha", "brief": "b"})
+    host.states_by_poll = [["done"]]
+    plain = agent._execute_tool("wait_for_sessions", {"timeout_seconds": 5})
+    assert "chat" not in plain["note"]
+
+    host.noun = "chat"
+    host.states_by_poll = [["done"]]
+    as_chats = agent._execute_tool("wait_for_sessions", {"timeout_seconds": 5})
+    assert 'say "chat", not "session"' in as_chats["note"]
+
+
+# ── What the model is told it can do ─────────────────────────────────────
+
+
+def test_the_prompt_says_it_can_start_and_file_only_when_it_can(registry):
+    filing = _build(_OrganizingHost())
+    told = filing.get_session_tools_system_prompt()
+    assert "start_session" in told and "wait_for_sessions" in told
+    assert "move_chat_to_group" in told and "side task" in told
+
+    plain = _build(_FakeHost())
+    assert "start_session" in plain.get_session_tools_system_prompt()
+    assert "list_chats" not in plain.get_session_tools_system_prompt()
+
+    assert _build(None).get_session_tools_system_prompt() == ""
+
+
+def test_the_prompt_uses_the_apps_own_word(registry):
+    host = _OrganizingHost()
+    host.noun = "chat"
+    assert "Side chats." in _build(host).get_session_tools_system_prompt()
+    assert "Side sessions." in _build(_FakeHost()).get_session_tools_system_prompt()

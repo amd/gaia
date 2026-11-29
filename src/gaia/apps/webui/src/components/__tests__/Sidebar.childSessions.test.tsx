@@ -148,6 +148,20 @@ describe('Child sessions in the sidebar', () => {
         expect(rowOf('Compare CSV parsers')).not.toHaveClass('is-finished');
     });
 
+    it('draws each state as its own shape, the same ones the started-chats row uses', () => {
+        useChatStore.setState((st) => ({
+            awaitingBySession: { o: 'permission' },
+            sessions: st.sessions.map((x) => (x.id === 'p' ? { ...x, last_run_status: 'done', unread: true } : x)),
+        }));
+        render(<Sidebar onNewChat={vi.fn()} />);
+        const mark = (title: string) => rowOf(title).querySelector('.sb-state')!;
+        expect(mark('Compare CSV parsers').querySelector('.sb-dot')).toHaveClass('is-running');
+        expect(mark('Check quoted-field tests').querySelector('.lucide-x')).toHaveClass('is-failed');
+        expect(mark('Parsers').querySelector('.lucide-check')).toHaveClass('is-done');
+        expect(mark('Other chat').querySelector('.lucide-circle-alert')).toHaveClass('is-waiting');
+        expect(mark('Other chat')).toHaveClass('is-waiting');
+    });
+
     it('offers Stop only while a child runs, and stops that child', async () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         expect(screen.queryByRole('button', { name: 'Stop Check quoted-field tests' })).not.toBeInTheDocument();

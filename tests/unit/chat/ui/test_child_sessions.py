@@ -393,8 +393,8 @@ async def test_an_idle_parent_is_woken_once_with_every_childs_report(service, db
     assert len(parent_turns) == 1, "one turn carrying both, not one per child"
     message = parent_turns[0][1]
     assert message.split("\n")[0] == REPORT_MARKER
-    assert 'Report from session "Alpha" (done):\nalpha found 3' in message
-    assert 'Report from session "Beta" (done):\nbeta found 5' in message
+    assert 'Report from chat "Alpha" (done):\nalpha found 3' in message
+    assert 'Report from chat "Beta" (done):\nbeta found 5' in message
     assert db.get_messages(parent["id"])[0]["content"] == message
     assert all(not c["report_pending"] for c in service.children(parent["id"]))
 
@@ -958,6 +958,31 @@ async def test_an_eval_run_can_name_itself_but_is_not_listed_to_others(service, 
 
     assert [r["id"] for r in own if r["current"]] == [run["id"]]
     assert run["id"] not in {r["id"] for r in others}
+
+
+# ── The words the model reads ────────────────────────────────────────────
+
+
+async def test_the_agent_ui_calls_them_chats_in_every_note_it_writes(service, db):
+    """The model repeats the notes' words, and the Agent UI says "chat"."""
+    parent = _parent(db)
+    row = await service.start_child(parent["id"], "Kid", "count the files", None)
+    await _settle()
+    await service.send(parent["id"], row["id"], "also the tests")
+    await _settle()
+
+    notes = [m["content"] for m in db.get_messages(row["id"]) if m["role"] == "user"]
+    assert len(notes) == 2
+    brief, followup = notes
+    woken = [t[1] for t in service.turns.started if t[0] == parent["id"]]
+    assert (
+        'the GAIA chat "Main chat"' in brief
+        and "session" not in brief.split("\n", 1)[1]
+    )
+    assert 'the GAIA chat "Main chat"' in followup
+    assert woken and 'Report from chat "Kid"' in woken[0]
+    assert "written by chats you started" in woken[0]
+    assert UiSessionHost(parent["id"], service).noun == "chat"
 
 
 # ── Review fixes ─────────────────────────────────────────────────────────

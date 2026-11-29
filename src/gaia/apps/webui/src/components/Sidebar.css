@@ -381,6 +381,21 @@
     color: var(--text-primary);
 }
 
+/* One width for every state, so titles line up whether the mark is a dot or a glyph. */
+.sb-state {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
+}
+
+/* Finished and not yet read: the mark carries the accent the unread dot had. */
+.sb-row.is-unread .sb-state .state-mark.is-done {
+    color: var(--accent);
+}
+
 @keyframes sb-dot-pulse {
     50% { opacity: 0.35; }
 }
@@ -568,7 +583,7 @@
     font-weight: 400;
 }
 
-.sb-group-toggle .sb-dot {
+.sb-group-toggle .sb-state {
     margin-inline-start: 4px;
 }
 

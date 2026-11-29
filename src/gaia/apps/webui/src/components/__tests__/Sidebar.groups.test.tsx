@@ -128,21 +128,21 @@ describe('Groups in the sidebar', () => {
     it('marks a folded group where a chat inside, or a chat it started, is working or waiting', () => {
         localStorage.setItem(FOLDED_GROUPS_KEY, JSON.stringify(['Work']));
         render(<Sidebar onNewChat={vi.fn()} />);
-        expect(workToggle().querySelector('.sb-dot')).toBeNull();
+        expect(workToggle().querySelector('.sb-state')).toBeNull();
 
         act(() => useChatStore.setState({ runningSessionIds: ['k1'] }));
-        const dot = workToggle().querySelector('.sb-dot')!;
+        const dot = workToggle().querySelector('.sb-state')!;
         expect(dot).toHaveClass('is-running');
         expect(dot).toHaveAttribute('aria-label', 'A chat in this group is working');
         expect(workToggle()).toHaveAccessibleName(/A chat in this group is working/);
 
         act(() => useChatStore.setState({ runningSessionIds: [], awaitingBySession: { w2: 'question' } }));
         // A waiting chat moves to Needs you, so the folded group has nothing running.
-        expect(workToggle().querySelector('.sb-dot')).toBeNull();
+        expect(workToggle().querySelector('.sb-state')).toBeNull();
 
         fireEvent.click(workToggle());
         act(() => useChatStore.setState({ awaitingBySession: {}, runningSessionIds: ['w2'] }));
-        expect(workToggle().querySelector('.sb-dot'), 'an open group needs no summary').toBeNull();
+        expect(workToggle().querySelector('.sb-state'), 'an open group needs no summary').toBeNull();
     });
 
     it('moves a chat into an existing group, and takes it out again', async () => {
