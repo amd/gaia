@@ -194,7 +194,8 @@ def test_a_save_replaces_the_file_and_returns_the_new_version(client, session_id
     assert resp.status_code == 200, resp.text
     assert plan.read_text(encoding="utf-8") == "# Plan\n\nEdited by hand.\n"
     assert resp.json()["version"] == artifacts.version_of(plan.read_bytes())
-    assert (plan.stat().st_mode & 0o777) == 0o640
+    if os.name != "nt":  # Windows has no group and other permission bits
+        assert (plan.stat().st_mode & 0o777) == 0o640
     assert [p.name for p in home.iterdir()] == ["plan.md"]
 
 
