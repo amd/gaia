@@ -1011,6 +1011,10 @@ class SessionHistory(list):
                 # Another process migrated the same archive first.
                 if "duplicate column" not in str(exc):
                     raise
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS task_list "
+            "(id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL)"
+        )
         self._db.commit()
         self._cuts = CutReporter()
         self._pending: Optional[int] = None
@@ -1026,7 +1030,7 @@ class SessionHistory(list):
         """
         from gaia.utils.process_owner import current_owner
 
-        with self._db:
+        with self._lock, self._db:
             cursor = self._db.execute(
                 "INSERT INTO turns(messages, owner) VALUES (?, ?)",
                 (json.dumps(messages, ensure_ascii=False), current_owner()),
@@ -1037,7 +1041,7 @@ class SessionHistory(list):
     def keep_pending(self) -> None:
         """Leave the stand-in as the turn's entry: it never finished."""
         if self._pending is not None:
-            with self._db:
+            with self._lock, self._db:
                 self._db.execute(
                     "UPDATE turns SET owner = NULL WHERE id = ?", (self._pending,)
                 )
@@ -1048,7 +1052,7 @@ class SessionHistory(list):
         """Drop the stand-in of a turn that ended without being recorded."""
         if self._pending is None:
             return
-        with self._db:
+        with self._lock, self._db:
             self._db.execute("DELETE FROM turns WHERE id = ?", (self._pending,))
         self._pending = None
 
@@ -1056,7 +1060,7 @@ class SessionHistory(list):
     def record(self, messages: list[dict]) -> None:
         """Persist a complete turn without modifying its native tool IDs."""
         payload = json.dumps(messages, ensure_ascii=False)
-        with self._db:
+        with self._lock, self._db:
             replaced = 0
             if self._pending is not None:
                 replaced = self._db.execute(
@@ -1090,13 +1094,15 @@ class SessionHistory(list):
         """Every finished turn, in the form the model view is chosen from."""
         from gaia.utils.process_owner import owner_is_gone
 
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, messages, owner FROM turns ORDER BY id"
+            ).fetchall()
         # A running turn's stand-in, ours or another live process's, is for
         # the transcript, not the model; a dead owner's never finished.
         turns = [
             json.loads(messages)
-            for row_id, messages, owner in self._db.execute(
-                "SELECT id, messages, owner FROM turns ORDER BY id"
-            )
+            for row_id, messages, owner in rows
             if row_id != self._pending and (owner is None or owner_is_gone(owner))
         ]
         if (
@@ -1107,13 +1113,29 @@ class SessionHistory(list):
         return turns
 
     @_locked
-    def clear(self) -> None:
+    def save_task_list(self, state: dict) -> None:
+        """Keep the agent's task list with the transcript it belongs to."""
         with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO task_list(id, state) VALUES (1, ?)",
+                (json.dumps(state, ensure_ascii=False),),
+            )
+
+    @_locked
+    def load_task_list(self) -> Optional[dict]:
+        row = self._db.execute("SELECT state FROM task_list WHERE id = 1").fetchone()
+        return json.loads(row[0]) if row else None
+
+    @_locked
+    def clear(self) -> None:
+        with self._lock, self._db:
             self._db.execute("DELETE FROM turns")
+            self._db.execute("DELETE FROM task_list")
         super().clear()
         self._cuts = CutReporter()
         self._pending = None
 
     @_locked
     def close(self) -> None:
-        self._db.close()
+        with self._lock:
+            self._db.close()

@@ -95,6 +95,10 @@ protected:
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<std::string> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
+    // The flagship plans multi-step requests whatever config a launcher hands it, as the
+    // Python harness does. GAIA_AGENT_PLANS=0 turns it off.
+    bool plansFor(const AgentConfig& cfg) const override;
+    std::vector<std::string> planChangeToolsFor(const AgentConfig& cfg) const override;
     std::string workSoFar() const override;
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
@@ -262,6 +266,7 @@ private:
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     Options options_;
+    bool plans_ = true;  // GAIA_AGENT_PLANS, read once at startup
     mutable std::mutex turnListingMu_;
     std::optional<std::string> turnListing_;  // unset until the first turn starts
     std::string turnTextSize_;                // how much text the working folder holds, in words for the prompt
