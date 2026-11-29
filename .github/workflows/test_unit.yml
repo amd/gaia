@@ -50,6 +50,8 @@ on:
       - 'cpp/src/model_registry.cpp'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      - 'cpp/tests/check_tests_ran.py'
+      - 'cpp/tests/smoke/smoke_gaiacode.py'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
       - 'hub/agents/*/python/**'
       # The flagship's npm package files and lock, read by the installer and version tests.
@@ -137,6 +139,8 @@ on:
       - 'cpp/src/model_registry.cpp'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      - 'cpp/tests/check_tests_ran.py'
+      - 'cpp/tests/smoke/smoke_gaiacode.py'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
       - 'hub/agents/*/python/**'
       # The flagship's npm package files and lock, read by the installer and version tests.

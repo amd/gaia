@@ -237,6 +237,18 @@ jobs:
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
             tests/integration/test_harness_surface_contract.py -q --timeout=300
 
+      # gaiacode is built here the way a release would link it (static, no test
+      # program beside it), so it is started here too. No release ships it yet,
+      # so a release build called from publish.yml skips this.
+      - name: Smoke-test gaiacode
+        if: ${{ !inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f \( -name gaiacode -o -name gaiacode.exe \) | head -n1)"
+          [ -n "${bin}" ] || { echo "::error::the build produced no gaiacode binary"; exit 1; }
+          python cpp/tests/smoke/smoke_gaiacode.py --binary "${bin}" --modes headless
+
       - name: Package agents for ${{ matrix.platform }}
         run: >-
           python cpp/packaging/package_agents.py

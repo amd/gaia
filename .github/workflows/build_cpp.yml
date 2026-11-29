@@ -133,7 +133,28 @@ jobs:
         run: cmake --build cpp/build --config Release --parallel 4
 
       - name: Test
-        run: ctest --test-dir cpp/build -C Release --output-on-failure
+        run: ctest --test-dir cpp/build -C Release --output-on-failure --output-junit ctest-junit.xml
+
+      # ctest is green when a test file is missing from the build or every test
+      # in it skipped itself. This reads what ran and fails on either.
+      - name: Check every test file ran
+        shell: bash
+        run: |
+          set -euo pipefail
+          py=python
+          [ "${RUNNER_OS}" = "macOS" ] && py=python3
+          "${py}" cpp/tests/check_tests_ran.py --junit cpp/build/ctest-junit.xml
+
+      # gaiacode itself, started every way it can be, on the OS that built it.
+      - name: Smoke-test gaiacode
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f \( -name gaiacode -o -name gaiacode.exe \) | head -n1)"
+          [ -n "${bin}" ] || { echo "::error::the build produced no gaiacode binary"; exit 1; }
+          py=python
+          [ "${RUNNER_OS}" = "macOS" ] && py=python3
+          "${py}" cpp/tests/smoke/smoke_gaiacode.py --binary "${bin}" --modes headless
 
       # The real binary against a model server that misbehaves on purpose
       # (errors, dropped connections, garbage bodies, malformed tool calls): it
@@ -147,6 +168,48 @@ jobs:
           py=python
           [ "${RUNNER_OS}" = "macOS" ] && py=python3
           "${py}" cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 200 --jobs 4
+
+  # The same tests with the address and undefined-behaviour sanitizers on: a
+  # read past a buffer or a use after free that happens to pass above fails here.
+  sanitize:
+    name: C++ Sanitizers (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install OpenSSL
+        run: sudo apt-get install -y libssl-dev
+
+      - name: Restore FetchContent cache
+        uses: actions/cache@v6
+        with:
+          path: cpp/build-sanitize/_deps
+          key: fetchcontent-sanitize-${{ hashFiles('cpp/CMakeLists.txt') }}
+          restore-keys: fetchcontent-sanitize-
+
+      # -fno-sanitize-recover: undefined behaviour ends the test instead of printing and passing.
+      - name: Configure CMake
+        run: |
+          flags="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          cmake -B cpp/build-sanitize -S cpp -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+                -DGAIA_BUILD_INTEGRATION_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF \
+                -DCMAKE_C_FLAGS="${flags}" -DCMAKE_CXX_FLAGS="${flags}" \
+                -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build cpp/build-sanitize --parallel 4
+
+      # The two tests left out assert a speed limit, which an instrumented build
+      # cannot meet; they run at full speed in the C++ jobs above.
+      - name: Test
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          ctest --test-dir cpp/build-sanitize --output-on-failure --no-tests=error -j 4 \
+            -E '^(LongInputCli\.AHeadlessRunAnswersEveryPathologicalShapeQuickly|ShellConfinement\.JudgingHostileTextIsQuick)$'
 
   # Verify cmake --install + find_package round-trip works
   install-test:
@@ -481,7 +544,7 @@ jobs:
   cpp-build-summary:
     name: C++ Build Summary
     runs-on: ubuntu-latest
-    needs: [toolchain-script-tests, build-and-test, install-test, shared-lib-test, integration-test, benchmark, binary-size]
+    needs: [toolchain-script-tests, build-and-test, sanitize, install-test, shared-lib-test, integration-test, benchmark, binary-size]
     if: >-
       ${{ always() && !cancelled() &&
           needs.build-and-test.result != 'cancelled' }}
@@ -491,6 +554,7 @@ jobs:
           echo "=== C++ Build & Test Summary ==="
           echo "Toolchain Scripts: ${{ needs.toolchain-script-tests.result }}"
           echo "Build & Test:      ${{ needs.build-and-test.result }}"
+          echo "Sanitizers:        ${{ needs.sanitize.result }}"
           echo "Install Test:      ${{ needs.install-test.result }}"
           echo "Shared Lib Test:   ${{ needs.shared-lib-test.result }}"
           echo "Integration Tests: ${{ needs.integration-test.result }}"
@@ -512,6 +576,7 @@ jobs:
 
           FAILED=0
           [[ "${{ needs.build-and-test.result }}"  != "success" ]] && FAILED=1
+          [[ "${{ needs.sanitize.result }}"        != "success" ]] && FAILED=1
           [[ "${{ needs.install-test.result }}"    != "success" ]] && FAILED=1
           [[ "${{ needs.shared-lib-test.result }}" != "success" ]] && FAILED=1
           # Runs on pull requests only; skipped everywhere else.
@@ -533,7 +598,7 @@ jobs:
           fi
 
           if [[ "$FAILED" == "0" ]]; then
-            echo "All required C++ jobs passed (unit tests, install round-trip, shared library, binary size on PRs)!"
+            echo "All required C++ jobs passed (unit tests, sanitizers, install round-trip, shared library, binary size on PRs)!"
           else
             echo "One or more required C++ jobs failed"
             exit 1
