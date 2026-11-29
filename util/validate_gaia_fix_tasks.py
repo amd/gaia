@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Prove every ``gaia-fixes`` task can be failed and can be passed.
+"""Prove every ``gaia-fixes`` (or ``gaia-features``) task can be failed and passed.
 
 For each task: check out the commit before the fix, write the fix's test files
 over it and run them (they must fail), then apply the real fix and run them
@@ -10,6 +10,7 @@ that fails after it can never be solved.
 
     python util/validate_gaia_fix_tasks.py                 # every task
     python util/validate_gaia_fix_tasks.py --tasks gf-8137 # some
+    python util/validate_gaia_fix_tasks.py --suite gaia-features
     python util/validate_gaia_fix_tasks.py --gaia-url /path/to/a/clone
 
 Exits 1 when any task is invalid.
@@ -69,6 +70,12 @@ def check(task: flagship_tasks.Task, url: str, work_root: Path) -> Tuple[bool, s
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "--suite",
+        default=gaiafix.SUITE,
+        choices=sorted(gaiafix.SUITE_TIERS),
+        help=f"Which suite's tasks to check (default: {gaiafix.SUITE})",
+    )
     parser.add_argument("--tasks", help="Comma-separated task ids (default: all)")
     parser.add_argument(
         "--gaia-url",
@@ -81,7 +88,7 @@ def main(argv: List[str] | None = None) -> int:
 
     config = bench_config.resolve(gaia_url=args.gaia_url, work_root=args.work_root)
     only = [t.strip() for t in args.tasks.split(",")] if args.tasks else None
-    tasks = flagship_tasks.select(flagship_tasks.load_suite(gaiafix.SUITE), only)
+    tasks = flagship_tasks.select(flagship_tasks.load_suite(args.suite), only)
     config.work_root.mkdir(parents=True, exist_ok=True)
     bad = 0
     for task in tasks:

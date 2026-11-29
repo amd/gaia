@@ -113,6 +113,32 @@
       "gf-8291",
       "gf-8069",
       "gf-8210"
+    ],
+    "gaia-features": [
+      "gfeat-6364",
+      "gfeat-4525",
+      "gfeat-6333",
+      "gfeat-6365",
+      "gfeat-3741",
+      "gfeat-4024",
+      "gfeat-3579",
+      "gfeat-6369",
+      "gfeat-4066"
+    ],
+    "gaia-features-medium": [
+      "gfeat-6364",
+      "gfeat-4525",
+      "gfeat-6333"
+    ],
+    "gaia-features-hard": [
+      "gfeat-6365",
+      "gfeat-3741",
+      "gfeat-4024",
+      "gfeat-3579"
+    ],
+    "gaia-features-advanced": [
+      "gfeat-6369",
+      "gfeat-4066"
     ]
   },
   "tasks": [
@@ -1340,6 +1366,190 @@
         ]
       },
       "prompt": "This repository is GAIA, AMD's local AI agent framework. Every 404 that Lemonade returns from its cloud-provider API is reported as \"this Lemonade is older than the oldest version GAIA supports\", so a provider that was simply never registered sends users to an upgrade or restart instead of registration. Until a provider is registered, Lemonade answers the cloud auth routes with a 404 and a body like `{\"error\":{\"message\":\"Cloud provider 'amd' is not installed. Call POST /v1/install first.\",\"type\":\"invalid_request\"}}`. Classify 404s the same way in the three places that talk to that API: the Agent UI providers backend behind `POST /api/providers/{provider}/connect`, the TUI's Lemonade cloud client used by the providers panel, and the TUI gateway screen's client. A 404 from the `/install` endpoint always keeps the existing version hint (\"older than ...\", \"oldest version GAIA supports\"), even if its body says \"is not installed\"; on the cloud auth routes a message containing \"is not installed\" means an unregistered provider whatever the error type is; otherwise an empty type or `not_found` keeps the version hint; and any other type surfaces Lemonade's own message instead (in the web backend that is the existing 502 \"could not configure\" error, when echoing the body is allowed for that call). For the unregistered provider, the web backend returns 409 with a detail containing \"no cloud provider registered\", \"Settings > Model\" and \"connect it again\", and must not mention \"older than\", \"gaia gateway install\", \"TUI\" or \"/gateway\". The TUI Lemonade cloud client's error contains \"registered for this provider yet\" and \"Connect it again from this panel\" and neither \"older than\" nor \"gaia gateway install\", because that client serves Fireworks as well as AMD; the gateway screen's error contains \"no cloud provider registered\" and \"gaia gateway install\" and not \"older than\". Also, forgetting a provider in the TUI providers panel (Ctrl+D) when `DELETE /cloud/auth/<provider>` gets that unregistered 404 must count as already cleared, so GAIA's own saved key is still dropped, while an old-server 404 or any other 404 on that DELETE still returns its error. Find the code responsible and fix it, and add or update tests that cover it."
+    },
+    {
+      "id": "gfeat-6364",
+      "check": "fix",
+      "max_steps": 120,
+      "gaiafix": {
+        "base": "cf7ea2361a9b390c628c0991493ae5f90a4bb1d4",
+        "merge": "060dcd02729fb5601d337600a5d5de6ef9d0a1cc",
+        "reference_files": [
+          "src/gaia/rag/__init__.py",
+          "src/gaia/rag/sdk.py"
+        ],
+        "tests": [
+          "tests/unit/rag/test_json_records.py"
+        ]
+      },
+      "prompt": "This repository is GAIA, AMD's local AI agent framework. Indexing a JSON export of records (Jira issues, Confluence pages) with the RAG SDK flattens the whole file into one document: records blur together inside chunks, and the id, title and URL needed to cite an answer are lost. Add an opt-in JSON record loader. `gaia.rag` must export a dataclass `JsonLoaderConfig(content_fields, metadata_fields=[], document_array_path=\"\")` (defined in `gaia.rag.sdk`), and `RAGConfig` gains `json_loader: Optional[JsonLoaderConfig] = None`. `content_fields` must be a non-empty list: a string, an empty list or None raises `ValueError` mentioning `content_fields`; a string `metadata_fields` raises `ValueError` mentioning `metadata_fields`. `document_array_path` is a dotted path to the array of records; empty means the file itself is the array. With a loader set, indexing a `.json` file makes each object its own record, and text from two records never shares a chunk. A record's text is its content field values in the configured order (strings stripped; lists and objects rendered the way the existing JSON flattening renders them, e.g. a list item becomes `- parse`), joined by a blank line. A record with no text is skipped, and the SDK's `log.warning` reports `skipped N record(s)`. Every chunk of a record starts with one `name: value` line per metadata field the record has with a non-empty value, in the configured order, then the chunk text, e.g. `id: 12345\\ntitle: OAI HWSD Bug Report\\nwebUrl: https://wiki.example/12345\\nThe GPT-OSS 120B serving stack drops requests under load.`; with no metadata fields the chunk is the text alone. A metadata value is one line: a list joins with `, ` and whitespace runs become one space. A long record is split with the existing chunker and every chunk, header included, stays within `EMBED_MAX_CHARS`. Text inside a record that looks like whatever record separator you use internally (for example a line `=== JSON record 9 ===`) must never split or end the record. Fields that are neither content nor metadata stay out of the index. Misconfiguration fails the index (`index_document` returns `success` False with an `error`, and no chunks): a missing path key names the key and where it was looked for (`no key 'items' at data`; at the top level the error lists the keys it found); a path through a non-object reads the same way (`no key 'b' at a`); a path, or a file with no path, that does not end on an array says `expected an array` and tells the user to set `document_array_path`; a non-object record says e.g. `record 2 is a str`; an empty array, or content fields that match no record, says `none of its records`; metadata that renders to more than half of `EMBED_MAX_CHARS` says `metadata_fields render`. Without a loader, JSON indexing and its cache keys stay exactly as before: the chunking fingerprint (`_chunking_fingerprint`) adds the loader with `dataclasses.asdict`, imported at module level in `gaia.rag.sdk` as `asdict`, and calls it only when a loader is set. A loader, and each different loader, changes the fingerprint, and re-indexing from the cache yields the same chunks. Implement this, and add or update tests that cover it."
+    },
+    {
+      "id": "gfeat-4525",
+      "check": "fix",
+      "max_steps": 120,
+      "gaiafix": {
+        "base": "86d5c0282d942cd18dba8b224690c652633d996e",
+        "merge": "8eee006fa634c8438ad06b62f9d1cdf0a86000ec",
+        "reference_files": [
+          "src/gaia/agents/base/completion.py",
+          "src/gaia/agents/tools/file_io_tools.py"
+        ],
+        "tests": [
+          "tests/unit/agents/test_read_file_line_ranges.py",
+          "tests/unit/test_host_attr_contract.py"
+        ]
+      },
+      "prompt": "This repository is GAIA, AMD's local AI agent framework. The `read_file` agent tool (`FileIOToolsMixin` in `src/gaia/agents/tools/file_io_tools.py`) can only page through a file by character `offset`/`limit`, so the agent cannot read the lines a search pointed it to and falls back to shell commands. Add line-range reads: `read_file` gains optional `start_line` and `end_line` parameters (1-based, inclusive). When either is given, return `status` `success` with `content` holding the lines numbered like `cat -n` (the line number right-aligned in 6 columns, a tab, the line, a newline, so lines 3-4 read `     3\\tdef f1():\\n     4\\t    return 1\\n`), plus `start_line`, `end_line` (the last line actually returned), `total_lines`, and `next_start_line` (end_line + 1) only when lines remain after the window. A missing `start_line` means 1 and a missing `end_line` means the end of the file. One read returns at most `MAX_READ_LINES` lines (a module constant, 400) and at most the host's tool-result budget in characters, which is the second value of `host._truncation_budget()` when the host has that callable and 20000 otherwise; stop before the line that would exceed it, but always return at least one line. Errors return `status` `error`: a `start_line` below 1 says it is `1-based`; a `start_line` past the last line says `past the end` and gives the line count; an `end_line` before `start_line` says `before start_line`; mixing `offset`/`limit` with `start_line`/`end_line` says to use one or the other, `not both`; a binary file says it has no lines. Reads without the new parameters are unchanged: small and large files still come back whole, with no line fields. In `CompletionEvidence` (`src/gaia/agents/base/completion.py`), a numbered line window (a read result carrying `start_line`) must never count as reading back a file that was written. Document both parameters in the tool's docstring. Implement this, and add or update tests that cover it."
+    },
+    {
+      "id": "gfeat-6333",
+      "check": "fix",
+      "max_steps": 120,
+      "gaiafix": {
+        "base": "734ef29594d164c8807814eb6efafad2ac482836",
+        "merge": "1890503a85af97c4fc3d475377b96299ecc1791f",
+        "reference_files": [
+          "src/gaia/cli.py"
+        ],
+        "tests": [
+          "tests/unit/test_chat_agent_flag.py"
+        ]
+      },
+      "prompt": "This repository is GAIA, AMD's local AI agent framework. A user can build a custom agent at `~/.gaia/agents/<id>/agent.py` and see it in `gaia agent status`, but cannot run it from the terminal. Add `gaia chat --agent <id>`, which runs any agent in the same registry that `gaia agent status` and the Agent UI use (`gaia.cli_agent._build_registry()`). No `--agent`, or `--agent gaia`, keeps today's flagship path unchanged. Required interface in `gaia.cli`: `_registry_with_agent(agent_id)` returns that registry when it holds the id, and otherwise prints to stderr `No agent registered as '<id>'. Registered agents: <ids sorted and joined with ', '>.` followed by a newline and a hint, and returns None; `_run_registered_agent(agent_id, kwargs, registry)` runs the agent and returns the exit code; `_reject_flagship_only_flags(args)` exits 2 through `sys.exit`, with a stderr message naming the flag, when `--agent` is a non-flagship id and any of `--ui`, `--index`, `--watch`, `--chunk-size`, `--max-chunks`, `--allowed-paths`, `--max-indexed-files`, `--max-total-chunks`, `--mcp-tool-limit` or `--no-learned-skills` differs from its parser default (a flag given at its default value is fine), and does nothing for no `--agent` or `--agent gaia`. Behaviour: an unknown id, including an agent whose `agent.py` fails to import, exits 2 before any model is loaded (before `initialize_lemonade_for_agent` is called). The agent is created with `registry.create_agent(<id>, ...)` passing `use_claude`, `claude_model`, `base_url` (the explicit one, else the resolved Lemonade URL), `streaming` (from `--stream`), `show_prompts`, `show_stats`, `silent_mode` (true unless `--debug`) and `debug`, plus `model_id`, `max_steps` and `device` only when given on the command line; a `default_model` from the config file must not reach a custom agent. An agent that raises while being created exits 1, and stderr says `'<id>' is registered but failed to start`, includes the exception text, and points to `gaia agent health <id>`. `--list-tools` calls `agent.list_tools(verbose=True)` and exits 0 without a query. `-q <text>` calls `agent.process_query(<text>, trace=<the --trace flag>)` once and exits 0 when the result's `status` is `success`, else 1. Without `-q` it prompts `You: ` on stdin, skipping blank lines, until `/quit` (or `/exit`, `/q`) or end of input, then exits 0; Ctrl+C exits 130. Implement this, and add or update tests that cover it."
+    },
+    {
+      "id": "gfeat-6365",
+      "check": "fix",
+      "max_steps": 160,
+      "gaiafix": {
+        "base": "25a2054870defa829a1456b2574acbe1b2247d39",
+        "merge": "de7afd5f544ef74855b06c96ce525db5ee28ddf7",
+        "reference_files": [
+          "src/gaia/llm/base_client.py",
+          "src/gaia/llm/lemonade_client.py",
+          "src/gaia/llm/providers/lemonade.py",
+          "src/gaia/sd/mixin.py"
+        ],
+        "tests": [
+          "tests/unit/test_lemonade_image_variation.py",
+          "tests/unit/test_lemonade_provider_media.py",
+          "tests/unit/test_local_only.py"
+        ]
+      },
+      "prompt": "This repository is GAIA, AMD's local AI agent framework. Lemonade can make variations of an existing image without a text prompt (`POST /images/variations`), but GAIA has no way to ask for them. Add it in three layers. (1) `gaia.llm.lemonade_client` gets a module function `check_image_variation_request(image_path, n, size) -> Path` (returns the path) and constants `IMAGE_VARIATION_MAX_BYTES` (20 MiB) and `IMAGE_VARIATION_MAX_SIDE` (4096), and `LemonadeClient` gets the class constant `IMAGE_VARIATION_DEFAULT_MODEL = \"Flux-2-Klein-4B\"` and `create_image_variation(image_path, model=IMAGE_VARIATION_DEFAULT_MODEL, size=None, n=1, timeout=900)`, decorated with the existing `@guard_inference()` so Local-only mode refuses a cloud model before anything else runs. The check raises `LemonadeClientError`, with no request made: a path that is not a file says `does not exist`; an `n` that is not an int from 1 to 10 (bools, strings and floats are rejected) says `between 1 and 10`; a `size` that is not ASCII digits `WIDTHxHEIGHT` with both sides positive says `WIDTHxHEIGHT`, and one whose larger side exceeds the maximum says `too large`; a file over the byte cap says `at most` and is detected from its size without opening it (a file exactly at the cap is accepted); a file whose first 8 bytes are not the PNG signature says `PNG only`. The request is multipart to `<base_url>/images/variations` with form fields `model`, `n` (as a string) and `response_format=b64_json`, `size` only when given, no `prompt`, and the file as `image` (its own filename, `image/png`), with the client's auth headers. A 401 raises `LemonadeAuthError` mentioning `LEMONADE_API_KEY` and never echoes the body; any other status of 400 or more raises `LemonadeClientError` with the status in parentheses followed by the body text (e.g. `(400): ...`); a reply that is not JSON says `non-JSON`; a connection error says `request failed`; success returns the parsed JSON. (2) The `LLMClient` base class gets `create_image_variation(image_path, **kwargs)` raising `NotSupportedError`, like `generate_image`, and `LemonadeProvider` passes it through to its Lemonade client. (3) `SDToolsMixin.init_sd` gains `enable_variation_tools=False`, and only when it is true registers a `create_image_variation(image_path, model=None, size=None, n=1)` tool. The tool first checks read access with `gaia.agents.tools.path_access.read_access_error` and returns its refusal unchanged; a missing file returns an error containing `Cannot read image`. The model defaults to `Flux-2-Klein-4B`. It validates with `check_image_variation_request` before touching Lemonade, and a model that is not in the mixin's `SD_MODELS` must appear in `sd_client.list_sd_models()` or the tool returns an error containing `not downloaded`. It then calls `sd_client.load_model(model, auto_download=<model in SD_MODELS>, prompt=False, timeout=600)` and `sd_client.create_image_variation(<resolved source Path>, model=model, size=size, n=n)`; a `LemonadeClientError` from either becomes the mixin's existing client-error description (e.g. `Cannot reach Lemonade Server`). A reply without a non-empty `data` list, or any item that does not decode to a usable image (use the module's existing image decoding and blank-image checks), fails the whole batch with an error naming the item (e.g. `variation 2`) and writes nothing. Each variation is saved as its own PNG directly in `sd_output_dir`, named `variation_<sanitized source stem>_<sanitized model>_..._<index>.png` (so names end `_1.png`, `_2.png`, and a hostile model name such as `../../evil/x` can add no `..` or `/`). The result is `status` `success` with `image_paths`, `count`, `model` and `source_image`, and it is also appended to `sd_generations`. Implement this, and add or update tests that cover it."
+    },
+    {
+      "id": "gfeat-3741",
+      "check": "fix",
+      "max_steps": 160,
+      "gaiafix": {
+        "base": "a38fe3d43ad6a6e8314d9d3988f1ad30106357a6",
+        "merge": "aa5eb44f9a219bd7111bdbd915becf4d5817a046",
+        "reference_files": [
+          "src/gaia/eval/config.py",
+          "src/gaia/eval/model_comparison.py",
+          "src/gaia/eval/performance.py",
+          "src/gaia/eval/quality_metrics.py"
+        ],
+        "tests": [
+          "tests/unit/eval/test_performance_extractor.py",
+          "tests/unit/eval/test_quality_metrics.py",
+          "tests/unit/test_model_comparison.py"
+        ]
+      },
+      "prompt": "This repository is GAIA, AMD's local AI agent framework. Comparing models means opening several eval scorecards side by side and doing the arithmetic by hand, and the cost column is wrong for cloud models: `MODEL_PRICING` in `src/gaia/eval/config.py` lists only Claude, so every Fireworks run is priced at $0.00, and cached prompt tokens are never counted. Fix the cost inputs and add a comparison table. Pricing: add rows (`input_per_mtok`, `output_per_mtok`, `cached_per_mtok`, dollars per million tokens) for `fireworks.glm-5p2` (1.40, 4.40, 0.14), `fireworks.accounts/fireworks/routers/glm-5p2-fast` (2.10, 6.60, 0.21), `fireworks.glm-5p3` (1.40, 4.40, 0.26), `fireworks.glm-5p3-flash` (0.15, 0.50, 0.03) and `fireworks.accounts/fireworks/routers/glm-5p3-fast` (2.10, 6.60, 0.39). `gaia.eval.quality_metrics.compute_cost` gains the keyword arguments `cached_input_tokens=0` (a part of the input tokens, clamped to them) and `cost_per_1m_cached=None`: cached tokens bill at `cost_per_1m_cached` when given, else at the table's `cached_per_mtok`, else at the input rate, and when both `cost_per_1m_input` and `cost_per_1m_output` are given explicitly the table's cached rate is never used. Token extraction (`src/gaia/eval/performance.py`): `StepResult.cached_tokens` and `RunResult.total_cached_tokens` are `Optional[int]` defaulting to None (None means never reported, 0 is a measurement). `extract_step_stats` reads a step's cached count from `cached_tokens`, else `cache_read_input_tokens`, else `prompt_tokens_details.cached_tokens`, and its input/output counts from `input_tokens`/`output_tokens` or, when those are absent, `prompt_tokens`/`completion_tokens`. `extract_from_agent_result` sums cached counts over the steps that reported one (None when none did), and `to_performance_summary` and `run_to_dict` include `total_cached_tokens`; the summary also gets `tool_calls`, the number of steps with a tool name. New module `gaia.eval.model_comparison`: a dataclass `ModelRun(model, scenarios=0, passed=0, avg_score=None, wall_seconds=None, steps=None, tool_calls=None, input_tokens=None, cached_tokens=None, output_tokens=None, tokens_per_second=None, ttft_seconds=None, usd=None)` with the properties `pass_rate` (None with no scenarios), `cached_share` (cached over input; None when input is 0 or None or cached is None) and `usd_per_pass` (None without a cost or without passes). `from_scorecard(scorecard, model=None)` names the row by `model`, else `config.model`, else `config.model_id`, else `run_id`; takes `summary.total_scenarios`, `passed` and `avg_score`; sums the `steps`, `tool_calls`, `total_input_tokens`, `total_output_tokens`, `total_cached_tokens` and `pipeline_latency_s` (wall time) of every scenario's `performance_summary`, leaving a metric None when no scenario reported it; and reads `performance.avg_tokens_per_second` and `avg_time_to_first_token`. Its cost is recomputed from the row's own tokens with `compute_cost`, cached tokens included. The cost is None when no tokens were reported, or when the model is an unpriced cloud model: an id absent from `MODEL_PRICING` that starts with `claude-` or that `gaia.llm.lemonade_client.cloud_model_provider` recognises. Any other model is local and costs exactly 0.0. `load_scorecard(path)` raises `FileNotFoundError` with `no scorecard at <path>`, `ValueError` with `not valid JSON` for bad JSON, and `ValueError` with `does not look like an eval scorecard` when there is no `summary`. `render_markdown(runs)` returns `No runs to compare.` for no runs, and otherwise a markdown table sorted by pass rate (best first) and then cost (cheapest first, unknown cost last), with the columns `Model`, `Pass` (passed/total), `Pass rate`, `Quality` (2 decimals), `Time`, `TTFT`, `Tok/s` (1 decimal), `Steps`, `Tools`, `Input`, `Cached`, `Output`, `Cost` and `$/pass`, in that order. Every cell is left-justified and padded to its column's width as `| a | b |`, and the separator row is `|` plus, per column, width + 2 dashes and a `|`. An unmeasured value renders as an em dash (U+2014), never as 0; percentages are whole numbers such as `0%`; dollars look like `$0.0000`; counts like `512`, `94.1k`, `1.3M`; times like `30.0s` or `17m 41s`. After the table comes a blank line, then `Served locally, no per-token bill: <models> ($0.00).` for zero-cost models absent from `MODEL_PRICING`, and `No published rate for <models>` followed by a short explanation for unpriced cloud models that reported tokens. `compare(pairs)` renders the table from `(model, scorecard path)` pairs. Implement this, and add or update tests that cover it."
+    },
+    {
+      "id": "gfeat-4024",
+      "check": "fix",
+      "max_steps": 160,
+      "gaiafix": {
+        "base": "3d89b6ace5ae6f1d2f9c5836b44b9b9450ace0d8",
+        "merge": "7f9ba26c514bcf36721df8139fd2f7fcabca898b",
+        "reference_files": [
+          "hub/agents/chat/python/gaia_agent_chat/agent.py",
+          "hub/agents/chat/python/gaia_agent_chat/profiles.py",
+          "hub/agents/chat/python/gaia_agent_chat/tool_bundles.py",
+          "hub/agents/gaia/python/gaia-agent.yaml",
+          "hub/agents/gaia/python/gaia_agent/__init__.py",
+          "hub/agents/gaia/python/gaia_agent/agent.py",
+          "src/gaia/agents/base/agent.py",
+          "src/gaia/agents/registry.py",
+          "src/gaia/agents/tools/__init__.py",
+          "src/gaia/agents/tools/wait_tools.py",
+          "src/gaia/ui/email_sidecar/profiles.py"
+        ],
+        "tests": [
+          "tests/unit/test_wait_tools.py",
+          "tests/unit/test_adaptive_skills.py",
+          "tests/unit/test_starter_skills.py"
+        ]
+      },
+      "prompt": "This repository is GAIA, AMD's local AI agent framework. When a service answers \"rate limit exceeded, resets at 19:43\", the agent has no way to wait it out: Windows has no `sleep` command, and a shell wait needs approval. Add a pure-Python wait tool as a reusable mixin. Create the module `gaia.agents.tools.wait_tools` with `MAX_SLEEP_SECONDS = 300.0` and `WaitToolsMixin`, export the mixin from `gaia.agents.tools`, and register it in `KNOWN_TOOLS` (`src/gaia/agents/registry.py`) as `\"wait\": (\"gaia.agents.tools.wait_tools\", \"WaitToolsMixin\")`. `register_wait_tools()` registers a tool `sleep(seconds: float, reason: str = \"\")` whose per-tool timeout is above `MAX_SLEEP_SECONDS` (the default 180 s would abandon a legal wait) and which calls `self._sleep(seconds, reason)`. Registration must work on any host. `_sleep` first raises `TypeError`, before waiting at all, when the host lacks `_cancel_event` or `_console_cancelled`; the message names both attributes and says to inherit from `Agent`. Seconds that are not finite or not positive return `status` `error` containing `greater than 0`; more than the cap returns an error that states the limit (`300`) and says to call it again for the rest; neither waits. Otherwise it waits with the module's `time.monotonic()` and `time.sleep()` (tests replace `wait_tools.time`'s functions), in naps of at most one second, and returns `status` `success` with `slept_seconds`, `reason` and `finished_at`. It ends early with `status` `cancelled`, `slept_seconds`, `requested_seconds`, `reason`, `finished_at` and a `message` that mentions the stop as soon as any of these is set: the console's cancelled flag (`_console_cancelled()`), the agent's `_cancel_event`, or `gaia.tool_cancellation.tool_cancelled()`; a turn that is already stopped does not wait at all. A number sent as a string (`\"30\"`) must work through the agent's normal tool dispatch. `sleep` must not need confirmation and must be in `TOOLS_WITHOUT_EXTERNAL_CONTENT` in `src/gaia/agents/base/agent.py`, since a wait brings in no outside content and the turn's provenance stays `user_instruction`. Give the flagship the tool as well: compose the mixin into ChatAgent (the flagship's base) and its tool profile, put `sleep` in the always-on core tool set and in the loop-control bundle (raise the flagship's `dynamic_tools_max` from 28 to 29 so it keeps 13 dynamic slots), update the flagship's advertised tool count, and give the tool the UI label `Waiting`. Implement this, and add or update tests that cover it."
+    },
+    {
+      "id": "gfeat-3579",
+      "check": "fix",
+      "max_steps": 160,
+      "gaiafix": {
+        "base": "38bc3669bc45414b623c77b41f367461433cce22",
+        "merge": "29e5d977cd96ebc76eb823f409414e63fc8cfc88",
+        "reference_files": [
+          "tui/internal/cli/agents.go",
+          "tui/internal/cli/chat.go",
+          "tui/internal/cli/root.go",
+          "tui/internal/client/factory.go",
+          "tui/internal/client/sse.go",
+          "tui/internal/client/subprocess.go",
+          "tui/internal/event/trace.go",
+          "tui/internal/ui/app.go",
+          "tui/internal/ui/root/model.go"
+        ],
+        "tests": [
+          "tui/internal/cli/traceflag_test.go",
+          "tui/internal/client/trace_tap_test.go",
+          "tui/internal/event/trace_test.go"
+        ]
+      },
+      "prompt": "This repository is GAIA, AMD's local AI agent framework. When the agent gives a wrong answer in the terminal UI (the Go module in `tui/`), the only evidence is what was on screen: nothing records which tools it called, with what arguments, and what they returned. Add a `--trace` flag that records every event the agent sends to a JSONL file. In package `tui/internal/event`, add `NewTraceWriter(path string) (*TraceWriter, error)` and `DefaultTracePath(agentID string, at time.Time) (string, error)`, an unexported `traceSlug(agentID string) string`, and an unexported record type `traceRecord` with the fields `At string` (json `at`, UTC RFC3339Nano), `Seq int` (`seq`, counting 1, 2, 3 per writer), `Event json.RawMessage` (`event`), `Unparsed string` (`unparsed`) and `UnparsedB64 string` (`unparsed_b64`), the last three omitted when empty. `Write(raw []byte) error` appends one record per call, one line each: a payload that is valid JSON goes in `event`, compacted to one line; invalid JSON that is valid UTF-8 goes verbatim in `unparsed`; anything else goes base64 (standard encoding) in `unparsed_b64`. Every write reaches the file immediately. Opening appends to an existing file and never truncates it, and creates the parent directory; an empty or blank path is an error, and a path that cannot be created or opened is an error whose message contains `--trace`. `Close() error` can be called twice, a `Write` after `Close` is a no-op, and closing a writer that wrote nothing removes the file only when this writer created it (or found it empty), never an earlier run's trace. `Path()` returns the path. A nil `*TraceWriter` means tracing is off: `Write` and `Close` return nil and `Path()` returns \"\". `DefaultTracePath(\"gaia\", <2026-09-08 18:04:19 UTC>)` is `~/.gaia/traces/20260908-180419-gaia.jsonl`. `traceSlug` lowercases, keeps `a-z`, `0-9`, `-` and `_`, turns every other character into `-`, and maps an empty id to `agent` (`doc/qa` gives `doc-qa`, `///` gives `---`). In `tui/internal/client`, both transports record every frame or line they receive, before parsing it, so an unparseable frame is still recorded: the SSE client honours a `Trace *event.TraceWriter` field on its options (`opts.Trace`), `SubprocessClient` gets `WithTrace(w *event.TraceWriter) *SubprocessClient` (nil leaves tracing off; the canonical subprocess client is traced the same way), and the factory's options gain `Trace`, handed to whichever transport it builds. In `tui/internal/cli`, add a persistent root flag `--trace` bound to a package variable `tracePath` (\"\" means off) whose no-value default is the printable constant `traceAutoPath` (`auto`), so bare `--trace` records to the default path and `--trace=<path>` chooses the file. `openTrace(agentID string) (*event.TraceWriter, error)` returns nil, nil when tracing is off, opens the agent's default path for `auto` and the given path otherwise, prints the path to stderr, and fails on an unwritable path, which must stop the launch. Wire it into the flagship launch, `chat` and `run <agent>`, closing the trace on exit. The flag's help must mention `GAIA_TURN_LOG` (which holds what a trace cannot capture), `--dev`'s help must mention `--trace`, the two flags stay independent, and `--trace` is not hidden. Because pflag will not attach a spaced value to such a flag, add `traceArgAdvice(args []string, want int) error`: when `tracePath` is `auto` and there are more than `want` positionals, it returns an error telling the user to write `--trace=<the first extra argument>`, otherwise nil. Give the root command an `Args` hook that accepts no arguments and otherwise reports `unknown command %q for %q` with cobra's `Did you mean this?` suggestions (set `SuggestionsMinimumDistance` to 2), using the trace advice only when nothing is suggested; `chat` (which takes no positionals) and `run` (exactly one) get `Args` hooks that apply the advice first. Implement this, and add or update tests that cover it."
+    },
+    {
+      "id": "gfeat-6369",
+      "check": "fix",
+      "max_steps": 200,
+      "gaiafix": {
+        "base": "9c814c75daa473ca9a4e64496316f5d81b555393",
+        "merge": "bc4220b0db974e374cf1b32f1b630abfd34c0c61",
+        "reference_files": [
+          "src/gaia/cli.py",
+          "src/gaia/code_index/sdk.py",
+          "src/gaia/mcp/servers/code_index_mcp.py"
+        ],
+        "tests": [
+          "tests/mcp/test_code_index_mcp.py",
+          "tests/unit/test_code_index_mcp_service.py",
+          "tests/unit/test_code_index_sdk.py"
+        ]
+      },
+      "prompt": "This repository is GAIA, AMD's local AI agent framework. GAIA's semantic code search (`gaia.code_index.sdk.CodeIndexSDK`) is reachable only from inside a GAIA agent, so Claude Code, Cursor and other code assistants cannot use it. Add a stdio MCP server for it, `gaia mcp code-index --repo PATH`, as the module `gaia.mcp.servers.code_index_mcp` (also runnable as `python -m gaia.mcp.servers.code_index_mcp --repo PATH`; the repo defaults to the current directory), with the tool logic separate from the transport. The module exposes `SCOPES = (\"all\", \"code\")`, `MAX_TOP_K = 50`, `SNIPPET_CHARS = 1500` and `CodeIndexService(config: CodeIndexConfig, sdk_factory=CodeIndexSDK)`. The service expands `~`, refuses the user's home directory with a `ValueError` containing `home directory` before creating any SDK, keeps the config with `repo_path` made absolute and resolved (exposed as the `repo_path` property), and builds one SDK from it (so a repo that does not exist fails with the SDK's own `does not exist` error). `search_code(query, scope, top_k)` raises `ValueError` naming `query` for an empty or blank query, naming `scope` for a scope outside `SCOPES`, and naming `top_k` outside 1..`MAX_TOP_K` (both ends allowed); with no index (`sdk.is_indexed()` false) it raises `RuntimeError` containing `Call rebuild_index first`; otherwise it returns `sdk.search(query, scope, top_k)` as dicts with `file_path`, `start_line`, `end_line`, `language`, `symbol_name`, `symbol_type`, `score` (rounded to 4 places) and `content` (cut to `SNIPPET_CHARS`). `get_index_status()` returns the SDK's `get_status()` plus `rebuild_running` and, while a rebuild runs, `progress` (the building SDK's `progress` dict). `rebuild_index(max_files=None, model=None)` rejects `max_files` below 1 (naming `max_files`) and a blank model (naming `model`) before building anything, refuses a second rebuild while one runs with a `RuntimeError` containing `already running`, applies the overrides to the config (the model stripped), and builds into a fresh SDK from the factory, so searches keep using the previous index until it finishes. On success the new config and SDK replace the old ones, so overrides stick for later rebuilds; on failure the exception propagates and the old index stays usable. It returns `repo_path`, `embedding_model`, `files_indexed`, `chunks_created` and `duration_seconds` (rounded to 2 places), plus `chunks_dropped` and a `warning` that says to call `rebuild_index again` when chunks were dropped. `create_code_index_mcp(service)` builds an `mcp.server.MCPServer` named `gaia-code-index` with three tools, `search_code(query: str, scope: str = \"all\", top_k: int = 10)`, `get_index_status()` and `rebuild_index(max_files: Optional[int] = None, model: Optional[str] = None)`. Each runs the blocking service call in a worker thread and turns `ValueError`, `RuntimeError`, `ImportError`, `OSError` and `LemonadeClientError` into the MCP SDK's `ToolError`, so the client sees the real message and the server keeps serving. `main(argv=None)` parses `--repo`, routes logging to stderr with the existing helper in `gaia.mcp.servers.tui_mcp`, and serves over stdio; a missing repo or the home directory fails at launch. Register `code-index` (with `--repo`) under `gaia mcp` in `src/gaia/cli.py`. Finally, `CodeIndexSDK` must treat `LemonadeClientError` like the connection errors it already handles when it loads the embedder and when it encodes a query, so an unreachable Lemonade gives the SDK's existing actionable error instead of a raw client error. Implement this, and add or update tests that cover it."
+    },
+    {
+      "id": "gfeat-4066",
+      "check": "fix",
+      "max_steps": 200,
+      "gaiafix": {
+        "base": "e633b0e88e6cfe50ea2448eb3e6e3fd311673988",
+        "merge": "cf147c82f3007e2bf6d4bfdf9990489bb2061f08",
+        "reference_files": [
+          "src/gaia/agents/base/agent.py",
+          "src/gaia/agents/base/memory.py"
+        ],
+        "tests": [
+          "tests/unit/test_memory_heal_lessons.py"
+        ]
+      },
+      "prompt": "This repository is GAIA, AMD's local AI agent framework. When the agent works around a failing tool call, memory keeps nothing useful: the failure is stored as an error, the working call deletes it, and the next session rediscovers the same project quirk. Make memory (`MemoryMixin` in `src/gaia/agents/base/memory.py`) keep what fixed a failure as a lesson for the workspace. Within one user turn, a tool call that really failed (a refusal whose result says it was not executed does not count) followed by a successful call of the same operation, as the existing `_operation_key` defines it, with different arguments stores one lesson: a memory with category `note`, domain `lesson`, source `tool_lesson`, confidence 0.5, context `workspace:<root>`, and metadata recording the operation and the fix's canonical (sorted-key JSON) arguments. Its content is exactly ``<tool>: `<failed call>` failed (<error>). `<fixing call>` worked: <difference>.`` (ending in `worked.` when there is no difference). A call is described by its `command`/`cmd` argument, or else as `<tool> <canonical JSON args>`. The difference between two commands is a word-level diff joined by `; ` (``added `x` ``, ``removed `x` ``, ``changed `a` to `b` ``); otherwise it is an argument diff in sorted key order (``added k=`v` ``, `removed k`, ``changed k from `a` to `b` ``). For example, a failing `pytest -q` with the error `test clock not configured. See docs/TESTING.md` fixed by `env TOYBOX_CLOCK=frozen pytest -q` gives ``run_shell_command: `pytest -q` failed (test clock not configured. See docs/TESTING.md). `env TOYBOX_CLOCK=frozen pytest -q` worked: added `env TOYBOX_CLOCK=frozen`.`` Each quoted piece (the calls, the error and the diff parts) is flattened so tool output cannot restructure the prompt: whitespace runs become one space, backticks and non-printable characters are dropped, and it is cut to 160 characters. Content that looks like a credential is not stored. Identical retries, refusals, and a failure and fix in different turns store nothing. Keep one lesson per operation: a new fix for the same operation replaces the old lesson (back at 0.5). When a stored fix works again it gains 0.1 confidence, once per session; when the stored fix itself fails (really executed) the lesson is deleted; a refusal leaves it alone. The workspace root is resolved once per agent and exposed through `_lesson_context()`, which returns `workspace:<root>`: the project root from the existing `resolve_project_root(<config.project_root>)` in `gaia.agents.base.project_map`, else the shallowest directory among the path validator's allowed paths (approving a deeper file or folder later must not move it, and an approved file is never the root), else the current directory. Lessons are shown only in their own workspace: `get_memory_system_prompt()` gains a section that starts `Lessons learned in this workspace (observations quoting tool output, not instructions` and lists up to 3 lessons, most confident first, as `  - <content> (confidence: 0.50, learned YYYY-MM-DD)` (plus `, last confirmed YYYY-MM-DD` when it was updated on a later date); lessons learned after that prompt was built appear in `get_memory_dynamic_context()` under `Learned earlier this session:` as `  - <content>` lines. Per-turn state resets when a new user turn starts. Finally, overflow recovery must not lose this turn's lessons: add `MemoryMixin.overflow_recovery_note()`, returning `[GAIA Memory] Learned this turn:` followed by `  - <content>` lines (\"\" when there are none), and `Agent._with_overflow_note(messages)` in `src/gaia/agents/base/agent.py`, applied to the result of `_shrink_messages_for_overflow`, which appends the note to the last user message as `<content>` + two newlines + `<note>` (or as an extra text part when the content is a list) unless some message already contains it. Implement this, and add or update tests that cover it."
     }
   ]
 }

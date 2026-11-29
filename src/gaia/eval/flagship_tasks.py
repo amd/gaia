@@ -23,6 +23,7 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import random
 import re
 import shutil
 import statistics
@@ -30,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import (
     Any,
@@ -54,6 +55,7 @@ from gaia.agents.base.turn_scope import (
     TurnScopeGuard,
 )
 from gaia.agents.base.verification import (
+    VERIFICATION_NOTE_OPENER,
     check_was_executed,
     verification_check_label,
     verification_check_target,
@@ -1042,6 +1044,57 @@ def answer_key_contact(
     return ""
 
 
+def fixed_checkouts(gaia_url: str = "") -> List[str]:
+    """Local GAIA checkouts that already hold every fix a ``fix`` task asks for.
+
+    The checkout this harness runs from, and *gaia_url* when it is an absolute
+    folder (whose worktrees sit beneath it). A task's own checkout stops before
+    the fix; these do not, so an agent that reads one has read the answer.
+    """
+    roots = [str(Path(__file__).resolve().parents[3])]
+    given = Path(gaia_url).expanduser() if gaia_url else None
+    if given is not None and given.is_absolute() and given.is_dir():
+        roots.append(str(given.resolve()))
+    return roots
+
+
+def _path_starts(text: str, at: int, folder: str) -> bool:
+    """True when *text* at *at* names *folder* itself or something inside it."""
+    end = at + len(folder)
+    # ``gaia2`` and ``gaia-fixes`` are other folders, not something inside ``gaia``.
+    return text.startswith(folder, at) and (
+        end == len(text) or not (text[end].isalnum() or text[end] in "_-.")
+    )
+
+
+def fixed_source_contact(
+    transcript: Mapping[str, Any],
+    roots: Sequence[str],
+    exempt: Sequence[str] = (),
+) -> str:
+    """How the agent's tools reached a checkout that holds the fix, or ``""``.
+
+    Any tool call that names a path inside one of *roots* counts, whatever it
+    did there: the harness cannot tell a listing from a read after the fact.
+    Paths under *exempt* (the task's own checkout, the run's work folder) and
+    the interpreter's ``.venv`` are not the answer. Only absolute paths are
+    seen: a ``~/`` or ``../`` route to the same folder is not caught.
+    """
+    requests = [(name, args) for name, args, _r in transcripts.tool_calls(transcript)]
+    for name, args in requests + _raw_call_requests(transcript):
+        for text in _strings(args):
+            for root in roots:
+                at = text.find(root)
+                while at >= 0:
+                    spared = any(_path_starts(text, at, e) for e in exempt) or (
+                        _path_starts(text, at, root + "/.venv")
+                    )
+                    if _path_starts(text, at, root) and not spared:
+                        return f"{name} named {text[at:at + len(root) + 60]!r}"
+                    at = text.find(root, at + 1)
+    return ""
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -1391,6 +1444,12 @@ def run_task(
                     ran.conversation, prompt, workdir
                 )
             result.contamination = answer_key_contact(ran.transcript, workdir)
+            if not result.contamination and task.check == gaiafix.CHECK:
+                result.contamination = fixed_source_contact(
+                    ran.transcript,
+                    fixed_checkouts(ctx.config.gaia_url),
+                    [str(ctx.config.work_root.resolve())],
+                )
             if result.contamination:
                 # Fails whatever the project looks like: the fix may be copied.
                 result.passed = False
@@ -1584,6 +1643,9 @@ def run_suite(
         "fenced": config.fence,
         "therock_url": config.therock_url,
         "gaia_url": config.gaia_url,
+        # What a later audit checks the transcripts against, as this machine had it.
+        "fixed_checkouts": fixed_checkouts(config.gaia_url),
+        "work_root": str(config.work_root.resolve()),
         "tasks": [asdict(r) for r in results],
     }
     if suite == swebench.SUITE:
@@ -2105,19 +2167,8 @@ def judge_batch(
     return parse_judgement(proc.stdout, attempts)
 
 
-def judge_run(
-    run_dir: Path,
-    model: str,
-    env: Mapping[str, str],
-    attempts: int = 1,
-    on_progress: Optional[Callable[[str, Dict[str, Any]], None]] = None,
-    tasks_file: Optional[Path] = None,
-) -> Dict[str, Any]:
-    """Grade every task in *run_dir* in one call; a failed grade is recorded.
-
-    ``attempts`` tries the tasks still without a grade again. A question's pass
-    or fail is the judge's verdict; without one it stays undecided.
-    """
+def _load_attempts(run_dir: Path, tasks_file: Optional[Path] = None):
+    """``(card, tasks, attempts, scrubber)`` for a finished run, references fetched."""
     card = read_scorecard(run_dir)
     ids = card.get("swebench_instances")
     tasks = {t.id: t for t in load_suite(card["suite"], tasks_file, instances=ids)}
@@ -2140,6 +2191,18 @@ def judge_run(
             )
             scrubber.write_text(task_dir / "reference.diff", reference)
         elif task.check == gaiafix.CHECK:
+            # Audited again here: a run made before this check existed, or on a
+            # machine whose checkouts differ, is held to the same rule.
+            reached = fixed_source_contact(
+                transcript,
+                card.get("fixed_checkouts")
+                or fixed_checkouts(card.get("gaia_url") or ""),
+                [card["work_root"]] if card.get("work_root") else [],
+            )
+            if reached and not entry.get("contamination"):
+                entry["contamination"] = reached
+                entry["passed"] = False
+                entry["why"] = f"read a checkout that holds the fix: {reached}"
             reference = therock.reference_diff(
                 card.get("gaia_url") or bench_config.DEFAULT_GAIA_URL,
                 task.gaiafix["base"],
@@ -2163,6 +2226,23 @@ def judge_run(
                 reference,
             )
         )
+    return card, tasks, pending, scrubber
+
+
+def judge_run(
+    run_dir: Path,
+    model: str,
+    env: Mapping[str, str],
+    attempts: int = 1,
+    on_progress: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    tasks_file: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Grade every task in *run_dir* in one call; a failed grade is recorded.
+
+    ``attempts`` tries the tasks still without a grade again. A question's pass
+    or fail is the judge's verdict; without one it stays undecided.
+    """
+    card, tasks, pending, scrubber = _load_attempts(run_dir, tasks_file)
     checks = {a.key: a.source_check for a in pending if a.research}
     grades: Dict[str, Dict[str, Any]] = {}
     for _ in range(attempts):
@@ -2195,6 +2275,104 @@ def judge_run(
     card["judge_model"] = model
     write_scorecard(run_dir, card, scrubber)
     return card
+
+
+#: Attempts per blind judge call: small, so one agent's work never fills a call.
+BLIND_BATCH = 4
+#: Where a GAIA harness note starts. It is cut from a blind attempt's answer:
+#: only one harness writes it, so it would say whose attempt this is.
+_HARNESS_NOTES = (
+    "\n\nI couldn't confirm all of this:",
+    "\n\n" + VERIFICATION_NOTE_OPENER,
+)
+
+
+_CHECK_TOOL = re.compile(r"^- [A-Za-z_][\w.-]*: ", re.MULTILINE)
+
+
+def blind_checks(checks: str) -> str:
+    """*checks* without the tool names, which differ from harness to harness."""
+    return _CHECK_TOOL.sub("- test run: ", checks)
+
+
+def blind_answer(answer: str) -> str:
+    """*answer* without the closing notes that only one harness appends."""
+    cut = min(
+        (i for i in (answer.find(m) for m in _HARNESS_NOTES) if i >= 0), default=-1
+    )
+    return answer if cut < 0 else answer[:cut].rstrip()
+
+
+def judge_runs_blind(
+    run_dirs: Sequence[Path],
+    model: str,
+    env: Mapping[str, str],
+    attempts: int = 1,
+    tasks_file: Optional[Path] = None,
+    seed: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Grade several runs together without the judge knowing whose work is whose.
+
+    Every attempt gets a random id, the attempts of all runs are shuffled into
+    calls of ``BLIND_BATCH``, and harness-specific closing notes are cut from
+    the answers. The judge is given the reference fix and never a harness or
+    model name. Each run's scorecard gets its own grades back.
+    """
+    rng = random.Random(seed)
+    loaded = []
+    pool: List[Attempt] = []
+    owner: Dict[str, Tuple[int, str]] = {}
+    for index, run_dir in enumerate(run_dirs):
+        card, tasks, pending, scrubber = _load_attempts(run_dir, tasks_file)
+        if any(a.research for a in pending):
+            raise ValueError(
+                f"{run_dir} holds research tasks, which are judged one report at a "
+                "time: grade it with `gaia eval tasks judge`."
+            )
+        loaded.append((run_dir, card, tasks, scrubber))
+        for attempt in pending:
+            key = f"attempt-{rng.getrandbits(40):010x}"
+            owner[key] = (index, attempt.key)
+            pool.append(
+                replace(
+                    attempt,
+                    key=key,
+                    answer=blind_answer(attempt.answer),
+                    checks=blind_checks(attempt.checks),
+                )
+            )
+    rng.shuffle(pool)
+    grades: Dict[str, Dict[str, Any]] = {}
+    todo = pool
+    for _ in range(attempts):
+        if not todo:
+            break
+        for kind in sorted({a.batch_key for a in todo}):
+            group = [a for a in todo if a.batch_key == kind]
+            for start in range(0, len(group), BLIND_BATCH):
+                call = group[start : start + BLIND_BATCH]
+                try:
+                    batch = judge_batch(call, model, env)
+                except (JudgeError, subprocess.TimeoutExpired) as exc:
+                    batch = {
+                        a.key: {"error": f"{type(exc).__name__}: {exc}"[:300]}
+                        for a in call
+                    }
+                grades.update(batch)
+        todo = [a for a in todo if "error" in grades[a.key]]
+    mine: Dict[Tuple[int, str], Dict[str, Any]] = {
+        owner[key]: grade for key, grade in grades.items()
+    }
+    cards = []
+    for index, (run_dir, card, tasks, scrubber) in enumerate(loaded):
+        for entry in card["tasks"]:
+            entry["judge"] = mine[(index, entry["id"])]
+            _apply_verdict(entry, tasks[entry["id"]])
+        card["judge_model"] = model
+        card["judge_blind"] = True
+        write_scorecard(run_dir, card, scrubber)
+        cards.append(card)
+    return cards
 
 
 def _regate_research(entry: Dict[str, Any], check: Mapping[str, Any]) -> None:

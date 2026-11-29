@@ -28,6 +28,13 @@ from typing import List, Mapping, Sequence, Tuple
 from gaia.eval.bench.git_runner import run_git
 
 SUITE = "gaia-fixes"
+#: Merged features replayed the same way: same check, same ``gaiafix`` block.
+FEATURE_SUITE = "gaia-features"
+#: Every suite of tasks this module grades, with the tiers each one is split into.
+SUITE_TIERS = {
+    SUITE: ("easy", "medium", "hard"),
+    FEATURE_SUITE: ("medium", "hard", "advanced"),
+}
 CHECK = "fix"
 KEYS = frozenset({"base", "merge", "reference_files", "tests"})
 #: The whole grading run; one task's tests take seconds.

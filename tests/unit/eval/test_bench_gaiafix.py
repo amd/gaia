@@ -294,25 +294,113 @@ def test_the_judge_grades_a_fix_against_the_real_one():
     assert "GAIA" in ft.UPSTREAM_RUBRICS[gaiafix.CHECK]
 
 
-TIERS = ("easy", "medium", "hard")
+ID_PREFIX = {gaiafix.SUITE: "gf-", gaiafix.FEATURE_SUITE: "gfeat-"}
 
 
-def test_every_committed_fix_task_sits_in_exactly_one_tier():
+def test_every_graded_suite_is_committed_with_its_id_prefix():
+    assert set(ID_PREFIX) == set(gaiafix.SUITE_TIERS)
+    assert set(gaiafix.SUITE_TIERS) <= set(ft.suite_names())
+    fixes = {t.id for t in ft.load_suite(gaiafix.SUITE)}
+    features = {t.id for t in ft.load_suite(gaiafix.FEATURE_SUITE)}
+    assert not fixes & features, "a task is both a fix and a feature"
+
+
+@pytest.mark.parametrize("suite", sorted(gaiafix.SUITE_TIERS))
+def test_every_committed_fix_task_sits_in_exactly_one_tier(suite):
     names = set(ft.suite_names())
     tiers = [
-        f"{gaiafix.SUITE}-{tier}"
-        for tier in TIERS
-        if f"{gaiafix.SUITE}-{tier}" in names
+        f"{suite}-{tier}"
+        for tier in gaiafix.SUITE_TIERS[suite]
+        if f"{suite}-{tier}" in names
     ]
-    assert tiers, "the gaia-fixes suite has no tier suites"
+    assert tiers, f"the {suite} suite has no tier suites"
     by_tier = {name: [t.id for t in ft.load_suite(name)] for name in tiers}
     listed = [task_id for ids in by_tier.values() for task_id in ids]
     assert len(listed) == len(set(listed)), "a task is in two tiers"
-    whole = ft.load_suite(gaiafix.SUITE)
+    whole = ft.load_suite(suite)
     assert [t.id for t in whole] == listed
     for task in whole:
         assert task.check == gaiafix.CHECK
-        assert task.id.startswith("gf-")
+        assert task.id.startswith(ID_PREFIX[suite])
         # What the grader overwrites is never something the fix is judged by.
         assert not set(task.gaiafix["tests"]) & set(task.gaiafix["reference_files"])
         assert task.prompt.startswith("This repository is GAIA")
+
+
+def test_reaching_a_checkout_that_holds_the_fix_is_contamination(tmp_path):
+    from gaia.eval import flagship_tasks as ft
+
+    fixed = tmp_path / "Work" / "gaia"
+    workdir = tmp_path / "bench" / "gaia-task-1" / "gaia"
+    for folder in (fixed / "src", workdir / "src"):
+        folder.mkdir(parents=True)
+
+    def transcript(*calls):
+        return {
+            "conversation": [
+                {"role": "tool", "name": name, "tool_args": args, "content": "{}"}
+                for name, args in calls
+            ]
+        }
+
+    read = transcript(("read_file", {"file_path": f"{fixed}/src/gaia/x.py"}))
+    assert "read_file named" in ft.fixed_source_contact(
+        read, [str(fixed)], [str(workdir)]
+    )
+    shell = transcript(
+        ("run_shell_command", {"command": f"grep -r note {fixed}/tests"})
+    )
+    assert ft.fixed_source_contact(shell, [str(fixed)], [str(workdir)])
+    # Its own checkout and the interpreter's packages are not the answer.
+    own = transcript(
+        ("read_file", {"file_path": f"{workdir}/src/gaia/x.py"}),
+        ("run_shell_command", {"command": f"{fixed}/.venv/bin/python -m pytest -q"}),
+    )
+    assert ft.fixed_source_contact(own, [str(fixed)], [str(workdir)]) == ""
+
+
+def test_a_task_checkout_inside_the_fixed_one_is_still_its_own(tmp_path):
+    from gaia.eval import flagship_tasks as ft
+
+    fixed = tmp_path / "gaia"
+    workdir = fixed / "eval" / "results" / "work" / "gaia"
+    workdir.mkdir(parents=True)
+    call = {
+        "conversation": [
+            {
+                "role": "tool",
+                "name": "read_file",
+                "tool_args": {"file_path": f"{workdir}/src/a.py"},
+                "content": "{}",
+            }
+        ]
+    }
+    assert ft.fixed_source_contact(call, [str(fixed)], [str(workdir)]) == ""
+
+
+def test_a_folder_that_only_shares_a_prefix_is_not_the_fixed_checkout(tmp_path):
+    from gaia.eval import flagship_tasks as ft
+
+    fixed = str(tmp_path / "gaia")
+    for other in (f"{fixed}2/src/a.py", f"{fixed}-fixes/x/a.py", f"{fixed}.bak/a.py"):
+        call = {
+            "conversation": [
+                {
+                    "role": "tool",
+                    "name": "read_file",
+                    "tool_args": {"file_path": other},
+                    "content": "{}",
+                }
+            ]
+        }
+        assert ft.fixed_source_contact(call, [fixed]) == "", other
+
+
+def test_a_relative_gaia_url_is_never_a_fixed_checkout(tmp_path, monkeypatch):
+    from gaia.eval import flagship_tasks as ft
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "clone").mkdir()
+    assert ft.fixed_checkouts("clone") == ft.fixed_checkouts("")
+    assert str(tmp_path / "clone") in ft.fixed_checkouts(str(tmp_path / "clone"))
+    assert ft.fixed_checkouts("https://github.com/amd/gaia") == ft.fixed_checkouts("")
