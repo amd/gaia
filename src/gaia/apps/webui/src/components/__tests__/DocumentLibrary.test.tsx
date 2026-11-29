@@ -469,6 +469,26 @@ describe('DocumentLibrary path box', () => {
         expect(text).not.toContain('RAG indexing failed');
     });
 
+    it("names a folder's unreadable file once", async () => {
+        mockedApi.listDocuments.mockResolvedValue(emptyList);
+        mockedApi.uploadDocumentByPath.mockRejectedValue(
+            Object.assign(new Error('is a folder'), { httpStatus: 400, reason: 'is_folder' }),
+        );
+        mockedApi.indexFolder.mockResolvedValue({
+            indexed: 1, failed: 1, skipped: 0,
+            errors: ['broken.pdf: Could not read PDF: broken.pdf\nReason: EOF marker not found\nSuggestions:'],
+            documents: [COMPLETE_DOC],
+        });
+        render(<DocumentLibrary />);
+
+        submitPath('/home/me/docs');
+
+        const notice = await screen.findByRole('status');
+        const text = stripIsolates(notice.textContent ?? '');
+        expect(text).toContain("1 file couldn't be added. broken.pdf: Could not read PDF. Subfolders aren't included.");
+        expect(text.match(/broken\.pdf/g)).toHaveLength(1);
+    });
+
     it('says how many images a folder left out and how to add them', async () => {
         mockedApi.listDocuments.mockResolvedValue(emptyList);
         mockedApi.uploadDocumentByPath.mockRejectedValue(

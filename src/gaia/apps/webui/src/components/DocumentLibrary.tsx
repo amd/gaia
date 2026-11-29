@@ -35,7 +35,10 @@ function splitFailureReason(lastError: string): { summary: string; more: string 
 
 /** A folder's first indexing error as one sentence: "empty.txt: File is empty." */
 function folderErrorSentence(error: string): string {
-    const line = error.split('\n')[0].replace(/RAG indexing failed for [^:]+:\s*/, '').trim();
+    let line = error.split('\n')[0].replace(/RAG indexing failed for [^:]+:\s*/, '').trim();
+    const name = line.split(':')[0];
+    // "broken.pdf: Could not read PDF: broken.pdf" names the file once.
+    if (name !== line && line.endsWith(`: ${name}`)) line = line.slice(0, -(name.length + 2));
     return /[.!?]$/.test(line) ? line : `${line}.`;
 }
 
