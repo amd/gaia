@@ -320,12 +320,16 @@ TEST(ReadOnlyShellCommandTest, AFindWildcardThatCanNameAnActionAsks) {
                            "find . -o? rm {} ';'", "find . -files0-from list.txt", "find . -fprint?  out",
                            // A character class is one character, whichever the shell decides.
                            "find . -ex[[:lower:]]c touch x ';'", "find . -del[[:alpha:]]te", "find . -[!x]elete",
-                           "du --files0-from=list.txt", "wc -l --files0-from=list.txt"}) {
+                           "du --files0-from=list.txt", "wc -l --files0-from=list.txt",
+                           // An option is never matched from a file's name, whatever the program.
+                           "find -[L] . -name x", "find . -follo[w] -name x", "wc --files0-fro[m]=list.txt",
+                           "ls -[l]", "grep --rec* x ."}) {
         EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
     }
     // A quoted wildcard is find's own pattern, and one that fits no action stays a read.
     for (const char* ok : {"find . -name '*'", "find . -name \"*e*\"", "find . -name *.md", "find src/* -name x",
-                           "find . -name '*.py' -newer a.txt", "ls *", "cat *.md"}) {
+                           "find . -name '*.py' -newer a.txt", "ls *", "cat *.md", "grep --include=*.py x .",
+                           "grep -e 'a*' notes.txt", "ls -la src/*"}) {
         EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
     }
 }

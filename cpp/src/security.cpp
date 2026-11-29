@@ -403,8 +403,8 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             }
         }
     }
-    static const char* const findActions[] = {"-exec",   "-execdir", "-ok",      "-okdir", "-delete",
-                                              "-fprint", "-fprint0", "-fprintf", "-fls",   "-files0-from"};
+    static const char* const findActions[] = {"-exec",   "-execdir", "-ok",  "-okdir",       "-delete", "-fprint",
+                                              "-fprint0", "-fprintf", "-fls", "-files0-from", "-follow", "-L"};
     for (const auto& argv : segments) {
         // cmd.exe ignores case; bash runs a different program for LS.
         const std::string program = posixShell ? argv[0] : lowerAscii(argv[0]);
@@ -416,6 +416,11 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             if (a.rfind("//", 0) == 0 || a.rfind("\\\\", 0) == 0) return false;
             // du, wc and find take the places to read from a list in a file, which names any place.
             if (a.rfind("--files0-from", 0) == 0) return false;
+            // An option is written out, never matched: a file can be named like one.
+            if (a[0] == '-' && expanded.count(a) &&
+                a.find_first_of("*?[") < (std::min)(a.find('='), a.size())) {
+                return false;
+            }
             // A `..` step can climb out of the chat's folders, which the folder check doesn't follow.
             for (size_t dots = a.find(".."); dots != std::string::npos; dots = a.find("..", dots + 1)) {
                 const size_t next = dots + 2;

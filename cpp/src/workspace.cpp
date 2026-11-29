@@ -675,15 +675,34 @@ bool printsFileContents(const std::string& program) {
     return readers.count(program) > 0;
 }
 
-// grep -h / --no-filename: matches come back without the file they are from.
+// GNU programs take any prefix of a long option that names only one: --rec is --recursive.
+bool abbreviates(const std::string& word, const char* option) {
+    const std::string name = word.substr(0, word.find('='));
+    return name.size() > 2 && name.rfind("--", 0) == 0 && std::string(option).rfind(name, 0) == 0;
+}
+
+// grep -h / --no-filename, or -z, which names the file once and not on each line: matches come
+// back without the file they are from. A count or a list of names (-c, -l, -L, -q) prints no line at all.
 bool dropsFileNames(const std::vector<std::string>& words) {
     if (words[0] != "grep") return false;
+    bool drops = false;
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
-        if (w.rfind("--no-f", 0) == 0) return true;
-        if (w.size() > 1 && w[0] == '-' && w[1] != '-' && w.find('h') != std::string::npos) return true;
+        if (w.size() < 2 || w[0] != '-') continue;
+        if (w[1] == '-') {
+            if (abbreviates(w, "--count") || abbreviates(w, "--files-with-matches") ||
+                abbreviates(w, "--files-without-match") || abbreviates(w, "--quiet") || abbreviates(w, "--silent")) {
+                return false;
+            }
+            drops = drops || abbreviates(w, "--no-filename") || abbreviates(w, "--null-data");
+            continue;
+        }
+        // Letters after one that takes a value (-e, -f, -m, -A...) are that value, not more options.
+        const std::string flags = w.substr(1, w.find_first_of("efmABCdD", 1) - 1);
+        if (flags.find_first_of("clLq") != std::string::npos) return false;
+        drops = drops || flags.find_first_of("hz") != std::string::npos;
     }
-    return false;
+    return drops;
 }
 
 // Programs that read the folder they run in when given no path, as the read-only check allows them.
@@ -693,7 +712,8 @@ bool readsItsFolder(const std::vector<std::string>& words) {
     if (words[0] != "grep") return false;
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
-        if (w == "--recursive" || w == "--dereference-recursive" || w == "--directories=recurse" || w == "recurse") {
+        if (abbreviates(w, "--recursive") || abbreviates(w, "--dereference-recursive") ||
+            abbreviates(w, "--directories") || w == "recurse") {
             return true;
         }
         if (w.size() > 1 && w[0] == '-' && w[1] != '-' && w.find_first_of("rR") != std::string::npos) return true;
@@ -706,7 +726,10 @@ bool followsLinks(const std::vector<std::string>& words) {
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
         if (w.size() < 2 || w[0] != '-') continue;
-        if (w == "--dereference" || w == "--dereference-recursive" || w == "--follow" || w == "-follow") return true;
+        if (abbreviates(w, "--dereference") || abbreviates(w, "--dereference-recursive") ||
+            abbreviates(w, "--follow") || w == "-follow") {
+            return true;
+        }
         if (w[1] == '-') continue;
         if (program == "find") {
             if (w == "-L") return true;

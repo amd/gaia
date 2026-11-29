@@ -394,8 +394,12 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
             fs::path dir = fs::u8path(nativeFolder(shell.cwd()));
             const std::string path = a.value("path", "");
             if (!path.empty()) dir = fs::u8path(path).is_absolute() ? fs::u8path(path) : dir / fs::u8path(path);
-            const std::string found = detectCheckCommand(dir);
-            if (!found.empty()) a["runs"] = found;
+            try {
+                const std::string found = detectCheckCommand(dir);
+                if (!found.empty()) a["runs"] = found;
+            } catch (const std::exception&) {
+                // A folder that can't be read names no runner here; the run itself reports why.
+            }
         }
         return a;
     };

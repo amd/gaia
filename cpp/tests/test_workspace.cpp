@@ -209,11 +209,16 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
     for (const char* name : {"server.pem", "conf/.env", "conf/secrets.json"}) std::ofstream(work / name) << "k\n";
     for (const char* asks : {"cat *", "cat serve?.pem", "head -n 5 conf/*", "grep KEY conf/sec*", "grep -rh KEY .",
                              "grep -rh KEY conf", "grep -r --no-filename KEY .", "cat conf/secrets.jso[[:lower:]]",
-                             "cat *.pe[[:lower:]]", "grep -h KEY *"}) {
+                             "cat *.pe[[:lower:]]", "grep -h KEY *", "grep --rec -h KEY .",
+                             "grep --dir=recurse -h KEY .", "grep -z KEY *", "grep -rz KEY conf",
+                             "grep -rh -ecl ."}) {
         EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
     }
-    // grep names the file on each line when it reads several, and a key file's lines are hidden.
-    EXPECT_TRUE(staysInside(ws, "grep KEY *", cwd));
+    // grep names the file on each line when it reads several, and a key file's lines are hidden;
+    // a count or a list of file names shows no line at all.
+    for (const char* ok : {"grep KEY *", "grep -rhc KEY .", "grep -rlh KEY .", "grep -rh --count KEY ."}) {
+        EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
+    }
 #ifndef _WIN32
     // A link with a plain name that leads to a key file is read as that file.
     std::error_code ec;
@@ -689,7 +694,7 @@ TEST(WorkspaceTest, AWildcardOrLinkFollowingReadAsksWhenALinkLeadsOut) {
     fs::create_directory_symlink(d.other, d.work / "sub" / "deps", ec);
     ASSERT_FALSE(ec) << ec.message();
     for (const char* asks : {"cat *", "grep KEY *", "grep -R x .", "grep -rR x sub", "find -L . -name x", "du -L",
-                             "ls -RL", "cat sub/*", "cat */notes.txt"}) {
+                             "ls -RL", "cat sub/*", "cat */notes.txt", "grep --deref x .", "ls --deref sub"}) {
         EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
     }
     for (const char* ok : {"cat notes.txt", "grep -rn x sub", "find . -name x", "ls -la", "grep -L x notes.txt"}) {
