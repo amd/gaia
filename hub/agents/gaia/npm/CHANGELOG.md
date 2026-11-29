@@ -6,6 +6,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A one-shot run with `no_skills` now tells the model skills are off, as
+  `gaia -p --no-skills` does, so it stops searching the disk for skill files.
+  With `no_web`, the model is also told to say it can't look an answer up
+  rather than search this PC for it.
+
 ## [0.3.7]
 
 Released with GAIA 0.27.0, and requires the `gaia` Python CLI 0.27.0+ on `PATH`.
