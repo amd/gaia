@@ -13,6 +13,8 @@ export function isProgressTick(event: StreamEvent): boolean {
 /** A status event's line for the user; known phases are said in their language. */
 export function statusText(event: StreamEvent): string {
     if (event.phase === 'loading_tools') return getT()('chat.loadingTools');
+    if (event.phase === 'setup_wait') return getT()('chat.setupWait');
+    if (event.phase === 'model_load_wait') return getT()('chat.modelLoadWait');
     if (event.phase === 'model_queue' && event.queue) return queueText(event.queue);
     if (event.phase === 'reasoning' && typeof event.words === 'number') {
         return getT().plural('chat.reasoningWords', event.words, { n: event.words.toLocaleString('en-US') });

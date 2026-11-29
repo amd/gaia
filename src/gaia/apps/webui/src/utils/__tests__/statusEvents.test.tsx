@@ -93,14 +93,30 @@ it('says a wait for the model without the agent id or model file', () => {
     applyStatusEvent(queued({ event: 'queued', holder: 'gaia', waited_s: 8 }), { current: 0 });
 
     const line = useChatStore.getState().liveStatus ?? '';
-    expect(line).toBe('Waiting for another chat to finish (8s)');
+    expect(line).toBe('Waiting for the model to be free (8s)');
     expect(line).not.toMatch(/gaia|GGUF/);
 });
 
 it('says where the turn stands in line', () => {
     applyStatusEvent(queued({ event: 'queued', holder: 'gaia', position: 2, queue_length: 3, waited_s: 4 }), { current: 0 });
 
-    expect(useChatStore.getState().liveStatus).toBe('Waiting for another chat to finish, #2 of 3 in line (4s)');
+    expect(useChatStore.getState().liveStatus).toBe('Waiting for the model to be free, #2 of 3 in line (4s)');
+});
+
+it('says the setup and model-load waits in the interface language, never "another chat"', () => {
+    const setup = { type: 'status', status: 'working', phase: 'setup_wait', message: 'backend words' } as StreamEvent;
+    const load = { type: 'status', status: 'working', phase: 'model_load_wait', message: 'backend words' } as StreamEvent;
+
+    applyStatusEvent(setup, { current: 0 });
+    expect(useChatStore.getState().liveStatus).toBe('Waiting for GAIA to finish setting up');
+    applyStatusEvent(load, { current: 0 });
+    expect(useChatStore.getState().liveStatus).toBe('Waiting for a model to finish loading');
+
+    useChatStore.setState({ locale: 'ar' });
+    applyStatusEvent(setup, { current: 0 });
+    expect(stripIsolates(useChatStore.getState().liveStatus ?? '')).toMatch(/^في انتظار أن ينتهي GAIA من الإعداد/);
+    applyStatusEvent(load, { current: 0 });
+    expect(stripIsolates(useChatStore.getState().liveStatus ?? '')).toMatch(/^في انتظار انتهاء تحميل نموذج/);
 });
 
 it('translates gaiacpp reasoning progress and uses singular for 1 word', () => {

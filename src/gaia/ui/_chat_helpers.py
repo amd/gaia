@@ -375,7 +375,8 @@ def writing_tool_registry(handler=None):
                 {
                     "type": "status",
                     "status": "working",
-                    "message": "Waiting for another chat to finish setting up",
+                    "phase": "setup_wait",
+                    "message": "Waiting for GAIA to finish setting up",
                 }
             )
         deadline = _time.monotonic() + _REGISTRY_WAIT_LIMIT_S
@@ -533,7 +534,8 @@ def _take_model_load_lock(sse_handler=None, stopped=None) -> bool:
                 {
                     "type": "status",
                     "status": "working",
-                    "message": "Waiting for another chat to finish loading its model",
+                    "phase": "model_load_wait",
+                    "message": "Waiting for a model to finish loading",
                 }
             )
             shown = True
