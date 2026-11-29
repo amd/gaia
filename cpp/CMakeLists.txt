@@ -422,6 +422,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/scratchpad_tools.cpp
         agents/gaiacpp/turn_changes.cpp
         agents/gaiacpp/wait_tool.cpp
+        agents/gaiacpp/skill_grants.cpp
     )
     # The starter skills ride inside the binary, so every install has them.
     option(GAIACPP_EMBED_SKILLS "Carry the starter skills (hub/skills) inside gaiacpp" ON)
@@ -531,6 +532,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_scratchpad_tools.cpp
         tests/test_turn_changes.cpp
         tests/test_wait_tool.cpp
+        tests/test_skill_grants.cpp
         tests/test_media_tools.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
@@ -541,6 +543,7 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/scratchpad_tools.cpp
         agents/gaiacpp/turn_changes.cpp
         agents/gaiacpp/wait_tool.cpp
+        agents/gaiacpp/skill_grants.cpp
         tests/test_console.cpp
         tests/test_http_client.cpp
         tests/test_lemonade_client.cpp

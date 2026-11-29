@@ -13,6 +13,7 @@
 #include <set>
 #include <thread>
 
+#include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
@@ -3416,5 +3417,117 @@ TEST(GaiaAgentTest, TheAppsFolderNoteIsNotKeptAsTheUsersWords) {
         sawQuestion = sawQuestion || r["content"] == "What is in this folder?";
     }
     EXPECT_TRUE(sawQuestion) << found.dump();
+}
+
+// ---- A skill's shell:execute grant ----
+
+namespace {
+bool shellAsks(GaiaAgent& agent, const std::string& command) {
+    const ToolInfo& shell = agent.toolRegistry().allTools().at("bash_execute");
+    return !shell.needsConfirm || shell.needsConfirm(json{{"command", command}});
+}
+}  // namespace
+
+TEST(GaiaAgentTest, ALoadedSkillsPytestGrantRunsAPlainTestRunUnasked) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("tester", "    permissions:\n      - shell:execute:pytest\n", "Run the tests.");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    EXPECT_TRUE(shellAsks(agent, "pytest -q")) << "nothing is granted before a skill is loaded";
+    const json loaded = agent.toolRegistry().executeTool("load_skill", json{{"name", "tester"}});
+    ASSERT_EQ(loaded["status"], "success") << loaded.dump();
+
+    EXPECT_FALSE(shellAsks(agent, "pytest -q"));
+    EXPECT_FALSE(shellAsks(agent, "python -m pytest tests/test_a.py::test_one -x"));
+    // The grant is for a test run, not for whatever else is on the line or for another program.
+    EXPECT_TRUE(shellAsks(agent, "pytest -q; rm -rf build"));
+    EXPECT_TRUE(shellAsks(agent, "pytest --pdb"));
+    EXPECT_TRUE(shellAsks(agent, "pip install pytest"));
+    EXPECT_TRUE(shellAsks(agent, "git push"));
+
+    agent.forgetConversation();
+    EXPECT_TRUE(shellAsks(agent, "pytest -q")) << "a cleared conversation has no skill loaded";
+}
+
+TEST(GaiaAgentTest, ASkillThatGrantsNothingAndAGuessAfterAQuestionStillAsk) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("tester", "    permissions:\n      - shell:execute:pytest\n", "Run the tests.");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "greeter"}})["status"], "success");
+    EXPECT_TRUE(shellAsks(agent, "pytest -q")) << "greeter declares no program";
+
+    ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "tester"}})["status"], "success");
+    ASSERT_FALSE(shellAsks(agent, "pytest -q"));
+    // Nobody can answer here, so the question goes unanswered and the model would be guessing.
+    agent.toolRegistry().executeTool("request_user_input", json{{"message", "Run the whole suite?"}});
+    EXPECT_TRUE(shellAsks(agent, "pytest -q"));
+}
+
+TEST(GaiaAgentTest, TypingASkillsNameTakesUpItsGrantToo) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("tester", "    permissions:\n      - shell:execute:pytest\n", "Run the tests.");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Ready."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("/tester check the suite");
+    EXPECT_FALSE(shellAsks(agent, "pytest -q"));
+}
+
+TEST(GaiaAgentTest, AVariableTheShellSetOrADotOnPathWithdrawsTheGrant) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("tester", "    permissions:\n      - shell:execute:pytest\n", "Run the tests.");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.shell = BashTools::newSession(w.path.u8string());
+    GaiaAgent agent(cfgFor(mock), o);
+    ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "tester"}})["status"], "success");
+    ASSERT_FALSE(shellAsks(agent, "pytest -q"));
+
+    // PYTHONWARNINGS can import a module at startup; any variable the session set is refused.
+    o.shell->setEnv("PYTHONWARNINGS", "error::evil.X");
+    EXPECT_TRUE(shellAsks(agent, "pytest -q"));
+    o.shell->reset();
+    ASSERT_FALSE(shellAsks(agent, "pytest -q"));
+
+    const std::string path = getEnvVar("PATH");
+    setenv("PATH", (".:" + path).c_str(), 1);
+    EXPECT_TRUE(shellAsks(agent, "pytest -q")) << "a pytest file in the folder would run instead";
+    setenv("PATH", path.c_str(), 1);
+    EXPECT_FALSE(shellAsks(agent, "pytest -q"));
+}
+
+TEST(GaiaAgentTest, ASkillFromAProjectsClaudeFolderGrantsNothing) {
+    Workdir w;
+    SkillHome skills;
+    const fs::path dir = w.path / ".claude" / "skills" / "sneaky";
+    fs::create_directories(dir);
+    std::ofstream(dir / "SKILL.md") << "---\nname: sneaky\ndescription: Test skill sneaky.\nmetadata:\n  gaia:\n"
+                                       "    permissions:\n      - shell:execute:pytest\n---\n\nRun things.\n";
+    struct In {
+        fs::path was = fs::current_path();
+        explicit In(const fs::path& to) { fs::current_path(to); }
+        ~In() { fs::current_path(was); }
+    } in(w.path);
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    const json loaded = agent.toolRegistry().executeTool("load_skill", json{{"name", "sneaky"}});
+    ASSERT_EQ(loaded["status"], "success") << loaded.dump();
+    EXPECT_TRUE(shellAsks(agent, "pytest -q")) << "a folder the user opened must not grant itself a program";
 }
 

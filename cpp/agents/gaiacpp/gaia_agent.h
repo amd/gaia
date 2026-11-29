@@ -344,6 +344,14 @@ private:
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
     std::unique_ptr<MemoryStore> memory_;
     std::unique_ptr<ConversationStore> conversations_;
+    // Programs the skills loaded in this conversation may run without a card each time.
+    mutable std::mutex grantsMu_;
+    // Skills whose grants are in force, and whether each came from a /name command (still loaded
+    // is then checked each time) or from a load_skill call (in force until the conversation is cleared).
+    std::map<std::string, bool> grantingSkills_;
+    void registerSkillTools();
+    void grantFromSkill(const std::string& name, bool byCommand);
+    bool skillGrantCovers(const std::string& command, const ShellSession& session) const;
     std::string sessionId_;
     std::unique_ptr<LemonadeClient> visionClient_;
 

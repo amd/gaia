@@ -29,6 +29,7 @@
 #include "embedded_skills.h"
 #include "file_extras.h"
 #include "wait_tool.h"
+#include "skill_grants.h"
 #include "python_tool.h"
 #include "scratchpad_tools.h"
 
@@ -199,6 +200,7 @@ std::optional<std::string> GaiaAgent::rewriteUserInput(const std::string& typed)
                " Tell the user that, with what to do about it. Do not attempt their request without the skill.]" +
                (command->request.empty() ? "" : "\n\nTheir request was: " + command->request);
     }
+    grantFromSkill(name, true);
     rebuildSystemPrompt();  // the loaded skill's instructions are part of it now
     return command->lead + "[GAIA: the user typed /" + name + " to run the " + name +
            " skill. It is loaded and its instructions are in your system prompt. Follow them for this request. "
@@ -372,7 +374,11 @@ void GaiaAgent::registerTools() {
             }
             return result;
         };
-        sh.needsConfirm = [proven](const json& args) { return !proven(args); };
+        sh.needsConfirm = [this, proven, shell](const json& args) {
+            if (proven(args)) return false;
+            const ShellSession& session = shell ? *shell : BashTools::defaultSession();
+            return !skillGrantCovers(args.value("command", ""), session);
+        };
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
     }
@@ -425,7 +431,7 @@ void GaiaAgent::registerTools() {
                                                 : std::function<std::string(const std::string&)>());
     }
     if (skills_ && !skills_->skills().empty()) {
-        skills_->registerTools(toolRegistry());
+        registerSkillTools();
         skillToolsRegistered_ = true;
     }
     // The hub is on the internet: with web tools off there is nothing to search or install from.
@@ -989,7 +995,70 @@ void GaiaAgent::onTurnEnd(const std::string& typed, const json& result) {
     }
 }
 
+// load_skill, with the loaded skill's program grants taken up when it succeeds.
+void GaiaAgent::registerSkillTools() {
+    skills_->registerTools(toolRegistry());
+    if (!toolRegistry().hasTool("load_skill")) return;
+    ToolInfo load = toolRegistry().allTools().at("load_skill");
+    toolRegistry().removeTool("load_skill");
+    ToolCallback run = std::move(load.callback);
+    load.callback = [this, run](const json& args) -> json {
+        json out = run(args);
+        if (out.value("status", "") == "success") grantFromSkill(out.value("name", ""), false);
+        return out;
+    };
+    toolRegistry().registerTool(std::move(load));
+}
+
+// A loaded skill names the programs it runs. Only a skill GAIA shipped or the user installed
+// counts: one found in a project's or the user's .claude/skills folder grants nothing.
+void GaiaAgent::grantFromSkill(const std::string& name, bool byCommand) {
+    if (!skills_) return;
+    const auto found = skills_->skills().find(name);
+    if (found == skills_->skills().end()) return;
+    if (found->second.root == "claude-project" || found->second.root == "claude-import") return;
+    if (grantedPrograms(found->second.gaia.permissions).empty()) return;
+    std::lock_guard<std::mutex> lock(grantsMu_);
+    grantingSkills_[name] = byCommand;
+}
+
+// Only pytest, only as one plain run, only in a POSIX shell, and only where nothing the session
+// changed decides what it runs.
+bool GaiaAgent::skillGrantCovers(const std::string& command, const ShellSession& session) const {
+    // cmd.exe reads quotes and finds programs differently from what the check assumes.
+    if (BashTools::detectShell().empty()) return false;
+    // After a question nobody answered, nothing runs on the model's guess without being asked.
+    if (hasUnansweredQuestion() || !skills_) return false;
+    bool granted = false;
+    {
+        std::lock_guard<std::mutex> lock(grantsMu_);
+        for (const auto& [name, byCommand] : grantingSkills_) {
+            const auto found = skills_->skills().find(name);
+            if (found == skills_->skills().end()) continue;  // removed since
+            if (byCommand && !skills_->isLoaded(name)) continue;          // unloaded since
+            granted = granted || grantedPrograms(found->second.gaia.permissions).count("pytest") > 0;
+        }
+    }
+    if (!granted || !pytestRunIsCovered(command)) return false;
+    // A run the user declined this turn is not run for them under another heading.
+    if (tools().declinedRefusal("bash_execute", json{{"command", command}})) return false;
+    // Any variable the session set could choose the program or what Python loads at startup.
+    static const std::set<std::string> harmless = {"PWD", "OLDPWD", "SHLVL", "_", "COLUMNS", "LINES"};
+    for (const auto& [name, value] : session.environment()) {
+        if (!harmless.count(name)) return false;
+    }
+    // "." or an empty entry on PATH would run a `pytest` file from the folder itself.
+    const std::string path = ":" + getEnvVar("PATH") + ":";
+    if (path.find("::") != std::string::npos || path.find(":.:") != std::string::npos) return false;
+    return true;
+}
+
 void GaiaAgent::forgetConversation() {
+    {
+        // A cleared conversation starts with no skill loaded, so with nothing granted.
+        std::lock_guard<std::mutex> lock(grantsMu_);
+        grantingSkills_.clear();
+    }
     if (!conversations_ || sessionId_.empty()) return;
     conversations_->deleteSession(sessionId_);
     // A cleared conversation is a new one: its turns must not be refused as the deleted one's.
@@ -1005,7 +1074,7 @@ void GaiaAgent::onTurnStart() {
         skills_->refresh();
         const bool hasSkills = !skills_->skills().empty();
         if (hasSkills && !skillToolsRegistered_) {
-            skills_->registerTools(toolRegistry());
+            registerSkillTools();
             skillToolsRegistered_ = true;
         }
         for (const char* name : {"list_skills", "load_skill"}) {

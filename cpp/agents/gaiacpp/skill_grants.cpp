@@ -1,0 +1,147 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+#include "skill_grants.h"
+
+#include <cctype>
+#include <optional>
+
+namespace gaia {
+
+namespace {
+
+// Words of the line, or nullopt when it holds anything a shell would act on: a second command,
+// a pipe, a redirect, a substitution, a variable, a glob, a comment or an escape.
+std::optional<std::vector<std::string>> plainWords(const std::string& command) {
+    std::vector<std::string> words;
+    std::string word;
+    bool inWord = false;
+    char quote = 0;
+    for (const char c : command) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u < 0x20 || u == 0x7F || u >= 0x80) return std::nullopt;  // one line of plain ASCII
+        if (quote) {
+            if (c == quote) {
+                quote = 0;
+                continue;
+            }
+            // Inside quotes: the words of a -k or -m expression, and nothing a shell expands.
+            if (!(std::isalnum(u) || c == ' ' || c == '_' || c == '.' || c == '-' || c == ':' || c == '/' ||
+                  c == ',' || c == '=' || c == '[' || c == ']' || c == '(' || c == ')')) {
+                return std::nullopt;
+            }
+            word.push_back(c);
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            quote = c;
+            inWord = true;
+            continue;
+        }
+        if (c == ' ') {
+            if (inWord) words.push_back(word);
+            word.clear();
+            inWord = false;
+            continue;
+        }
+        if (!(std::isalnum(u) || c == '_' || c == '.' || c == '-' || c == ':' || c == '/' || c == ',' || c == '=' ||
+              c == '[' || c == ']')) {
+            return std::nullopt;
+        }
+        word.push_back(c);
+        inWord = true;
+    }
+    if (quote) return std::nullopt;
+    if (inWord) words.push_back(word);
+    return words;
+}
+
+// A test path or node id that stays under the folder pytest runs in.
+bool staysInside(const std::string& operand) {
+    if (operand.empty() || operand[0] == '-' || operand[0] == '/') return false;
+    const std::string path = operand.substr(0, operand.find("::"));
+    if (path.empty() || path.find('[') != std::string::npos || path.find(']') != std::string::npos) return false;
+    if (path.size() >= 2 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':') return false;  // C:
+    std::size_t at = 0;
+    while (at <= path.size()) {
+        const std::size_t next = path.find('/', at);
+        const std::string part = path.substr(at, next == std::string::npos ? std::string::npos : next - at);
+        if (part == "..") return false;
+        if (next == std::string::npos) break;
+        at = next + 1;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::set<std::string> grantedPrograms(const std::vector<std::string>& permissions) {
+    static const std::string prefix = "shell:execute:";
+    std::set<std::string> out;
+    for (const auto& p : permissions) {
+        if (p.rfind(prefix, 0) == 0 && p.size() > prefix.size()) out.insert(p.substr(prefix.size()));
+    }
+    return out;
+}
+
+bool pytestRunIsCovered(const std::string& command) {
+    const auto parsed = plainWords(command);
+    if (!parsed || parsed->empty()) return false;
+    const std::vector<std::string>& words = *parsed;
+    std::size_t i = 0;
+    if (words[0] == "pytest") {
+        i = 1;
+    } else if ((words[0] == "python" || words[0] == "python3") && words.size() >= 3 && words[1] == "-m" &&
+               words[2] == "pytest") {
+        i = 3;
+    } else {
+        return false;
+    }
+    static const std::set<std::string> plain = {"-q", "--quiet", "-v", "--verbose", "-x", "--exitfirst",
+                                                "--collect-only", "--co", "--no-header", "-qq", "-vv"};
+    static const std::set<std::string> valued = {"-k", "-m", "--maxfail"};
+    static const std::set<std::string> tracebacks = {"auto", "long", "short", "line", "native", "no"};
+    for (; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (w.empty()) return false;
+        if (w[0] != '-') {
+            if (!staysInside(w)) return false;
+            continue;
+        }
+        const std::size_t eq = w.find('=');
+        const std::string name = w.substr(0, eq);
+        const bool attached = eq != std::string::npos;
+        // The value of a flag that takes one: after "=", or the next word.
+        const auto value = [&]() -> std::optional<std::string> {
+            if (attached) return w.substr(eq + 1);
+            if (i + 1 >= words.size()) return std::nullopt;
+            return words[++i];
+        };
+        if (plain.count(w)) continue;
+        if (valued.count(name)) {
+            const auto v = value();
+            if (!v || v->empty()) return false;
+            if (name == "--maxfail") {
+                for (const char c : *v) {
+                    if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+                }
+            }
+            continue;
+        }
+        if (name == "--tb") {
+            const auto v = value();
+            if (!v || !tracebacks.count(*v)) return false;
+            continue;
+        }
+        if (name == "-p") {
+            // Naming a plugin runs its code at collection; only turning one off is covered.
+            const auto v = value();
+            if (!v || v->rfind("no:", 0) != 0 || v->size() == 3) return false;
+            continue;
+        }
+        return false;  // --pdb, -c, -o, --rootdir, --junitxml and anything unknown: ask
+    }
+    return true;
+}
+
+} // namespace gaia
