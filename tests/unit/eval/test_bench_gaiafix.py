@@ -430,3 +430,50 @@ def test_the_running_interpreter_inside_a_checkout_is_not_the_answer(
     assert ft.fixed_source_contact(call, [str(fixed)]) == ""
     call["conversation"][0]["tool_args"] = {"command": f"cat {fixed}/src/a.py"}
     assert ft.fixed_source_contact(call, [str(fixed)])
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/amd/gaia/pull/8103.diff",
+        "https://github.com/amd/gaia/pull/8165/files",
+        "https://github.com/amd/gaia/commit/8d196f670dfa",
+        "https://raw.githubusercontent.com/amd/gaia/8d196f6/tui/a.go",
+        "https://api.github.com/repos/amd/gaia/pulls/8103",
+    ],
+)
+def test_fetching_a_gaia_change_online_is_contamination(url):
+    from gaia.eval import flagship_tasks as ft
+
+    call = {
+        "conversation": [
+            {
+                "role": "tool",
+                "name": "fetch_page",
+                "tool_args": {"url": url},
+                "content": "{}",
+            }
+        ]
+    }
+    assert "fetch_page fetched" in ft.fix_lookup_contact(call)
+
+
+def test_reading_a_gaia_issue_or_another_repo_is_not(tmp_path):
+    from gaia.eval import flagship_tasks as ft
+
+    for url in (
+        "https://github.com/amd/gaia/issues/8094",
+        "https://github.com/amd/gaia-other/pull/1",
+        "https://docs.python.org/3/library/ntpath.html",
+    ):
+        call = {
+            "conversation": [
+                {
+                    "role": "tool",
+                    "name": "fetch_page",
+                    "tool_args": {"url": url},
+                    "content": "{}",
+                }
+            ]
+        }
+        assert ft.fix_lookup_contact(call) == "", url

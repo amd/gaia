@@ -709,7 +709,9 @@ the fix added or changed.
 - A task fails as contaminated when a tool call named a path inside a GAIA
   checkout that already holds the fix: the one the harness runs from, or the
   local folder given as `--gaia-url`. Those hold the answer and the answer's
-  tests. Any call counts, a listing as much as a read. Only absolute paths are
+  tests. Any call counts, a listing as much as a read. So does fetching a pull
+  request, commit, comparison or file from GAIA's GitHub repository (issues are
+  allowed: they describe the bug, as the prompt does). Only absolute paths are
   seen, so `~/` and `../` routes are not caught, and `--fence` cannot close this
   while the agent runs from the same checkout. `judge` audits a saved run again
   against the checkouts recorded in its scorecard.

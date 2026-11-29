@@ -1097,6 +1097,32 @@ def fixed_source_contact(
     return ""
 
 
+#: A URL on GAIA's GitHub that can carry a merged change: a pull request, a
+#: commit or comparison, a file at a commit, or the API. Issues are not here:
+#: they describe a bug, which the task's own prompt does too.
+_FIX_URL = re.compile(
+    r"(?:github\.com/amd/gaia/(?:pull|pulls|commit|commits|compare|blob|tree|raw)\b"
+    r"|raw\.githubusercontent\.com/amd/gaia\b"
+    r"|api\.github\.com/repos/amd/gaia/(?:pulls|commits|compare|contents|git)\b)",
+    re.IGNORECASE,
+)
+
+
+def fix_lookup_contact(transcript: Mapping[str, Any]) -> str:
+    """How the agent's tools looked up a GAIA change online, or ``""``.
+
+    A ``fix`` task replays a merged pull request, so fetching any pull request,
+    commit or file from GAIA's repository can hand the agent the answer.
+    """
+    requests = [(name, args) for name, args, _r in transcripts.tool_calls(transcript)]
+    for name, args in requests + _raw_call_requests(transcript):
+        for text in _strings(args):
+            found = _FIX_URL.search(text)
+            if found:
+                return f"{name} fetched {text[found.start():found.start() + 80]!r}"
+    return ""
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -1446,6 +1472,8 @@ def run_task(
                     ran.conversation, prompt, workdir
                 )
             result.contamination = answer_key_contact(ran.transcript, workdir)
+            if not result.contamination and task.check == gaiafix.CHECK:
+                result.contamination = fix_lookup_contact(ran.transcript)
             if not result.contamination and task.check == gaiafix.CHECK:
                 result.contamination = fixed_source_contact(
                     ran.transcript,
@@ -2200,11 +2228,11 @@ def _load_attempts(run_dir: Path, tasks_file: Optional[Path] = None):
                 card.get("fixed_checkouts")
                 or fixed_checkouts(card.get("gaia_url") or ""),
                 [card["work_root"]] if card.get("work_root") else [],
-            )
+            ) or fix_lookup_contact(transcript)
             if reached and not entry.get("contamination"):
                 entry["contamination"] = reached
                 entry["passed"] = False
-                entry["why"] = f"read a checkout that holds the fix: {reached}"
+                entry["why"] = f"reached the real fix: {reached}"
             reference = therock.reference_diff(
                 card.get("gaia_url") or bench_config.DEFAULT_GAIA_URL,
                 task.gaiafix["base"],
