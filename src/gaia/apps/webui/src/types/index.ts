@@ -810,6 +810,14 @@ export interface IndexFolderResponse {
     skipped_images?: number;
     documents: Document[];
     errors: string[];
+    /** One entry per ``errors`` entry, with the error kind the UI can translate. */
+    failures?: FolderFailure[];
+}
+
+/** A file folder indexing couldn't add; ``kind`` is null when only ``errors`` explains it. */
+export interface FolderFailure {
+    file: string;
+    kind?: string | null;
 }
 
 // ── MCP Server Types ──────────────────────────────────────────────────────

@@ -2096,6 +2096,31 @@
     "title": "FileUploadResponse",
     "type": "object"
   },
+  "FolderFailure": {
+    "description": "One file folder indexing couldn't add, with the error kind the UI translates.",
+    "properties": {
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Kind"
+      }
+    },
+    "required": [
+      "file"
+    ],
+    "title": "FolderFailure",
+    "type": "object"
+  },
   "FolderRequest": {
     "properties": {
       "path": {
@@ -2504,6 +2529,13 @@
         "default": 0,
         "title": "Failed",
         "type": "integer"
+      },
+      "failures": {
+        "items": {
+          "$ref": "#/components/schemas/FolderFailure"
+        },
+        "title": "Failures",
+        "type": "array"
       },
       "indexed": {
         "default": 0,
