@@ -2972,6 +2972,7 @@ gaia skill deltas <name> [OPTIONS]                                # what an agen
 gaia skill audit <dir> [OPTIONS]                                  # pre-publish gate
 gaia skill {search,install,remove,lock,promote,publish,keygen,trust} [OPTIONS] # marketplace + trust
 gaia skill tool-host --skill-dir <dir> [--allow-dir DIR]...          # serve a skill's tools to another agent
+gaia skill grant-check --granted NAMES --cwd DIR --line "<command>" # would a granted command run unasked?
 ```
 
 Skills are discovered from these roots, highest precedence first:
@@ -3189,6 +3190,23 @@ Skills are discovered from these roots, highest precedence first:
     Serves one skill's own tools (`tools.py`) as an MCP server on stdin and stdout, until the caller closes the pipe. It is started by an agent that cannot import Python itself: `gaiacpp` runs it when a skill that ships tools is loaded (see [gaiacpp](/cpp/gaia-agent#skills)). You don't run it by hand, except to see why a skill's tools won't start.
 
     The skill is loaded the way the Python agent loads it, so the host serves nothing when the manifest doesn't match `tools.py`, a permission can't be enforced, the tier is above the skill's signature, an installed skill's files changed since it was installed, or its code was captured and not yet approved with `gaia skill promote`. A path outside the `--allow-dir` folders is refused before the tool runs and inside it: there is nobody to ask from here. Anything a tool prints goes to stderr.
+  </Tab>
+
+  <Tab title="grant-check">
+    ```bash
+    gaia skill grant-check --granted NAMES --cwd DIR [--allow-dir DIR]... --line "<command>"
+    ```
+
+    | Option | Description |
+    |--------|-------------|
+    | `--granted` | Comma-separated programs the loaded skills grant, e.g. `git,gh,python` |
+    | `--cwd` | The folder the command would run in |
+    | `--allow-dir` | A folder the chat may use. Repeatable |
+    | `--line` | The command, as it would be run |
+
+    Prints one line of JSON, `{"outcome": "allow" | "confirm", "reason": "..."}`, and runs nothing. `allow` means the Python agent, with the same skills loaded and the same folders, would run the command with nobody asked. It is asked by an agent that has no copy of GAIA's command rules: `gaiacpp` calls it before it skips an approval card for a command a loaded skill granted (see [gaiacpp](/cpp/gaia-agent#skills)).
+
+    It answers only for one plain command whose program is in `--granted`. A chain, a pipe, a program no skill granted, a working folder outside the `--allow-dir` folders, and `git grep` are all `confirm`.
   </Tab>
 
   <Tab title="migrate">

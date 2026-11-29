@@ -3,6 +3,8 @@
 
 #include "skill_grants.h"
 
+#include "gaia/types.h"
+
 #include <cctype>
 #include <optional>
 
@@ -142,6 +144,49 @@ bool pytestRunIsCovered(const std::string& command) {
         return false;  // --pdb, -c, -o, --rootdir, --junitxml and anything unknown: ask
     }
     return true;
+}
+
+std::optional<std::vector<std::string>> grantableWords(const std::string& command) {
+    // A bracket is a glob to the shell: `[-]-output=x` becomes a flag when a file of that name exists.
+    if (command.find('[') != std::string::npos || command.find(']') != std::string::npos) return std::nullopt;
+    auto words = plainWords(command);
+    if (!words || words->empty()) return std::nullopt;
+    // `NAME=value program`: the shell sets a variable for the program, which the rules never see.
+    if (words->front().find('=') != std::string::npos) return std::nullopt;
+    for (const auto& word : *words) {
+        if (word.empty()) return std::nullopt;
+        // A flag's attached value is a path like any other word: --output=/tmp/x, -C/etc.
+        std::vector<std::string> pieces = {word};
+        const std::size_t eq = word.find('=');
+        if (eq != std::string::npos) pieces.push_back(word.substr(eq + 1));
+        if (word.size() > 2 && word[0] == '-' && word[1] != '-') pieces.push_back(word.substr(2));
+        for (const auto& piece : pieces) {
+            if (piece.empty()) continue;
+            if (piece[0] == '/') return std::nullopt;
+            if (piece.size() >= 2 && std::isalpha(static_cast<unsigned char>(piece[0])) && piece[1] == ':' &&
+                (piece.size() == 2 || piece[2] == '/')) {
+                return std::nullopt;  // C: or C:/
+            }
+            std::size_t at = 0;
+            while (at <= piece.size()) {
+                const std::size_t next = piece.find('/', at);
+                if (piece.substr(at, next == std::string::npos ? std::string::npos : next - at) == "..") return std::nullopt;
+                if (next == std::string::npos) break;
+                at = next + 1;
+            }
+        }
+    }
+    return words;
+}
+
+bool grantCheckAllows(const std::string& output) {
+    // One line of JSON; anything else (an older GAIA's usage text, an error) is not a yes.
+    const std::size_t open = output.find('{');
+    if (open == std::string::npos) return false;
+    const json verdict = json::parse(output.substr(open), nullptr, false);
+    if (!verdict.is_object()) return false;
+    const auto outcome = verdict.find("outcome");
+    return outcome != verdict.end() && outcome->is_string() && outcome->get<std::string>() == "allow";
 }
 
 } // namespace gaia

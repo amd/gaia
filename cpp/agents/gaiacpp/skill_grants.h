@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -24,5 +25,15 @@ std::set<std::string> grantedPrograms(const std::vector<std::string>& permission
 /// and test paths that stay under the folder it runs in. False for anything
 /// it can't read with certainty, so the caller asks.
 bool pytestRunIsCovered(const std::string& command);
+
+/// The words of `command` when it is one plain command that a grant other than pytest's may
+/// be asked about: nothing a shell would act on (a second command, a pipe, a redirect, a
+/// substitution, a variable, a glob), plain ASCII, and no word that names a path outside the
+/// folder it runs in (absolute, `..`, a drive letter), bare or as a flag's value. nullopt
+/// otherwise, so the caller asks.
+std::optional<std::vector<std::string>> grantableWords(const std::string& command);
+
+/// What `gaia skill grant-check` printed means the command runs without asking.
+bool grantCheckAllows(const std::string& output);
 
 } // namespace gaia

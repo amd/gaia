@@ -516,6 +516,7 @@ def _add_marketplace_subparsers(sub: argparse._SubParsersAction) -> None:
     p_trust_remove.add_argument("key_id", help="Key id to remove (see 'trust list')")
 
     _add_tool_host_parser(sub)
+    _add_grant_check_parser(sub)
 
 
 #: Subcommands that land, trust or sign skill code: never run by an agent.
@@ -552,6 +553,50 @@ def _add_tool_host_parser(sub: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Print a line saying this GAIA can host skill tools, and exit.",
     )
+
+
+def _add_grant_check_parser(sub: argparse._SubParsersAction) -> None:
+    p_check = sub.add_parser(
+        "grant-check",
+        help="Say whether a command a loaded skill granted runs without asking",
+        description=(
+            "Asked by an agent that has no copy of GAIA's command rules "
+            "(gaiacpp). Prints one line of JSON: outcome is allow or confirm. "
+            "It judges; it runs nothing."
+        ),
+    )
+    p_check.add_argument(
+        "--granted",
+        default="",
+        metavar="NAMES",
+        help="Comma-separated programs the loaded skills grant, e.g. git,gh",
+    )
+    p_check.add_argument("--cwd", help="The folder the command would run in")
+    p_check.add_argument(
+        "--allow-dir",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="A folder the chat may use. Repeatable.",
+    )
+    p_check.add_argument("--line", help="The command, as it would be run")
+
+
+def _handle_grant_check(args: argparse.Namespace) -> int:
+    import json as _json
+
+    from gaia.skills.grant_check import judge
+
+    if not args.line or not args.cwd:
+        sys.stderr.write(
+            "gaia skill grant-check: --line and --cwd are required, e.g. gaia "
+            'skill grant-check --granted git --cwd . --allow-dir . --line "git status"\n'
+        )
+        return EXIT_USAGE
+    granted = [name for name in args.granted.split(",") if name.strip()]
+    outcome, reason = judge(args.line, granted, args.cwd, args.allow_dir)
+    print(_json.dumps({"outcome": outcome, "reason": reason}))
+    return EXIT_OK
 
 
 def _handle_tool_host(args: argparse.Namespace) -> int:
@@ -609,6 +654,7 @@ def handle(args: argparse.Namespace) -> int:
         "keygen": _handle_keygen,
         "trust": _handle_trust,
         "tool-host": _handle_tool_host,
+        "grant-check": _handle_grant_check,
     }
     handler = handlers.get(action)
     if handler is None:

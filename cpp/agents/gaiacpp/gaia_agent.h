@@ -370,6 +370,8 @@ private:
     // is then checked each time) or from a load_skill call (in force until the conversation is cleared).
     std::map<std::string, bool> grantingSkills_;
     std::set<std::string> skillsInUse_;  // skills the model loaded in this conversation
+    bool grantRulesAllow(const std::string& command, const std::vector<std::string>& words,
+                         const std::set<std::string>& granted, const std::string& cwd) const;
     std::string askModelOnce(const std::string& prompt, int maxTokens);
     void registerSkillTools();
     void grantFromSkill(const std::string& name, bool byCommand);

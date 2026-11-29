@@ -3772,6 +3772,85 @@ TEST(GaiaAgentTest, ALoadedSkillsPytestGrantRunsAPlainTestRunUnasked) {
     EXPECT_TRUE(shellAsks(agent, "pytest -q")) << "a cleared conversation has no skill loaded";
 }
 
+#ifndef _WIN32
+// A stand-in for `gaia skill grant-check`: allows `git status` and `gh issue list`, asks about the rest,
+// and keeps every line it was asked.
+struct FakeGrantRules {
+    Workdir dir;
+    std::string command;
+    FakeGrantRules() {
+        const fs::path script = dir.path / "fakegaia.sh";
+        std::ofstream(script) << "#!/bin/sh\n"
+                                 "echo \"$*\" >> \"" << (dir.path / "asked.txt").u8string() << "\"\n"
+                                 "case \"$*\" in\n"
+                                 "  *'--granted gh,git '*'--line git status') echo '{\"outcome\": \"allow\", \"reason\": \"\"}';;\n"
+                                 "  *'--granted gh,git '*'--line gh issue list') echo '{\"outcome\": \"allow\", \"reason\": \"\"}';;\n"
+                                 "  *'--line git log --oneline') echo 'usage: gaia skill ...'; exit 2;;\n"
+                                 "  *) echo '{\"outcome\": \"confirm\", \"reason\": \"asks\"}';;\n"
+                                 "esac\n";
+        fs::permissions(script, fs::perms::owner_all);
+        command = script.u8string();
+    }
+    std::vector<std::string> asked() const {
+        std::ifstream in(dir.path / "asked.txt");
+        std::vector<std::string> lines;
+        for (std::string line; std::getline(in, line);) lines.push_back(line);
+        return lines;
+    }
+};
+
+TEST(GaiaAgentTest, AGrantedProgramRunsUnaskedOnlyWhereGaiasCommandRulesAllowIt) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("triage", "    permissions:\n      - shell:execute:git\n      - shell:execute:gh\n", "Triage issues.");
+    FakeGrantRules rules;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillToolHost = true;
+    o.skillHostCommand = rules.command;
+    GaiaAgent agent(cfgFor(mock), o);
+
+    EXPECT_TRUE(shellAsks(agent, "gh issue list")) << "nothing is granted before a skill is loaded";
+    EXPECT_TRUE(rules.asked().empty()) << "and the rules are not asked";
+    ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "triage"}})["status"], "success");
+
+    EXPECT_FALSE(shellAsks(agent, "gh issue list"));
+    EXPECT_FALSE(shellAsks(agent, "git status"));
+    EXPECT_TRUE(shellAsks(agent, "gh issue close 3")) << "the rules ask";
+    EXPECT_TRUE(shellAsks(agent, "git log --oneline")) << "an answer that is not a verdict is not a yes";
+    const std::size_t askedSoFar = rules.asked().size();
+    ASSERT_GT(askedSoFar, 0u);
+    // The rules are told where the command runs and which folders the chat may use.
+    EXPECT_NE(rules.asked().front().find("--cwd "), std::string::npos) << rules.asked().front();
+    EXPECT_NE(rules.asked().front().find("--allow-dir " + w.path.u8string()), std::string::npos) << rules.asked().front();
+
+    // Never sent to the rules: more than one plain command, a path outside the folder, another program.
+    for (const char* asks : {"gh issue list; rm -rf build", "gh issue list | head", "gh issue list > out.txt",
+                             "git -C /etc status", "git -C ../other status", "git diff --output=/tmp/x",
+                             "git status $(whoami)", "npm test", "FOO=1 git status", "git diff [-]-output=x"}) {
+        EXPECT_TRUE(shellAsks(agent, asks)) << asks;
+    }
+    EXPECT_EQ(rules.asked().size(), askedSoFar) << "none of those reached the rules";
+
+    agent.forgetConversation();
+    EXPECT_TRUE(shellAsks(agent, "gh issue list")) << "a cleared conversation has no skill loaded";
+}
+
+TEST(GaiaAgentTest, WithNoGaiaCommandAGrantedProgramStillAsks) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("triage", "    permissions:\n      - shell:execute:gh\n      - shell:execute:pytest\n", "Triage.");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;  // no tool host: nothing can be asked
+    GaiaAgent agent(cfgFor(mock), o);
+    ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "triage"}})["status"], "success");
+    EXPECT_TRUE(shellAsks(agent, "gh issue list"));
+    EXPECT_FALSE(shellAsks(agent, "pytest -q")) << "pytest is judged without it";
+}
+#endif
+
 TEST(GaiaAgentTest, ASkillThatGrantsNothingAndAGuessAfterAQuestionStillAsk) {
     Workdir w;
     SkillHome skills;

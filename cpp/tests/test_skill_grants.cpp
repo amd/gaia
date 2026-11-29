@@ -101,3 +101,29 @@ TEST(SkillGrants, ATestPathOutsideTheFolderIsAskedAbout) {
     }
     EXPECT_TRUE(pytestRunIsCovered("pytest tests/unit/..hidden/test_a.py")) << "two dots inside a name are a name";
 }
+
+TEST(SkillGrants, OnlyOnePlainCommandInsideTheFolderIsPutToTheRules) {
+    EXPECT_EQ(*grantableWords("git status"), (std::vector<std::string>{"git", "status"}));
+    EXPECT_EQ(*grantableWords("  gh issue list --limit 5  "), (std::vector<std::string>{"gh", "issue", "list", "--limit", "5"}));
+    EXPECT_EQ(*grantableWords("git log --format=short src/app.py"),
+              (std::vector<std::string>{"git", "log", "--format=short", "src/app.py"}));
+    EXPECT_EQ(*grantableWords("git commit -m \"fix parser\""), (std::vector<std::string>{"git", "commit", "-m", "fix parser"}));
+    for (const char* no : {"", "   ", "git status; ls", "git status && ls", "git status | cat", "git status > out",
+                           "git status $(id)", "git status `id`", "git status $HOME", "git add *", "git status # x",
+                           "git -C /etc status", "git -C/etc status", "git --git-dir=/tmp/x status",
+                           "git diff --output=/tmp/x", "git diff ../other", "python a/../../b.py", "git show C:/x",
+                           "FOO=1 git status", "git status\nls", "git diff [-]-output=x", "git log -- a[1].py", "git log --author=\"a;b\"", "git st\xC3\xA9tus"}) {
+        EXPECT_FALSE(grantableWords(no).has_value()) << no;
+    }
+}
+
+TEST(SkillGrants, OnlyAPlainAllowFromTheRulesIsAYes) {
+    EXPECT_TRUE(grantCheckAllows("{\"outcome\": \"allow\", \"reason\": \"\"}\n"));
+    EXPECT_FALSE(grantCheckAllows("{\"outcome\": \"confirm\", \"reason\": \"asks\"}"));
+    EXPECT_FALSE(grantCheckAllows("{\"outcome\": \"refuse\", \"reason\": \"no\"}"));
+    EXPECT_FALSE(grantCheckAllows("usage: gaia skill [-h] <subcommand>"));
+    EXPECT_FALSE(grantCheckAllows(""));
+    EXPECT_FALSE(grantCheckAllows("allow"));
+    EXPECT_FALSE(grantCheckAllows("{\"outcome\": [\"allow\"]}"));
+    EXPECT_FALSE(grantCheckAllows("{not json"));
+}

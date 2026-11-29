@@ -33,6 +33,8 @@
 #include "card_tools.h"
 #include "skill_grants.h"
 #include "skill_tool_host.h"
+#include "gaia/mcp_client.h"
+#include "gaia/process.h"
 #include "python_tool.h"
 #include "scratchpad_tools.h"
 
@@ -1233,17 +1235,22 @@ bool GaiaAgent::skillGrantCovers(const std::string& command, const ShellSession&
     if (BashTools::detectShell().empty()) return false;
     // After a question nobody answered, nothing runs on the model's guess without being asked.
     if (hasUnansweredQuestion() || !skills_) return false;
-    bool granted = false;
+    std::set<std::string> granted;
     {
         std::lock_guard<std::mutex> lock(grantsMu_);
         for (const auto& [name, byCommand] : grantingSkills_) {
             const auto found = skills_->skills().find(name);
             if (found == skills_->skills().end()) continue;  // removed since
             if (byCommand && !skills_->isLoaded(name)) continue;          // unloaded since
-            granted = granted || grantedPrograms(found->second.gaia.permissions).count("pytest") > 0;
+            const std::set<std::string> programs = grantedPrograms(found->second.gaia.permissions);
+            granted.insert(programs.begin(), programs.end());
         }
     }
-    if (!granted || !pytestRunIsCovered(command)) return false;
+    if (granted.empty()) return false;
+    // pytest is judged here; every other granted program by GAIA's own command rules, asked below.
+    const bool pytest = granted.count("pytest") > 0 && pytestRunIsCovered(command);
+    const std::optional<std::vector<std::string>> words = pytest ? std::nullopt : grantableWords(command);
+    if (!pytest && !words) return false;
     // A run the user declined this turn is not run for them under another heading.
     if (tools().declinedRefusal("bash_execute", json{{"command", command}})) return false;
     // Any variable the session set could choose the program or what Python loads at startup.
@@ -1254,7 +1261,47 @@ bool GaiaAgent::skillGrantCovers(const std::string& command, const ShellSession&
     // "." or an empty entry on PATH would run a `pytest` file from the folder itself.
     const std::string path = ":" + getEnvVar("PATH") + ":";
     if (path.find("::") != std::string::npos || path.find(":.:") != std::string::npos) return false;
-    return true;
+    // So would any entry that is not a full path (./bin, .venv/bin): the program a grant names must
+    // be the installed one.
+    {
+        std::istringstream entries(getEnvVar("PATH"));
+        for (std::string entry; std::getline(entries, entry, ':');) {
+            if (!entry.empty() && entry[0] != '/') return false;
+        }
+    }
+    return pytest || grantRulesAllow(command, *words, granted, session.cwd());
+}
+
+// Asks `gaia skill grant-check` whether the Python agent, with the same skills loaded and the same
+// folders, would run this command unasked. No such command, or any answer but a plain yes, means
+// the user is asked. Never remembered: a script the line starts can change between two runs.
+bool GaiaAgent::grantRulesAllow(const std::string& command, const std::vector<std::string>& words,
+                                const std::set<std::string>& granted, const std::string& cwd) const {
+    // Only a program some skill granted is worth a call.
+    if (!granted.count(words[0])) return false;
+    const std::string host = skillHostCommand();
+    if (host.empty() || cwd.empty()) return false;
+#ifdef _WIN32
+    constexpr bool windows = true;
+#else
+    constexpr bool windows = false;
+#endif
+    const auto quoted = [](const std::string& text) { return StdioTransport::quoteArgument(text, windows); };
+    std::string names;
+    for (const auto& name : granted) {
+        // A name that is not a plain program name is not passed on a command line.
+        if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._+-") != std::string::npos) continue;
+        names += (names.empty() ? "" : ",") + name;
+    }
+    std::string line = quoted(host) + " skill grant-check --granted " + quoted(names) + " --cwd " + quoted(cwd);
+    for (const auto& dir : foldersInUse()) line += " --allow-dir " + quoted(dir);
+    line += " --line " + quoted(command);
+    try {
+        const ProcessResult ran = ProcessRunner::run(line, 20000);
+        return ran.exitCode == 0 && grantCheckAllows(ran.stdout_output);
+    } catch (const std::exception&) {
+        return false;  // the rules could not be asked, so the user is
+    }
 }
 
 void GaiaAgent::forgetConversation() {
