@@ -5,7 +5,7 @@
 
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { StartedChats } from '../StartedChats';
+import { startedThatFit, StartedChats } from '../StartedChats';
 import { useChatStore } from '../../stores/chatStore';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { stripIsolates } from '../../i18n/registry';
@@ -122,5 +122,17 @@ describe('StartedChats', () => {
         expect(container.querySelector('.task-started-label')?.textContent).toBe('بدأت:');
         expect(stripIsolates(container.querySelector('.task-started-alert')?.textContent ?? '')).toContain('محادثة بدأتها هذه المحادثة بانتظارك');
         expect(container.querySelector('.task-started-needs')?.textContent).toBe('بانتظارك');
+    });
+});
+
+
+describe('how many started chats fit the row', () => {
+    it('gives each one room to be told apart, and always shows at least one', () => {
+        expect(startedThatFit(1140)).toBe(4);
+        expect(startedThatFit(800)).toBe(3);
+        expect(startedThatFit(640)).toBe(2);
+        expect(startedThatFit(300)).toBe(1);
+        // Not measured yet (no layout): the usual four.
+        expect(startedThatFit(0)).toBe(4);
     });
 });

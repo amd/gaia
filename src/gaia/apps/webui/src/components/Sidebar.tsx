@@ -393,8 +393,9 @@ function SessionRow({ session, active, phone, moved, finished, focusPin, status,
     const keepFocus = (e: React.PointerEvent | React.MouseEvent) => e.preventDefault();
 
     const unread = !!session.unread && !active;
-    // Done is news only until read; failed stays until the next turn.
-    const dot = status === 'done' && !unread ? null : status;
+    // Done is news only until read; failed stays until the next turn. A chat another
+    // chat started is a task with an outcome, so it keeps its mark.
+    const dot = status === 'done' && !unread && !nested ? null : status;
     const place = queuePlace > 0 ? placeInLine(t, 'row.queuePlace', queuePlace) : null;
     const label = dot ? [t(STATUS_LABEL[dot]), place].filter(Boolean).join(', ') : undefined;
     const waiting = failed > 0 ? t.plural('row.notSent', failed) : unsent > 0 ? t.plural('row.toSend', unsent) : null;

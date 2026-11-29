@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CircleAlert, Square, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
@@ -15,6 +15,16 @@ import type { Session } from '../types';
 
 /** Started chats shown before "+N more". */
 export const SHOWN_STARTED = 4;
+/** The least room a chat's button needs for its title to tell it from the others. */
+export const STARTED_CHAT_MIN_PX = 150;
+// The label, "+N more" and the header's own buttons beside the row.
+const STARTED_ROW_FIXED_PX = 340;
+
+/** How many chats fit the row at a readable width; the rest go behind "+N more". */
+export function startedThatFit(rowWidth: number): number {
+    if (!(rowWidth > 0)) return SHOWN_STARTED;
+    return Math.max(1, Math.min(SHOWN_STARTED, Math.floor((rowWidth - STARTED_ROW_FIXED_PX) / STARTED_CHAT_MIN_PX)));
+}
 
 const startedAt = (s: Session) => {
     const ms = new Date(s.created_at).getTime();
@@ -56,18 +66,33 @@ export function StartedChats({ session }: { session: Session | undefined }) {
     const awaiting = useChatStore((s) => s.awaitingBySession);
     const prompting = useNotificationStore(useShallow(selectPromptingSessionIds));
     const [all, setAll] = useState(false);
+    const rowRef = useRef<HTMLDivElement>(null);
+    const [fit, setFit] = useState(SHOWN_STARTED);
+    const hasKids = kids.length > 0;
+    useEffect(() => {
+        const row = rowRef.current;
+        if (!row || typeof ResizeObserver === 'undefined') return undefined;
+        // The header, not the row: the row is only as wide as what it holds.
+        const header = row.closest('.task-header') ?? row.parentElement;
+        if (!header) return undefined;
+        const measure = () => setFit(startedThatFit(header.clientWidth));
+        measure();
+        const watch = new ResizeObserver(measure);
+        watch.observe(header);
+        return () => watch.disconnect();
+    }, [hasKids]);
     const live: LiveRuns = useMemo(() => ({ running, queued, awaiting, prompting }), [running, queued, awaiting, prompting]);
     const ordered = useMemo(
         () => [...kids].sort((a, b) => startedAt(a) - startedAt(b) || a.id.localeCompare(b.id)),
         [kids],
     );
     if (!id || ordered.length === 0) return null;
-    const shown = all ? ordered : childrenToShow(ordered, live, id, SHOWN_STARTED);
+    const shown = all ? ordered : childrenToShow(ordered, live, id, fit);
     const anyWaiting = ordered.some((k) => sessionRowStatus(k, live) === 'waiting');
     return (
         <div className="task-started" role="group" aria-label={t('session.startedAria')}>
             {anyWaiting && <p className="task-started-alert">{t('session.startedNeedsYou')}</p>}
-            <div className="task-started-row">
+            <div ref={rowRef} className={`task-started-row${all ? ' is-all' : ''}`}>
                 <span className="task-started-label">{t.bare('session.startedLabel')}</span>
                 {shown.map((k) => {
                     const status = sessionRowStatus(k, live);
@@ -89,7 +114,7 @@ export function StartedChats({ session }: { session: Session | undefined }) {
                         </button>
                     );
                 })}
-                {ordered.length > SHOWN_STARTED && (
+                {ordered.length > fit && (
                     <button type="button" className="task-started-more" aria-expanded={all} onClick={() => setAll(!all)}>
                         {all ? t('session.startedFewer') : t('session.startedMore', { n: ordered.length - shown.length })}
                     </button>

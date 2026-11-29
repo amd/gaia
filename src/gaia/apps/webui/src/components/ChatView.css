@@ -111,6 +111,8 @@
 .task-started-label,
 .task-started-more { flex: none; margin-inline-end: 2px; }
 .task-started-chat { flex: 0 1 auto; }
+/* Asked for all of them: they take as many lines as they need. */
+.task-started-row.is-all { flex-wrap: wrap; }
 .task-started-chat,
 .task-started-more {
     display: inline-flex;

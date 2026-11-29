@@ -8011,10 +8011,15 @@ for (const locale of ['ar', 'en']) {
                 // One line: every item overlaps every other vertically, whatever its own height.
                 const boxes = items.map((el) => el.getBoundingClientRect());
                 const lines = Math.max(...boxes.map((r) => r.top)) < Math.min(...boxes.map((r) => r.bottom)) ? 1 : 2;
-                const squeezed = [...row.querySelectorAll('.task-started-chat')].filter((el) => el.getBoundingClientRect().width < 40).map((el) => el.textContent);
+                const squeezed = [...row.querySelectorAll('.task-started-chat')].filter((el) => { const title = el.querySelector('.task-started-title')!; return title.scrollWidth > title.clientWidth + 1 && el.getBoundingClientRect().width < 110; }).map((el) => el.textContent);
                 return { outside, cut, overflows: row.scrollWidth > row.clientWidth + 1, lines, squeezed };
             });
             expect(layout, `the started row at ${width}px`).toEqual({ outside: [], cut: [], overflows: false, lines: 1, squeezed: [] });
+            // A narrow header shows fewer chats at a readable width, the rest behind "+N more"; the one that needs you stays.
+            if (width === 900) {
+                await expect(page.locator('.task-started-more')).toBeVisible();
+                await expect(page.locator('.task-started-chat[data-status="waiting"]')).toBeVisible();
+            }
             const cards = await reports.evaluateAll((els) => els.map((el) => {
                 const r = el.getBoundingClientRect();
                 const column = el.closest('.messages-column')!.getBoundingClientRect();
@@ -8029,8 +8034,10 @@ for (const locale of ['ar', 'en']) {
             expect(await untranslated(page, '.msg-session-note', '.msg-session-report-title, bdi, .md-content')).toEqual([]);
         }
 
-        // A title opens that chat.
-        await chats.nth(1).click();
+        // A title opens that chat. Back at full width, where all three are listed.
+        await page.setViewportSize({ width: 1400, height: 900 });
+        await expect(chats).toHaveCount(3);
+        await chats.filter({ hasText: CHILD_TITLES.long }).click();
         await expect(page.locator('.sb-row.is-active')).toContainText(CHILD_TITLES.long);
     });
 
