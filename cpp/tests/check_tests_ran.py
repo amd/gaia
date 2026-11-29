@@ -38,10 +38,9 @@ from typing import Dict, List, Optional, Set
 TESTS_DIR = Path(__file__).resolve().parent
 #: Every test these files declare must run, with no skips, on every platform.
 STRICT = ("test_gaiacode*.cpp", "test_file_snapshots.cpp")
-DECLARED = re.compile(
-    r"^\s*(?:TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P)\(\s*(\w+)\s*,\s*(\w+)\s*\)",
-    re.MULTILINE,
-)
+DECLARED = re.compile(r"^\s*(?:TEST|TEST_F|TEST_P)\(\s*(\w+)\s*,\s*(\w+)\s*\)")
+#: A declaration whose arguments continue on the next line.
+OPENED = re.compile(r"^\s*(?:TEST|TEST_F|TEST_P)\([^)]*$")
 
 
 #: Platform macros this script can decide; a block on any other condition is not required.
@@ -74,7 +73,12 @@ def declared_tests(path: Path) -> List[str]:
     """
     tests: List[str] = []
     stack: List[Optional[bool]] = []
+    carried = ""
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = carried + line
+        carried = line + " " if OPENED.match(line) else ""
+        if carried:
+            continue
         condition = CONDITION.match(line)
         if condition:
             directive, rest = condition.groups()

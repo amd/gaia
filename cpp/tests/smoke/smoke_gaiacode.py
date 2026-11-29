@@ -250,7 +250,7 @@ def check_basics(
 
     result = run(binary, ["-p", "hi"], work, env)
     check(
-        result.returncode == 2 and "model" in result.stderr,
+        result.returncode == 2 and "no model" in result.stderr.lower(),
         f"a run with no model must be refused with exit 2 and a reason: {shown(result)}",
     )
 

@@ -239,9 +239,9 @@ jobs:
 
       # gaiacode is built here the way a release would link it (static, no test
       # program beside it), so it is started here too. No release ships it yet,
-      # so a release build called from publish.yml skips this.
+      # so a release build (called from publish.yml, or a version tag) skips this.
       - name: Smoke-test gaiacode
-        if: ${{ !inputs.version }}
+        if: ${{ !inputs.version && !startsWith(github.ref, 'refs/tags/v') }}
         shell: bash
         run: |
           set -euo pipefail

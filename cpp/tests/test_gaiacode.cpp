@@ -29,7 +29,8 @@ void removeTree(const fs::path& dir) {
     std::error_code ec;
     for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
-        fs::permissions(it->path(), fs::perms::owner_write, fs::perm_options::add, ec);
+        std::error_code ignored;  // a link that leads nowhere has no flag to clear
+        fs::permissions(it->path(), fs::perms::owner_write, fs::perm_options::add, ignored);
     }
     fs::remove_all(dir);
 }

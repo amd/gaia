@@ -277,7 +277,9 @@ def test_the_static_build_smokes_gaiacode_on_every_platform_before_packaging():
     index = _running(job, SMOKE)
     assert index < _running(job, "cpp/packaging/package_agents.py")
     # Skipped only for a release build, which does not ship gaiacode.
-    assert job["steps"][index]["if"] == "${{ !inputs.version }}"
+    assert job["steps"][index]["if"] == (
+        "${{ !inputs.version && !startsWith(github.ref, 'refs/tags/v') }}"
+    )
 
 
 # ── the sanitizers ──
@@ -304,3 +306,25 @@ def test_a_sanitizer_finding_fails_the_cpp_summary():
     assert re.search(
         r'needs\.sanitize\.result }}"\s+!= "success" \]\] && FAILED=1', script
     )
+
+
+def test_a_skip_is_read_as_ctest_really_writes_it(ran, tmp_path):
+    """Copied from a real report: ctest marks a GTEST_SKIP with status alone."""
+    report = tmp_path / "junit.xml"
+    report.write_text(
+        '<testsuite><testcase name="GaiacodeX.One" classname="GaiacodeX.One" '
+        'time="0.04" status="notrun"><system-out>[  SKIPPED ]</system-out></testcase>'
+        '<testcase name="GaiacodeX.Two" classname="GaiacodeX.Two" time="0.01" '
+        'status="run"/></testsuite>',
+        encoding="utf-8",
+    )
+    assert ran.read_report(report) == {
+        "GaiacodeX.One": {"skipped"},
+        "GaiacodeX.Two": {"ran"},
+    }
+
+
+def test_a_declaration_split_over_two_lines_is_still_required(ran, tmp_path):
+    path = tmp_path / "test_split.cpp"
+    path.write_text("TEST(Split,\n     OverTwoLines) {}\n", encoding="utf-8")
+    assert ran.declared_tests(path) == ["Split.OverTwoLines"]
