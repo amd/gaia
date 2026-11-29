@@ -2092,12 +2092,13 @@ for (const locale of ['en', 'ar']) {
         await box.press('Enter');
         await page.waitForFunction(() => '__send' in window);
 
-        const glyphs = page.locator('.agent-activity .step-glyph');
-        const edges = async () => Promise.all((await glyphs.all()).map(async (g) => {
-            const b = (await g.boundingBox())!;
-            expect([b.width, b.height]).toEqual([16, 16]);
-            return locale === 'ar' ? Math.round(b.x + b.width) : Math.round(b.x);
-        }));
+        // Measured in one pass: a row can re-render between two separate calls.
+        const edges = async () => {
+            const boxes = await page.locator('.agent-activity .step-glyph').evaluateAll((glyphs) =>
+                glyphs.map((g) => { const b = g.getBoundingClientRect(); return [b.x, b.width, b.height]; }));
+            for (const [, width, height] of boxes) expect([width, height]).toEqual([16, 16]);
+            return boxes.map(([x, width]) => (locale === 'ar' ? Math.round(x + width) : Math.round(x)));
+        };
 
         // 1. A live thought: the eyes, where the spinner used to be.
         await send([{ type: 'thinking', content: 'The minutes are in notes.txt.' }]);
