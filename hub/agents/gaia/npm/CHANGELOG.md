@@ -6,6 +6,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Project coding moves to `gaiacode` once GAIA offers it.** Nothing changes
+  in this version. In the version that offers GAIA's coding agent, this agent
+  stops registering `index_codebase`, `search_code_index`, `get_index_status`
+  and `clear_code_index`, leaves out the `coding` skill, and answers a request
+  for work on a code project by naming `gaiacode` and where to switch. A fix to
+  one script or config file still runs here. See
+  [Coding moves to gaiacode](https://amd-gaia.ai/docs/reference/harnesses#coding-moves-to-gaiacode).
+
 ## [0.3.7]
 
 Released with GAIA 0.27.0, and requires the `gaia` Python CLI 0.27.0+ on `PATH`.

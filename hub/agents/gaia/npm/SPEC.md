@@ -714,6 +714,11 @@ makes `run_shell_command` always-on for the session instead of semantically
 selected. Neither affects the wire contract — they change what the agent
 knows, what tools it is offered, and what the first turn costs.
 
+Code search and the always-on shell apply until GAIA offers its coding agent,
+`gaiacode`. From then this agent registers no code-search tools and answers a
+request for work on a code project by naming `gaiacode`; see
+[Coding moves to gaiacode](https://amd-gaia.ai/docs/reference/harnesses#coding-moves-to-gaiacode).
+
 A second `/query` for a `session_id` that already has a turn in flight gets
 `409 Conflict` — cancel the running turn or wait for it, then retry. Once that
 turn has been cancelled, the new `/query` is held until it finishes its

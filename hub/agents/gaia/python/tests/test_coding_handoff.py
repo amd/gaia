@@ -169,8 +169,12 @@ def test_fast_mode_has_nothing_to_hand_off(offered, make_agent):
 @pytest.mark.parametrize(
     "surface, says, never",
     [
-        ("agent_ui", "Settings > Agent & model", "gaia config"),
-        ("tui", "/agent", "gaia config"),
+        (
+            "agent_ui",
+            'Settings > Agent & model, where it is listed as "Coding"',
+            "gaia config",
+        ),
+        ("tui", "/agent gaiacode", "gaia config"),
         ("cli", "gaia config set flagship_agent gaiacode", None),
         (None, "agent setting", "gaia config"),
     ],

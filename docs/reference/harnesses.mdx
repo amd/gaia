@@ -53,6 +53,30 @@ A `gaiacpp` from another GAIA release than the app, such as one an older
 installer left on `PATH`, still runs. The Agent UI's Agent card tags it
 **Out of date** and offers **Update**, which downloads this release's copy.
 
+## Coding moves to gaiacode
+
+`gaiacode` is GAIA's coding agent: a third, native harness built for work on a
+code project. It is in development and can't be chosen in this version, so
+today `gaiapy` still does that work with its code search and `coding` skill.
+
+In the version that offers `gaiacode`, `gaiapy` leaves project coding to it:
+
+| | While `gaiacode` can't be chosen | Once it can |
+|---|---|---|
+| Code-search tools (`index_codebase`, `search_code_index`, `get_index_status`, `clear_code_index`) | Registered | Not registered |
+| The bundled `coding` skill | Listed and loadable | Left out |
+| "Working in a code repository" prompt section | Shown in a project | Replaced by a short rule naming `gaiacode` |
+| Shell kept on in a repository | Yes | No, it is chosen per request like any tool |
+| "Work on code" card in a new Agent UI chat | Shown | Shown only when `gaiacode` is the active agent |
+
+Asked then to fix a bug or add a feature in a codebase, `gaiapy` says that
+`gaiacode` is the coding agent and where to switch: Settings › Agent & model
+in the Agent UI, `/agent` in the terminal UI. It still fixes a single script or
+config file itself, with its file tools, the shell and `run_python`.
+
+One switch decides which column applies: `runnable` on the `gaiacode` row of
+`src/gaia/harnesses.py`, read by `coding_agent_offered()`.
+
 ## What the two share
 
 - **The wire contract.** The terminal UI talks to its agent over stdio, one JSON

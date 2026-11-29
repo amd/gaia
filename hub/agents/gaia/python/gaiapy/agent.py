@@ -109,7 +109,7 @@ from gaia.agents.tools.skill_library_tools import (
 )
 from gaia.config import GaiaConfig
 from gaia.connectors.providers.base import ConnectorRequirement
-from gaia.harnesses import CODING_HARNESS, coding_agent_offered
+from gaia.harnesses import CODING_HARNESS, coding_agent_offered, harness
 from gaia.llm.hybrid import (
     HybridModelError,
     HybridRouter,
@@ -154,14 +154,18 @@ _CODING_HANDOFF = """**CODING WORK**
 A small self-contained job is still yours: one script, one config file, a snippet in the chat, a calculation in Python. Do it with your own tools and do not mention {coding}."""
 
 #: How the user reaches the coding agent, by the front-end this agent serves.
+#: ``{label}`` is the name the apps list it under.
 _CODING_SWITCH = {
     "agent_ui": (
-        "that they can switch to it under Settings > Agent & model. "
-        "Do not suggest a command."
+        "that they can switch to it under Settings > Agent & model, where it "
+        'is listed as "{label}". Do not suggest a command.'
     ),
-    "tui": "that they can switch to it with /agent. Do not suggest a shell command.",
+    "tui": (
+        "that they can switch to it by typing /agent {coding}. "
+        "Do not suggest a shell command."
+    ),
     "cli": (
-        f"that `gaia config set flagship_agent {CODING_HARNESS}` selects it, or "
+        "that `gaia config set flagship_agent {coding}` selects it, or "
         "Settings > Agent & model in the GAIA desktop app."
     ),
 }
@@ -171,8 +175,10 @@ _CODING_SWITCH_UNKNOWN = "that the app's agent setting selects it."
 
 def coding_handoff_prompt(surface: Optional[str]) -> str:
     """What the flagship tells a user who asks for project coding, on *surface*."""
+    coding = harness(CODING_HARNESS)
     how = _CODING_SWITCH.get(surface or "", _CODING_SWITCH_UNKNOWN)
-    return _CODING_HANDOFF.format(coding=CODING_HARNESS, how=how)
+    how = how.format(coding=coding.name, label=coding.label)
+    return _CODING_HANDOFF.format(coding=coding.name, how=how)
 
 
 def host_excluded_skills(developer_mode: bool = False) -> Tuple[str, ...]:
