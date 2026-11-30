@@ -376,12 +376,22 @@ describe('Composer with a refused file', () => {
         render(<Harness initial="Compare them" onSubmit={onSubmit} />);
         fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(['x'], 'thing.exe')] } });
 
-        expect(await screen.findByRole('alert', { name: '' })).toHaveTextContent('Remove thing.exe before sending');
+        expect(await screen.findByRole('alert', { name: '' })).toHaveTextContent("Remove thing.exe before sending: GAIA can't read it, so it would be left out.");
         expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
         fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message' }), { key: 'Enter' });
         expect(onSubmit).not.toHaveBeenCalled();
 
         fireEvent.click(screen.getByRole('button', { name: 'Remove thing.exe' }));
         expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
+    });
+
+    it('says "them" when several files are refused', async () => {
+        mockedApi.uploadFile.mockRejectedValue(new Error('GAIA can\'t read .exe files.'));
+        render(<Harness initial="Compare them" onSubmit={vi.fn()} />);
+        fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+            target: { files: [new File(['x'], 'a.exe'), new File(['x'], 'b.exe')] },
+        });
+
+        expect(await screen.findByRole('alert', { name: '' })).toHaveTextContent("Remove a.exe, b.exe before sending: GAIA can't read them, so they would be left out.");
     });
 });
