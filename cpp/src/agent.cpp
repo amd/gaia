@@ -887,9 +887,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             nextReport = now + std::chrono::seconds(2);
             console_->printReasoningProgress(reasonedWords);
         });
+        lemonade_.setToolCallCallback([this] {
+            if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+        });
         struct ClearReasoning {
             LemonadeClient& client;
-            ~ClearReasoning() { client.setReasoningCallback({}); }
+            ~ClearReasoning() {
+                client.setReasoningCallback({});
+                client.setToolCallCallback({});
+            }
         } clearReasoning{lemonade_};
         firstPieceAt_.reset();
         requestSentAt_ = std::chrono::steady_clock::now();
@@ -2238,8 +2244,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json llmCallLog = json::array();
     auto logLlmCall = [&llmCallLog, this](int step, std::chrono::steady_clock::time_point started,
                                           const UsageStats& u) {
-        const double wall =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        // A streamed call is timed from its last attempt, as ttft_s is, so retries and backoff
+        // don't count as decode time.
+        const auto from = requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_ ? *requestSentAt_ : started;
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
         llmCallLog.push_back({{"step", step},
                               {"wall_s", std::round(wall * 1000) / 1000},
                               {"input_tokens", u.promptTokens},

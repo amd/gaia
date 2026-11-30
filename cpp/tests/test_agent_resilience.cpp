@@ -668,6 +668,25 @@ TEST(AgentStreaming, AStreamedCallTimesItsFirstWord) {
     EXPECT_LE(call["ttft_s"].get<double>(), call["wall_s"].get<double>() + 0.001);
 }
 
+TEST(AgentStreaming, AStreamThatOpensWithAToolCallStillTimesItsFirstWord) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const json callDelta = {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                         {"function", {{"name", "add"}, {"arguments", R"({"a":1,"b":2})"}}}}})}};
+    mock.pushSseStream(sse({delta(callDelta, "tool_calls")}));
+    mock.pushSseStream(sse({delta({{"content", "Done"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    const json& call = r["telemetry"]["llm_calls"].at(0);
+    ASSERT_TRUE(call.contains("ttft_s")) << call.dump();
+    EXPECT_LE(call["ttft_s"].get<double>(), call["wall_s"].get<double>() + 0.001);
+}
+
 TEST(AgentStreaming, AReplyCutOffInItsReasoningSaysSoAndIsNotRetried) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
