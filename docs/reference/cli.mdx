@@ -258,7 +258,10 @@ call is denied. The agent is told nobody can approve it and carries on, so it
 can still answer another way. A turn that answers succeeds (exit `0`): stderr
 names the skipped tools and the flag that would allow them, and json output
 lists them in `permission_denials`. A turn that ends with no answer after a
-denial fails (exit `1`) and says where it stopped.
+denial fails (exit `1`) and says where it stopped. Exit `0` therefore does not
+mean every step ran: a script that depends on a file being written or a command
+being run checks `permission_denials` (absent when nothing was denied) rather
+than the exit code or the answer's wording.
 Skipping permissions answers the prompts but does not widen the shell: a command
 outside `run_shell_command`'s no-prompt list (`pytest`, `go test`, `npm run …`) is
 still refused, and file tools stay in the current directory. `--full-access`
