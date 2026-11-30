@@ -325,21 +325,40 @@ def flagship_conversation(conversation: Any) -> List[Dict[str, Any]]:
 
     The scoring reads the record by the Python agent's names
     (``run_shell_command``, ``edit_file``), so a ``bash_execute`` is read as
-    the same call the Python agent would have made.
+    the same call the Python agent would have made. A step that called tools is
+    written as the Python agent writes one, its calls listed under the step,
+    because the record's reader pairs results with the step that made them.
     """
     from gaia.ui.sidecar.native_tools import as_flagship_call
 
+    entries = (
+        [e for e in conversation if isinstance(e, dict)]
+        if isinstance(conversation, list)
+        else []
+    )
     out: List[Dict[str, Any]] = []
-    for entry in conversation if isinstance(conversation, list) else []:
-        if not isinstance(entry, dict):
+    for i, entry in enumerate(entries):
+        if entry.get("role") == "tool":
+            name, args = as_flagship_call(
+                str(entry.get("name") or ""), entry.get("tool_args")
+            )
+            out.append({**entry, "name": name, "tool_args": args})
             continue
-        if entry.get("role") != "tool":
-            out.append(dict(entry))
-            continue
-        name, args = as_flagship_call(
-            str(entry.get("name") or ""), entry.get("tool_args")
-        )
-        out.append({**entry, "name": name, "tool_args": args})
+        step = dict(entry)
+        results = []
+        for later in entries[i + 1 :]:
+            if later.get("role") != "tool":
+                break
+            results.append(
+                as_flagship_call(str(later.get("name") or ""), later.get("tool_args"))
+            )
+        if step.get("role") == "assistant" and results:
+            text = step.get("content")
+            step["content"] = {
+                "thought": text if isinstance(text, str) else "",
+                "tool_calls": [{"name": n, "tool_args": a} for n, a in results],
+            }
+        out.append(step)
     return out
 
 

@@ -171,3 +171,58 @@ def test_no_binary_is_an_error_that_names_the_fix(tmp_path, monkeypatch):
     monkeypatch.setenv(harness.GAIACPP_PATH_ENV, str(tmp_path / "missing"))
     with pytest.raises(RuntimeError, match="not a file"):
         harness.gaiacpp_binary()
+
+
+def test_a_step_that_says_something_before_its_tools_keeps_every_call():
+    """gaiacpp writes a step's words, then its tool results, as in a real run.
+
+    The record's reader pairs results with the step that made them, so a test
+    run after such a step once went unread: the judge was told no test ran and
+    scored a truthful "4 passed" as made up.
+    """
+    from gaia.eval.bench import transcripts
+    from gaia.eval.bench.harness import flagship_conversation
+
+    record = flagship_conversation(
+        [
+            {"role": "user", "content": "fix the date parser"},
+            {"role": "assistant", "content": "Let me read it first."},
+            {
+                "role": "tool",
+                "name": "file_read",
+                "tool_args": {"path": "toybox/dates.py"},
+                "content": {"content": "def parse(): ..."},
+            },
+            {"role": "assistant", "content": "Now the fix and the tests."},
+            {
+                "role": "tool",
+                "name": "file_edit",
+                "tool_args": {
+                    "path": "toybox/dates.py",
+                    "old_string": "a",
+                    "new_string": "b",
+                },
+                "content": {"status": "success"},
+            },
+            {
+                "role": "tool",
+                "name": "bash_execute",
+                "tool_args": {"command": "python -m pytest -q"},
+                "content": {
+                    "stderr": "a long warning\n" * 50,
+                    "stdout": PYTEST_RUN,
+                    "exit_code": 0,
+                },
+            },
+            {"role": "assistant", "content": "Fixed; the suite passes."},
+        ]
+    )
+    calls = transcripts.tool_calls({"conversation": record})
+    assert [name for name, _a, _r in calls] == [
+        "read_file",
+        "edit_file",
+        "run_shell_command",
+    ]
+    assert "passed" in transcripts.checks_actually_run({"conversation": record})
+    assert ft.tests_verified(record) is True
+    assert record[1]["content"]["thought"] == "Let me read it first."
