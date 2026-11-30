@@ -1850,7 +1850,11 @@ bool reportsFailureBesideClaim(const std::string& answer, const std::string& cla
         std::regex::icase);
     static const std::regex partialClaim(R"(\b(?:other|remaining)\s+(?:[\w-]+\s+)?tests?\b|\bthe\s+(?:others|rest)\b)",
                                          std::regex::icase);
-    static const std::regex fixTold(R"(\b(?:fix(?:ed)?|corrected|resolved|repaired|addressed)\b)", std::regex::icase);
+    // A fix of the failure itself ("I fixed it"), not of something else ("I fixed the discount").
+    static const std::regex fixTold(
+        R"(\b(?:fix(?:ed)?|corrected|resolved|repaired|addressed)\s+)"
+        R"((?:it|them|both|the\s+fail(?:ures?|ing\s+tests?))\b)",
+        std::regex::icase);
     static const std::regex wholeSuite(R"(\b(?:all|every|entire|whole|full)\b)", std::regex::icase);
     static const std::regex sentenceBreak(R"((?:[.!?](?:\s+|$))|\n+)");
     const size_t at = answer.find(claim);
