@@ -46,7 +46,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { StepResult } from './LongContent';
 import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
-import { localizeLiveStatus, localizeNarration } from '../utils/liveStatus';
+import { localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
 import { ensureModel } from '../stores/modelNeededStore';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
@@ -1025,6 +1025,21 @@ interface FlowToolCardProps {
     host?: boolean;
 }
 
+const RTL_LETTER = /[\u0590-\u08FF]/;
+
+/** In a right-to-left row the cut end of a left-to-right command is its start; split the detail off so it is cut at its own end. */
+function RowLine({ text }: { text: string }) {
+    const t = useT();
+    const split = RTL_LETTER.test(text) ? splitToolAction(t, text) : null;
+    if (!split) return <>{text}</>;
+    return (
+        <>
+            <span className="flow-tool-lead">{split[0]}:</span>{' '}
+            <bdi className="flow-tool-arg" dir="auto">{split[1]}</bdi>
+        </>
+    );
+}
+
 function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs, host = false }: FlowToolCardProps) {
     const t = useT();
     const Icon = getToolMeta(step.tool, step).icon;
@@ -1068,7 +1083,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                         }
                     />
                     {/* A narration GAIA has no label for stays English; it truncates at its own end. */}
-                    <span className="flow-tool-label" dir="auto">{line}</span>
+                    <span className="flow-tool-label" dir="auto"><RowLine text={line} /></span>
                     {count > 1 && (
                         <span className="flow-tool-count" aria-label={t('activity.identicalCalls', { n: count })}>{'×'}{count}</span>
                     )}
