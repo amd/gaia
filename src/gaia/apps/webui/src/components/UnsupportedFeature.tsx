@@ -4,8 +4,8 @@
 import { useEffect, useRef } from 'react';
 import { AlertTriangle, X, AlertCircle, Bug } from 'lucide-react';
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from '../utils/mediaFiles';
+import type { MessageKey } from '../i18n/types';
 import { useT } from '../i18n/useT';
-import type { MessageKey } from '../i18n/registry';
 import { serverFailureText, serverNotAddedText } from '../utils/documentFailure';
 import './UnsupportedFeature.css';
 
@@ -16,19 +16,20 @@ const GITHUB_BUG_REPORT_URL = `${GITHUB_NEW_ISSUE_URL}?template=bug_report.md`;
 // ── Unsupported file type categories ─────────────────────────────────────
 
 interface FileTypeCategory {
-    /** Names its translated title and message: docs.upload.category.<id>.title / .message. */
-    id: 'image' | 'video' | 'audio' | 'archive' | 'executable' | 'database' | 'office';
     label: string;
     extensions: Set<string>;
     message: string;
+    titleKey: MessageKey;
+    messageKey: MessageKey;
     alternatives: string[];
     featureTitle: string;
 }
 
 const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     {
-        id: 'image',
         label: 'Image',
+        titleKey: 'docs.uploadError.image',
+        messageKey: 'docs.uploadError.imageDetail',
         extensions: new Set(['.ico', '.heic', '.heif']),
         message: 'This image format cannot be indexed.',
         alternatives: [
@@ -37,8 +38,9 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support HEIC and ICO image indexing',
     },
     {
-        id: 'video',
         label: 'Video',
+        titleKey: 'docs.uploadError.video',
+        messageKey: 'docs.uploadError.videoDetail',
         extensions: VIDEO_EXTENSIONS,
         message: 'Video files can\'t go in the document library.',
         alternatives: [
@@ -47,8 +49,9 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support video files in the document library',
     },
     {
-        id: 'audio',
         label: 'Audio',
+        titleKey: 'docs.uploadError.audio',
+        messageKey: 'docs.uploadError.audioDetail',
         extensions: AUDIO_EXTENSIONS,
         message: 'Audio files can\'t go in the document library.',
         alternatives: [
@@ -57,8 +60,9 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support audio files in the document library',
     },
     {
-        id: 'archive',
         label: 'Archive',
+        titleKey: 'docs.uploadError.archive',
+        messageKey: 'docs.uploadError.archiveDetail',
         extensions: new Set(['.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.tgz']),
         message: 'Archive files must be extracted before indexing.',
         alternatives: [
@@ -68,8 +72,9 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support automatic archive extraction for indexing',
     },
     {
-        id: 'executable',
         label: 'Executable',
+        titleKey: 'docs.uploadError.executable',
+        messageKey: 'docs.uploadError.executableDetail',
         extensions: new Set(['.exe', '.msi', '.dll', '.so', '.app', '.dmg', '.bin', '.com']),
         message: 'Executable and binary files cannot be indexed.',
         alternatives: [
@@ -79,8 +84,9 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support binary file analysis',
     },
     {
-        id: 'database',
         label: 'Database',
+        titleKey: 'docs.uploadError.database',
+        messageKey: 'docs.uploadError.databaseDetail',
         extensions: new Set(['.sqlite', '.db', '.mdb', '.accdb', '.dbf']),
         message: 'Database files are not supported for direct indexing.',
         alternatives: [
@@ -90,8 +96,9 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support database file indexing',
     },
     {
-        id: 'office',
         label: 'Microsoft Office',
+        titleKey: 'docs.uploadError.office',
+        messageKey: 'docs.uploadError.officeDetail',
         extensions: new Set(['.doc', '.ppt', '.xls']),
         message:
             'Legacy Office formats (.doc, legacy PowerPoint .ppt, legacy Excel ' +
@@ -231,14 +238,6 @@ export const PERMANENT_FAILURE_HINTS: Record<string, MessageKey> = {
     unsupported_workbook: 'docs.failureHint.unsupportedWorkbook',
 };
 
-/** The backend's message without its leading category label, e.g. "File not found:". */
-function stripPrefix(message: string, prefix: string): string {
-    if (!message.startsWith(prefix)) return message;
-    const rest = message.slice(prefix.length).trim();
-    // What follows the label is now the sentence's start.
-    return rest.charAt(0).toUpperCase() + rest.slice(1);
-}
-
 interface UploadErrorToastProps {
     /** The filename that failed. */
     filename: string;
@@ -315,33 +314,33 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (status === 403) {
-        title = t('docs.upload.locationTitle');
-        detail = t('docs.upload.locationDetail', { error });
+        title = t('docs.uploadError.forbidden');
+        detail = `${error} ${t('docs.uploadError.forbiddenDrop')}`;
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (isFileTypeError && category) {
-        title = t(`docs.upload.category.${category.id}.title`);
-        detail = t(`docs.upload.category.${category.id}.message`);
+        title = t(category.titleKey);
+        detail = t(category.messageKey);
         issueUrl = featureRequestUrl(category.featureTitle);
         Icon = AlertTriangle;
     } else if (isFileTypeError && !ext) {
-        title = t('docs.upload.noExtension', { name: filename });
-        detail = stripPrefix(error, 'File type not allowed:');
+        title = t('docs.uploadError.noExtension', { name: filename });
+        detail = t('docs.uploadError.noExtensionDetail');
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (isFileTypeError) {
-        title = t('docs.upload.typeNotSupported', { ext });
-        detail = t('docs.upload.typeNotSupportedDetail');
+        title = t('docs.uploadError.unsupportedType', { ext });
+        detail = t('docs.uploadError.unsupportedTypeDetail');
         issueUrl = featureRequestUrl(`Support ${ext} file indexing`);
         Icon = AlertTriangle;
     } else if (isConnectionError) {
-        title = t('docs.upload.connectionTitle');
-        detail = t('docs.upload.connectionDetail');
+        title = t('docs.uploadError.connection');
+        detail = t('docs.uploadError.connectionDetail');
         issueUrl = bugReportUrl(`Upload connection error for ${filename}`);
         Icon = AlertCircle;
     } else {
-        title = t('docs.upload.failedTitle', { name: filename });
-        detail = error || t('docs.upload.failedDetail');
+        title = t('docs.uploadError.failed', { name: filename });
+        detail = error || t('docs.uploadError.failedDetail');
         issueUrl = bugReportUrl(`Indexing error: ${error.slice(0, 80)}`);
         Icon = Bug;
     }
@@ -356,16 +355,16 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
                     {issueUrl && ' '}
                     {issueUrl === null ? null : isFileTypeError ? (
                         <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            {t('docs.upload.requestFeature')}
+                            {t('docs.uploadError.requestFeature')}
                         </a>
                     ) : (
                         <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            {t('docs.upload.reportIssue')}
+                            {t('docs.uploadError.reportIssue')}
                         </a>
                     )}
                 </div>
             </div>
-            <button className="upload-error-dismiss" onClick={onDismiss} aria-label={t('banner.dismiss')}>
+            <button className="upload-error-dismiss" onClick={onDismiss} aria-label={t('docs.dismissError')}>
                 <X size={14} />
             </button>
         </div>
