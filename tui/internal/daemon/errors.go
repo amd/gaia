@@ -126,9 +126,15 @@ const UpgradeCoreHint = "Update GAIA so its core matches this app: re-run the in
 // failure, or it never registered in time).
 type StartError struct {
 	Reason string
+	// NoCLI is set when no `gaia` executable exists to start one, as on a
+	// terminal-only install: `gaia daemon start` is not a remedy there.
+	NoCLI bool
 }
 
 func (e *StartError) Error() string {
+	if e.NoCLI {
+		return "could not start the GAIA daemon: " + e.Reason
+	}
 	return fmt.Sprintf(
 		"could not start the GAIA daemon: %s. Inspect the daemon log at %s, "+
 			"or run `gaia daemon start` in a terminal to see the failure directly.",
@@ -137,6 +143,9 @@ func (e *StartError) Error() string {
 
 // Brief implements Briefer.
 func (e *StartError) Brief() string {
+	if e.NoCLI {
+		return "GAIA's background service isn't part of this install."
+	}
 	return "GAIA's background service would not start. Run `gaia daemon start` to see why."
 }
 

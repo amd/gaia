@@ -67,6 +67,11 @@ public:
     /// One streamed piece of the model's reasoning, as it arrives. Default: nothing.
     virtual void printReasoningDelta(const std::string& /*piece*/) {}
 
+    /// The text a tool call will save, as written so far while the model is still writing
+    /// the call. `target` is the file it is for, "" while that is not known. Default: nothing.
+    virtual void printToolDraft(const std::string& /*tool*/, const std::string& /*text*/,
+                                const std::string& /*target*/) {}
+
     // === Completion Methods ===
     virtual void printFinalAnswer(const std::string& answer,
                                   const UsageStats& usage = {}) = 0;

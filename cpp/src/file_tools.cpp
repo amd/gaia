@@ -1484,6 +1484,11 @@ ToolInfo FileIOTools::fileWrite() {
          "The text content to write to the file"},
     };
     info.callback = doFileWrite;
+    info.draftArgument = "content";
+    info.draftTarget = [](const json& written) {
+        const std::string path = written.value("path", "");
+        return path.empty() ? path : absoluteResultPath(path);
+    };
     return info;
 }
 

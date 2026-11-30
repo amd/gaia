@@ -191,3 +191,8 @@ def test_the_agent_reads_the_clear_the_bridge_builds_as_a_control():
     control = stdio.parse_control(line)
     assert control is not None
     assert control.get(stdio.CONTROL_KEY) == stdio.CONTROL_CLEAR_HISTORY
+
+
+def test_surface_variable_matches():
+    assert bridge.SURFACE_ENV == stdio.SURFACE_ENV
+    assert bridge.MESSAGING_SURFACE in stdio.STDIO_SURFACES
