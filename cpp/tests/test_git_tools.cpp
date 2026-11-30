@@ -274,6 +274,37 @@ TEST(GitToolsTest, AFolderThatOnlyLooksLikeAGitDirectoryIsNotRead) {
     EXPECT_NE(status["error"].get<std::string>().find("bare repository"), std::string::npos) << status.dump();
 }
 
+TEST(GitToolsTest, ReadingARepositoryRunsNoneOfItsHooks) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("gaia-git-hook-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    { std::ofstream(dir / "notes.txt") << "one\n"; }
+    for (const char* c : {"git init -q", "git -c user.email=t@t -c user.name=t add -A",
+                          "git -c user.email=t@t -c user.name=t commit -qm init"}) {
+        ASSERT_EQ(ProcessRunner::run(c, 30000, dir.u8string()).exitCode, 0) << c;
+    }
+    // The hook git runs after it rewrites the index, which a status does when a file's times changed.
+    { std::ofstream(dir / ".git" / "hooks" / "post-index-change", std::ios::binary) << "#!/bin/sh\ntouch hook-ran\n"; }
+    std::error_code ec;
+    fs::permissions(dir / ".git" / "hooks" / "post-index-change", fs::perms::owner_all, fs::perm_options::add, ec);
+    { std::ofstream(dir / "notes.txt") << "two\n"; }
+    const fs::path before = fs::current_path();
+    fs::current_path(dir);
+    const json status = GitTools::gitStatus().callback(json::object());
+    const json diff = GitTools::gitDiff().callback(json::object());
+    fs::current_path(before);
+    const bool ran = fs::exists(dir / "hook-ran");
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code perm;
+        fs::permissions(it->path(), fs::perms::owner_write, fs::perm_options::add, perm);
+    }
+    fs::remove_all(dir, ec);
+    EXPECT_FALSE(status.contains("error")) << status.dump();
+    EXPECT_NE(status.value("status", "").find("notes.txt"), std::string::npos) << status.dump();
+    EXPECT_FALSE(diff.contains("error")) << diff.dump();
+    EXPECT_FALSE(ran) << "a status or a diff only reads";
+}
+
 TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("gaia-git-keyfile-" + std::to_string(std::random_device{}()));

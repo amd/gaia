@@ -58,9 +58,9 @@ std::string runGit(const std::string& command, std::string& failure, std::size_t
         guarded,
         /*timeoutMs=*/30000,
         /*cwd=*/"",
-        // Reading never fetches: a clone made without its file contents would start the transport
-        // program its config names to get them.
-        /*env=*/{{"GIT_NO_LAZY_FETCH", "1"}},
+        // Reading never fetches (a clone made without its file contents would start the transport
+        // its config names) and never rewrites the index, which would run the index-change hook.
+        /*env=*/{{"GIT_NO_LAZY_FETCH", "1"}, {"GIT_OPTIONAL_LOCKS", "0"}},
         /*maxOutputBytes=*/maxOutputBytes
     );
     // Merge stderr into stdout for backwards compatibility
