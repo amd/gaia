@@ -32,6 +32,7 @@ from gaia.agents.tools.search_scope import (
     confine_roots,
     hidden_granted_roots,
     in_env_scope,
+    is_broad_root,
     is_link,
     root_depth,
     search_roots,
@@ -1045,9 +1046,20 @@ class FileSystemToolsMixin:
                 budget = SearchBudget()
                 skipped = [0]
                 searched = []
+                # A full file name found in the chat's own folder is the one meant.
+                wanted = query.strip().casefold()
+                may_stop_here = (
+                    scope == "smart"
+                    and effective_type != "content"
+                    and not is_glob
+                    and bool(Path(wanted).suffix)
+                )
+                stopped_here = False
 
-                for root_path in search_roots:
+                for position, root_path in enumerate(search_roots):
                     if len(results) >= probe:
+                        break
+                    if stopped_here:
                         break
 
                     root = Path(root_path).expanduser().resolve()
@@ -1109,6 +1121,17 @@ class FileSystemToolsMixin:
                         )
                     if budget.truncated:
                         budget.unfinished(root)
+                    elif (
+                        may_stop_here
+                        and position == 0
+                        and len(search_roots) > 1
+                        and not is_broad_root(root)
+                        and any(
+                            Path(r.get("path", "")).name.casefold() == wanted
+                            for r in results
+                        )
+                    ):
+                        stopped_here = True
 
                 # The hit past the limit only says the list was cut.
                 walk_cut = len(results) > max_results
@@ -1200,6 +1223,12 @@ class FileSystemToolsMixin:
 
                 if skipped_note:
                     lines.append(f"\n{skipped_note}")
+                if stopped_here:
+                    lines.append(
+                        f"\nFound in {searched[0]}, so no other folder was searched. "
+                        "To look for more files with this name, search again with "
+                        "scope='home' or name another folder as scope."
+                    )
                 return "\n".join(lines) + skip_note + stopped + index_note
 
             except PathAccessDenied as e:

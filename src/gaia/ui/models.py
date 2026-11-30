@@ -336,6 +336,32 @@ class SettingsResponse(BaseModel):
     # True when GAIA_DYNAMIC_TOOLS is set ⇒ the env wins ⇒ the UI toggle
     # reflects the effective value and disables (no silent no-op).
     dynamic_tools_locked: bool = False
+    # Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else
+    # ~/.gaia/config.json. It runs only when developer_mode_blocked_by is empty.
+    developer_mode: bool = False
+    # True when GAIA_DEVELOPER_MODE decided it, so the switch cannot change it.
+    developer_mode_locked: bool = False
+    # Why it is not running for a new chat: "" (nothing), "model" (the chat
+    # model is not DeepSeek on Fireworks) or "harness" (the agent is not gaiapy).
+    developer_mode_blocked_by: Literal["", "model", "harness"] = ""
+    # The model a new chat starts on, which developer_mode_blocked_by judged.
+    developer_mode_chat_model: Optional[str] = None
+    # The model the Developer screen offers to switch to.
+    developer_mode_recommended_model: str = ""
+    # Why a saved developer setting cannot be used, or "".
+    developer_settings_error: str = ""
+    # A feature tier forced on every chat model: "" follows the model. It
+    # applies only while developer mode is on.
+    feature_tier: Literal["", "full", "compact"] = ""
+    # True when GAIA_FEATURE_TIER decided it, so the control cannot change it.
+    feature_tier_locked: bool = False
+    # Who does a fix: "gaia" (GAIA on DeepSeek) or "claude-code" (`claude -p`).
+    developer_coder: Literal["gaia", "claude-code"] = "gaia"
+    # The model GAIA fixes on when it is the coder, and the ones it may use.
+    developer_coder_model: str = ""
+    developer_coder_models: List[str] = Field(default_factory=list)
+    # False when the Claude Code CLI is not on this PC's PATH.
+    developer_coder_claude_code_installed: bool = False
     # The program that is the GAIA agent; ~/.gaia/config.json, shared with the terminal UI.
     # A plain string: a harness a newer GAIA saved still shows, so Settings can change it.
     flagship_agent: str = "gaiapy"
@@ -398,6 +424,43 @@ class SettingsUpdateRequest(BaseModel):
             "gaiacpp (the native C++ agent, beta). Applies from the next "
             "message. Choosing gaiacpp where it is not installed is refused. "
             "Omit the field to leave the choice unchanged."
+        ),
+    )
+    developer_mode: Optional[bool] = Field(
+        None,
+        description=(
+            "Developer mode: GAIA can work on its own source through its "
+            "engineering skill and tools. Runs only when the chat model is a "
+            "DeepSeek model served by Fireworks and the agent is gaiapy. "
+            "Applies from the next message. GAIA_DEVELOPER_MODE overrides the "
+            "saved value. Omit the field to leave it unchanged."
+        ),
+    )
+    developer_coder: Optional[Literal["gaia", "claude-code"]] = Field(
+        None,
+        description=(
+            "Who does a developer-mode fix: gaia (GAIA on DeepSeek) or "
+            "claude-code (the Claude Code CLI, `claude -p`). Choosing "
+            "claude-code where the CLI is not installed is refused. Applies "
+            "to the next fix. Omit the field to leave it unchanged."
+        ),
+    )
+    feature_tier: Optional[Literal["", "full", "compact"]] = Field(
+        None,
+        description=(
+            "Force one feature tier for every chat model: full (every tool) or "
+            "compact (the small-model set). An empty string follows the model "
+            "again. A developer setting: small models have not passed the "
+            "evals for the tools full adds. Applies from the next message. "
+            "GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged."
+        ),
+    )
+    developer_coder_model: Optional[str] = Field(
+        None,
+        description=(
+            "The model GAIA fixes on when it is the coder. One of "
+            "developer_coder_models in the settings response; anything else "
+            "is refused. Applies to the next fix. Omit to leave it unchanged."
         ),
     )
     dynamic_tools: Optional[bool] = Field(

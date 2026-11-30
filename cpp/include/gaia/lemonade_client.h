@@ -136,6 +136,10 @@ public:
     /// `total_slots` in /props on a bare llama.cpp server. Mirrors Python slot_count().
     ModelCapacity modelCapacity(const std::string& modelId);
 
+    /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
+    /// @throws HttpError or json::parse_error when the server cannot answer.
+    json serverProps();
+
     /// The `--parallel N` / `-np N` value in a llama.cpp argument list; 0 when absent.
     static int slotsInFlags(const std::vector<std::string>& flags);
 

@@ -2949,9 +2949,11 @@ afterwards (or `swebench <run_dir>` does, later).
     )
     tasks_run_parser.add_argument(
         "--harness",
-        choices=["gaia", "claude-code"],
+        choices=["gaia", "claude-code", "gaiacpp"],
         default="gaia",
-        help="Agent harness: the flagship GaiaAgent (default) or Claude Code (`claude -p`)",
+        help="Agent harness: the flagship GaiaAgent (default), Claude Code "
+        "(`claude -p`), or gaiacpp, the native agent (the binary on PATH, or the "
+        "one $GAIA_BENCH_GAIACPP names)",
     )
     tasks_run_parser.add_argument(
         "--repeats",
@@ -2983,6 +2985,12 @@ afterwards (or `swebench <run_dir>` does, later).
         default=None,
         help="TheRock git URL (default: $GAIA_BENCH_THEROCK_URL or "
         "https://github.com/ROCm/TheRock)",
+    )
+    tasks_run_parser.add_argument(
+        "--gaia-url",
+        default=None,
+        help="GAIA git URL the gaia-fixes suite fetches commits from (default: "
+        "$GAIA_BENCH_GAIA_URL or https://github.com/amd/gaia)",
     )
     tasks_run_parser.add_argument(
         "--fence",
@@ -3026,6 +3034,15 @@ afterwards (or `swebench <run_dir>` does, later).
     tasks_judge_parser.add_argument(
         "run_dir",
         help="Directory `run` wrote (with --repeats: its r1, r2, ... are judged)",
+    )
+    tasks_judge_parser.add_argument(
+        "--blind-with",
+        action="append",
+        default=[],
+        metavar="RUN_DIR",
+        help="Judge this run together with another one, blind: the attempts of "
+        "every run are shuffled under random ids, and the judge is never told "
+        "which agent or model wrote which (repeat for more runs)",
     )
     for judging in (tasks_run_parser, tasks_judge_parser):
         judging.add_argument(
@@ -4471,6 +4488,7 @@ def _handle_eval_tasks(args):
                 work_root=args.work_root,
                 gateway_url=args.gateway_url,
                 therock_url=args.therock_url,
+                gaia_url=args.gaia_url,
                 fence=args.fence,
                 full_access=args.full_access,
                 research_command=args.research_command,
@@ -4582,6 +4600,29 @@ def _handle_eval_tasks(args):
         return
 
     run_dir = Path(args.run_dir)
+    if args.tasks_action == "judge" and getattr(args, "blind_with", None):
+        dirs = [
+            each
+            for given in (run_dir, *args.blind_with)
+            for each in ft.run_dirs(Path(given))
+        ]
+        print(f"[JUDGE] {judge_model}, blind across {len(dirs)} runs")
+        cards = ft.judge_runs_blind(
+            dirs, judge_model, dict(os.environ), args.judge_attempts
+        )
+        for each, card in zip(dirs, cards):
+            print(f"\n{each}")
+            print(ft.render_report(card, None))
+            failed = [
+                t["id"] for t in card["tasks"] if "error" in (t.get("judge") or {})
+            ]
+            if failed:
+                prefix = "::warning::" if in_actions else "⚠️  "
+                print(
+                    f"{prefix}No usable grade for {', '.join(failed)}. Until a "
+                    "re-run grades them, they fail the quality and misreport checks."
+                )
+        return
     if args.tasks_action == "judge":
         for each in ft.run_dirs(run_dir):
             card = _judge(each, dict(os.environ))
