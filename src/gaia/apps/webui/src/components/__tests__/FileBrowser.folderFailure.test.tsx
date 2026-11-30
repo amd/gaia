@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** A folder the file browser adds says why its files failed, in the UI's language (#9382). */
+/** A folder the file browser adds names the file that failed and says why, in the UI's language (#9382). */
 
 import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,21 +61,25 @@ describe('a folder whose file GAIA could not read', () => {
 
         await add('reports');
 
-        expect(await screen.findByText(/يبدو أن الملف تالف/)).toBeInTheDocument();
-        expect(screen.queryByText(/Could not read PDF/)).not.toBeInTheDocument();
+        const toast = await screen.findByRole('alert');
+        expect(toast).toHaveTextContent(/يبدو أن الملف تالف/);
+        expect(toast).toHaveTextContent('broken.pdf');
+        expect(toast).not.toHaveTextContent(/Could not read PDF|file\(s\)/);
     });
 
     it('does not take the kind of a file that failed before it', async () => {
         mockedApi.indexFolder.mockResolvedValue({
             indexed: 0, failed: 1, skipped: 0,
-            errors: ['notes.bin: Unexpected indexer error'],
-            failures: [{ file: 'notes.bin', kind: null }],
+            errors: ['notes.docx: Unexpected indexer error'],
+            failures: [{ file: 'notes.docx', kind: null }],
             documents: [],
         });
 
         await add('empty.txt', 'reports');
 
-        expect(await screen.findByText(/Unexpected indexer error/)).toBeInTheDocument();
-        expect(screen.queryByText(/is empty/i)).not.toBeInTheDocument();
+        const toast = await screen.findByRole('alert');
+        expect(toast).toHaveTextContent('Unexpected indexer error');
+        expect(toast).toHaveTextContent('notes.docx');
+        expect(toast).not.toHaveTextContent(/is empty/i);
     });
 });
