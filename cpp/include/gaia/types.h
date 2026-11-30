@@ -526,6 +526,11 @@ struct AgentConfig {
     /// names something its user can do instead.
     std::string replyLimitRemedy;
 
+    /// What the user can do when a model answers only in its reasoning. Empty: the command
+    /// line's "--native-tools always". An app that picks the tool protocol itself names
+    /// something its user can do instead.
+    std::string nativeToolsRemedy;
+
     /// The reply limit sent with a request: maxTokens, but never more than half
     /// the context window, so a long reasoning block cannot fill the window, and
     /// at most 4096 for a compact model, whose longer replies are runaway repetition.

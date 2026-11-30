@@ -125,6 +125,10 @@ public:
     /// set the limit themselves, so "--max-tokens" names nothing they can reach.
     static constexpr const char* kChatReplyLimitRemedy = "Break the request into smaller steps";
 
+    /// What an Agent UI user can do about a reasoning-only reply: the sidecar picks the tool
+    /// protocol per turn, so "--native-tools" names nothing they can reach.
+    static constexpr const char* kChatNativeToolsRemedy = "choose a model that supports tool calling.";
+
     /// A tool call of the turn, as the answer checks below see it.
     struct CallSeen {
         std::string name;
