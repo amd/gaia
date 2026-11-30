@@ -29,6 +29,10 @@ namespace gaia {
 /// "" when that can't be worked out (an unreadable link, a loop); treat "" as outside.
 GAIA_API std::string resolveWriteTarget(const std::string& path);
 
+/// Whether a folder of this name is where a Python virtual environment keeps its
+/// interpreter: `bin`, or on Windows `Scripts` (any case).
+GAIA_API bool isVenvScriptsFolder(const std::string& name);
+
 class GAIA_API Workspace {
 public:
     /// Roots and every path checked against them are UTF-8

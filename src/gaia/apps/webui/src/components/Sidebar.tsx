@@ -622,7 +622,6 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             aria-label={t.hint(t('sidebar.search'), formatShortcut('Mod+K'))}
                             aria-controls="sb-chat-list"
                             aria-activedescendant={picked ? resultRowId(picked.id) : undefined}
-                            dir="auto"
                         />
                     </label>
                 )}
