@@ -812,7 +812,9 @@ std::vector<std::string> grepFileOperands(const std::vector<std::string>& words)
                                              "--binary-files",  "--devices",      "--directories", "--context",
                                              "--after-context", "--before-context", "--include",   "--exclude",
                                              "--exclude-dir",   "--exclude-from", "--group-separator"};
-    std::vector<std::string> operands;
+    // grep takes options wherever they stand, so an -e after the first plain word still makes
+    // that word a file.
+    std::vector<std::string> plain;
     bool patternGiven = false, optionsEnded = false;
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
@@ -833,13 +835,10 @@ std::vector<std::string> grepFileOperands(const std::vector<std::string>& words)
             if (valued == w.size() - 1) ++i;
             continue;
         }
-        if (!patternGiven) {
-            patternGiven = true;
-            continue;
-        }
-        operands.push_back(w);
+        plain.push_back(w);
     }
-    return operands;
+    if (!patternGiven && !plain.empty()) plain.erase(plain.begin());
+    return plain;
 }
 
 // grep -h / --no-filename, or -z, which names the file once and not on each line: matches come
@@ -966,6 +965,8 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
         if (words.empty()) return false;
         const bool cd = words[0] == "cd";
         if (cd && (words.size() != 2 || words[1] == "-")) return false;  // home, or the previous folder
+        // The shell picks the folder a wildcard stands for, and every later word is read from it.
+        if (cd && words[1].find_first_of("*?[") != std::string::npos) return false;
         // With CDPATH set, `cd name` can land in a folder that is not under this one.
         const char* cdPath = std::getenv("CDPATH");
         if (cd && cdPath != nullptr && *cdPath != '\0') return false;
@@ -1058,12 +1059,15 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
         if (dropsFileNames(words) && readsItsFolder(words)) {
             bool named = false;
             for (const std::string& operand : grepFileOperands(words)) {
+                // The shell picks the folders a wildcard stands for.
+                if (operand.find_first_of("*?[") != std::string::npos) return false;
                 for (const auto& folder : folders) {
                     const fs::path p = fs::u8path(expandHome(fromShellPath(operand)));
                     const fs::path dir = p.is_absolute() ? p : fs::u8path(folder.path) / p;
                     std::error_code ec;
+                    // A file that is named is judged by its own name, above.
+                    if (fs::exists(dir, ec)) named = true;
                     if (!fs::is_directory(dir, ec)) continue;
-                    named = true;
                     if (treeHoldsCredentialFile(dir, followsLinks(words))) return false;
                 }
             }

@@ -37,9 +37,11 @@ std::string runGit(const std::string& command, std::string& failure) {
     // These tools run without asking, and a repo's own config can name a program for git to start:
     // a file-system monitor, an external diff, a textconv filter.
     // Nor may a folder that only looks like a git directory (HEAD, config, objects) supply that config.
-    // A signature check starts the program the config names for it.
+    // A signature check starts the program the config names for it. A rename is looked for however
+    // many files a commit touches: a renamed key file is known by its old name.
     static const std::string kGuards =
-        " -c core.fsmonitor=false -c safe.bareRepository=explicit -c log.showSignature=false ";
+        " -c core.fsmonitor=false -c safe.bareRepository=explicit -c log.showSignature=false"
+        " -c diff.renameLimit=0 ";
     std::string guarded = git + kGuards + command + close;
     for (const char* sub : {"diff", "show", "log"}) {
         const size_t n = std::strlen(sub);

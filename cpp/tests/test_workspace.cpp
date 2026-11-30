@@ -221,7 +221,16 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
     // Nor is grep's pattern, or an option's value, a folder it reads.
     for (const char* ok : {"grep KEY *", "grep -rhc KEY .", "grep -rlh KEY .", "grep -rh --count KEY .",
                            "grep --null -r KEY .", "grep -rh --exclude-dir conf KEY src", "grep -rh conf src",
-                           "grep -rh -e conf src"}) {
+                           "grep -rh -e conf src", "grep -rh KEY src/main.py"}) {
+        EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
+    }
+    // A pattern given by an option, wherever it stands, leaves every plain word a place to read;
+    // and the shell, not this check, picks what a wildcard folder is.
+    for (const char* asks : {"grep -rh conf src -e KEY", "grep -rh -e KEY conf src", "grep -rh --regexp=KEY conf",
+                             "grep -rh KEY co*", "cd co* && cat app.yaml", "cd c*f && grep -h KEY app.yaml"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    for (const char* ok : {"cd conf && cat app.yaml"}) {
         EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
     }
 #ifndef _WIN32

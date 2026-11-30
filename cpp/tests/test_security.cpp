@@ -327,14 +327,16 @@ TEST(ReadOnlyShellCommandTest, AFindWildcardThatCanNameAnActionAsks) {
                            // du and wc take the option cut short.
                            "wc --files0=list.txt", "du --files0-f=list.txt", "du --fil=list.txt",
                            // hostname sets the name from a file too.
-                           "hostname --file=x", "hostname -Fx", "hostname --fi=x", "hostname -F x"}) {
+                           "hostname --file=x", "hostname -Fx", "hostname --fi=x", "hostname -F x",
+                           "hostname -sFx", "hostname -b"}) {
         EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
     }
     // A quoted wildcard is find's own pattern, and one that fits no action stays a read.
     for (const char* ok : {"find . -name '*'", "find . -name \"*e*\"", "find . -name *.md", "find src/* -name x",
                            "find . -name '*.py' -newer a.txt", "ls *", "cat *.md", "grep --include=*.py x .",
                            "grep -e 'a*' notes.txt", "ls -la src/*", "grep --file=pat notes.txt",
-                           "ls --file-type", "hostname -f", "hostname -I", "hostname --short"}) {
+                           "ls --file-type", "hostname -f", "hostname -I", "hostname --short", "hostname -a",
+                           "hostname -sf", "hostname --help"}) {
         EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
     }
 }

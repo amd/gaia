@@ -438,9 +438,11 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             if (a[0] != '-' && isCredentialFileName(a.substr(a.find_last_of("/\\") + 1))) return false;
             // hostname with a name sets it, and so does a name read from a file (-F, --file).
             static const std::set<std::string> hostnamePrints = {
-                "-s", "-f", "-i", "-I", "-d", "-A", "-y", "--short", "--fqdn", "--long", "--ip-address",
-                "--all-ip-addresses", "--domain", "--all-fqdns", "--yp", "--nis"};
-            if (program == "hostname" && !hostnamePrints.count(a)) return false;
+                "--short", "--fqdn", "--long", "--ip-address", "--all-ip-addresses", "--domain", "--all-fqdns",
+                "--yp",    "--nis",  "--alias", "--version",   "--help"};
+            const bool printingLetters = a.size() > 1 && a[0] == '-' && a[1] != '-' &&
+                                         a.find_first_not_of("sfiIdAyaVh", 1) == std::string::npos;
+            if (program == "hostname" && !printingLetters && !hostnamePrints.count(a)) return false;
             if (program != "find") continue;
             // -files0-from reads its starting folders from a file, which names any place.
             for (const char* bad : {"-exec", "-ok", "-delete", "-fprint", "-fls", "-files0-from"}) {
