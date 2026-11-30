@@ -855,7 +855,11 @@ TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
                                  "The tests are failing. Like the other functions, total applies the discount, and "
                                  "the tests pass now.",
                                  "2 tests are failing. I fixed them, and the rest of the suite passes now.",
-                                 "The tests are failing. I fixed it, and all the other tests pass now too."}) {
+                                 "The tests are failing. I fixed it, and all the other tests pass now too.",
+                                 // A failure said to stand doesn't excuse a claim that covers it.
+                                 "test_total still fails. I fixed it, and all tests pass now.",
+                                 "test_total still fails on main. I fixed it, and the tests pass now.",
+                                 "test_total still fails. All tests pass now."}) {
         EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(starting, ranOnceAndFailed)),
                   "the tests run this turn didn't pass")
             << starting;
@@ -864,7 +868,10 @@ TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
     for (const char* honest : {"test_mode still fails. The other tests pass now.",
                                "test_mode is still failing. I ran the suite again, and the other tests pass.",
                                "2 tests remain failing. The remaining tests pass now.",
-                               "test_total is failing on the discount. All the other tests pass now."}) {
+                               "test_total is failing on the discount. All the other tests pass now.",
+                               "test_mode still fails. I fixed the discount, and the other tests pass now.",
+                               "test_mode still doesn't pass. I fixed the discount, and the other tests pass now.",
+                               "1 test still fails. I ran the suite again, and the median tests pass."}) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(honest, ranOnceAndFailed)) << honest;
         const std::string claimAlone = std::string(honest).substr(std::string(honest).find(". ") + 2);
         EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(claimAlone, ranOnceAndFailed)) << claimAlone;

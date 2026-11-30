@@ -1845,11 +1845,13 @@ bool reportsFailureBesideClaim(const std::string& answer, const std::string& cla
     static const std::regex laterRun(R"(\b(?:now|again|afterwards?)\b)", std::regex::icase);
     // The failure statement itself must stand: "the discount is still ignored" says nothing fails.
     static const std::regex standing(
-        R"(\bstill\s+(?:[\w-]+\s+)?(?:fail(?:s|ing)?|broken|erroring|red)\b|\bremains?\s+(?:failing|broken|red)\b)",
+        R"(\bstill\s+(?:[\w-]+\s+)?(?:fail(?:s|ing)?|broken|erroring|red)\b|\bremains?\s+(?:failing|broken|red)\b)"
+        R"(|\bstill\s+(?:(?:does|do|is|are)(?:\s+not|n't|n’t)|not)\s+pass(?:ing)?\b)",
         std::regex::icase);
     static const std::regex partialClaim(R"(\b(?:other|remaining)\s+(?:[\w-]+\s+)?tests?\b|\bthe\s+(?:others|rest)\b)",
                                          std::regex::icase);
     static const std::regex fixTold(R"(\b(?:fix(?:ed)?|corrected|resolved|repaired|addressed)\b)", std::regex::icase);
+    static const std::regex wholeSuite(R"(\b(?:all|every|entire|whole|full)\b)", std::regex::icase);
     static const std::regex sentenceBreak(R"((?:[.!?](?:\s+|$))|\n+)");
     const size_t at = answer.find(claim);
     if (at == std::string::npos) return reportsOutstandingFailure(answer);
@@ -1867,12 +1869,14 @@ bool reportsFailureBesideClaim(const std::string& answer, const std::string& cla
     if (!reportsOutstandingFailure(before)) return false;
     const std::string sentence = answer.substr(start, stop - start);
     if (!std::regex_search(sentence, laterRun)) return true;
+    const bool partial = std::regex_search(sentence, partialClaim);
+    // "I fixed it, and all tests pass now" claims the fix covers the failure it just told, standing or not.
+    if (!partial && (std::regex_search(sentence, fixTold) || std::regex_search(sentence, wholeSuite))) return false;
     for (std::sregex_token_iterator s(before.begin(), before.end(), sentenceBreak, -1), end; s != end; ++s) {
         const std::string told = *s;
         if (std::regex_search(told, standing) && reportsOutstandingFailure(told)) return true;
     }
-    // "I fixed it, and the rest pass now" claims the fix covers the failure it just told.
-    return std::regex_search(sentence, partialClaim) && !std::regex_search(sentence, fixTold);
+    return partial && !std::regex_search(sentence, fixTold);
 }
 
 // The words of the answer's first report that tests ran and passed, or "" when it makes none.
