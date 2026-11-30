@@ -211,10 +211,12 @@ TEST(GaiaAgentTest, ADiskSpaceCommandAsksToRunNotForTheWholeFolder) {
         EXPECT_EQ(runAsks, std::vector<std::string>{command}) << command << " ran without a card: " << r.dump();
         EXPECT_EQ(r.value("exit_code", -1), 0) << command << ": " << r.dump();
     }
-    // Reading a file there is still a question about the folder.
-    folderAsks.clear();
-    agent.toolRegistry().executeTool("bash_execute", json{{"command", "cat " + other + "/notes.txt"}});
-    EXPECT_FALSE(folderAsks.empty());
+    // Reading a file there, or listing every entry, is still a question about the folder.
+    for (const std::string& command : {"cat " + other + "/notes.txt", "du --files0-from=" + other + "/x", "du -a " + other}) {
+        folderAsks.clear();
+        agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        EXPECT_FALSE(folderAsks.empty()) << command;
+    }
 }
 #endif
 
