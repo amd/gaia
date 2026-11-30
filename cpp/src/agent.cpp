@@ -876,6 +876,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         bool inWord = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
         lemonade_.setReasoningCallback([&](const std::string& piece) {
+            console_->printReasoningDelta(piece);
             for (const unsigned char ch : piece) {
                 const bool space = std::isspace(ch) != 0;
                 if (!space && !inWord) ++reasonedWords;
