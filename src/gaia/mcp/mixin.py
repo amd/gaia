@@ -112,6 +112,8 @@ def format_unlisted_mcp_tools(
             MCP_MENU_NAME_CHARS,
         )
     return "\n".join(lines)
+
+
 def _web_search_connector_ids() -> set:
     """Catalog connector ids whose MCP tools make web search calls."""
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import

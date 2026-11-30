@@ -69,6 +69,13 @@ def _bare_agent(**attrs) -> ChatAgent:
 # ── construction gating ───────────────────────────────────────────────────
 
 
+def test_mcp_only_profile_honours_base_schema_thinning(monkeypatch):
+    agent = _bare_agent(config=SimpleNamespace(prompt_profile="web"))
+    monkeypatch.setattr(Agent, "_thin_tool_schemas", lambda self: True)
+
+    assert agent._thin_tool_schemas() is True
+
+
 @pytest.mark.parametrize(
     ("profile", "dynamic", "expect"),
     [
