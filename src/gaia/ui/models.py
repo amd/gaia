@@ -845,6 +845,10 @@ class MessageResponse(BaseModel):
     stopped: bool = False
     # A model failure ended this reply's turn; its content says why.
     failed: bool = False
+    # The flagship program that answered this turn (gaiapy or gaiacpp), if any.
+    agent_program: Optional[str] = None
+    # The named cause of a failed turn (``model_server_down``), when one was named.
+    failure: Optional[str] = None
 
 
 class MessageListResponse(BaseModel):

@@ -260,6 +260,15 @@ const audit = async (page: Page): Promise<string[]> => {
                 problems.push(`gloss is as large as its label: ${label(gloss)}`);
             }
             if (Number(style.fontWeight) > 400) problems.push(`gloss is bold: ${label(gloss)}`);
+            // An LTR English gloss clipped inside a one-line RTL composer chip loses its opening edge: "chats: on)".
+            const chipLabel = gloss.closest('.composer-chip-label');
+            if (chipLabel) {
+                const chipStyle = getComputedStyle(chipLabel);
+                if (chipStyle.overflowX === 'hidden' && chipStyle.direction === 'rtl' && chipLabel.scrollWidth > chipLabel.clientWidth + 1
+                    && gloss.getBoundingClientRect().left < chipLabel.getBoundingClientRect().left - 1) {
+                    problems.push(`English gloss clipped at its start in RTL: ${label(gloss)}`);
+                }
+            }
         }
 
         // A button cut off by the window's edge can't be read or pressed; one in
@@ -645,7 +654,8 @@ for (const locale of ['en', 'ar']) {
             expect(await inView('/skill-00'), 'the first skill is out of view').toBe(true);
             await box.press('ArrowUp');
             await expect(menu.getByRole('option', { name: '/skill-23' })).toHaveAttribute('aria-selected', 'true');
-            expect(await inView('/skill-23'), 'the selected skill is out of view').toBe(true);
+            // The list scrolls to the selection a frame after it is marked selected.
+            await expect.poll(() => inView('/skill-23'), 'the selected skill is out of view').toBe(true);
             // At phone width the closed sidebar sits off screen by design.
             if (width >= 1280) expect(await audit(page)).toEqual([]);
         });
@@ -914,6 +924,20 @@ for (const locale of ['en', 'ar']) {
         const actionsBox = (await page.locator('.sb-row:has(.sb-row-edit) .sb-row-actions').boundingBox())!;
         const overlap = Math.min(editBox.x + editBox.width, actionsBox.x + actionsBox.width) - Math.max(editBox.x, actionsBox.x);
         expect(overlap, 'pin and delete cover the name being typed').toBeLessThanOrEqual(0);
+    });
+
+    test(`the chat search box keeps the interface direction whatever script is typed (${locale})`, async ({ page }) => {
+        await open(page, '', locale);
+        const search = page.getByRole('searchbox');
+        const uiDir = locale === 'ar' ? 'rtl' : 'ltr';
+        for (const typed of ['العربية', 'lease']) {
+            await search.fill(typed);
+            // The box's own direction places its clear button; only the typed text may flip.
+            expect(await search.evaluate((e) => getComputedStyle(e).direction), `typing "${typed}" flipped the box`).toBe(uiDir);
+            expect(await search.evaluate((e) => getComputedStyle(e).unicodeBidi), 'typed text no longer takes its own direction').toBe('plaintext');
+        }
+        await search.fill('العربية');
+        await shot(page, `sidebar-search-arabic-typed-${locale}`);
     });
 }
 
@@ -4840,6 +4864,19 @@ for (const locale of ['ar', 'en']) {
             await expect(meta).toBeVisible();
             expect(await meta.evaluate((el) => getComputedStyle(el).flexWrap)).toBe('wrap');
         });
+
+        if (locale === 'en') {
+            test('a short Arabic prompt sits on the same edge as the card name', async ({ page }) => {
+                await openSchedules(page, [{ ...SCHEDULE_ROW, id: 's7', name: 'ملخص الصباح', prompt: 'لخّص ملاحظاتي غير المقروءة.' }]);
+                const card = page.locator('.schedule-card').first();
+                const textLeft = (selector: string) => card.locator(selector).evaluate((el) => {
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    return range.getBoundingClientRect().left;
+                });
+                expect(Math.abs((await textLeft('.schedule-card-prompt')) - (await textLeft('.schedule-card-name'))), 'the prompt jumped to the far side of the card').toBeLessThan(2);
+            });
+        }
 
         test('new schedule, nothing typed yet', async ({ page }) => {
             await openSchedules(page, []);

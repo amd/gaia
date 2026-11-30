@@ -59,10 +59,11 @@ ROOT_AGENT_BUNDLED = "agent-bundled"
 ROOT_USER = "user"
 ROOT_CLAUDE_IMPORT = "claude-import"
 #: The ``.claude/skills`` of the project the agent was started in. Listed in the
-#: skill catalogue, unlike ``claude-import``, and parsed the way Claude Code
-#: parses it (:func:`gaia.skills.format.parse_project_skill_file`).
+#: skill catalogue, unlike ``claude-import``.
 ROOT_CLAUDE_PROJECT = "claude-project"
-#: Both ``.claude/skills`` labels: another host's skills, never GAIA-audited.
+#: Both ``.claude/skills`` labels: another host's skills, never GAIA-audited,
+#: parsed the way Claude Code parses them
+#: (:func:`gaia.skills.format.parse_project_skill_file`).
 CLAUDE_ROOTS = frozenset({ROOT_CLAUDE_IMPORT, ROOT_CLAUDE_PROJECT})
 
 # Invalid third-party imports already warned about; discovery reruns every turn.
@@ -115,7 +116,7 @@ def _parse(entry: Path, root: SkillRoot, *, body: bool = False) -> Skill:
         )
         skill.name = f"{root.plugin}:{skill.name}"
         return skill
-    if root.label == ROOT_CLAUDE_PROJECT:
+    if root.label in CLAUDE_ROOTS:
         return parse_project_skill_file(entry, root=root.label, read_only=True)
     parse = parse_skill_file if body else parse_skill_metadata
     return parse(entry, root=root.label, read_only=root.read_only)

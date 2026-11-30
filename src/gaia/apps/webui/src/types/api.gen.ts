@@ -1025,10 +1025,12 @@ export interface MessageListResponse {
  * A single message.
  */
 export interface MessageResponse {
+  agent_program?: string | null;
   agent_steps?: AgentStepResponse[] | null;
   content: string;
   created_at: string;
   failed?: boolean;
+  failure?: string | null;
   id: number;
   library_notices?: string[] | null;
   page_elements?: PageElement[] | null;
