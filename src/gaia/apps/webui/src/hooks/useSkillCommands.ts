@@ -60,7 +60,8 @@ export function useSkillCommands(value: string, caret: number | null): SkillComm
     const typed = word?.typed.toLowerCase() ?? null;
     useEffect(() => { setSelected(0); }, [typed]);
 
-    const matches = typed === null || !skills ? [] : Array.from(skills.values()).filter((s) => `/${s.name}`.toLowerCase().startsWith(typed));
+    // An always-on skill (GAIA's voice) shapes every answer; there is nothing to run.
+    const matches = typed === null || !skills ? [] : Array.from(skills.values()).filter((s) => !s.always_on && `/${s.name}`.toLowerCase().startsWith(typed));
     const open = typing && dismissedAt !== value && (status !== 'ready' || matches.length > 0);
     const select = useCallback((index: number) => setSelected(index), []);
     const dismiss = useCallback(() => setDismissedAt(value), [value]);

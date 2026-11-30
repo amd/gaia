@@ -3309,8 +3309,6 @@ def _dispatch_sidecar_query(
         session_id
         and record_followup is not None
         and followups_supported(profile, handle.api_version)
-        # gaiacpp returns 409 on /followup, so tell the UI up front.
-        and not (agent_type == FLAGSHIP_AGENT_ID and _native_flagship_chosen())
     ):
 
         def _followup_taken(text: str) -> None:
@@ -3649,9 +3647,10 @@ _EMPTY_MODEL_ANSWER_MSG = (
 )
 
 
-#: Card kinds that record what a tool did rather than answer the user, so a
-#: turn that shows only these and no text still ends as "no answer".
-_NON_ANSWER_RENDERS = frozenset({"diff"})
+#: Card kinds that record what a tool did, or point somewhere, rather than
+#: answer the user, so a turn that shows only these and no text still ends as
+#: "no answer".
+_NON_ANSWER_RENDERS = frozenset({"diff", "app_help"})
 
 _NO_ANSWER_AFTER_TOOLS_MSG = (
     "GAIA ran its tools but didn't write an answer. Send your message again, "

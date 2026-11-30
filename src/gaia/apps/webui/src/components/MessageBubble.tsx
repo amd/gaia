@@ -31,6 +31,7 @@ import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
 import type { Message, AgentStep, RenderCardData, SkillInfo } from '../types';
 import { TurnChanges } from './TurnChanges';
+import { DocumentCards } from './artifact-pane/DocumentCards';
 import { ranChangingTool } from '../hooks/useSessionProgram';
 import { ReadAloudButton, ReadAloudError, ReadAloudNote } from './ReadAloudButton';
 import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from './TroubleshootingReport';
@@ -880,6 +881,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
                         <RenderedContent content={cleanedContent} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} />
                     )}
+                    {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
                     {pendingDrop && !isStreaming && (
                         <div className="msg-drop-confirm" role="alertdialog" aria-labelledby={`${userBodyId}-drop`}>

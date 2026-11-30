@@ -623,6 +623,192 @@
     "title": "AgentStepResponse",
     "type": "object"
   },
+  "ArtifactContent": {
+    "properties": {
+      "content": {
+        "title": "Content",
+        "type": "string"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "modified": {
+        "title": "Modified",
+        "type": "number"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "read_only_reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "'encoding' or 'hard_link' when the pane may not save it.",
+        "title": "Read Only Reason"
+      },
+      "size": {
+        "title": "Size",
+        "type": "integer"
+      },
+      "version": {
+        "description": "Names this content; a save sends it back.",
+        "title": "Version",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "name",
+      "kind",
+      "content",
+      "version",
+      "size",
+      "modified"
+    ],
+    "title": "ArtifactContent",
+    "type": "object"
+  },
+  "ArtifactItem": {
+    "properties": {
+      "change": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Change"
+      },
+      "created_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Created At"
+      },
+      "kind": {
+        "description": "'markdown' or 'text'.",
+        "title": "Kind",
+        "type": "string"
+      },
+      "message_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Message Id"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "name",
+      "kind"
+    ],
+    "title": "ArtifactItem",
+    "type": "object"
+  },
+  "ArtifactList": {
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/ArtifactItem"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "session_id": {
+        "title": "Session Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "items"
+    ],
+    "title": "ArtifactList",
+    "type": "object"
+  },
+  "ArtifactSave": {
+    "properties": {
+      "base_version": {
+        "description": "The version the edit started from; a mismatch is a 409.",
+        "title": "Base Version",
+        "type": "string"
+      },
+      "content": {
+        "title": "Content",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "content",
+      "base_version"
+    ],
+    "title": "ArtifactSave",
+    "type": "object"
+  },
+  "ArtifactSaved": {
+    "properties": {
+      "modified": {
+        "title": "Modified",
+        "type": "number"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "size": {
+        "title": "Size",
+        "type": "integer"
+      },
+      "version": {
+        "title": "Version",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "version",
+      "size",
+      "modified"
+    ],
+    "title": "ArtifactSaved",
+    "type": "object"
+  },
   "AttachDocumentRequest": {
     "description": "Request to attach a document to a session.",
     "properties": {
@@ -2096,6 +2282,31 @@
     "title": "FileUploadResponse",
     "type": "object"
   },
+  "FolderFailure": {
+    "description": "One file folder indexing couldn't add, with the error kind the UI translates.",
+    "properties": {
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Kind"
+      }
+    },
+    "required": [
+      "file"
+    ],
+    "title": "FolderFailure",
+    "type": "object"
+  },
   "FolderRequest": {
     "properties": {
       "path": {
@@ -2504,6 +2715,13 @@
         "default": 0,
         "title": "Failed",
         "type": "integer"
+      },
+      "failures": {
+        "items": {
+          "$ref": "#/components/schemas/FolderFailure"
+        },
+        "title": "Failures",
+        "type": "array"
       },
       "indexed": {
         "default": 0,
@@ -3566,6 +3784,19 @@
       "created_at"
     ],
     "title": "MessageResponse",
+    "type": "object"
+  },
+  "ModeUpdate": {
+    "properties": {
+      "chat": {
+        "title": "Chat",
+        "type": "string"
+      }
+    },
+    "required": [
+      "chat"
+    ],
+    "title": "ModeUpdate",
     "type": "object"
   },
   "ModelServerBackendRequest": {
@@ -4915,6 +5146,30 @@
       "after"
     ],
     "title": "SearchSnippet",
+    "type": "object"
+  },
+  "SelectModeRequest": {
+    "properties": {
+      "chat": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Chat"
+      },
+      "mode": {
+        "title": "Mode",
+        "type": "string"
+      }
+    },
+    "required": [
+      "mode"
+    ],
+    "title": "SelectModeRequest",
     "type": "object"
   },
   "SelectModelRequest": {

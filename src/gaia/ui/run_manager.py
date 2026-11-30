@@ -91,6 +91,13 @@ def _mergeable_type(event: Optional[dict]) -> Optional[str]:
     return None
 
 
+def _draft_of(event: Optional[dict]) -> Optional[str]:
+    """The tool a ``draft`` event belongs to; each one carries the whole text so far."""
+    if event is not None and event.get("type") == "draft":
+        return str(event.get("tool", ""))
+    return None
+
+
 def _progress_tick(event: Optional[dict]) -> bool:
     """The stream loop's periodic "Model is processing... (Ns)" status."""
     return (
@@ -119,6 +126,8 @@ class Run:
         self._open_chunk: deque = deque()
         self._open_chunk_bytes = 0
         self._last_event: Optional[dict] = None
+        # ((tool, target), frame) of the draft frame a newer draft replaces.
+        self._draft_at: Optional[tuple] = None
         self._trimmed = False
         # ``_TURN_STATE_TYPES`` frames, replayed ahead of the buffer and never trimmed.
         self._turn_state: List[str] = []
@@ -141,9 +150,9 @@ class Run:
 
         Keepalives and padding are dropped, consecutive plain chunks (or
         thinking tokens) become one frame, and the periodic "Model is
-        processing" tick replaces the one just before it, as the client shows
-        them. Past ``MAX_REPLAY_BYTES`` the oldest frames go, behind a note
-        that says so.
+        processing" tick and a tool call's draft each replace the one just
+        before it, as the client shows them. Past ``MAX_REPLAY_BYTES`` the
+        oldest frames go, behind a note that says so.
         """
         line = data.split("\n", 1)[0]
         if not line.startswith("data: "):
@@ -169,14 +178,49 @@ class Run:
                 and _progress_tick(self._last_event)
             ):
                 self._buffer_bytes -= len(self.buffer.pop())
-            self._append(line + "\n\n")
             self._last_event = event
+            if self._replace_draft(event, line + "\n\n"):
+                return
+            self._append(line + "\n\n")
         if self._buffer_bytes + self._open_chunk_bytes > MAX_REPLAY_BYTES:
             self._trim()
 
     def _append(self, frame: str) -> None:
         self.buffer.append(frame)
         self._buffer_bytes += len(frame)
+
+    def _replace_draft(self, event: Optional[dict], frame: str) -> bool:
+        """Keep one frame per tool-call draft: each carries the whole text so far.
+
+        Status ticks arrive between a call's drafts and trimming moves frames,
+        so the earlier draft is found by looking for it, newest frame first.
+        """
+        tool = _draft_of(event)
+        if tool is None:
+            if event is not None and str(event.get("type", "")).startswith("tool_"):
+                self._draft_at = None
+            return False
+        key = (tool, event.get("target"))
+        index = None
+        if self._draft_at is not None and self._draft_at[0] == key:
+            previous = self._draft_at[1]
+            index = next(
+                (
+                    i
+                    for i in range(len(self.buffer) - 1, -1, -1)
+                    if self.buffer[i] is previous
+                ),
+                None,
+            )
+        if index is None:
+            self._append(frame)
+        else:
+            self._buffer_bytes += len(frame) - len(self.buffer[index])
+            self.buffer[index] = frame
+        self._draft_at = (key, frame)
+        if self._buffer_bytes + self._open_chunk_bytes > MAX_REPLAY_BYTES:
+            self._trim()
+        return True
 
     def _chunk_frame(self) -> str:
         content = "".join(self._open_chunk)

@@ -79,7 +79,12 @@ from gaia.daemon.broker_client import interactive_turn, queue_status_event
 from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.llm.surface_hints import surface_wording
 from gaia.logger import get_logger
-from gaia.print_mode import HARD_STOP_GRACE_S, NO_WEB_NOTE, restrict_tools
+from gaia.print_mode import (
+    HARD_STOP_GRACE_S,
+    NO_SKILLS_NOTE,
+    NO_WEB_NOTE,
+    restrict_tools,
+)
 from gaia.ui.sse_translation import TERMINAL_TYPES, CanonicalTranslator
 from gaia.ui.turn_insights import turn_record
 from gaia.version import LEMONADE_MIN_VERSION
@@ -440,8 +445,8 @@ class QueryRequest(_Strict):
         default=False,
         description=(
             "Run this one-shot with no skills: none suggested, found, loaded or "
-            "learned (contract >= 2.32), as `gaia -p --no-skills`. Needs a "
-            "request with no session_id."
+            "learned, and tell the model skills are off (contract >= 2.32), as "
+            "`gaia -p --no-skills`. Needs a request with no session_id."
         ),
     )
     skip_permissions: bool = Field(
@@ -2281,8 +2286,12 @@ async def query(request: QueryRequest):
             if request.turns is not None and hasattr(agent, "conversation_history")
             else None
         )
-        # The shell can still reach the web, so the model is told the rule too.
-        turn_query = request.query + NO_WEB_NOTE if request.no_web else request.query
+        # The withheld tools only imply these rules, so the model is told them, as in gaia -p.
+        turn_query = (
+            request.query
+            + (NO_WEB_NOTE if request.no_web else "")
+            + (NO_SKILLS_NOTE if request.no_skills else "")
+        )
         run.query = turn_query
         run.pushed = pushed
         run.received_turns = received_turns

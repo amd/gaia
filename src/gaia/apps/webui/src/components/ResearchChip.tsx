@@ -4,30 +4,19 @@
 import { useEffect } from 'react';
 import { Telescope } from 'lucide-react';
 import { useT } from '../i18n/useT';
-import { useActiveAgentStore } from '../stores/activeAgentStore';
 import { researchOn, useChatStore } from '../stores/chatStore';
 import { log } from '../utils/logger';
 import { readInstalledSkills } from '../utils/installedSkills';
 import { needsInstalledSkills, withResearchCommand } from '../utils/research';
 
-const NATIVE_AGENT = 'gaiacpp';
-
-function researchSupported(agent: string | null): boolean {
-    return agent !== NATIVE_AGENT;
-}
-
 /** Whether research mode is on for *sessionId* (null: the new-chat screen). */
 export function useResearchMode(sessionId: string | null): boolean {
-    const supported = useActiveAgentStore((s) => researchSupported(s.current));
-    const on = useChatStore((s) => researchOn(s, sessionId));
-    return supported && on;
+    return useChatStore((s) => researchOn(s, sessionId));
 }
 
 /** *text* as it is sent from *sessionId*: a `/research` turn while research mode is on. */
 export function withResearch(text: string, sessionId: string | null): string {
-    const on = researchSupported(useActiveAgentStore.getState().current)
-        && researchOn(useChatStore.getState(), sessionId);
-    return withResearchCommand(text, on);
+    return withResearchCommand(text, researchOn(useChatStore.getState(), sessionId));
 }
 
 /**
@@ -42,9 +31,7 @@ export async function readSkillsForResearch(text: string, sessionId: string | nu
 
 /** True when `readSkillsForResearch` would have to wait: every other send stays in the same tick. */
 export function researchNeedsSkills(text: string, sessionId: string | null): boolean {
-    const on = researchSupported(useActiveAgentStore.getState().current)
-        && researchOn(useChatStore.getState(), sessionId);
-    return needsInstalledSkills(text, on);
+    return needsInstalledSkills(text, researchOn(useChatStore.getState(), sessionId));
 }
 
 /**
@@ -59,18 +46,16 @@ export function ResearchChip({ sessionId, disabled, compact = false }: {
     compact?: boolean;
 }) {
     const t = useT();
-    const supported = useActiveAgentStore((s) => researchSupported(s.current));
     const on = useResearchMode(sessionId);
     const setResearch = useChatStore((s) => s.setResearch);
     const setOn = (value: boolean) => setResearch(sessionId, value);
     // Read ahead, so a `/<skill>` command rarely waits at send; a failure here is reported by that send.
     useEffect(() => {
-        if (!supported || !on) return;
+        if (!on) return;
         readInstalledSkills().catch(
             (e: unknown) => log.chat.warn('Research mode could not read the installed skills; a /<name> message will ask again', e),
         );
-    }, [supported, on]);
-    if (!supported) return null;
+    }, [on]);
     return (
         <button
             type="button"
