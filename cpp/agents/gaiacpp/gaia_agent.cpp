@@ -17,6 +17,7 @@
 
 #include <gaia/file_tools.h>
 #include <gaia/git_tools.h>
+#include <gaia/ignore.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
 #include <gaia/process.h>
@@ -28,6 +29,7 @@
 #include "bash_tools.h"
 #include "embedded_skills.h"
 #include "file_extras.h"
+#include "reasoning_tool.h"
 #include "wait_tool.h"
 #include "document_extras.h"
 #include "card_tools.h"
@@ -42,6 +44,12 @@
 namespace gaia {
 
 namespace fs = std::filesystem;
+
+namespace {
+// The served tool set that keeps what the user teaches a skill, and its one tool.
+const char* const kLearningSet = "skill_learning";
+const char* const kLessonTool = "remember_skill_lesson";
+}  // namespace
 
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
 
@@ -103,7 +111,8 @@ ToolInfo GaiaAgent::requestUserInputTool() {
         "waiting on them or what you assumed.";
     info.parameters = {
         {"message", ToolParamType::STRING, true, "The question to put to the user."},
-        {"choices", ToolParamType::ARRAY, false, "Optional answers to offer as buttons."},
+        {"choices", ToolParamType::ARRAY, false, "Optional answers to offer as buttons.",
+         json{{"type", "array"}, {"items", {{"type", "string"}}}}},
         {"default_if_no_response", ToolParamType::STRING, false,
          "The choice you would pick if nobody answers. It is never returned as the user's answer."},
         {"timeout_seconds", ToolParamType::INTEGER, false, "How long to wait (10 to 600, default 300)."},
@@ -206,6 +215,7 @@ std::optional<std::string> GaiaAgent::rewriteUserInput(const std::string& typed)
     } else if (!missing.empty()) {
         refusal = skills_->missingToolsReason(missing);
     } else {
+        startSkillLearning();  // before the load, so the skill arrives as the user has taught it
         try {
             if (!skills_->loadSkill(name)) refusal = "it is no longer installed.";
         } catch (const std::exception& e) {
@@ -322,6 +332,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         if (const std::string noVoice = speechUnprovenReason(); !noVoice.empty()) {
             skills_->setWithheldTools({{"dictate_document", noVoice}, {"text_to_speech", noVoice}});
         }
+        skills_->setBodyOverlay([this](const Skill& skill) { return learnedBody(skill); });
         skills_->setServedTools([this](const std::string& tool) {
             return servedToolName(toolSets(), tool, options_.webOff, this->config().compactFeatures());
         });
@@ -566,6 +577,14 @@ void GaiaAgent::registerTools() {
     registerScratchpadTools(toolRegistry(), "", [this] { return isCancelled(); });
     toolRegistry().registerTool(requestUserInputTool());
     toolRegistry().registerTool(sleepTool([this] { return isCancelled(); }));
+    {
+        // Offered per turn, only while the chat's model grades its reasoning (gpt-oss).
+        ToolInfo effort = reasoningEffortTool([this] { return reasoningEffortFor(this->config().modelId); },
+                                              [this](const std::string& level) { setTurnReasoningEffort(level); },
+                                              [this] { return this->config().modelId; });
+        effort.enabled = false;
+        toolRegistry().registerTool(std::move(effort));
+    }
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
@@ -586,6 +605,10 @@ void GaiaAgent::registerTools() {
     });
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
                                                                          const json& args) -> std::optional<json> {
+        // Before the call, not after: a tool that fails may still have pulled text into the turn.
+        if (tool.name != toolSetToolName(kLearningSet, kLessonTool) && tool.name != "sleep") {
+            turnSawOutsideContent_ = true;
+        }
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (!ws) return std::nullopt;
         // Asks the user about each outside place the call names; "" once it may run.
@@ -1166,6 +1189,7 @@ std::string GaiaAgent::startSkillToolHost(const std::string& name) {
         info.callback = [inner = std::move(info.callback)](const json& args) { return hostedToolResult(inner(args)); };
         toolRegistry().registerTool(std::move(info));
     }
+    dropDisallowedArrivals();
     return "";
 }
 
@@ -1231,8 +1255,134 @@ std::string GaiaAgent::startToolSets(const Skill& skill) {
             info.callback = [inner = std::move(info.callback)](const json& args) { return hostedToolResult(inner(args)); };
             toolRegistry().registerTool(std::move(info));
         }
+        dropDisallowedArrivals();
     }
     return "";
+}
+
+bool GaiaAgent::skillLearningReady() const {
+    return skills_ && !memoryOff() && !memoryPrivate() && toolSetHosts_.count(kLearningSet) > 0;
+}
+
+// The skills whose instructions the model has, as it was given them.
+json GaiaAgent::skillsInUseForLearning() const {
+    json inUse = json::array();
+    if (!skills_) return inUse;
+    for (const auto& [name, skill] : skills_->skillsInUse()) {
+        inUse.push_back({{"name", name}, {"body", skill.body}, {"version", skill.version.value_or("")}});
+    }
+    return inUse;
+}
+
+// Removes tools that arrived after the run began and that the caller disallowed by name.
+void GaiaAgent::dropDisallowedArrivals() {
+    if (disallowedTools_.empty()) return;
+    std::vector<std::string> drop;
+    for (const auto& [name, info] : toolRegistry().allTools()) {
+        for (const auto& pattern : disallowedTools_) {
+            if (globMatch(pattern, name)) {
+                drop.push_back(name);
+                break;
+            }
+        }
+    }
+    for (const auto& name : drop) toolRegistry().removeTool(name);
+}
+
+// Starts the Python agent's lesson tool and learned-changes store, once. Lessons sit in the
+// flagship's own scope, so one taught to either program applies in both. False when there is
+// no tool host, or memory is off or private: the skills then run as shipped.
+bool GaiaAgent::startSkillLearning() {
+    if (!skills_ || memoryOff() || memoryPrivate()) return false;
+    if (toolSetHosts_.count(kLearningSet)) return true;
+    if (learningFailed_) return false;
+    const auto& sets = toolSets();
+    if (!sets.count(kLearningSet)) return false;
+    const std::string command = skillHostCommand();
+    if (!connectMcpServer(toolSetServer(kLearningSet),
+                          toolSetHostConfig(command, kLearningSet, {}, false, options_.webOff))) {
+        learningFailed_ = true;
+        console().printWarning("GAIA could not start skill learning with " + command + " skill tool-host, so skills "
+                               "run as shipped and a correction to one is not kept. Run `" + command +
+                               " skill tool-host --tool-set skill_learning` in a terminal to see why.");
+        return false;
+    }
+    toolSetHosts_.insert(kLearningSet);
+    const std::string registered = toolSetToolName(kLearningSet, kLessonTool);
+    if (!toolRegistry().hasTool(registered)) return true;
+    ToolInfo info = toolRegistry().allTools().at(registered);
+    toolRegistry().removeTool(registered);
+    // Applies at once, as on the Python agent: the result says what changed and how to undo it.
+    info.policy = ToolPolicy::ALLOW;
+    info.callback = [this, inner = std::move(info.callback)](const json& args) -> json {
+        MCPClient* client = mcpClient(toolSetServer(kLearningSet));
+        if (!client || !skillLearningReady()) {
+            return json{{"status", "error"}, {"message", "Memory is off for this chat, so a lesson cannot be saved."}};
+        }
+        try {
+            // The host is told who has spoken this turn; anything but the user alone is refused there.
+            client->extensionRequest("gaia/learning",
+                                     {{"loaded", skillsInUseForLearning()},
+                                      {"private", memoryOff() || memoryPrivate()},
+                                      {"provenance", turnSawOutsideContent_.load() ? "tool_content" : "user_instruction"}});
+        } catch (const std::exception& e) {
+            return json{{"status", "error"},
+                        {"message", std::string("The lesson was not saved: GAIA's skill learning did not answer (") +
+                                        e.what() + "). Tell the user the correction was not kept."}};
+        }
+        json out = hostedToolResult(inner(args));
+        // Said by GAIA itself too: the user must see the change and its undo, whatever the model relays.
+        if (out.is_object() && out.value("status", "") == "success" && out.contains("message") &&
+            out["message"].is_string()) {
+            console().printInfo(out["message"].get<std::string>());
+        }
+        {
+            std::lock_guard<std::mutex> lock(learnedMu_);
+            learnedBodies_.clear();
+        }
+        // The corrected text is what a loaded skill runs with from the next step, as on the Python agent.
+        if (out.is_object() && out.value("status", "") == "success") rebuildSystemPrompt();
+        return out;
+    };
+    toolRegistry().registerTool(std::move(info));
+    dropDisallowedArrivals();
+    return true;
+}
+
+// `skill`'s body with the user's learned changes applied; the authored body when there are none
+// or learning is not running.
+std::string GaiaAgent::learnedBody(const Skill& skill) {
+    if (skill.body.empty() || !skillLearningReady()) return skill.body;
+    const std::size_t authored = std::hash<std::string>{}(skill.body);
+    {
+        std::lock_guard<std::mutex> lock(learnedMu_);
+        const auto kept = learnedBodies_.find(skill.name);
+        if (kept != learnedBodies_.end() && kept->second.first == authored) return kept->second.second;
+    }
+    MCPClient* client = mcpClient(toolSetServer(kLearningSet));
+    if (!client) return skill.body;
+    std::string body;
+    try {
+        const json answer = client->extensionRequest("gaia/effective_body", {{"name", skill.name}, {"body", skill.body}});
+        if (!answer.is_object() || !answer.contains("body") || !answer["body"].is_string()) {
+            throw std::runtime_error("the answer carried no body");
+        }
+        body = answer["body"].get<std::string>();
+    } catch (const std::exception& e) {
+        bool firstForSkill = false;
+        {
+            std::lock_guard<std::mutex> lock(learnedMu_);
+            firstForSkill = learnedBodyWarned_.insert(skill.name).second;
+        }
+        if (firstForSkill) {
+            console().printWarning("GAIA could not read what you have taught the '" + skill.name + "' skill (" +
+                                   e.what() + "), so it runs as shipped for now.");
+        }
+        return skill.body;
+    }
+    std::lock_guard<std::mutex> lock(learnedMu_);
+    learnedBodies_[skill.name] = {authored, body};
+    return body;
 }
 
 // A skill's built-in tools are offered while that skill is loaded, as the Python agent registers
@@ -1267,6 +1417,7 @@ void GaiaAgent::registerSkillTools() {
     toolRegistry().removeTool("load_skill");
     ToolCallback run = std::move(load.callback);
     load.callback = [this, run](const json& args) -> json {
+        startSkillLearning();  // before the load, so the instructions carry what the user has taught
         json out = run(args);
         if (out.value("status", "") == "success") {
             const std::string loaded = out.value("name", "");
@@ -1424,6 +1575,7 @@ void GaiaAgent::forgetConversation() {
 
 void GaiaAgent::onTurnStart() {
     unansweredQuestion_ = false;  // a new message from the user is their answer
+    turnSawOutsideContent_ = pendingOutsideContent_.exchange(false);
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
@@ -1440,6 +1592,7 @@ void GaiaAgent::onTurnStart() {
             }
         }
         offerLoadedSkillTools();
+        if (!skillsInUseForLearning().empty()) startSkillLearning();
         rebuildSystemPrompt();
     }
     // The model can change between turns, so its tier is applied per turn.
@@ -1475,6 +1628,15 @@ void GaiaAgent::onTurnStart() {
             console().printWarning("GAIA's " + set + " tools did not take the start of this turn (" + e.what() +
                                    "), so a per-turn limit of theirs may carry over from the last one.");
         }
+    }
+    if (const bool graded = knownReasoningEffort(config().modelId).has_value();
+        toolRegistry().hasTool("set_reasoning_effort") && toolRegistry().isEnabled("set_reasoning_effort") != graded) {
+        toolRegistry().setEnabled("set_reasoning_effort", graded);
+    }
+    // The lesson tool is offered while a skill is in use and memory may be written.
+    if (const std::string lesson = toolSetToolName(kLearningSet, kLessonTool); toolRegistry().hasTool(lesson)) {
+        const bool on = skillLearningReady() && !skillsInUseForLearning().empty();
+        if (toolRegistry().isEnabled(lesson) != on) toolRegistry().setEnabled(lesson, on);
     }
     // A compact model gets helpers only when asked for by number: its evals have not earned them.
     if (toolRegistry().hasTool("delegate_task")) {

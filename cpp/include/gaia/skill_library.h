@@ -103,6 +103,14 @@ public:
 
     std::vector<std::string> missingTools(const Skill& skill) const;
 
+    /// The skills whose instructions the model has, as it was given them: loaded for the chat,
+    /// or handed over by load_skill. A copy changed on disk since is not what is returned.
+    std::map<std::string, Skill> skillsInUse() const;
+
+    /// The body a skill runs with, when the host keeps the user's corrections to it: given the
+    /// skill as authored, the hook returns the body with those applied. Unset, the authored body runs.
+    void setBodyOverlay(std::function<std::string(const Skill&)> overlay) { bodyOverlay_ = std::move(overlay); }
+
     /// Tools this PC withholds whatever the agent, each with the reason the user is told.
     void setWithheldTools(std::map<std::string, std::string> reasons) { withheldTools_ = std::move(reasons); }
 
@@ -176,10 +184,13 @@ private:
     std::function<bool()> skillToolHost_;
     std::function<std::string(const std::string&)> servedTool_;
     std::map<std::string, std::string> withheldTools_;
+    std::function<std::string(const Skill&)> bodyOverlay_;
+    std::string bodyToRun(const Skill& skill) const { return bodyOverlay_ ? bodyOverlay_(skill) : skill.body; }
     std::string ownName(const std::string& required) const;
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam
+    mutable std::map<std::string, Skill> handed_;  // skills load_skill handed to the model
 };
 
 } // namespace gaia

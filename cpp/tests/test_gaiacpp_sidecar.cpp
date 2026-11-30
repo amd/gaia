@@ -2685,6 +2685,15 @@ TEST_F(GaiacppSidecar, DisallowedToolsAreWithheldAndNamedOnTheFinal) {
     EXPECT_EQ(bodies.front().find("- bash_execute("), std::string::npos) << "the model isn't offered it";
     EXPECT_NE(bodies.front().find("- file_read("), std::string::npos) << "the rest still are";
 
+    // A hosted tool arrives with its skill, so its name matches nothing yet and is accepted.
+    mock().pushResponse(answerReply("Hello."));
+    {
+        Turn later(port_, queryBody("run-deny-later", "hi", {{"disallowed_tools", {"mcp_gaia-skill_learning_*"}}}));
+        ASSERT_TRUE(later.waitDone(seconds(30))) << later.describe();
+        auto ok = later.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(ok, "final")) << later.describe();
+    }
+
     Turn bad(port_, queryBody("run-deny-bad", "hi", {{"disallowed_tools", {"no_such_tool*"}}}));
     ASSERT_TRUE(bad.waitDone(seconds(30))) << bad.describe();
     auto events = bad.events();

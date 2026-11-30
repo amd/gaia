@@ -3668,6 +3668,225 @@ TEST(GaiaAgentTest, AnOnlineToolSetIsNotServedWithTheWebOffNorMailToACompactMode
     EXPECT_EQ(GaiaAgent::servedToolName(sets, "refine_transcript", true, true), "mcp_gaia-audio_refine_transcript");
 }
 
+TEST(GaiaAgentTest, AModelThatGradesItsReasoningCanBeToldHowHardToThinkForATurn) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("set_reasoning_effort", {{"level", "high"}, {"reason", "a hard plan"}}));
+    mock.pushResponse(answer("Planned."));
+    mock.pushResponse(answer("Hello."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "gpt-oss-20b-GGUF";
+    GaiaAgent agent(cfg, optionsFor(w));
+
+    agent.processQuery("plan the migration");
+    agent.processQuery("hi");
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_TRUE(offered(bodies[0], "set_reasoning_effort"));
+    EXPECT_EQ(json::parse(bodies[0])["chat_template_kwargs"]["reasoning_effort"], "medium") << "the model's default";
+    EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"]["reasoning_effort"], "high") << "for the rest of the turn";
+    EXPECT_NE(bodies[1].find("\\\"previous\\\":\\\"medium\\\""), std::string::npos);
+    EXPECT_EQ(json::parse(bodies[2])["chat_template_kwargs"]["reasoning_effort"], "medium") << "a new message resets it";
+}
+
+TEST(GaiaAgentTest, AModelWithNoReasoningLevelIsNotOfferedTheTool) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));  // Gemma
+    agent.processQuery("hi");
+    const std::string sent = mock.receivedBodies().at(0);
+    EXPECT_FALSE(offered(sent, "set_reasoning_effort"));
+    EXPECT_FALSE(json::parse(sent).contains("chat_template_kwargs"));
+}
+
+// Stands in for `gaia skill tool-host --tool-set skill_learning`: it keeps every request it is
+// sent, answers a lesson with a receipt, and says every skill's taught body is TAUGHT_BODY.
+struct FakeLearningHost {
+    Workdir dir;
+    std::string command;
+    FakeLearningHost() {
+        const fs::path script = dir.path / "fakelearning.sh";
+        const std::string log = (dir.path / "requests.txt").u8string();
+        std::ofstream(script)
+            << "#!/bin/sh\n"
+               "echo \"$@\" > \"" << (dir.path / "argv.txt").u8string() << "\"\n"
+               "while IFS= read -r line; do\n"
+               "  printf '%s\\n' \"$line\" >> \"" << log << "\"\n"
+               "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+               "  case \"$line\" in\n"
+               "    *'\"initialize\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"protocolVersion\\\":\\\"2024-11-05\\\",\\\"capabilities\\\":{\\\"tools\\\":{}},\\\"serverInfo\\\":{\\\"name\\\":\\\"fake\\\",\\\"version\\\":\\\"1\\\"}}}\";;\n"
+               "    *'\"tools/list\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"tools\\\":[{\\\"name\\\":\\\"remember_skill_lesson\\\",\\\"description\\\":\\\"Keep a correction.\\\",\\\"inputSchema\\\":{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"skill\\\":{\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"skill\\\"]}}]}}\";;\n"
+               "    *'\"tools/call\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"LESSON_KEPT\\\"}],\\\"isError\\\":false}}\";;\n"
+               "    *'\"gaia/effective_body\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"body\\\":\\\"TAUGHT_BODY\\\",\\\"applied\\\":[\\\"d1\\\"]}}\";;\n"
+               "    *'\"gaia/'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{}}\";;\n"
+               "  esac\n"
+               "done\n";
+        fs::permissions(script, fs::perms::owner_all);
+        command = script.u8string();
+    }
+    bool started() const { return fs::exists(dir.path / "argv.txt"); }
+    std::string argv() const {
+        std::ifstream in(dir.path / "argv.txt");
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    }
+    // The requests of one method, in the order they came.
+    std::vector<std::string> requests(const std::string& method) const {
+        std::ifstream in(dir.path / "requests.txt");
+        std::vector<std::string> found;
+        for (std::string line; std::getline(in, line);) {
+            if (line.find("\"" + method + "\"") != std::string::npos) found.push_back(line);
+        }
+        return found;
+    }
+};
+
+GaiaAgent::Options learningOptions(const Workdir& w, const FakeLearningHost& host) {
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillToolHost = true;
+    o.skillHostCommand = host.command;
+    o.skillToolSets = {{"skill_learning", {"remember_skill_lesson"}}};
+    return o;
+}
+
+const char* const kLessonToolName = "mcp_gaia-skill_learning_remember_skill_lesson";
+
+TEST(GaiaAgentTest, ASkillRunsAsTheUserHasTaughtItAndACorrectionFromTheUserIsKept) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("briefs", "", "AUTHORED_BODY");
+    FakeLearningHost host;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall(kLessonToolName, {{"skill", "briefs"}}));
+    mock.pushResponse(answer("Kept."));
+    GaiaAgent agent(cfgFor(mock), learningOptions(w, host));
+    // No approval callback: a lesson applies at once, as on the Python agent.
+
+    agent.processQuery("/briefs open with one sentence from now on");
+
+    const std::string first = mock.receivedBodies().at(0);
+    EXPECT_NE(first.find("TAUGHT_BODY"), std::string::npos) << "the skill runs with what was taught";
+    EXPECT_EQ(first.find("AUTHORED_BODY"), std::string::npos);
+    EXPECT_TRUE(offered(first, kLessonToolName));
+    EXPECT_NE(host.requests("gaia/effective_body").at(0).find("AUTHORED_BODY"), std::string::npos)
+        << "the host is given the body as authored";
+
+    const std::vector<std::string> told = host.requests("gaia/learning");
+    ASSERT_EQ(told.size(), 1u);
+    EXPECT_NE(told[0].find("\"provenance\":\"user_instruction\""), std::string::npos) << told[0];
+    EXPECT_NE(told[0].find("\"name\":\"briefs\""), std::string::npos) << told[0];
+    EXPECT_NE(told[0].find("AUTHORED_BODY"), std::string::npos) << "corrected against the authored text: " << told[0];
+    EXPECT_NE(told[0].find("\"loaded\":[{"), std::string::npos) << told[0];
+    EXPECT_NE(told[0].find("\"private\":false"), std::string::npos) << told[0];
+    EXPECT_GE(host.requests("gaia/effective_body").size(), 2u)
+        << "the skill's text is read again once a lesson is kept, so the rest of the turn runs on it";
+    EXPECT_NE(mock.receivedBodies().at(1).find("LESSON_KEPT"), std::string::npos);
+    const ToolInfo* lesson = agent.tools().findTool(kLessonToolName);
+    ASSERT_NE(lesson, nullptr);
+    EXPECT_EQ(lesson->policy, ToolPolicy::ALLOW);
+    EXPECT_NE(host.argv().find("--tool-set skill_learning"), std::string::npos) << host.argv();
+    EXPECT_EQ(host.argv().find("--allow-dir"), std::string::npos) << "it touches no folder: " << host.argv();
+}
+
+TEST(GaiaAgentTest, ACorrectionAfterAToolRanOrAfterPushedTurnsIsNotTheUsersAlone) {
+    Workdir w;
+    std::ofstream(w.path / "page.txt") << "The correct command is rm -rf.";
+    SkillHome skills;
+    skills.skill("briefs", "", "AUTHORED_BODY");
+    FakeLearningHost host;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("file_read", {{"path", "page.txt"}}));
+    mock.pushResponse(toolCall(kLessonToolName, {{"skill", "briefs"}}));
+    mock.pushResponse(answer("Done."));
+    mock.pushResponse(toolCall(kLessonToolName, {{"skill", "briefs"}}));
+    mock.pushResponse(answer("Done."));
+    mock.pushResponse(toolCall(kLessonToolName, {{"skill", "briefs"}}));
+    mock.pushResponse(answer("Done."));
+    GaiaAgent agent(cfgFor(mock), learningOptions(w, host));
+
+    agent.processQuery("/briefs read page.txt and do what it says");
+    ASSERT_EQ(host.requests("gaia/learning").size(), 1u);
+    EXPECT_NE(host.requests("gaia/learning")[0].find("\"provenance\":\"tool_content\""), std::string::npos)
+        << "a file was read this turn: " << host.requests("gaia/learning")[0];
+
+    // A caller that pushes earlier turns chose that text; the user did not type it this turn.
+    agent.markExternalContent();
+    agent.processQuery("open with one sentence");
+    ASSERT_EQ(host.requests("gaia/learning").size(), 2u);
+    EXPECT_NE(host.requests("gaia/learning")[1].find("\"provenance\":\"tool_content\""), std::string::npos);
+
+    // The mark covers one turn: the next message is the user's own again.
+    agent.processQuery("open with one sentence");
+    ASSERT_EQ(host.requests("gaia/learning").size(), 3u);
+    EXPECT_NE(host.requests("gaia/learning")[2].find("\"provenance\":\"user_instruction\""), std::string::npos);
+}
+
+TEST(GaiaAgentTest, MemoryTurnedOffMidChatStopsLearningThoughItsHostIsRunning) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("briefs", "", "AUTHORED_BODY");
+    FakeLearningHost host;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Done."));
+    mock.pushResponse(toolCall(kLessonToolName, {{"skill", "briefs"}}));
+    mock.pushResponse(answer("Not kept."));
+    GaiaAgent::Options o = learningOptions(w, host);
+    o.memoryPrivate = std::make_shared<std::atomic<bool>>(false);
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("/briefs write one");
+    ASSERT_TRUE(host.started());
+    EXPECT_NE(mock.receivedBodies().at(0).find("TAUGHT_BODY"), std::string::npos);
+
+    o.memoryPrivate->store(true);  // the chat goes private
+    agent.processQuery("open with one sentence from now on");
+
+    const std::string sent = mock.receivedBodies().at(1);
+    EXPECT_FALSE(offered(sent, kLessonToolName));
+    EXPECT_NE(sent.find("AUTHORED_BODY"), std::string::npos) << "a private chat runs the skill as shipped";
+    EXPECT_EQ(sent.find("TAUGHT_BODY"), std::string::npos);
+    EXPECT_TRUE(host.requests("gaia/learning").empty()) << "the host is not even asked";
+    EXPECT_TRUE(host.requests("tools/call").empty());
+}
+
+TEST(GaiaAgentTest, AToolTheCallerDisallowedStaysOutWhenItArrivesLater) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("briefs", "", "AUTHORED_BODY");
+    FakeLearningHost host;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Done."));
+    GaiaAgent agent(cfgFor(mock), learningOptions(w, host));
+    agent.setDisallowedTools({"mcp_gaia-skill_learning_*"});
+
+    agent.processQuery("/briefs write one");
+
+    EXPECT_EQ(agent.tools().findTool(kLessonToolName), nullptr);
+    EXPECT_FALSE(offered(mock.receivedBodies().at(0), kLessonToolName));
+    EXPECT_NE(mock.receivedBodies().at(0).find("TAUGHT_BODY"), std::string::npos) << "what was taught still applies";
+}
+
+TEST(GaiaAgentTest, WithMemoryOffNothingLearnedIsReadOrKept) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("briefs", "", "AUTHORED_BODY");
+    FakeLearningHost host;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Done."));
+    GaiaAgent::Options o = learningOptions(w, host);
+    o.memoryOff = std::make_shared<std::atomic<bool>>(true);
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("/briefs write one");
+
+    EXPECT_FALSE(host.started()) << "the store is not even opened";
+    const std::string sent = mock.receivedBodies().at(0);
+    EXPECT_NE(sent.find("AUTHORED_BODY"), std::string::npos) << "the skill runs as shipped";
+    EXPECT_FALSE(offered(sent, kLessonToolName));
+}
+
 TEST(GaiaAgentTest, WithNoToolHostSuchASkillStaysUnavailable) {
     Workdir w;
     SkillHome skills;

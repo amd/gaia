@@ -187,14 +187,19 @@ std::string SkillLibrary::renderPrompt() const {
         any = true;
         out << "- " << name << ": " << catalogDescription(skill.description) << "\n";
     }
-    std::lock_guard<std::mutex> lock(loadedMutex_);
-    for (const auto& [name, skill] : loaded_) {
+    // Copied out: the overlay may take a moment (it asks another process), and must not hold the lock.
+    std::map<std::string, Skill> loaded;
+    {
+        std::lock_guard<std::mutex> lock(loadedMutex_);
+        loaded = loaded_;
+    }
+    for (const auto& [name, skill] : loaded) {
         out << "\n==== SKILL: " << name << " (loaded) ====\n";
         if (!skill.directory().empty()) {
             out << "Skill directory: " << skill.directory()
                 << " (resolve relative paths in these instructions against it)\n";
         }
-        out << withOwnToolNames(skill.body) << "\n";
+        out << withOwnToolNames(bodyToRun(skill)) << "\n";
     }
     return out.str();
 }
@@ -350,11 +355,15 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                         {"error", "The '" + s.name + "' skill can't run here: " + missingToolsReason(missing) +
                                   " Tell the user this; don't improvise its steps."}};
         }
+        {
+            std::lock_guard<std::mutex> lock(loadedMutex_);
+            handed_[s.name] = s;
+        }
         json out = {{"status", "success"},
                     {"name", s.name},
                     {"directory", s.directory()},
                     {"tier", s.securityTier()},
-                    {"instructions", withOwnToolNames(s.body)}};
+                    {"instructions", withOwnToolNames(bodyToRun(s))}};
         // Only the tools the host has not built in are out of reach.
         const std::vector<std::string> pythonOnly = hostedTools(s);
         if (!pythonOnly.empty() && !(skillToolHost_ && skillToolHost_())) {
@@ -707,6 +716,13 @@ bool SkillLibrary::loadSkill(const std::string& name) {
     std::lock_guard<std::mutex> lock(loadedMutex_);
     loaded_[name] = std::move(s);
     return true;
+}
+
+std::map<std::string, Skill> SkillLibrary::skillsInUse() const {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    std::map<std::string, Skill> inUse = handed_;
+    for (const auto& [name, skill] : loaded_) inUse[name] = skill;  // the chat's loaded copy is the one rendered
+    return inUse;
 }
 
 bool SkillLibrary::unloadSkill(const std::string& name) {

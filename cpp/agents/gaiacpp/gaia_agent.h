@@ -141,6 +141,14 @@ public:
     /// model's guess at it: a host that pre-approves tools asks a person for those calls.
     bool hasUnansweredQuestion() const { return unansweredQuestion_.load(); }
 
+    /// Tool-name globs this run may not see or call. The caller removes the tools present now;
+    /// this keeps out the ones that arrive later (a skill's hosted tools, a served tool set).
+    void setDisallowedTools(std::vector<std::string> patterns) { disallowedTools_ = std::move(patterns); }
+
+    /// The next turn carries text the user did not type (a caller pushed earlier turns), so
+    /// nothing in it may become a standing skill correction. Mirrors Agent.mark_external_content.
+    void markExternalContent() { pendingOutsideContent_ = true; }
+
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
@@ -365,6 +373,20 @@ private:
     std::string startSkillToolHost(const std::string& name);
     std::set<std::string> skillHosts_;  // skills whose tool host is connected
     std::set<std::string> toolSetHosts_;  // served tool sets that are connected
+    // Learning from a skill run: the Python agent's lesson tool and the user's learned changes.
+    bool startSkillLearning();
+    bool skillLearningReady() const;
+    std::string learnedBody(const Skill& skill);
+    json skillsInUseForLearning() const;
+    bool learningFailed_ = false;
+    std::vector<std::string> disallowedTools_;
+    void dropDisallowedArrivals();
+    std::set<std::string> learnedBodyWarned_;  // skills whose overlay failure was reported
+    std::mutex learnedMu_;
+    std::map<std::string, std::pair<std::size_t, std::string>> learnedBodies_;  // skill -> (authored hash, body)
+    // Whether anything but the user has spoken this turn: a tool ran, or a caller pushed text.
+    std::atomic<bool> turnSawOutsideContent_{true};
+    std::atomic<bool> pendingOutsideContent_{false};
     const std::map<std::string, std::vector<std::string>>& toolSets() const;
     std::string startToolSets(const Skill& skill);
     std::unique_ptr<DocumentIndex> docs_;

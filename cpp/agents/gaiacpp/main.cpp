@@ -982,8 +982,10 @@ int runPrint(const Cli& cli) {
                 any = true;
                 if (std::find(withheld.begin(), withheld.end(), name) == withheld.end()) withheld.push_back(name);
             }
-            if (!any) unmatched += (unmatched.empty() ? "" : ", ") + pattern;
+            // A hosted tool arrives when its skill loads, so its name has nothing to match yet.
+            if (!any && pattern.rfind("mcp_", 0) != 0) unmatched += (unmatched.empty() ? "" : ", ") + pattern;
         }
+        agent.setDisallowedTools(cli.disallowedTools);
         if (!unmatched.empty()) {
             std::string all;
             for (const auto& name : names) all += (all.empty() ? "" : ", ") + name;

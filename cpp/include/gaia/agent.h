@@ -378,6 +378,17 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+public:
+    /// How hard a model that grades its reasoning (gpt-oss) reasons for the rest of this
+    /// turn: "low", "medium" or "high". It returns to the model's default at the next turn.
+    /// Throws std::invalid_argument for any other level.
+    void setTurnReasoningEffort(const std::string& level);
+    /// The level in force for `modelId`: this turn's choice, else GAIA_REASONING_EFFORT,
+    /// else the model's default. Nothing for a model that does not grade its reasoning.
+    std::optional<std::string> reasoningEffortFor(const std::string& modelId) const;
+
+protected:
+
     /// Called once as a query ends, with the text the user typed and the result
     /// being returned. Not called for a turn that threw. A throw from it is
     /// reported as a warning: the answer is still returned.
@@ -577,6 +588,8 @@ private:
 
     // Mutex protecting config_ for concurrent setters / processQuery()
     mutable std::mutex configMutex_;
+    mutable std::mutex effortMutex_;
+    std::string turnReasoningEffort_;  // "" = the model's default
 
     // Response format templates (shared across all agents). Neither is sent
     // when native tool calling is active — the model then uses the OpenAI

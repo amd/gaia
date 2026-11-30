@@ -1170,8 +1170,10 @@ private:
                 any = true;
                 if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
             }
-            if (!any) unmatched.push_back(p);
+            // A hosted tool arrives when its skill loads, so its name has nothing to match yet.
+            if (!any && p.rfind("mcp_", 0) != 0) unmatched.push_back(p);
         }
+        agent.setDisallowedTools(patterns);
         if (!unmatched.empty()) {
             std::string list, all;
             for (const auto& u : unmatched) list += (list.empty() ? "" : ", ") + u;
@@ -1615,6 +1617,8 @@ private:
                 s->agent->setConfig(cfg);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 s->agent->setHistory(history);
+                // Earlier turns came from the caller, not from the user's keyboard this turn.
+                if (!history.empty()) s->agent->markExternalContent();
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 // gaia -p --time-limit: a stop at the limit, which also ends a model call or command in flight.

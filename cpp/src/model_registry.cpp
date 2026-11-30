@@ -126,6 +126,21 @@ std::optional<std::string> cloudLowestReasoningEffort(const std::string& modelId
     return std::nullopt;
 }
 
+std::optional<std::string> knownReasoningEffort(const std::string& modelId) {
+    // Mirrors ``reasoning_effort`` in Python's MODELS: gpt-oss always reasons and its template
+    // grades how much; "medium" is the template's own default.
+    static const std::vector<std::string> kGraded = {
+        "user.ggml-gpt-oss-20b-MXFP4-GGUF", "gpt-oss-20b-GGUF", "gpt-oss-120b-mxfp-GGUF", "gpt-oss-120b-GGUF",
+    };
+    const std::string wanted = normalizedModelId(modelId);
+    for (const auto& id : kGraded) {
+        if (normalizedModelId(id) == wanted) return std::string("medium");
+    }
+    return std::nullopt;
+}
+
+bool isReasoningEffort(const std::string& level) { return level == "low" || level == "medium" || level == "high"; }
+
 bool isCompactModel(const std::string& modelId) {
     static const std::vector<std::string> kCompact = {
         // feature_tier="compact" in Python's MODELS

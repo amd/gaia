@@ -74,13 +74,14 @@ type toolPhrase struct {
 // derivation for the tools people see most.
 var toolPhrases = map[string]toolPhrase{
 	// Scratchpad tables, and a question put to the user
-	"drop_table":         {With: "Deleting the %s table", Without: "Deleting a table", Arg: "table_name"},
-	"request_user_input": {Without: "Asking you a question"},
-	"sleep":              {Without: "Waiting"},
-	"read_clipboard":     {Without: "Reading your clipboard"},
-	"write_clipboard":    {Without: "Copying to your clipboard"},
-	"notify_desktop":     {With: "Sending a notification: %s", Without: "Sending a notification", Arg: "title"},
-	"list_windows":       {Without: "Listing open apps"},
+	"drop_table":           {With: "Deleting the %s table", Without: "Deleting a table", Arg: "table_name"},
+	"request_user_input":   {Without: "Asking you a question"},
+	"sleep":                {Without: "Waiting"},
+	"set_reasoning_effort": {Without: "Setting reasoning effort"},
+	"read_clipboard":       {Without: "Reading your clipboard"},
+	"write_clipboard":      {Without: "Copying to your clipboard"},
+	"notify_desktop":       {With: "Sending a notification: %s", Without: "Sending a notification", Arg: "title"},
+	"list_windows":         {Without: "Listing open apps"},
 
 	// Cards from the guides and calculators skills
 	"guides_show_recipe":               {With: "Showing recipe: %s", Without: "Showing recipe", Arg: "title"},

@@ -149,6 +149,18 @@ bool isValidOpenAiFunctionName(const std::string& name) {
     }
     return true;
 }
+
+// Every list in the schema says what it holds, if only "anything": a chat template that reads
+// `items` (gpt-oss) fails the whole request on a list without it.
+void giveListsTheirItems(json& schema) {
+    if (schema.is_array()) {
+        for (auto& part : schema) giveListsTheirItems(part);
+        return;
+    }
+    if (!schema.is_object()) return;
+    if (schema.value("type", json()) == "array" && !schema.contains("items")) schema["items"] = json::object();
+    for (auto& [key, part] : schema.items()) giveListsTheirItems(part);
+}
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
@@ -178,6 +190,7 @@ json ToolRegistry::buildOpenAiToolSchemas() const {
             if (!param.description.empty()) {
                 prop["description"] = param.description;
             }
+            giveListsTheirItems(prop);
             properties[param.name] = prop;
             if (param.required) {
                 required.push_back(param.name);

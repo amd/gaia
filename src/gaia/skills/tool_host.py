@@ -87,6 +87,95 @@ def _extraction_chat(agent: Any) -> Any:
     return AgentSDK(AgentConfig(**options))
 
 
+#: The scope the flagship's learned skill changes sit under, whichever program runs it.
+FLAGSHIP_SCOPE = "installed:gaia"
+#: The scope the Python flagship used before it carried an id; those lessons still apply.
+LEGACY_FLAGSHIP_SCOPE = "GaiaAgent"
+#: What a caller may say about its turn; anything else is "unknown", and refused.
+_PROVENANCES = ("user_instruction", "tool_content")
+
+
+class _LearningAgent(_HostAgent):
+    """The stand-in the lesson tool runs on.
+
+    The caller says, before each call, which skills it has loaded and whether
+    anything but the user has spoken this turn (``gaia/learning``). Until it
+    does, nothing is loaded and the turn's provenance is unknown, so a lesson
+    is refused. Lessons go to the flagship's own scope in this user's memory,
+    so one taught to either program applies in both.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.loaded_skills: Dict[str, Any] = {}
+        self.overlaid_skills: Dict[str, List[str]] = {}
+        self._provenance = "unknown"
+        self._effective_skill_cache: Dict[Any, str] = {}
+        self._store: Any = None
+
+    @property
+    def _memory_store(self) -> Any:
+        # A private or memory-off chat changes nothing stored, not even by reading it.
+        if self._incognito:
+            return None
+        if self._store is None:
+            from gaia.agents.base.memory_store import MemoryStore
+
+            self._store = MemoryStore()
+        return self._store
+
+    def learned_skills_enabled(self) -> bool:
+        from gaia.agents.base.agent import Agent
+
+        return Agent.learned_skills_enabled(self)
+
+    def learned_skill_scope(self) -> str:
+        return FLAGSHIP_SCOPE
+
+    def learned_skill_scopes(self) -> tuple:
+        return (FLAGSHIP_SCOPE, LEGACY_FLAGSHIP_SCOPE)
+
+    def turn_content_provenance(self) -> str:
+        return self._provenance
+
+
+def _take_learning_state(agent: Any, params: Dict[str, Any]) -> None:
+    """Record what the caller says of its turn: the loaded skills, and who has spoken."""
+    from types import SimpleNamespace
+
+    loaded: Dict[str, Any] = {}
+    for item in params.get("loaded") or []:
+        if not isinstance(item, dict):
+            continue
+        name, body, version = item.get("name"), item.get("body"), item.get("version")
+        if isinstance(name, str) and name and isinstance(body, str):
+            loaded[name] = SimpleNamespace(
+                name=name,
+                body=body,
+                version=version if isinstance(version, str) and version else None,
+            )
+    agent.loaded_skills = loaded
+    # The chat's memory mode can change after this host started: the caller's word now counts.
+    if isinstance(params.get("private"), bool):
+        agent._incognito = params["private"]
+    said = params.get("provenance")
+    agent._provenance = said if said in _PROVENANCES else "unknown"
+
+
+def _effective_body(agent: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """A skill's body with this user's learned changes applied, and which applied."""
+    from types import SimpleNamespace
+
+    from gaia.agents.base.agent import effective_skill_body
+
+    name, body = params["name"], params["body"]
+    # Read fresh: a change undone from the command line since the last load counts.
+    agent._effective_skill_cache.clear()
+    agent.overlaid_skills.pop(name, None)
+    resolved = effective_skill_body(agent, SimpleNamespace(name=name, body=body))
+    return {"body": resolved, "applied": agent.overlaid_skills.get(name, [])}
+
+
 def online_refusal(agent: Any, arguments: Dict[str, Any]) -> Optional[str]:
     """Why this call may not run with the web off, or ``None``.
 
@@ -253,6 +342,7 @@ TOOL_SETS: Dict[str, tuple] = {
     "dictation": ("register_dictation_tools", None),
     "email": ("register_email_tools", None),
     "sd": ("init_sd", None),
+    "skill_learning": ("register_skill_learning_tools", None),
 }
 #: Sets whose every tool goes online: not served at all with the web off.
 ONLINE_TOOL_SETS = frozenset({"browser", "email"})
@@ -293,7 +383,8 @@ class ToolSetHost:
         module, class_name = KNOWN_TOOLS[name]
         mixin = getattr(importlib.import_module(module), class_name)
         register, setup = TOOL_SETS[name]
-        host = type("ToolSetHostAgent", (mixin, _HostAgent), {})(
+        base = _LearningAgent if name == "skill_learning" else _HostAgent
+        host = type("ToolSetHostAgent", (mixin, base), {})(
             allowed_dirs, private, offline, model
         )
         if setup is not None:
@@ -435,6 +526,23 @@ def handle(host: Any, message: Dict[str, Any]) -> Optional[dict]:
         # The caller began a new turn: what a tool keeps per turn starts over.
         host.agent._turn_seq += 1
         return _reply(request_id, {})
+    if method in ("gaia/learning", "gaia/effective_body") and isinstance(
+        getattr(host, "agent", None), _LearningAgent
+    ):
+        if method == "gaia/learning":
+            _take_learning_state(host.agent, params)
+            return _reply(request_id, {})
+        if not isinstance(params.get("name"), str) or not isinstance(
+            params.get("body"), str
+        ):
+            return _reply(
+                request_id,
+                error={
+                    "code": -32602,
+                    "message": "gaia/effective_body needs a skill name and its body.",
+                },
+            )
+        return _reply(request_id, _effective_body(host.agent, params))
     if method == "tools/list":
         return _reply(request_id, {"tools": host.listing()})
     if method == "tools/call":

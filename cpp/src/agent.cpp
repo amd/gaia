@@ -211,6 +211,33 @@ AgentConfig Agent::config() const {
     return config_;
 }
 
+void Agent::setTurnReasoningEffort(const std::string& level) {
+    if (!isReasoningEffort(level)) {
+        throw std::invalid_argument("reasoning effort must be low, medium or high; got '" + level + "'");
+    }
+    std::lock_guard<std::mutex> lock(effortMutex_);
+    turnReasoningEffort_ = level;
+}
+
+std::optional<std::string> Agent::reasoningEffortFor(const std::string& modelId) const {
+    const std::optional<std::string> byDefault = knownReasoningEffort(modelId);
+    if (!byDefault) return std::nullopt;
+    {
+        std::lock_guard<std::mutex> lock(effortMutex_);
+        if (!turnReasoningEffort_.empty()) return turnReasoningEffort_;
+    }
+    std::string fromEnv = getEnvVar("GAIA_REASONING_EFFORT");
+    std::transform(fromEnv.begin(), fromEnv.end(), fromEnv.begin(), [](unsigned char c) { return std::tolower(c); });
+    const auto first = fromEnv.find_first_not_of(" \t");
+    fromEnv = first == std::string::npos ? "" : fromEnv.substr(first, fromEnv.find_last_not_of(" \t") - first + 1);
+    if (fromEnv.empty()) return byDefault;
+    if (!isReasoningEffort(fromEnv)) {
+        throw std::runtime_error("GAIA_REASONING_EFFORT is '" + fromEnv + "', which is not low, medium or high. "
+                                 "Set it to one of those, or unset it to use the model's default.");
+    }
+    return fromEnv;
+}
+
 void Agent::setConfig(const AgentConfig& newConfig) {
     newConfig.validate();
     const std::string key = resolveApiKey(newConfig);
@@ -758,6 +785,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         requestBody["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
     }
     if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    if (const auto effort = reasoningEffortFor(cfg.modelId)) {
+        requestBody["chat_template_kwargs"]["reasoning_effort"] = *effort;
+    }
 
     json msgArray = json::array();
 
@@ -2237,6 +2267,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     const std::string userInput = summarizeUserInput(userMessages);
     turnRequest_ = textForChecks(userInput);
+    {
+        std::lock_guard<std::mutex> lock(effortMutex_);
+        turnReasoningEffort_.clear();  // a level the model chose lasts one turn
+    }
     onTurnStart();
     // A typed command (/skill-name) becomes what the model should act on.
     // Only the newest message is what was typed; one with images attached goes as it is.

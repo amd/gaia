@@ -445,6 +445,20 @@ TEST(ModelRegistryTest, LowestReasoningEffortMatchesTheSharedProbes) {
     }
 }
 
+TEST(ModelRegistryTest, ReasoningEffortMatchesTheSharedProbes) {
+    std::ifstream in(std::string(GAIA_TEST_FIXTURES_DIR) + "/reasoning_effort_probes.json");
+    ASSERT_TRUE(in) << "missing cpp/tests/fixtures/reasoning_effort_probes.json";
+    const json probes = json::parse(in).at("probes");
+    ASSERT_FALSE(probes.empty());
+    for (auto it = probes.begin(); it != probes.end(); ++it) {
+        const std::optional<std::string> want =
+            it.value().is_null() ? std::nullopt : std::optional<std::string>(it.value().get<std::string>());
+        EXPECT_EQ(knownReasoningEffort(it.key()), want) << "model id: \"" << it.key() << "\"";
+    }
+    EXPECT_TRUE(isReasoningEffort("high"));
+    EXPECT_FALSE(isReasoningEffort("extreme"));
+}
+
 TEST(NativeToolCallsTest, NonToolCallingModelKeepsTheResponseFormatTemplate) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);
@@ -1382,6 +1396,20 @@ TEST(ToolSchemaTest, EmptyRegistryProducesAnEmptyArray) {
     json schemas = registry.buildOpenAiToolSchemas();
     EXPECT_TRUE(schemas.is_array());
     EXPECT_TRUE(schemas.empty());
+}
+
+TEST(ToolSchemaTest, EveryListSaysWhatItHoldsSoAStrictChatTemplateAcceptsIt) {
+    ToolRegistry registry;
+    ToolParameter nested{"plan", ToolParamType::OBJECT, false, "A plan.",
+                         json{{"type", "object"},
+                              {"properties", {{"steps", {{"type", "array"}}}, {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}}}}}};
+    registry.registerTool("ask", "Ask", [](const json&) -> json { return json{}; },
+                          {{"choices", ToolParamType::ARRAY, false, "Answers."}, nested});
+
+    const json props = registry.buildOpenAiToolSchemas()[0]["function"]["parameters"]["properties"];
+    EXPECT_EQ(props["choices"]["items"], json::object()) << "gpt-oss's template fails the request on a list with no items";
+    EXPECT_EQ(props["plan"]["properties"]["steps"]["items"], json::object());
+    EXPECT_EQ(props["plan"]["properties"]["tags"]["items"], (json{{"type", "string"}})) << "a stated item type is kept";
 }
 
 TEST(ToolSchemaTest, ParameterlessToolGetsAnEmptyPropertiesObject) {

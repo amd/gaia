@@ -422,6 +422,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/scratchpad_tools.cpp
         agents/gaiacpp/turn_changes.cpp
         agents/gaiacpp/wait_tool.cpp
+        agents/gaiacpp/reasoning_tool.cpp
         agents/gaiacpp/skill_grants.cpp
         agents/gaiacpp/skill_suggester.cpp
         agents/gaiacpp/card_tools.cpp
@@ -538,6 +539,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_scratchpad_tools.cpp
         tests/test_turn_changes.cpp
         tests/test_wait_tool.cpp
+        tests/test_reasoning_tool.cpp
         tests/test_skill_grants.cpp
         tests/test_skill_suggester.cpp
         tests/test_card_tools.cpp
@@ -555,6 +557,7 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/scratchpad_tools.cpp
         agents/gaiacpp/turn_changes.cpp
         agents/gaiacpp/wait_tool.cpp
+        agents/gaiacpp/reasoning_tool.cpp
         agents/gaiacpp/skill_grants.cpp
         agents/gaiacpp/skill_suggester.cpp
         agents/gaiacpp/card_tools.cpp

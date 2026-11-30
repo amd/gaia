@@ -449,3 +449,151 @@ def test_speech_is_not_served_where_gaia_has_not_proven_its_voice(monkeypatch):
     assert "dictation" not in tool_sets()
     monkeypatch.setattr("gaia.config._current_platform", lambda: "win32")
     assert tool_sets()["dictation"] == ["dictate_document", "text_to_speech"]
+
+
+_BRIEF = (
+    "Write a brief.\n\n## Brief shape\n\nOpen with three bullets.\n\n"
+    "## Sources\n\nCite every source by title."
+)
+
+
+def _learning_host(tmp_path, monkeypatch, private=False):
+    from gaia.skills.tool_host import ToolSetHost
+
+    monkeypatch.setenv("GAIA_MEMORY_DB", str(tmp_path / "memory.db"))
+    monkeypatch.delenv("GAIA_NO_LEARNED_SKILLS", raising=False)
+    return ToolSetHost("skill_learning", [], private=private)
+
+
+def _ask(host, method, params):
+    return handle(host, {"jsonrpc": "2.0", "id": 3, "method": method, "params": params})
+
+
+def _lesson(host):
+    reply = _call(
+        host,
+        "remember_skill_lesson",
+        {
+            "skill": "briefs",
+            "section": "Brief shape",
+            "replaces": "three bullets",
+            "corrected_text": "one sentence",
+            "reason": "The user wants one sentence.",
+        },
+    )
+    return json.loads(reply["content"][0]["text"])
+
+
+def test_a_lesson_is_kept_only_when_the_caller_says_the_user_alone_has_spoken(
+    tmp_path, monkeypatch
+):
+    host = _learning_host(tmp_path, monkeypatch)
+    loaded = [{"name": "briefs", "body": _BRIEF, "version": "1.0.0"}]
+
+    # Nothing said about the turn yet: no skill is loaded as far as the host knows.
+    assert "No skill named 'briefs' is loaded" in _lesson(host)["message"]
+
+    for unsafe in ("tool_content", "anything-else", None):
+        _ask(host, "gaia/learning", {"loaded": loaded, "provenance": unsafe})
+        refused = _lesson(host)
+        assert refused["status"] == "error", unsafe
+        assert "user" in refused["message"], refused
+    unchanged = _ask(host, "gaia/effective_body", {"name": "briefs", "body": _BRIEF})
+    assert unchanged["result"] == {"body": _BRIEF, "applied": []}
+
+    _ask(host, "gaia/learning", {"loaded": loaded, "provenance": "user_instruction"})
+    kept = _lesson(host)
+    assert kept["status"] == "success", kept
+    assert (
+        kept["undo_command"] == f"gaia skill deltas briefs --revert {kept['delta_id']}"
+    )
+
+    now = _ask(host, "gaia/effective_body", {"name": "briefs", "body": _BRIEF})
+    assert "Open with one sentence." in now["result"]["body"]
+    assert "three bullets" not in now["result"]["body"]
+    assert now["result"]["applied"] == [kept["delta_id"]]
+    # Another skill's body is not touched by this one's lesson.
+    other = _ask(host, "gaia/effective_body", {"name": "other", "body": _BRIEF})
+    assert other["result"] == {"body": _BRIEF, "applied": []}
+
+
+def test_a_lesson_taught_through_the_host_is_the_python_flagships_own(
+    tmp_path, monkeypatch
+):
+    """Stored under the flagship's scope, so the Python agent applies it too."""
+    from gaia.agents.base.memory_store import MemoryStore
+    from gaia.skills.tool_host import FLAGSHIP_SCOPE
+
+    host = _learning_host(tmp_path, monkeypatch)
+    _ask(
+        host,
+        "gaia/learning",
+        {
+            "loaded": [{"name": "briefs", "body": _BRIEF}],
+            "provenance": "user_instruction",
+        },
+    )
+    kept = _lesson(host)
+    [row] = MemoryStore(tmp_path / "memory.db").search_deltas(
+        base_name="briefs", status="active"
+    )
+    assert (row["id"], row["scope"]) == (kept["delta_id"], FLAGSHIP_SCOPE)
+    assert row["provenance"]["source"] == "user_instruction"
+
+
+def test_the_hosts_scope_is_the_one_the_python_flagship_runs_under():
+    """A lesson applies in both programs only while these two agree."""
+    pytest.importorskip("gaiapy", reason="the flagship package is not installed")
+    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+
+    from gaia.skills.tool_host import (
+        FLAGSHIP_SCOPE,
+        LEGACY_FLAGSHIP_SCOPE,
+        _LearningAgent,
+    )
+
+    assert GaiaAgentConfig().namespaced_agent_id == FLAGSHIP_SCOPE
+    assert GaiaAgent.__name__ == LEGACY_FLAGSHIP_SCOPE
+    host = _LearningAgent([], False, False, "")
+    assert host.learned_skill_scope() == FLAGSHIP_SCOPE
+    assert host.learned_skill_scopes() == (FLAGSHIP_SCOPE, LEGACY_FLAGSHIP_SCOPE)
+
+
+def test_a_chat_that_went_private_after_the_host_started_keeps_nothing(
+    tmp_path, monkeypatch
+):
+    host = _learning_host(tmp_path, monkeypatch)
+    state = {
+        "loaded": [{"name": "briefs", "body": _BRIEF}],
+        "provenance": "user_instruction",
+        "private": True,
+    }
+    _ask(host, "gaia/learning", state)
+    assert _lesson(host)["status"] == "error"
+    assert not (tmp_path / "memory.db").exists(), "the store is not even opened"
+    _ask(host, "gaia/learning", {**state, "private": False})
+    assert _lesson(host)["status"] == "success"
+
+
+def test_a_private_chat_neither_keeps_nor_applies_a_lesson(tmp_path, monkeypatch):
+    taught = _learning_host(tmp_path, monkeypatch)
+    state = {
+        "loaded": [{"name": "briefs", "body": _BRIEF}],
+        "provenance": "user_instruction",
+    }
+    _ask(taught, "gaia/learning", state)
+    assert _lesson(taught)["status"] == "success"
+
+    private = _learning_host(tmp_path, monkeypatch, private=True)
+    _ask(private, "gaia/learning", state)
+    assert _lesson(private)["status"] == "error"
+    seen = _ask(private, "gaia/effective_body", {"name": "briefs", "body": _BRIEF})
+    assert seen["result"] == {"body": _BRIEF, "applied": []}
+
+
+def test_the_learning_requests_are_the_learning_hosts_alone(tmp_path):
+    from gaia.skills.tool_host import ToolSetHost
+
+    audio = ToolSetHost("audio", [str(tmp_path)])
+    reply = _ask(audio, "gaia/effective_body", {"name": "briefs", "body": _BRIEF})
+    assert reply["error"]["code"] == -32601
