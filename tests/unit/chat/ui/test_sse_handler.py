@@ -1776,7 +1776,9 @@ class TestFormatToolArgs:
         yaml_text = "version: '3'\nservices:\n  web:\n    image: x"
         py_text = "if a:\n    x = 1\nelse:\n    x = 2"
         for value in (yaml_text, py_text):
-            result = _format_tool_args("write_file", {"file_path": "f", "content": value})
+            result = _format_tool_args(
+                "write_file", {"file_path": "f", "content": value}
+            )
             first, *rest = result.split("\n")
             assert first == "file_path: f"
             assert rest[0].startswith("content: ")
