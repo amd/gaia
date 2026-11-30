@@ -4319,7 +4319,7 @@ export const es419: Locale = {
     meta: {
         code: 'es-419',
         nativeName: 'Español (Latinoamérica)',
-        englishName: 'Spanish (Latin America)',
+        englishName: 'Latin American Spanish',
         dir: 'ltr',
         showEnglishInBrackets: false,
     },
