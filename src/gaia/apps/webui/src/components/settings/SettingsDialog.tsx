@@ -29,9 +29,10 @@ const ConnectorsPane = lazy(() => import('./ConnectorsPane').then((m) => ({ defa
 const MessagingPane = lazy(() => import('./MessagingSettings').then((m) => ({ default: m.MessagingSettings })));
 const AutomationsPane = lazy(() => import('./AutomationsSettings').then((m) => ({ default: m.AutomationsSettings })));
 const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ default: m.AdvancedSettings })));
+const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
 const SECTIONS: SettingsSection[] = [
-    'general', 'setup', 'mode', 'model', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'about',
+    'general', 'setup', 'mode', 'model', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
 ];
 
 /** One settings window with a section list on the left. */
@@ -135,6 +136,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'voice': return <ReadAloudSettings />;
             case 'privacy': return <PrivacySettings />;
             case 'advanced': return <AdvancedPane />;
+            case 'developer': return <DeveloperPane />;
             case 'about': return <AboutSettings />;
         }
     })();

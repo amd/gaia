@@ -467,6 +467,8 @@ private:
         std::vector<ToolCall> toolCalls;
         /// The server's finish_reason ("stop", "length", "tool_calls"); empty when not reported.
         std::string finishReason;
+        /// The reply carried reasoning text, whether or not it answered.
+        bool reasoned = false;
     };
 
     /// Send messages to the LLM and get a response with usage stats.

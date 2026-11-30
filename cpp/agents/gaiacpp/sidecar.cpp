@@ -204,13 +204,14 @@ public:
         emit({{"type", "status"}, {"message", "Step " + std::to_string(step) + " of " + std::to_string(limit)}});
     }
     void printStateInfo(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
-    void printThought(const std::string& t) override {
+    void printThought(const std::string& t) override { printReasoningDelta(t); }
+    void printReasoningDelta(const std::string& piece) override {
         bool reasoning;
         {
             std::lock_guard<std::mutex> lock(mu_);
             reasoning = reasoning_;
         }
-        if (reasoning && !t.empty()) emit({{"type", "reasoning"}, {"delta", t}});
+        if (reasoning && !piece.empty()) emit({{"type", "reasoning"}, {"delta", piece}});
     }
     void printGoal(const std::string&) override {}
     void printPlan(const json&, int) override {}
@@ -618,6 +619,7 @@ private:
         cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
         cfg.maxTokensFromWindow = true;  // GAIA_MAX_TOKENS still sets it
         cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
+        cfg.nativeToolsRemedy = GaiaAgent::kChatNativeToolsRemedy;
         cfg.temperature = 0.2;
         cfg.cardSampling = true;  // the model's published sampling, as the Python agent sends
         cfg.silentMode = true;

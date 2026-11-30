@@ -709,6 +709,41 @@ TEST_F(GaiacppSidecar, ReasoningProgressUsesSingularWordForOneWord) {
     EXPECT_TRUE(found) << "no 1-word reasoning status was reported: " << t.describe();
 }
 
+// The Agent UI saves streamed reasoning as the reply's Thought row; a turn that asks for it gets it.
+TEST_F(GaiacppSidecar, StreamedReasoningReachesATurnThatAsksForIt) {
+    mock().enableSseStreaming(true);
+    auto piece = [](const json& delta, const json& finish) {
+        return "data: " +
+               json{{"choices", json::array({{{"index", 0}, {"delta", delta}, {"finish_reason", finish}}})}}.dump() +
+               "\n\n";
+    };
+    const std::string stream = piece({{"reasoning_content", "Three days: "}}, nullptr) +
+                               piece({{"reasoning_content", "Alfama, Belem, Sintra."}}, nullptr) +
+                               piece({{"content", "Day 1: Alfama."}}, "stop") + "data: [DONE]\n\n";
+    mock().pushSseStream(stream);
+    mock().pushSseStream(stream);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    auto reasoningOf = [](const std::vector<json>& events) {
+        std::string text;
+        for (const auto& e : events) {
+            if (e.value("type", "") == "reasoning") text += e.value("delta", "");
+        }
+        return text;
+    };
+
+    Turn asked(port_, queryBody("run-reason", "plan Lisbon", {{"session_id", "chat-reason"}, {"reasoning", true}}));
+    ASSERT_TRUE(asked.waitDone()) << asked.describe();
+    auto events = asked.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << asked.describe();
+    EXPECT_EQ(reasoningOf(events), "Three days: Alfama, Belem, Sintra.") << asked.describe();
+    EXPECT_EQ(events.back().value("answer", ""), "Day 1: Alfama.");
+
+    Turn unasked(port_, queryBody("run-quiet", "plan Lisbon", {{"session_id", "chat-quiet"}}));
+    ASSERT_TRUE(unasked.waitDone()) << unasked.describe();
+    EXPECT_EQ(reasoningOf(unasked.events()), "") << unasked.describe();
+}
+
 // The Agent UI's document pane fills from these while the model is still writing the call.
 TEST_F(GaiacppSidecar, AFileBeingWrittenStreamsAsADraftNamingItsFile) {
     const fs::path target = work_ / "plan.md";
