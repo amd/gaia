@@ -151,7 +151,10 @@ def test_a_symlink_is_refused(client, session_id, home, tmp_path):
     target = tmp_path / "elsewhere.md"
     target.write_text("outside", encoding="utf-8")
     link = home / "link.md"
-    link.symlink_to(target)
+    try:
+        link.symlink_to(target)
+    except OSError as e:  # Windows needs Developer Mode or admin rights (WinError 1314)
+        pytest.skip(f"cannot create symlinks here: {e}")
     _wrote(client, session_id, home / "plan.md")
     db = client.app.state.db
     db.add_message(

@@ -418,7 +418,12 @@ protected:
         std::filesystem::file_time_type started{};
         /// The start of what the tool returned (for answer review), at most 20000 characters.
         std::string output;
+        /// Part of wallSeconds spent waiting on a person to answer an approval or folder prompt.
+        double approvalWaitSeconds = 0.0;
     };
+
+    /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
+    void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }
 
     /// Every tool call of the query in progress, in order (for answer review).
     const std::vector<ToolCallRecord>& turnToolCalls() const { return turnToolCalls_; }
@@ -461,6 +466,8 @@ private:
         std::vector<ToolCall> toolCalls;
         /// The server's finish_reason ("stop", "length", "tool_calls"); empty when not reported.
         std::string finishReason;
+        /// The reply carried reasoning text, whether or not it answered.
+        bool reasoned = false;
     };
 
     /// Send messages to the LLM and get a response with usage stats.
@@ -561,6 +568,7 @@ private:
     std::string turnRequest_;
     std::map<std::string, bool> serverToolCalling_;  // base URL + model id -> label seen
     int turnStep_ = 0;
+    double toolApprovalWait_ = 0.0;
     std::vector<Message> conversationHistory_;
 
     // Full text of recent tool outputs, by id, for read_tool_output.

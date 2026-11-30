@@ -80,6 +80,7 @@ from gaiapy.session_index import IndexedOut, SessionIndex, guarded, open_index
 
 # The model switch lives in core so any agent can use it; re-exported because
 # /model, the HTTP surface and this module's tests reach these names here.
+from gaia import developer_mode
 from gaia.agents.base import model_switch
 from gaia.agents.base.model_switch import (  # noqa: F401
     CLAUDE_MODELS,
@@ -1903,9 +1904,13 @@ def build_parser() -> "argparse.ArgumentParser":
     )
     parser.add_argument(
         "--developer-mode",
-        action="store_true",
-        default=os.environ.get("GAIA_DEVELOPER_MODE") == "1",
-        help="Enable the developer skill and consent-based coding-app handoff.",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Enable the developer skill and consent-based coding-app handoff "
+        "for this launch, whatever the saved switch says. Without it, each "
+        "chat follows the switch. Runs only on a DeepSeek model served by "
+        "Fireworks.",
     )
     parser.add_argument(
         "--dev",
@@ -1973,9 +1978,13 @@ def main(argv: Optional[list] = None) -> int:
         config_kwargs: Dict[str, Any] = {
             "silent_mode": True,
             "streaming": True,
-            "developer_mode": args.developer_mode,
             "surface": _surface(),
         }
+        if args.developer_mode:
+            # The flag decides for this launch; without it each rebuilt agent
+            # reads the saved switch afresh.
+            config_kwargs["developer_mode"] = True
+            config_kwargs["developer_mode_pinned"] = True
         if args.model:
             config_kwargs["model_id"] = args.model
         if args.use_claude:
@@ -2006,11 +2015,25 @@ def main(argv: Optional[list] = None) -> int:
     # the wire, read as part of whichever turn the child's first Send()
     # triggers (the transport doesn't scan stdout until then), so it always
     # lands before that turn's own events.
-    if args.developer_mode:
+    developer = getattr(agent, "developer_mode_state", None)
+    if developer is not None and developer.active:
         _write(
             {
                 "type": "status",
                 "message": "Developer mode enabled. Preparing source cache; ask for engineering status to connect Claude Code or Codex. Context is shared only after explicit approval.",
+            },
+            out,
+        )
+    elif developer is not None and developer.requested:
+        _write(
+            {
+                "type": "status",
+                "message": (
+                    "Developer mode is on but not running: it needs "
+                    f"{developer_mode.REQUIRED_MODEL_LABEL} as the chat model, and "
+                    f"this chat is on {developer.model or 'another model'}. "
+                    "Switch models, then start a new chat."
+                ),
             },
             out,
         )

@@ -12,6 +12,10 @@ bytes -- an origin verifying itself is not an integrity check. Same contract as
 ``hub/agents/gaia/npm/src/fetch.ts``. The hub manifest is read only to resolve
 the artifact's download path.
 
+Beside the binary it writes ``gaia-agent.install.json`` (id, version, SHA-256),
+the record the daemon checks the packaged agent against before it starts it --
+the same record install.sh and install.ps1 write. Every package ships it.
+
 Two outcomes are deliberately distinct, and must stay so:
 
 * a platform with NO entry in the lock exits ``EXIT_NO_SIDECAR_FOR_PLATFORM`` --
@@ -55,6 +59,9 @@ PLATFORM_KEYS = {
 }
 
 CHUNK = 1 << 20
+
+# Read by gaia.daemon.sidecars.fetch.installer_verified_binary; a test pins the two.
+INSTALL_RECORD_NAME = "gaia-agent.install.json"
 
 # "The flagship publishes no sidecar for this platform", not "something broke".
 # The caller skips that platform's installer; every other failure stays exit 1.
@@ -225,6 +232,20 @@ def _download_and_verify(
         dest.chmod(0o755)
 
 
+def write_install_record(binary: Path, version: str, sha256: str) -> Path:
+    """Write the install record beside *binary*: what the daemon verifies it against."""
+    if not version:
+        raise SystemExit(f"no version to record for {binary}.")
+    if not SHA256_RE.match(sha256):
+        raise SystemExit(f"{sha256!r} is not a SHA-256; cannot record {binary}.")
+    record = binary.parent / INSTALL_RECORD_NAME
+    tmp = record.with_suffix(record.suffix + ".partial")
+    body = {"id": SIDECAR_AGENT_ID, "version": version, "sha256": sha256.lower()}
+    tmp.write_text(json.dumps(body) + "\n", encoding="utf-8")
+    os.replace(tmp, record)
+    return record
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -311,6 +332,7 @@ def main() -> int:
     _download_and_verify(url, dest, expected_sha, expected_size)
     print(f"  verified sha256 {expected_sha} against {BINARIES_LOCK.as_posix()}")
     print(f"  wrote {dest} ({dest.stat().st_size} bytes)")
+    print(f"  wrote {write_install_record(dest, version, expected_sha)}")
     return 0
 
 

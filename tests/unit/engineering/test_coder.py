@@ -1,0 +1,300 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""`gaia engineering fix`: a worktree from the running commit, and one coder run in it."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from gaia.engineering import coder
+
+pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+
+DEEPSEEK = "fireworks.deepseek-v4p1-flash"
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+@pytest.fixture(autouse=True)
+def _private_config(monkeypatch, tmp_path):
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+
+
+@pytest.fixture
+def repo(tmp_path):
+    path = tmp_path / "gaia"
+    path.mkdir()
+    _git(path, "init", "-q", "-b", "main")
+    (path / "app.py").write_text("VALUE = 1\n")
+    _git(path, "add", "-A")
+    _git(
+        path,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "base",
+    )
+    return path
+
+
+class FakeCoder:
+    """Stands in for the coder process: records the call, edits the worktree."""
+
+    def __init__(self, returncode=0, stdout=None, raises=None):
+        self.calls = []
+        self.returncode = returncode
+        self.stdout = stdout
+        self.raises = raises
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append((argv, kwargs))
+        if self.raises is not None:
+            raise self.raises
+        worktree = Path(kwargs["cwd"])
+        (worktree / "app.py").write_text("VALUE = 2\n")
+        (worktree / "test_app.py").write_text("def test_value(): pass\n")
+        stdout = self.stdout
+        if stdout is None:
+            stdout = json.dumps({"type": "result", "result": "Fixed VALUE."})
+        return subprocess.CompletedProcess(argv, self.returncode, stdout, "")
+
+
+def test_the_fix_runs_in_its_own_worktree_at_the_running_commit(repo, tmp_path):
+    run = FakeCoder()
+    result = coder.start_fix(
+        "The value is wrong: it should be 2.",
+        repo=repo,
+        worktrees_dir=tmp_path / "fixes",
+        runner=run,
+    )
+    worktree = Path(result.worktree)
+    assert worktree.parent == (tmp_path / "fixes").resolve()
+    assert worktree.name.startswith("the-value-is-wrong-it-should-")
+    assert result.base_commit == _git(repo, "rev-parse", "HEAD")
+    assert _git(worktree, "symbolic-ref", "--short", "HEAD") == result.branch
+    assert result.branch.startswith("gaia/fix-the-value-is-wrong")
+    assert result.changed_files == ["app.py", "test_app.py"]
+    assert result.answer == "Fixed VALUE."
+    # The checkout the user runs from is untouched.
+    assert (repo / "app.py").read_text() == "VALUE = 1\n"
+    assert _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "symbolic-ref", "--short", "HEAD") == "main"
+
+
+def test_gaia_is_asked_headless_on_deepseek_inside_the_worktree(repo, tmp_path):
+    run = FakeCoder()
+    result = coder.start_fix(
+        "The value is wrong.", repo=repo, worktrees_dir=tmp_path / "f", runner=run
+    )
+    ((argv, kwargs),) = run.calls
+    assert kwargs["cwd"] == result.worktree
+    flags = argv[argv.index("-p") :]
+    assert flags[0] == "-p" and "The value is wrong." in flags[1]
+    assert result.worktree in flags[1]
+    assert flags[2:4] == ["--model", DEEPSEEK]
+    assert flags[4:6] == ["--output-format", "json"]
+    # Full access, as the eval measured it: guarded, it cannot run the tests.
+    assert "--full-access" in flags
+    assert flags[flags.index("--time-limit") + 1] == "1800"
+    # Never a hand-off of its own.
+    assert kwargs["env"]["GAIA_DEVELOPER_MODE"] == "0"
+    assert kwargs["timeout"] == 1860
+    assert (result.coder, result.model) == ("gaia", DEEPSEEK)
+
+
+def test_gaia_refuses_a_model_outside_the_developer_gate(repo, tmp_path):
+    run = FakeCoder()
+    with pytest.raises(coder.CoderError, match="only on DeepSeek on Fireworks"):
+        coder.start_fix(
+            "x is wrong",
+            model="Gemma-4-E4B-it-GGUF",
+            repo=repo,
+            worktrees_dir=tmp_path / "f",
+            runner=run,
+        )
+    assert run.calls == []
+    # Refused before anything was made.
+    assert not (tmp_path / "f").exists()
+    assert _git(repo, "branch", "--list", "gaia/fix-*") == ""
+
+
+def test_claude_code_is_run_with_claude_p(repo, tmp_path, monkeypatch):
+    real_which = shutil.which
+    monkeypatch.setattr(
+        coder.shutil,
+        "which",
+        lambda name: "/opt/bin/claude" if name == "claude" else real_which(name),
+    )
+    run = FakeCoder()
+    result = coder.start_fix(
+        "x is wrong",
+        coder="claude-code",
+        repo=repo,
+        worktrees_dir=tmp_path / "f",
+        runner=run,
+    )
+    ((argv, kwargs),) = run.calls
+    assert argv[:2] == ["/opt/bin/claude", "-p"]
+    assert argv[3:5] == ["--model", "claude-opus-5-5"]
+    assert argv[5:] == ["--output-format", "json", "--dangerously-skip-permissions"]
+    assert kwargs["cwd"] == result.worktree
+    assert result.coder == "claude-code"
+
+
+def test_with_no_coder_named_the_saved_one_does_the_work(repo, tmp_path, monkeypatch):
+    from gaia.config import GaiaConfig
+
+    GaiaConfig.save_key("developer_coder", "claude-code")
+    real_which = shutil.which
+    monkeypatch.setattr(
+        coder.shutil,
+        "which",
+        lambda name: "/bin/claude" if name == "claude" else real_which(name),
+    )
+    run = FakeCoder()
+    result = coder.start_fix(
+        "The value is wrong.", repo=repo, worktrees_dir=tmp_path / "f", runner=run
+    )
+    assert result.coder == "claude-code"
+    assert run.calls[0][0][0] == "/bin/claude"
+
+
+def test_a_saved_coder_gaia_cannot_run_is_refused(repo, tmp_path):
+    (tmp_path / "config.json").write_text('{"developer_coder": "cursor"}')
+    with pytest.raises(coder.CoderError, match="developer_coder"):
+        coder.start_fix("x", repo=repo, worktrees_dir=tmp_path / "f")
+    assert not (tmp_path / "f").exists()
+
+
+def test_a_missing_claude_cli_says_how_to_get_it(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        coder.shutil, "which", lambda name: None if name == "claude" else "/usr/bin/git"
+    )
+    with pytest.raises(coder.CoderError, match="`claude`. is not on PATH"):
+        coder.start_fix(
+            "x", coder="claude-code", repo=repo, worktrees_dir=tmp_path / "f"
+        )
+
+
+def test_a_coder_that_runs_out_of_time_still_reports_its_changes(repo, tmp_path):
+    run = FakeCoder(raises=subprocess.TimeoutExpired("gaia", 10))
+    result = coder.start_fix(
+        "x is wrong", repo=repo, worktrees_dir=tmp_path / "f", runner=run
+    )
+    assert result.timed_out and result.exit_code == 1
+    assert result.changed_files == []
+    assert "time limit reached" in "\n".join(coder.describe(result))
+
+
+def test_a_failed_coder_is_reported_as_failed(repo, tmp_path):
+    run = FakeCoder(returncode=1, stdout="the model backend is unreachable")
+    result = coder.start_fix(
+        "x is wrong", repo=repo, worktrees_dir=tmp_path / "f", runner=run
+    )
+    assert result.exit_code == 1
+    assert result.answer == "the model backend is unreachable"
+    assert "did not finish cleanly (exit 1)" in "\n".join(coder.describe(result))
+
+
+def test_an_empty_problem_and_an_unknown_coder_are_refused(repo, tmp_path):
+    with pytest.raises(coder.CoderError, match="description is empty"):
+        coder.start_fix("  ", repo=repo, worktrees_dir=tmp_path / "f")
+    with pytest.raises(coder.CoderError, match="Unknown coder 'cursor'"):
+        coder.start_fix("x", coder="cursor", repo=repo, worktrees_dir=tmp_path / "f")
+
+
+def test_a_worktree_inside_the_checkout_is_refused(repo):
+    with pytest.raises(coder.CoderError, match="inside the checkout"):
+        coder.start_fix("x is wrong", repo=repo, worktrees_dir=repo / "fixes")
+
+
+def test_a_folder_that_is_not_a_checkout_is_refused(tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(coder.CoderError, match="git rev-parse --show-toplevel failed"):
+        coder.start_fix("x is wrong", repo=plain, worktrees_dir=tmp_path / "f")
+
+
+def test_the_summary_says_nothing_was_applied(repo, tmp_path):
+    result = coder.start_fix(
+        "x is wrong", repo=repo, worktrees_dir=tmp_path / "f", runner=FakeCoder()
+    )
+    text = "\n".join(coder.describe(result))
+    assert f"Fix branch {result.branch} is in {result.worktree}" in text
+    assert "Changed 2 file(s):" in text and "  app.py" in text
+    assert "GAIA applied nothing to the copy you are running" in text
+    assert "though it was told not to" not in text
+
+
+def test_a_coder_that_commits_is_still_seen_and_called_out(repo, tmp_path):
+    def committing(argv, **kwargs):
+        worktree = Path(kwargs["cwd"])
+        (worktree / "app.py").write_text("VALUE = 2\n")
+        _git(worktree, "add", "-A")
+        _git(
+            worktree,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fix",
+        )
+        return subprocess.CompletedProcess(argv, 0, '{"result": "done"}', "")
+
+    result = coder.start_fix(
+        "x is wrong", repo=repo, worktrees_dir=tmp_path / "f", runner=committing
+    )
+    assert result.changed_files == ["app.py"]
+    assert result.committed
+    assert "though it was told not to" in "\n".join(coder.describe(result))
+
+
+def test_a_time_limit_must_be_positive(repo, tmp_path):
+    with pytest.raises(coder.CoderError, match="positive number of seconds"):
+        coder.start_fix(
+            "x is wrong", repo=repo, worktrees_dir=tmp_path / "f", time_limit_s=0
+        )
+
+
+def test_the_command_needs_developer_mode(repo, tmp_path, monkeypatch):
+    import argparse
+
+    from gaia.engineering import cli
+
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    parser = argparse.ArgumentParser()
+    cli.add_parser(parser.add_subparsers(dest="action"))
+    args = parser.parse_args(["engineering", "fix", "x is wrong", "--repo", str(repo)])
+    # No --coder: the one saved on the Developer screen decides.
+    assert (args.coder, args.time_limit) == (None, 1800)
+    with pytest.raises(PermissionError, match="needs developer mode"):
+        cli.run(args)
+
+
+def test_local_only_refuses_claude_code_before_a_worktree_is_made(
+    repo, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("gaia.engineering.coder.shutil.which", lambda n: f"/bin/{n}")
+    monkeypatch.setattr("gaia.llm.local_only.cloud_blocked", lambda: True)
+    with pytest.raises(coder.CoderError, match="Local only is on"):
+        coder.start_fix(
+            "x", coder="claude-code", repo=repo, worktrees_dir=tmp_path / "f"
+        )
+    assert not (tmp_path / "f").exists()

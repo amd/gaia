@@ -16,6 +16,7 @@ ruled-out step).
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import threading
 from types import SimpleNamespace
@@ -74,6 +75,9 @@ def _folder(work) -> dict:
 def test_denied_call_is_not_asked_again_in_the_turn(open_chat, kind):
     chat = open_chat()
     request, lead_in, call = GATED_CALLS[kind](chat.work)
+    if call[1].get("command", "").startswith("touch ") and not shutil.which("touch"):
+        # Native Windows has no touch; the shell tool refuses it before any card.
+        pytest.skip("touch is not installed here")
     before = _folder(chat.work)
 
     answer = chat.say(
