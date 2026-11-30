@@ -99,6 +99,7 @@ OPENABLE_SUFFIXES = frozenset(
         ".webp",
         ".bmp",
         ".wav",
+        ".mp3",
     }
 )
 
@@ -413,6 +414,22 @@ class TurnLedger:
                         "name": Path(path).name,
                         "path": path,
                         "detail": args.get("prompt"),
+                    }
+                    if path != kept and isinstance(kept, str):
+                        item["copy_of"] = kept
+                    out.append(item)
+            elif tool == "dictate_document" and isinstance(data, dict):
+                kept = data.get("audio_path")
+                path = data.get("file_path") or kept
+                if isinstance(path, str) and path:
+                    source = args.get("file_path")
+                    item = {
+                        "kind": "audio",
+                        "name": Path(path).name,
+                        "path": path,
+                        "detail": (
+                            Path(source).name if isinstance(source, str) else None
+                        ),
                     }
                     if path != kept and isinstance(kept, str):
                         item["copy_of"] = kept
