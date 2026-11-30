@@ -86,6 +86,15 @@ COMPACT = ModelFeatures(
 TIERS: Dict[str, ModelFeatures] = {"full": FULL, "compact": COMPACT}
 
 
+def writes_pages(features: ModelFeatures) -> bool:
+    """Whether a document the user asks for is a web page by default, not Markdown.
+
+    A compact model writes Markdown unless asked for HTML: a working page with
+    scripts is more than its evals show it can write reliably.
+    """
+    return features != COMPACT
+
+
 #: Forces one tier for every model, e.g. to compare the two on one model.
 TIER_ENV = "GAIA_FEATURE_TIER"
 

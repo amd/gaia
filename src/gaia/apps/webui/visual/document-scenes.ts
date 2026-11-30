@@ -201,9 +201,13 @@ export async function withPage(page: Page): Promise<void> {
         route.fulfill({
             status: 200,
             contentType: 'text/html',
-            headers: { 'content-security-policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'" },
+            headers: { 'content-security-policy': "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'" },
             body: PAGE_HTML,
         }),
+    );
+    // The page has saved something, so the pane offers to clear it.
+    await page.route((url) => url.pathname === `${base}/data`, (route) =>
+        route.fulfill({ json: { path: PAGE_PATH, data: { 'localStorage:trail': '"Kestrel"' } } }),
     );
     await page.addInitScript(() => {
         const Real = window.EventSource;

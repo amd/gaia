@@ -641,6 +641,18 @@
         "title": "Name",
         "type": "string"
       },
+      "online": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "For a web page: whether it may use the web (the chat's internet).",
+        "title": "Online"
+      },
       "path": {
         "title": "Path",
         "type": "string"
@@ -4062,6 +4074,57 @@
       "path"
     ],
     "title": "OpenFileRequest",
+    "type": "object"
+  },
+  "PageData": {
+    "properties": {
+      "data": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Data",
+        "type": "object"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "data"
+    ],
+    "title": "PageData",
+    "type": "object"
+  },
+  "PageDataSave": {
+    "properties": {
+      "key": {
+        "title": "Key",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "value": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The value as the page stored it (JSON text); null removes the key.",
+        "title": "Value"
+      }
+    },
+    "required": [
+      "path",
+      "key"
+    ],
+    "title": "PageDataSave",
     "type": "object"
   },
   "PageElement": {

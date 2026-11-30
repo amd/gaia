@@ -89,8 +89,9 @@ _BUDGET_CHARS = {
     # profile + indexed-doc count -> max chars
     # Windows environment block + #5977's SLIDES/DECKS rule + #6434's
     # LOCKED FILES rule + #8803's ruled-out-step rule + the app_help rule
-    # (Windows: 13,338).
-    ("full", 0): 13_350,
+    # + the full-tier DOCUMENTS rule (Windows: 13,651). Gemma 4 E4B is a
+    # compact model, so it gets the one-line Markdown rule instead.
+    ("full", 0): 13_670,
     ("full", 1): 14_000,
     ("full", 5): 14_500,
     # Large-N budget — pins the scaling property so a regression that

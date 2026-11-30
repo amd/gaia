@@ -659,6 +659,21 @@ reference of its own.
   charts and pictures for a deck. It warns about an empty document, a document
   with no headings, a deck with no slides and slides with no title.
 
+### web-pages
+
+Builds a tracker, dashboard, planner, calculator, game or small tool as one
+web page that opens beside the chat and runs there. What the user enters is
+saved in GAIA, so the page still has it the next time it opens. This is what
+GAIA writes when you ask for one of these and name no format.
+
+- **Demonstrates** — keeping a page's data with `gaia.storage`, and a page
+  that still works when the chat's internet is off.
+- **Consumes** — `write_file`, `read_file`.
+- **Configure** — nothing. Ask for "a habit tracker" or "a budget tracker that
+  remembers my entries".
+- **Note** — on a compact model (Gemma 4 E4B, Qwen3.5 4B and 2B) GAIA writes
+  Markdown unless you ask for a web page, so this skill loads only then.
+
 ### dictation
 
 Turns a document (PDF, Word, Excel, text or Markdown) into an MP3 you can

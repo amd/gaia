@@ -433,6 +433,25 @@
 }
 
 .dp-html-note > svg { flex-shrink: 0; color: var(--accent); }
+.dp-html-note-text { flex: 1; min-width: 0; }
+
+.dp-html-clear {
+    flex-shrink: 0;
+    padding: 2px 8px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 1px solid var(--border-light);
+    border-radius: 6px;
+    cursor: pointer;
+}
+.dp-html-clear:hover { color: var(--text-primary); background: var(--bg-hover); }
+.dp-html-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dp-html-clear.is-danger { color: var(--danger); border-color: currentColor; }
+
+.dp-html-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dp-html-confirm > span { flex: 1; min-width: 0; }
 
 .dp-html-blocked { display: block; }
 .dp-html-blocked summary { cursor: pointer; }

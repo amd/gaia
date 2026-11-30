@@ -32,6 +32,14 @@ export interface DocumentContent {
     modified: number;
     /** Why the pane may show the file but not save it. */
     read_only_reason: 'encoding' | 'hard_link' | null;
+    /** For a page: whether it may use the internet, which follows the chat's Internet switch. */
+    online?: boolean | null;
+}
+
+export interface PageData {
+    path: string;
+    /** Each key a page saved, with its value as the JSON text the page stored. */
+    data: Record<string, string>;
 }
 
 export interface DocumentSaved {

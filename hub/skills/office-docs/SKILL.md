@@ -1,8 +1,8 @@
 ---
 name: office-docs
-description: Create or edit Excel and Word files with Python and check them - .xlsx workbooks, invoices, trackers, budgets and pivot-style summaries with live formulas and native charts; .docx memos, letters, reports and filled-in templates with real headings and tables. Use when the user asks for a spreadsheet, workbook, Excel file, Word document, memo or .docx/.xlsx file. For slides or a deck, use slide-decks when it is installed, otherwise this skill.
+description: Create or edit Excel and Word files and check them - .xlsx workbooks, invoices and pivot-style summaries with live formulas and charts; .docx memos, letters and filled-in templates with real headings and tables. Use when the user asks for a spreadsheet, workbook, Excel file, Word document, memo or .docx/.xlsx file, not for a tracker or dashboard with no format named (an .html page). For slides or a deck, use slide-decks when it is installed, otherwise this skill.
 license: MIT
-version: 1.0.0
+version: 1.0.1
 metadata:
   gaia:
     security_tier: community

@@ -8517,7 +8517,7 @@ for (const locale of ['ar', 'en'] as const) {
         await card.click();
         const pane = page.locator('.document-pane.is-docked');
         const frame = pane.locator('iframe.dp-html-frame');
-        await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+        await expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups allow-downloads');
         await expect(page.frameLocator('iframe.dp-html-frame').locator('h1')).toHaveText('Kestrel trail, October');
         // The label stays outside the page, so nothing the page draws can pass for GAIA.
         const [note, box] = await Promise.all([pane.locator('.dp-html-note').boundingBox(), frame.boundingBox()]);
@@ -8527,9 +8527,27 @@ for (const locale of ['ar', 'en'] as const) {
         // The page fills the pane and the pane never scrolls sideways.
         expect(box!.height).toBeGreaterThan(500);
         expect(await pane.locator('.dp-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        // The clear button sits on the label's row, inside the pane, at the label's far end.
+        const clear = pane.locator('.dp-html-note .dp-html-clear');
+        await expect(clear).toBeVisible();
+        const [noteText, clearBox, paneBox] = await Promise.all([pane.locator('.dp-html-note-text').boundingBox(), clear.boundingBox(), pane.boundingBox()]);
+        expect(clearBox!.x).toBeGreaterThanOrEqual(paneBox!.x);
+        expect(clearBox!.x + clearBox!.width).toBeLessThanOrEqual(paneBox!.x + paneBox!.width + 1);
+        if (locale === 'en') expect(clearBox!.x).toBeGreaterThanOrEqual(noteText!.x + noteText!.width - 1);
+        else expect(clearBox!.x + clearBox!.width).toBeLessThanOrEqual(noteText!.x + 1);
         await shot(page, `document-web-page-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.document-pane', '.dp-tab-name, bdi')).toEqual([]);
+        // Clearing asks first, on its own row, and keeps the page in place.
+        await clear.click();
+        const confirm = pane.locator('.dp-html-confirm');
+        await expect(confirm).toBeVisible();
+        await expect(confirm.getByRole('button')).toHaveCount(2);
+        await shot(page, `document-web-page-clear-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.document-pane', '.dp-tab-name, bdi')).toEqual([]);
+        await confirm.getByRole('button', { name: locale === 'en' ? 'Keep' : 'إبقاء' }).click();
+        await expect(confirm).toHaveCount(0);
         await pane.getByRole('button', { name: DOC_WORDS[locale].edit }).click();
         await expect(pane.locator('.dp-editor')).toHaveValue(/Kestrel trail, October/);
         await expect(pane.locator('iframe')).toHaveCount(0);

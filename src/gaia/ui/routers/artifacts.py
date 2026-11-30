@@ -55,6 +55,10 @@ class ArtifactContent(BaseModel):
     read_only_reason: Optional[str] = Field(
         None, description="'encoding' or 'hard_link' when the pane may not save it."
     )
+    online: Optional[bool] = Field(
+        None,
+        description="For a web page: whether it may use the web (the chat's internet).",
+    )
 
 
 class ArtifactSave(BaseModel):
@@ -122,15 +126,16 @@ async def read_artifact(session_id: str, path: str, db: ChatDatabase = Depends(g
 async def render_page(session_id: str, path: str, db: ChatDatabase = Depends(get_db)):
     """One of the chat's HTML pages, for the pane's sandboxed frame only.
 
-    The page is untrusted: its policy gives it an opaque origin, no network and
-    no way to submit, open windows or leave its frame.
+    The page is untrusted: its policy gives it an opaque origin, so it never
+    shares the app's cookies or storage; it reaches the web only when the chat's
+    internet is on, and never GAIA's backend.
     """
     _require_session(db, session_id)
-    page = await _run(artifacts.page_html, db, session_id, path)
+    page, policy = await _run(artifacts.page_html, db, session_id, path)
     return HTMLResponse(
         page,
         headers={
-            "Content-Security-Policy": artifacts.PAGE_CSP,
+            "Content-Security-Policy": policy,
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
             "Cache-Control": "no-store",
@@ -138,6 +143,50 @@ async def render_page(session_id: str, path: str, db: ChatDatabase = Depends(get
             "Permissions-Policy": artifacts.PAGE_PERMISSIONS,
         },
     )
+
+
+class PageDataSave(BaseModel):
+    path: str
+    key: str
+    value: Optional[str] = Field(
+        None,
+        description="The value as the page stored it (JSON text); null removes the key.",
+    )
+
+
+class PageData(BaseModel):
+    path: str
+    data: Dict[str, str]
+
+
+@router.get("/api/sessions/{session_id}/artifacts/data", response_model=PageData)
+async def read_page_data(
+    session_id: str, path: str, db: ChatDatabase = Depends(get_db)
+):
+    """What a web page in the chat saved, key by key."""
+    _require_session(db, session_id)
+    data = await _run(artifacts.page_data, db, session_id, path)
+    return {"path": path, "data": data}
+
+
+@router.put("/api/sessions/{session_id}/artifacts/data")
+async def save_page_data(
+    session_id: str, body: PageDataSave, db: ChatDatabase = Depends(get_db)
+):
+    """Save one key a web page stored, or remove it."""
+    _require_session(db, session_id)
+    return await _run(
+        artifacts.save_page_data, db, session_id, body.path, body.key, body.value
+    )
+
+
+@router.delete("/api/sessions/{session_id}/artifacts/data")
+async def clear_page_data(
+    session_id: str, path: str, db: ChatDatabase = Depends(get_db)
+):
+    """Forget everything a web page saved."""
+    _require_session(db, session_id)
+    return await _run(artifacts.clear_page_data, db, session_id, path)
 
 
 @router.put(

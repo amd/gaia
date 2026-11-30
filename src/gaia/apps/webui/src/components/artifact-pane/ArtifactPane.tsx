@@ -499,7 +499,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
                 ) : kind === 'html' && doc.doc ? (
                     <>
                         {doc.draft !== null && <p className="dp-notice" role="status">{t('docPane.html.unsavedNote')}</p>}
-                        <HtmlPreview chat={chat} path={doc.doc.path} name={name} version={doc.doc.version} />
+                        <HtmlPreview chat={chat} path={doc.doc.path} name={name} version={doc.doc.version} online={doc.doc.online !== false} />
                     </>
                 ) : shown.trim() === '' && !editable ? (
                     <p className="dp-empty">{t('docPane.emptyDocument')}</p>

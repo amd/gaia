@@ -5,7 +5,11 @@
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { HtmlPreview, pageUrl } from '../HtmlPreview';
+import { HtmlPreview, PAGE_SANDBOX, PAGE_SANDBOX_OFFLINE, pageUrl } from '../HtmlPreview';
+import * as panelApi from '../../../services/sessionPanelApi';
+import { resetSessionEnvironmentCache, useSessionEnvironment } from '../../../hooks/useSessionEnvironment';
+import type { SessionEnvironment } from '../../../types/sessionPanel';
+import { ApiError } from '../../../services/api';
 import { ArtifactPane } from '../ArtifactPane';
 import { DocumentCards } from '../DocumentCards';
 import { useArtifactStore } from '../../../stores/artifactStore';
@@ -15,11 +19,19 @@ import * as documents from '../../../services/artifactApi';
 import type { DocumentContent } from '../../../types/artifact';
 
 vi.mock('../../../services/artifactApi');
+vi.mock('../../../services/sessionPanelApi', async (original) => ({
+    ...(await original<typeof import('../../../services/sessionPanelApi')>()),
+    getEnvironment: vi.fn(),
+}));
+const environment = (internet: boolean): SessionEnvironment => ({ session_id: 'chat-1', folders: [], removed: [], internet, enforced: true, internet_enforced: true });
 
 const CHAT = 'chat-1';
 const PAGE = '/home/me/site/solar.html';
 const read = vi.mocked(documents.readDocument);
 const watch = vi.mocked(documents.watchDocument);
+const savePageData = vi.mocked(documents.savePageData);
+const readPageData = vi.mocked(documents.readPageData);
+const clearPageData = vi.mocked(documents.clearPageData);
 let push: Parameters<typeof documents.watchDocument>[2] = () => undefined;
 
 const content = (over: Partial<DocumentContent> = {}): DocumentContent => ({
@@ -44,17 +56,115 @@ beforeEach(() => {
     useArtifactStore.getState().reload();
     read.mockResolvedValue(content());
     watch.mockImplementation((_c, _p, onEvent) => { push = onEvent; return () => undefined; });
+    readPageData.mockResolvedValue({ path: PAGE, data: {} });
+    resetSessionEnvironmentCache();
+    vi.mocked(panelApi.getEnvironment).mockResolvedValue(environment(true));
+    savePageData.mockResolvedValue(undefined);
+    clearPageData.mockResolvedValue({ removed: 1 });
 });
 
+/** Let queued saves and their replies run. */
+const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+
 describe('HtmlPreview', () => {
-    it('loads the page sealed off: scripts only, nothing else', () => {
+    it('loads the page sealed off: its own opaque origin, never the app\'s, and no way to move the app', () => {
         render(<HtmlPreview chat={CHAT} path={PAGE} name="solar.html" version="v1" />);
-        expect(frame().getAttribute('sandbox')).toBe('allow-scripts');
+        const sandbox = frame().getAttribute('sandbox') ?? '';
+        expect(sandbox).toBe(PAGE_SANDBOX);
+        expect(sandbox).toContain('allow-scripts');
+        expect(sandbox).not.toContain('allow-same-origin');
+        expect(sandbox).not.toContain('allow-top-navigation');
         expect(frame().getAttribute('referrerpolicy')).toBe('no-referrer');
         expect(frame().getAttribute('title')).toBe('Web page: solar.html');
         expect(frame().getAttribute('src')).toBe(pageUrl(CHAT, PAGE, 'v1', 0));
         expect(frame().getAttribute('src')).toContain('/artifacts/page?path=%2Fhome%2Fme%2Fsite%2Fsolar.html&v=v1');
-        expect(screen.getByText(/It runs sealed off/)).toBeTruthy();
+        expect(screen.getByText(/It can use the internet and save what you enter/)).toBeTruthy();
+    });
+
+    it('says the page is offline while the chat\'s internet is off', () => {
+        render(<HtmlPreview chat={CHAT} path={PAGE} name="solar.html" version="v1" online={false} />);
+        expect(screen.getByText(/It runs offline because this chat's internet is off/)).toBeTruthy();
+    });
+
+    it('saves what the page stores in GAIA, in order, and answers the page', async () => {
+        render(<HtmlPreview chat={CHAT} path={PAGE} name="solar.html" version="v1" />);
+        const page = frame().contentWindow as Window;
+        const replies = vi.spyOn(page, 'postMessage');
+        fromPage({ gaiaArtifact: 1, type: 'storage', op: 'set', key: 'tasks', value: '["a"]', id: 1 });
+        fromPage({ gaiaArtifact: 1, type: 'storage', op: 'delete', key: 'old', id: 2 });
+        await settle();
+        expect(savePageData.mock.calls).toEqual([[CHAT, PAGE, 'tasks', '["a"]'], [CHAT, PAGE, 'old', null]]);
+        expect(replies.mock.calls).toEqual([
+            [{ gaiaArtifactReply: 1, id: 1, ok: true, error: '' }, '*'],
+            [{ gaiaArtifactReply: 1, id: 2, ok: true, error: '' }, '*'],
+        ]);
+    });
+
+    it('tells the page why a save failed', async () => {
+        savePageData.mockRejectedValueOnce(new ApiError('full', 413, 'This page can keep 5 MB.', 'data_full'));
+        render(<HtmlPreview chat={CHAT} path={PAGE} name="solar.html" version="v1" />);
+        const replies = vi.spyOn(frame().contentWindow as Window, 'postMessage');
+        fromPage({ gaiaArtifact: 1, type: 'storage', op: 'set', key: 'big', value: '"x"', id: 7 });
+        await settle();
+        expect(replies).toHaveBeenCalledWith({ gaiaArtifactReply: 1, id: 7, ok: false, error: 'This page can keep 5 MB.' }, '*');
+    });
+
+    it('carries out only well-formed saves from its own frame', async () => {
+        render(<HtmlPreview chat={CHAT} path={PAGE} name="solar.html" version="v1" />);
+        fromPage({ gaiaArtifact: 1, type: 'storage', op: 'set', key: 'k', value: '1', id: 1 }, { source: window });
+        fromPage({ gaiaArtifact: 1, type: 'storage', op: 'set', key: 'k', value: '1', id: 1 }, { origin: 'http://127.0.0.1:4200' });
+        fromPage({ gaiaArtifact: 1, type: 'storage', op: 'drop', key: 'k', id: 1 });
+        fromPage({ gaiaArtifact: 1, type: 'storage', op: 'set', key: '', value: '1', id: 1 });
+        fromPage({ gaiaArtifact: 1, type: 'storage', op: 'set', key: 'k', value: { not: 'text' }, id: 1 });
+        fromPage({ gaiaArtifact: 1, type: 'storage', op: 'set', key: 'k', value: '1', id: 'x' });
+        fromPage({ gaiaArtifact: 1, type: 'storage', op: 'set', key: 'k'.repeat(513), value: '1', id: 1 });
+        await settle();
+        expect(savePageData).not.toHaveBeenCalled();
+    });
+
+    it('clears what the page saved only after asking, then reloads it', async () => {
+        readPageData.mockResolvedValue({ path: PAGE, data: { tasks: '[]' } });
+        render(<HtmlPreview chat={CHAT} path={PAGE} name="solar.html" version="v1" />);
+        await settle();
+        const before = frame().getAttribute('src');
+        fireEvent.click(screen.getByRole('button', { name: 'Clear saved data' }));
+        expect(clearPageData).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Keep' }));
+        expect(clearPageData).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: 'Clear saved data' }));
+        readPageData.mockResolvedValue({ path: PAGE, data: {} });
+        fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+        await settle();
+        expect(clearPageData).toHaveBeenCalledWith(CHAT, PAGE);
+        expect(frame().getAttribute('src')).not.toBe(before);
+        expect(screen.queryByRole('button', { name: 'Clear saved data' })).toBeNull();
+    });
+
+    it('reloads an open page offline, with no new windows, when the chat\'s internet goes off', async () => {
+        let flip: (on: boolean) => Promise<unknown> = async () => undefined;
+        function Switch() {
+            const { change } = useSessionEnvironment(CHAT);
+            flip = (on) => change(() => Promise.resolve(environment(on)));
+            return null;
+        }
+        render(<><Switch /><HtmlPreview chat={CHAT} path={PAGE} name="solar.html" version="v1" /></>);
+        await settle();
+        const first = frame();
+        expect(first.getAttribute('sandbox')).toBe(PAGE_SANDBOX);
+        await act(async () => { await flip(false); });
+        expect(frame()).not.toBe(first);
+        expect(frame().getAttribute('sandbox')).toBe(PAGE_SANDBOX_OFFLINE);
+        expect(frame().getAttribute('sandbox')).not.toContain('allow-popups');
+        expect(frame().getAttribute('src')).toContain('offline=1');
+        expect(screen.getByText(/It runs offline/)).toBeTruthy();
+        await act(async () => { await flip(true); });
+        expect(frame().getAttribute('sandbox')).toBe(PAGE_SANDBOX);
+    });
+
+    it('offers no clearing while the page has saved nothing', async () => {
+        render(<HtmlPreview chat={CHAT} path={PAGE} name="solar.html" version="v1" />);
+        await settle();
+        expect(screen.queryByRole('button', { name: 'Clear saved data' })).toBeNull();
     });
 
     it('says which addresses the page tried to reach, once each', () => {

@@ -277,25 +277,40 @@ beside the chat, so you read it formatted instead of opening another app.
 ### Web pages
 
 A web page GAIA writes (`.html`) opens in the same pane, running as a page:
-charts drawn by its scripts work, and it reloads where you were reading
+buttons, forms, charts and games work, and it reloads where you were reading
 whenever GAIA or you change the file. **Source** shows and edits its HTML, with
 the same saving and merging as any document.
 
-The page runs sealed off, and the pane says so above it:
+Ask for a tracker, dashboard, planner, calculator, game or report without
+naming a format and GAIA makes it a web page. Ask for Markdown, a `.md` file or
+notes to get a document instead. On a smaller model (Gemma 4 E4B, Qwen3.5 4B
+and 2B), GAIA writes Markdown unless you ask for a web page, since a page with
+working scripts is more than those models write reliably.
 
-- It cannot reach the internet or GAIA, so it cannot send anything anywhere
-  or load scripts, fonts or images from the web. If it tries, the pane lists
-  the addresses it was stopped from reaching. Pages GAIA writes for the pane
-  should carry everything they need inside the file.
-- It cannot read your files, other chats, or the app's own storage, and it
-  cannot open windows, submit forms, move to another page or use your camera,
-  microphone or location.
-- Script errors in the page show above it, so a broken chart doesn't fail
-  silently.
+A page can be a small app you keep using. What it saves (your tasks, a budget,
+a high score) is kept in GAIA's own database, so it is still there the next time
+you open the page, after GAIA edits it, and after you restart GAIA. Each page
+keeps its own data, up to 5 MB, and deleting the chat deletes it.
+**Clear saved data** above the page starts it over.
 
-One thing a page can still do is make your PC look up a web address name, for
-example through a link hint. The lookup reveals that name to your DNS provider;
-nothing can be sent or received through it.
+While the chat's **Internet** switch is on, a page can load libraries, fonts
+and images from the web and call public web services over HTTPS. Turn the switch
+off and it runs offline, and a page that is already open reloads that way; the
+pane says which, and lists anything the page was stopped from loading. With the switch on, a page can also send what it holds to
+a website, as any web page can, so turn it off for a page you don't trust.
+Even offline, a page can make your PC look up a web address name, which
+reveals that name to your DNS provider; nothing can be sent or received
+through it.
+
+What a page can never do, whatever the switch:
+
+- Reach GAIA itself, your files or other chats. It never gets GAIA's key,
+  and it can't use plain `http://`, which is how GAIA and most local services
+  answer.
+- Move the app to another page, or use your camera, microphone or location.
+- Lock the app with dialogs: a page that keeps opening them gets them turned
+  off until it reloads.
+- Fail silently: script errors in the page show above it.
 
 To open a page in your own browser instead, use **Show in folder** in the
 pane's toolbar.

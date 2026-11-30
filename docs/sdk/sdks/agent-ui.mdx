@@ -1822,13 +1822,14 @@ agent at once, so they take effect on its next step.
     ```json
     {"path": "C:\\work\\plan.md", "name": "plan.md", "kind": "markdown",
      "content": "# Plan\n...", "version": "9f2c…", "size": 412,
-     "modified": 1760644872.4, "read_only_reason": null}
+     "modified": 1760644872.4, "read_only_reason": null, "online": null}
     ```
 
     `content` uses LF line endings whatever the file uses. `version` is the
     SHA-256 of the file's bytes; a save sends it back. `read_only_reason` is
     `encoding` (not UTF-8) or `hard_link` when the file may be read but not
-    saved here.
+    saved here. `online` is set for a page only: whether it may use the
+    internet, which follows the chat's Internet switch.
 
     Refusals carry `detail.status`: `not_in_chat` or `gone` (**404**),
     `symlink` (**400**), `protected` or `outside` (**403**), `too_large`
@@ -1841,24 +1842,80 @@ agent at once, so they take effect on its next step.
     `/artifacts/content`; any other kind of document is a **415** with
     `detail.status` `not_a_page`.
 
-    The page is untrusted, so it is served with an opaque origin and no
-    network at all: `Content-Security-Policy: sandbox allow-scripts;
-    default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';
-    img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri
-    'none'` (plus the other fetch directives set to `'none'`), along with
-    `Permissions-Policy` denying every device, `Referrer-Policy: no-referrer`
-    and `Cache-Control: no-store`.
+    The page is untrusted, so it is served in a sandbox with an opaque origin
+    (`sandbox allow-scripts allow-forms allow-modals allow-popups
+    allow-downloads`, never `allow-same-origin` or `allow-top-navigation`): it
+    never shares GAIA's cookies, token or storage and cannot move the app.
+    While the chat's Internet switch is on, the policy lets it load scripts,
+    styles, fonts, images and media and connect over `https:` and `wss:`, so a
+    page can use a library from a CDN or a public API. It never gets plain
+    `http:`, so it cannot reach GAIA's backend, which answers only on plain
+    HTTP; a local service that answers over HTTPS is reachable while the
+    switch is on, as from any web page. With the switch off it has no network
+    at all (`connect-src 'none'`, inline and `data:` content only) and the
+    sandbox drops `allow-popups`, so it cannot open a window either. The pane
+    follows the switch: flipping it reloads an open page under the new policy. Either way `form-action`, `base-uri`,
+    `frame-src` and `object-src` are `'none'`, `Permissions-Policy` denies
+    every device, and `Referrer-Policy: no-referrer` and `Cache-Control:
+    no-store` are set.
 
     A short script is added as the first thing in the page. It removes the
     WebRTC constructors, which no content policy governs and which could
-    otherwise reach a STUN or TURN server; then it posts what the
-    policy blocked, script errors and the scroll position to the parent window
-    as `{"gaiaArtifact": 1, "type": "blocked" | "error" | "scroll" | "ready"}`,
-    and restores the scroll position given as `scroll` in the query.
+    otherwise reach a STUN or TURN server. It gives the page
+    `window.gaia.storage` (`get`, `set`, `delete`, `list`; values are any
+    JSON) and replaces `localStorage` with the same store, so what a page keeps
+    is saved in GAIA's database and comes back the next time it opens; what
+    the page saved so far is inlined in the script, so reads are immediate.
+    Writes are posted to the parent window as `{"gaiaArtifact": 1, "type":
+    "storage", "op": "set" | "delete", "key", "value", "id"}`; the pane saves
+    them through `/artifacts/data` against this page's own path and answers
+    with `{"gaiaArtifactReply": 1, "id", "ok", "error"}`; a refused save is
+    also shown above the page. `localStorage.setItem` throws
+    `QuotaExceededError` before going past the page's 5 MB, as a browser's
+    does. `sessionStorage` lasts until the page reloads. Dialogs (`alert`,
+    `confirm`, `prompt`) work, but once a page opens three in a row with no
+    time for a person to answer, they stay off until it reloads, so a page
+    can't lock the app. The script also posts what the policy
+    blocked, script errors and the scroll position as `{"gaiaArtifact": 1,
+    "type": "blocked" | "error" | "scroll" | "ready"}`, and restores the
+    scroll position given as `scroll` in the query.
 
     This is the only API route a frame may load: any other `/api` or `/v1`
     request with `Sec-Fetch-Dest: iframe` (or `frame`, `embed`, `object`) is
     refused with **403**, so a page cannot steer its own frame to the API.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/data">
+    What one of the chat's pages saved. Query: `path`.
+
+    ```json
+    {"path": "C:\\work\\board.html",
+     "data": {"tasks": "[{\"title\":\"Ship it\",\"col\":\"todo\"}]",
+              "localStorage:theme": "\"dark\""}}
+    ```
+
+    Each value is the JSON text the page stored. Keys a page set through
+    `localStorage` start with `localStorage:`. A document that is not a page is
+    a **415** `not_a_page`, and the read refusals of `/artifacts/content`
+    apply.
+  </Accordion>
+
+  <Accordion title="PUT /api/sessions/{session_id}/artifacts/data">
+    Save one key for one of the chat's pages, or remove it.
+
+    **Request:** `{"path": "C:\\work\\board.html", "key": "tasks", "value": "[]"}`;
+    a `null` value removes the key.
+
+    **Response:** `{"path", "key", "bytes"}`, where `bytes` is everything the
+    page keeps now. A page keeps up to 5 MB: past that, **413** `data_full`.
+    A key is 1 to 512 characters (**422** `bad_key`). Each page keeps its own
+    data, and deleting the chat deletes it. A save is accepted while a turn
+    is running.
+  </Accordion>
+
+  <Accordion title="DELETE /api/sessions/{session_id}/artifacts/data">
+    Forget everything one of the chat's pages saved. Query: `path`.
+    **Response:** `{"path", "removed"}`, the number of keys removed.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">

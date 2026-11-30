@@ -478,7 +478,11 @@ def test_a_web_page_is_a_document_of_its_own_kind(client, session_id, home):
     assert body["content"] == PAGE
 
 
-def test_a_web_page_is_served_sealed_off(client, session_id, home):
+def _policy(resp):
+    return [d.strip() for d in resp.headers["content-security-policy"].split(";")]
+
+
+def test_a_web_page_is_served_sealed_off_from_gaia(client, session_id, home):
     page = home / "plan.html"
     _wrote(client, session_id, page, PAGE)
 
@@ -486,25 +490,51 @@ def test_a_web_page_is_served_sealed_off(client, session_id, home):
 
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/html")
-    policy = [d.strip() for d in resp.headers["content-security-policy"].split(";")]
-    assert policy[0] == "sandbox allow-scripts"
+    policy = _policy(resp)
+    assert policy[0] == "sandbox " + artifacts.PAGE_SANDBOX
+    assert "allow-popups" in policy[0]
+    # An opaque origin: the page never shares the app's cookies or storage,
+    # and it can never move the app.
+    assert "allow-same-origin" not in policy[0]
+    assert "allow-top-navigation" not in policy[0]
     for must in (
         "default-src 'none'",
-        "connect-src 'none'",
         "form-action 'none'",
         "base-uri 'none'",
         "frame-src 'none'",
-        "worker-src 'none'",
         "object-src 'none'",
     ):
         assert must in policy
-    # An opaque origin: the page never shares the app's cookies or storage.
-    assert "allow-same-origin" not in resp.headers["content-security-policy"]
-    # Nothing the page loads may come from a network address.
-    assert not any("http" in d for d in policy if not d.startswith("frame-ancestors"))
+    # GAIA's backend is plain HTTP on this PC; a page never gets plain HTTP.
+    assert not any(
+        " http:" in d or "http://" in d
+        for d in policy
+        if not d.startswith("frame-ancestors")
+    )
     assert resp.headers["x-content-type-options"] == "nosniff"
     assert resp.headers["referrer-policy"] == "no-referrer"
     assert resp.headers["cache-control"] == "no-store"
+
+
+def test_a_page_uses_the_web_only_while_the_chats_internet_is_on(
+    client, session_id, home
+):
+    page = home / "plan.html"
+    _wrote(client, session_id, page, PAGE)
+
+    online = _policy(_page(client, session_id, page))
+    assert "connect-src https: wss:" in online
+    assert any(d.startswith("script-src") and "https:" in d for d in online)
+    assert _read(client, session_id, page).json()["online"] is True
+
+    client.put(f"/api/sessions/{session_id}/environment/internet", json={"on": False})
+    offline = _policy(_page(client, session_id, page))
+    assert "connect-src 'none'" in offline
+    # A new window would be a way out no content policy covers.
+    assert offline[0] == "sandbox " + artifacts.PAGE_SANDBOX_OFFLINE
+    assert "allow-popups" not in offline[0]
+    assert not any("https:" in d for d in offline)
+    assert _read(client, session_id, page).json()["online"] is False
 
 
 def test_the_reporter_runs_before_anything_on_the_page(client, session_id, home):
@@ -514,7 +544,9 @@ def test_the_reporter_runs_before_anything_on_the_page(client, session_id, home)
     html = _page(client, session_id, page).text
 
     assert html.startswith("<!doctype html><script>")
-    assert html.index("gaiaArtifact") < html.index("<title>")
+    assert html.index("gaia.storage") < html.index("<title>") or html.index(
+        "window.gaia"
+    ) < html.index("<title>")
     assert html.endswith(PAGE[len("<!doctype html>") :])
 
 
@@ -532,9 +564,9 @@ def test_the_reporter_runs_before_anything_on_the_page(client, session_id, home)
     ],
 )
 def test_the_reporter_goes_first_whatever_the_page_starts_with(source, before):
-    html = artifacts._with_reporter(source)
+    html = artifacts._with_reporter(source, "<script>first</script>")
 
-    assert html == before + artifacts.PAGE_REPORTER + source[len(before) :]
+    assert html == before + "<script>first</script>" + source[len(before) :]
 
 
 def test_only_a_web_page_is_rendered(client, session_id, home):
@@ -613,8 +645,179 @@ def test_a_page_is_denied_every_device(client, session_id, home):
 
 def test_the_page_loses_webrtc_before_its_own_scripts_run():
     """No content policy governs WebRTC, which could signal out through a STUN or TURN server."""
-    reporter = artifacts.PAGE_REPORTER
+    reporter = artifacts.PAGE_BRIDGE
     for name in ("RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel"):
         assert f"'{name}'" in reporter
     assert "configurable:false" in reporter
     assert reporter.index("RTCPeerConnection") < reporter.index("var post")
+
+
+# ── What a page saves ─────────────────────────────────────────────────────
+
+
+def _data(client, session_id, path):
+    return client.get(_url(session_id, "/data"), params={"path": str(path)})
+
+
+def _put(client, session_id, path, key, value):
+    return client.put(
+        _url(session_id, "/data"), json={"path": str(path), "key": key, "value": value}
+    )
+
+
+def test_a_page_saves_to_gaias_database_and_gets_it_back_when_reopened(
+    client, session_id, home
+):
+    page = home / "tracker.html"
+    _wrote(client, session_id, page, PAGE)
+
+    assert (
+        _put(client, session_id, page, "tasks", '[{"t":"Buy milk"}]').status_code == 200
+    )
+    assert (
+        _put(client, session_id, page, "localStorage:theme", '"dark"').status_code
+        == 200
+    )
+
+    assert _data(client, session_id, page).json()["data"] == {
+        "tasks": '[{"t":"Buy milk"}]',
+        "localStorage:theme": '"dark"',
+    }
+    # The next time the page opens, what it saved is already in it.
+    assert (
+        _inlined(_page(client, session_id, page).text)
+        == _data(client, session_id, page).json()["data"]
+    )
+
+
+def _inlined(html):
+    """The saved data as the page's bridge script will parse it."""
+    start = html.index("JSON.parse(") + len("JSON.parse(")
+    literal, _ = json.JSONDecoder().raw_decode(html[start:])
+    return json.loads(literal)
+
+
+def test_a_key_named_like_the_prototype_comes_back_as_a_key(client, session_id, home):
+    page = home / "tracker.html"
+    _wrote(client, session_id, page, PAGE)
+    _put(client, session_id, page, "__proto__", '"kept"')
+
+    # Parsed by JSON.parse, the key stays a key instead of setting the prototype.
+    assert "JSON.parse(" in _page(client, session_id, page).text
+    assert _inlined(_page(client, session_id, page).text) == {"__proto__": '"kept"'}
+
+
+def test_saved_data_cannot_end_the_bridge_script_early(client, session_id, home):
+    page = home / "tracker.html"
+    _wrote(client, session_id, page, PAGE)
+    _put(client, session_id, page, "note", '"</script><script>alert(1)</script>"')
+
+    html = _page(client, session_id, page).text
+
+    bridge = html[: html.index("</script>")]
+    assert "<script>alert(1)" not in bridge
+    assert html.count("</script>") == 1
+
+
+def test_a_page_removes_a_key_and_clears_everything(client, session_id, home):
+    page = home / "tracker.html"
+    _wrote(client, session_id, page, PAGE)
+    _put(client, session_id, page, "a", "1")
+    _put(client, session_id, page, "b", "2")
+
+    assert _put(client, session_id, page, "a", None).status_code == 200
+    assert _data(client, session_id, page).json()["data"] == {"b": "2"}
+    cleared = client.delete(_url(session_id, "/data"), params={"path": str(page)})
+    assert cleared.json()["removed"] == 1
+    assert _data(client, session_id, page).json()["data"] == {}
+
+
+def test_each_page_and_chat_keeps_its_own_data(client, session_id, home):
+    one, two = home / "one.html", home / "two.html"
+    _wrote(client, session_id, one, PAGE)
+    _wrote(client, session_id, two, PAGE)
+    _put(client, session_id, one, "k", '"one"')
+
+    assert _data(client, session_id, two).json()["data"] == {}
+    other_chat = client.post("/api/sessions", json={}).json()["id"]
+    assert _data(client, other_chat, one).status_code == 404
+    assert _put(client, other_chat, one, "k", '"x"').status_code == 404
+
+
+def test_a_page_has_a_size_limit_and_is_told_when_it_is_full(
+    client, session_id, home, monkeypatch
+):
+    monkeypatch.setattr(artifacts, "MAX_DATA_BYTES", 100)
+    page = home / "tracker.html"
+    _wrote(client, session_id, page, PAGE)
+
+    assert _put(client, session_id, page, "k", '"' + "x" * 50 + '"').status_code == 200
+    # Replacing a key counts only its new size.
+    assert _put(client, session_id, page, "k", '"' + "y" * 60 + '"').status_code == 200
+    full = _put(client, session_id, page, "more", '"' + "z" * 60 + '"')
+    assert full.status_code == 413
+    assert full.json()["detail"]["status"] == "data_full"
+
+
+def test_only_a_web_page_keeps_data(client, session_id, home):
+    notes = home / "notes.md"
+    _wrote(client, session_id, notes)
+
+    assert _put(client, session_id, notes, "k", "1").status_code == 415
+    assert _put(client, session_id, home / "nope.html", "k", "1").status_code == 404
+
+
+def test_a_page_may_save_while_gaia_is_working(client, session_id, home):
+    page = home / "tracker.html"
+    _wrote(client, session_id, page, PAGE)
+
+    resp = _during_a_turn(
+        client, session_id, lambda: _put(client, session_id, page, "k", "1")
+    )
+
+    assert resp.status_code == 200
+
+
+def test_a_deleted_chat_takes_its_pages_data_with_it(client, session_id, home):
+    page = home / "tracker.html"
+    _wrote(client, session_id, page, PAGE)
+    _put(client, session_id, page, "k", "1")
+
+    client.delete(f"/api/sessions/{session_id}")
+
+    assert client.app.state.db.artifact_data(session_id, str(page)) == {}
+
+
+def test_the_size_limit_holds_when_saves_race(client, session_id, home, monkeypatch):
+    monkeypatch.setattr(artifacts, "MAX_DATA_BYTES", 100)
+    page = home / "tracker.html"
+    _wrote(client, session_id, page, PAGE)
+    db = client.app.state.db
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    def save(i):
+        try:
+            artifacts.save_page_data(
+                db, session_id, str(page), f"k{i}", '"' + "x" * 40 + '"'
+            )
+            return True
+        except artifacts.ArtifactError:
+            return False
+
+    with ThreadPoolExecutor(8) as pool:
+        saved = list(pool.map(save, range(8)))
+
+    assert sum(saved) == 2
+    assert db.artifact_data_size(session_id, str(page)) <= 100
+
+
+def test_the_limit_travels_with_the_bridge(client, session_id, home, monkeypatch):
+    monkeypatch.setattr(artifacts, "MAX_DATA_BYTES", 1234)
+    page = home / "tracker.html"
+    _wrote(client, session_id, page, PAGE)
+
+    html = _page(client, session_id, page).text
+
+    assert "MAX=1234" in html
+    assert "__GAIA_" not in html
