@@ -1223,6 +1223,7 @@ Deleting a chat deletes its copies.
     |------------|--------|-------------|
     | `tool_start` | `tool` (string), `detail` (string), `narration` (string) | Tool invocation started. `tool` is the tool function name (e.g., `"query_documents"`, `"search_file"`). `detail` is a human-readable description of the operation. `narration` is what the call does in plain words (`"Searching your documents"`). An MCP tool adds `mcp_server` (its `mcp_servers.json` key), `mcp_server_label` (the connector's name, e.g. `"Git"`) and `mcp_tool` (the server's own tool name, e.g. `"git_log"`). |
     | `tool_args` | `tool` (string), `args` (object), `detail` (string), `narration` (string) | Tool arguments. Every call the agent loop makes sends one after its `tool_start` and before the tool runs; a `tool_start` from outside the loop, such as document indexing or a shell command's progress line, may come without one. `args` is the raw arguments dict passed to the tool, `{}` for a tool called with no arguments. `detail` is a formatted human-readable summary of the arguments, one `key: value` per line when there are more than two or a value holds a list; for a call with no arguments it repeats the `tool_start` `detail`. `narration` repeats the call's plain line with its main argument (`"Searching your documents: database init"`). |
+    | `draft` | `tool` (string), `text` (string), `target` (string, optional) | A tool call's text so far, while the model is still writing the call. Each event carries the whole text written up to then, at most four a second. `target` is the absolute path of the file the text is for, sent by `write_file` and `write_markdown_file` once the path argument is complete; the document pane shows the text under that file until the tool's `tool_result` arrives. Only models that make native tool calls through Lemonade send drafts. The native agent (`gaiacpp`) sends them for its `file_write`, which arrives here as `write_file`. |
     | `tool_end` | `success` (boolean) | Tool invocation completed. |
     | `tool_result` | `title` (string or null), `summary` (string), `success` (boolean), `status` (string, optional), `result_data` (object or null), `command_output` (object or null), `file_path` / `image_path` (string, optional) | Tool result with structured data. `summary` is a human-readable result. `status` is the tool's own outcome word when its result had one (`"skipped"` when a private chat saved nothing to memory). `result_data` contains typed results (see below). `command_output` contains shell command output (see below). `file_path` and `image_path` are the resolved path a tool wrote, when its result names one. An MCP tool that returned text adds `mcp_output` (`{text, truncated}`, the text capped at 16,000 characters), and `summary` is then its first line. |
     | `policy_alert` | `tool` (string), `decision` (`"BLOCK"`), `reason` (string), `rule_ids` (string[]), `policy_version` (string), `receipt_id` (string, optional) | Governance policy blocked a tool before execution. No user action is required; use this to show a visible policy refusal instead of treating the denial as a generic tool failure. |
@@ -1792,6 +1793,86 @@ agent at once, so they take effect on its next step.
     show in their folder. `created_at` is UTC. Built from each answer's turn
     summary (`turn_summary.outputs`) and the undo snapshots, so it survives a
     restart.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts">
+    The documents this chat wrote that the document pane can show: `.md`,
+    `.markdown`, `.mdx` and `.txt` files from the chat's outputs that are still
+    on disk, newest first.
+
+    ```json
+    {
+      "session_id": "...",
+      "items": [
+        {"path": "C:\\work\\plan.md", "name": "plan.md", "kind": "markdown",
+         "message_id": 47, "change": "created", "created_at": "2026-10-16 20:01:12"}
+      ]
+    }
+    ```
+
+    `kind` is `markdown` or `text`. `message_id` is null while the turn that is
+    writing the file is still running. Only a path in this list is served by the
+    two routes below; any other path is a **404** with `detail.status`
+    `not_in_chat`.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/content">
+    One of the chat's documents in full. Query: `path`.
+
+    ```json
+    {"path": "C:\\work\\plan.md", "name": "plan.md", "kind": "markdown",
+     "content": "# Plan\n...", "version": "9f2c…", "size": 412,
+     "modified": 1760644872.4, "read_only_reason": null}
+    ```
+
+    `content` uses LF line endings whatever the file uses. `version` is the
+    SHA-256 of the file's bytes; a save sends it back. `read_only_reason` is
+    `encoding` (not UTF-8) or `hard_link` when the file may be read but not
+    saved here.
+
+    Refusals carry `detail.status`: `not_in_chat` or `gone` (**404**),
+    `symlink` (**400**), `protected` or `outside` (**403**), `too_large`
+    (**413**, over 1 MB) and `not_text` (**415**).
+  </Accordion>
+
+  <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">
+    Save the user's edit of one of the chat's documents. Only from the PC
+    running GAIA.
+
+    **Request:**
+    ```json
+    {"path": "C:\\work\\plan.md", "content": "# Plan\n...", "base_version": "9f2c…"}
+    ```
+
+    **Response:** `{"path", "version", "size", "modified"}`.
+
+    The file is replaced in one step and keeps its line endings, byte-order
+    mark and permissions. **409** with `detail.status` `conflict` when the file
+    is no longer `base_version`; `detail.version` is its version now, so the
+    client can merge or show both and save again against it.
+
+    A save is accepted while a turn is running in the chat: the agent re-reads
+    a file that changed since it last read it, so both edit one document. Such
+    a save is recorded beside the chat's undo history, and undoing that turn
+    then answers **409** `conflict` ("you edited it while GAIA was working")
+    until it is sent with `force`.
+
+    **422** `read_only_encoding` / `read_only_hard_link`, **423** `locked`
+    (another app holds the file), and the read refusals above.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/events">
+    Server-sent events for one document. Query: `path`. The first event is the
+    file's state now, so a reconnect re-syncs; another follows each time the
+    file changes, whoever changed it.
+
+    ```
+    data: {"type": "changed", "version": "9f2c…", "size": 412}
+    data: {"type": "deleted"}
+    data: {"type": "error", "status": "too_large"}
+    ```
+
+    The stream ends after an `error`. A keepalive comment is sent every 30 s.
   </Accordion>
 
   <Accordion title="GET /api/sessions/{session_id}/capabilities">

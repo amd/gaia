@@ -185,6 +185,11 @@ public:
         emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
               {"message", "Reasoning - " + std::to_string(words) + (words == 1 ? " word so far" : " words so far")}});
     }
+    void printToolDraft(const std::string& tool, const std::string& text, const std::string& target) override {
+        json ev = {{"type", "draft"}, {"tool", tool}, {"text", text}};
+        if (!target.empty()) ev["target"] = target;
+        emit(ev);
+    }
     void startProgress(const std::string&) override {}
     void stopProgress() override {}
     void printFinalAnswer(const std::string&, const UsageStats&) override {}

@@ -56,6 +56,8 @@ export interface StreamEvent {
     agent_program?: string;
     /** On `followup_taken`: the message the running turn took. */
     text?: string;
+    /** On `draft`: the file the text is for, when the tool names one. */
+    target?: string;
     /** On `followup_returned`: messages the turn ended without taking. */
     texts?: string[];
     // Agent-specific fields

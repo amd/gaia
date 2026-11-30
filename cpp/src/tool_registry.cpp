@@ -15,6 +15,19 @@ void ToolRegistry::registerTool(ToolInfo info) {
     if (tools_.count(info.name)) {
         throw std::runtime_error("Tool already registered: " + info.name);
     }
+    if (!info.draftArgument.empty()) {
+        const bool isText = std::any_of(info.parameters.begin(), info.parameters.end(), [&](const ToolParameter& p) {
+            return p.name == info.draftArgument && p.type == ToolParamType::STRING;
+        });
+        if (!isText) {
+            throw std::runtime_error("Tool '" + info.name + "' sets draftArgument '" + info.draftArgument +
+                                     "', which is not one of its string parameters. Name a string parameter "
+                                     "or leave draftArgument empty.");
+        }
+    } else if (info.draftTarget) {
+        throw std::runtime_error("Tool '" + info.name + "' sets draftTarget without draftArgument: the target "
+                                 "names the file a draft is for. Set draftArgument too.");
+    }
     std::string name = info.name;
     tools_.emplace(std::move(name), std::move(info));
 }

@@ -402,13 +402,16 @@ def _dispatch_one(
         handler._emit(status)
 
     elif etype == "draft":
-        handler._emit(
-            {
-                "type": "draft",
-                "tool": str(event.get("tool", "")),
-                "text": str(event.get("text", "")),
-            }
-        )
+        # gaiacpp drafts under its own tool name; the UI knows the flagship's.
+        shown_tool, _ = as_flagship_call(str(event.get("tool", "")), None)
+        draft = {
+            "type": "draft",
+            "tool": shown_tool,
+            "text": str(event.get("text", "")),
+        }
+        if event.get("target"):
+            draft["target"] = str(event["target"])
+        handler._emit(draft)
 
     elif etype == "token":
         delta = event.get("delta", "")
