@@ -683,7 +683,7 @@ def with_chat_model(profile: str, model_ids, resolve_chat) -> list:
     if profile == "sd":
         return ids
     if profile == "npu":
-        # The pick replaces the floor model; GAIA reads no images on the NPU.
+        # The pick replaces the floor model; no second model loads beside the NPU.
         chat = resolve_chat().model_id
         ids = [m for m in ids if not _model_ids_match(m, NPU_DEFAULT_MODEL_NAME)]
         return [chat, *(m for m in ids if not _model_ids_match(m, chat))]
@@ -3383,7 +3383,8 @@ class InitCommand:
         return roles[0]
 
     def _vision_test_model(self, client) -> Optional[str]:
-        """The model setup leaves reading images; None on a cloud or NPU chat setup."""
+        """The model setup leaves reading images; None on a cloud chat setup, or on
+        an NPU chat model that reads no images."""
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, runs_on_npu
 
@@ -3391,7 +3392,7 @@ class InitCommand:
             return None
         chat = self._chat_model(client)
         if runs_on_npu(chat):
-            return None
+            return chat if model_choice.reads_images(chat) else None
         chosen = GaiaConfig.load().vision_model
         if chosen:
             return chosen
