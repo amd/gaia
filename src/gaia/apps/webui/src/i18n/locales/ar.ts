@@ -1913,7 +1913,6 @@ const messages: Messages = {
     'settings.developer.tierFullWarning': "لم تجتز النماذج الصغيرة اختبارات GAIA مع هذه الأدوات الإضافية، فتوقّع أخطاء.",
     'settings.developer.tierNeedsMode': "فعّل وضع المطوّر لفرض مجموعة أدوات. ما دام معطّلًا، يحصل كل نموذج محادثة على مجموعته الخاصة.",
     'settings.developer.coderClaudeGone': "تم اختيار Claude Code لكنه غير مثبّت على هذا الكمبيوتر، لذا لا يمكن بدء أي إصلاح. ثبّته أو اختر GAIA.",
-    'settings.developer.tierNative': "«سريع وخفيف» لا يقرأ هذا الإعداد. عيّن GAIA_FEATURE_TIER قبل تشغيل GAIA لفرض مجموعة أدوات له.",
     'settings.developer.tierLocked': "يتحكم فيه GAIA_FEATURE_TIER — أزل متغير البيئة هذا لتغييره هنا.",
     'settings.developer.coderTitle': "من ينفّذ الإصلاحات",
     'settings.developer.coderGaia': "GAIA",

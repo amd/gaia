@@ -334,17 +334,20 @@ protected:
         return {{"LEMONADE_BASE_URL", std::nullopt}, {"GAIA_MODEL_ID", std::nullopt}};
     }
 
-    void spawn(const testsupport::EnvOverrides& env) {
+    void spawn(const testsupport::EnvOverrides& env, const std::vector<std::string>& extraArgs = {}) {
+        std::vector<std::string> argv = {GAIACPP_BIN, "--host", "127.0.0.1", "--port", "0"};
+        argv.insert(argv.end(), extraArgs.begin(), extraArgs.end());
         child_ = std::make_unique<testsupport::ChildProcess>(
-            std::vector<std::string>{GAIACPP_BIN, "--host", "127.0.0.1", "--port", "0"}, env, root_.string(),
+            argv, env, root_.string(),
             (root_ / "sidecar.stdout").string(), (root_ / "sidecar.stderr").string());
     }
 
     /// Start the sidecar as the daemon does and wait until it answers /health.
-    void startSidecar(const testsupport::EnvOverrides& extra = {}, const std::string& modelUrl = "") {
+    void startSidecar(const testsupport::EnvOverrides& extra = {}, const std::string& modelUrl = "",
+                      const std::vector<std::string>& extraArgs = {}) {
         auto env = baseEnv(modelUrl.empty() ? mock().baseUrl() : modelUrl);
         for (const auto& [k, v] : extra) env[k] = v;
-        ASSERT_NO_THROW(spawn(env));
+        ASSERT_NO_THROW(spawn(env, extraArgs));
         // Port 0: the sidecar picks a free port and names it on its ready line.
         // Up to the line end, so a port caught mid-write is not read short.
         static const std::regex ready(R"(sidecar \(api [0-9.]+\) on http://127\.0\.0\.1:([0-9]+)\r?\n)");
@@ -3239,6 +3242,49 @@ TEST_F(GaiacppSidecar, CancelClearsPendingFollowupsAndRejectsNewFollowups) {
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
     EXPECT_EQ(t.events().back()["answer"], "");
     EXPECT_EQ(mock().requestCount(), 1) << "cancelled turn must not drain pending follow-up into a second LLM call";
+}
+
+TEST_F(GaiacppSidecar, FeatureTierFlagWithholdsCompactTools) {
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--feature-tier", "compact"}));
+    Turn t(port_, queryBody("run-tier-flag", "hi", {{"session_id", "chat-tier-flag"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_GE(mock().requestCount(), 1);
+    const std::string prompt =
+        json::parse(mock().receivedBodies().back())["messages"][0]["content"].get<std::string>();
+    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
+    ASSERT_NE(toolsPos, std::string::npos);
+    EXPECT_EQ(prompt.find("env_inspect", toolsPos), std::string::npos);
+    EXPECT_EQ(prompt.find("index_codebase", toolsPos), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, FeatureTierEnvWithholdsCompactTools) {
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_FEATURE_TIER", std::string("compact")}}));
+    Turn t(port_, queryBody("run-tier-env", "hi", {{"session_id", "chat-tier-env"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_GE(mock().requestCount(), 1);
+    const std::string prompt =
+        json::parse(mock().receivedBodies().back())["messages"][0]["content"].get<std::string>();
+    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
+    ASSERT_NE(toolsPos, std::string::npos);
+    EXPECT_EQ(prompt.find("env_inspect", toolsPos), std::string::npos);
+    EXPECT_EQ(prompt.find("index_codebase", toolsPos), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}, "", {"--feature-tier", "full"}));
+    Turn t(port_, queryBody("run-tier-full", "hi", {{"session_id", "chat-tier-full"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_GE(mock().requestCount(), 1);
+    const std::string prompt =
+        json::parse(mock().receivedBodies().back())["messages"][0]["content"].get<std::string>();
+    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
+    ASSERT_NE(toolsPos, std::string::npos);
+    EXPECT_NE(prompt.find("env_inspect", toolsPos), std::string::npos);
+    EXPECT_NE(prompt.find("index_codebase", toolsPos), std::string::npos);
 }
 
 }  // namespace

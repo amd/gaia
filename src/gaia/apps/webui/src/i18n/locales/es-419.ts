@@ -1870,7 +1870,6 @@ const messages: Messages = {
     'settings.developer.tierFullWarning': 'Los modelos pequeños no pasaron las pruebas de GAIA con estas herramientas extra, así que espera errores.',
     'settings.developer.tierNeedsMode': 'Activa el modo desarrollador para forzar un conjunto de herramientas. Mientras esté desactivado, cada modelo de chat recibe el suyo.',
     'settings.developer.coderClaudeGone': 'Claude Code está elegido, pero no está instalado en esta PC, así que no se puede iniciar una corrección. Instálalo o elige GAIA.',
-    'settings.developer.tierNative': 'Rápido y ligero no lee esta configuración. Define GAIA_FEATURE_TIER antes de iniciar GAIA para forzarle un conjunto de herramientas.',
     'settings.developer.tierLocked': 'Controlado por GAIA_FEATURE_TIER: quita esa variable de entorno para cambiarlo aquí.',
     'settings.developer.coderTitle': 'Las correcciones las hace',
     'settings.developer.coderGaia': 'GAIA',
