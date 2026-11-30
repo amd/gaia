@@ -111,6 +111,25 @@ TEST(TurnRecorder, AnEditedFileIsKeptAsItWasAndAsTheTurnLeftIt) {
     EXPECT_FALSE(fs::exists(fs::u8path(turn.directory()) / "manifest.json.tmp"));
 }
 
+TEST(TurnRecorder, BothCopiesOfAReadOnlyFileCanBeRemovedWhenTheRecordIsPruned) {
+    TempDir tmp;
+    put(tmp.work("locked.txt"), "before\n");
+    TurnRecorder turn("chat-ro", "20261130120000-0a1b2c3d", tmp.root());
+    turn.beforeChange(tmp.work("locked.txt").u8string(), "edit_file");
+    put(tmp.work("locked.txt"), "after\n");
+    // The turn leaves the file read-only; on Windows a read-only copy can't be deleted.
+    fs::permissions(tmp.work("locked.txt"), fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+                    fs::perm_options::remove);
+    turn.finish();
+    const json m = manifestOf(turn);
+    const fs::path blobs = fs::u8path(turn.directory()) / "blobs";
+    for (const char* name : {"0000.before", "0000.after"}) {
+        ASSERT_TRUE(fs::exists(blobs / name)) << name << " in " << m.dump();
+        EXPECT_NE(fs::status(blobs / name).permissions() & fs::perms::owner_write, fs::perms::none) << name;
+    }
+    fs::permissions(tmp.work("locked.txt"), fs::perms::owner_write, fs::perm_options::add);
+}
+
 TEST(TurnRecorder, ACreatedFileNamesTheFoldersItMadeAndADeletedOneIsMarkedGone) {
     TempDir tmp;
     put(tmp.work("old.txt"), "to be deleted");

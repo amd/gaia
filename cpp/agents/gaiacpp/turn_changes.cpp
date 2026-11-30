@@ -224,6 +224,9 @@ void TurnRecorder::finish() {
                 const std::string name = blobName(position, "after");
                 fs::copy_file(target, blobs / name, fs::copy_options::overwrite_existing, ec);
                 if (ec) throw std::runtime_error("can't copy " + target.u8string() + ": " + ec.message());
+                // A copy of a read-only file must still be removable when the record is pruned.
+                fs::permissions(blobs / name, fs::perms::owner_write, fs::perm_options::add, ec);
+                if (ec) throw std::runtime_error("can't make the copy of " + target.u8string() + " removable: " + ec.message());
                 blob = name;
                 hashed = blobs / name;
             }

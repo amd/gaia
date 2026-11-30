@@ -28,10 +28,7 @@ const OPTIONS: Option[] = [
 /** What changes for the user on gaiacpp, each checked against the sidecar (docs/cpp/gaia-agent.mdx). */
 const DIFFERENCES: MessageKey[] = [
     'setup.agent.diff.memory',
-    'setup.agent.diff.undo',
     'setup.agent.diff.search',
-    'setup.agent.diff.media',
-    'setup.agent.diff.context',
 ];
 
 /** Why gaiacpp can't be downloaded, in the UI's words rather than the server's English. */

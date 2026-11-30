@@ -654,7 +654,9 @@ private:
 
     // Park the agent thread until the UI decides.
     ToolConfirmResult confirm(Session& s, const std::string& tool, const json& args) {
-        if (s.bypass.load()) return ToolConfirmResult::ALLOW_ONCE;
+        // Full access approves everything except a change on the model's guess after a question
+        // nobody answered: then a person decides, as everywhere else.
+        if (s.bypass.load() && !(s.agent && s.agent->hasUnansweredQuestion())) return ToolConfirmResult::ALLOW_ONCE;
         std::shared_ptr<Run> run;
         {
             std::lock_guard<std::mutex> lock(s.currentMu);

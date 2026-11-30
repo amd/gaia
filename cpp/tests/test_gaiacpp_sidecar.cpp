@@ -2127,6 +2127,35 @@ TEST_F(GaiacppSidecar, FullAccessOpensAnOutsidePathWithoutAsking) {
     EXPECT_NE(events[result]["data"].dump().find("outside secret 4471"), std::string::npos) << events[result].dump();
 }
 
+// Full access approves everything but a change made on the model's guess after a question
+// nobody answered: then a person is asked, as without Full access.
+TEST_F(GaiacppSidecar, FullAccessStillAsksAfterAQuestionNobodyAnswered) {
+    const fs::path guessed = work_ / "guessed.txt";
+    mock().pushResponse(answerReply("Hello."));
+    mock().pushResponse(toolReply("request_user_input",
+                                  {{"message", "Overwrite the report?"}, {"timeout_seconds", 10}}));
+    mock().pushResponse(toolReply("file_write", writeArgs(guessed, "overwritten")));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json chat = {{"session_id", "chat-guess"}, {"allowed_paths", json::array({work_.string()})}};
+    {
+        Turn t(port_, queryBody("run-guess-1", "hello", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    auto bypass = send("POST", "/v1/gaia/sessions/chat-guess/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(bypass);
+    ASSERT_EQ(bypass->status, 200) << bypass->body;
+
+    Turn t(port_, queryBody("run-guess-2", "update the report", chat));
+    ASSERT_TRUE(t.waitType("needs_confirmation", seconds(40)))
+        << "the write rode on an answer nobody gave: " << t.describe();
+    EXPECT_FALSE(fs::exists(guessed));
+    auto cancel = send("POST", "/v1/gaia/query/run-guess-2/cancel", bearer());
+    ASSERT_TRUE(cancel);
+    ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+    EXPECT_FALSE(fs::exists(guessed));
+}
+
 TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
     const json fetch = {{"url", "https://example.com/"}};
     mock().pushResponse(toolReply("web_fetch", fetch));
