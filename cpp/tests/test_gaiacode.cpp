@@ -586,6 +586,22 @@ TEST(GaiacodeEvents, ALintRunChangesNothingButAFormatterDoes) {
     EXPECT_EQ(repo.agent->events().back(), kEdit) << "a formatter that rewrote a file is";
 }
 
+// A `git stash && tests; git stash pop` cut off midway left the fix stashed, and nothing said so.
+TEST(GaiacodeEvents, ACommandStoppedAfterItChangedFilesSaysSo) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for sleep";
+    MeasuredRepo repo("gaiacode-measured-midway");
+    const json cut = repo.run(
+        "bash_execute",
+        {{"command", "printf 'x = 2\\n' > calc.py; sleep 20; git checkout -- calc.py"}, {"timeout_ms", 5000}});
+    ASSERT_TRUE(cut.value("timed_out", false)) << cut.dump();
+    EXPECT_NE(cut.value("note", "").find("stopped partway"), std::string::npos) << cut.dump();
+    EXPECT_EQ(repo.agent->events().back(), kEdit);
+    // Stopped before it changed anything: nothing to check.
+    const json idle = repo.run("bash_execute", {{"command", "sleep 20"}, {"timeout_ms", 5000}});
+    ASSERT_TRUE(idle.value("timed_out", false)) << idle.dump();
+    EXPECT_EQ(idle.value("note", "").find("stopped partway"), std::string::npos) << idle.dump();
+}
+
 TEST(GaiacodeEvents, WhatATestRunWritesItselfIsNoEditAfterIt) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the commands below";
     MeasuredRepo repo("gaiacode-measured-cache");
