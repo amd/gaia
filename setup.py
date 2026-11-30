@@ -273,7 +273,6 @@ setup(
             "pylint",
             "isort",
             "flake8",
-            "autoflake",
             "mypy",
             "bandit",
             # CVSS 4.0 scoring for the security-audit workflow (util/cvss4.py,
@@ -293,7 +292,6 @@ setup(
             "tiktoken>=0.7.0,<1.0.0",
         ],
         "eval": [
-            "bs4",
             "numpy>=2.0,<2.3.0",
             "pypdf>=6.21.0",
             "reportlab",
@@ -345,7 +343,6 @@ setup(
             "pylint",
             "isort",
             "flake8",
-            "autoflake",
             "mypy",
             "bandit",
         ],

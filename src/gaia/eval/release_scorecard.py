@@ -324,7 +324,7 @@ matter alone — no eval-harness access needed.
             "\n## Performance\n\n"
             "_Measured on the run environment above (model / hardware / gaia_commit / "
             "corpus size); the perf gate is report-only, so these are observed values, "
-            "not pass/fail bars (see `tests/fixtures/email/perf_gate_thresholds.json`)._\n\n"
+            "not pass/fail bars (see `tests/fixtures/gaia/perf_gate_thresholds.json`)._\n\n"
             f"| Metric | Value |\n|--------|-------|\n{perf_rows}\n"
         )
 

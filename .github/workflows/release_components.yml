@@ -399,7 +399,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # The exact bytes the tui workflow produced and the installers wrap.
       # Rebuilding here would publish a binary the installers do not contain.
@@ -512,7 +512,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - uses: actions/download-artifact@v8
         if: needs.tui.outputs.installers_ok == 'true'

@@ -458,7 +458,7 @@ The fixer prioritizes repairs in this order:
 # Save current run as the new baseline
 gaia eval agent --save-baseline
 
-# Compare latest run against saved baseline (auto-detects eval/results/baseline.json)
+# Compare latest run against the baseline you saved (eval/results/baseline.json; fails if none)
 gaia eval agent --compare eval/results/eval-20261021-141300/scorecard.json
 
 # Explicit two-file comparison
@@ -571,7 +571,7 @@ After a run, results are written to `eval/results/<run_id>/`:
 | `traces/<scenario_id>.json` | Full per-scenario trace (turns, dimension scores, reasoning) |
 | `mcp-config.resolved.json` | The MCP config each `claude -p` subprocess ran with. `eval/mcp-config.json` is a template; its `python` is rewritten to the interpreter running the eval |
 | `fix_log.json` | Written by `--fix` mode: list of files changed and rationale per fix |
-| `eval/results/baseline.json` | Saved baseline (written by `--save-baseline`) |
+| `eval/results/baseline.json` | Saved baseline (written by `--save-baseline`; local, git-ignored) |
 
 ### Sample `summary.md` Output
 
