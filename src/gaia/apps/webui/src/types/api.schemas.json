@@ -5339,7 +5339,8 @@
           {
             "enum": [
               "gaiapy",
-              "gaiacpp"
+              "gaiacpp",
+              "gaiacode"
             ],
             "type": "string"
           },

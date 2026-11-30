@@ -668,7 +668,7 @@ def _older_copy_on_path(tmp_path, monkeypatch, printed="0.26.0-rc.8"):
     monkeypatch.setattr(
         fetch,
         "native_flagship_stamp",
-        lambda path: printed if path == old else "0.26.1",
+        lambda path, name="gaiacpp": printed if path == old else "0.26.1",
     )
     return old
 

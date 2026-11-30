@@ -1,9 +1,9 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The two programs that can be the GAIA agent: what each weighs, and getting gaiacpp.
+"""The programs that can be the GAIA agent: what each weighs, and getting gaiacpp.
 
-``GET /api/agent-programs`` lists gaiapy and gaiacpp with whether each is on
-this PC and its download size. ``POST /api/agent-programs/gaiacpp/download``
+``GET /api/agent-programs`` lists gaiapy, gaiacpp and gaiacode with whether each
+is on this PC and its download size. ``POST /api/agent-programs/gaiacpp/download``
 starts the verified download in the background; ``GET`` on the same path
 reports its bytes so the UI can draw a progress bar. Choosing the agent itself
 stays ``PUT /api/settings``.
@@ -47,6 +47,12 @@ _UNREACHABLE = (
 _UNVERIFIABLE = (
     "this GAIA release's gaiacpp can't be verified, so GAIA won't install it. "
     "Use the Python agent, or update GAIA."
+)
+#: gaiacode has no release build yet, so there is nothing to download.
+CODING_HARNESS = "gaiacode"
+_NO_CODING_RELEASE = (
+    "this GAIA release has no gaiacode to download yet. Use another agent "
+    "program, or update GAIA."
 )
 _job: Dict[str, Any] = {
     "state": "idle",
@@ -138,15 +144,17 @@ def chosen_agent_problem() -> Optional[Dict[str, str]]:
     except HarnessUnavailableError as e:
         return {"code": HARNESS_UNAVAILABLE, "detail": str(e)}
     if chosen in fetch.NATIVE_HARNESS_PATH_ENV and chosen != fetch.NATIVE_FLAGSHIP:
-        # No release ships it, so there is nothing to download: only a build of your own runs.
+        # No release ships it, so there is nothing to download yet.
         if fetch.native_flagship(chosen) is not None:
             return None
         looked = ", ".join(str(p) for p in fetch.native_flagship_candidates(chosen))
+        logger.warning("agent programs: %s is chosen but not in %s", chosen, looked)
         return {
             "code": HARNESS_UNAVAILABLE,
             "detail": (
-                f"{chosen} is chosen as the agent but it is not on this PC (looked in: "
-                f"{looked}). Point {fetch.NATIVE_HARNESS_PATH_ENV[chosen]} at a build of it."
+                f"{chosen} is chosen as the agent but it is not on this PC, and this "
+                "GAIA release has none to download yet. Choose another agent "
+                "program in Settings › Agent & model."
             ),
         }
     if chosen != fetch.NATIVE_FLAGSHIP:
@@ -184,6 +192,28 @@ def _installed_version(binary) -> Optional[str]:
     except (SidecarError, OSError) as e:
         logger.warning("agent programs: no version for %s: %s", binary, e)
         return None
+
+
+def _coding_program() -> Dict[str, Any]:
+    """gaiacode's row: on this PC or not; no release ships it yet."""
+    binary = fetch.native_flagship(CODING_HARNESS)
+    version = None
+    if binary is not None:
+        try:
+            version = fetch.native_flagship_version(binary, CODING_HARNESS)
+        except SidecarError as e:
+            logger.warning("agent programs: no version for %s: %s", binary, e)
+    return {
+        "id": CODING_HARNESS,
+        "installed": binary is not None,
+        "size_bytes": binary.stat().st_size if binary is not None else None,
+        "can_download": False,
+        "update_available": False,
+        "unavailable_reason": None if binary is not None else _NO_CODING_RELEASE,
+        "unavailable_code": None if binary is not None else KIND_NO_RELEASE,
+        "version": version,
+        "release_version": None,
+    }
 
 
 def _job_view() -> Dict[str, Any]:
@@ -246,6 +276,7 @@ def _listing() -> Dict[str, Any]:
                 ),
                 "release_version": gaiacpp_fetch.release_version(),
             },
+            _coding_program(),
         ],
         "download": _job_view(),
     }

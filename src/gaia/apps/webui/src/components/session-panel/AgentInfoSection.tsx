@@ -27,6 +27,7 @@ const NAMED_CATEGORIES: Record<string, MessageKey> = {
 const PROGRAM_NAMES: Record<NonNullable<AgentCapabilities['program']>, MessageKey> = {
     gaiapy: 'setup.agent.gaiapy',
     gaiacpp: 'setup.agent.gaiacpp',
+    gaiacode: 'setup.agent.gaiacode',
 };
 
 /** A category's heading: a mixin name (`file_io`) reads as `file io`. */
@@ -108,7 +109,7 @@ function ToolList({ sessionId, busy }: AgentInfoSectionProps) {
     const programLine = program && PROGRAM_NAMES[program] && (
         <p className="sp-meta sp-agent-program">
             {t('tools.program', { name: t(PROGRAM_NAMES[program]), id: program })}
-            {program === 'gaiacpp' && <> <span className="setup-choice-tag">{t('setup.agent.beta')}</span></>}
+            {(program === 'gaiacpp' || program === 'gaiacode') && <> <span className="setup-choice-tag">{t('setup.agent.beta')}</span></>}
         </p>
     );
     if (tools.length === 0) return <>{programLine}<p className="sp-meta">{t('tools.empty')}</p></>;

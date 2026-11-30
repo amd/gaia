@@ -303,7 +303,48 @@ def test_a_missing_gaiacode_names_its_variable_and_never_runs_python(
 
     problem = chosen_agent_problem()
     assert problem is not None and problem["code"] == HARNESS_UNAVAILABLE, problem
-    assert "GAIA_GAIACODE_PATH" in problem["detail"], "Settings says what is missing"
+    # The app's own words: what is missing and what to do in the app, never a variable to set.
+    assert "none to download" in problem["detail"] and "Settings" in problem["detail"]
+    assert "GAIA_GAIACODE_PATH" not in problem["detail"]
+
+
+def test_the_program_list_has_a_row_for_gaiacode(monkeypatch, tmp_path):
+    from gaia.ui.routers import agent_programs
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_GAIACODE_PATH", raising=False)
+    row = agent_programs._coding_program()
+    assert row["id"] == "gaiacode" and row["installed"] is False
+    assert row["can_download"] is False and row["unavailable_code"] == "no_release"
+    assert "no gaiacode to download" in row["unavailable_reason"]
+
+    build = tmp_path / "bin" / fetch.native_flagship_executable_name("gaiacode")
+    build.parent.mkdir()
+    build.write_bytes(b"x" * 10)
+    if sys.platform != "win32":
+        build.chmod(0o755)
+    monkeypatch.setattr(
+        fetch, "native_flagship_version", lambda binary, name="gaiacpp": "0.1.0"
+    )
+    row = agent_programs._coding_program()
+    assert row["installed"] is True and row["size_bytes"] == 10
+    assert row["version"] == "0.1.0" and row["unavailable_reason"] is None
+
+
+def test_choosing_a_gaiacode_that_is_not_here_is_refused_in_the_apps_words(
+    monkeypatch, tmp_path
+):
+    from fastapi import HTTPException
+
+    from gaia.ui.routers import system
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_GAIACODE_PATH", raising=False)
+    with pytest.raises(HTTPException) as e:
+        system._set_flagship_agent("gaiacode")
+    assert e.value.status_code == 422
+    assert e.value.detail["status"] == "agent_program_not_installed"
+    assert fetch.saved_flagship() != "gaiacode", "nothing was saved"
 
 
 def test_each_native_harness_looks_for_its_own_program(monkeypatch, tmp_path):

@@ -574,7 +574,7 @@ export interface ModelStatus {
 }
 
 /** The Python agent (every tool, the default) or the native C++ one (fast, fewer tools). */
-export type FlagshipAgent = 'gaiapy' | 'gaiacpp';
+export type FlagshipAgent = 'gaiapy' | 'gaiacpp' | 'gaiacode';
 
 /** A download of gaiacpp, polled while `state` is downloading. */
 export interface AgentDownload {

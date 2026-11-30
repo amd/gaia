@@ -60,7 +60,7 @@ describe('ModelSettings agent', () => {
         mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
         render(<ModelSettings />);
         const card = await screen.findByRole('region', { name: 'Agent' });
-        fireEvent.click(await within(card).findByRole('button', { name: 'Compare the two' }));
+        fireEvent.click(await within(card).findByRole('button', { name: 'Compare them' }));
         expect(within(card).getByText('A switch applies from the next message in every chat.')).toBeVisible();
         fireEvent.click(await within(card).findByRole('radio', { name: /gaiacpp/ }));
         expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
