@@ -28,6 +28,7 @@ RELEASE_ENTRY_POINTS = (
 )
 COND = "!(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')"
 LOCAL_CALL = re.compile(r"^\./\.github/workflows/(?P<name>[\w.-]+\.ya?ml)$")
+LOCAL_ACTION = re.compile(r"^\./(?P<path>\.github/actions/[\w.-]+)$")
 
 
 def load(name: str) -> dict:
@@ -48,25 +49,35 @@ def reachable() -> list[str]:
     return sorted(seen)
 
 
-def cache_sites(name: str):
-    """(job, step, where the cache switch lives) for every cache a step can restore."""
+def _steps(name: str):
+    """(where, step) for every step a workflow runs, local composite actions included."""
     for job_id, job in (load(name).get("jobs") or {}).items():
-        for step in job.get("steps") or []:
-            uses = step.get("uses", "")
-            inputs = step.get("with") or {}
-            label = f"{name}:{job_id}:{step.get('name', uses)}"
-            if uses.startswith("actions/cache@") or uses.startswith(
-                "actions/cache/restore@"
-            ):
-                yield label, str(step.get("if", ""))
-            elif uses.startswith("actions/setup-go@"):
-                # setup-go caches by default, so the switch must be present.
-                yield label, str(inputs.get("cache", ""))
-            elif uses.startswith(("actions/setup-node@", "actions/setup-python@")):
-                if "cache" in inputs:
-                    yield label, str(inputs["cache"])
-            elif uses.startswith("astral-sh/setup-uv@") and "enable-cache" in inputs:
-                yield label, str(inputs["enable-cache"])
+        todo = [(f"{name}:{job_id}", step) for step in job.get("steps") or []]
+        while todo:
+            where, step = todo.pop(0)
+            yield where, step
+            m = LOCAL_ACTION.match(step.get("uses", ""))
+            if m:
+                action = ROOT / m["path"] / "action.yml"
+                runs = yaml.safe_load(action.read_text(encoding="utf-8"))["runs"]
+                todo += [(f"{where}>{m['path']}", s) for s in runs.get("steps") or []]
+
+
+def cache_sites(name: str):
+    """(step, where the cache switch lives) for every cache a step can restore."""
+    for where, step in _steps(name):
+        uses = step.get("uses", "")
+        inputs = step.get("with") or {}
+        label = f"{where}:{step.get('name', uses)}"
+        if uses.startswith(("actions/cache@", "actions/cache/restore@")):
+            yield label, str(step.get("if", ""))
+        elif uses.startswith(("actions/setup-go@", "astral-sh/setup-uv@")):
+            # setup-go and setup-uv cache by default, so the switch must be present.
+            key = "cache" if "setup-go" in uses else "enable-cache"
+            yield label, str(inputs.get(key, ""))
+        elif uses.startswith(("actions/setup-node@", "actions/setup-python@")):
+            if "cache" in inputs:
+                yield label, str(inputs["cache"])
 
 
 def test_the_walk_reaches_the_installer_and_tui_builds():
@@ -85,7 +96,8 @@ def test_the_check_sees_an_ungated_cache(tmp_path, monkeypatch):
     (tmp_path / "publish.yml").write_text(
         "on: push\njobs:\n  b:\n    runs-on: x\n    steps:\n"
         "      - uses: actions/setup-node@v7\n        with:\n          cache: npm\n"
-        "      - uses: actions/setup-go@v7\n",
+        "      - uses: actions/setup-go@v7\n"
+        "      - uses: astral-sh/setup-uv@v7\n",
         encoding="utf-8",
     )
     (tmp_path / "release_components.yml").write_text(
@@ -93,5 +105,5 @@ def test_the_check_sees_an_ungated_cache(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(sys.modules[__name__], "WORKFLOWS", tmp_path)
     sites = list(cache_sites("publish.yml"))
-    assert len(sites) == 2
+    assert len(sites) == 3
     assert not any(COND in switch for _, switch in sites)
