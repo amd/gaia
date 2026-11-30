@@ -848,6 +848,48 @@ TEST(GaiacppCodeHelper, APassingRunInOneFolderDoesNotBackAClaimAboutAnother) {
     EXPECT_TRUE(has(r.value("result", ""), "couldn't confirm")) << r.value("result", "");
 }
 
+// A suite with hundreds of failures makes a long record; it must still speak against a later
+// claim, and a narrower passing rerun must not hide it.
+TEST(GaiacppCodeHelper, ALongFailingRunStillCountsAgainstTheClaim) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the stand-in test runner";
+    Folder w;
+    // With an argument: one test, passing. Without: four hundred named failures.
+    std::ofstream(w.path / "pytest", std::ios::binary)
+        << "#!/bin/sh\nif [ -n \"$1\" ]; then echo '1 passed in 0.01s'; exit 0; fi\n"
+           "i=0; while [ $i -lt 400 ]; do echo \"FAILED tests/test_module_with_a_long_name.py::test_case_number_$i\"; "
+           "i=$((i+1)); done\necho '400 failed in 1.00s'\nexit 1\n";
+    fs::permissions(w.path / "pytest", fs::perms::owner_all, fs::perm_options::add);
+    RoutedServer server([&](const json& req) {
+        const std::string t = text(req);
+        if (isCoder(req)) {
+            if (!has(t, "call_file_write")) {
+                return RoutedServer::Reply{call("file_write", {{"path", w.str("x.py")}, {"content", "x = 1\n"}})};
+            }
+            if (!has(t, "400 failed")) return RoutedServer::Reply{call("run_checks", {{"command", "./pytest"}})};
+            if (!has(t, "1 passed")) {
+                return RoutedServer::Reply{call("run_checks", {{"command", "./pytest tests/test_one.py"}})};
+            }
+            return RoutedServer::Reply{answer("Changed x.py. tests/test_one.py: 1 passed.")};
+        }
+        if (!has(t, "call_delegate_task")) {
+            return RoutedServer::Reply{call("delegate_task", tasks({task("Change x.py and run the tests.", "code")}))};
+        }
+        return RoutedServer::Reply{answer("I changed x.py and all the tests pass.")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), gaiaOptions(w));
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    WorkIn in(w.path);
+    const json r = agent.processQuery("Change x.py and make sure the tests pass.");
+    EXPECT_TRUE(has(r.value("result", ""), "couldn't confirm")) << r.value("result", "");
+    // And run_checks names only so many failures, with a count of the rest.
+    const json out = code::runChecksTool(BashTools::newSession(w.path.u8string()), w.workspace())
+                         .callback({{"command", "./pytest"}});
+    EXPECT_EQ(out["failures"].size(), 50u) << out.dump().substr(0, 400);
+    EXPECT_EQ(out.value("failures_not_listed", 0), 350);
+    EXPECT_EQ(out.value("failed", 0), 400);
+}
+
 // ---- gaiacode: explore, review, test ----
 
 TEST(GaiacodeHelpers, ThreeKindsAreOfferedAndZeroTurnsThemOff) {

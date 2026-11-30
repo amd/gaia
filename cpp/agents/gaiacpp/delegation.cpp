@@ -118,10 +118,13 @@ void GaiaAgent::addHelperCalls(std::vector<CallSeen>& seen) const {
                 std::smatch m;
                 if (std::regex_search(c.output, m, ran)) command = std::regex_replace(m[1].str(), escaped, "$1");
             }
-            // A record clipped past its end has lost the folder it ran in: it backs nothing.
-            const bool whole = json::parse(c.output, nullptr, false).is_object();
+            // A record clipped past its end may have lost the folder it ran in. A run that failed
+            // still counts, since it can only speak against a claim; a clipped pass backs nothing.
+            static const std::regex failedRun(R"rx("exit_code":-?[1-9]|"timed_out":true)rx");
+            const bool keep = json::parse(c.output, nullptr, false).is_object() ||
+                              std::regex_search(c.output, failedRun);
             merged.push_back({"bash_execute", json{{"command", command}},
-                              whole ? c.output : std::string(R"({"executed":false})"), c.succeeded && whole});
+                              keep ? c.output : std::string(R"({"executed":false})"), c.succeeded && keep});
         }
     };
     for (size_t i = 0; i < seen.size(); ++i) {

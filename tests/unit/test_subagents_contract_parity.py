@@ -137,6 +137,13 @@ def test_the_native_agents_use_the_contracts_words():
         assert f'"{word}"' in source, word
 
 
+def test_each_native_agent_reads_the_contracts_environment_setting():
+    name = _contract()["max_helpers_env"]
+    for harness in ("gaiacpp", "gaiacode"):
+        main = _ROOT / "cpp" / "agents" / harness / "main.cpp"
+        assert f'getEnvVar("{name}")' in main.read_text(encoding="utf-8"), main
+
+
 def test_each_native_agent_starts_from_the_contracts_limits():
     # Each agent's own options overwrite SubAgents' defaults, so they must name the same values.
     for path in (_GAIACPP_OPTIONS, _GAIACODE_OPTIONS):

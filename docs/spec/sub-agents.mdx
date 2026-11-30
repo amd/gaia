@@ -37,8 +37,10 @@ The model sees one tool, `delegate_task`:
 - `agent` picks the kind of helper. It is in the schema only when a harness offers more than one
   kind. A task that names none, or sends an empty string, gets the default kind. A kind the harness
   does not offer is refused; it is never swapped for another.
-- `paths` must lie inside the folders the agent may use. When one task names many files, the tool
-  shares them among helpers of that kind, each given the same brief and a group of the files.
+- `paths` must lie inside the folders the agent may use. When one reading task names many files,
+  the tool shares them among helpers of that kind, each given the same brief and a group of the
+  files. A task of a kind that writes is never shared out, and nothing is shared out in a call
+  that holds a task of a kind that runs alone.
 
 A call that breaks a rule (too many tasks, an empty brief, a path outside the folders, an unknown
 kind) is refused before any helper starts, with `"executed": false`.

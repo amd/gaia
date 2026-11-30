@@ -472,6 +472,10 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
         const bool clipped = p.stdout_output.size() > kCapture || p.stderr_output.size() > kCapture;
         if (clipped) r.passed = -1;
         constexpr size_t kTail = 8000;  // the summary and failures are at the end
+        // A suite with hundreds of failures must not outgrow what a turn keeps of this result.
+        constexpr size_t kNamed = 50;
+        std::vector<std::string> shown(r.failures.begin(),
+                                       r.failures.begin() + (std::min)(r.failures.size(), kNamed));
         json out = {{"status", "success"},
                     {"command", r.command},
                     {"cwd", ranIn},
@@ -480,10 +484,11 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
                     {"passed", r.passed},
                     {"failed", r.failed},
                     {"skipped", r.skipped},
-                    {"failures", r.failures},
+                    {"failures", shown},
                     {"test_run", r.testRun},
                     {"green", r.testRun && r.green()},
                     {"output", output.size() > kTail ? "…" + output.substr(output.size() - kTail) : output}};
+        if (r.failures.size() > kNamed) out["failures_not_listed"] = r.failures.size() - kNamed;
         if (!r.testRun) {
             out["note"] = "This command doesn't read as a test run, so its result can't show that tests pass.";
         } else if (clipped) {
