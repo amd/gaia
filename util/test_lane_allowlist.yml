@@ -24,6 +24,7 @@ files:
   tests/integration/eval/test_sidecar_eval_gaia.py: Scores the flagship sidecar against a real model; real_model marker, self-hosted Strix Halo only.
 
   # A live Lemonade Server with models loaded.
+  tests/integration/test_base_agent_live.py: Runs a plain Agent subclass through real turns, history and a hosted model; needs a live Lemonade Server with a chat model (and a Fireworks key for the hosted tests).
   tests/integration/test_chat_rag_pdf_chat_e2e.py: Chats over an indexed PDF end to end; needs a live Lemonade Server with the chat and embedding models.
   tests/integration/test_chat_rag_pdf_e2e.py: Indexes and queries a PDF end to end; needs a live Lemonade Server with the chat and embedding models.
   tests/integration/test_pptx_rag_e2e.py: Answers questions over an indexed PPTX; needs a live Lemonade Server with the chat and embedding models.
@@ -89,6 +90,7 @@ module_skips:
       - tests/unit/test_tool_admission_order.py
       - tests/unit/test_tool_loader_disambiguation.py
       - tests/unit/test_profilespec_characterization.py
+      - tests/unit/test_ruled_out_step_prompt.py
 
   - reason: Needs the gaia-agent (flagship) wheel, which test_unit.yml does not install.
     runs_in: test_gaia_agent.yml
@@ -100,6 +102,7 @@ module_skips:
       - tests/unit/test_stdio_permission_control.py
       - tests/unit/test_tool_loader_token_budget.py
       - tests/unit/test_tool_list_invariants.py
+      - tests/unit/test_skill_tools_pinned.py
       - tests/unit/test_warm_up.py
       - tests/unit/test_flagship_tool_labels.py
       - tests/unit/eval/test_harness_flagship_target.py

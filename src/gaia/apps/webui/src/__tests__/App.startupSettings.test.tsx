@@ -56,6 +56,8 @@ beforeEach(() => {
 
     mocked.getActiveModel.mockResolvedValue({
         provider: 'local', model: 'Qwen3.6-35B-A3B-GGUF', label: 'Qwen', display_name: 'Qwen 3.6', remote: false, is_default: true,
+        // As the backend answers for a new chat: it runs on this PC.
+        inference_remote: false,
     } as never);
     mocked.listProviderModels.mockResolvedValue({ models: [] } as never);
     mocked.checkSetup.mockResolvedValue(READY);
@@ -105,17 +107,18 @@ async function send(text: string) {
 }
 
 describe('settings read before the backend listens', () => {
-    it('the model chip names the model once the backend answers', async () => {
+    it('the run-mode chip says where chat runs, and names the model, once the backend answers', async () => {
         mocked.getActiveModel.mockRejectedValueOnce(NOT_LISTENING()).mockRejectedValueOnce(NOT_LISTENING());
         render(<App />);
         await advance(0);
-        // The composer's right-hand chip is the model's.
-        const chipLabel = () => [...document.querySelectorAll('.composer-chip-label')].pop()?.textContent ?? '';
-        expect(chipLabel()).toMatch(/^Model/);
+        // The composer's right-hand chip is the run mode's.
+        const chip = () => [...document.querySelectorAll('.composer-chip-label')].pop()?.closest('button');
+        expect(chip()?.textContent).toBe('Mode');
 
         await advance(3_100);
         expect(mocked.getActiveModel).toHaveBeenCalledTimes(3);
-        expect(chipLabel()).toMatch(/^Qwen 3\.6/);
+        expect(chip()?.textContent).toBe('Local');
+        expect(chip()?.getAttribute('title')).toMatch(/Qwen 3\.6/);
     });
 
     it('a new chat starts in the saved default (full access) when the first read failed', async () => {
@@ -285,5 +288,67 @@ describe('the GAIA agent is not installed', () => {
         expect(screen.getByRole('alert')).toHaveTextContent(/GAIA agent isn't installed/);
         expect(screen.getByRole('button', { name: 'Install GAIA agent' })).toBeInTheDocument();
         expect(mocked.sendMessageStream).not.toHaveBeenCalled();
+    });
+});
+
+describe('the version setup works on', () => {
+    function stubUpdater() {
+        const bridge = {
+            getStatus: vi.fn(async () => ({ status: 'idle' })),
+            onStatusChange: vi.fn(() => () => {}),
+            markSetupWorked: vi.fn(async () => ({ status: 'idle' })),
+        };
+        vi.stubGlobal('gaiaUpdater', bridge);
+        return bridge;
+    }
+
+    it('is recorded when the launch check finds setup ready', async () => {
+        const bridge = stubUpdater();
+        render(<App />);
+        await advance(0);
+        expect(bridge.markSetupWorked).toHaveBeenCalledTimes(1);
+    });
+
+    it('is recorded when first-run setup finishes, not before', async () => {
+        const bridge = stubUpdater();
+        mocked.checkSetup.mockResolvedValue({ ready: false, steps: [] });
+        render(<App />);
+        await advance(0);
+        expect(bridge.markSetupWorked).not.toHaveBeenCalled();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start chatting' })); });
+        await advance(0);
+        expect(bridge.markSetupWorked).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not recorded on a cloud model, which never ran local setup', async () => {
+        const bridge = stubUpdater();
+        mocked.getActiveModel.mockResolvedValue({
+            provider: 'fireworks', model: 'qwen', label: 'Qwen', display_name: 'Qwen', remote: true, is_default: false,
+        } as never);
+        render(<App />);
+        await advance(0);
+        expect(mocked.checkSetup).toHaveBeenCalled();
+        expect(bridge.markSetupWorked).not.toHaveBeenCalled();
+    });
+
+    it('is not recorded when updating the model server failed, and the way back is offered', async () => {
+        const bridge = stubUpdater();
+        bridge.getStatus.mockResolvedValue({
+            status: 'idle', currentVersion: '0.26.0', lastWorking: { version: '0.25.0', at: '2026-11-02T09:30:00.000Z' },
+        } as never);
+        mocked.checkSetup.mockResolvedValue({ ready: false, stage: 'upgrade', steps: [] } as never);
+        mocked.getSetupStatus.mockResolvedValue({ state: 'failed', upgrade_embedded: true, error: 'exit code 127', steps: [] } as never);
+        render(<App />);
+        await advance(0);
+        expect(screen.getByRole('button', { name: 'Go back to GAIA 0.25.0' })).toBeInTheDocument();
+        expect(bridge.markSetupWorked).not.toHaveBeenCalled();
+    });
+
+    it('is not recorded when setup could not be checked', async () => {
+        const bridge = stubUpdater();
+        mocked.checkSetup.mockRejectedValue(new Error('HTTP 500'));
+        render(<App />);
+        await advance(0);
+        expect(bridge.markSetupWorked).not.toHaveBeenCalled();
     });
 });

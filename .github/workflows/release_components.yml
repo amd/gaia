@@ -195,7 +195,8 @@ jobs:
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - working-directory: workers/agent-hub
-        run: npm ci
+        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        run: npx -y npm@11 ci
 
       # `npm run typecheck` not `tsc --noEmit`: the script also checks
       # tsconfig.test.json, and the suite below is what actually guards the
@@ -262,7 +263,8 @@ jobs:
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - working-directory: workers/agent-hub
-        run: npm ci
+        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        run: npx -y npm@11 ci
 
       - name: Deploy
         working-directory: workers/agent-hub
@@ -323,7 +325,9 @@ jobs:
   # apart.
   #
   # The macOS and Linux installers are built only on a dispatch: on a tag,
-  # publish.yml builds and attaches them.
+  # publish.yml builds and attaches them. A dispatch builds no gaiacpp, so its
+  # packages take the one published on the v<version> release, verified against
+  # that release's checksums; a version with no such release fails there.
   tui:
     name: TUI
     needs: version
@@ -333,6 +337,8 @@ jobs:
       version: ${{ needs.version.outputs.tui_version }}
       sidecar: pinned
       installers: ${{ github.event_name == 'workflow_dispatch' }}
+      gaiacpp: release
+      gaiacpp_tag: v${{ needs.version.outputs.tui_version }}
 
   # ── Fallback: the one Windows setup, by hand ────────────────────────────────
   # Dispatch only; on a tag publish.yml builds it. It embeds the desktop app
@@ -353,6 +359,7 @@ jobs:
     with:
       version: ${{ needs.version.outputs.tui_version }}
       sidecar: pinned
+      gaiacpp: release
       agent_ui_release: v${{ needs.version.outputs.tui_version }}
 
 

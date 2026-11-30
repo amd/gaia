@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 
 import pytest
-from gaia_agent.chat_agent import ChatAgent
+from gaiapy.chat_agent import ChatAgent
 from test_prompt_prefix_stability import (
     _assert_each_extends_the_last,
     _assert_same_cached_prefix,

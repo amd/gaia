@@ -10,7 +10,7 @@ work may raise the floor or lower the ceiling, never the reverse.
 
 import pytest
 
-pytest.importorskip("gaia_agent")
+pytest.importorskip("gaiapy")
 
 from gaia.eval import tool_cost  # noqa: E402
 from gaia.eval import tool_recall  # noqa: E402
@@ -249,7 +249,7 @@ def test_an_mcp_only_profile_holds_its_recall_and_keeps_every_own_tool(mcp_only)
 
 
 def test_search_tools_reaches_every_tool_the_first_turn_missed(agents, largest):
-    from gaia_agent.chat_agent import TOOL_SEARCH_HITS
+    from gaiapy.chat_agent import TOOL_SEARCH_HITS
 
     off, on = agents
     servers, probes = largest

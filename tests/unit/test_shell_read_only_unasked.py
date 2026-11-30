@@ -17,6 +17,16 @@ class Host(ShellToolsMixin):
         return False
 
 
+@pytest.fixture(autouse=True)
+def _absolute_path_entries_only(monkeypatch):
+    # Isolated from this PC's PATH; tests that want a non-absolute entry
+    # (a literal %NVM_HOME%) add their own.
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join(e for e in entries if e and os.path.isabs(e))
+    )
+
+
 @pytest.fixture
 def host(tmp_path):
     return Host(tmp_path)
@@ -525,12 +535,11 @@ def test_a_folder_named_like_the_program_does_not_ask(host, tmp_path):
     assert _unasked(host, tmp_path, "ls")
 
 
-@pytest.mark.parametrize("entry", [".", "bin", ""])
-def test_a_relative_path_entry_asks(host, tmp_path, monkeypatch, entry):
-    if entry == "" and os.name == "nt":
-        pytest.skip("cmd.exe skips an empty PATH entry")
+@pytest.mark.parametrize("entry", [".", "bin", "", "%NVM_HOME%"])
+def test_a_relative_path_entry_no_longer_asks(host, tmp_path, monkeypatch, entry):
+    # The run drops it from the child's PATH (test_shell_relative_path_entries).
     monkeypatch.setenv("PATH", entry + os.pathsep + os.environ.get("PATH", ""))
-    assert not _unasked(host, tmp_path, "whoami")
+    assert _unasked(host, tmp_path, "whoami")
 
 
 def test_program_on_path_skips_the_working_folder_and_relative_entries(

@@ -336,6 +336,37 @@ class SettingsResponse(BaseModel):
     # True when GAIA_DYNAMIC_TOOLS is set ⇒ the env wins ⇒ the UI toggle
     # reflects the effective value and disables (no silent no-op).
     dynamic_tools_locked: bool = False
+    # Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else
+    # ~/.gaia/config.json. It runs only when developer_mode_blocked_by is empty.
+    developer_mode: bool = False
+    # True when GAIA_DEVELOPER_MODE decided it, so the switch cannot change it.
+    developer_mode_locked: bool = False
+    # Why it is not running for a new chat: "" (nothing), "model" (the chat
+    # model is not DeepSeek on Fireworks) or "harness" (the agent is not gaiapy).
+    developer_mode_blocked_by: Literal["", "model", "harness"] = ""
+    # The model a new chat starts on, which developer_mode_blocked_by judged.
+    developer_mode_chat_model: Optional[str] = None
+    # The model the Developer screen offers to switch to.
+    developer_mode_recommended_model: str = ""
+    # Why a saved developer setting cannot be used, or "".
+    developer_settings_error: str = ""
+    # A feature tier forced on every chat model: "" follows the model. It
+    # applies only while developer mode is on.
+    feature_tier: Literal["", "full", "compact"] = ""
+    # True when GAIA_FEATURE_TIER decided it, so the control cannot change it.
+    feature_tier_locked: bool = False
+    # Who does a fix: "gaia" (GAIA on DeepSeek) or "claude-code" (`claude -p`).
+    developer_coder: Literal["gaia", "claude-code"] = "gaia"
+    # The model GAIA fixes on when it is the coder, and the ones it may use.
+    developer_coder_model: str = ""
+    developer_coder_models: List[str] = Field(default_factory=list)
+    # False when the Claude Code CLI is not on this PC's PATH.
+    developer_coder_claude_code_installed: bool = False
+    # The program that is the GAIA agent; ~/.gaia/config.json, shared with the terminal UI.
+    # A plain string: a harness a newer GAIA saved still shows, so Settings can change it.
+    flagship_agent: str = "gaiapy"
+    # False when gaiacpp is not installed on this PC, so it cannot be chosen.
+    gaiacpp_available: bool = False
     # The shared policy file, not the Agent UI database. Local only clears
     # saved cloud selections and removes runtime cloud keys when it is enabled.
     network_policy: Literal["cloud_allowed", "local_ai_only"] = "cloud_allowed"
@@ -386,6 +417,52 @@ class SettingsUpdateRequest(BaseModel):
             "implemented yet and is rejected (#2005)."
         ),
     )
+    flagship_agent: Optional[Literal["gaiapy", "gaiacpp"]] = Field(
+        None,
+        description=(
+            "Which program is the GAIA agent: gaiapy (the Python agent) or "
+            "gaiacpp (the native C++ agent, beta). Applies from the next "
+            "message. Choosing gaiacpp where it is not installed is refused. "
+            "Omit the field to leave the choice unchanged."
+        ),
+    )
+    developer_mode: Optional[bool] = Field(
+        None,
+        description=(
+            "Developer mode: GAIA can work on its own source through its "
+            "engineering skill and tools. Runs only when the chat model is a "
+            "DeepSeek model served by Fireworks and the agent is gaiapy. "
+            "Applies from the next message. GAIA_DEVELOPER_MODE overrides the "
+            "saved value. Omit the field to leave it unchanged."
+        ),
+    )
+    developer_coder: Optional[Literal["gaia", "claude-code"]] = Field(
+        None,
+        description=(
+            "Who does a developer-mode fix: gaia (GAIA on DeepSeek) or "
+            "claude-code (the Claude Code CLI, `claude -p`). Choosing "
+            "claude-code where the CLI is not installed is refused. Applies "
+            "to the next fix. Omit the field to leave it unchanged."
+        ),
+    )
+    feature_tier: Optional[Literal["", "full", "compact"]] = Field(
+        None,
+        description=(
+            "Force one feature tier for every chat model: full (every tool) or "
+            "compact (the small-model set). An empty string follows the model "
+            "again. A developer setting: small models have not passed the "
+            "evals for the tools full adds. Applies from the next message. "
+            "GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged."
+        ),
+    )
+    developer_coder_model: Optional[str] = Field(
+        None,
+        description=(
+            "The model GAIA fixes on when it is the coder. One of "
+            "developer_coder_models in the settings response; anything else "
+            "is refused. Applies to the next fix. Omit to leave it unchanged."
+        ),
+    )
     dynamic_tools: Optional[bool] = Field(
         None,
         description=(
@@ -434,9 +511,10 @@ class AgentInfo(BaseModel):
     # Settings "Active for" panel lists such agents as activatable for
     # MCP-server connectors even without a static ``required_connections`` entry.
     consumes_mcp_servers: bool = False
-    # T-X2: opaque grant-ledger key. Built-ins use ``builtin:<id>``; custom
-    # agents use ``custom:<sha256-prefix>:<id>``. The CLI and UI consent
-    # dialog use this when calling ``grant_agent`` / ``revoke_agent_grant``.
+    # T-X2: opaque grant-ledger key. Installed agents use ``installed:<id>``,
+    # native agents use ``native:<id>``, and custom agents use
+    # ``custom:<sha256-prefix>:<id>``. The CLI and UI consent dialog use this
+    # when calling ``grant_agent`` / ``revoke_agent_grant``.
     namespaced_agent_id: str = ""
     # Display metadata in the /api/agents contract; the Agent UI renders none of it.
     category: str = "general"
@@ -723,6 +801,8 @@ class InferenceStatsResponse(BaseModel):
     seconds: Optional[float] = None
     # True only for an answer kept from "Retry with…".
     retried: Optional[bool] = None
+    # Seconds the turn sat on the user's answer to a permission prompt.
+    waiting_seconds: Optional[float] = None
     # Where the turn was answered, as the footer says it: "on your GPU", "via Fireworks AI".
     place: Optional[str] = None
     # Set on a ``hybrid`` session's turns.
@@ -828,6 +908,10 @@ class MessageResponse(BaseModel):
     stopped: bool = False
     # A model failure ended this reply's turn; its content says why.
     failed: bool = False
+    # The flagship program that answered this turn (gaiapy or gaiacpp), if any.
+    agent_program: Optional[str] = None
+    # The named cause of a failed turn (``model_server_down``), when one was named.
+    failure: Optional[str] = None
 
 
 class MessageListResponse(BaseModel):
@@ -926,6 +1010,26 @@ class IndexFolderRequest(BaseModel):
     recursive: bool = True
 
 
+SkippedReason = Literal["unsupported_type", "credential_file"]
+
+
+class SkippedFile(BaseModel):
+    """One file left out of folder indexing, with the reason it was left out."""
+
+    file: str
+    reason: SkippedReason
+
+
+class FolderFailure(BaseModel):
+    """One file folder indexing couldn't add, with the error kind the UI translates."""
+
+    file: str
+    # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
+    # ``unsupported_workbook``, ``model_server_down`` or ``model_server_busy``;
+    # None when the failure has no kind and only ``errors`` explains it.
+    kind: Optional[str] = None
+
+
 class IndexFolderResponse(BaseModel):
     """Response from folder indexing operation."""
 
@@ -933,10 +1037,16 @@ class IndexFolderResponse(BaseModel):
     failed: int = 0
     # Files in the folder that aren't a type GAIA indexes.
     skipped: int = 0
+    # Named skipped files, grouped by reason in the UI. ``reason`` is either
+    # ``unsupported_type`` or ``credential_file``.
+    skipped_files: List[SkippedFile] = Field(default_factory=list)
+    skipped_files_truncated: bool = False
     # Images in the folder: GAIA reads them only when picked one by one.
     skipped_images: int = 0
     documents: List[DocumentResponse] = Field(default_factory=list)
     errors: List[str] = Field(default_factory=list)
+    # One entry per ``errors`` entry, in the same order.
+    failures: List[FolderFailure] = Field(default_factory=list)
 
 
 # ── File Search & Preview ─────────────────────────────────────────────

@@ -15,7 +15,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from gaia.config import GaiaConfig, gaia_home
 from gaia.utils.process_owner import current_owner, owner_is_gone
@@ -160,6 +160,15 @@ CREATE TABLE IF NOT EXISTS session_documents (
     PRIMARY KEY (session_id, document_id)
 );
 
+-- Files attached in a chat's composer that went into the library. The upload
+-- stays readable while a document with its content is attached to the chat.
+CREATE TABLE IF NOT EXISTS session_uploads (
+    session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+    upload_path TEXT NOT NULL,
+    file_hash TEXT NOT NULL,
+    PRIMARY KEY (session_id, upload_path)
+);
+
 -- Messages
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -258,6 +267,7 @@ _CHAT_SCHEMA_OBJECTS = frozenset(
         "scheduled_tasks",
         "session_documents",
         "session_environment",
+        "session_uploads",
         "sessions",
         "settings",
         "unfinished_turns",
@@ -273,8 +283,10 @@ _CHAT_SCHEMA_COLUMNS = {
         "last_error",
     },
     "messages": {
+        "agent_program",
         "agent_steps",
         "failed",
+        "failure",
         "inference_stats",
         "library_notices",
         "model_messages",
@@ -509,8 +521,11 @@ class ChatDatabase:
         self._add_column("messages", "library_notices", "TEXT")
         # 1 when the user's Stop ended this reply, so a reload still says so.
         self._add_column("messages", "stopped", "INTEGER NOT NULL DEFAULT 0")
+        self._add_column("messages", "agent_program", "TEXT")
         # 1 when a model failure ended this reply's turn; old rows read as not failed.
         self._add_column("messages", "failed", "INTEGER NOT NULL DEFAULT 0")
+        # The named cause of that failure (``model_server_down``), so a reload offers its fix.
+        self._add_column("messages", "failure", "TEXT")
         self._add_column("documents", "indexing_status", "TEXT DEFAULT 'complete'")
         self._add_column("documents", "file_mtime", "REAL")
         self._add_column("documents", "last_error", "TEXT")
@@ -902,15 +917,30 @@ class ChatDatabase:
             updates.append("mail_provider = ?")
             params.append(mail_provider)
 
-        updates.append("updated_at = ?")
-        params.append(self._now())
+        # A rename or title pin isn't activity: the chat keeps its place in the list.
+        changes_more_than_title = any(
+            v is not None
+            for v in (
+                model,
+                system_prompt,
+                private,
+                agent_type,
+                device,
+                mail_provider,
+                document_ids,
+            )
+        )
+        if changes_more_than_title:
+            updates.append("updated_at = ?")
+            params.append(self._now())
         params.append(session_id)
 
         with self._transaction():
-            self._conn.execute(
-                f"UPDATE sessions SET {', '.join(updates)} WHERE id = ?",
-                params,
-            )
+            if updates:
+                self._conn.execute(
+                    f"UPDATE sessions SET {', '.join(updates)} WHERE id = ?",
+                    params,
+                )
             # Update session-document attachments via the join table.
             # Replace the full set: delete all existing links then re-insert
             # so the final state exactly matches the supplied list.
@@ -990,6 +1020,8 @@ class ChatDatabase:
         ends_turn: bool = False,
         stopped: bool = False,
         failed: bool = False,
+        agent_program: str | None = None,
+        failure: str | None = None,
     ) -> int:
         """Add a message to a session. Returns message ID.
 
@@ -1008,8 +1040,8 @@ class ChatDatabase:
                 """INSERT INTO messages
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
-                    turn_summary, library_notices, stopped, failed)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    turn_summary, library_notices, stopped, failed, agent_program, failure)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1025,6 +1057,8 @@ class ChatDatabase:
                     notices_json,
                     int(stopped),
                     int(failed),
+                    agent_program,
+                    failure if failed else None,
                 ),
             )
 
@@ -1056,6 +1090,8 @@ class ChatDatabase:
         ends_turn: bool = False,
         stopped: bool = False,
         failed: bool = False,
+        agent_program: str | None = None,
+        failure: str | None = None,
     ) -> int:
         """Atomically replace a message with a fresh row. Returns the new ID.
 
@@ -1086,8 +1122,8 @@ class ChatDatabase:
                 """INSERT INTO messages
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
-                    turn_summary, library_notices, stopped, failed)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    turn_summary, library_notices, stopped, failed, agent_program, failure)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1103,6 +1139,8 @@ class ChatDatabase:
                     notices_json,
                     int(stopped),
                     int(failed),
+                    agent_program,
+                    failure if failed else None,
                 ),
             )
 
@@ -1829,6 +1867,44 @@ class ChatDatabase:
             detached = cursor.rowcount > 0
         return detached
 
+    def record_session_upload(
+        self, session_id: str, upload_path: str, file_hash: str
+    ) -> None:
+        """Note that the chat's upload *upload_path* went into the library."""
+        with self._transaction():
+            self._conn.execute(
+                """INSERT OR IGNORE INTO session_uploads
+                   (session_id, upload_path, file_hash) VALUES (?, ?, ?)""",
+                (session_id, upload_path, file_hash),
+            )
+
+    def session_upload_paths(self, session_id: str) -> Set[str]:
+        """The chat's uploads already put in the library, attached or not."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT upload_path FROM session_uploads WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+        return {row["upload_path"] for row in rows}
+
+    def removed_session_uploads(self, session_id: str) -> Set[str]:
+        """The chat's uploads whose document the user took off the chat.
+
+        Matched by content: the library keeps one row per content, which may be
+        a document added before the upload.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT su.upload_path FROM session_uploads su
+                   WHERE su.session_id = ? AND NOT EXISTS (
+                       SELECT 1 FROM session_documents sd
+                       JOIN documents d ON d.id = sd.document_id
+                       WHERE sd.session_id = su.session_id
+                         AND d.file_hash = su.file_hash)""",
+                (session_id,),
+            ).fetchall()
+        return {row["upload_path"] for row in rows}
+
     def get_session_environment(self, session_id: str) -> Dict[str, Any]:
         """The chat's added and removed folders and its internet switch."""
         with self._lock:
@@ -2026,6 +2102,23 @@ class ChatDatabase:
             cursor = self._conn.execute(
                 "UPDATE documents SET file_mtime = ? WHERE id = ?",
                 (file_mtime, doc_id),
+            )
+            return cursor.rowcount > 0
+
+    def update_document_path(self, doc_id: str, filepath: str) -> bool:
+        """Point a library row at its file's new location.
+
+        Args:
+            doc_id: Document ID.
+            filepath: Where the file now is.
+
+        Returns:
+            True if the document was found and updated.
+        """
+        with self._transaction():
+            cursor = self._conn.execute(
+                "UPDATE documents SET filepath = ? WHERE id = ?",
+                (filepath, doc_id),
             )
             return cursor.rowcount > 0
 

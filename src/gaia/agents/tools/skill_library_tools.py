@@ -65,12 +65,14 @@ this turn's query matched it.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Set
 
 from gaia.agents.base.model_features import FULL
 from gaia.agents.tools.search_scope import in_env_scope
 from gaia.logger import get_logger
+from gaia.rag.text_units import estimate_tokens
 
 logger = get_logger(__name__)
 
@@ -88,15 +90,49 @@ SKILL_LIBRARY_TOOL_NAMES = (
     "skill_status",
 )
 
-#: Same 4-chars-per-token estimate the rest of GAIA uses (``ApiAgent.estimate_tokens``).
-_CHARS_PER_TOKEN = 4
-
 _DOCS_URL = "https://amd-gaia.ai/docs/spec/agent-skills"
 
 
+#: "add the skill at C:/x/receipt-format", "install the skill from ~/skills/foo".
+_SKILL_AT_PATH = re.compile(
+    r"\b(?:add|install|capture|import)\b[^.?!\n]{0,30}?\bskill\b[^.?!\n]{0,20}?"
+    r"\b(?:at|from|in)\s+(?:([`'\"])((?:[A-Za-z]:[\\/]|~[\\/]|/)[^`'\"\n]+)\1"
+    r"|((?:[A-Za-z]:[\\/]|~[\\/]|/)[^\s`'\"]+))",
+    re.IGNORECASE,
+)
+_DONT = re.compile(r"\b(?:don'?t|do\s+not|never|not\s+yet)\b", re.IGNORECASE)
+#: Before the match in its sentence: a colon or open quote (pasted text) or "how".
+_NOT_ASKED = re.compile(r"[:\"`“]|(?:^|\s)'|\bhow\b", re.IGNORECASE)
+
+
+def uncaptured_skill_path(request: str, tools_called: Set[str]) -> str:
+    """The folder the user asked to add as a skill when capture_skill never ran, or ""."""
+    if "capture_skill" in tools_called:
+        return ""
+    from gaia.agents.base.memory import _own_words
+
+    match, text = None, ""
+    for part in _own_words(request or ""):
+        for found in _SKILL_AT_PATH.finditer(part):
+            # Pasted text or a how-to question names a path; it asks for nothing.
+            if not _NOT_ASKED.search(re.split(r"[.?!\n]", part[: found.start()])[-1]):
+                match, text = found, part
+                break
+        if match:
+            break
+    if not match:
+        return ""
+    # A "don't" near the request may hold it back; stay quiet rather than guess.
+    if _DONT.search(text[max(0, match.start() - 40) : match.start()]) or _DONT.search(
+        text[match.end() :]
+    ):
+        return ""
+    return (match.group(2) or match.group(3)).rstrip(".,;:)?!")
+
+
 def estimate_prompt_tokens(text: str) -> int:
-    """Approximate prompt tokens for *text* (4 chars ≈ 1 token)."""
-    return len(text) // _CHARS_PER_TOKEN
+    """Approximate prompt tokens for *text*, one per CJK character, else 4 chars."""
+    return estimate_tokens(text)
 
 
 def _failure(action: str, exc: Exception) -> Dict[str, Any]:
@@ -124,18 +160,25 @@ def _failed_verification(agent: Any) -> Set[str]:
     return state[1]
 
 
-def _reject_bad_name(action: str, name: str) -> Dict[str, Any] | None:
+def _reject_bad_name(
+    action: str, name: str, *, plugin_skill: bool = False
+) -> Dict[str, Any] | None:
     """Refuse anything that is not a bare skill name; ``None`` when it is fine.
+
+    With *plugin_skill*, a Claude Code plugin's ``<plugin>:<skill>`` passes too:
+    those are read-only, so only loading takes one, never a path join.
 
     The substrate validates the same names now (:mod:`gaia.skills.naming`); this
     stays so the model gets a structured tool error naming the fix rather than a
     raised exception. Validated against the canonical ``NAME_PATTERN`` rather
     than a hand-rolled check, so the two can't drift.
     """
-    from gaia.skills.format import NAME_PATTERN
+    from gaia.skills.format import NAME_PATTERN, PLUGIN_SKILL_NAME_PATTERN
 
     text = (name or "").strip()
     if text and NAME_PATTERN.match(text):
+        return None
+    if text and plugin_skill and PLUGIN_SKILL_NAME_PATTERN.match(text):
         return None
     logger.warning("%s: refusing skill name %r", action, name)
     return {
@@ -238,7 +281,7 @@ class SkillLibraryToolsMixin:
         from gaia.skills.errors import SkillError
         from gaia.skills.manager import CLAUDE_ROOTS
 
-        rejection = _reject_bad_name("load_skill", name)
+        rejection = _reject_bad_name("load_skill", name, plugin_skill=True)
         if rejection is not None:
             return rejection
         skill_name = name.strip()
@@ -331,6 +374,29 @@ class SkillLibraryToolsMixin:
                 "instructions are loaded and usable. Tell the user this "
                 f"stays inert until they run {deferred_remedy(skill)} in "
                 "a terminal — do not claim it works."
+            )
+
+        # What the model can call now, by name: "registered_tools: []" alone
+        # reads as "no tools" for a skill that uses the agent's own.
+        report = self.skill_tool_report(skill)
+        if report["available"]:
+            payload["tools_available"] = report["available"]
+            payload["tools_hint"] = (
+                "These tools are on your tool list now and stay there for this "
+                "chat. Call them directly, as the skill's instructions say."
+            )
+        unlisted = [*report["blocked"], *report["unlisted"]]
+        if unlisted:
+            payload["unavailable_tools"] = unlisted
+            unlisted_warning = (
+                f"Skill '{skill.name}' names tool(s) {', '.join(unlisted)}, "
+                "which are turned off or not on the tool list in this chat, so "
+                "you cannot call them. The parts of its instructions that use "
+                "them cannot run — say so instead of improvising a substitute."
+            )
+            existing = payload.get("warning")
+            payload["warning"] = (
+                f"{existing} {unlisted_warning}" if existing else unlisted_warning
             )
 
         # tools_required is advisory at load time — the base loader logs the
@@ -433,6 +499,12 @@ class SkillLibraryToolsMixin:
                     "needs a larger model. Tell the user so; a skill they paste "
                     "or point to can still be added with capture_skill. "
                     f"See {_DOCS_URL}"
+                )
+            elif not hub_offered:
+                payload["hint"] = (
+                    "Searching and installing skills from the hub needs a larger "
+                    "model. If the user wants a skill not listed here, tell them "
+                    "so; they can switch to a larger model in the model list."
                 )
             return payload
 
@@ -743,6 +815,8 @@ class SkillLibraryToolsMixin:
         # Activation
         # ------------------------------------------------------------------
 
+        # A model not offered install_skill gets Agent._fit_load_skill_hint's
+        # ``name`` wording instead.
         @tool
         def load_skill(name: str) -> dict:
             """Activate an installed skill and show its full instructions now.

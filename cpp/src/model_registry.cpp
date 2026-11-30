@@ -3,15 +3,29 @@
 
 #include "gaia/model_registry.h"
 
+#include <algorithm>
+#include <cctype>
+#include <utility>
+
 namespace gaia {
 
 const std::vector<ModelCapability>& knownModels() {
     // Mirrors MODELS in src/gaia/llm/lemonade_client.py (see header note).
-    // gemma4-it-e2b-FLM is false because the FastFlowLM/NPU server 500s on an
-    // OpenAI ``tools`` payload; the embedders are false because they never chat.
+    // The embedders are false because they never chat.
     static const std::vector<ModelCapability> kModels = {
+        {"kokoro-v1",                  true},
         {"Gemma-4-E4B-it-GGUF",        true},
-        {"gemma4-it-e2b-FLM",          false},
+        {"Qwen3.5-4B-GGUF",            true},
+        {"Qwen3.5-2B-GGUF",            true},
+        {"user.Qwen3.8-Flash-Next-GGUF", true},
+        {"Qwen3.6-35B-A3B-GGUF",       true},
+        {"Muse-Glimmer-30B-GGUF",      true},
+        {"user.ggml-gpt-oss-20b-MXFP4-GGUF", true},
+        {"gpt-oss-20b-GGUF",           true},
+        {"gpt-oss-120b-mxfp-GGUF",     true},
+        {"gpt-oss-120b-GGUF",          true},
+        {"gemma4-it-e2b-FLM",          true},
+        {"gemma4-it-e4b-FLM",          true},
         {"Qwen3.5-35B-A3B-GGUF",       true},
         {"Qwen3-0.6B-GGUF",            true},
         {"Qwen3-VL-4B-Instruct-GGUF",  true},
@@ -22,12 +36,127 @@ const std::vector<ModelCapability>& knownModels() {
     return kModels;
 }
 
-bool isToolCallingModel(const std::string& modelId) {
-    if (modelId.empty()) return false;
+std::optional<bool> knownToolCalling(const std::string& modelId) {
     for (const auto& m : knownModels()) {
         if (m.modelId == modelId) return m.toolCalling;
     }
-    return false; // Unknown model — conservative. See header for the rationale.
+    return std::nullopt;
+}
+
+std::optional<bool> propsToolCalling(const nlohmann::json& props) {
+    if (!props.is_object()) return std::nullopt;
+    if (const auto caps = props.find("chat_template_caps"); caps != props.end() && caps->is_object()) {
+        if (const auto tools = caps->find("supports_tools"); tools != caps->end() && tools->is_boolean()) {
+            return tools->get<bool>();
+        }
+    }
+    const auto tmpl = props.find("chat_template");
+    if (tmpl == props.end() || !tmpl->is_string()) return std::nullopt;
+    const std::string& text = tmpl->get_ref<const std::string&>();
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) return std::nullopt;
+    const auto identifier = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+    };
+    // "tools" as a whole template identifier, not "tools_in_user_message" or "toolset".
+    for (size_t at = text.find("tools"); at != std::string::npos; at = text.find("tools", at + 1)) {
+        const bool startsWord = at == 0 || !identifier(text[at - 1]);
+        const bool endsWord = at + 5 >= text.size() || !identifier(text[at + 5]);
+        if (startsWord && endsWord) return true;
+    }
+    return false;
+}
+
+namespace {
+
+// Python's _model_ids_match: trimmed, a leading "user." dropped, case ignored.
+std::string normalizedModelId(const std::string& modelId) {
+    const auto first = modelId.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    std::string id = modelId.substr(first, modelId.find_last_not_of(" \t\r\n") - first + 1);
+    std::transform(id.begin(), id.end(), id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (id.rfind("user.", 0) == 0) id.erase(0, 5);
+    return id;
+}
+
+} // namespace
+
+std::optional<nlohmann::json> knownSampling(const std::string& modelId) {
+    // Mirrors MODEL_SAMPLING_PROFILES in Python: {id, thinks by default, thinking, non-thinking}.
+    // A reasoning model sampled near greedy loops in its reasoning until the reply limit.
+    struct Row {
+        const char* id;
+        bool thinksByDefault;
+        const char* thinking;
+        const char* nonThinking;
+    };
+    static const std::vector<Row> kSampling = {
+        {"Qwen3-30B-A3B-Instruct-2507-GGUF", false, nullptr, R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.0})"},
+        {"user.ggml-gpt-oss-20b-MXFP4-GGUF", true, R"({"temperature":1.0,"top_p":1.0,"min_p":0.0})", nullptr},
+        {"gpt-oss-20b-GGUF", true, R"({"temperature":1.0,"top_p":1.0,"min_p":0.0})", nullptr},
+        {"gpt-oss-120b-mxfp-GGUF", true, R"({"temperature":1.0,"top_p":1.0,"min_p":0.0})", nullptr},
+        {"gpt-oss-120b-GGUF", true, R"({"temperature":1.0,"top_p":1.0,"min_p":0.0})", nullptr},
+        {"Qwen3.5-4B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
+        {"Qwen3.5-2B-GGUF", false, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
+        {"Qwen3.6-35B-A3B-GGUF", true, R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
+        {"Qwen3.6-35B-A3B-MTP-GGUF", true, R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
+        {"user.Qwen3.8-Flash-Next-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5})"},
+        {"Muse-Glimmer-30B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":64,"min_p":0.0})", nullptr},
+    };
+    const std::string wanted = normalizedModelId(modelId);
+    for (const auto& row : kSampling) {
+        if (normalizedModelId(row.id) != wanted) continue;
+        const bool thinks = knownThinking(modelId).value_or(row.thinksByDefault);
+        const char* chosen = thinks ? row.thinking : row.nonThinking;
+        if (!chosen) chosen = row.thinking ? row.thinking : row.nonThinking;
+        return nlohmann::json::parse(chosen);
+    }
+    return std::nullopt;
+}
+
+std::optional<bool> knownThinking(const std::string& modelId) {
+    // Mirrors ``thinking`` in Python's MODELS. Qwen3.5's template thinks unless told
+    // not to, and the small ones then spend the whole reply budget reasoning.
+    static const std::vector<std::pair<std::string, bool>> kThinking = {
+        {"Qwen3.5-4B-GGUF",              false},
+        {"Qwen3.5-2B-GGUF",              false},
+        {"user.Qwen3.8-Flash-Next-GGUF", true},
+        {"Qwen3.6-35B-A3B-GGUF",         true},
+    };
+    const std::string wanted = normalizedModelId(modelId);
+    for (const auto& [id, thinking] : kThinking) {
+        if (normalizedModelId(id) == wanted) return thinking;
+    }
+    return std::nullopt;
+}
+
+bool isCompactModel(const std::string& modelId) {
+    static const std::vector<std::string> kCompact = {
+        // feature_tier="compact" in Python's MODELS
+        "Gemma-4-E4B-it-GGUF", "gemma4-it-e2b-FLM", "gemma4-it-e4b-FLM",
+        "Qwen3.5-4B-GGUF", "Qwen3.5-2B-GGUF",
+        // measured with gaiacpp on the 30-task suite
+        "Gemma-4-E2B-it-GGUF", "Qwen3-0.6B-GGUF", "Qwen3-4B-Instruct-2507-GGUF", "qwen3-it-4b-FLM",
+        "qwen3.5-2b-FLM", "qwen3.5-4b-FLM", "user.Qwen3.5-2B-GGUF", "user.Qwen3.5-4B-GGUF",
+        "LFM2.5-8B-A1B", "user.Nemotron-3-Nano-4B-GGUF", "user.Granite-4.1-3B-GGUF",
+        "user.LFM3-1.7B-GGUF",
+    };
+    return std::find(kCompact.begin(), kCompact.end(), modelId) != kCompact.end();
+}
+
+const std::vector<std::string>& compactWithheldTools() {
+    static const std::vector<std::string> kWithheld = {
+        "git_status", "git_diff", "git_log", "git_show",  // bash runs git
+        "index_codebase", "search_code",                  // grep and file_search find code
+        "update_memory", "forget",                        // remember and recall stay
+        "env_inspect",                                    // the prompt names the shell and Python
+    };
+    return kWithheld;
+}
+
+bool isToolCallingModel(const std::string& modelId) {
+    // Unknown model — conservative. See header for the rationale.
+    return knownToolCalling(modelId).value_or(false);
 }
 
 } // namespace gaia

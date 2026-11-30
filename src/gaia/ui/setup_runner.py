@@ -333,7 +333,7 @@ def _agent_turn_problem(model_id: str) -> Optional[str]:
     The turn goes through the assistant's own program, the way chat reaches it.
     """
     from gaia.hub import installer as hub_installer
-    from gaia.ui._chat_helpers import relay_one_prompt
+    from gaia.ui._chat_helpers import ModelServerDownError, relay_one_prompt
     from gaia.ui.sse_handler import SSEOutputHandler
 
     if hub_installer.read_sentinel(_AGENT_ID) is None:
@@ -348,9 +348,15 @@ def _agent_turn_problem(model_id: str) -> Optional[str]:
             max_steps=1,
         )
         why = None if (answer or "").strip() else "it ended without an answer"
+    except ModelServerDownError as e:
+        why = ModelServerDown(str(e))
     except RuntimeError as e:
         why = str(e)
     return why
+
+
+class ModelServerDown(str):
+    """A failed test chat's reason when the model server, not the agent, failed."""
 
 
 def _agent_turn_failure(model_id: str) -> str:
@@ -380,6 +386,36 @@ def _agent_turn_failure(model_id: str) -> str:
     return (
         f"{what} Test again, or choose another chat model. The setup report "
         "has the details."
+    )
+
+
+def _test_chat_program() -> Optional[str]:
+    """``gaiacpp`` when setup's test chat runs on the native agent, else None."""
+    from gaia.daemon.sidecars import fetch
+
+    if fetch.saved_flagship() == fetch.NATIVE_FLAGSHIP:
+        return fetch.NATIVE_FLAGSHIP
+    return None
+
+
+def _native_agent_failure(model_id: str, why: str) -> str:
+    """The Test step's sentence when the chosen gaiacpp, not the model, failed the chat."""
+    from gaia.ui.routers.providers import display_name
+
+    return (
+        "The test chat runs on gaiacpp, the beta agent, and it didn't answer: "
+        f"{why.rstrip('.')}. {display_name(model_id)} passed its own test, so "
+        "the model isn't the problem. Finish setup on the Python agent, or "
+        "test again. The setup report has the details."
+    )
+
+
+def _native_agent_unavailable(detail: str) -> str:
+    """The Test step's sentence when the chosen gaiacpp is missing or damaged."""
+    return (
+        f"The test chat couldn't run: {detail.rstrip('.')}. Download gaiacpp "
+        "again, or finish setup on the Python agent. The setup report has the "
+        "details."
     )
 
 
@@ -676,7 +712,8 @@ _DOWNLOADING_RE = re.compile(
 _BAR_RE = re.compile(r"^\s*\[[=#>\-. ━─]*\]")
 #: What gaia init prints after a failed download: where to look next.
 _HINT_RE = re.compile(
-    r"^\s*(?:Read .* for the server's own error|Check the Lemonade Server at )"
+    r"^\s*(?:Read .* for the server's own error|Check the Lemonade Server at "
+    r"|This PC(?:'s certificate store has no | has no system certificate store))"
 )
 _MODEL_LOG_KEPT = 300
 #: Lines each row shows; the troubleshooting report keeps them all.
@@ -701,6 +738,9 @@ class ModelProgress:
     bytes_before: Optional[int] = None
     #: What the download printed and reported, this model's lines only.
     log: List[str] = field(default_factory=list)
+    #: Loaded models skipped (and chats using them) for ``memory_in_use``.
+    in_use_models: List[str] = field(default_factory=list)
+    in_use_chats: List[str] = field(default_factory=list)
 
     def add_log(self, line: str) -> None:
         """Keep *line*; a progress bar's redraw replaces the one before it."""
@@ -715,7 +755,7 @@ class ModelProgress:
         from gaia.installer.model_choice import roles_for
 
         left = max(0, self.bytes_total - self.bytes_done)
-        return {
+        data = {
             "id": self.id,
             "roles": roles_for(self.id, chat_model),
             "state": self.state,
@@ -736,6 +776,11 @@ class ModelProgress:
             ),
             "log": self.log[-MODEL_LOG_SHOWN:],
         }
+        if self.in_use_models:
+            data["in_use_models"] = list(self.in_use_models)
+        if self.in_use_chats:
+            data["in_use_chats"] = list(self.in_use_chats)
+        return data
 
 
 def _bytes_on_disk(client, model_id: str) -> Optional[int]:
@@ -798,7 +843,7 @@ def _failure_text(model_id: str, kind: Optional[str]) -> str:
 
 #: Test failures that say nothing is wrong with the file: Retry tests again,
 #: and never deletes or re-downloads the model. A "broken" one is ``verify``.
-TEST_KINDS = ("memory", "stuck", "answer", "window")
+TEST_KINDS = ("memory", "memory_in_use", "stuck", "answer", "window")
 
 
 def _test_failure(
@@ -806,6 +851,11 @@ def _test_failure(
 ) -> Tuple[str, str]:
     """A failed test's row: its ``error_kind`` and what Details says."""
     why = f" ({error})" if error else ""
+    if kind == "memory_in_use":
+        return kind, error or (
+            f"{model_id} is downloaded, but the memory it needs is held by a "
+            "model serving an active chat. Wait for it to finish, then press Retry."
+        )
     if kind == "memory":
         return kind, (
             f"{model_id} is downloaded, but this PC didn't have enough free memory "
@@ -1239,6 +1289,7 @@ class SetupRunner:
             stop = threading.Event()
             self._pulls[model_id] = stop
             entry.state, entry.error, entry.speed_bps = "verifying", None, 0
+            entry.in_use_models, entry.in_use_chats = [], []
             entry.add_log(f"Testing {model_id} again")
             if self._run is not None and entry.test_job != LOAD_CHECK_JOB:
                 self._record_test(
@@ -1292,6 +1343,7 @@ class SetupRunner:
             reported_kind = kind
             if passed:
                 entry.state, entry.error, entry.error_kind = "ready", None, None
+                entry.in_use_models, entry.in_use_chats = [], []
                 self._test_failures.pop(model_id, None)
                 entry.add_log("Test passed")
             else:
@@ -1301,6 +1353,11 @@ class SetupRunner:
                     model_id, reported_kind, error
                 )
                 entry.error = crashed or entry.error
+                if entry.error_kind == "memory_in_use":
+                    entry.in_use_models = list(getattr(error, "models", ()))
+                    entry.in_use_chats = list(getattr(error, "chats", ()))
+                else:
+                    entry.in_use_models, entry.in_use_chats = [], []
                 said = (
                     "Failed to load"
                     if entry.error_kind == "verify"
@@ -1531,6 +1588,10 @@ class SetupRunner:
             k: event.get(k)
             for k in ("job", "subject", "state", "error", "kind", "seconds")
         }
+        # Only a chat test that failed on gaiacpp names its agent.
+        for k in ("agent", "agent_error", "agent_problem"):
+            if event.get(k):
+                row[k] = event[k]
         run.tests[(row["job"], row["subject"])] = row
         if row["state"] != "running":
             took = f" in {row['seconds']} s" if row.get("seconds") is not None else ""
@@ -1700,6 +1761,16 @@ class SetupRunner:
                     failed_kinds[model_id], failed_models[model_id] = _test_failure(
                         model_id, kind, test.get("error")
                     )
+                    self._models[model_id].in_use_models = (
+                        list(test.get("in_use_models") or ())
+                        if failed_kinds[model_id] == "memory_in_use"
+                        else []
+                    )
+                    self._models[model_id].in_use_chats = (
+                        list(test.get("in_use_chats") or ())
+                        if failed_kinds[model_id] == "memory_in_use"
+                        else []
+                    )
                     self._models[model_id].test_job = test.get("job")
                 # Downloaded but untested models stay unchecked; failed tests
                 # remain retryable so a successful retest can re-verify setup.
@@ -1797,6 +1868,16 @@ class SetupRunner:
                     i, test.get("kind"), test.get("error")
                 )
                 if i in self._models:
+                    self._models[i].in_use_models = (
+                        list(test.get("in_use_models") or ())
+                        if kinds[i] == "memory_in_use"
+                        else []
+                    )
+                    self._models[i].in_use_chats = (
+                        list(test.get("in_use_chats") or ())
+                        if kinds[i] == "memory_in_use"
+                        else []
+                    )
                     self._models[i].test_job = test.get("job")
                     # The friendly line may leave out the test's own words.
                     self._models[i].add_log(
@@ -1885,13 +1966,30 @@ class SetupRunner:
             )
             if problem is None:
                 run.note(f"Testing a chat on {model}")
+        program = agent_error = agent_problem = None
         if problem is None:
             why = _agent_turn_problem(model)
             if why == AGENT_MISSING:
                 problem = why
             elif why is not None:
                 logger.warning("Setup's test chat on %s failed: %s", model, why)
-                problem = _agent_turn_failure(model)
+                # The model passed its test, so gaiacpp failed unless the server did.
+                program = (
+                    None if isinstance(why, ModelServerDown) else _test_chat_program()
+                )
+                if program is not None:
+                    from gaia.ui.routers.agent_programs import chosen_agent_problem
+
+                    # The sidecar's start failure is generic; name a missing or damaged binary.
+                    agent_problem = chosen_agent_problem()
+                    if agent_problem is not None:
+                        agent_error = agent_problem["detail"]
+                        problem = _native_agent_unavailable(agent_error)
+                    else:
+                        agent_error = why
+                        problem = _native_agent_failure(model, why)
+                else:
+                    problem = _agent_turn_failure(model)
                 with self._lock:
                     run.note(f"Test chat on {model} failed: {why}")
         with self._lock:
@@ -1907,6 +2005,9 @@ class SetupRunner:
                         if not problem
                         else "missing" if problem == AGENT_MISSING else "agent"
                     ),
+                    "agent": program,
+                    "agent_error": agent_error,
+                    "agent_problem": agent_problem,
                     "seconds": round(time.monotonic() - started, 1),
                 },
             )

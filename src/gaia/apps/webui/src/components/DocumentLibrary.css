@@ -260,7 +260,7 @@
     padding: 0 6px;
     border-radius: var(--radius-sm);
     background: var(--bg-tertiary);
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-size: 11px;
     line-height: 18px;
     white-space: nowrap;
@@ -358,8 +358,8 @@
 .doc-failure-reason { color: var(--text-muted); }
 .doc-failure-reason summary { cursor: pointer; }
 .doc-failure-reason p { margin: 4px 0 0; white-space: pre-line; }
-/* Retrying a damaged file fails again, so it steps back */
-.btn-retry-quiet { font-size: 10px; opacity: 0.8; }
+/* Retrying a damaged file fails again, so it steps back; 11px keeps its English gloss no larger than the label. */
+.btn-retry-quiet { font-size: 11px; opacity: 0.8; }
 
 /* Result of indexing a folder typed into the path box */
 .doc-folder-notice {

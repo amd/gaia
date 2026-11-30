@@ -138,7 +138,7 @@ on, MCP tools were already off the first turn. WS1 as shipped:
 - **Activation lives in two packages.** Scoring and the MCP-only mode are in
   core (`tool_loader.py`), the menu and its prompt position in core
   (`mcp/mixin.py`, `agent.py`), and the activation rules in the flagship
-  package (`hub/agents/gaia/python/gaia_agent/chat_agent.py`).
+  package (`hub/agents/gaia/python/gaiapy/chat_agent.py`).
 
 Measured with `python -m gaia.eval.tool_cost --mcp` (cl100k_base proxy
 tokenizer; selection uses the word-overlap stand-in embedder, so recall shows
@@ -224,7 +224,7 @@ MCP tools take part in selection, not how well a real embedder ranks them):
 - `src/gaia/agents/base/tool_loader.py` — `mcp_only` mode; no
   `validate_registry` change.
 - `src/gaia/agents/base/agent.py` — `_unlisted_tools_menu` hook, rendered last.
-- `hub/agents/gaia/python/gaia_agent/chat_agent.py` — activation in
+- `hub/agents/gaia/python/gaiapy/chat_agent.py` — activation in
   `_maybe_build_tool_loader` / `_dynamic_tools_active`, and the menu override.
 
 ### Edge cases

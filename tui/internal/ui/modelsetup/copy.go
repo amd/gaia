@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/amd/gaia/tui/internal/lemonade"
 	"github.com/amd/gaia/tui/internal/setupapi"
 	"github.com/amd/gaia/tui/internal/textutil"
 )
@@ -41,13 +42,14 @@ const (
 	noDetails       = "(nothing more to show)"
 	keepTryingLabel = "Keep trying if the connection drops (up to 2 minutes)"
 
-	statusOnPC      = "on PC"
-	statusUnknown   = "size unknown"
-	markRecommended = "* recommended"
-	markNPU         = "NPU"
-	fitUnknownChip  = "fit unknown"
-	fitUnknownLine  = "GAIA couldn't read this PC's memory, so it can't tell if this fits."
-	mayBeSlow       = "It may be very slow or fail to load."
+	statusOnPC         = "on PC"
+	statusUnknown      = "size unknown"
+	markRecommended    = "* recommended"
+	markNPU            = "NPU"
+	fitUnknownChip     = "fit unknown"
+	fitUnknownLine     = "GAIA couldn't read this PC's memory, so it can't tell if this fits."
+	fitNeedUnknownLine = "GAIA doesn't know how much memory this model needs, so it can't tell if it fits."
+	mayBeSlow          = "It may be very slow or fail to load."
 
 	installedGroup = "%d more already in Lemonade (press l)"
 	installedHide  = "Already in Lemonade (press l to hide)"
@@ -479,3 +481,16 @@ func plural(n int, word string) string {
 	}
 	return fmt.Sprintf("%d %ss", n, word)
 }
+
+// leftForAppsLine says how much memory other apps keep with the pick loaded;
+// the Agent UI says the same (setup.plan.why.headroom).
+func leftForAppsLine(gb float64) string {
+	return "Leaves " + formatGBShort(gb) + " of memory for your other apps, so your PC stays quick while GAIA runs."
+}
+
+// tightChip and tightLine mark a model that fits but leaves other apps little
+// memory (setup.models.warn.tight in the Agent UI).
+const (
+	tightChip = "tight"
+	tightLine = lemonade.TightNote
+)

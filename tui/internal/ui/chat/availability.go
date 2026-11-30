@@ -5,6 +5,7 @@ package chat
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -73,7 +74,11 @@ func (m ChatModel) commandSupported(c client.Capability) (supported, known bool)
 // they can never disagree about what an agent supports.
 func (m ChatModel) availableCommandSet() map[string]bool {
 	set := make(map[string]bool, len(paletteCommands))
+	native := m.nativeAgent()
 	for _, c := range paletteCommands {
+		if word, _, _ := strings.Cut(c.Name, " "); native && nativeLacks[word] != "" {
+			continue
+		}
 		switch c.Name {
 		case "/memory":
 			// known && !supported is the only case worth hiding for: a peer
@@ -84,7 +89,7 @@ func (m ChatModel) availableCommandSet() map[string]bool {
 			if supported, known := m.commandSupported(client.CapabilityMemory); known && !supported {
 				continue
 			}
-		case "/setup", "/models":
+		case "/setup", "/models", imageCommandPrefix, agentCommand, developerCommand:
 			if m.agentID != setupAgentID {
 				continue
 			}
@@ -93,7 +98,7 @@ func (m ChatModel) availableCommandSet() map[string]bool {
 			if m.agentID != setupAgentID || !m.gpuApplies {
 				continue
 			}
-		case modelCommandPrefix, "/provider", skillsCommandPrefix:
+		case modelCommandPrefix, modeCommandPrefix, "/provider", skillsCommandPrefix, researchCommand:
 			if !m.supportsModelCommand() {
 				continue
 			}

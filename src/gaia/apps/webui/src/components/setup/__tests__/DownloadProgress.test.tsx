@@ -19,6 +19,13 @@ function rowOf(name: string): HTMLElement {
 }
 
 describe('DownloadProgress', () => {
+    it('fills the bar of a model kept after Stop, even one that reported no byte counts', () => {
+        render(<DownloadProgress status={runStatus([
+            progress({ id: QWEN.id, state: 'unchecked', bytes_done: 0, bytes_total: 0 }),
+        ], { state: 'cancelled' })} names={NAMES} />);
+        expect(within(rowOf('Qwen3.6-35B-A3B')).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100');
+    });
+
     it('offers no log while it only repeats the row: the model name, its bar, and Downloaded', () => {
         render(<DownloadProgress status={runStatus([
             progress({ id: QWEN.id, state: 'downloading', bytes_done: 7.6e9, bytes_total: 23.3e9, log: ['Downloading: Qwen3.6-35B-A3B-GGUF', '[====------] 33% (7.6 GB/23.3 GB)'] }),
@@ -126,10 +133,10 @@ describe('DownloadProgress', () => {
         vi.setSystemTime(0);
         const at = (done: number): SetupRunStatus => runStatus([
             progress({ id: GEMMA.id, roles: ['vision'], state: 'failed', bytes_done: 2e9, bytes_total: 50e9, error_kind: 'network' }),
-            progress({ id: QWEN.id, state: 'downloading', bytes_done: done, bytes_total: 1e9 + 30 * 20e6 }),
+            progress({ id: QWEN.id, state: 'downloading', bytes_done: done, bytes_total: 1e9 + 40 * 20e6 }),
         ]);
         const { rerender } = render(<DownloadProgress status={at(1e9)} names={NAMES} />);
-        for (let s = 1; s <= 11; s++) {
+        for (let s = 1; s <= 21; s++) {
             vi.setSystemTime(s * 1000);
             rerender(<DownloadProgress status={at(1e9 + s * 20e6)} names={NAMES} />);
         }
@@ -157,16 +164,19 @@ describe('DownloadProgress', () => {
         expect(screen.getByRole('progressbar', { name: 'Overall download' })).toHaveAttribute('aria-valuenow', '32');
     });
 
-    it('says Estimating… until 10 s of data, then shows speed and ETA', () => {
+    it('says Estimating… until 20 s of data, then shows speed and ETA', () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(0);
         const at = (done: number): SetupRunStatus => runStatus([progress({ id: QWEN.id, state: 'downloading', bytes_done: done, bytes_total: 23.3e9 })]);
         const { rerender } = render(<DownloadProgress status={at(1e9)} names={NAMES} />);
         expect(within(rowOf('Qwen3.6-35B-A3B')).getByText(/Estimating…/)).toBeInTheDocument();
-        for (let s = 1; s <= 11; s++) {
+        for (let s = 1; s <= 19; s++) {
             vi.setSystemTime(s * 1000);
             rerender(<DownloadProgress status={at(1e9 + s * 18e6)} names={NAMES} />);
         }
+        expect(within(rowOf('Qwen3.6-35B-A3B')).getByText(/Estimating…/)).toBeInTheDocument();
+        vi.setSystemTime(20_000);
+        rerender(<DownloadProgress status={at(1e9 + 20 * 18e6)} names={NAMES} />);
         expect(within(rowOf('Qwen3.6-35B-A3B')).getByText(/18 MB\/s · about \d+ min/)).toBeInTheDocument();
     });
 
@@ -176,7 +186,7 @@ describe('DownloadProgress', () => {
         const at = (state: 'downloading' | 'cancelled', done: number): SetupRunStatus =>
             runStatus([progress({ id: QWEN.id, state, bytes_done: done, bytes_total: 23.3e9 })]);
         const { rerender } = render(<DownloadProgress status={at('downloading', 1e9)} names={NAMES} />);
-        for (let s = 1; s <= 11; s++) {
+        for (let s = 1; s <= 21; s++) {
             vi.setSystemTime(s * 1000);
             rerender(<DownloadProgress status={at('downloading', 1e9 + s * 18e6)} names={NAMES} />);
         }
@@ -393,6 +403,34 @@ describe('a model that failed its test with nothing wrong with the file', () => 
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
 
+    it('shows the blocking chat and model in the row headline for memory_in_use even when a download log exists', () => {
+        const onRetry = vi.fn();
+        render(<DownloadProgress
+            status={runStatus([progress({
+                id: GEMMA.id,
+                roles: ['vision'],
+                state: 'failed',
+                bytes_done: 5.97e9,
+                bytes_total: 5.97e9,
+                error_kind: 'memory_in_use',
+                in_use_models: ['Qwen3.6-35B-A3B'],
+                in_use_chats: ['Quarterly Plan'],
+                error: "Could not free enough memory to test Gemma",
+                log: ['Downloaded'],
+                can_retry: true,
+            })], { state: 'ready' })}
+            names={NAMES}
+            onRetry={onRetry}
+        />);
+        const row = rowOf('Gemma-4-E4B-it');
+        const headline = row.querySelector('.dl-error')!;
+        expect(headline).toHaveTextContent("Quarterly Plan");
+        expect(headline).toHaveTextContent("Qwen3.6-35B-A3B");
+        expect(headline).not.toHaveTextContent("Close some apps");
+        fireEvent.click(within(row).getByRole('button', { name: 'Retry' }));
+        expect(onRetry).toHaveBeenCalledExactlyOnceWith(GEMMA.id, 'memory_in_use');
+    });
+
     it('counts a row being tested again as still moving', () => {
         const retesting = runStatus([progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 })], { state: 'ready' });
         expect(downloadsActive(retesting)).toBe(true);
@@ -413,7 +451,7 @@ describe('speed after a resume', () => {
         const { rerender } = render(<DownloadProgress status={at(0)} names={NAMES} />);
         vi.setSystemTime(1000);
         rerender(<DownloadProgress status={at(15e9, 15)} names={NAMES} />);
-        for (let s = 2; s <= 12; s++) {
+        for (let s = 2; s <= 22; s++) {
             vi.setSystemTime(s * 1000);
             rerender(<DownloadProgress status={at(15e9 + (s - 1) * 150e6, 15)} names={NAMES} />);
         }

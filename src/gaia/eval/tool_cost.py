@@ -63,7 +63,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from gaia_agent.chat_agent import ChatAgent
+    from gaiapy.chat_agent import ChatAgent
 
 # Tokenizer proxy — see module docstring for why tiktoken (not Gemma's own).
 TOKENIZER_ENCODING = "cl100k_base"
@@ -192,8 +192,8 @@ def _build_skeleton_tool_loader(
     if not dynamic_tools:
         return None
     import numpy as np
-    from gaia_agent.profiles import get_profile_spec
-    from gaia_agent.tool_bundles import PROFILE_TOOL_CONFIGS
+    from gaiapy.profiles import get_profile_spec
+    from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS
 
     from gaia.agents.base.tool_loader import ToolLoader
 
@@ -257,7 +257,7 @@ def build_doc_agent_skeleton(
     """
     stubbed = _ensure_optional_deps_stubbed()
     try:
-        from gaia_agent.chat_agent import ChatAgent, ChatAgentConfig
+        from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
 
         cfg = ChatAgentConfig(
             rag_documents=[],
@@ -342,7 +342,7 @@ def build_full_agent_skeleton(
     """
     stubbed = _ensure_optional_deps_stubbed()
     try:
-        from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
+        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 
         cfg = GaiaAgentConfig(
             rag_documents=[], streaming=False, silent_mode=True, debug=False
@@ -966,7 +966,7 @@ def format_mcp_report(
     compete with each other and with the flagship's own tools. The guard runs
     only when *min_recall* or *max_jump_rate* is given.
     """
-    from gaia_agent.chat_agent import TOOL_SEARCH_HITS
+    from gaiapy.chat_agent import TOOL_SEARCH_HITS
 
     from gaia.eval.mcp_fixture import (
         DEFAULT_SERVER_COUNTS,

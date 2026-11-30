@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -32,6 +32,7 @@ import {
     Captions,
     Image as ImageIcon,
     Ban,
+    Calculator,
     type LucideIcon,
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -41,12 +42,16 @@ import type { AgentStep, CommandOutput, RetrievalChunk } from '../types';
 import * as api from '../services/api';
 import { CodeBlock } from './PermissionPrompt';
 import { log } from '../utils/logger';
+import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { StepResult } from './LongContent';
 import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
-import { localizeLiveStatus } from '../utils/liveStatus';
+import { localizeLiveStatus, localizeNarration } from '../utils/liveStatus';
 import { ensureModel } from '../stores/modelNeededStore';
 import './AgentActivity.css';
+import { MoodHostContext, StepGlyph } from './StepGlyph';
+import { eyesPhase, type EyesGlyph } from '../utils/gaiaEyes';
+import { visibleName, markStrayDirection } from './CalendarApproval';
 
 // ── Tool metadata: friendly names, icons, colors ──────────────────────────
 
@@ -124,6 +129,14 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     capture_skill: Sparkles,
     remove_skill: Sparkles,
     skill_status: Sparkles,
+    // Cards from the bundled guides and calculators skills
+    show_recipe: BookOpen,
+    show_workout: ListChecks,
+    show_how_to: BookOpen,
+    show_checklist: ListChecks,
+    show_itinerary: BookOpen,
+    show_tip_calculator: Calculator,
+    show_loan_calculator: Calculator,
 };
 
 // A tool added here without its labels would show a raw key; say so at load instead.
@@ -136,8 +149,8 @@ for (const name of Object.keys(TOOL_ICON)) {
 /** Rows that mark the agent picking up a skill; use_skill is one GAIA adds itself. */
 const SKILL_USE_TOOLS = new Set(['load_skill', 'use_skill']);
 
-// Memory works in the background: its steps show only when they fail.
-const BACKGROUND_TOOLS = new Set(['remember', 'recall', 'update_memory', 'forget']);
+// Silent memory reads stay in the background unless they fail; memory writes always show.
+const BACKGROUND_TOOLS = new Set(['recall']);
 
 function isBackgroundStep(step: AgentStep): boolean {
     return step.type === 'tool' && step.success !== false && BACKGROUND_TOOLS.has(step.tool ?? '');
@@ -164,17 +177,22 @@ function getToolMeta(toolName?: string, mcp?: McpIdentity): ToolMeta {
         // Saved turns from before the server named the connector.
         return { label: ref('tool.mcp.done'), activeLabel: ref('tool.mcp.active'), icon: Globe };
     }
-    if (isMessageKey(`tool.${toolName}.done`) && isMessageKey(`tool.${toolName}.active`)) {
+    // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
+    const bare = toolName.slice(toolName.lastIndexOf('/') + 1);
+    if (isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         return {
-            label: ref(`tool.${toolName}.done` as MessageKey),
-            activeLabel: ref(`tool.${toolName}.active` as MessageKey),
-            icon: Object.prototype.hasOwnProperty.call(TOOL_ICON, toolName) ? TOOL_ICON[toolName] : Wrench,
+            label: ref(`tool.${bare}.done` as MessageKey),
+            activeLabel: ref(`tool.${bare}.active` as MessageKey),
+            icon: Object.prototype.hasOwnProperty.call(TOOL_ICON, bare) ? TOOL_ICON[bare] : Wrench,
         };
     }
     // A tool with no entry still says what it was, not a bare "Used tool".
-    const words = toolName.replace(/[_-]+/g, ' ').trim();
+    const words = bare.replace(/[_-]+/g, ' ').trim();
     return words ? named(words, Wrench) : DEFAULT_TOOL_META;
 }
+
+/** Steps GAIA takes itself, not the model: their own label is in the UI's language, unlike a narration. */
+const GAIA_WRITTEN_TOOLS = new Set(['index_documents']);
 
 /** The fallback line for a tool row that arrived without a narration (older saved turns). */
 function toolFallbackLabel(step: AgentStep, t: Translate): string {
@@ -191,15 +209,31 @@ function toolFallbackLabel(step: AgentStep, t: Translate): string {
         : unfinished ? t('tool.unfinished', { label: meta.activeLabel }) : say(t, meta.label);
 }
 
+/** The detail of a narration that only spells out the tool's id ("Running calculators/show tip calculator"), or null. */
+function nameOnlyNarration(step: AgentStep): { detail?: string } | null {
+    if (!step.narration || !step.tool) return null;
+    // Mirrors _humanize_tool in event_narration.py for a tool whose name opens with no known verb.
+    const guess = `Running ${step.tool.split(/[_\-.\s]+/).filter(Boolean).join(' ').toLowerCase()}`;
+    if (step.narration === guess) return {};
+    return step.narration.startsWith(`${guess}: `) ? { detail: step.narration.slice(guess.length + 2) } : null;
+}
+
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
+    // The server only knew the tool's id; GAIA's own label says it in the chosen language.
+    const guessed = nameOnlyNarration(step);
+    if (guessed) {
+        const label = toolFallbackLabel(step, t);
+        return guessed.detail ? t.bare('live.toolAction', { action: label, detail: compactDetail(guessed.detail) }) : label;
+    }
     // Narration can only humanize the prefixed tool id; the connector's own name says more.
     if (step.mcpServerLabel) return toolFallbackLabel(step, t);
     // GAIA writes this row itself, so it can say it in the UI's language.
-    if (step.tool === 'use_skill' && step.detail) return t('activity.usingSkill', { name: step.detail });
+    if (step.tool === 'use_skill' && step.detail) return t('activity.usingSkill', { name: visibleName(step.detail) });
+    if (GAIA_WRITTEN_TOOLS.has(step.tool ?? '')) return toolFallbackLabel(step, t);
     // A present-tense narration would read as if a call that never ran had run.
     if ((step.declined || step.timedOut || step.refused || step.autoDeclined) && !step.active) return toolFallbackLabel(step, t);
-    return step.narration ? compactNarration(step.narration) : toolFallbackLabel(step, t);
+    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
 }
 
 const COMPACT_DETAIL_CHARS = 48;
@@ -210,14 +244,13 @@ const MCP_OUTPUT_PREVIEW_LINES = 5;
 /** Below this many call rows the list is short enough to scan without a filter. */
 const FILTER_MIN_TOOL_ROWS = 6;
 
-const FETCH_ERROR = /^Error fetching page:\s*(\d{3})?/;
+const FETCH_HTTP_STATUS = /(?:^Error fetching page:\s*|\bHTTP\s+)(\d{3})\b/;
 
-/** What a failed page fetch shows on its row; the library's own error stays in the opened step. */
+/** What a failed page fetch shows on its row; the tool's own error stays in the opened step. */
 export function failureText(step: AgentStep, t: Translate): string {
     const result = step.result ?? '';
-    const match = step.tool === 'fetch_page' ? FETCH_ERROR.exec(result) : null;
-    if (!match) return result;
-    const code = match[1];
+    if (step.tool !== 'fetch_page') return result;
+    const code = FETCH_HTTP_STATUS.exec(result)?.[1];
     if (code && ['401', '403', '429'].includes(code)) return t('activity.fetchBlocked', { code });
     return t('activity.fetchFailed');
 }
@@ -231,20 +264,25 @@ export function compactNarration(text: string): string {
     const split = /^([^:\n]{1,40}): (.+)$/.exec(text);
     if (!split) return text;
     const [, base, detail] = split;
+    const short = compactDetail(detail);
+    return short === detail ? text : `${base}: ${short}`;
+}
+
+/** A URL as host and page, and a long path as its last two parts. */
+function compactDetail(detail: string): string {
     if (/^https?:\/\//i.test(detail)) {
         const bare = detail.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
         const segments = bare.split('/').filter(Boolean);
-        const short = bare.length > COMPACT_DETAIL_CHARS && segments.length > 2
+        return bare.length > COMPACT_DETAIL_CHARS && segments.length > 2
             ? `${segments[0]}/…/${segments[segments.length - 1]}`
             : bare;
-        return `${base}: ${short}`;
     }
     if (detail.length > COMPACT_DETAIL_CHARS && /[\\/]/.test(detail) && !/\s/.test(detail)) {
         const sep = detail.includes('\\') ? '\\' : '/';
         const segments = detail.split(/[\\/]/).filter(Boolean);
-        if (segments.length > 2) return `${base}: …${sep}${segments.slice(-2).join(sep)}`;
+        if (segments.length > 2) return `…${sep}${segments.slice(-2).join(sep)}`;
     }
-    return text;
+    return detail;
 }
 
 export type PlanItemStatus = 'done' | 'running' | 'failed' | 'stopped' | 'pending';
@@ -507,6 +545,37 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
 }
 
 /** A failed call the agent recovered from stays folded; a turn-level error never hides behind a click. */
+/** The rows a finished timeline group shows, as the component draws them. */
+function doneRows(rows: ActivityRow[]): ActivityRow[] {
+    return foldThoughts(rows.filter((r) => shownWhenDone(r) || isWarning(r) || isKept(r)));
+}
+
+/**
+ * Where a turn's final icon shows: on the row of the thought that led to the
+ * answer, or, once the turn is done and that thought is folded away, on its
+ * group's summary line. Nowhere when the turn ended on something else.
+ */
+export function finalGlyphSpot(rows: ActivityRow[], timeline: TimelineItem[], running: boolean): { rowId?: number; summary?: boolean } {
+    const last = [...rows].reverse().find((r) => r.type === 'thinking' || r.type === 'tool');
+    if (!last || last.type !== 'thinking') return {};
+    if (running) return { rowId: last.id };
+    const item = timeline[timeline.length - 1];
+    if (!item || item.kind !== 'steps') return {};
+    const visible = doneRows(item.rows);
+    const end = visible[visible.length - 1];
+    if (!end || end.type !== 'thinking') return {};
+    if (visible.length === 1) return { rowId: end.id };
+    const quiet = !visible.some(isTurnError) && !visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined));
+    return quiet ? { summary: true } : {};
+}
+
+/** Whether a finished turn's timeline shows its final icon, so no line of its own is needed. */
+export function timelineShowsFinalGlyph(steps: AgentStep[], answer = ''): boolean {
+    const rows = consolidateSteps(steps, false);
+    const spot = finalGlyphSpot(rows, toTimeline(rows, answer), false);
+    return spot.rowId !== undefined || !!spot.summary;
+}
+
 function isTurnError(row: ActivityRow): boolean {
     return row.type === 'error' || row.type === 'policy_alert';
 }
@@ -562,6 +631,10 @@ interface AgentActivityProps {
     awaitingUser?: boolean;
     /** What the model is doing between steps; drawn at the end of the timeline while no row is live. */
     liveLine?: React.ReactNode;
+    /** This turn may show GAIA's mood (streaming, or the chat's latest answer): its last step plays it. */
+    moodHost?: boolean;
+    /** What GAIA's eyes settle on for this reply, shown where the thought that led to it is. */
+    finalGlyph?: EyesGlyph;
     /** What the running call's own model calls are doing (page progress, a server restart); shown on its row. */
     toolStatus?: string | null;
     /** The turn's answer, so a note it repeats is not shown twice. */
@@ -584,7 +657,7 @@ function VisionOffer() {
 }
 
 /** The turn as a timeline: the agent's notes in full, the steps between them folded once done. */
-export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, toolStatus = null, answer }: AgentActivityProps) {
+export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer }: AgentActivityProps) {
     const t = useT();
     const [openGroups, setOpenGroups] = useState<Map<number, boolean>>(new Map());
     const [expandedTools, setExpandedTools] = useState<Set<number>>(new Set());
@@ -599,6 +672,10 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     // While the turn runs, the latest plan stays in view as a live checklist.
     const livePlan = running ? [...displaySteps].reverse().find((s) => s.type === 'plan' && s.planSteps?.length) : undefined;
     const liveRow = running && displaySteps.some((s) => s.active && s.type !== 'status');
+    // The turn's last step plays GAIA's mood for the reply before it settles.
+    const hostId = moodHost
+        ? [...displaySteps].reverse().find((s) => s.type === 'thinking' || s.type === 'tool')?.id
+        : undefined;
     const statusRowId = running && toolStatus
         ? [...displaySteps].reverse().find((s) => s.type === 'tool' && s.active)?.id
         : undefined;
@@ -625,7 +702,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
 
     const renderRow = (step: ActivityRow) => {
         if (step.type === 'thinking') {
-            return <FlowThought key={step.id} step={step} live={running && !!step.active} durationMs={durations.get(step.id)} now={now} />;
+            return <FlowThought key={step.id} step={step} live={running && !!step.active} durationMs={durations.get(step.id)} now={now} host={step.id === hostId} settled={step.id === spot.rowId ? finalGlyph : 'brain'} />;
         }
         if (step.type === 'tool') {
             return (
@@ -637,6 +714,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                     now={now}
                     awaitingUser={running && awaitingUser}
                     status={step.id === statusRowId ? toolStatus : null}
+                    host={step.id === hostId}
                     onToggle={() => toggleTool(step.id)}
                 />
             );
@@ -658,6 +736,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     const lastIndex = timeline.length - 1;
     const visibleRows = (rows: ActivityRow[]) =>
         foldThoughts(rows.filter((r) => (shownWhenDone(r) || isWarning(r) || isKept(r)) && !isPlanShownLive(r, livePlan)));
+    const spot = finalGlyphSpot(displaySteps, timeline, running);
     // Calls in the runs that are open; folded runs and lone rows have nothing to sift.
     const openCalls = timeline.reduce((n, item, i) => {
         if (item.kind !== 'steps') return n;
@@ -669,6 +748,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     }, 0);
 
     return (
+        <MoodHostContext.Provider value={hostId !== undefined}>
         <div className={`agent-activity ${running ? 'active' : 'done'}`}>
             <div className="agent-timeline">
                 {timeline.map((item, i) => {
@@ -687,6 +767,11 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                     }
                     const open = openGroups.get(item.id) ?? (live || failed);
                     const shown = visible.filter(keep);
+                    // The step playing GAIA's mood is folded away: its group's icon plays it instead.
+                    const hostsMood = !open && hostId !== undefined && visible.some((r) => r.id === hostId);
+                    const done = i === lastIndex && spot.summary && finalGlyph !== 'brain'
+                        ? finalGlyph
+                        : <CheckCircle2 size={13} className="flow-steps-done" />;
                     return (
                         <div key={item.id} className={`flow-steps ${open ? 'open' : 'folded'} ${live ? 'live' : ''}`}>
                             {!live && (
@@ -699,7 +784,9 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                                         ? <AlertCircle size={13} className="agent-icon-error" />
                                         : visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined))
                                             ? <Ban size={13} className="flow-steps-done" />
-                                            : <CheckCircle2 size={13} className="flow-steps-done" />}
+                                            : hostsMood || typeof done === 'string'
+                                                ? <StepGlyph live={false} phase="think" settled={done} host={hostsMood} />
+                                                : done}
                                     <span className="flow-steps-text">{stepsSummary(visible, t)}</span>
                                     <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
                                 </button>
@@ -741,6 +828,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                 </div>
             )}
         </div>
+        </MoodHostContext.Provider>
     );
 }
 
@@ -751,10 +839,11 @@ function isPlanShownLive(row: ActivityRow, livePlan?: ActivityRow): boolean {
 // ── Flow: a warning raised while the turn runs ──────────────────────────────
 
 function FlowWarning({ step }: { step: AgentStep }) {
+    const t = useT();
     return (
         <div className="flow-warning" role="status">
             <AlertCircle size={13} />
-            <span>{step.label}</span>
+            <span>{localizeLiveStatus(t, step.label)}</span>
         </div>
     );
 }
@@ -803,7 +892,7 @@ export function thoughtLabel(live: boolean, durationMs?: number, t: Translate = 
 }
 
 /** Reasoning stays one line, live or done, until the user opens it. */
-function FlowThought({ step, live, durationMs, now }: { step: AgentStep; live: boolean; durationMs?: number; now: number }) {
+function FlowThought({ step, live, durationMs, now, host = false, settled = 'brain' }: { step: AgentStep; live: boolean; durationMs?: number; now: number; host?: boolean; settled?: EyesGlyph }) {
     const t = useT();
     const text = (step.detail || '').trim();
     const [open, setOpen] = useState(false);
@@ -817,7 +906,7 @@ function FlowThought({ step, live, durationMs, now }: { step: AgentStep; live: b
                 onClick={() => setOpen((o) => !o)}
                 aria-expanded={open}
             >
-                {live ? <Loader2 size={13} className="flow-tool-spinner" /> : <Brain size={13} className="flow-tool-icon" />}
+                <StepGlyph live={live} phase="think" settled={settled} host={host} />
                 <span>{thoughtLabel(live, live ? now - step.timestamp : durationMs, t)}</span>
                 <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
             </button>
@@ -842,7 +931,7 @@ export function linkifyPaths(text: string, t: Translate = tEn): React.ReactNode 
     while ((match = pathRe.exec(text)) !== null) {
         const quote = match[1] ?? '';
         if (match.index > lastIndex || quote) {
-            parts.push(text.slice(lastIndex, match.index) + quote);
+            parts.push(markStrayDirection(text.slice(lastIndex, match.index)) + quote);
         }
         const rawMatch = quote ? match[2] : match[0];
         const filePath = rawMatch.replace(/[)}\]]+$/, ''); // trim trailing brackets
@@ -854,13 +943,13 @@ export function linkifyPaths(text: string, t: Translate = tEn): React.ReactNode 
                 key={match.index}
                 className="tool-result-path"
                 onClick={handleClick}
-                title={t('activity.openPath', { path: filePath })}
+                title={t('activity.openPath', { path: visibleName(filePath) })}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => { if (e.key === 'Enter') handleClick(); }}
             >
                 <FolderOpen size={10} style={{ flexShrink: 0, opacity: 0.7 }} />
-                {filePath}
+                {visibleName(filePath)}
             </span>
         );
         // Advance past the full raw match; push trimmed trailing brackets as plain text
@@ -870,8 +959,8 @@ export function linkifyPaths(text: string, t: Translate = tEn): React.ReactNode 
         lastIndex = match.index + match[0].length;
     }
 
-    if (parts.length === 0) return text;
-    if (lastIndex < text.length) parts.push(text.slice(lastIndex));
+    if (parts.length === 0) return markStrayDirection(text);
+    if (lastIndex < text.length) parts.push(markStrayDirection(text.slice(lastIndex)));
     return <>{parts}</>;
 }
 
@@ -902,8 +991,8 @@ function FileListView({ fileList }: { fileList: { files: Array<Record<string, un
                     {f.kind === 'folder'
                         ? <Folder size={11} className="file-list-icon" data-kind="folder" />
                         : <File size={11} className="file-list-icon" />}
-                    <span className="file-list-name">{getFileName(f, i)}</span>
-                    {getDirectory(f) && <span className="file-list-dir">{getDirectory(f)}</span>}
+                    <span className="file-list-name">{visibleName(getFileName(f, i))}</span>
+                    {getDirectory(f) && <span className="file-list-dir">{visibleName(getDirectory(f))}</span>}
                 </div>
             ))}
             {remaining > 0 && !expanded && (
@@ -932,9 +1021,11 @@ interface FlowToolCardProps {
     status?: string | null;
     /** How long the reasoning folded into this call ran. */
     thoughtMs?: number;
+    /** The turn's last step, which plays GAIA's mood before it settles. */
+    host?: boolean;
 }
 
-function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs }: FlowToolCardProps) {
+function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs, host = false }: FlowToolCardProps) {
     const t = useT();
     const Icon = getToolMeta(step.tool, step).icon;
     // A call held for the user's answer hasn't started, so it neither runs nor times.
@@ -961,21 +1052,22 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 title={
                     waiting || live
                         ? toolRowText(step, t)
-                        : step.narration && step.narration !== line ? step.narration : undefined
+                        : step.narration && step.narration !== line ? markStrayDirection(step.narration) : undefined
                 }
             >
                 <div className="flow-tool-left">
                     {/* What the step did, not whether it worked: only a running or failed step says otherwise. */}
-                    {step.active && !waiting ? (
-                        <Loader2 size={13} className="flow-tool-spinner" />
-                    ) : notRun ? (
-                        <Ban size={13} className="flow-tool-icon" />
-                    ) : step.success === false ? (
-                        <AlertCircle size={13} style={{ color: 'var(--danger)' }} />
-                    ) : (
-                        <Icon size={13} className="flow-tool-icon" />
-                    )}
-                    {/* The model's narration is English in every UI language; it truncates at its own end. */}
+                    <StepGlyph
+                        live={!!step.active}
+                        phase={waiting ? 'wait' : eyesPhase(toolRowText(step), false)}
+                        host={host}
+                        settled={
+                            notRun ? <Ban size={13} className="flow-tool-icon is-muted" />
+                                : step.success === false ? <AlertCircle size={13} className="flow-tool-icon is-error" />
+                                : <Icon size={13} className="flow-tool-icon" />
+                        }
+                    />
+                    {/* A narration GAIA has no label for stays English; it truncates at its own end. */}
                     <span className="flow-tool-label" dir="auto">{line}</span>
                     {count > 1 && (
                         <span className="flow-tool-count" aria-label={t('activity.identicalCalls', { n: count })}>{'×'}{count}</span>
@@ -1030,7 +1122,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                     {step.mcpOutput && (
                         <div className="step-detail-result result-success">
                             <span className="detail-section-label">{t('activity.detail.output')}</span>
-                            <CodeBlock code={step.mcpOutput.text} previewLines={MCP_OUTPUT_PREVIEW_LINES} testId="mcp-output" />
+                            <CodeBlock code={markStrayDirection(step.mcpOutput.text)} previewLines={MCP_OUTPUT_PREVIEW_LINES} testId="mcp-output" />
                             {step.mcpOutput.truncated && (
                                 <div className="cmd-truncated">{t('activity.truncated')}</div>
                             )}
@@ -1121,7 +1213,7 @@ function FlowError({ step }: { step: AgentStep }) {
     return (
         <div className="flow-error">
             <AlertCircle size={13} />
-            <span>{step.detail || step.label || t('activity.errorOccurred')}</span>
+            <span dir="auto">{step.detail || step.label || t('activity.errorOccurred')}</span>
         </div>
     );
 }
@@ -1194,7 +1286,7 @@ function ChunksView({ chunks }: { chunks: RetrievalChunk[] }) {
                                 <div className="chunk-header-left">
                                     <BookOpen size={11} style={{ color: 'var(--accent-cyan)', flexShrink: 0 }} />
                                     {chunk.source && (
-                                        <span className="chunk-source">{chunk.source}</span>
+                                        <span className="chunk-source">{visibleName(chunk.source)}</span>
                                     )}
                                     {chunk.page != null && (
                                         <span className="chunk-page">{t('activity.chunkPage', { page: chunk.page })}</span>
@@ -1209,9 +1301,9 @@ function ChunksView({ chunks }: { chunks: RetrievalChunk[] }) {
                             </button>
                             <div className={`chunk-body ${isExpanded ? 'show' : ''}`}>
                                 {isExpanded ? (
-                                    <pre className="chunk-content">{chunk.content}</pre>
+                                    <pre className="chunk-content">{markStrayDirection(chunk.content)}</pre>
                                 ) : (
-                                    <div className="chunk-preview">{chunk.preview}</div>
+                                    <div className="chunk-preview">{markStrayDirection(chunk.preview)}</div>
                                 )}
                             </div>
                         </div>
@@ -1226,22 +1318,7 @@ function ChunksView({ chunks }: { chunks: RetrievalChunk[] }) {
 
 function CommandOutputView({ output }: { output: CommandOutput }) {
     const t = useT();
-    const [copied, setCopied] = useState(false);
-    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    useEffect(() => {
-        return () => {
-            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        };
-    }, []);
-
-    const handleCopy = useCallback(() => {
-        const text = output.stdout || output.stderr || '';
-        navigator.clipboard.writeText(text).catch(() => {});
-        setCopied(true);
-        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
-    }, [output]);
+    const [copyState, copy] = useCopyFeedback();
 
     const hasOutput = !!(output.stdout || output.stderr);
     const isError = output.returnCode !== 0 && !output.expectedExit;
@@ -1268,22 +1345,22 @@ function CommandOutputView({ output }: { output: CommandOutput }) {
                     )}
                     {hasOutput && (
                         <button
-                            className={`cmd-copy ${copied ? 'copied' : ''}`}
-                            onClick={handleCopy}
-                            title={copied ? t('msg.copied') : t('activity.copyOutput')}
-                            aria-label={copied ? t('msg.copiedAria') : t('activity.copyOutputAria')}
+                            className={`cmd-copy ${copyState === 'idle' ? '' : copyState}`}
+                            onClick={() => copy(output.stdout || output.stderr || '')}
+                            title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutput')}
+                            aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutputAria')}
                         >
-                            {copied ? <Check size={11} /> : <Copy size={11} />}
+                            {copyState === 'copied' ? <Check size={11} /> : copyState === 'failed' ? <AlertCircle size={11} /> : <Copy size={11} />}
                         </button>
                     )}
                 </div>
             </div>
             <div className="cmd-line">
                 <span className="cmd-prompt">$</span>
-                <span className="cmd-text">{output.command}</span>
+                <span className="cmd-text">{markStrayDirection(output.command)}</span>
             </div>
-            {output.stdout && <pre className="cmd-stdout">{output.stdout}</pre>}
-            {output.stderr && <pre className="cmd-stderr">{output.stderr}</pre>}
+            {output.stdout && <pre className="cmd-stdout">{markStrayDirection(output.stdout)}</pre>}
+            {output.stderr && <pre className="cmd-stderr">{markStrayDirection(output.stderr)}</pre>}
             {output.truncated && (
                 <div className="cmd-truncated">{t('activity.truncated')}</div>
             )}
@@ -1319,7 +1396,7 @@ export function formatArgsDisplay(detail: string): React.ReactNode {
         : detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean);
 
     if (parts.length <= 1) {
-        return <span className="arg-value">{detail}</span>;
+        return <span className="arg-value">{markStrayDirection(detail)}</span>;
     }
 
     return (
@@ -1332,11 +1409,11 @@ export function formatArgsDisplay(detail: string): React.ReactNode {
                     return (
                         <div key={i} className="arg-row">
                             <span className="arg-key">{key}</span>
-                            <span className="arg-value">{val}</span>
+                            <span className="arg-value">{markStrayDirection(val)}</span>
                         </div>
                     );
                 }
-                return <div key={i} className="arg-row"><span className="arg-value">{part}</span></div>;
+                return <div key={i} className="arg-row"><span className="arg-value">{markStrayDirection(part)}</span></div>;
             })}
         </div>
     );

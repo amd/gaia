@@ -90,6 +90,8 @@ def _make_agent(streaming: bool) -> _LedgerAgent:
         )
     agent.streaming = streaming
     agent._is_loaded_ctx_too_small = lambda: False
+    # The provider label has its own tests (test_model_service_label.py).
+    agent._model_service_label = lambda: None
     agent.sleeps = []
     agent._model_retry_sleep = agent.sleeps.append
     return agent
@@ -423,7 +425,7 @@ def test_retry_status_line_wording(agent, notice, line):
 def _tui_turn(agent):
     """One turn through the stdio transport the TUI drives, as the canonical
     events it writes to the pipe."""
-    run_turn = pytest.importorskip("gaia_agent.stdio").run_turn
+    run_turn = pytest.importorskip("gaiapy.stdio").run_turn
 
     # History sizing needs a real model's context window; not under test here.
     agent.conversation_history = None

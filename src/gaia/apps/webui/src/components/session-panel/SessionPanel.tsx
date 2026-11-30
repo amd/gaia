@@ -10,12 +10,13 @@
  * width, not two.
  *
  * Nothing in it polls: sections read on open, on expand, and when a reply
- * ends; closed or collapsed, they are unmounted.
+ * ends. A closed panel is unmounted and reads nothing; a section that shows
+ * only with content reads it even while collapsed.
  */
 
 import { useCallback, useEffect, useRef } from 'react';
-import { AlertTriangle, PanelRightClose, PanelRightOpen, X } from 'lucide-react';
-import { useSessionPanelStore, clampWidth, PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from '../../stores/sessionPanelStore';
+import { AlertTriangle, PanelRight, X } from 'lucide-react';
+import { useSessionPanelStore, clampWidth, isFreshFocus, PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from '../../stores/sessionPanelStore';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
@@ -26,15 +27,50 @@ import { PanelSection } from './PanelSection';
 import { EnvironmentSection } from './EnvironmentSection';
 import { OutputsSection } from './OutputsSection';
 import { ChangesSection } from './ChangesSection';
+import { SlidePreview } from './SlidePreview';
+import { SLIDE_PREVIEW_ENABLED } from '../../stores/slideDraftStore';
 import { BrowserPaneToggle } from '../browser-pane/BrowserPane';
 import { AgentInfoSection } from './AgentInfoSection';
 import { SkillsSection } from './SkillsSection';
-import type { ContextUsage, Message } from '../../types';
+import { SessionInfoSection } from './SessionInfoSection';
+import { CommandsSection, DocumentsSection, FocusBar, PlanSection, ScheduleSection } from './FocusSections';
+import { useSessionFocus } from './sessionFocus';
+import { PanelSettled, useSettled } from './appear';
+import { useTurnEnd } from '../../hooks/useTurnEnd';
+import { useBrowserPaneOpen } from '../../stores/browserPaneStore';
+import { isDocumentPaneOpen } from '../../stores/artifactStore';
+import type { ContextUsage, Message, TurnSummary } from '../../types';
 import { useT } from '../../i18n/useT';
 import './SessionPanel.css';
 
 /** Below this window width the panel opens over the chat instead of beside it. */
 export const PANEL_OVERLAY_QUERY = '(max-width: 1099px)';
+
+/** A turn created or changed a file: what Outputs and Changes are there to show. */
+export function madeFiles(summary: TurnSummary | undefined): boolean {
+    if (!summary) return false;
+    return (summary.files?.length ?? 0) > 0
+        || (summary.outputs ?? []).some((o) => (o.kind === 'image' || o.kind === 'audio') && !!o.path);
+}
+
+/**
+ * Open the docked panel when a reply that just ended in view is the chat's
+ * first to make a file. Never as an overlay, never past the user's close, and
+ * never over the browser pane, which shares the right side.
+ */
+function useOpenOnFirstFile(messages: Message[], busy: boolean, overlay: boolean): void {
+    const autoOpen = useSessionPanelStore((s) => s.autoOpen);
+    const browserOpen = useBrowserPaneOpen();
+    useTurnEnd(busy, () => {
+        if (overlay || browserOpen) return;
+        const last = messages[messages.length - 1];
+        // The document the reply wrote is already beside the chat; opening here would close it.
+        if (isDocumentPaneOpen(last?.session_id ?? null)) return;
+        if (last?.role !== 'assistant' || !madeFiles(last.turnSummary)) return;
+        if (messages.slice(0, -1).some((m) => madeFiles(m.turnSummary))) return;
+        autoOpen();
+    });
+}
 
 interface SessionPanelProps {
     sessionId: string;
@@ -42,11 +78,13 @@ interface SessionPanelProps {
     /** A reply is running; sections refresh when it ends. */
     busy: boolean;
     onUsage?: (usage: ContextUsage) => void;
+    /** The chat's measured context use, when the host has one. */
+    usage?: ContextUsage | null;
     /** Scroll the transcript to the answer with this id. */
     onJumpToMessage: (messageId: number) => boolean;
 }
 
-export function SessionPanel({ sessionId, messages, busy, onUsage, onJumpToMessage }: SessionPanelProps) {
+export function SessionPanel({ sessionId, messages, busy, usage, onUsage, onJumpToMessage }: SessionPanelProps) {
     const t = useT();
     const overlay = useMediaQuery(PANEL_OVERLAY_QUERY);
     const open = useSessionPanelStore((s) => (overlay ? s.overlayOpen : s.open));
@@ -70,6 +108,7 @@ export function SessionPanel({ sessionId, messages, busy, onUsage, onJumpToMessa
         else setOpen(false);
     }, [overlay, setOpen, setOverlayOpen]);
 
+    useOpenOnFirstFile(messages, busy, overlay);
     useEscapeToClose(open && overlay, close);
     const panelRef = useRef<HTMLElement>(null);
     useFocusTrap(panelRef, open && overlay);
@@ -81,12 +120,11 @@ export function SessionPanel({ sessionId, messages, busy, onUsage, onJumpToMessa
 
     // Asked to show a section (e.g. the context meter's "Details"): open where we are.
     useEffect(() => {
-        if (focus && overlay) setOverlayOpen(true);
+        if (overlay && isFreshFocus(focus)) setOverlayOpen(true);
     }, [focus, overlay, setOverlayOpen]);
 
     if (!open) return null;
 
-    const answer = railState(messages, busy);
     return (
         <>
             {overlay && <div className="sp-backdrop" onClick={close} aria-hidden="true" />}
@@ -115,30 +153,60 @@ export function SessionPanel({ sessionId, messages, busy, onUsage, onJumpToMessa
                         aria-label={t('sp.close')}
                         title={t('sp.closeShort')}
                     >
-                        {overlay ? <X size={14} /> : <PanelRightClose size={14} />}
+                        {overlay ? <X size={14} /> : <PanelRight size={14} />}
                     </button>
                 </header>
-                <div className="sp-body">
-                    {answer && (
-                        <PanelSection id="answer" title={t('sp.section.answer')}>
-                            <ThisAnswer messages={messages} busy={busy} />
-                        </PanelSection>
-                    )}
-                    {/* What the chat made and may touch first; how it ran sits under Details. */}
-                    <OutputsSection sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />
-                    <ChangesSection sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />
-                    <EnvironmentSection sessionId={sessionId} busy={busy} />
-                    <SkillsSection sessionId={sessionId} busy={busy} />
-                    <h3 className="sp-group-title">{t('sp.details')}</h3>
-                    <PanelSection id="context" title={t('sp.section.context')}>
-                        <div className="sp-context">
-                            <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} />
-                        </div>
-                    </PanelSection>
-                    <AgentInfoSection sessionId={sessionId} busy={busy} />
-                </div>
+                <PanelBody
+                    sessionId={sessionId}
+                    messages={messages}
+                    busy={busy}
+                    usage={usage}
+                    onUsage={onUsage}
+                    onJumpToMessage={onJumpToMessage}
+                />
             </aside>
         </>
+    );
+}
+
+/**
+ * The panel's content, shaped by what the chat is doing: Environment is always
+ * there, and each kind of work brings its own section when it starts.
+ */
+function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage }: SessionPanelProps) {
+    const t = useT();
+    const focus = useSessionFocus(sessionId, messages, busy);
+    const settled = useSettled(sessionId);
+    return (
+        <PanelSettled.Provider value={settled}>
+            <div className="sp-body">
+                <FocusBar facets={focus.facets} />
+                {SLIDE_PREVIEW_ENABLED && <SlidePreview sessionId={sessionId} />}
+                <EnvironmentSection sessionId={sessionId} busy={busy} usage={usage} hideDocuments />
+                <PlanSection plan={focus.plan} />
+                <ScheduleSection schedules={focus.schedules} />
+                {/* Coding leads with what changed; other chats with what they read and made. One key, so moving keeps its state. */}
+                {focus.coding && <ChangesSection key="changes" sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />}
+                <CommandsSection commands={focus.commands} onJumpToMessage={onJumpToMessage} />
+                <DocumentsSection documents={focus.documents} messages={messages} />
+                {focus.showAnswer && (
+                    <PanelSection id="answer" title={t('sp.section.answer')}>
+                        <ThisAnswer messages={messages} busy={busy} />
+                    </PanelSection>
+                )}
+                <OutputsSection sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />
+                {!focus.coding && <ChangesSection key="changes" sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />}
+                <SkillsSection sessionId={sessionId} busy={busy} />
+                <h3 className="sp-group-title">{t('sp.details')}</h3>
+                <PanelSection id="context" title={t('sp.section.context')}>
+                    <div className="sp-context">
+                        <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} />
+                    </div>
+                </PanelSection>
+                <AgentInfoSection sessionId={sessionId} busy={busy} />
+                <SessionInfoSection sessionId={sessionId} />
+            </div>
+        </PanelSettled.Provider>
     );
 }
 
@@ -165,7 +233,7 @@ export function SessionPanelToggle({ messages, busy }: { messages: Message[]; bu
                 aria-pressed={open}
                 title={label}
             >
-                {warn ? <AlertTriangle size={15} /> : open ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
+                {warn ? <AlertTriangle size={15} /> : <PanelRight size={15} />}
             </button>
         </>
     );

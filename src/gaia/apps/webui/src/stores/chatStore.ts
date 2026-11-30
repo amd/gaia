@@ -3,12 +3,14 @@
 
 /** Zustand store for GAIA Agent UI state. */
 
+import { isResearchMessage } from '../utils/research';
 import { create } from 'zustand';
 import * as api from '../services/api';
 import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
+import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
 import { DEFAULT_LOCALE, applyLocale, isLocaleCode } from '../i18n/registry';
 import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQueue';
@@ -17,7 +19,9 @@ import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQu
 export type SettingsSection =
     | 'general'
     | 'setup'
+    | 'mode'
     | 'model'
+    | 'images'
     | 'permissions'
     | 'skills'
     | 'connectors'
@@ -28,6 +32,7 @@ export type SettingsSection =
     | 'notifications'
     | 'voice'
     | 'advanced'
+    | 'developer'
     | 'about';
 
 export interface SettingsJump {
@@ -246,6 +251,10 @@ interface ChatState {
     /** Counts skill_use events, so the session panel's Skills section re-reads mid-reply. */
     skillUses: number;
     clearAgentSteps: () => void;
+    /** GAIA's reaction to her latest finished reply, and when it was set. It outlives the reply so a short one can't cut it off; the eyes play it only while fresh. */
+    gaiaMood: { mood: EyesMood; at: number } | null;
+    /** Note the reaction to a finished reply; null or a word the eyes can't draw is ignored. */
+    setGaiaMood: (word: string | null | undefined) => void;
     /** What the model is doing right now, from the latest phase status event; null before one arrives. */
     liveStatus: string | null;
     /** The backend's phase for `liveStatus` (`loading_model`, `reasoning`, `tool`…); null when it sent none. */
@@ -294,6 +303,9 @@ interface ChatState {
     /** Forget a failed download on the server, then clear it from the status. */
     dismissDownloadFailure: (modelName: string) => Promise<void>;
     setBackendConnected: (connected: boolean) => void;
+    /** A message got no start from GAIA in time; cleared once a status check answers. */
+    backendStalled: boolean;
+    setBackendStalled: (stalled: boolean) => void;
 
     // UI state
     /** What the user picked; `theme` is what is painted. */
@@ -330,6 +342,11 @@ interface ChatState {
     draftDocumentIds: string[];
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
+    /**
+     * Research mode, per chat: while on, each message is sent as a `/research`
+     * turn. The new-chat screen's choice is kept under `NEW_CHAT_RESEARCH`.
+     */
+    research: Record<string, boolean>;
     /** A folder the next new chat may read and write from its first message. */
     draftFolder: string | null;
     sidebarOpen: boolean;
@@ -369,6 +386,13 @@ interface ChatState {
     /** After a chat is created: the next draft starts from the default again. */
     resetDraftPermissionMode: () => void;
     setDraftPrivate: (on: boolean) => void;
+    /** `sessionId` null is the new-chat screen. */
+    setResearch: (sessionId: string | null, on: boolean) => void;
+    /**
+     * A chat just started with *firstMessage*: it takes the new-chat screen's
+     * Research choice only when that message went out as a research turn.
+     */
+    adoptDraftResearch: (sessionId: string, firstMessage: string) => void;
     setDraftFolder: (path: string | null) => void;
     addDraftDocuments: (ids: string[]) => void;
     removeDraftDocument: (id: string) => void;
@@ -390,6 +414,14 @@ export function onSessionRemoved(listener: (id: string) => void): () => void {
 
 /** The sidebar's Memory, Scheduled tasks and Documents: opening one closes the others. */
 const NO_DESTINATION = { showMemoryDashboard: false, showSchedules: false, showDocLibrary: false };
+
+/** The key in `research` for the new-chat screen, which has no session yet. */
+export const NEW_CHAT_RESEARCH = '';
+
+/** Whether research mode is on for *sessionId* (null: the new-chat screen). */
+export function researchOn(state: Pick<ChatState, 'research'>, sessionId: string | null): boolean {
+    return !!state.research[sessionId ?? NEW_CHAT_RESEARCH];
+}
 
 /** *steps* with *step* just before the last tool call if it is still running, else at the end. */
 function beforeRunningCall(steps: AgentStep[], step: AgentStep): AgentStep[] {
@@ -523,10 +555,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Streaming
     isStreaming: false,
     streamingContent: '',
-    setStreaming: (streaming) => set({ isStreaming: streaming }),
+    // A new turn starts without the last reply's mood, so its eyes react to the new message.
+    setStreaming: (streaming) => set(streaming ? { isStreaming: true, gaiaMood: null } : { isStreaming: false }),
     setStreamContent: (content) => set({ streamingContent: content }),
     clearStreamContent: () => set({ streamingContent: '' }),
-    resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
+    resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], gaiaMood: null, liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
 
     // Agent activity
     agentSteps: [],
@@ -588,6 +621,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set((state) => ({ agentSteps: beforeRunningCall(state.agentSteps, step) })),
     skillUses: 0,
     clearAgentSteps: () => set({ agentSteps: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
+    gaiaMood: null,
+    setGaiaMood: (word) => {
+        const mood = asEyesMood(word);
+        if (mood) set({ gaiaMood: { mood, at: Date.now() } });
+    },
     liveStatus: null,
     livePhase: null,
     setLiveStatus: (status, phase = null) => set({ liveStatus: status, livePhase: phase }),
@@ -660,6 +698,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         });
     },
     setBackendConnected: (connected) => set({ backendConnected: connected }),
+    backendStalled: false,
+    setBackendStalled: (stalled) => set({ backendStalled: stalled }),
 
     // UI
     themePreference: readThemePreference(),
@@ -682,6 +722,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
     draftPrivate: false,
+    research: {},
     draftFolder: null,
     setThemePreference: (pref) => {
         writePref('gaia-chat-theme', pref);
@@ -772,6 +813,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
     resetDraftPermissionMode: () =>
         set((state) => ({ draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false })),
     setDraftPrivate: (on) => set({ draftPrivate: on }),
+    adoptDraftResearch: (sessionId, firstMessage) => set((state) => {
+        if (!state.research[NEW_CHAT_RESEARCH] || !isResearchMessage(firstMessage)) return {};
+        const research = { ...state.research, [sessionId]: true };
+        delete research[NEW_CHAT_RESEARCH];
+        return { research };
+    }),
+    setResearch: (sessionId, on) => set((state) => {
+        const research = { ...state.research };
+        const key = sessionId ?? NEW_CHAT_RESEARCH;
+        if (on) research[key] = true;
+        else delete research[key];
+        return { research };
+    }),
     setDraftFolder: (path) => set({ draftFolder: path }),
     addDraftDocuments: (ids) =>
         set((state) => {
