@@ -106,6 +106,8 @@ interface IndexResult {
     lastError: string;
     /** The last failed document's ``error_kind``, when the server gave one. */
     lastErrorKind?: string | null;
+    /** The name of the last file that failed, for the error toast. */
+    lastErrorFile: string;
     /** Images inside added folders, which GAIA reads only when added one by one. */
     skippedImages: number;
     /** Named skipped files from added folders, grouped by reason in the status. */
@@ -139,10 +141,12 @@ async function indexAndAttachFiles(
     let failed = 0;
     let lastError = '';
     let lastErrorKind: string | null = null;
+    let lastErrorFile = '';
     let skippedImages = 0;
     const skippedFiles: SkippedFile[] = [];
     let skippedFilesTruncated = false;
     const folderPaths = new Set(entries.filter(e => e.type === 'folder').map(e => e.path));
+    const nameOf = (path: string) => entries.find(e => e.path === path)?.name ?? path;
 
     for (const filepath of supported) {
         try {
@@ -157,6 +161,8 @@ async function indexAndAttachFiles(
                 if (result.failed > 0) {
                     failed += result.failed;
                     lastError = result.errors[0] ?? lastError;
+                    lastErrorKind = result.failures?.[0]?.kind ?? null;
+                    lastErrorFile = result.failures?.[0]?.file ?? nameOf(filepath);
                 }
                 if (newIds.length > 0) {
                     newIds.forEach(id => docIds.push(id));
@@ -170,6 +176,7 @@ async function indexAndAttachFiles(
                     failed++;
                     lastError = doc.last_error ?? '';
                     lastErrorKind = doc.error_kind ?? null;
+                    lastErrorFile = nameOf(filepath);
                 } else if (doc?.id) {
                     docIds.push(doc.id);
                     succeededFiles.push(filepath);
@@ -179,6 +186,7 @@ async function indexAndAttachFiles(
             failed++;
             lastError = err instanceof Error ? err.message : 'Unknown error';
             lastErrorKind = (err as { reason?: string | null } | null)?.reason ?? null;
+            lastErrorFile = nameOf(filepath);
         }
     }
 
@@ -213,7 +221,7 @@ async function indexAndAttachFiles(
         }
     }
 
-    return { docIds, supported, succeededFiles, unsupported, failed, lastError, lastErrorKind, skippedImages, skippedFiles, skippedFilesTruncated };
+    return { docIds, supported, succeededFiles, unsupported, failed, lastError, lastErrorKind, lastErrorFile, skippedImages, skippedFiles, skippedFilesTruncated };
 }
 
 const isHiddenName = (name: string) => name.startsWith('.');
@@ -398,7 +406,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
             if (result.failed > 0) {
                 setIndexStatus(t('fileBrowser.addedWithFailures', { added: result.docIds.length, failed: result.failed }));
                 setIndexError({
-                    filename: `${result.failed} file(s)`,
+                    filename: result.lastErrorFile,
                     error: result.lastError || 'Indexing failed for some files',
                     kind: result.lastErrorKind,
                 });
