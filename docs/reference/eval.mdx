@@ -957,7 +957,7 @@ An abridged, illustrative file:
 
 - A task the judge could not grade fails the quality checks instead of being skipped.
 - **Changes verified by a test run** counts the coding tasks marked verified; questions are left out. A file without `min_verified` shows the count as not gated yet, and that check never fails.
-- A model and suite with no committed expectations are **not gated yet**: the report is printed and the job stays green, even when enforcing. Naming a missing file with `--expect` is an error.
+- A model and suite with no committed expectations are **not gated yet**: the report is printed, the run summary carries a "Not gated yet" warning, and the job stays green, even when enforcing. Naming a missing file with `--expect` is an error.
 - `--propose FILE` writes this file from a run, with headroom for one noisy run: one task may flip, one more change may go unverified, quality may drop 0.5, tokens and steps may grow 35%, and runtime may grow 50%. Runtime includes the model load, so it swings more than tokens do.
 - CI uploads a proposal with every scorecard. To set or move the bar, commit a proposal from a run of `main` on the CI runner. The limits change only through a reviewed commit, never automatically.
 

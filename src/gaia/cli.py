@@ -2369,8 +2369,11 @@ Examples:
   # Save this run as the new baseline
   gaia eval agent --save-baseline
 
-  # Compare current run against saved baseline (auto-detects eval/results/baseline.json)
+  # Compare a run against the baseline you saved (eval/results/baseline.json, local only)
   gaia eval agent --compare eval/results/eval-20261021-141300/scorecard.json
+
+  # Compare a run against the flagship's committed baseline for its category
+  gaia eval agent --compare tests/fixtures/eval_baselines/gaia-flagship/scorecard_rag_quality.json eval/results/eval-20261021-141300/scorecard.json
 
   # Convert a real Agent UI conversation into a scenario YAML
   gaia eval agent --capture-session 29c211c7-31b5-4084-bb3f-1825c0210942
@@ -2489,7 +2492,7 @@ Examples:
         nargs="+",
         metavar="PATH",
         help="Compare two scorecard.json files (BASELINE CURRENT) or compare a run against "
-        "saved baseline (CURRENT only). Exits 0 with no regression, 2 on a regression, "
+        "the baseline you saved with --save-baseline (CURRENT only). Exits 0 with no regression, 2 on a regression, "
         "and 3 when the two were measured with a different agent model or eval model "
         "(read from the baseline directory's meta.json when it has one)",
     )
@@ -4665,11 +4668,16 @@ def _handle_eval_tasks(args):
             fh.write(report + "\n")
     if checks is None:
         # Not gated yet is a state of the repo, not a miss: it never fails.
-        print(
-            f"{'::warning::' if in_actions else '⚠️  '}Not gated yet: no expectations "
-            f"committed at {expect_path}. Commit the result of `gaia eval tasks gate "
-            f"<run_dir> --propose {expect_path}` from a run of main to gate this model."
+        not_gated = (
+            f"Not gated yet: no expectations committed at {expect_path}. Commit the "
+            f"result of `gaia eval tasks gate <run_dir> --propose {expect_path}` from "
+            "a run of main to gate this model."
         )
+        print(f"{'::warning::' if in_actions else '⚠️  '}{not_gated}")
+        if step_summary:
+            # A green job must not read as a passed gate on the summary page.
+            with open(step_summary, "a", encoding="utf-8") as fh:
+                fh.write(f"> [!WARNING]\n> {not_gated}\n\n")
         return
     summary = ft.summarize(card)
     unmeasured, contaminated = summary["unmeasured"], summary["contaminated"]
@@ -5932,12 +5940,18 @@ Let me know your answer!
                 same_setup = getattr(args, "require_same_fixtures", False)
                 try:
                     if len(compare_paths) == 1:
-                        # Single path: compare against saved baseline
+                        # Single path: the baseline this machine saved itself.
                         baseline_path = RESULTS_DIR / "baseline.json"
                         if not baseline_path.exists():
-                            print(f"[ERROR] No saved baseline found at {baseline_path}")
                             print(
-                                "  Run `gaia eval agent --save-baseline` first to save a baseline."
+                                f"[ERROR] No saved baseline at {baseline_path}.\n"
+                                "  Save one from a run you've checked with "
+                                "`gaia eval agent --save-baseline`, or pass both paths: "
+                                "`gaia eval agent --compare BASELINE CURRENT`.\n"
+                                "  The flagship's committed baselines are "
+                                "tests/fixtures/eval_baselines/gaia-flagship/"
+                                "scorecard_<category>.json.",
+                                file=sys.stderr,
                             )
                             sys.exit(1)
                         current_path = Path(compare_paths[0])
