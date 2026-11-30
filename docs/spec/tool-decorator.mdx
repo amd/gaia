@@ -79,10 +79,7 @@ def tool(
     atomic: bool = False,
     display_label: str | None = None,
     timeout: float | None = None,
-    timeout_arg: str | None = None,
     preflight: Callable[[dict], dict | None] | None = None,
-    registry: dict[str, dict] | None = None,
-    override: bool = False,
 ) -> Callable:
     """
     Decorator to register a function as an agent tool.
@@ -95,23 +92,16 @@ def tool(
 
     Args:
         func: Function to register (when used as @tool)
-        atomic: Stored on the registry entry as metadata; the agent loop does
-                not act on it (default: False)
+        atomic: If True, marks this tool as suitable for direct execution
+                without multi-step planning. Use for simple, self-contained
+                operations (default: False)
         display_label: Optional user-facing label for UI progress strips
         timeout: Per-tool execution limit in seconds, or ``None`` for the
                  global default
-        timeout_arg: Name of the tool's own parameter that sets how long the
-                 call may run; the agent waits at least that long plus a
-                 grace period. A name that is not a parameter raises
-                 ``TypeError``
         preflight: Called with the call's arguments before the confirmation
                    prompt; returns the refusal the call has already earned,
                    or ``None``. The tool body must enforce the same rule,
                    since state can change while a prompt waits
-        registry: Explicit instance-local destination mapping. When omitted,
-                  the tool registers globally
-        override: Replace a different tool already registered under this name;
-                  without it that raises ``DuplicateToolError``
 
     Returns:
         Original function, unchanged
@@ -134,8 +124,7 @@ def tool(
 
 Unsupported keyword arguments raise ``TypeError`` when the function is
 decorated. The error names the tool, the invalid argument, and the accepted
-arguments (``atomic``, ``display_label``, ``timeout``, ``timeout_arg``,
-``preflight``, ``registry``, and ``override``).
+arguments (``atomic``, ``display_label``, ``timeout``, and ``preflight``).
 
 ### Tool Registry
 
@@ -152,16 +141,12 @@ _TOOL_REGISTRY: Dict[str, Dict[str, Any]] = {}
             "param_name": {
                 "type": str,      # "string", "integer", "number", "boolean", "array", "object", "unknown"
                 "required": bool, # True if no default value
-                "description": str,  # From the Args: entry (key absent when there is none)
-                "items": dict,    # Arrays only, e.g. {"type": "string"}
-                "enum": list,     # Literal[...] only; "type" follows the first value
             }
         },
         "function": Callable,     # Original function
-        "atomic": bool,           # Metadata only; the agent loop does not act on it
+        "atomic": bool,           # True if marked as atomic (direct execution)
         "display_label": str | None,
         "timeout": float | None,
-        "timeout_arg": str | None,
         "preflight": Callable | None  # checked before the confirmation prompt
     }
 }
@@ -175,16 +160,11 @@ str → "string"
 int → "integer"
 float → "number"
 bool → "boolean"
-list, tuple, set, frozenset → "array"
+tuple → "array"
 dict → "object"
-Optional[X], X | None → the type of X
-List[str] → {"type": "array", "items": {"type": "string"}}
-Dict[...] → "object"
-Literal["a", "b"] → "string" with "enum": ["a", "b"] (the type follows the first value: Literal[1, 2] → "integer")
-(no annotation, or a union of two real types) → "unknown"
+Dict → "object"
+(no annotation) → "unknown"
 ```
-
-The mapping is `_ANNOTATION_TYPES` plus `_infer_param_type` in `src/gaia/agents/base/tools.py`.
 
 ---
 
@@ -214,20 +194,14 @@ def calculate(expression: str) -> float:
 {
     "calculate": {
         "name": "calculate",
-        "description": "Calculate a mathematical expression.\n\nReturns:\n    Calculated result",
+        "description": "Calculate a mathematical expression...",
         "parameters": {
             "expression": {
                 "type": "string",
-                "required": True,
-                "description": "Math expression to evaluate (e.g., \"2 + 2\")"
+                "required": True
             }
         },
-        "function": <function calculate>,
-        "atomic": False,
-        "display_label": None,
-        "timeout": None,
-        "timeout_arg": None,
-        "preflight": None
+        "function": <function calculate>
     }
 }
 ```
@@ -240,7 +214,8 @@ def get_system_info() -> dict:
     """
     Get current system information.
 
-    This is a simple, self-contained operation.
+    This is a simple, self-contained operation suitable for direct
+    execution without multi-step planning.
 
     Returns:
         Dictionary with system info (platform, CPU, memory)
@@ -254,18 +229,14 @@ def get_system_info() -> dict:
         "memory_gb": psutil.virtual_memory().total / (1024**3)
     }
 
-# Registry entry stores the atomic flag (metadata only; the agent loop does not act on it):
+# Registry entry includes atomic flag:
 {
     "get_system_info": {
         "name": "get_system_info",
         "description": "Get current system information...",
         "parameters": {},
         "function": <function get_system_info>,
-        "atomic": True,
-        "display_label": None,
-        "timeout": None,
-        "timeout_arg": None,
-        "preflight": None
+        "atomic": True  # Marked as atomic
     }
 }
 ```
@@ -299,12 +270,9 @@ def search_users(
         "name": "search_users",
         "description": "Search for users in the database...",
         "parameters": {
-            "query": {"type": "string", "required": True,
-                      "description": "Search query string"},
-            "limit": {"type": "integer", "required": False,
-                      "description": "Maximum number of results (default: 10)"},
-            "include_inactive": {"type": "boolean", "required": False,
-                                 "description": "Include inactive users (default: False)"}
+            "query": {"type": "string", "required": True},
+            "limit": {"type": "integer", "required": False},
+            "include_inactive": {"type": "boolean", "required": False}
         },
         "function": <function search_users>
     }
@@ -341,12 +309,9 @@ def batch_process(
         "name": "batch_process",
         "description": "Process multiple items...",
         "parameters": {
-            "items": {"type": "array", "required": True, "items": {},
-                      "description": "List of items to process"},
-            "config": {"type": "object", "required": True,
-                       "description": "Configuration dictionary"},
-            "dry_run": {"type": "boolean", "required": False,
-                        "description": "Run without making changes"}
+            "items": {"type": "array", "required": True},
+            "config": {"type": "object", "required": True},
+            "dry_run": {"type": "boolean", "required": False}
         },
         "function": <function batch_process>
     }
@@ -379,7 +344,6 @@ class MyAgent(Agent):
             # Can access self.db_path here
             import sqlite3
             conn = sqlite3.connect(self.db_path)
-            conn.row_factory = sqlite3.Row
             cursor = conn.execute(sql)
             results = [dict(row) for row in cursor.fetchall()]
             conn.close()
@@ -426,37 +390,60 @@ def another_tool(param: str) -> dict:
 
 ### Type Inference
 
-Each parameter's type comes from `_ANNOTATION_TYPES` and `_infer_param_type`
-(`src/gaia/agents/base/tools.py`), which unwrap `Optional[X]` / `X | None`, map
-`list`, `tuple`, `set` and `frozenset` to `array` (with `items` for `List[str]`),
-and turn `Literal[...]` into an `enum` typed after its first value (`string` for
-`Literal["a", "b"]`). `required` is `True` when
-the parameter has no default.
+```python
+def decorator(f: Callable) -> Callable:
+    sig = inspect.signature(f)
+    params = {}
+
+    for name, param in sig.parameters.items():
+        param_info = {
+            "type": "unknown",
+            "required": param.default == inspect.Parameter.empty
+        }
+
+        # Infer type from annotation
+        if param.annotation != inspect.Parameter.empty:
+            if param.annotation == str:
+                param_info["type"] = "string"
+            elif param.annotation == int:
+                param_info["type"] = "integer"
+            elif param.annotation == float:
+                param_info["type"] = "number"
+            elif param.annotation == bool:
+                param_info["type"] = "boolean"
+            elif param.annotation == tuple:
+                param_info["type"] = "array"
+            elif param.annotation == dict or param.annotation == Dict:
+                param_info["type"] = "object"
+
+        params[name] = param_info
+
+    return params
+```
 
 ### Docstring Parsing
 
-`_schema_description` removes the `Args:` block from the docstring to build
-`description`, and `_parse_arg_descriptions` puts each `Args:` entry on its own
-parameter as `description`. Sections after `Args:` (`Returns:`, `Raises:`, ...)
-stay in `description`.
+```python
+# Extracts entire docstring as-is
+description = f.__doc__ or ""
+
+# No special parsing of Args/Returns sections
+# LLM reads the full docstring
+```
 
 ### Registry Management
 
-The global `_TOOL_REGISTRY` is written at decoration time and is not cleared when
-an agent is constructed. A tool decorated with `registry=...` goes only to that
-mapping. An agent isolates its tool set with `self._snapshot_tools()`.
-
 ```python
+# Global registry (cleared when agent reinitializes)
+_TOOL_REGISTRY = {}
+
+# Tools registered at decoration time
 _TOOL_REGISTRY[tool_name] = {
     "name": tool_name,
-    "description": _schema_description(f.__doc__),
+    "description": f.__doc__ or "",
     "parameters": params,
     "function": f,
-    "atomic": atomic,
-    "display_label": display_label,
-    "timeout": timeout,
-    "timeout_arg": timeout_arg,
-    "preflight": preflight,
+    "atomic": atomic  # Defaults to False
 }
 ```
 
@@ -466,7 +453,7 @@ _TOOL_REGISTRY[tool_name] = {
 
 ### Unit Tests
 
-The shipped tests are in `tests/unit/test_tool_decorator.py`. A sketch:
+**File:** `tests/unit/test_tool_decorator.py`
 
 ```python
 import pytest
@@ -576,18 +563,14 @@ def test_tool_no_docstring():
 ### Required Packages
 
 ```python
-import contextvars
 import inspect
-import re
-import types
-import typing
-
-from gaia.logger import get_logger
+import logging
+from typing import Callable, Dict
 ```
 
-### No Third-Party Dependencies
+### No External Dependencies
 
-The tool decorator uses the Python standard library plus GAIA's own logger and tool-cancellation helpers.
+The tool decorator uses only Python standard library.
 
 ---
 
@@ -656,17 +639,20 @@ def create_user(name: str) -> dict:
 
 ## Limitations
 
-### Unions of Two Real Types
+### No Advanced Type Hints
 
 ```python
-# Supported: Optional[str] is "string"; List[str] is {"type": "array", "items": {"type": "string"}}
-def process(data: Optional[str], items: List[str]) -> dict: ...
-
-# Not supported: a union of two real types stays "unknown"
+# Not supported: Union types
 def process(data: Union[str, int]) -> dict:  # type becomes "unknown"
 
-# Workaround: use one type and describe the rest in the docstring
-def process(data: str) -> dict:
+# Not supported: Optional
+def process(data: Optional[str]) -> dict:  # type becomes "unknown"
+
+# Not supported: List[str]
+def process(items: List[str]) -> dict:  # type is "array" but not List[str]
+
+# Workaround: Use simpler types
+def process(data: str) -> dict:  # Documented in docstring
 ```
 
 ### No Parameter Validation
@@ -691,7 +677,9 @@ def divide(a: int, b: int) -> dict:
 
 ## Future Enhancements
 
-- [ ] Support for Union types of two real types
+- [ ] Support for Union types
+- [ ] Support for Optional types
+- [ ] Support for List[Type], Dict[Key, Value]
 - [ ] Pydantic model integration
 - [ ] Parameter validation decorators
 - [ ] Tool categories/tags

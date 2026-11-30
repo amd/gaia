@@ -5,8 +5,8 @@
 [![PyPI](https://img.shields.io/pypi/v/amd-gaia)](https://pypi.org/project/amd-gaia/)
 [![GitHub downloads](https://img.shields.io/github/downloads/amd/gaia/total.svg)](https://github.com/amd/gaia/releases)
 [![OS - Windows](https://img.shields.io/badge/OS-Windows-blue)](https://amd-gaia.ai/docs/quickstart "Windows installation")
-[![OS - macOS](https://img.shields.io/badge/OS-macOS-lightgrey)](https://amd-gaia.ai/docs/quickstart "macOS installation")
 [![OS - Linux](https://img.shields.io/badge/OS-Linux-green)](https://amd-gaia.ai/docs/quickstart "Linux installation")
+[![OS - macOS](https://img.shields.io/badge/OS-macOS-lightgrey)](https://amd-gaia.ai/docs/guides/install "macOS installation")
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-7289DA?logo=discord&logoColor=white)](https://discord.com/invite/5xXzkMu8Zk)
@@ -35,6 +35,9 @@ The terminal UI also supports optional **Fireworks AI** and **AMD LLM Gateway** 
 [![Download for Linux](https://img.shields.io/badge/Download-Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://amd-gaia.ai/#install)
 
 One download for users: on Windows, one installer offers the desktop app, the terminal, or both. See [Install GAIA](https://amd-gaia.ai/docs/guides/install) for every platform, and its [For developers](https://amd-gaia.ai/docs/guides/install#for-developers) section for script, `pip`/`uv` and source installs.
+
+> **Email:** the GAIA agent reads and searches your Gmail or Outlook inbox once you connect the Google or Microsoft connector — see [Email](https://amd-gaia.ai/docs/guides/email). There is no separate email agent to install.
+
 ---
 
 ## Why GAIA?
@@ -44,7 +47,7 @@ One download for users: on Windows, one installer offers the desktop app, the te
 | **Local Inference** | Run models on your machine for sensitive workloads and air-gapped deployments |
 | **No Cloud Inference Fees** | Local models require no API subscription; optional cloud providers have their own pricing |
 | **Privacy-First** | HIPAA-compliant, GDPR-friendly—ideal for healthcare, finance, and enterprise |
-| **Ryzen AI Optimized** | Hardware-accelerated inference on the Ryzen AI NPU (FastFlowLM) or GPU (Vulkan) |
+| **Ryzen AI Optimized** | Hardware-accelerated inference using NPU + iGPU on AMD Ryzen AI processors |
 
 ---
 
@@ -84,15 +87,28 @@ print(result)
 - **Agent UI** — Privacy-first desktop app with chat, file browser, document indexing, and tool execution
 - **RAG System** — Document indexing and semantic search for Q&A over 50+ file formats
 - **Voice Integration** — Whisper ASR + Kokoro TTS for speech interaction (P0 enabling technology)
-- **Vision Models** — Extract text from images with Gemma 4 E4B (Qwen3-VL-4B also supported)
+- **Vision Models** — Extract text from images with Qwen3-VL-4B
 - **MCP Integration** — Connect to any MCP server for external tool access
 - **Skills** — Extend the GAIA agent with a `SKILL.md`, no code required ([guide](https://amd-gaia.ai/docs/guides/starter-skills))
 
 ---
 
+## Two harnesses: gaiapy and gaiacpp
+
+The GAIA agent has two interchangeable programs behind it, and the desktop app and the terminal run either one:
+
+| Harness | What it is | Source |
+|---------|------------|--------|
+| **`gaiapy`** | The Python harness: every tool and feature, and the default | [`hub/agents/gaia/python/`](hub/agents/gaia/python/) on the SDK in [`src/gaia/`](src/gaia/) |
+| **`gaiacpp`** | The native C++ harness: starts instantly and uses little memory, with fewer features so far (beta) | [`cpp/agents/gaiacpp/`](cpp/agents/gaiacpp/) on the framework in [`cpp/`](cpp/README.md) |
+
+Switch in the desktop app under Settings › Agent & model, or with `/agent` in the terminal. See [The two harnesses](docs/reference/harnesses.mdx).
+
+---
+
 ## C++ Framework
 
-A C++17 port of the GAIA base agent framework is available under [`cpp/`](cpp/README.md). It implements the same agent loop, tool registry, and MCP client interface without any Python dependency — suitable for embedding in native applications or resource-constrained environments.
+`gaiacpp` is built on a C++17 port of the GAIA base agent framework, under [`cpp/`](cpp/README.md). It implements the same agent loop, tool registry, and MCP client interface without any Python dependency — suitable for embedding in native applications or resource-constrained environments.
 
 ```cpp
 #include <gaia/agent.h>
@@ -123,8 +139,8 @@ For complete setup instructions including Lemonade Server, see the **[Quickstart
 
 | Requirement | Minimum | Recommended |
 |-------------|---------|-------------|
-| **Processor** | AMD Ryzen AI 300-series | AMD Ryzen AI Max+ 395 |
-| **OS** | Windows 10/11, macOS 14+ (Apple Silicon), Linux (glibc 2.38+, e.g. Ubuntu 24.04+) | - |
+| **Processor** | AMD Ryzen AI 300-series (Apple Silicon on macOS) | AMD Ryzen AI Max+ 395 |
+| **OS** | Windows 10/11, macOS 14+ (Apple Silicon), Linux (glibc 2.38+) | - |
 | **RAM** | 16GB | 64GB |
 
 ---

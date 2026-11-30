@@ -3,7 +3,7 @@
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ModelChip } from '../ModelChip';
 import { useModelStore } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -286,6 +286,40 @@ describe('ModelChip', () => {
         await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('Qwen3-8B-GGUF'));
     });
 
+    it('switches to a picked model when its download ends with the window hidden', async () => {
+        let started = false;
+        let listsAfterStart = 0;
+        mockedApi.listProviderModels.mockImplementation(async (id) => {
+            if (id !== 'local') return { provider: id, models: [] };
+            const done = started && listsAfterStart++ > 0;
+            const qwen = done
+                ? model('Qwen3-8B-GGUF')
+                : model('Qwen3-8B-GGUF', {
+                    downloaded: false,
+                    download_progress: started ? { state: 'downloading', percent: 40 } as never : undefined,
+                });
+            return { provider: id, models: [model('Gemma-4-E4B-it-GGUF'), qwen] };
+        });
+        mockedApi.downloadModel.mockImplementation(async () => { started = true; return {} as never; });
+        mockedApi.selectModel.mockResolvedValue({ ...LOCAL_ACTIVE, model: 'Qwen3-8B-GGUF' });
+        const visibility = vi.spyOn(document, 'visibilityState', 'get');
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            render(<ModelChip />);
+            const dialog = await openPicker();
+            fireEvent.click(await rowFor(dialog, /Qwen3/));
+            confirmDownload(dialog);
+            await waitFor(() => expect(listsAfterStart).toBe(1));
+            visibility.mockReturnValue('hidden');
+            document.dispatchEvent(new Event('visibilitychange'));
+            await vi.advanceTimersByTimeAsync(2100);
+            await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith('Qwen3-8B-GGUF'));
+        } finally {
+            vi.useRealTimers();
+            visibility.mockRestore();
+        }
+    });
+
     it('keeps the pick while the download starts, and when the list lags its finish', async () => {
         // As the server does it: 202 before any progress, then progress, then
         // "complete" one poll before the list says downloaded.
@@ -371,6 +405,52 @@ describe('ModelChip', () => {
         const subheading = dialog.querySelector('.popover-subheading')!;
         expect(subheading).toHaveTextContent('Available to download');
         expect(subheading.compareDocumentPosition(within(dialog).getByRole('option', { name: /^Qwen3/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('lists verified models to download first, in the order sent, each tagged as setup tags it', async () => {
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'local'
+                ? [
+                    model('Gemma-4-E4B-it-GGUF', { support: 'verified' }),
+                    model('Qwen3.6-35B-A3B-GGUF', { downloaded: false, support: 'verified' }),
+                    model('Aardvark-21B-GGUF', { downloaded: false, support: 'untested' }),
+                    model('Qwen3.5-4B-GGUF', { downloaded: false, support: 'verified' }),
+                    model('Mine-GGUF', { downloaded: false, support: null }),
+                    model('Qwen3.5-2B-GGUF', { downloaded: false, support: 'verified' }),
+                ]
+                : [],
+        }));
+        render(<ModelChip />);
+        const dialog = await openPicker();
+        await within(dialog).findByRole('option', { name: /^Aardvark/ });
+        const local = within(dialog).getByRole('group', { name: 'Local' });
+        const rows = within(local).getAllByRole('option');
+        expect(rows.map((r) => r.querySelector('.popover-item-title')!.textContent)).toEqual([
+            'Gemma-4-E4B-it-GGUF', 'Qwen3.6-35B-A3B-GGUF', 'Qwen3.5-4B-GGUF', 'Qwen3.5-2B-GGUF', 'Aardvark-21B-GGUF', 'Mine-GGUF',
+        ]);
+        const tags = rows.map((r) => r.querySelector('.mc-chip')?.textContent ?? null);
+        expect(tags).toEqual(['Verified', 'Verified', 'Verified', 'Verified', 'Untested', null]);
+        expect(rows[4].querySelector('.mc-chip')).toHaveClass('is-untested');
+    });
+
+    it('caps the list to the room the main column leaves it, so its last row can be scrolled to', async () => {
+        vi.stubGlobal('innerHeight', 800);
+        const real = HTMLElement.prototype.getBoundingClientRect;
+        // The main column clips what overflows it, and ends before the window does.
+        const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (this.classList.contains('main-content')) return { top: 0, bottom: 700, left: 0, right: 1000 } as DOMRect;
+            if (this.classList.contains('composer-chip')) return { top: 200, bottom: 230, left: 600, right: 700 } as DOMRect;
+            return real.call(this);
+        });
+        const tall = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(900);
+        onTestFinished(() => { box.mockRestore(); tall.mockRestore(); vi.unstubAllGlobals(); });
+        render(<div className="main-content" style={{ overflow: 'hidden' }}><ModelChip /></div>);
+        const dialog = await openPicker();
+        await within(dialog).findByRole('option', { name: /^Qwen3/ });
+        expect(dialog).toHaveClass('popover-below');
+        // 700 - 230 - 14: to the column's end, not the window's 800.
+        expect(dialog.style.getPropertyValue('--popover-room')).toBe('456px');
     });
 
     it('a download the server reports as failed drops the pick and says why', async () => {
@@ -779,5 +859,72 @@ describe('ModelChip in Arabic', () => {
         render(<ModelChip />);
         const chip = screen.getByRole('button', { name: /kimi-k2/ });
         expect(chip.getAttribute('title')).toContain('ويغادر سجل المحادثة هذا الجهاز');
+    });
+
+    it('labels the not-downloaded icon in Arabic', () => {
+        useModelStore.setState({ active: { ...LOCAL_ACTIVE, downloaded: false } });
+        render(<ModelChip />);
+        const chip = screen.getByRole('button', { name: /Gemma/ });
+        expect(chip).toHaveClass('is-warning');
+        expect(chip.querySelector('[aria-label*="غير منزَّل"]')).not.toBeNull();
+        expect(chip.getAttribute('title')).toContain('لم يُنزَّل');
+    });
+
+    it('localizes the queued next-model indicator and isolates the model name LTR in Arabic', () => {
+        useModelStore.setState({ active: CLOUD_ACTIVE, queued: 'fireworks.glm-5p3-flash' });
+        render(<ModelChip />);
+        const chip = screen.getByRole('button', { name: /kimi-k2/ });
+        const next = chip.querySelector('.composer-chip-next');
+        expect(next).not.toBeNull();
+        expect(next?.textContent).not.toContain('→');
+        expect(next?.textContent).not.toContain('next');
+        expect(next?.querySelector('.composer-chip-next-arrow')).not.toBeNull();
+        const modelBdi = next?.querySelector('bdi[dir="ltr"].composer-chip-next-model');
+        expect(modelBdi).toHaveTextContent('glm-5p3-flash');
+        expect(next).toHaveTextContent('التالي');
+        expect(chip.getAttribute('title')).toContain('بدءًا من رسالتك التالية');
+    });
+
+    it('localizes cloud and local model InfoBubble details and aria-labels in Arabic with LTR isolation', async () => {
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'local'
+                ? [model('Gemma-4-E4B-it-GGUF', {
+                    size_gb: 6,
+                    tokens_per_second: 42.4,
+                    custom: true,
+                    placement: { label: 'GPU · Vulkan', source: 'expected', device: 'gpu' } as never,
+                })]
+                : [model('fireworks.accounts/fireworks/models/kimi-k2', {
+                    rank: 1,
+                    note: 'best overall, fastest',
+                    price: { input_per_million: 0.3, output_per_million: 1.2, cached_input_per_million: 0, source: 'test' },
+                })],
+        }));
+        render(<ModelChip />);
+        fireEvent.click(screen.getByRole('button', { name: /Gemma/ }));
+        const dialog = await screen.findByRole('dialog', { name: /Choose a model/ });
+
+        const cloudInfoBtn = await within(dialog).findByRole('button', { name: /حول.*kimi-k2/ });
+        fireEvent.click(cloudInfoBtn);
+        const cloudBubble = await screen.findByRole('tooltip');
+        expect(cloudBubble.querySelector('bdi[dir="ltr"]')).toHaveTextContent('kimi-k2');
+        expect(cloudBubble).toHaveTextContent('#1');
+        expect(cloudBubble).toHaveTextContent('الأفضل إجمالًا والأسرع');
+        expect(cloudBubble).toHaveTextContent('للإدخال');
+        expect(cloudBubble).toHaveTextContent('للإخراج');
+        expect(cloudBubble.querySelector('.info-bubble-id')).toHaveAttribute('dir', 'ltr');
+
+        fireEvent.click(cloudInfoBtn);
+        const localInfoBtn = within(dialog).getByRole('button', { name: /حول.*Gemma-4-E4B-it-GGUF/ });
+        fireEvent.click(localInfoBtn);
+        const localBubble = await screen.findByRole('tooltip');
+        expect(localBubble).toHaveTextContent('(متوقع)');
+        expect(localBubble).toHaveTextContent('6 GB');
+        expect(localBubble).toHaveTextContent('42 tok/s');
+        expect(localBubble).toHaveTextContent('مقيسة هنا');
+        expect(localBubble).toHaveTextContent('أضفته بنفسك');
+        const ltrBdis = Array.from(localBubble.querySelectorAll('bdi[dir="ltr"]')).map((el) => el.textContent);
+        expect(ltrBdis).toEqual(expect.arrayContaining(['6 GB', '42 tok/s']));
     });
 });

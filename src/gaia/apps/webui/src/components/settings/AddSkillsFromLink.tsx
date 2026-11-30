@@ -5,9 +5,22 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import * as api from '../../services/api';
 import { isMessageKey, ref } from '../../i18n/registry';
-import { useT, type Translate } from '../../i18n/useT';
+import { tEn, useT, type Translate } from '../../i18n/useT';
+import { CLAIMS_ESCAPE } from '../../hooks/useEscapeToClose';
 import { requestErrorText } from '../../utils/requestErrors';
+import { SkillDescription } from './SkillDescription';
 import type { FeaturedLibrary, LinkAddResult, LinkPreview, LinkSkill } from '../../types';
+
+/** A link with nothing behind it in the user's language, naming the link they pasted; other errors as sent. */
+function linkErrorText(err: unknown, t: Translate): string {
+    if (err instanceof api.ApiError && err.reason === 'link_not_found') {
+        const link = err.body?.link;
+        if (typeof link === 'string' && tEn('settings.skills.link.notFound', { link }) === err.detail) {
+            return t('settings.skills.link.notFound', { link });
+        }
+    }
+    return requestErrorText(err, t);
+}
 
 /** Ready to add: readable, not blocked, new or an update, and code only when allowed. */
 const addable = (s: LinkSkill, allowCode: boolean) =>
@@ -54,7 +67,7 @@ export function AddSkillsFromLink({ onAdded }: { onAdded: () => void }) {
             setPreview(p);
             setPicked(new Set(p.skills.filter((s) => addable(s, false)).map((s) => s.name)));
         } catch (err) {
-            setError(requestErrorText(err, t));
+            setError(linkErrorText(err, t));
         } finally {
             setBusy(null);
         }
@@ -71,7 +84,7 @@ export function AddSkillsFromLink({ onAdded }: { onAdded: () => void }) {
             setUrl('');
             if (r.added.length) onAdded();
         } catch (err) {
-            setError(requestErrorText(err, t));
+            setError(linkErrorText(err, t));
         } finally {
             setBusy(null);
         }
@@ -125,14 +138,22 @@ export function AddSkillsFromLink({ onAdded }: { onAdded: () => void }) {
                     inputMode="url"
                     value={url}
                     onChange={(e) => setUrl(e.target.value)}
+                    onKeyDown={(e) => {
+                        if (e.key !== 'Escape' || busy !== null || !(preview || url)) return;
+                        e.preventDefault();
+                        if (preview) setPreview(null); else setUrl('');
+                    }}
+                    {...CLAIMS_ESCAPE}
                     onPaste={(e) => {
+                        if (busy !== null) return;
                         const pasted = e.clipboardData.getData('text').trim();
                         if (pasted) { e.preventDefault(); setUrl(pasted); void read(pasted); }
                     }}
                     placeholder={t.bare('settings.skills.link.placeholder')}
                     title={t('settings.skills.link.hint')}
                     aria-label={t('settings.skills.link.aria')}
-                    disabled={busy !== null}
+                    readOnly={busy !== null}
+                    aria-busy={busy === 'preview'}
                 />
                 <button type="submit" className="btn-secondary" disabled={!url.trim() || busy !== null}>
                     {busy === 'preview' ? <><Loader2 size={13} className="spin" /> {t('settings.skills.link.reading')}</> : t('settings.skills.link.read')}
@@ -190,7 +211,7 @@ export function AddSkillsFromLink({ onAdded }: { onAdded: () => void }) {
                                                 {s.has_code && <span className="skill-link-tag">{t('settings.skills.link.tagCode')}</span>}
                                                 {s.verdict === 'REVIEW' && <span className="skill-link-tag">{t('settings.skills.link.tagReview')}</span>}
                                             </span>
-                                            {s.description && <span className="skill-row-desc skill-link-desc" dir="auto" title={s.description}><bdi>{s.description}</bdi></span>}
+                                            {s.description && <SkillDescription text={s.description} />}
                                             {s.permissions.length > 0 ? (
                                                 <span className="skill-link-perms">
                                                     <span className="skill-link-perms-label">{t('settings.skills.link.can')}</span>

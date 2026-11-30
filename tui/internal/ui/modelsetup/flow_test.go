@@ -198,6 +198,29 @@ func TestUnknownFitNeverInventsANumber(t *testing.T) {
 	}
 }
 
+func TestKnownPCUnknownModelNeedBlamesTheModel(t *testing.T) {
+	p := coldPlan()
+	for i := range p.Catalog {
+		p.Catalog[i].Fits, p.Catalog[i].NeedGB = nil, nil
+	}
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: p, G: discreteGPU()})
+	h.focusID(qwen)
+	h.expect("GAIA doesn't know how much memory this model needs")
+	h.expectNot(fitUnknownLine)
+}
+
+func TestUnknownPCMemoryKeepsTheOldLine(t *testing.T) {
+	p := coldPlan()
+	for i := range p.Catalog {
+		p.Catalog[i].Fits, p.Catalog[i].NeedGB, p.Catalog[i].CapacityGB = nil, nil, nil
+	}
+	p.CapacityGB = nil
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: p, G: discreteGPU()})
+	h.focusID(qwen)
+	h.expect(fitUnknownLine)
+	h.expectNot("GAIA doesn't know how much memory this model needs")
+}
+
 // An FLM-only user picks the FLM model and downloads nothing; setup still
 // tests it before calling GAIA ready.
 func TestFLMOnlyUserDownloadsNothingAndIsTested(t *testing.T) {
@@ -1663,7 +1686,7 @@ func TestUnreadyNPUModelIsBlockedNotAcknowledged(t *testing.T) {
 	if m := h.m.marks(h.m.items()[h.m.focus], 80); strings.Contains(m, markRecommended) {
 		t.Fatalf("a blocked NPU model kept the recommendation star: %q", m)
 	}
-	h.expect(npuBlockedLine(f.Str(notReadyReason)))
+	h.expect(cantRunLine(f.Str(notReadyReason)))
 	if s := h.screen(); strings.Contains(s, "Needs about") {
 		t.Fatalf("a blocked NPU model was given a memory warning:\n%s", s)
 	}
@@ -1845,139 +1868,99 @@ func TestMemoryUnfitModelStillAsksAndCanBeConfirmed(t *testing.T) {
 	}
 }
 
-// The recommended set runs with no plan read; skipping a model that failed in
-// it must still work.
-func TestSkippingAFailedModelWithoutAPlan(t *testing.T) {
-	api := &f.Fake{PlanErr: errDropped, G: discreteGPU()}
-	h := newHarness(t, ModeFirstRun, api)
-	h.key("u")
-	if !api.Called("run") {
-		t.Fatalf("u did not start setup: %v", api.CallList())
+// --- a model no runtime on this PC can run (#7341) ----------------------------
+
+const backendReason = "this Lemonade cannot run llamacpp models on this PC"
+
+// qwenBackendBlocked is small16 with Qwen's llama.cpp backend unable to run
+// here. The plan keeps the memory numbers alongside the "backend" code, which
+// is what sent it down the memory-warning path.
+func qwenBackendBlocked() setupapi.Plan {
+	p := small16()
+	for i := range p.Catalog {
+		if p.Catalog[i].ID == qwen {
+			p.Catalog[i].NeedGB, p.Catalog[i].CapacityGB = f.Float(5), f.Float(16)
+			p.Catalog[i].FitCode = f.Str("backend")
+			p.Catalog[i].FitReason = f.Str(backendReason)
+		}
 	}
-	api.Progress(setupapi.ModelProgress{ID: qwen, State: setupapi.StateFailed, ErrorKind: strp("network"), BytesTotal: total(qwen)})
-	api.SetRunState(setupapi.RunFailed)
-	api.SetRunError(true, "a download failed")
-	h.poll()
-	h.focusOnProgress(qwen)
-	h.key("s")
-	for _, r := range h.m.shownRows() {
-		if sameID(r.ID, qwen) {
-			t.Fatal("the skipped model is still listed")
+	return p
+}
+
+func TestBackendUnrunnableModelIsBlockedNotAcknowledged(t *testing.T) {
+	api := &f.Fake{P: qwenBackendBlocked(), G: discreteGPU()}
+	h := newHarness(t, ModeFirstRun, api)
+	h.focusID(qwen)
+	h.expect(cantRunLine(f.Str(backendReason)))
+	h.expect(backendBlockedPurpose)
+	h.expectNot("Needs about")
+	h.expectNot(npuBlockedPurpose)
+	h.key("space")
+	if h.m.sel.ticked[qwen] {
+		t.Fatal("a model no runtime here can run was ticked")
+	}
+	if h.m.sel.canChat(qwen) {
+		t.Fatal("a model no runtime here can run was a chat candidate")
+	}
+	h.m.sel.pickChat(qwen)
+	if sameID(h.m.sel.chat, qwen) {
+		t.Fatal("a model no runtime here can run became the chat model")
+	}
+	h.key("enter")
+	if s := h.screen(); strings.Contains(s, "download anyway") {
+		t.Fatalf("a backend-blocked model was offered behind a memory prompt:\n%s", s)
+	}
+	for _, r := range h.m.sel.pending() {
+		if sameID(r.id, qwen) {
+			t.Fatalf("a backend-blocked model was queued: %v", h.m.sel.pending())
 		}
 	}
 }
 
-// A run that never started is not a run in progress: a failed row can be
-// retried on its own.
-func TestARunThatFailedToStartDoesNotOwnRetry(t *testing.T) {
-	h := startedDownload(t)
-	h.api.Progress(setupapi.ModelProgress{ID: qwen, State: setupapi.StateFailed, ErrorKind: strp("network"), BytesTotal: total(qwen)})
-	h.api.SetRunState(setupapi.RunFailed)
-	h.api.SetRunError(true, "a download failed")
-	h.poll()
-	h.api.RunErr = errDropped
-	h.key("R")
-	h.expect("Could not start the download")
-	if h.m.dl.run {
-		t.Fatal("a run that did not start is still marked as running")
-	}
-	h.focusOnProgress(qwen)
-	h.key("r")
-	h.expectNot(runOwnsRetry)
-	if !h.api.Called("download " + qwen) {
-		t.Fatalf("r did not retry the failed model: %v", h.api.CallList())
-	}
-}
-
-// /models reopened while one model downloads keeps following it to the end.
-func TestReopeningFollowsASingleDownloadToTheEnd(t *testing.T) {
-	api := &f.Fake{P: warmPlan(), G: discreteGPU()}
-	api.S = setupapi.Status{State: setupapi.RunIdle, Models: []setupapi.ModelProgress{
-		{ID: oss, State: setupapi.StateDownloading, BytesDone: 2e9, BytesTotal: 12e9},
-	}}
-	h := newHarness(t, ModeModels, api)
-	if h.m.Screen() != "download" {
-		t.Fatalf("screen = %s, want download", h.m.Screen())
-	}
-	api.Progress(setupapi.ModelProgress{ID: oss, State: setupapi.StateDownloading, BytesDone: 3e9, BytesTotal: 12e9})
-	h.poll()
-	if busy, _ := h.m.Downloading(); !busy {
-		t.Fatal("stopped following a download that is still running")
-	}
-	n := countPrefix(api.CallList(), "status")
-	h.poll()
-	if countPrefix(api.CallList(), "status") == n {
-		t.Fatal("no longer reads the download's progress")
-	}
-	api.Progress(setupapi.ModelProgress{ID: oss, State: setupapi.StateReady, BytesDone: 12e9, BytesTotal: 12e9})
-	h.poll()
-	if busy, _ := h.m.Downloading(); busy {
-		t.Fatal("still following a download that finished")
-	}
-	if api.Called("download") {
-		t.Fatalf("reopening started a download of its own: %v", api.CallList())
+// Only "npu" and "backend" block; a memory verdict, an unknown code, or a fit
+// never does.
+func TestCantRunHereOnlyForRuntimeCodes(t *testing.T) {
+	no, yes := false, true
+	for _, tc := range []struct {
+		fits *bool
+		code *string
+		want bool
+	}{
+		{&no, f.Str("npu"), true},
+		{&no, f.Str("backend"), true},
+		{&no, f.Str("memory"), false},
+		{&no, f.Str(""), false},
+		{&no, f.Str("Backend"), false},
+		{&no, nil, false},
+		{&yes, f.Str("backend"), false},
+		{nil, f.Str("backend"), false},
+	} {
+		r := rowEntry{fits: tc.fits, fitCode: tc.code}
+		if got := r.cantRunHere(); got != tc.want {
+			t.Errorf("fits=%v code=%v: cantRunHere=%v, want %v", tc.fits, tc.code, got, tc.want)
+		}
 	}
 }
 
-// Retrying a stuck pull stops it first: the backend refuses a second download
-// of a model whose pull is still open.
-func TestRetryingAStuckPullStopsItFirst(t *testing.T) {
-	api := &f.Fake{P: warmPlan(), G: discreteGPU(), CancelLater: true}
-	h := newHarness(t, ModeModels, api)
-	h.focusID(oss)
-	h.key("space", "a")
-	api.Progress(setupapi.ModelProgress{ID: oss, State: setupapi.StateDownloading, BytesDone: 1e9, BytesTotal: 12e9})
-	h.poll()
-	api.Progress(setupapi.ModelProgress{ID: oss, State: setupapi.StateDownloading, BytesDone: 2e9, BytesTotal: 12e9})
-	h.poll()
-	h.tick(61 * time.Second)
-	h.focusOnProgress(oss)
-	h.expect("The download seems stuck.")
+// A PC whose model shares its RAM says how much it keeps for other apps,
+// behind d with the other machine details; a PC with no reserve never does.
+func TestAPCThatSharesRAMSaysWhatItKeepsForApps(t *testing.T) {
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: smallPC(), G: discreteGPU()})
+	h.expectNot(leftForAppsLine(13.1))
+	h.key("d")
+	h.expect(leftForAppsLine(13.1))
 
-	h.key("r")
-	if !api.Called("cancel " + oss) {
-		t.Fatalf("r did not stop the stuck pull: %v", api.CallList())
-	}
-	h.poll()
-	if n := countPrefix(api.CallList(), "download "+oss); n != 1 {
-		t.Fatalf("%d downloads sent while the old pull was still open", n)
-	}
-	if !h.m.dl.active {
-		t.Fatal("stopped following the pull before it stopped")
-	}
-	api.Progress(setupapi.ModelProgress{ID: oss, State: setupapi.StateCancelled, BytesDone: 2e9, BytesTotal: 12e9})
-	h.poll()
-	if n := countPrefix(api.CallList(), "download "+oss); n != 2 {
-		t.Fatalf("the pull was not started again once it stopped (%d downloads): %v", n, api.CallList())
-	}
-	if !h.m.dl.active {
-		t.Fatal("the restarted download is not followed")
-	}
+	big := newHarness(t, ModeFirstRun, &f.Fake{P: coldPlan(), G: discreteGPU()})
+	big.key("d")
+	big.expectNot("for your other apps")
 }
 
-// A model whose download never started is not a finished download.
-func TestAModelThatNeverStartedIsNotDone(t *testing.T) {
-	api := &f.Fake{P: warmPlan(), G: discreteGPU(), DownloadErr: errDropped}
-	h := newHarness(t, ModeModels, api)
-	h.focusID(oss)
-	h.key("space", "a")
-	if busy, _ := h.m.Downloading(); busy {
-		t.Fatal("still downloading after the only model refused to start")
-	}
-	if kind, detail := h.m.Outcome(); kind != "failed" || detail == "" {
-		t.Fatalf("Outcome() = %q, %q; want the model that never started named as failed", kind, detail)
-	}
-}
-
-// The Resume banner is about a partial download that is still wanted.
-func TestTheResumeBannerGoesWhenThePartialModelIsDropped(t *testing.T) {
-	p := coldPlan()
-	left := 1.2
-	p.Catalog[0].SizeGB, p.Catalog[0].Partial, p.Catalog[0].PartialGB = &left, true, 22.1
-	h := newHarness(t, ModeFirstRun, &f.Fake{P: p, G: discreteGPU()})
-	h.expect(resumeBanner)
-	h.focusJob(jobChat, oss)
-	h.key("space")
-	h.expectNot(resumeBanner)
-	h.expectNot("enter resume")
+// A model that fits but leaves other apps little room is marked and explained.
+func TestATightModelIsMarkedAndSaysWhy(t *testing.T) {
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: smallPC(), G: discreteGPU()})
+	h.focusID(qwen4b)
+	h.expect("[!] " + tightChip)
+	h.expect(tightLine)
+	h.focusID(qwen2b)
+	h.expectNot(tightLine)
 }

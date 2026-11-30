@@ -27,7 +27,7 @@ TalkSDK provides a unified interface for integrating GAIA's voice and text chat 
 - Speech-to-text (STT) input via Whisper
 - RAG (Retrieval-Augmented Generation) support
 - Multiple modes: text-only, voice-only, voice-and-text
-- Support for local models and the Claude API
+- Support for local models and cloud APIs (Claude, ChatGPT)
 
 ---
 
@@ -62,7 +62,7 @@ TalkSDK provides a unified interface for integrating GAIA's voice and text chat 
 
 5. **Configuration**
    - Dynamic configuration updates
-   - Model selection (local or Claude)
+   - Model selection (local/Claude/ChatGPT)
    - Audio device configuration
    - TTS enable/disable
    - System prompt customization
@@ -125,7 +125,7 @@ class TalkConfig:
     mode: TalkMode = TalkMode.VOICE_AND_TEXT
 
     # Chat settings (from AgentConfig)
-    model: str = DEFAULT_MODEL_NAME
+    model: str = field(default_factory=resolve_local_chat_model)  # gaia init's local pick, else Gemma
     max_tokens: int = 512
     system_prompt: Optional[str] = None
     max_history_length: int = 4
@@ -581,7 +581,7 @@ await talk.voice_chat()  # Starts interactive session
 
 ### Unit Tests
 
-Real coverage lives in `tests/unit/test_talk_config.py`, `test_talk_playback_mute.py`, `test_talk_rag_startup.py` and `test_talk_voice_commands.py`. A sketch:
+The block below is an illustrative example, not a file in the repo. The real tests are under `tests/unit/`, for example `tests/unit/test_talk_config.py`.
 
 ```python
 import pytest
@@ -729,6 +729,30 @@ def enable_rag(self, documents: Optional[list] = None):
     except Exception as e:
         self.log.error(f"Failed to enable RAG: {e}")
         return False
+```
+
+---
+
+## Documentation Updates Required
+
+### docs/guides/talk.mdx
+
+Add comprehensive TalkSDK documentation:
+
+```markdown
+### TalkSDK
+
+**Import:** `from gaia.talk.sdk import TalkSDK, TalkConfig`
+
+**Purpose:** Unified voice and text chat interface for applications.
+
+**Key Features:**
+- Text chat with conversation history
+- Voice chat with TTS/STT
+- RAG support for document Q&A
+- Simple and full-featured APIs
+
+[Full documentation with examples]
 ```
 
 ---

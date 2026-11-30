@@ -27,9 +27,9 @@ RAGToolsMixin provides comprehensive document retrieval and query capabilities f
 
 **Search Strategy:**
 1. Semantic embeddings search with multiple query reformulations
-2. Keyword boost for exact term matches
-3. Hash-based deduplication
-4. Adaptive max chunks (5-25) based on document size: 5 by default, 10 above 50 chunks, 20 above 100, 25 above 200
+2. Keyword ranking fused with the semantic ranking by reciprocal rank fusion
+3. Deduplication by chunk text during rank fusion
+4. Adaptive max chunks (5-25) based on document size
 5. Page number extraction with lookback for citation
 
 ---
@@ -52,7 +52,7 @@ attribute (see below):
 | `self.session_manager` | any, or `None` | `None` is a valid, expected value. |
 
 Nothing sets these for you — not the base `Agent` class, not `RAGToolsMixin`
-itself. `ChatAgent` ([`hub/agents/gaia/python/gaia_agent/chat_agent.py`](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaia_agent/chat_agent.py))
+itself. `ChatAgent` ([`hub/agents/gaia/python/gaiapy/chat_agent.py`](https://github.com/amd/gaia/blob/main/hub/agents/gaia/python/gaiapy/chat_agent.py))
 is the reference implementation: it sets all five before calling
 `super().__init__()`, because `_register_tools()` runs inside that call. The
 [custom agent guide](/guides/custom-agent) shows the same pattern for a
@@ -96,7 +96,7 @@ analysis.
 
 1. **Document Query (query_documents)**
    - Multi-key semantic search with reformulation
-   - Keyword boost for exact matches
+   - Keyword ranking fused with the semantic ranking (reciprocal rank fusion)
    - Adaptive chunk limits (5-25 based on doc size)
    - Page extraction for citations
    - Debug mode with full retrieval metrics
@@ -111,7 +111,7 @@ analysis.
 3. **Text Search (search_indexed_chunks)**
    - Exact text pattern matching in RAG chunks
    - Case-insensitive search
-   - Returns at most 10 matches
+   - Limited to 100 matches for performance
 
 All three searches check each file they cover with `RAGSDK.freshness` before
 searching, so an edited document is never served from its old text. An edited
@@ -147,7 +147,7 @@ cache is locked keeps the `index_document` tool's `error_type` and its
 ### Non-Functional Requirements
 
 1. **Performance**
-   - Hash-based deduplication (O(1) instead of O(N))
+   - Deduplication by chunk text during rank fusion (O(1) instead of O(N))
    - Adaptive chunk limits prevent context overflow
    - Cached text reuse (no VLM re-extraction)
    - Timeout handling for long summarizations
@@ -215,8 +215,8 @@ class RAGToolsMixin:
         Hybrid search strategy:
         1. Generate multiple search keys (reformulations)
         2. Semantic embeddings search for each key
-        3. Keyword boost for exact term matches
-        4. Hash-based deduplication
+        3. Keyword ranking fused with the semantic ranking by reciprocal rank fusion
+        4. Deduplication by chunk text during rank fusion
         5. Sort by score, take adaptive top-N
 
         When the search fails for every key, the result is an error and no
@@ -290,7 +290,7 @@ class RAGToolsMixin:
                 "pattern": str,
                 "matches": List[str],  # Chunk texts
                 "count": int,
-                "showing": int,  # At most 10
+                "showing": int,  # May be limited to 50
                 "message": str,
                 "debug_info": {...}  # If debug mode
             }
@@ -415,7 +415,7 @@ class RAGToolsMixin:
 
         Args:
             file_name: Name/path of indexed document
-            output_path: Output path (default: <rag.config.cache_dir>/<stem>_extracted.md)
+            output_path: Output path (default: .gaia/{filename}.md)
 
         Returns:
             {
@@ -439,7 +439,7 @@ class RAGToolsMixin:
     @tool
     def summarize_document(
         file_path: str,
-        summary_type: str = "detailed",
+        summary_type: Literal["brief", "detailed", "bullets"] = "detailed",
         max_words_per_section: int = 20000
     ) -> Dict[str, Any]:
         """
@@ -479,8 +479,7 @@ class RAGToolsMixin:
 def extract_page_from_chunk(
     chunk_text: str,
     chunk_index: int = -1,
-    all_chunks: List[str] = None,
-    chunk_to_file: Dict[int, str] = None
+    all_chunks: List[str] = None
 ) -> int | None:
     """
     Extract page number from chunk text or nearby chunks.
@@ -508,27 +507,28 @@ def extract_page_from_chunk(
 ### Hybrid Search Architecture
 
 ```python
-# 1. Semantic search with multiple keys, skipping chunks only left-out files own
+# 1. Semantic search with multiple keys
 search_keys = self._generate_search_keys(query)
 for search_key in search_keys:
-    chunks, scores = _search_without(self.rag, search_key, left_out)
+    chunks, scores = self.rag._retrieve_chunks(search_key)
     all_chunks.extend(chunks)
     all_scores.extend(scores)
 
-# 2. Keyword boost: the five best matches in any language, scored 0.6-0.9.
-# Rare words count for more, and query words side by side in a chunk count again.
-# Each chunk's words are read once and kept until the chunk list changes.
+# 2. Keyword ranking: every keyword hit, ranked by term rarity and
+# proximity, then fused with the semantic ranking by reciprocal rank
+# fusion (each list contributes 1 / (k + rank), k = 60); a chunk both
+# rankings like scores from both. Fused scores are rescaled to 0-1.
 keywords = keyword_index(self.rag)
-for chunk_idx, boost_score, _words in keywords.rank(query):
-    all_chunks.append(keywords.texts[chunk_idx])
-    all_scores.append(boost_score)
+for chunk_idx, _boost_score, _words in keywords.rank(
+    query, limit=_adaptive_max(len(self.rag.chunks), self.max_chunks)
+):
+    keyword_chunks.append(keywords.texts[chunk_idx])
+sorted_items = _fuse_dense_and_keyword(dense_ranked, keyword_chunks)
 
-# 3. Hash-based deduplication (O(1))
+# 3. Deduplication by chunk text (dict key) during fusion
 unique_chunks = {}
-for chunk, score in zip(all_chunks, all_scores):
-    chunk_hash = hash(chunk)
-    if chunk_hash not in unique_chunks or unique_chunks[chunk_hash][1] < score:
-        unique_chunks[chunk_hash] = (chunk, score)
+for chunk, score in sorted_items:
+    unique_chunks[chunk] = max(unique_chunks.get(chunk, 0.0), score)
 
 # 4. Adaptive max chunks
 total_chunks = len(self.rag.chunks)
@@ -536,17 +536,11 @@ if total_chunks > 200:
     adaptive_max = min(25, self.max_chunks * 5)
 elif total_chunks > 100:
     adaptive_max = min(20, self.max_chunks * 4)
-elif total_chunks > 50:
-    adaptive_max = min(10, self.max_chunks * 2)
 else:
     adaptive_max = self.max_chunks
 ```
 
 ### Iterative Summarization
-
-`_summary_text(chat, prompt)` sends one prompt with no history and raises if the
-reply was cut off at the output-token limit, so a summary never silently stops
-short of the document.
 
 ```python
 # For documents > max_words_per_section
@@ -559,11 +553,11 @@ for page in pages:
 
 # Summarize each section
 for section_text in sections:
-    summary = _summary_text(self.rag.chat, section_prompt)
+    summary = self.rag.chat.send(section_prompt).text
     section_summaries.append(summary)
 
 # Synthesize final summary
-final_summary = _summary_text(self.rag.chat, synthesis_prompt)
+final_summary = self.rag.chat.send(synthesis_prompt).text
 ```
 
 ---
@@ -573,7 +567,7 @@ final_summary = _summary_text(self.rag.chat, synthesis_prompt)
 **File:** `tests/unit/test_rag_tools.py`
 
 Key test scenarios:
-- Hybrid search with keyword boost
+- Hybrid search with keyword ranking fused by reciprocal rank fusion
 - Per-file targeted search
 - Exact text search in chunks
 - Retrieval evaluation metrics
@@ -610,10 +604,9 @@ from gaia.agents.base.tools import tool
 ### Example 1: Query Documents with Debug
 
 ```python
-# Tools are registered by register_rag_tools(), so call them by name
-result = agent._execute_tool(
-    "query_documents",
-    {"query": "What are the contraindications?", "debug": True},
+result = agent.query_documents(
+    "What are the contraindications?",
+    debug=True
 )
 
 print(f"Found {result['num_chunks']} chunks")
@@ -627,13 +620,10 @@ for chunk in result['chunks']:
 ### Example 2: Summarize Large Document
 
 ```python
-result = agent._execute_tool(
-    "summarize_document",
-    {
-        "file_path": "medical_manual.pdf",
-        "summary_type": "detailed",
-        "max_words_per_section": 20000,
-    },
+result = agent.summarize_document(
+    "medical_manual.pdf",
+    summary_type="detailed",
+    max_words_per_section=20000
 )
 
 print(result['summary'])  # Structured markdown with metadata
@@ -643,12 +633,9 @@ print(f"Processed {result['sections_processed']} sections")
 ### Example 3: Targeted File Search
 
 ```python
-result = agent._execute_tool(
-    "query_specific_file",
-    {
-        "file_path": "patient_guide.pdf",
-        "query": "What is the recommended dosage?",
-    },
+result = agent.query_specific_file(
+    "patient_guide.pdf",
+    "What is the recommended dosage?"
 )
 
 print(f"Found {len(result['chunks'])} chunks in patient_guide.pdf")

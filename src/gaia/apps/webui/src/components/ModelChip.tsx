@@ -1,21 +1,24 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { AlertCircle, Check, ChevronDown, Cloud, Cpu, Download, HelpCircle, KeyRound, Link2, Loader2 } from 'lucide-react';
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { AlertCircle, ArrowRight, Check, ChevronDown, Cloud, Cpu, Download, HelpCircle, KeyRound, Link2, Loader2 } from 'lucide-react';
 import { Popover } from './Popover';
 import './ModelPicker.css';
+import './setup/setup.css';
 import * as api from '../services/api';
 import { requestErrorText } from '../utils/requestErrors';
 import { useChatStore } from '../stores/chatStore';
 import {
     useModelStore, useInferencePlace, selectChipModel, displayModelName, distinctModelLabels, sameModelId, UNKNOWN_PLACE_TITLE,
 } from '../stores/modelStore';
-import { STATE_LABELS, isDownloading, modelState, placementText } from './modelMeta';
+import { RECOMMENDED_NOTES, STATE_LABELS, isDownloading, modelState, placementText } from './modelMeta';
 import { InfoBubble } from './InfoBubble';
+import { SupportTag } from './SupportTag';
 import { formatPrice } from './settings/cloudPrice';
-import { useT } from '../i18n/useT';
+import { useT, type Translate } from '../i18n/useT';
 import { providerName, providerNotice } from '../utils/providerText';
+import { setVisibleInterval } from '../utils/visibleInterval';
 import { MarkedText, markLtr } from './MarkedText';
 import type { ProviderInfo, ProviderModel } from '../types';
 
@@ -31,17 +34,39 @@ const KEY_LOCKED = 'store_locked';
 // How many polls a picked model may show no download before the pick is given up.
 const PICK_START_POLLS = 5;
 
+type DetailItem = { key: string; content: ReactNode };
+
 /** What the info bubble lists for *m*: where it runs, size, speed, rank, price. */
-function modelDetails(m: ProviderModel, remote: boolean): string[] {
-    const rank = m.rank ? `#${m.rank} ${m.note ?? ''}`.trim() : null;
-    if (remote) return [rank, formatPrice(m.price)].filter((x): x is string => !!x);
-    return [
-        placementText(m.placement),
-        m.size_gb ? `${m.size_gb} GB` : null,
-        m.tokens_per_second ? `${Math.round(m.tokens_per_second)} tok/s on this PC` : null,
+function modelDetails(m: ProviderModel, remote: boolean, t: Translate): DetailItem[] {
+    const noteKey = m.note ? RECOMMENDED_NOTES[m.note] : undefined;
+    const rank: DetailItem | null = m.rank ? {
+        key: 'rank',
+        content: (
+            <>
+                <bdi dir="ltr">#{m.rank}</bdi>
+                {m.note ? <> {noteKey ? t(noteKey) : <bdi>{m.note}</bdi>}</> : null}
+            </>
+        ),
+    } : null;
+    if (remote) {
+        const price = formatPrice(m.price, t);
+        const items: Array<DetailItem | null> = [
+            rank,
+            price ? { key: 'price', content: price } : null,
+        ];
+        return items.filter((x): x is DetailItem => x !== null);
+    }
+    const placement = placementText(m.placement, t);
+    const items: Array<DetailItem | null> = [
+        placement ? { key: 'placement', content: placement } : null,
+        m.size_gb ? { key: 'size', content: <bdi dir="ltr">{m.size_gb} GB</bdi> } : null,
+        m.tokens_per_second
+            ? { key: 'speed', content: <MarkedText text={t('settings.model.speed', { speed: markLtr(`${Math.round(m.tokens_per_second)} tok/s`) })} /> }
+            : null,
         rank,
-        m.custom ? 'added by you' : null,
-    ].filter((x): x is string => !!x);
+        m.custom ? { key: 'custom', content: t('settings.model.custom') } : null,
+    ];
+    return items.filter((x): x is DetailItem => x !== null);
 }
 
 /** Not on this PC yet, so listed under "Available to download"; the model in use never is. */
@@ -49,14 +74,16 @@ function toDownload(m: ProviderModel, current: string | null | undefined): boole
     return !sameModelId(current, m.id) && (isDownloading(m) || modelState(m) === 'not_downloaded');
 }
 
-/** The provider in use first; in a local list, the models on this PC before the ones to download. */
+/** The provider in use first; in a local list, the models on this PC before the ones to download,
+ *  and among those to download the verified ones first, in the server's (setup's) order. */
 function orderGroups(groups: ProviderModels[], activeProvider: string | undefined, current: string | null | undefined): ProviderModels[] {
     const inUse = (g: ProviderModels) => (g.provider.id === activeProvider ? 0 : 1);
+    const rank = (m: ProviderModel) => (toDownload(m, current) ? (m.support === 'verified' ? 1 : 2) : 0);
     return [...groups]
         .sort((a, b) => inUse(a) - inUse(b))
         .map((g) => (g.provider.remote ? g : {
             ...g,
-            models: [...g.models].sort((a, b) => Number(toDownload(a, current)) - Number(toDownload(b, current))),
+            models: [...g.models].sort((a, b) => rank(a) - rank(b)),
         }));
 }
 
@@ -258,8 +285,13 @@ export function ModelChip() {
     const awaitingPermission = !!groups?.some((g) => g.provider.key_state === KEY_WAITING);
     useEffect(() => {
         if (!(open || pickAfterDownload) || !(anyDownloading || pickAfterDownload || awaitingPermission)) return;
-        const t = setInterval(() => { void load(true); }, DOWNLOAD_POLL_MS);
-        return () => clearInterval(t);
+        const poll = () => { void load(true); };
+        // A download picked to switch to must switch when it ends, even with the window hidden.
+        if (pickAfterDownload) {
+            const t = setInterval(poll, DOWNLOAD_POLL_MS);
+            return () => clearInterval(t);
+        }
+        return setVisibleInterval(poll, DOWNLOAD_POLL_MS);
     }, [open, anyDownloading, pickAfterDownload, awaitingPermission, load]);
 
     const download = useCallback(async (model: string) => {
@@ -398,11 +430,11 @@ export function ModelChip() {
         : queueError
         ? queueError
         : queued
-            ? `${displayModelName(queued)} is used from your next message.`
+            ? t('modelChip.queuedTitle', { model: displayModelName(queued) })
             : active?.config_error
                 ? active.config_error
                 : notDownloaded
-                    ? `${name} isn't downloaded yet. Open the list to download it.`
+                    ? t('modelChip.notDownloadedTitle', { name })
                     : !place
                         ? UNKNOWN_PLACE_TITLE
                         // The server writes the model name as Markdown code; a tooltip shows backticks literally.
@@ -422,9 +454,15 @@ export function ModelChip() {
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="composer-chip-label" dir="auto">{label}</span>
-                {queued && <span className="composer-chip-next">→ {displayModelName(queued)} next</span>}
-                {notDownloaded && <Download size={12} aria-label="Not downloaded" />}
-                {autoSwitchError && <AlertCircle size={12} aria-label="Model switch failed" />}
+                {queued && (
+                    <span className="composer-chip-next">
+                        <ArrowRight size={11} className="composer-chip-next-arrow" aria-hidden="true" />
+                        <bdi dir="ltr" className="composer-chip-next-model">{displayModelName(queued)}</bdi>
+                        <span className="composer-chip-next-tag">{t.bare('modelChip.next')}</span>
+                    </span>
+                )}
+                {notDownloaded && <Download size={12} aria-label={t('modelChip.notDownloaded')} />}
+                {autoSwitchError && <AlertCircle size={12} aria-label={t('modelChip.switchFailed')} />}
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={t('modelMenu.label')} align="end" className="model-menu">
@@ -490,7 +528,7 @@ export function ModelChip() {
                             const current = sameModelId(queued ?? active?.model, m.id);
                             const needsDownload = !provider.remote && modelState(m) === 'not_downloaded';
                             const modelName = rowLabels[provider.id][m.id];
-                            const details = modelDetails(m, provider.remote);
+                            const details = modelDetails(m, provider.remote, t);
                             const infoId = `${listId}-info-${provider.id}-${m.id}`;
                             return (
                                 <Fragment key={m.id}>
@@ -522,13 +560,14 @@ export function ModelChip() {
                                             </span>
                                             <span className="popover-item-body is-inline">
                                                 <span className="popover-item-title is-model">{modelName}</span>
+                                                {!provider.remote && <SupportTag support={m.support} />}
                                                 {!provider.remote && m.size_gb ? (
                                                     <span className="popover-item-meta"><bdi dir="ltr">{m.size_gb} GB</bdi></span>
                                                 ) : null}
                                             </span>
                                         </button>
                                         <InfoBubble
-                                            label={`About ${modelName}`}
+                                            label={t('modelMenu.aboutModel', { name: modelName })}
                                             warning={!!m.placement?.warning}
                                             id={infoId}
                                             pinned={infoRow === m.id}
@@ -536,10 +575,10 @@ export function ModelChip() {
                                             // The row's ArrowRight opens it, so the icon needs no Tab stop.
                                             tabIndex={-1}
                                         >
-                                            <div className="info-bubble-title">{modelName}</div>
+                                            <div className="info-bubble-title"><bdi dir="ltr">{modelName}</bdi></div>
                                             {details.length > 0 && (
                                                 <ul className="info-bubble-lines">
-                                                    {details.map((d) => <li key={d}>{d}</li>)}
+                                                    {details.map((d) => <li key={d.key}>{d.content}</li>)}
                                                 </ul>
                                             )}
                                             {m.placement?.warning && (
@@ -547,7 +586,7 @@ export function ModelChip() {
                                                     <li className="is-warning">{m.placement.warning}</li>
                                                 </ul>
                                             )}
-                                            <div className="info-bubble-id">{m.id}</div>
+                                            <div className="info-bubble-id" dir="ltr">{m.id}</div>
                                         </InfoBubble>
                                         <span className="popover-row-state">
                                             {!provider.remote && (

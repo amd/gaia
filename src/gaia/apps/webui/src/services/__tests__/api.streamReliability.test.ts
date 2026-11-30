@@ -176,6 +176,20 @@ describe('chat stream idle watchdog (E4)', () => {
         expect(cb.onDone).not.toHaveBeenCalled();
     });
 
+    it('does not report done when the stream ends cleanly right after an error event', async () => {
+        const s = openStream();
+        fetchMock().mockResolvedValue(s.response);
+        const cb = callbacks();
+        sendMessageStream('s1', 'hi', cb);
+        await vi.advanceTimersByTimeAsync(0);
+        s.send({ type: 'chunk', content: 'partial answer' });
+        s.send({ type: 'error', content: 'boom' });
+        s.close();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(cb.onError).toHaveBeenCalledTimes(1);
+        expect(cb.onDone).not.toHaveBeenCalled();
+    });
+
     it('keeps watching after a recoverable agent error', async () => {
         const s = openStream();
         fetchMock().mockResolvedValue(s.response);

@@ -217,3 +217,260 @@ TEST(JsonUtilsTest, NullToolArgs) {
     EXPECT_TRUE(parsed.toolArgs.value().is_object());
     EXPECT_TRUE(parsed.toolArgs.value().empty());
 }
+
+// ---- a tool call at the end of a prose reply ----
+
+TEST(JsonUtilsTest, ToolCallAfterASentenceIsACall) {
+    auto p = parseLlmResponse(
+        "I'll start by looking at the file.\n\n"
+        "{\"tool\": \"bash_execute\", \"tool_args\": {\"command\": \"ls -la && echo '{}'\"}}");
+    ASSERT_TRUE(p.toolName.has_value());
+    EXPECT_EQ(*p.toolName, "bash_execute");
+    EXPECT_EQ((*p.toolArgs)["command"], "ls -la && echo '{}'");
+    EXPECT_EQ(p.thought, "I'll start by looking at the file.");
+    EXPECT_FALSE(p.answer.has_value());
+}
+
+TEST(JsonUtilsTest, ToolCallInACodeFenceAfterProseIsACall) {
+    auto p = parseLlmResponse("Checking.\n```json\n{\"tool\": \"echo\", \"tool_args\": {}}\n```");
+    ASSERT_TRUE(p.toolName.has_value());
+    EXPECT_EQ(*p.toolName, "echo");
+    EXPECT_EQ(p.thought, "Checking.");
+}
+
+TEST(JsonUtilsTest, ToolCallWithoutArgsAfterProseGetsEmptyArgs) {
+    auto p = parseLlmResponse("Listing skills. {\"tool\": \"list_skills\"}");
+    ASSERT_TRUE(p.toolName.has_value());
+    EXPECT_TRUE(p.toolArgs->is_object());
+    EXPECT_TRUE(p.toolArgs->empty());
+}
+
+TEST(JsonUtilsTest, AQuotedExampleInTheMiddleOfAnAnswerStaysAnAnswer) {
+    const std::string text =
+        "To call a tool you write {\"tool\": \"echo\", \"tool_args\": {}} on one line. That is all.";
+    auto p = parseLlmResponse(text);
+    EXPECT_FALSE(p.toolName.has_value());
+    EXPECT_EQ(p.answer.value_or(""), text);
+}
+
+TEST(JsonUtilsTest, TrailingJsonThatIsNotAToolCallStaysAnAnswer) {
+    for (const char* text : {
+             "The config is {\"retention_days\": 30}",
+             "Result: {\"tool\": 5}",
+             "Result: {\"tool\": \"echo\", \"tool_args\": \"oops\"}",
+             "Result: {\"tool\": \"echo\", \"rows\": 3}",
+             "Unbalanced {\"tool\": \"echo\"",
+         }) {
+        auto p = parseLlmResponse(text);
+        EXPECT_FALSE(p.toolName.has_value()) << text;
+        EXPECT_EQ(p.answer.value_or(""), text);
+    }
+}
+
+TEST(JsonUtilsTest, ACallWrittenAsFunctionTagsIsACallWithTextArguments) {
+    auto p = parseLlmResponse(
+        "Saving it now.\n<tool_call>\n<function=file_write>\n<parameter=path>\nnotes.txt\n</parameter>\n"
+        "<parameter=content>\nline one\nline two\n</parameter>\n</function>\n</tool_call>");
+    ASSERT_TRUE(p.toolName.has_value());
+    EXPECT_EQ(*p.toolName, "file_write");
+    EXPECT_EQ((*p.toolArgs)["path"], "notes.txt");
+    EXPECT_EQ((*p.toolArgs)["content"], "line one\nline two");
+    EXPECT_TRUE(p.toolArgsAreText);
+    EXPECT_EQ(p.thought, "Saving it now.");
+    EXPECT_FALSE(p.answer.has_value());
+    EXPECT_FALSE(p.malformedToolCall.has_value());
+}
+
+TEST(JsonUtilsTest, FunctionTagsWithoutTheWrapperOrItsCloseAreStillACall) {
+    for (const char* text : {
+             "<function=list_skills>\n</function>",
+             "<function=echo>\n<parameter=message>hi</parameter>\n</function>",
+             "<tool_call>\n<function=echo>\n<parameter=message>hi</parameter>\n</tool_call>",
+         }) {
+        auto p = parseLlmResponse(text);
+        ASSERT_TRUE(p.toolName.has_value()) << text;
+        EXPECT_FALSE(p.answer.has_value()) << text;
+    }
+}
+
+TEST(JsonUtilsTest, AJsonCallInToolCallTagsIsACall) {
+    auto p = parseLlmResponse(
+        "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 2, \"b\": 3}}\n</tool_call>");
+    ASSERT_TRUE(p.toolName.has_value());
+    EXPECT_EQ(*p.toolName, "add");
+    EXPECT_EQ((*p.toolArgs)["b"], 3);
+    EXPECT_FALSE(p.toolArgsAreText);
+
+    auto encoded = parseLlmResponse("<tool_call>{\"name\": \"add\", \"arguments\": \"{\\\"a\\\": 2}\"}");
+    ASSERT_TRUE(encoded.toolName.has_value());
+    EXPECT_EQ((*encoded.toolArgs)["a"], 2);
+}
+
+TEST(JsonUtilsTest, ATagCallThatCannotBeRunIsNeitherACallNorAnAnswer) {
+    for (const char* text : {
+             "<tool_call>\n<function=file_write>\n<parameter=content>\n# Report\nThe first",
+             "<tool_call>\n<function=file_write>\n<parameter=path>\na.txt\n</parameter>\n",
+             "<tool_call>\n<function=file_wr",
+             "<tool_call>\n<function=>\n</function>",
+             "<tool_call>\n{\"name\": \"add\", \"arguments\": {\"a\": 2",
+             "<tool_call>{\"arguments\": {\"a\": 2}}</tool_call>",
+             "<tool_call>{\"name\": \"add\", \"arguments\": [1, 2]}</tool_call>",
+         }) {
+        auto p = parseLlmResponse(text);
+        EXPECT_TRUE(p.malformedToolCall.has_value()) << text;
+        EXPECT_FALSE(p.toolName.has_value()) << text;
+        EXPECT_FALSE(p.answer.has_value()) << text;
+    }
+}
+
+TEST(JsonUtilsTest, TagsNamedInProseOrShownInACodeFenceStayAnAnswer) {
+    for (const char* text : {
+             "Qwen wraps each call in <tool_call> and </tool_call> tags.",
+             "The opener is `<function=name>` followed by its parameters.",
+             "An example:\n```\n<tool_call>\n<function=echo>\n<parameter=message>hi</parameter>\n</function>\n"
+             "</tool_call>\n```\nThat is the whole format.",
+         }) {
+        auto p = parseLlmResponse(text);
+        EXPECT_FALSE(p.toolName.has_value()) << text;
+        EXPECT_FALSE(p.malformedToolCall.has_value()) << text;
+        EXPECT_EQ(p.answer.value_or(""), text);
+    }
+}
+
+TEST(JsonUtilsTest, ANullOrNonStringThoughtAndGoalAreReadAsEmpty) {
+    for (const char* text : {
+             R"({"thought": null, "goal": null, "tool": "add", "tool_args": {"a": 1}})",
+             R"({"thought": 7, "goal": ["x"], "tool": "add", "tool_args": {"a": 1}})",
+             R"({"thought": null, "goal": 3, "tool": "add", "tool_args": {"a": 1},})",
+         }) {
+        ParsedResponse p;
+        ASSERT_NO_THROW(p = parseLlmResponse(text)) << text;
+        EXPECT_EQ(p.thought, "") << text;
+        EXPECT_EQ(p.goal, "") << text;
+    }
+    auto p = parseLlmResponse(R"({"thought": null, "tool": "add", "tool_args": {"a": 1}})");
+    EXPECT_EQ(p.toolName.value_or(""), "add");
+}
+
+TEST(JsonUtilsTest, ANullAnswerBesideAToolCallIsNotAnAnswer) {
+    auto p = parseLlmResponse(R"({"thought": "t", "answer": null, "tool": "add", "tool_args": {"a": 1}})");
+    EXPECT_FALSE(p.answer.has_value());
+    EXPECT_EQ(p.toolName.value_or(""), "add");
+}
+
+TEST(JsonUtilsTest, FurtherTagCallsInOneReplyAreCountedNotLost) {
+    auto p = parseLlmResponse(
+        "<tool_call>\n<function=add>\n<parameter=a>1</parameter>\n</function>\n</tool_call>\n"
+        "<tool_call>\n<function=add>\n<parameter=a>2</parameter>\n</function>\n</tool_call>\n"
+        "<tool_call>{\"name\": \"add\", \"arguments\": {\"a\": 3}}</tool_call>");
+    EXPECT_EQ(p.toolName.value_or(""), "add");
+    EXPECT_EQ(p.toolArgs.value_or(json::object()).value("a", ""), "1");
+    EXPECT_EQ(p.droppedToolCalls, 2u);
+
+    auto single = parseLlmResponse(
+        "<tool_call>\n<function=add>\n<parameter=a>1</parameter>\n</function>\n</tool_call>");
+    EXPECT_EQ(single.droppedToolCalls, 0u);
+}
+
+TEST(JsonUtilsTest, TagTextInsideADroppedCallsArgumentsIsNotCountedAsACall) {
+    auto asJson = parseLlmResponse(
+        "<tool_call>{\"name\": \"write\", \"arguments\": {\"path\": \"a.md\", \"content\": \"one\"}}</tool_call>\n"
+        "<tool_call>{\"name\": \"write\", \"arguments\": {\"path\": \"b.md\", \"content\": "
+        "\"<tool_call>{\\\"name\\\":\\\"x\\\"}</tool_call>\"}}</tool_call>");
+    EXPECT_EQ(asJson.toolName.value_or(""), "write");
+    EXPECT_EQ(asJson.droppedToolCalls, 1u);
+
+    auto asTags = parseLlmResponse(
+        "<function=write>\n<parameter=content>one</parameter>\n</function>"
+        "<function=write>\n<parameter=content>call <function=x><parameter= like this</parameter>\n</function>");
+    EXPECT_EQ(asTags.toolName.value_or(""), "write");
+    EXPECT_EQ(asTags.droppedToolCalls, 1u);
+}
+
+TEST(JsonUtilsTest, AVeryLongReplyIsParsedWithoutThrowing) {
+    const std::string filler(200000, 'a');
+    for (const std::string& text : {
+             "{\"thought\":\"" + filler,
+             "{\"thought\": \"t\", \"answer\": \"" + filler + "\", }}",
+             "{ broken ```json\n" + filler + "\n```",
+             "{ broken <json>" + filler,
+         }) {
+        ParsedResponse p;
+        ASSERT_NO_THROW(p = parseLlmResponse(text)) << text.substr(0, 40);
+        EXPECT_TRUE(p.answer.has_value()) << text.substr(0, 40);
+    }
+    EXPECT_EQ(parseLlmResponse("{\"thought\": \"t\", \"answer\": \"" + filler + "\", }}").answer.value_or(""), filler);
+}
+
+namespace {
+bool knownTool(const std::string& name) {
+    return name == "file_write" || name == "bash_execute";
+}
+}  // namespace
+
+TEST(JsonUtilsTest, ArgumentsWrittenBesideTheToolNameAreItsArguments) {
+    auto whole = parseLlmResponse("{\"tool\": \"bash_execute\", \"command\": \"echo hi\"}");
+    ASSERT_TRUE(whole.toolName.has_value());
+    EXPECT_EQ((*whole.toolArgs)["command"], "echo hi");
+
+    auto thought = parseLlmResponse("{\"thought\": \"look\", \"tool\": \"bash_execute\", \"command\": \"ls\"}");
+    EXPECT_EQ(thought.thought, "look");
+    EXPECT_EQ(*thought.toolArgs, json({{"command", "ls"}}));
+
+    auto afterProse = parseLlmResponse(
+        "I will write the file.\n\n{\"tool\": \"file_write\", \"path\": \"a.txt\", \"content\": \"x {y}\"}", knownTool);
+    ASSERT_TRUE(afterProse.toolName.has_value());
+    EXPECT_EQ(*afterProse.toolName, "file_write");
+    EXPECT_EQ(*afterProse.toolArgs, json({{"path", "a.txt"}, {"content", "x {y}"}}));
+    EXPECT_EQ(afterProse.thought, "I will write the file.");
+}
+
+TEST(JsonUtilsTest, DataThatNamesNoRealToolStaysAnAnswerAfterProse) {
+    const std::string text = "The part is {\"tool\": \"saw\", \"teeth\": 40}";
+    EXPECT_EQ(parseLlmResponse(text, knownTool).answer.value_or(""), text);
+    EXPECT_EQ(parseLlmResponse(text).answer.value_or(""), text);
+}
+
+TEST(JsonUtilsTest, TheFirstOfSeveralCallsAfterProseRunsAndTheRestAreCounted) {
+    auto p = parseLlmResponse(
+        "Writing it, then compiling.\n\n"
+        "{\"tool\": \"file_write\", \"tool_args\": {\"path\": \"p.c\", \"content\": \"int main() { return 0; }\"}}\n\n"
+        "{\"tool\": \"bash_execute\", \"tool_args\": {\"command\": \"gcc p.c\"}}",
+        knownTool);
+    ASSERT_TRUE(p.toolName.has_value());
+    EXPECT_EQ(*p.toolName, "file_write") << "compiling before the file is written fails";
+    EXPECT_EQ((*p.toolArgs)["path"], "p.c");
+    EXPECT_EQ(p.droppedToolCalls, 1u);
+    EXPECT_EQ(p.thought, "Writing it, then compiling.");
+}
+
+TEST(JsonUtilsTest, BracesInsideAnEarlierCallsTextDoNotHideTheCalls) {
+    auto p = parseLlmResponse(
+        "Writing it, then compiling.\n\n"
+        "{\"tool\": \"file_write\", \"path\": \"p.c\", \"content\": \"int main() {\\n  if (1) { return 0; }\\n}\\n\"}\n\n"
+        "{\"tool\": \"bash_execute\", \"command\": \"gcc p.c\"}",
+        knownTool);
+    ASSERT_TRUE(p.toolName.has_value());
+    EXPECT_EQ(*p.toolName, "file_write");
+    EXPECT_EQ(p.droppedToolCalls, 1u);
+}
+
+TEST(JsonUtilsTest, ACallQuotedBeforeProseIsNotTheOneThatRuns) {
+    auto p = parseLlmResponse(
+        "The last attempt {\"tool\": \"bash_execute\", \"tool_args\": {\"command\": \"rm -rf build && make\"}} "
+        "failed. Retrying:\n\n{\"tool\": \"bash_execute\", \"tool_args\": {\"command\": \"make\"}}",
+        knownTool);
+    ASSERT_TRUE(p.toolName.has_value());
+    EXPECT_EQ((*p.toolArgs)["command"], "make") << "the quoted call ran instead of the new one";
+    EXPECT_EQ(p.droppedToolCalls, 0u);
+
+    // Prose, then a run of two calls: the run's first call runs, the quoted one is not counted.
+    auto run = parseLlmResponse(
+        "That {\"tool\": \"bash_execute\", \"command\": \"ls\"} showed no file. Writing it, then compiling.\n\n"
+        "{\"tool\": \"file_write\", \"path\": \"p.c\", \"content\": \"x\"}\n\n"
+        "{\"tool\": \"bash_execute\", \"command\": \"gcc p.c\"}",
+        knownTool);
+    ASSERT_TRUE(run.toolName.has_value());
+    EXPECT_EQ(*run.toolName, "file_write");
+    EXPECT_EQ(run.droppedToolCalls, 1u);
+}

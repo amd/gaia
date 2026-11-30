@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from typing import Sequence
 
@@ -81,7 +82,7 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
         dest="grant_agent",
         help=(
             "Also grant this connector to the named namespaced agent id (e.g. "
-            "'installed:email') in the same flow — one command instead of a "
+            "'installed:gaia') in the same flow — one command instead of a "
             "separate `grants grant`, and the scopes always match. Without "
             "--scopes, the scopes are derived from the agent's own declared "
             "REQUIRED_CONNECTORS; pass --scopes explicitly to grant a narrower "
@@ -114,6 +115,17 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
             "Use the device-code flow (enter a short code at a URL) instead of "
             "the browser redirect. Needed for zero-setup Microsoft sign-in "
             "(no Azure app registration). Provider must support device code."
+        ),
+    )
+    p_conn.add_argument(
+        "--callback-port",
+        type=int,
+        dest="callback_port",
+        metavar="PORT",
+        help=(
+            "Port on 127.0.0.1 to listen on for the OAuth callback. "
+            "Useful for remote or headless sessions over SSH port-forwarding. "
+            "If omitted, an ephemeral port is chosen automatically."
         ),
     )
 
@@ -231,7 +243,9 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
             "visibility) for the connector. Activations apply to "
             "mcp_server connectors only — OAuth connectors have no MCP "
             "tool surface and are rejected with exit code 3 (use "
-            "'gaia connectors grants' to control OAuth access per agent)."
+            "'gaia connectors grants' to control OAuth access per agent). "
+            "An MCP server you added to mcp_servers.json yourself is on for "
+            "GAIA (installed:gaia) until you deactivate it."
         ),
     )
     a = p_acts.add_subparsers(dest="activations_action", metavar="<subcommand>")
@@ -312,19 +326,22 @@ def handle(args: argparse.Namespace) -> int:
 def _handle_list(args: argparse.Namespace) -> int:
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
     from gaia.connectors.accounts import list_accounts
-    from gaia.connectors.activations import load_activations
+    from gaia.connectors.activations import effective_activations, load_activations
     from gaia.connectors.mcp_server import (
+        custom_mcp_specs,
+        find_connector_spec,
         is_mcp_server_configured,
         is_mcp_server_enabled,
     )
     from gaia.connectors.registry import REGISTRY
     from gaia.connectors.store import peek_connection
 
-    specs = REGISTRY.all()
+    # The catalog, then the MCP servers the user added to mcp_servers.json.
+    specs = REGISTRY.all() + custom_mcp_specs()
     connector_id = getattr(args, "connector_id", None)
     if connector_id:
         try:
-            specs = [REGISTRY.get(connector_id)]
+            specs = [find_connector_spec(connector_id)]
         except KeyError:
             sys.stderr.write(f"gaia connectors: unknown connector {connector_id!r}\n")
             return 1
@@ -339,7 +356,8 @@ def _handle_list(args: argparse.Namespace) -> int:
 
     # Which agents may use each MCP server's tools, so a front-end can show
     # (and offer to revoke) a standing activation. A corrupt ledger raises.
-    ledger = load_activations() if any(s.type == "mcp_server" for s in specs) else {}
+    if any(s.type == "mcp_server" for s in specs):
+        load_activations()
     rows = []
     for spec in specs:
         configured = False
@@ -365,7 +383,7 @@ def _handle_list(args: argparse.Namespace) -> int:
         elif spec.type == "mcp_server":
             configured = is_mcp_server_configured(spec.id)
             enabled = is_mcp_server_enabled(spec.id)
-            activations = dict(ledger.get(spec.id, {}))
+            activations = effective_activations(spec.id)
 
         rows.append(
             {
@@ -375,6 +393,7 @@ def _handle_list(args: argparse.Namespace) -> int:
                 "category": spec.category,
                 "tier": spec.tier,
                 "configured": configured,
+                "custom": spec.id not in REGISTRY,
                 "enabled": enabled,
                 "account_id": account_id,
                 "accounts": accounts,
@@ -542,22 +561,50 @@ def _handle_connect(args: argparse.Namespace) -> int:
     if getattr(args, "device", False):
         return _handle_connect_device(args, scopes=scopes, grant_agents=grant_agents)
 
+    callback_port = getattr(args, "callback_port", None)
+    if callback_port is not None and (callback_port < 1 or callback_port > 65535):
+        sys.stderr.write(
+            f"Invalid --callback-port {callback_port}: port must be between 1 and 65535.\n"
+        )
+        return 2
+
     async def _run() -> dict:
+        auth_kwargs: dict = {}
+        if callback_port is not None:
+            auth_kwargs["callback_port"] = callback_port
         info = await start_authorization(
             args.connector_id,
             scopes=scopes,
             grant_agents=grant_agents,
             add_account=getattr(args, "add_account", False),
             account=getattr(args, "account", None),
+            **auth_kwargs,
+        )
+        port = info["callback_port"]
+        is_remote = any(
+            os.environ.get(var) for var in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")
         )
         sys.stdout.write(
             f"Open this URL to authorize {args.connector_id}:\n"
-            f"  {info['authorization_url']}\n"
-            "Sign-in completes via a callback to 127.0.0.1 on THIS machine. On a "
-            "remote/headless box, open the URL in a browser here, or forward the "
-            "callback port over SSH — a browser on another machine cannot reach "
-            "this loopback and the flow will time out.\n"
+            f"  {info['authorization_url']}\n\n"
+            f"Sign-in completes via a callback to 127.0.0.1:{port} on this machine.\n"
         )
+        if is_remote:
+            ssh_conn = os.environ.get("SSH_CONNECTION", "").split()
+            host = ssh_conn[2] if len(ssh_conn) >= 3 else "<host>"
+            user = os.environ.get("USER") or "<user>"
+            sys.stdout.write(
+                f"Remote session detected (SSH). To complete sign-in from your local browser:\n"
+                f"  1. Forward the callback port from your local machine:\n"
+                f"       ssh -L {port}:127.0.0.1:{port} {user}@{host}\n"
+                f"  2. Open the authorization URL above in your local browser.\n\n"
+            )
+        else:
+            sys.stdout.write(
+                f"On a remote/headless box, forward port {port} over SSH:\n"
+                f"  ssh -L {port}:127.0.0.1:{port} <user>@<host>\n"
+                "Then open the authorization URL in your local browser.\n\n"
+            )
         sys.stdout.flush()
         result = await complete_authorization(info["flow_id"])
         return result
@@ -834,44 +881,49 @@ def _handle_disconnect(args: argparse.Namespace) -> int:
     # bare "Disconnected" that implies GAIA's app access was actually
     # revoked when only the local keyring entry was cleared.
     result = result or {}
-    if account is not None:
+    nothing_stored = result.get("nothing_stored")
+    if account is not None and not nothing_stored:
         named = result.get("account_email") or account
         remaining = result.get("remaining_accounts", 0)
         sys.stdout.write(
             f"Removed {named} from {args.connector_id}; {remaining} other "
             f"account{'s' if remaining != 1 else ''} still connected.\n"
         )
-    if not result.get("revoke_supported"):
-        if "revoke_supported" not in result:
-            # Handler type with no remote-revoke concept at all (e.g. an
-            # MCP-server connector) — nothing to be honest or dishonest about.
-            sys.stdout.write(f"Disconnected {args.connector_id}.\n")
-        elif result.get("revoke_error"):
-            # No revoke was even attempted, and it's not because the
-            # provider lacks an endpoint (forwarded connection, or the
-            # provider couldn't be resolved) — surface the real reason
-            # rather than the generic "no API" wording (#2591 review).
+    if nothing_stored:
+        sys.stdout.write(
+            f"Nothing stored for {args.connector_id}; there was nothing to "
+            "disconnect or revoke.\n"
+        )
+    elif "revoke_supported" not in result:
+        # Handler type with no remote-revoke concept at all (e.g. an
+        # MCP-server connector) — nothing to be honest or dishonest about.
+        sys.stdout.write(f"Disconnected {args.connector_id}.\n")
+    elif result.get("revoke_attempted"):
+        if result.get("revoked_remotely"):
             sys.stdout.write(
-                f"Disconnected {args.connector_id} locally. "
-                f"{result['revoke_error']}\n"
+                f"Disconnected {args.connector_id} (provider access revoked).\n"
             )
         else:
             sys.stdout.write(
-                f"Disconnected {args.connector_id} locally. This provider has "
-                "no API to revoke access remotely — remove GAIA from your "
-                "account's connected-apps page if you want to fully revoke "
-                "it.\n"
+                f"Disconnected {args.connector_id} locally, but the provider did "
+                f"not confirm the revoke ({result.get('revoke_error')}). It may "
+                "still show as connected in your account's app permissions.\n"
             )
-    elif result.get("revoked_remotely"):
+    elif result.get("revoke_error"):
+        # No revoke was attempted, and the reason is a real one — a corrupt
+        # sign-in, a forwarded connection, or an unresolvable provider.
         sys.stdout.write(
-            f"Disconnected {args.connector_id} (provider access revoked).\n"
+            f"Disconnected {args.connector_id} locally. " f"{result['revoke_error']}\n"
+        )
+    elif not result.get("revoke_supported"):
+        sys.stdout.write(
+            f"Disconnected {args.connector_id} locally. This provider has "
+            "no API to revoke access remotely — remove GAIA from your "
+            "account's connected-apps page if you want to fully revoke "
+            "it.\n"
         )
     else:
-        sys.stdout.write(
-            f"Disconnected {args.connector_id} locally, but the provider did "
-            f"not confirm the revoke ({result.get('revoke_error')}). It may "
-            "still show as connected in your account's app permissions.\n"
-        )
+        sys.stdout.write(f"Disconnected {args.connector_id} locally.\n")
     return 0
 
 
@@ -934,10 +986,12 @@ def _handle_grants(args: argparse.Namespace) -> int:
 def _handle_activations(args: argparse.Namespace) -> int:
     """Handle ``gaia connectors activations {list|activate|deactivate}``."""
     from gaia.connectors.activations import (
+        effective_activations,
         list_agent_activations,
         load_activations,
     )
     from gaia.connectors.api import activate, deactivate
+    from gaia.connectors.mcp_server import custom_mcp_specs
 
     sub = getattr(args, "activations_action", None)
     if sub == "list":
@@ -946,6 +1000,10 @@ def _handle_activations(args: argparse.Namespace) -> int:
             listing = {connector_id: list_agent_activations(connector_id)}
         else:
             listing = load_activations()
+        # A server the user added themselves is on for GAIA until turned off.
+        for spec in custom_mcp_specs():
+            if connector_id in (None, spec.id):
+                listing[spec.id] = effective_activations(spec.id)
 
         if getattr(args, "as_json", False):
             sys.stdout.write(json.dumps(listing, indent=2, sort_keys=True) + "\n")

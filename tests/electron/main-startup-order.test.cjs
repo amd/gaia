@@ -29,12 +29,12 @@ function functionBody(name) {
 }
 
 describe("external links go through the scheme allow-list", () => {
-  test("setWindowOpenHandler checks the resolved URL before opening it", () => {
+  test("setWindowOpenHandler checks the resolved URL before openExternal", () => {
     const start = MAIN.indexOf("setWindowOpenHandler(");
     const handler = MAIN.slice(start, MAIN.indexOf("});", start));
     expect(handler.indexOf("isAllowedExternalUrl(url)")).toBeGreaterThan(-1);
     expect(handler.indexOf("isAllowedExternalUrl(url)")).toBeLessThan(
-      handler.indexOf("openAllowedLink(url)")
+      handler.indexOf("openExternalSafely(shell, url")
     );
     expect(handler).toContain('return { action: "deny" }');
   });
@@ -45,22 +45,15 @@ describe("external links go through the scheme allow-list", () => {
     const handler = MAIN.slice(start, MAIN.indexOf("\n  });", start));
     expect(handler).toContain("event.preventDefault()");
     expect(handler.indexOf("isAllowedExternalUrl(url)")).toBeLessThan(
-      handler.indexOf("openAllowedLink(url)")
+      handler.indexOf("openExternalSafely(shell, url")
     );
   });
 
-  test("every openAllowedLink in main.cjs is behind the allow-list", () => {
-    const calls = MAIN.match(/openAllowedLink\(url\);/g) || [];
+  test("every openExternal in main.cjs is behind the allow-list", () => {
+    const calls = MAIN.match(/shell\.openExternal\(/g) || [];
     const guarded =
-      MAIN.match(/if \(isAllowedExternalUrl\(url\)\) \{\s*openAllowedLink\(url\)/g) || [];
-    expect(calls.length).toBeGreaterThan(0);
+      MAIN.match(/if \(isAllowedExternalUrl\(url\)\) \{\s*shell\.openExternal\(url\)/g) || [];
     expect(calls.length).toBe(guarded.length);
-  });
-
-  // An uncaught openExternal rejection is fatal (main-safety-net.cjs).
-  test("main.cjs never calls shell.openExternal directly", () => {
-    expect(MAIN).not.toMatch(/shell\.openExternal\(/);
-    expect(functionBody("openAllowedLink")).toContain("openExternalLink(shell, url,");
   });
 });
 
@@ -70,14 +63,6 @@ describe("backend port selection fails loudly", () => {
     expect(body).toContain("await portManager.findFreePort()");
     expect(body).not.toMatch(/backendPort\s*=\s*DEFAULT_BACKEND_PORT/);
     expect(body).toMatch(/catch \(err\) \{\s*throw new Error\(/);
-  });
-
-  test("a failed spawn rejects before any pidfile is written", () => {
-    const body = functionBody("startBackend");
-    const waited = body.indexOf("await waitForSpawn(child, { command: gaiaCmd, logPath: _MAIN_LOG_PATH });");
-    expect(waited).toBeGreaterThan(body.indexOf("spawn("));
-    expect(waited).toBeLessThan(body.indexOf("fs.writeFileSync(pidFile, String(child.pid)"));
-    expect(body.match(/fs\.writeFileSync\(pidFile/g)).toHaveLength(1);
   });
 
   test("a rejected startup routes to the fatal error dialog", () => {

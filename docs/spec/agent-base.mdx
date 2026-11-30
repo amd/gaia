@@ -37,7 +37,7 @@ The `Agent` class is the foundational base class for all GAIA agents. It provide
 - Foundation for building any AI agent
 - Handles complex reasoning patterns (planning, execution, error recovery)
 - Provides tool registration and execution framework
-- Supports local Lemonade, Claude, and gateway models served through Lemonade
+- Supports multiple LLM backends (local, Claude, ChatGPT)
 - Built-in debugging and tracing capabilities
 
 ---
@@ -104,20 +104,16 @@ def __init__(
     show_stats: bool = False,
     silent_mode: bool = False,
     debug: bool = False,
-    output_handler=None,
+    output_handler = None,
     max_plan_iterations: int = 3,
     max_consecutive_repeats: int = 4,
-    min_context_size: Optional[int] = None,
+    min_context_size: int = 32768,
     skip_lemonade: bool = False,
     device: Optional[str] = None,
-    skill_set: Optional[str] = None,
     resend_reasoning_across_requests: bool = False,
     max_output_tokens: Optional[int] = None,
-    context_eviction: str = "off",
-    context_eviction_threshold_tokens: int = DEFAULT_EVICT_THRESHOLD_TOKENS,  # 60000
-    context_eviction_keep_steps: int = DEFAULT_EVICT_KEEP_STEPS,  # 8
-    context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS,  # 30000
     tool_scope: Optional[Sequence[str]] = None,
+    provider: Optional[str] = None,
 ) -> None:
     """
     Initialize the Agent.
@@ -125,7 +121,7 @@ def __init__(
     Args:
         use_claude: Use Claude API instead of local LLM
         claude_model: Model to use when use_claude=True
-        base_url: Local LLM server URL (default: None, which resolves through resolve_lemonade_base_url(): LEMONADE_BASE_URL, else GAIA's own server)
+        base_url: Local LLM server URL (default: from LEMONADE_BASE_URL or http://localhost:13305/api/v1)
         model_id: Model ID for local LLM (default: None — resolve_default_chat_model(): config default_model, which gaia init sets from the hardware, else DEFAULT_MODEL_NAME, Gemma-4-E4B-it-GGUF)
         max_steps: Maximum reasoning iterations (default: None — resolves to the
             global default via default_max_steps(), i.e. GAIA_AGENT_MAX_STEPS or DEFAULT_MAX_STEPS)
@@ -145,56 +141,57 @@ def __init__(
             a repeat after that ends the turn. When the repeats that ran worked, the agent makes one
             more model call with no tool calls allowed and answers from those results; repeats that
             errored or were refused report the failure instead.
-        min_context_size: Context floor the Lemonade manager enforces (default: None — the device profile's)
+        min_context_size: Minimum context size required for this agent (default: 32768)
         skip_lemonade: Skip Lemonade server initialization (default: False). Use when connecting to a different OpenAI-compatible backend.
         device: Runtime device selector ('cpu', 'gpu', 'npu') validated against detected
             hardware at startup; an unavailable device fails loudly (default: None = no check)
-        skill_set: Explicit skill set to activate; an undeclared name fails loudly
-            (default: None)
         resend_reasoning_across_requests: Send the model's stored reasoning from earlier
             user requests back to it. Within one request, each step's reasoning is always
             sent back on its assistant message as `reasoning_content` (default: False)
         max_output_tokens: Output-token cap per LLM reply, thinking included (default: None —
-            32768 for a cloud model such as fireworks.*; for a local Lemonade model a
-            quarter of the loaded context window, at least 8192 (half the window when
-            it is under 16K) and at most 32768; 8192 on other backends)
-        context_eviction: "off" (default), "on" or "auto". Evicts tool results older
-            than context_eviction_keep_steps from the context sent to the model once the
-            prompt passes context_eviction_threshold_tokens (60000) and the evictable
-            results total at least context_eviction_min_batch_tokens (30000).
-        tool_scope: Fixed set of tool names allowed to execute (default: None —
-            unrestricted; an empty sequence permits no tools)
+            32768 for a Lemonade cloud model such as fireworks.*, 8192 otherwise)
+        tool_scope: Tool names allowed to run (default: None = every registered tool;
+            an empty sequence allows none). Other names are refused and left out of
+            "did you mean" suggestions
+        provider: Who serves the model (default: None keeps use_claude). "lemonade",
+            "claude" (same as use_claude=True), or a Lemonade cloud provider
+            ("fireworks", "amd") that runs model_id through Lemonade's cloud routing;
+            the id gets the "<provider>." prefix when it lacks one. With "claude", a
+            Claude id passed as model_id is used as claude_model
+
+    Raises:
+        ValueError: Unknown provider, provider contradicting use_claude=True, or a
+            cloud provider without model_id
+        HostedProviderError: The cloud provider has no working key on the Lemonade
+            server (or local-only mode is on); the message names the fix
     """
 ```
 
-### Required and Optional Methods
-
-One method is required: `_register_tools()`. `_get_system_prompt()` and
-`_create_console()` are optional overrides.
+### Abstract Methods (Must Implement)
 
 ```python
+@abstractmethod
 def _get_system_prompt(self) -> str:
     """
-    Return agent-specific system prompt additions.
+    Return the system prompt for the agent.
 
-    Optional. The default returns "" (only mixin prompts are used).
+    This defines the agent's role, capabilities, and behavior.
+    Must be implemented by all subclasses.
 
     Returns:
         System prompt string
     """
-    return ""
+    pass
 
+@abstractmethod
 def _create_console(self):
     """
     Create and return the console output handler.
 
-    Optional. The default returns SilentConsole when silent_mode is set,
-    otherwise AgentConsole. Overriding it to always return AgentConsole()
-    defeats silent_mode=True.
-
     Returns:
         AgentConsole, SilentConsole, or custom output handler
     """
+    pass
 
 @abstractmethod
 def _register_tools(self) -> None:
@@ -227,9 +224,7 @@ def process_query(
 
     Returns:
         dict: {
-            "status": str,           # "success" | "failed" | "incomplete" | "cancelled"
-                                     # (a cancelled run returns a reduced dict)
-            # "turn_metrics": dict   # present when a turn record was kept
+            "status": str,           # "success" | "failed" | "incomplete"
             "result": str,           # Final answer from the agent
             "system_prompt": str,    # System prompt used for this query
             "conversation": list,    # Full step-by-step conversation trace
@@ -250,16 +245,6 @@ def process_query(
                                      # reply recovered from is kept with
                                      # "recovered": True and does not make the
                                      # status "failed"
-            "cached_tokens": int,    # Input tokens served from the prompt cache
-            "tool_schema": ...,      # Tool schema sent to the model this turn
-            "completion_gaps": ...,  # Gaps found by the completion check
-            "model_retries": dict,   # {"request_retries", "step_retries"}
-            "model_unreachable": bool,  # Model stayed unreachable (status is "failed")
-            "model_server_down": bool,
-            "model_failed": bool,    # A model call failure ended the turn
-            "extraction_sources": list,  # Sorted names of extraction results
-            "verification": dict,    # verification_state() for this turn
-            "model_messages": ...,   # Messages exchanged with the model
             # "output_file": str     # Present only when trace=True
         }
     """
@@ -283,8 +268,8 @@ def _execute_tool(self, tool_name: str, tool_args: dict) -> Any:
     Returns:
         Tool execution result
 
-    Returns an error dict for an unknown name; it does not raise:
-        {"status": "error", "error": "Unknown tool name. ...", ...}
+    Raises:
+        ValueError: If tool_name not registered
     """
     pass
 
@@ -296,7 +281,61 @@ def list_tools(self, verbose: bool = True) -> None:
         verbose: Show full descriptions (default: True)
     """
     pass
+
+def start_session_history(
+    self,
+    path: Optional[Union[str, os.PathLike]] = None,
+    on_cut: Optional[Callable[[HistoryCut], None]] = None,
+) -> SessionHistory:
+    """
+    Give this agent a conversation of its own. Each process_query then sends the
+    earlier turns that fit the model's window (tool calls included) and records
+    the finished turn; a turn that raises is not recorded. A path keeps the
+    transcript in SQLite so a later agent resumes it; None keeps it in memory.
+    Calling it again closes the history it started before. A host that assigns
+    conversation_history itself keeps recording to itself. on_cut is called
+    with a HistoryCut(turns, tokens) when more earlier turns drop out of the
+    model's view than before.
+    """
+    pass
+
+def switch_model(self, target: str, on_status: Optional[Callable[[str], None]] = None) -> str:
+    """
+    Move the agent to another model, keeping its conversation. target is a
+    Claude id or a model the Lemonade server lists (local or cloud). Returns
+    the display name. The new client is built before anything changes and the
+    change is rolled back as a unit, so a failure raises RuntimeError with the
+    fix and leaves the agent on its old model. on_status gets a line while the
+    switch waits for GAIA's model server to restart.
+
+    Extension points: follow_model_switch() runs after the swap, before the
+    prompt is rebuilt; _snapshot_model_followers() and
+    _restore_model_followers(state) cover what it changes for the rollback.
+    """
+    pass
+
+def close(self) -> None:
+    """
+    Release what the agent holds (the history start_session_history opened),
+    then run the close() of any mixin listed after Agent. Idempotent; the
+    agent is also a context manager that calls it on exit. Subclasses that own
+    more extend it and call super().close().
+    """
+    pass
+
+cancel_event: Optional[threading.Event]
+    # Set from another thread to stop the running turn at its next step
+    # boundary. A TurnCancel also sets the answer the turn ends with.
 ```
+
+When a model calls a tool with invalid arguments, `_execute_tool` returns an
+`error_type: "invalid_arguments"` result. An agent that sends thin tool schemas
+(`_thin_tool_schemas()` true) also gets the tool's full `[Tool docs: ...]` block
+under `tool_docs`, once per tool per turn.
+
+A failed model call's answer opens with who serves the model: the provider
+(`Fireworks AI`, `Anthropic Claude`, `Lemonade on this machine`), or the address
+of a model server the user configured.
 
 ### Helper Methods
 
@@ -322,7 +361,7 @@ def validate_json_response(self, response_text: str) -> Dict[str, Any]:
     """
     pass
 
-def _format_tools_for_prompt(self, filter_to: Optional[List[str]] = None) -> str:
+def _format_tools_for_prompt(self) -> str:
     """
     Format registered tools for system prompt.
 
@@ -331,35 +370,6 @@ def _format_tools_for_prompt(self, filter_to: Optional[List[str]] = None) -> str
     """
     pass
 ```
-
-### Other Public Methods
-
-| Method | Purpose |
-|--------|---------|
-| `queue_followup(text) -> bool` | Hand the running turn something the user typed after it started. Returns `False` when no run is in flight, so the caller must say so rather than drop the message. |
-| `finalize_answer(answer, _conversation) -> str` | Hook that runs before the final answer is emitted; identity by default, override to post-process. |
-| `get_tools_info() -> dict` / `get_tools() -> list` | Registered tools (name-keyed dict / list), limited to `tool_scope` when one is set. |
-| `describe_skills() -> list` | `[{"name", "how"}]` for each loaded skill; `how` is `"model"`, `"auto"` or `"always"`. |
-| `verification_state() -> dict` | This turn's check results as data. |
-| `get_error_history() -> list` | Every error the instance has recorded across all queries (a query's result carries only its own). |
-
-`tool_scope` limits which tool names may execute: `None` is unrestricted, an empty
-sequence permits none.
-
-### Hardware requirement
-
-A subclass can declare the hardware it needs with the `REQUIRED_HARDWARE` class attribute:
-
-```python
-from gaia.agents.base.agent import Agent, HardwareRequirement
-
-class NpuAgent(Agent):
-    REQUIRED_HARDWARE = HardwareRequirement(
-        min_device="amd_npu", reason="Needs the Ryzen AI NPU"
-    )
-```
-
-`min_device` is one of `"cpu"`, `"amd_igpu"`, `"amd_npu"`, `"amd_dgpu"`; `reason` is shown in the error when the check fails.
 
 ### State Management Properties
 
@@ -516,6 +526,7 @@ The agent automatically handles:
 ```python
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.tools import tool
+from gaia.agents.base.console import AgentConsole
 
 class WeatherAgent(Agent):
     """Simple weather information agent."""
@@ -524,6 +535,9 @@ class WeatherAgent(Agent):
         return """You are a weather assistant.
         Use get_weather to fetch current conditions.
         Always include temperature and conditions in your response."""
+
+    def _create_console(self):
+        return AgentConsole()
 
     def _register_tools(self):
         @tool
@@ -570,6 +584,10 @@ class CustomerAgent(Agent):
         You can search for customers, create new records, and update information.
         Always confirm actions with the user before executing."""
 
+    def _create_console(self):
+        from gaia.agents.base.console import AgentConsole
+        return AgentConsole()
+
     def _register_tools(self):
         @tool
         def search_customer(name: str) -> dict:
@@ -612,6 +630,7 @@ result = agent.process_query(
 
 ```python
 from gaia.agents.base.agent import Agent
+from gaia.agents.base.console import SilentConsole
 
 class APIAgent(Agent):
     """Agent for JSON-only API usage."""
@@ -622,6 +641,9 @@ class APIAgent(Agent):
 
     def _get_system_prompt(self) -> str:
         return "You are a helpful assistant."
+
+    def _create_console(self):
+        return SilentConsole()
 
     def _register_tools(self):
         # Register tools...
@@ -640,16 +662,22 @@ return result
 
 ### Unit Tests
 
+The block below is an illustrative example, not a file in the repo. The real tests are under `tests/unit/agents/`, for example `tests/unit/agents/test_agent_source_invariants.py`.
+
 ```python
 import pytest
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.tools import tool
+from gaia.agents.base.console import SilentConsole
 
 class TestAgent(Agent):
     """Test agent implementation."""
 
     def _get_system_prompt(self):
         return "You are a test assistant."
+
+    def _create_console(self):
+        return SilentConsole()
 
     def _register_tools(self):
         @tool
@@ -742,6 +770,7 @@ import abc
 import datetime
 import inspect
 import json
+import logging
 import os
 import re
 import subprocess
@@ -753,7 +782,6 @@ from gaia.agents.base.console import AgentConsole, SilentConsole
 from gaia.agents.base.errors import format_execution_trace
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.chat.sdk import AgentConfig, AgentSDK
-from gaia.logger import get_logger
 ```
 
 ### External Dependencies
@@ -777,11 +805,11 @@ dependencies = [
 
 ### Token Usage
 
-- Default context window: `GPU_CTX_SIZE` (65536) on GPU, `NPU_CTX_SIZE` (32768) on the NPU; models that declare memory figures get the largest window that fits
+- Default context window: 4096 tokens
 - Tool descriptions consume ~100-500 tokens
 - Monitor token usage with `show_stats=True`
 - Use smaller models for simple tasks (Qwen3-0.6B)
-- Use larger models for complex reasoning (Qwen3.6-35B-A3B-GGUF)
+- Use larger models for complex reasoning (Qwen3.5-35B)
 
 ### Latency
 

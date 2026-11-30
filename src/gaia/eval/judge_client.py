@@ -14,9 +14,8 @@ the transport layer:
   runner it needs no environment variable when the CLI is logged in.
 
 Both yield an object exposing ``get_completion(prompt)`` that returns a list of
-content blocks with a ``.text`` attribute, so the three judge factories
-(``draft_quality`` / ``action_item_quality`` / ``briefing_quality``) consume
-either without caring which is in play.
+content blocks with a ``.text`` attribute, so a judge consumes either
+without caring which is in play.
 
 Which one is used follows :mod:`gaia.eval.claude_credential`: the subscription
 first, then ``ANTHROPIC_API_KEY`` from the environment, then from a ``.env``.
@@ -37,14 +36,12 @@ from dataclasses import dataclass
 from gaia.env import load_env
 from gaia.eval.claude_credential import (  # noqa: F401  # pylint: disable=unused-import
     API_KEY_VAR,
-    MISSING_CREDENTIAL_ERROR,
-    TOKEN_WITHOUT_CLI_ERROR,
     announce,
     credential_present,
     resolve_claude_credential,
 )
 from gaia.eval.claude_usage import TOKEN_FIELDS, usage_from_cli
-from gaia.eval.config import DEFAULT_CLAUDE_MODEL, claude_pricing
+from gaia.eval.config import DEFAULT_EVAL_MODEL, claude_pricing
 from gaia.llm.local_only import assert_provider_permitted
 from gaia.logger import get_logger
 
@@ -106,7 +103,7 @@ class ClaudeCliClient:
                 "See src/gaia/eval/judge_client.py for how the transport is "
                 "selected."
             )
-        self.model = model or DEFAULT_CLAUDE_MODEL
+        self.model = model or DEFAULT_EVAL_MODEL
         claude_pricing(self.model)
         self.timeout = timeout
         # An empty cwd is what keeps the repo's CLAUDE.md out of the judge's
@@ -321,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--model",
         default=None,
-        help=f"Judge model id (default: {DEFAULT_CLAUDE_MODEL}).",
+        help=f"Judge model id (default: {DEFAULT_EVAL_MODEL}).",
     )
     args = parser.parse_args(argv)
 

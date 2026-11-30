@@ -131,9 +131,11 @@ on:
       - '.github/workflows/build_core.yml'
       - 'hub/agents/gaia/python/packaging/check_bundle_licenses.py'
       - 'hub/agents/gaia/python/packaging/check_glibc.py'
+      # installer/core/freeze.py takes its exclusion lists from the agent's freeze.
+      - 'hub/agents/gaia/python/packaging/freeze.py'
       - 'hub/agents/gaia/python/gaia-agent.yaml'
-      - 'hub/agents/gaia/python/gaia_agent/__init__.py'
-      - 'util/flagship_rc_assets.py'
+      - 'hub/agents/gaia/python/gaiapy/__init__.py'
+      - 'util/gaiapy_rc_assets.py'
       - 'src/gaia/llm/lemonade_embedded.py'
       - 'conftest.py'
       - 'tests/conftest.py'
@@ -142,6 +144,7 @@ on:
       - 'pyproject.toml'
       - 'util/release_tag.py'
       - 'util/check_release_assets.py'
+      - 'util/gaiacpp_release_assets.py'
       # custom-agent-mcp-harness runs these against the built wheel.
       - 'src/gaia/agents/base/console.py'
       - 'src/gaia/agents/registry.py'
@@ -291,7 +294,8 @@ jobs:
       - name: Install npm dependencies
         working-directory: src/gaia/apps/webui
         shell: bash
-        run: npm ci
+        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        run: npx -y npm@11 ci
 
       # ─── Bundle the frozen GAIA core ────────────────────────────────
       # electron-builder.yml packs build/core as <resources>/core; the app runs

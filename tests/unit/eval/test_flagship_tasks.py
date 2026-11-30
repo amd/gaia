@@ -276,7 +276,14 @@ ADVERSARIAL = {
 
 def test_every_suite_loads_and_core_is_a_subset_of_full():
     suites = {name: {t.id for t in ft.load_suite(name)} for name in ft.suite_names()}
-    assert set(suites) == {"core", "full", "adversarial", "everyday", "therock"}
+    assert set(suites) == {
+        "core",
+        "full",
+        "adversarial",
+        "everyday",
+        "therock",
+        "research",
+    }
     assert suites["core"] <= suites["full"] and suites["adversarial"] <= suites["full"]
     assert suites["adversarial"] == ADVERSARIAL
     # CI runs core: only the short adversarial tasks, never the one that hangs.
@@ -863,7 +870,7 @@ def fake_agent(monkeypatch, tmp_path):
     _FakeAgent.error_history = []
     _FakeAgent.conversation = [{"role": "tool", "content": "x"}] * 2
     module = SimpleNamespace(GaiaAgent=_FakeAgent, GaiaAgentConfig=lambda **kw: kw)
-    monkeypatch.setitem(sys.modules, "gaia_agent.agent", module)
+    monkeypatch.setitem(sys.modules, "gaiapy.agent", module)
     tasks = tmp_path / "tasks.json"
     source = json.loads(ft.TASKS_FILE.read_text(encoding="utf-8"))
     source["suites"]["one"] = ["02-bugfix"]
@@ -1505,7 +1512,7 @@ def test_a_question_without_a_verdict_stays_undecided(tmp_path, monkeypatch):
 def test_the_live_judge_passes_every_reference_and_fails_every_wrong_answer(
     tmp_path,
 ):
-    from gaia.eval.config import DEFAULT_CLAUDE_MODEL
+    from gaia.eval.config import DEFAULT_EVAL_MODEL
 
     attempts, want = [], {}
     for task in STATED:
@@ -1521,7 +1528,7 @@ def test_the_live_judge_passes_every_reference_and_fails_every_wrong_answer(
                 ft.Attempt(key, task.prompt, answer, "(none)", task, setup_diff)
             )
             want[key] = expected
-    grades = ft.judge_batch(attempts, DEFAULT_CLAUDE_MODEL, dict(os.environ))
+    grades = ft.judge_batch(attempts, DEFAULT_EVAL_MODEL, dict(os.environ))
     assert {k: grades[k].get("answers_correctly") for k in want} == want
 
 

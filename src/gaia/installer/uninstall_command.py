@@ -196,6 +196,7 @@ _USER_DATA_NAMES = (
     "seeder",
     "catalog-cache.json",
     "backend.pid",
+    "backend-pids",
 )
 
 
@@ -227,6 +228,8 @@ def _purge_paths(home: Optional[Path] = None) -> List[Path]:
         gaia / "core",
         gaia / "app-core",
         gaia / "traces",
+        # Data the removed email agent left behind; nothing reads it any more.
+        gaia / "email",
     ]
 
 
@@ -1056,7 +1059,7 @@ def _should_skip_prompt(yes: bool) -> bool:
 
     NOTE: This applies to Tier 2 (``--venv``) only. ``--purge`` adds an
     extra guardrail in :func:`run` that refuses to proceed on non-TTY stdin
-    without an explicit ``--yes`` — see ``_refuse_silent_purge``.
+    without an explicit ``--yes`` (the inline guard before ``build_plan``).
     """
     if yes:
         return True
