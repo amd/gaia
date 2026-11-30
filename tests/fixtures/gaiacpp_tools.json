@@ -3,6 +3,7 @@
   "tools": [
     "analyze_image",
     "bash_execute",
+    "check_cli_setup",
     "delegate_task",
     "env_inspect",
     "file_edit",
@@ -18,6 +19,7 @@
     "git_status",
     "index_codebase",
     "index_document",
+    "install_cli",
     "list_indexed_documents",
     "list_mcp_prompts",
     "list_mcp_resources",
@@ -41,6 +43,7 @@
     "file_write",
     "forget",
     "generate_image",
+    "install_cli",
     "take_screenshot",
     "web_fetch"
   ]
