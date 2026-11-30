@@ -228,7 +228,7 @@
 .composer-attachments {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
+    align-items: center;
     gap: 6px;
     list-style: none;
 }
