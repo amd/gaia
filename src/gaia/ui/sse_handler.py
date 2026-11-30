@@ -24,7 +24,12 @@ from pathlib import Path
 from typing import Any, ClassVar, Dict, Iterator, List, Optional
 
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, call_risk
-from gaia.agents.base.console import Denial, OutputHandler, timeout_denial_message
+from gaia.agents.base.console import (
+    Denial,
+    OutputHandler,
+    timeout_denial_message,
+    unattended_denial_message,
+)
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
@@ -36,6 +41,11 @@ from gaia.agents.base.tools import (
 )
 from gaia.agents.base.turn_metrics import turn_log_path
 from gaia.agents.base.verification import EXECUTED_KEY, split_verification_scope
+from gaia.agents.tools.app_help import (
+    APP_HELP_CARD_KIND,
+    APP_HELP_TOOL,
+    app_card_in,
+)
 from gaia.agents.tools.connect_card import (
     CONNECT_CARD_KIND,
     CONNECT_CARD_SUMMARY,
@@ -1241,6 +1251,17 @@ class SSEOutputHandler(OutputHandler):
             event["result_data"] = connect
             event["render"] = CONNECT_CARD_KIND
             event["data"] = connect
+        # Only GAIA's own help tool may put app controls in the chat.
+        elif self._last_tool_name == APP_HELP_TOOL and (app_card := app_card_in(data)):
+            app_card = {
+                **app_card,
+                "success": success,
+                "status": "ok" if success else "error",
+                "display_message": event.get("summary") or "",
+            }
+            event["result_data"] = app_card
+            event["render"] = APP_HELP_CARD_KIND
+            event["data"] = app_card
         # The render-map card (if any) is authoritative for a registered tool —
         # set last so it always wins over the generic result_data shapes above.
         elif render_card is not None:
@@ -1360,8 +1381,11 @@ class SSEOutputHandler(OutputHandler):
             }
         )
 
-    def report_draft(self, tool: str, text: str):
-        self._emit({"type": "draft", "tool": tool, "text": text})
+    def report_draft(self, tool: str, text: str, target: str = ""):
+        event = {"type": "draft", "tool": tool, "text": text}
+        if target:
+            event["target"] = target
+        self._emit(event)
 
     # === Structured-render map (#2109) ===
 
@@ -2391,6 +2415,19 @@ class SSEOutputHandler(OutputHandler):
                 tool_name,
             )
             return True
+
+        # gaia -p: deny and let the agent go on, as the in-process console does.
+        if self.nobody_answers and self.approval_surface == "cli":
+            reason = unattended_denial_message(tool_name, "cli")
+            self._emit(
+                {
+                    "type": "tool_confirm_denied",
+                    "tool": tool_name,
+                    "reason": "unattended",
+                    "message": reason,
+                }
+            )
+            return self.deny_tool_execution(tool_name, reason, unattended=True)
 
         # Background mode: immediately deny — no semaphore hold, no waiting.
         if self.background_mode:
