@@ -377,7 +377,8 @@ func StubDefaultStartForTest(fn func(context.Context) (*exec.Cmd, error)) (resto
 func gaiaDaemonStart(ctx context.Context) (*exec.Cmd, error) {
 	bin, err := gaiainit.ResolveCLI()
 	if err != nil {
-		return nil, &StartError{Reason: unresolvableGaiaReason(findInstalledButUnresolvable())}
+		ev := findInstalledButUnresolvable()
+		return nil, &StartError{Reason: unresolvableGaiaReason(ev), NoCLI: !ev.runnable}
 	}
 	return exec.CommandContext(ctx, bin, "daemon", "start"), nil
 }

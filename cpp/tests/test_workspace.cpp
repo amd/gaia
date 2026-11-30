@@ -301,6 +301,15 @@ TEST(WorkspaceTest, JudgeNamesThePlaceToAskAboutAndAddRootOpensIt) {
     for (const char* root : {"ls C:/*", "ls C:\\*", "ls /c/*"}) {
         EXPECT_TRUE(ws.judgeCommand(root).askPath.empty()) << root;
     }
+    // A Windows virtual environment keeps its python in Scripts, not bin.
+    fs::create_directories(d.other / "winvenv" / "Scripts");
+    std::ofstream(d.other / "winvenv" / "pyvenv.cfg") << "home = C:\\Python312\n";
+    std::ofstream(d.other / "winvenv" / "Scripts" / "python.exe") << "MZ";
+    for (const std::string venvPy : {(d.other / "winvenv" / "Scripts" / "python").string(),
+                                     (d.other / "winvenv" / "Scripts" / "python.exe").string()}) {
+        const Workspace::Outside winRun = ws.judgeCommand(venvPy + " -m pytest -q");
+        EXPECT_EQ(winRun.askPath, fs::canonical(d.other / "winvenv").u8string()) << venvPy;
+    }
 #endif
 
     ws.addRoot(file.askPath);

@@ -21,7 +21,6 @@ src/gaia/eval/runner.py:home_join 3
 src/gaia/eval/sidecar_harness.py:home_join 1
 src/gaia/factory/harvest/scan.py:home_join 1
 src/gaia/filesystem/index.py:tilde_path 1
-src/gaia/hub/catalog.py:home_join 1
 src/gaia/installer/uninstall_command.py:home_join 5
 src/gaia/llm/lemonade_client.py:home_join 1
 src/gaia/mcp/servers/tui_mcp.py:home_join 1

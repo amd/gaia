@@ -93,6 +93,50 @@ def _scope_roots(scope: str, host: Any = None) -> list:
     return [raw.expanduser().resolve()]
 
 
+def _found_header(
+    found: int,
+    max_results: int,
+    paths: list,
+    scope: str,
+    host: Any,
+    *,
+    truncated: bool,
+    source: str = "",
+) -> str:
+    """The first line of a find_files hit list, saying what the number means.
+
+    A list cut at ``max_results`` is not a count, and a wide scope mixes the
+    chat's own folders with the rest of the PC; both read as totals otherwise.
+    *truncated* is True only when a hit past ``max_results`` was seen.
+    """
+    if truncated:
+        header = (
+            f"Found more than {max_results} result(s){source}; listed are the "
+            f"first {max_results}"
+        )
+    else:
+        header = f"Found {found} result(s){source}"
+    notes = []
+    if truncated:
+        notes.append(
+            f"{max_results} is where the list stops, not a total; to count "
+            "them, search a narrower scope or raise max_results"
+        )
+    # A named folder is what the caller asked for: never steer away from it.
+    if scope in ("smart", "home", "everywhere") and found:
+        own = [Path(r).expanduser().resolve() for r in search_roots(host)]
+        inside = sum(1 for path in paths if _path_in_roots(path, own))
+        if own and inside < found:
+            notes.append(
+                f"{inside} of them are in this chat's folders "
+                f"({', '.join(str(r) for r in own)}) and the rest are elsewhere "
+                "on the PC; for this folder alone, search with scope='cwd'"
+            )
+    if notes:
+        return header + ". Note: " + "; ".join(notes) + ".\n"
+    return header + ":\n"
+
+
 def _path_in_roots(path: str, roots: list) -> bool:
     """True when ``path`` is one of ``roots`` or lives beneath one."""
     if not roots:
@@ -815,7 +859,8 @@ class FileSystemToolsMixin:
                 query: File name, pattern (e.g. '*.pdf'), or content text
                 search_type: auto (picks a strategy), name (glob), content
                     (grep-like), or metadata (size/date/type only)
-                scope: smart (cwd, then home, then indexed dirs), home, cwd,
+                scope: smart (cwd, then home, then indexed dirs), home, cwd
+                    (only this chat's folders: use it to count files here),
                     everywhere (full drive, slow), or a specific path
                 file_types: Comma-separated extensions to filter, e.g. 'pdf,docx,txt'
                 size_range: Size filter, e.g. '>10MB', '<1KB', '1MB-100MB'
@@ -825,6 +870,8 @@ class FileSystemToolsMixin:
             """
             try:
                 results = []
+                # One past the limit, so a full list and a cut one differ.
+                probe = max_results + 1
 
                 # Parse file type filters
                 type_filters = None
@@ -919,9 +966,9 @@ class FileSystemToolsMixin:
                             modified_after=min_date,
                             modified_before=max_date,
                             limit=(
-                                max_results * _INDEX_SCOPE_OVERFETCH
+                                probe * _INDEX_SCOPE_OVERFETCH
                                 if scope_roots or by_name
-                                else max_results
+                                else probe
                             ),
                         )
                         # The index matches word prefixes; hold its rows to the
@@ -937,15 +984,25 @@ class FileSystemToolsMixin:
                                 r
                                 for r in index_results
                                 if _path_in_roots(r.get("path", ""), scope_roots)
-                            ][:max_results]
+                            ][:probe]
                         index_results = [
                             r
                             for r in index_results
                             if in_env_scope(self, r.get("path", ""))
-                        ][:max_results]
+                        ][:probe]
+                        index_cut = len(index_results) > max_results
+                        index_results = index_results[:max_results]
                         if index_results:
                             lines = [
-                                f"Found {len(index_results)} result(s) from index:\n"
+                                _found_header(
+                                    len(index_results),
+                                    max_results,
+                                    [r.get("path", "") for r in index_results],
+                                    scope,
+                                    self,
+                                    truncated=index_cut,
+                                    source=" from index",
+                                )
                             ]
                             for i, r in enumerate(index_results, 1):
                                 size_str = format_size(r.get("size", 0))
@@ -990,7 +1047,7 @@ class FileSystemToolsMixin:
                 searched = []
 
                 for root_path in search_roots:
-                    if len(results) >= max_results:
+                    if len(results) >= probe:
                         break
 
                     root = Path(root_path).expanduser().resolve()
@@ -1016,7 +1073,7 @@ class FileSystemToolsMixin:
                             root,
                             query,
                             results,
-                            max_results,
+                            probe,
                             type_filters,
                             min_size,
                             max_size,
@@ -1038,7 +1095,7 @@ class FileSystemToolsMixin:
                             root,
                             name_matches,
                             results,
-                            max_results,
+                            probe,
                             type_filters,
                             min_size,
                             max_size,
@@ -1052,6 +1109,10 @@ class FileSystemToolsMixin:
                         )
                     if budget.truncated:
                         budget.unfinished(root)
+
+                # The hit past the limit only says the list was cut.
+                walk_cut = len(results) > max_results
+                del results[max_results:]
 
                 # Sort results
                 if sort_by == "size":
@@ -1112,7 +1173,16 @@ class FileSystemToolsMixin:
                         + index_note
                     )
 
-                lines = [f"Found {len(results)} result(s):\n"]
+                lines = [
+                    _found_header(
+                        len(results),
+                        max_results,
+                        [r.get("path", "") for r in results],
+                        scope,
+                        self,
+                        truncated=walk_cut,
+                    )
+                ]
                 for i, r in enumerate(results, 1):
                     size_str = format_size(r.get("size", 0))
                     mod_str = (

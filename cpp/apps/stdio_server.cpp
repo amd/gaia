@@ -82,6 +82,7 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "file_search") return "Searching files";
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
+    if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
@@ -137,6 +138,10 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     }
     if (tool == "web_fetch" && number("total_chars")) {
         return "Read " + counted(r["total_chars"].get<long long>(), "character", "characters") + " from the page";
+    }
+    if (tool == "web_search" && r.contains("results") && r["results"].is_array()) {
+        const auto n = static_cast<long long>(r["results"].size());
+        return n == 0 ? "No results found" : "Found " + counted(n, "result", "results");
     }
     return "";
 }
@@ -301,17 +306,9 @@ bool selectorFits(const std::vector<char32_t>& cps, size_t at) {
     return false;
 }
 
-// How visible() writes a field. Prose keeps its line breaks; Line codes them.
-// Name (a path, URL, id, program or "always allow" label) codes every character
-// kept in prose and every variation selector too, CR included, as Python's
-// visible_strict does; Command does the same to a command's words but keeps
-// its tabs and line breaks.
-enum class Shown { Prose, Line, Name, Command };
+}  // namespace
 
-// Characters that hide or reorder text written as [U+XXXX], as the Python agent's
-// approval cards show them, so the card reads as the call. Bytes that aren't
-// UTF-8 pass through unchanged.
-std::string visible(const std::string& raw, Shown how = Shown::Prose) {
+std::string visible(const std::string& raw, Shown how) {
     const bool strict = how == Shown::Name || how == Shown::Command;
     std::string s;
     s.reserve(raw.size());
@@ -349,6 +346,8 @@ std::string visible(const std::string& raw, Shown how = Shown::Prose) {
     }
     return out;
 }
+
+namespace {
 
 // Up to 12 lines of text a call would write, indented, with the rest counted.
 std::string shownBlock(const std::string& text) {
@@ -397,6 +396,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
                shownBlock(argOf(args, "new_string"));
     }
     if (tool == "web_fetch") return one("url");
+    if (tool == "web_search") return one("query");
     if (tool == "forget") return "Memory " + one("id");
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
@@ -424,7 +424,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
 // Same as sidecar.cpp's toolRisk and grantLabel; this label's text goes through visible().
 std::string toolRisk(const std::string& tool) {
     if (tool == "bash_execute") return "execute";
-    if (tool == "web_fetch" || tool == "take_screenshot") return "read";
+    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
 
@@ -972,7 +972,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
     const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                          judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-    const std::string key = info && info->grantScope && !chained ? tool + ":" + scope : "";
+    const std::string key = info && info->allowAlways && info->grantScope && !chained ? tool + ":" + scope : "";
     // Read off the lock: it looks at the files the command names.
     const std::string unchecked = shell ? agent_.shellApprovalNote(argOf(args, "command")) : "";
     const bool edit = tool == "file_write" || tool == "file_edit";
