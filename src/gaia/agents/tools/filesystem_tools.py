@@ -1226,7 +1226,8 @@ class FileSystemToolsMixin:
                 if stopped_here:
                     lines.append(
                         f"\nFound in {searched[0]}, so no other folder was searched. "
-                        "Pass scope='home' to look for more files with this name."
+                        "To look for more files with this name, search again with "
+                        "scope='home' or name another folder as scope."
                     )
                 return "\n".join(lines) + skip_note + stopped + index_note
 
