@@ -98,7 +98,7 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
     const canDownload = program?.can_download === true;
     const reason: Param | null = !program || program.can_download
         ? null
-        : program.unavailable_code ? ref(WHY[program.unavailable_code]) : program.unavailable_reason;
+        : program.unavailable_code ? ref(WHY[program.unavailable_code], { name: NAME }) : program.unavailable_reason;
 
     return (
         <div className="new-chat-setup-failed agent-recovery" role={nested ? undefined : 'alert'}>

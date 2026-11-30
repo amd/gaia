@@ -90,7 +90,8 @@ func ExpandHome(dir string) string {
 // (native_flagship_candidates in src/gaia/daemon/sidecars/fetch.py): the file
 // NativePathEnv names, the bin folder of GAIA's home (where the Agent UI
 // downloads it), beside this program, PATH, then the flagship's install
-// directory. It only finds; VerifyNative checks what was found before it is
+// directory. A program downloaded with files of its own (gaiacode and its
+// skills) sits in a folder named after it in that bin folder, looked in first. It only finds; VerifyNative checks what was found before it is
 // run. The in-repo build output is searched only when inRepo is
 // set, which is for a user who asked for gaiacpp by name: unasked, a build left
 // in whatever folder the terminal UI was started from must never be run.
@@ -118,10 +119,17 @@ func FindNativeHarness(name string, inRepo bool) Lookup {
 		explicit = strings.TrimSpace(os.Getenv(pathEnv))
 	}
 	homeBin := gaiaHomeBin()
+	ownDir := ""
+	if homeBin != "" && name != NativeAgentBinary {
+		ownDir = filepath.Join(homeBin, name)
+	}
 
 	var l Lookup
 	if explicit != "" {
 		l.Looked = append(l.Looked, explicit+" ("+pathEnv+")")
+	}
+	if ownDir != "" {
+		l.Looked = append(l.Looked, ownDir)
 	}
 	if homeBin != "" {
 		l.Looked = append(l.Looked, homeBin)
@@ -157,6 +165,7 @@ func FindNativeHarness(name string, inRepo bool) Lookup {
 			}
 			return ""
 		},
+		func() string { return inDir(ownDir) },
 		func() string { return inDir(homeBin) },
 		func() string { return inDir(beside) },
 		func() string {
@@ -315,10 +324,11 @@ func (e *MissingProgramError) Error() string {
 		ErrNoExecutable, e.Binary, strings.Join(e.Lookup.Looked, ", "), e.fix(), AgentChoiceDocsURL)
 }
 
-// fix is what to do about it. GAIA downloads gaiacpp itself; nothing else is.
+// fix is what to do about it. GAIA downloads the native programs itself;
+// nothing else is.
 func (e *MissingProgramError) fix() string {
-	if e.Binary == NativeAgentBinary {
-		return "start GAIA without that request and choose " + NativeAgentBinary +
+	if NativeHarness(e.Binary) {
+		return "start GAIA without that request and choose " + e.Binary +
 			" with /agent, which downloads it; or put a build of your own in one of those places"
 	}
 	return "install it in one of those places, or drop the request to run the agent that is installed"

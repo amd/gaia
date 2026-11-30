@@ -602,3 +602,34 @@ func TestEveryNativeHarnessHasAPathVariable(t *testing.T) {
 		}
 	}
 }
+
+// A downloaded gaiacode sits in a folder of its own in GAIA's bin, with its
+// skills, and is found there before a copy placed flat in bin.
+func TestADownloadedGaiacodeIsFoundInItsOwnFolderFirst(t *testing.T) {
+	f := isolateNative(t)
+	bin := filepath.Join(f.home, ".gaia", "bin")
+	flat := writeProgram(t, bin, "gaiacode")
+	if l := FindNativeHarness("gaiacode", false); !strings.EqualFold(l.Path, flat) {
+		t.Fatalf("a copy in bin was not found: %q", l.Path)
+	}
+	own := writeProgram(t, filepath.Join(bin, "gaiacode"), "gaiacode")
+	l := FindNativeHarness("gaiacode", false)
+	if !strings.EqualFold(l.Path, own) {
+		t.Fatalf("found %q, want its own folder %q", l.Path, own)
+	}
+	if len(l.Looked) < 2 || !strings.EqualFold(l.Looked[0], filepath.Join(bin, "gaiacode")) || !strings.EqualFold(l.Looked[1], bin) {
+		t.Errorf("the places looked in do not start with its folder then bin: %v", l.Looked)
+	}
+	// gaiacpp has no folder of its own: a folder named gaiacpp is never searched.
+	writeProgram(t, filepath.Join(bin, "gaiacpp"), "gaiacpp")
+	if l := FindNative(false); l.Found() {
+		t.Fatalf("gaiacpp was found in a folder named after it: %q", l.Path)
+	}
+}
+
+func TestAMissingGaiacodeIsToldItCanBeDownloaded(t *testing.T) {
+	err := missingChoiceError("gaiacode", Lookup{Looked: []string{"somewhere"}})
+	if got := err.Error(); !strings.Contains(got, "choose gaiacode with /agent, which downloads it") {
+		t.Errorf("the fix does not name the download: %s", got)
+	}
+}

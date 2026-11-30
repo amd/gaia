@@ -13,11 +13,10 @@ import (
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/gaiaprogram"
-	"github.com/amd/gaia/tui/internal/ui/preflight"
 )
 
-// /agent gaiacpp on a PC without gaiacpp offers the download instead of
-// refusing: check the release, ask, download with progress, then switch.
+// /agent gaiacpp (or gaiacode) on a PC without that program offers the download
+// instead of refusing: check the release, ask, download with progress, then switch.
 
 type fetchStage int
 
@@ -27,9 +26,11 @@ const (
 	fetchDownloading
 )
 
-// programFetch is gaiacpp being offered or downloaded.
+// programFetch is a native agent program being offered or downloaded.
 type programFetch struct {
-	stage  fetchStage
+	// program is its name: gaiacpp or gaiacode.
+	program string
+	stage   fetchStage
 	status gaiaprogram.Status
 	cancel context.CancelFunc
 	events chan tea.Msg
@@ -51,25 +52,31 @@ type programDownloadedMsg struct {
 
 const nothingChanged = "Nothing was changed: this session is still on %s and your saved choice is as it was."
 
-// downloadable reports whether err is a gaiacpp this release can replace: one
-// that is not on this PC, or one that failed its check. why is the sentence
-// the offer opens with.
-func downloadable(err error) (why string, ok bool) {
+// downloadable reports whether err is a native program this release can
+// replace: one that is not on this PC, or one that failed its check. why is the
+// sentence the offer opens with.
+func downloadable(err error) (program, why string, ok bool) {
 	var missing *catalog.MissingProgramError
-	if errors.As(err, &missing) && missing.Binary == catalog.NativeAgentBinary && missing.Lookup.Unverified == "" {
-		return catalog.NativeAgentBinary + " (Beta) is not on this PC yet.", true
+	if errors.As(err, &missing) && catalog.NativeHarness(missing.Binary) && missing.Lookup.Unverified == "" {
+		return missing.Binary, missing.Binary + " (Beta) is not on this PC yet.", true
 	}
 	var broken *catalog.NativeIntegrityError
 	if errors.As(err, &broken) {
-		return fmt.Sprintf("The %s on this PC was not run: %s.", catalog.NativeAgentBinary, broken.Reason), true
+		name := catalog.NativeHarnessOf(broken.Binary)
+		if name == "" {
+			name = catalog.NativeAgentBinary
+		}
+		return name, fmt.Sprintf("The %s on this PC was not run: %s.", name, broken.Reason), true
 	}
-	return "", false
+	return "", "", false
 }
 
-func (m FlagshipModel) checkProgramCmd() tea.Cmd {
+func (m FlagshipModel) checkProgramCmd(program string) tea.Cmd {
 	check := m.checkProgram
 	if check == nil {
-		check = gaiaprogram.Check
+		check = func(ctx context.Context) (gaiaprogram.Status, error) {
+			return gaiaprogram.CheckFor(ctx, program)
+		}
 	}
 	return func() tea.Msg {
 		st, err := check(context.Background())
@@ -77,21 +84,21 @@ func (m FlagshipModel) checkProgramCmd() tea.Cmd {
 	}
 }
 
-// offerProgram starts the offer: it says why gaiacpp cannot run and asks the
+// offerProgram starts the offer: it says why program cannot run and asks the
 // release whether it has one for this PC.
-func (m FlagshipModel) offerProgram(why string) (tea.Model, tea.Cmd) {
+func (m FlagshipModel) offerProgram(program, why string) (tea.Model, tea.Cmd) {
 	current := programOf(m.agent)
-	if reason := m.nativeRefusal(catalog.Agent{Native: true, Harness: catalog.NativeAgentBinary}); reason != "" {
+	if reason := m.nativeRefusal(catalog.Agent{Native: true, Harness: program}); reason != "" {
 		m.chat.AppendStatus(reason + " " + fmt.Sprintf(nothingChanged, current))
 		return m, nil
 	}
 	if m.programFetch != nil && m.programFetch.stage == fetchDownloading {
-		m.chat.AppendStatus(catalog.NativeAgentBinary + " is already downloading. Esc cancels it.")
+		m.chat.AppendStatus(m.programFetch.program + " is already downloading. Esc cancels it.")
 		return m, nil
 	}
-	m.programFetch = &programFetch{stage: fetchChecking}
+	m.programFetch = &programFetch{program: program, stage: fetchChecking}
 	m.chat.AppendStatus(why + " Checking whether this GAIA release has it…")
-	return m, m.checkProgramCmd()
+	return m, m.checkProgramCmd(program)
 }
 
 func (m FlagshipModel) programStatus(msg programStatusMsg) (tea.Model, tea.Cmd) {
@@ -100,28 +107,29 @@ func (m FlagshipModel) programStatus(msg programStatusMsg) (tea.Model, tea.Cmd) 
 	}
 	current := programOf(m.agent)
 	unchanged := " " + fmt.Sprintf(nothingChanged, current)
+	name := m.programFetch.program
 	switch {
 	case msg.err != nil:
 		m.programFetch = nil
-		m.chat.AppendStatus(fmt.Sprintf("Could not check for %s: %v.", catalog.NativeAgentBinary, msg.err) + unchanged)
+		m.chat.AppendStatus(fmt.Sprintf("Could not check for %s: %v.", name, msg.err) + unchanged)
 	case !msg.status.CanDownload && msg.status.Retry:
 		m.programFetch = nil
 		m.chat.AppendStatus(fmt.Sprintf(
 			"GAIA could not reach its release to look for %s: %s. Check your connection, then choose it again with /agent.",
-			catalog.NativeAgentBinary, msg.status.Reason) + unchanged)
+			name, msg.status.Reason) + unchanged)
 	case !msg.status.CanDownload:
 		m.programFetch = nil
 		m.chat.AppendStatus(fmt.Sprintf("%s can't be downloaded here: %s",
-			catalog.NativeAgentBinary, msg.status.Reason) + unchanged)
+			name, msg.status.Reason) + unchanged)
 	default:
 		m.programFetch.stage = fetchOffered
 		m.programFetch.status = msg.status
-		m.chat.AppendStatus(programOfferText(msg.status))
+		m.chat.AppendStatus(programOfferText(name, msg.status))
 	}
 	return m, nil
 }
 
-func programOfferText(st gaiaprogram.Status) string {
+func programOfferText(name string, st gaiaprogram.Status) string {
 	size := "a download"
 	if st.SizeBytes > 0 {
 		size = "a " + gaiaprogram.HumanSize(st.SizeBytes) + " download"
@@ -133,7 +141,7 @@ func programOfferText(st gaiaprogram.Status) string {
 	return fmt.Sprintf(
 		"This GAIA release has %s %s (Beta): %s, checked against the release's checksums before it is installed%s.\n"+
 			"Press Enter to download it and switch, or Esc to cancel.",
-		catalog.NativeAgentBinary, st.Version, size, where)
+		name, st.Version, size, where)
 }
 
 // programFetchKey answers the offer or cancels the download. It reports
@@ -149,7 +157,7 @@ func (m FlagshipModel) programFetchKey(key tea.KeyMsg) (tea.Model, tea.Cmd, bool
 		return model, cmd, true
 	case f.stage == fetchOffered && key.String() == "esc":
 		m.programFetch = nil
-		m.chat.AppendStatus(fmt.Sprintf("%s was not downloaded. ", catalog.NativeAgentBinary) +
+		m.chat.AppendStatus(fmt.Sprintf("%s was not downloaded. ", f.program) +
 			fmt.Sprintf(nothingChanged, programOf(m.agent)))
 		return m, nil, true
 	case f.stage == fetchDownloading && key.String() == "esc":
@@ -160,14 +168,17 @@ func (m FlagshipModel) programFetchKey(key tea.KeyMsg) (tea.Model, tea.Cmd, bool
 }
 
 func (m FlagshipModel) startProgramDownload() (tea.Model, tea.Cmd) {
+	program := m.programFetch.program
 	download := m.downloadProgram
 	if download == nil {
-		download = gaiaprogram.Download
+		download = func(ctx context.Context, onProgress func(gaiaprogram.Progress)) (string, error) {
+			return gaiaprogram.DownloadFor(ctx, program, onProgress)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	events := make(chan tea.Msg, 8)
-	f := &programFetch{stage: fetchDownloading, status: m.programFetch.status, cancel: cancel, events: events}
-	f.line = programProgressText(gaiaprogram.Progress{Total: f.status.SizeBytes})
+	f := &programFetch{program: program, stage: fetchDownloading, status: m.programFetch.status, cancel: cancel, events: events}
+	f.line = programProgressText(program, gaiaprogram.Progress{Total: f.status.SizeBytes})
 	m.programFetch = f
 	m.chat.AppendStatus(f.line)
 	go func() {
@@ -188,8 +199,7 @@ func waitProgramFetch(events chan tea.Msg) tea.Cmd {
 	return func() tea.Msg { return <-events }
 }
 
-func programProgressText(p gaiaprogram.Progress) string {
-	name := catalog.NativeAgentBinary
+func programProgressText(name string, p gaiaprogram.Progress) string {
 	switch {
 	case p.Total > 0:
 		return fmt.Sprintf("Downloading %s… %s of %s (%d%%). Esc cancels.",
@@ -206,14 +216,14 @@ func (m FlagshipModel) programProgress(msg programProgressMsg) (tea.Model, tea.C
 		return m, nil
 	}
 	if m.chat != nil {
-		next := programProgressText(gaiaprogram.Progress(msg))
+		next := programProgressText(f.program, gaiaprogram.Progress(msg))
 		m.chat.ReplaceStatus(f.line, next)
 		f.line = next
 	}
 	return m, waitProgramFetch(f.events)
 }
 
-// programDownloaded ends the download: on success gaiacpp is on this PC, so
+// programDownloaded ends the download: on success the program is on this PC, so
 // the switch that asked for it runs again and now finds it.
 func (m FlagshipModel) programDownloaded(msg programDownloadedMsg) (tea.Model, tea.Cmd) {
 	f := m.programFetch
@@ -226,15 +236,15 @@ func (m FlagshipModel) programDownloaded(msg programDownloadedMsg) (tea.Model, t
 	}
 	current := programOf(m.agent)
 	if msg.err != nil {
-		m.chat.ReplaceStatus(f.line, fmt.Sprintf("%s was not installed: %v. ", catalog.NativeAgentBinary, msg.err)+
+		m.chat.ReplaceStatus(f.line, fmt.Sprintf("%s was not installed: %v. ", f.program, msg.err)+
 			fmt.Sprintf(nothingChanged, current))
 		return m, nil
 	}
 	m.chat.ReplaceStatus(f.line, fmt.Sprintf(
 		"Downloaded %s %s and checked it against the release's checksum. Installed at %s.",
-		catalog.NativeAgentBinary, f.status.Version, msg.path))
+		f.program, f.status.Version, msg.path))
 	m.programFetched = true
-	model, cmd := m.switchProgram(preflight.FlagshipAgentNative)
+	model, cmd := m.switchProgram(f.program)
 	if fm, ok := model.(FlagshipModel); ok {
 		fm.programFetched = false
 		return fm, cmd
@@ -242,7 +252,7 @@ func (m FlagshipModel) programDownloaded(msg programDownloadedMsg) (tea.Model, t
 	return model, cmd
 }
 
-// WithProgramFetch replaces the calls that check for and download gaiacpp.
+// WithProgramFetch replaces the calls that check for and download a program.
 // Tests use it to stay off the network; a real session asks the gaia CLI.
 func (m FlagshipModel) WithProgramFetch(
 	check func(context.Context) (gaiaprogram.Status, error),

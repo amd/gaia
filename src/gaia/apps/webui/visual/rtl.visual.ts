@@ -3418,6 +3418,34 @@ const groups = (page: Page) => page.locator('.settings-card .settings-disclosure
 
 for (const locale of ['ar', 'en']) {
     test.describe(`settings model page (${locale})`, () => {
+        for (const expanded of [false, true]) {
+            test(`the agent choice (gaiacode to download, ${expanded ? 'expanded' : 'collapsed'})`, async ({ page }) => {
+                await openModelPage(page, locale, { agent: { gaiacode: 'downloadable' } });
+                const agent = page.locator('.agent-choice');
+                await expect(agent.locator('[role="radio"]')).toHaveCount(3);
+                // One Download button, beside gaiacode's row and inside the card.
+                const button = agent.locator('.agent-choice-download');
+                await expect(button).toHaveCount(1);
+                const item = agent.locator('.agent-choice-item');
+                await expect(item.locator('bdi.agent-choice-name')).toHaveText('gaiacode');
+                const card = (await agent.boundingBox())!;
+                const box = (await button.boundingBox())!;
+                expect(box.x).toBeGreaterThanOrEqual(card.x - 1);
+                expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width + 1);
+                const row = (await item.locator('[role="radio"]').boundingBox())!;
+                expect(Math.abs(row.y + row.height / 2 - (box.y + box.height / 2)), 'the button sits on its row').toBeLessThan(6);
+                await expect(agent.locator('.agent-choice-why')).toHaveCount(0);
+                if (expanded) {
+                    await agent.locator('.agent-choice-more').click();
+                    // What Download does is said once, under gaiacode's own description.
+                    const note = agent.locator('.agent-choice-detail p[id$="-gaiacode"]');
+                    await expect(note).toBeVisible();
+                    await expect(agent.locator('.agent-choice-detail p[id$="-gaiacpp"]')).toHaveCount(0);
+                }
+                await expectSnugTags(agent);
+                await shot(page, `settings-agent-gaiacode-download-${expanded ? 'expanded' : 'collapsed'}-${locale}`);
+            });
+        }
         for (const noGaiacpp of [false, true]) {
             for (const expanded of [false, true]) {
                 const state = `${noGaiacpp ? 'unavailable-' : ''}${expanded ? 'expanded' : 'collapsed'}`;

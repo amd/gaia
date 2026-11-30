@@ -151,8 +151,8 @@ func (m FlagshipModel) switchProgram(choice string) (tea.Model, tea.Cmd) {
 	// Found before anything is saved: a choice that cannot run would stop the
 	// next launch.
 	cat, notice, err := m.resolveProgram(choice)
-	if why, ok := downloadable(err); ok && !m.programFetched {
-		return m.offerProgram(why)
+	if program, why, ok := downloadable(err); ok && !m.programFetched {
+		return m.offerProgram(program, why)
 	}
 	if err != nil {
 		m.chat.AppendStatus(fmt.Sprintf(
@@ -338,12 +338,8 @@ func (m FlagshipModel) programUnavailable(choice string) string {
 			return fmt.Sprintf("Unavailable: %s is there but its install is unfinished. Re-run the GAIA installer.",
 				missing.Lookup.Unverified)
 		}
-		if missing.Binary == catalog.NativeAgentBinary {
-			return "Not on this PC yet: /agent " + choice + " offers to download it."
-		}
 		if catalog.NativeHarness(missing.Binary) {
-			// Nothing to download yet, so no step to offer: say so rather than list folders.
-			return "Not on this PC: this GAIA release has no " + missing.Binary + " to download yet."
+			return "Not on this PC yet: /agent " + choice + " offers to download it."
 		}
 		return "Unavailable: not installed. Looked in: " + strings.Join(missing.Lookup.Looked, ", ")
 	}

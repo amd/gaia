@@ -8,8 +8,8 @@ import { useT } from '../../i18n/useT';
 import { ref, type MessageKey, type Param } from '../../i18n/registry';
 import * as api from '../../services/api';
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
-import type { AgentProgram, AgentPrograms, FlagshipAgent } from '../../types';
-import { AgentDownloadRow, useAgentDownload } from './AgentDownload';
+import type { AgentProgram, AgentPrograms, DownloadableAgent, FlagshipAgent } from '../../types';
+import { AgentDownloadRow, runningDownload, useAgentDownload } from './AgentDownload';
 import { formatBytes } from './format';
 import './setup.css';
 
@@ -35,7 +35,7 @@ const DIFFERENCES: MessageKey[] = [
     'setup.agent.diff.context',
 ];
 
-/** Why gaiacpp can't be downloaded, in the UI's words rather than the server's English. */
+/** Why a program can't be downloaded, in the UI's words rather than the server's English. */
 export const WHY: Record<NonNullable<AgentProgram['unavailable_code']>, MessageKey> = {
     no_release: 'setup.agent.why.noRelease',
     unreachable: 'setup.agent.why.unreachable',
@@ -75,7 +75,7 @@ export interface AgentPick {
 }
 
 interface Props {
-    /** In Settings: a settings card; a gaiacpp not on this PC has a Download button, and switches once that finishes. */
+    /** In Settings: a settings card; a native program not on this PC has a Download button, and switches once that finishes. */
     inSettings?: boolean;
     disabled?: boolean;
     /** Setup: the agent picked here, held until Continue; null keeps the one in use. */
@@ -124,15 +124,15 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     currentRef.current = listing?.current ?? 'gaiapy';
     // Switch only after a first download the user started here with Download; an update, or one followed in, never switches.
     const switchAfter = useRef(false);
-    const { job, start, follow, interrupted } = useAgentDownload((startedHere) => {
+    const { job, start, follow, interrupted, program: downloadName } = useAgentDownload((startedHere, id) => {
         const before = currentRef.current;
         void api.getAgentPrograms()
             .then((l) => { if (mounted.current) setListing(l); }, (err: unknown) => console.warn('[AgentChoice] could not re-read the agents after the download', err))
-            .then(() => { if (mounted.current && startedHere && switchAfter.current) void save('gaiacpp', before); });
+            .then(() => { if (mounted.current && startedHere && switchAfter.current) void save(id, before); });
     });
-    const download = (thenSwitch: boolean) => {
+    const download = (id: DownloadableAgent, thenSwitch: boolean) => {
         switchAfter.current = thenSwitch;
-        void start();
+        void start(id);
     };
 
     useEffect(() => {
@@ -141,7 +141,8 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
             .then((l) => {
                 if (!mounted.current) return;
                 setListing(l);
-                if (inSettings) follow(l.download);
+                const running = runningDownload(l);
+                if (inSettings && running) follow(running.job, running.id);
             })
             .catch((err: unknown) => { if (mounted.current) setLoadError(messageOf(err)); });
         return () => { mounted.current = false; };
@@ -151,11 +152,13 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     // gaiapy is always selectable, whatever the listing says, so nobody is locked out of switching back.
     const installed = (p: AgentProgram) => p.id === 'gaiapy' || p.installed;
     const off = (p: AgentProgram | undefined) => !!p && !installed(p) && !p.can_download;
-    // In Settings a gaiacpp that isn't here is had through its Download button, never by selecting it.
+    // In Settings a program that isn't here is had through its Download button, never by selecting it.
     const needsDownload = (p: AgentProgram | undefined) => !!p && inSettings && !installed(p) && p.can_download;
     // A copy from another GAIA release still runs and can still be picked; Update replaces it with this release's.
-    const outdated = (p: AgentProgram | undefined) => !!p && p.id === 'gaiacpp' && p.installed && p.update_available === true && p.can_download;
+    const outdated = (p: AgentProgram | undefined) => !!p && p.id !== 'gaiapy' && p.installed && p.update_available === true && p.can_download;
     const downloading = job?.state === 'downloading';
+    // A failed download hides only its own program's button: the card below has Retry for it.
+    const failed = (id: FlagshipAgent) => job?.state === 'failed' && downloadName === id;
     const selected = pending ?? listing?.current;
 
     const choose = (id: FlagshipAgent) => {
@@ -170,17 +173,27 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
         if (id !== listing.current) void save(id, listing.current);
     };
 
-    const cpp = program('gaiacpp');
-    const oldNote = !outdated(cpp) ? null
-        : cpp?.version && cpp.release_version ? t('setup.agent.outdated', { name: 'gaiacpp', found: cpp.version, expected: cpp.release_version })
-            : t('setup.agent.outdatedNoVersion', { name: 'gaiacpp' });
-    const why = cpp?.unavailable_code ? t(WHY[cpp.unavailable_code]) : cpp?.unavailable_reason;
-    const cppNote: string | null = !cpp || installed(cpp) ? null
-        : cpp.can_download ? t(inSettings ? 'setup.agent.downloadsOnButton' : 'setup.agent.downloadsLater')
-            : why ? t('setup.agent.cantDownload', { reason: why })
-                : t('setup.agent.notInstalledMore');
-    // gaiacode has no download yet, so a copy that isn't here can't be had from this screen.
-    const noteFor = (id: FlagshipAgent) => (id === 'gaiacode' ? t('setup.agent.codeNotHere') : cppNote);
+    const oldNoteFor = (id: FlagshipAgent): string | null => {
+        const p = program(id);
+        if (!p || !outdated(p)) return null;
+        return p.version && p.release_version
+            ? t('setup.agent.outdated', { name: id, found: p.version, expected: p.release_version })
+            : t('setup.agent.outdatedNoVersion', { name: id });
+    };
+    /** Under a program that isn't on this PC: how it is had, or why it can't be. */
+    const noteFor = (id: FlagshipAgent): string | null => {
+        const p = program(id);
+        if (!p || installed(p)) return null;
+        if (p.can_download) return t(inSettings ? 'setup.agent.downloadsOnButton' : 'setup.agent.downloadsLater');
+        const why = p.unavailable_code ? t(WHY[p.unavailable_code], { name: id }) : p.unavailable_reason;
+        return why ? t('setup.agent.cantDownload', { reason: why }) : t('setup.agent.notInstalledMore');
+    };
+
+    // How a program that isn't here is had, under its own description; a row that is off says why under itself instead.
+    const inDetail = (id: DownloadableAgent) => {
+        const note = noteFor(id);
+        return note && !off(program(id)) ? <p id={`${offId}-${id}`}>{note}</p> : null;
+    };
 
     return (
         <section className={`agent-choice${inSettings ? ' settings-card' : ''}`} aria-labelledby={titleId} aria-busy={saving || downloading || (!listing && !loadError)}>
@@ -198,7 +211,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                             const getIt = needsDownload(p);
                             const old = outdated(p);
                             // With Update beside it and the reason under it, the row needs no tag of its own.
-                            const updateShown = old && !downloading && job?.state !== 'failed';
+                            const updateShown = old && !downloading && !failed(o.id);
                             const row = (
                                 <button
                                     key={o.id}
@@ -206,7 +219,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                     role="radio"
                                     aria-checked={selected === o.id}
                                     aria-disabled={unavailable || getIt || disabled || undefined}
-                                    aria-describedby={unavailable ? `${offId}-${o.id}` : getIt ? offId : old ? oldId : undefined}
+                                    aria-describedby={unavailable || getIt ? `${offId}-${o.id}` : old ? `${oldId}-${o.id}` : undefined}
                                     className={`setup-choice agent-choice-row${selected === o.id ? ' is-active' : ''}${unavailable ? ' is-disabled' : ''}${getIt ? ' is-pending' : ''}`}
                                     onClick={() => choose(o.id)}
                                 >
@@ -234,7 +247,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                             }
                             // Out of date: said under the row, with Update beside it; the row itself still picks the agent.
                             if (old) {
-                                const idle = !downloading && job?.state !== 'failed';
+                                const idle = !downloading && !failed(o.id);
                                 return (
                                     <div key={o.id} className="agent-choice-blocked">
                                         <div className={idle ? 'agent-choice-item' : undefined}>
@@ -243,7 +256,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                                 <button
                                                     type="button"
                                                     className="btn-secondary agent-choice-download"
-                                                    onClick={() => download(false)}
+                                                    onClick={() => download(o.id as DownloadableAgent, false)}
                                                     disabled={saving || disabled}
                                                     aria-label={t('setup.agent.updateNamed', { name: o.id })}
                                                 >
@@ -251,12 +264,12 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                                 </button>
                                             )}
                                         </div>
-                                        <p id={oldId} className="agent-choice-why">{oldNote}</p>
+                                        <p id={`${oldId}-${o.id}`} className="agent-choice-why">{oldNoteFor(o.id)}</p>
                                     </div>
                                 );
                             }
                             // While its download runs, or after it failed, the card below has the bar or Retry instead.
-                            if (!getIt || downloading || job?.state === 'failed') return row;
+                            if (!getIt || downloading || failed(o.id)) return row;
                             // Beside the radio, not inside it: a control inside a radio can't be reached.
                             return (
                                 <div key={o.id} className="agent-choice-item">
@@ -264,7 +277,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                     <button
                                         type="button"
                                         className="btn-secondary agent-choice-download"
-                                        onClick={() => download(true)}
+                                        onClick={() => download(o.id as DownloadableAgent, true)}
                                         disabled={saving || disabled}
                                         aria-label={t('setup.agent.downloadNamed', { name: o.id })}
                                     >
@@ -277,7 +290,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                     {job && (job.state === 'downloading' || job.state === 'failed') && (
                         <AgentDownloadRow
                             job={job}
-                            name="gaiacpp"
+                            name={downloadName}
                             onRetry={() => void start()}
                             failedNote={t('setup.agent.stays', { name: listing.current })}
                             interrupted={interrupted}
@@ -293,8 +306,9 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                         <ul className="agent-choice-diffs">
                             {DIFFERENCES.map((key) => <li key={key}>{t(key, { name: 'gaiacpp', other: 'gaiapy' })}</li>)}
                         </ul>
+                        {inDetail('gaiacpp')}
                         <p>{t('setup.agent.gaiacodeMore', { name: 'gaiacode' })}</p>
-                        {cppNote && !off(cpp) && <p id={offId}>{cppNote}</p>}
+                        {inDetail('gaiacode')}
                         <p>{t(inSettings ? 'settings.agent.nextMessage' : 'setup.agent.hint')}</p>
                     </div>
                 </>

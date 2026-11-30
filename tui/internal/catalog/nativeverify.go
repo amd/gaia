@@ -43,12 +43,16 @@ type NativeIntegrityError struct {
 }
 
 func (e *NativeIntegrityError) Error() string {
+	name := NativeHarnessOf(e.Binary)
+	if name == "" {
+		name = NativeAgentBinary
+	}
 	return fmt.Sprintf(
 		"%s was not run: %s (download record: %s).\n"+
-			"Fix:        download gaiacpp again in the Agent UI (Settings › Agent & model), "+
+			"Fix:        download %s again in the Agent UI (Settings › Agent & model), "+
 			"or switch to %s with /agent %s (at launch: --agent-program %s)\n"+
 			"look:       %s",
-		e.Binary, e.Reason, e.Record, HarnessLabel(PythonAgentChoice), PythonAgentChoice, PythonAgentBinary, AgentChoiceDocsURL)
+		e.Binary, e.Reason, e.Record, name, HarnessLabel(PythonAgentChoice), PythonAgentChoice, PythonAgentBinary, AgentChoiceDocsURL)
 }
 
 // nativeExecutableName is the exact file name the Agent UI downloads harness name to.

@@ -56,16 +56,16 @@ describe('AgentChoice', () => {
         expect(screen.getByText('You can switch later in Settings › Agent & model.')).toBeVisible();
     });
 
-    const withGaiacode = (installed: boolean) => ({
+    const withGaiacode = (installed: boolean, canDownload = false) => ({
         ...AGENT_PROGRAMS,
         programs: [...AGENT_PROGRAMS.programs, {
             id: 'gaiacode' as const,
             installed,
-            size_bytes: installed ? 19_000_000 : null,
-            can_download: false,
+            size_bytes: installed || canDownload ? 19_000_000 : null,
+            can_download: canDownload,
             update_available: false,
-            unavailable_reason: installed ? null : 'this GAIA release has no gaiacode to download yet.',
-            unavailable_code: installed ? null : 'no_release' as const,
+            unavailable_reason: installed || canDownload ? null : 'this GAIA release has no gaiacode to download.',
+            unavailable_code: installed || canDownload ? null : 'no_release' as const,
             version: installed ? '0.1.0' : null,
             release_version: null,
         }],
@@ -85,19 +85,52 @@ describe('AgentChoice', () => {
         expect(screen.getByText(/Coding \(gaiacode\) is built for work on a code project/)).toBeVisible();
     });
 
-    it("can't pick a gaiacode that isn't on this PC, and says why under its own row", async () => {
+    it("can't pick a gaiacode this release doesn't have, and says why under its own row", async () => {
         mockedApi.getAgentPrograms.mockResolvedValue(withGaiacode(false));
         render(<AgentChoice inSettings />);
         const code = await radio(/gaiacode/);
         expect(code).toHaveAttribute('aria-disabled', 'true');
-        const why = "It isn't on this PC, and this GAIA release has none to download yet.";
-        expect(code).toHaveAccessibleDescription(why);
-        expect(code.nextElementSibling).toBe(screen.getByText(why));
+        const why = "It isn't on this PC and can't be downloaded here: this GAIA release has no gaiacode to download. Use Full-featured, or update GAIA.";
+        const note = code.nextElementSibling;
+        expect(stripIsolates(note?.textContent ?? '')).toBe(why);
+        expect(code).toHaveAttribute('aria-describedby', note?.id);
         fireEvent.click(code);
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
         expect(screen.queryByRole('button', { name: /Download gaiacode/ })).toBeNull();
         // gaiacpp's row is still its own: selectable, with nothing borrowed from gaiacode's note.
         expect(await radio(/gaiacpp/)).not.toHaveAttribute('aria-disabled');
+    });
+
+    it('downloads a gaiacode this release has, by its own name, then switches to it', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue(withGaiacode(false, true));
+        mockedApi.startAgentDownload.mockResolvedValue(job({ bytes_done: 2_720_000 }));
+        mockedApi.getAgentDownload.mockResolvedValue(job({ state: 'done', bytes_done: 6_800_000 }));
+        render(<AgentChoice inSettings />);
+        const code = await radio(/gaiacode/);
+        expect(code).toHaveAttribute('aria-disabled', 'true');
+        expect(code).toHaveAccessibleDescription("Download gets it first; GAIA switches to it once it's in.");
+        // gaiacpp is on this PC, so only gaiacode has a Download button.
+        expect(screen.queryByRole('button', { name: 'Download gaiacpp' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Download gaiacode' }));
+        expect(mockedApi.startAgentDownload).toHaveBeenCalledWith('gaiacode');
+        expect(await screen.findByRole('progressbar', { name: /gaiacode/ })).toBeVisible();
+
+        mockedApi.getAgentPrograms.mockResolvedValue(withGaiacode(true));
+        await waitFor(() => expect(mockedApi.getAgentDownload).toHaveBeenCalledWith('gaiacode'), { timeout: 3000 });
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacode' }), { timeout: 3000 });
+        expect(screen.queryByRole('button', { name: 'Download gaiacode' })).toBeNull();
+    });
+
+    it('follows a gaiacode download that is already running', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue({
+            ...withGaiacode(false, true),
+            downloads: { gaiacpp: job({ state: 'idle' }), gaiacode: job({ bytes_done: 3_400_000 }) },
+        });
+        mockedApi.getAgentDownload.mockResolvedValue(job({ bytes_done: 3_400_000 }));
+        render(<AgentChoice inSettings />);
+        const bar = await screen.findByRole('progressbar', { name: /gaiacode/ });
+        expect(bar).toHaveAttribute('aria-valuenow', '50');
+        expect(mockedApi.startAgentDownload).not.toHaveBeenCalled();
     });
 
     it('lists what changes on gaiacpp, not just "fewer features"', async () => {
@@ -186,15 +219,15 @@ describe('AgentChoice', () => {
         });
         const { unmount } = render(<AgentChoice inSettings />);
         await radio(/gaiacpp/);
-        expect(document.querySelector('.agent-choice-why')).toHaveTextContent(en);
+        expect(stripIsolates(document.querySelector('.agent-choice-why')?.textContent ?? '')).toContain(en);
         unmount();
 
         useChatStore.setState({ locale: 'ar' });
         render(<AgentChoice inSettings />);
         await radio(/gaiacpp/);
-        const why = document.querySelector('.agent-choice-why');
-        expect(why).toHaveTextContent(ar);
-        expect(why).not.toHaveTextContent('english from the server');
+        const why = stripIsolates(document.querySelector('.agent-choice-why')?.textContent ?? '');
+        expect(why).toContain(ar);
+        expect(why).not.toContain('english from the server');
     });
 
     it("shows the server's refusal and puts the choice back", async () => {
