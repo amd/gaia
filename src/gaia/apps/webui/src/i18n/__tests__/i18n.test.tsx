@@ -77,6 +77,12 @@ describe('translate', () => {
         expect(translator('es-419').plural('docs.count', 3)).toBe('3 documentos');
     });
 
+    it('counts zero by each language\'s own rule', () => {
+        expect(translator('pt-BR').plural('docs.count', 0)).toBe('0 documento');
+        expect(translator('pt-BR').plural('docs.count', 2)).toBe('2 documentos');
+        expect(translator('en').plural('docs.count', 0)).toBe('0 documents');
+    });
+
     it('renders Arabic with the English in brackets', () => {
         expect(ar('sidebar.newChat')).toBe('محادثة جديدة (New chat)');
         expect(ar('sidebar.documents')).toBe('المستندات (Documents)');
