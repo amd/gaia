@@ -445,7 +445,8 @@ outlive the run or reach a chat. `time_limit` (seconds, ≥ 1) gives the turn a
 wall-clock budget: the agent wraps up before it, a stop ends the turn at it,
 and a model call still running 5 s later is abandoned; `final.time_limit_reached`
 is `true` when the limit stopped the turn. `disallowed_tools` (tool-name globs),
-`no_web` and `no_skills` withhold tools for the run, as the CLI flags do; a
+`no_web` and `no_skills` withhold tools for the run and tell the model so, as
+the CLI flags do; a
 glob that matches no tool is a `400`, and `final.withheld_tools` lists what was
 withheld. `skip_permissions` runs confirmation-gated tools without asking, with
 the shell guardrails still on and out-of-scope paths still refused;

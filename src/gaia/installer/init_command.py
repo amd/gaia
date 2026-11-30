@@ -683,7 +683,7 @@ def with_chat_model(profile: str, model_ids, resolve_chat) -> list:
     if profile == "sd":
         return ids
     if profile == "npu":
-        # The pick replaces the floor model; GAIA reads no images on the NPU.
+        # The pick replaces the floor model; no second model loads beside the NPU.
         chat = resolve_chat().model_id
         ids = [m for m in ids if not _model_ids_match(m, NPU_DEFAULT_MODEL_NAME)]
         return [chat, *(m for m in ids if not _model_ids_match(m, chat))]
@@ -1001,22 +1001,12 @@ def _agent_ready_for_check(agent_id: str) -> bool:
         return False
     from gaia.daemon.sidecars import fetch as sidecar_fetch
     from gaia.daemon.sidecars.errors import IntegrityError
-    from gaia.home import gaia_home
 
     try:
-        if sidecar_fetch.installer_verified_binary(agent_id) is not None:
-            return True
+        return sidecar_fetch.installer_verified_binary(agent_id) is not None
     except IntegrityError as e:
         log.warning("Not counting the installed GAIA agent: %s", e)
         return False
-    # The terminal packages (.deb, .rpm, .pkg, Windows setup) write no install
-    # record yet, and the TUI runs their copy directly. GAIA's bin dir is the
-    # install scripts', which always record theirs.
-    placed = sidecar_fetch.installer_placed_flagship()
-    return (
-        placed is not None
-        and placed.parent.resolve() != (gaia_home() / "bin").resolve()
-    )
 
 
 def _agent_build_missing(agent_id: str) -> Tuple[Optional[str], Optional[str]]:
@@ -3416,7 +3406,8 @@ class InitCommand:
         return roles[0]
 
     def _vision_test_model(self, client) -> Optional[str]:
-        """The model setup leaves reading images; None on a cloud or NPU chat setup."""
+        """The model setup leaves reading images; None on a cloud chat setup, or on
+        an NPU chat model that reads no images."""
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, runs_on_npu
 
@@ -3424,7 +3415,7 @@ class InitCommand:
             return None
         chat = self._chat_model(client)
         if runs_on_npu(chat):
-            return None
+            return chat if model_choice.reads_images(chat) else None
         chosen = GaiaConfig.load().vision_model
         if chosen:
             return chosen

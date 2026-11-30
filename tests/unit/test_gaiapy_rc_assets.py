@@ -92,9 +92,30 @@ def test_a_final_tag_is_refused(artifacts, tmp_path):
 
 
 def test_stage_writes_the_installed_name(artifacts, tmp_path):
-    dest = assets.stage(artifacts, "win32-x64", tmp_path / "stage")
+    dest = assets.stage(artifacts, "win32-x64", tmp_path / "stage", "0.3.0")
     assert dest.name == "gaia-agent.exe"
     assert dest.read_bytes() == b"win32-x64"
+
+
+def test_stage_records_the_build_the_daemon_will_verify(artifacts, tmp_path):
+    from gaia.daemon.sidecars import fetch
+
+    dest = assets.stage(artifacts, "linux-x64", tmp_path / "stage", "0.3.0-rc.2")
+    record = json.loads((dest.parent / fetch.INSTALL_RECORD_NAME).read_text())
+    assert record == {
+        "id": "gaia",
+        "version": "0.3.0-rc.2",
+        "sha256": hashlib.sha256(b"linux-x64").hexdigest(),
+    }
+    assert assets.INSTALL_RECORD_NAME == fetch.INSTALL_RECORD_NAME
+
+
+def test_stage_records_nothing_for_a_build_that_fails_its_hash(tmp_path):
+    root = tmp_path / "artifacts"
+    _leg(root, "linux-x64", data=b"real", sha="0" * 64)
+    with pytest.raises(SystemExit):
+        assets.stage(root, "linux-x64", tmp_path / "stage", "0.3.0")
+    assert not (tmp_path / "stage" / assets.INSTALL_RECORD_NAME).exists()
 
 
 def test_packager_and_runtime_agree_on_the_contract():

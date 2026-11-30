@@ -13,6 +13,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
@@ -8348,6 +8349,145 @@ test('on macOS the window buttons get their own row and GAIA sits below them', a
     expect(m.brandLeft, 'the mark is indented as if the buttons were on its row').toBeLessThan(24);
     expect(Math.abs(m.toggleMid - 22), 'the sidebar button is not level with the window buttons').toBeLessThanOrEqual(1);
     await shot(page, 'mac-titlebar-sidebar-en');
+    expect(await audit(page)).toEqual([]);
+});
+
+// ── The document pane: a document the chat wrote, beside the chat ────────
+
+const DOC_WORDS = {
+    en: { open: 'Open action-items.md', edit: 'Edit', preview: 'Preview', saved: 'Saved', conflict: 'This file changed on disk while you were editing.', keep: 'Keep mine', writing: 'GAIA is writing', close: 'Close document', show: 'Show document' },
+    ar: { open: /فتح/, edit: /تحرير/, preview: /معاينة/, saved: /تم الحفظ/, conflict: /تغيّر هذا الملف على القرص/, keep: /الاحتفاظ بنسختي/, writing: /GAIA يكتب/, close: /إغلاق المستند/, show: /إظهار المستند/ },
+} as const;
+
+for (const locale of ['ar', 'en'] as const) {
+    const words = DOC_WORDS[locale];
+
+    test(`a document the answer wrote opens beside the chat from its card (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocument(p); });
+        const card = page.locator('.doc-card');
+        await expect(card).toBeVisible();
+        await expect(page.locator('.document-pane')).toHaveCount(0);
+        await shot(page, `document-card-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await card.click();
+        const pane = page.locator('.document-pane.is-docked');
+        await expect(pane.getByRole('heading', { name: 'Action items from Aug 28' })).toBeVisible();
+        await expect(card).toHaveAttribute('aria-current', 'true');
+        // The pane is a column of its own: the chat narrows, nothing slides under it.
+        const [chat, doc] = await Promise.all([page.locator('.main-content').boundingBox(), pane.boundingBox()]);
+        if (locale === 'ar') expect(doc!.x + doc!.width).toBeLessThanOrEqual(chat!.x + 1);
+        else expect(chat!.x + chat!.width).toBeLessThanOrEqual(doc!.x + 1);
+        // The file name reads left to right in either language.
+        await expect(pane.locator('.dp-tab-name span')).toHaveAttribute('dir', 'ltr');
+        expect(await pane.locator('.dp-page').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await shot(page, `document-pane-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.document-pane', '.dp-page, .dp-tab-name')).toEqual([]);
+        await page.getByRole('button', { name: words.close }).click();
+        await expect(page.locator('.document-pane')).toHaveCount(0);
+        // The header keeps a way back.
+        await page.getByRole('button', { name: words.show }).click();
+        await expect(pane).toBeVisible();
+    });
+
+    test(`an edit in the document pane saves itself, and a change on disk asks first (${locale})`, async ({ page }) => {
+        let doc!: Awaited<ReturnType<typeof withDocument>>;
+        // The change on disk rewrites the lines the user is typing in, so it can't be merged.
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { doc = await withDocument(p, { changedText: '# Action items from Aug 28\n\nGAIA rewrote this file.\n' }); });
+        await page.locator('.doc-card').click();
+        const pane = page.locator('.document-pane.is-docked');
+        await pane.getByRole('button', { name: words.edit }).click();
+        const editor = pane.locator('.dp-editor');
+        await editor.press('End');
+        await editor.pressSequentially('\n- Maya: book the van.');
+        await expect(pane.locator('.dp-status')).toContainText(words.saved);
+        expect(doc.saved.at(-1)).toContain('- Maya: book the van.');
+        await shot(page, `document-edit-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        // GAIA (or another app) changes the file while the user has unsaved text.
+        await editor.pressSequentially(' Twelve seats.');
+        await doc.changeOnDisk();
+        await expect(pane.getByRole('alert')).toContainText(words.conflict);
+        const savedBefore = doc.saved.length;
+        await page.waitForTimeout(1200);
+        expect(doc.saved.length, 'nothing is saved over a version the user has not seen').toBe(savedBefore);
+        await shot(page, `document-conflict-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.document-pane', '.dp-page, .dp-tab-name, .dp-editor')).toEqual([]);
+        await pane.getByRole('button', { name: words.keep }).click();
+        await expect(pane.getByRole('alert')).toHaveCount(0);
+        expect(doc.saved.at(-1)).toContain('Twelve seats.');
+    });
+
+    test(`a document opens itself while GAIA writes it, without taking the keyboard (${locale})`, async ({ page }) => {
+        await page.addInitScript(holdOnDraft, [DOCUMENT_PATH, DOCUMENT_TEXT.slice(0, 260)] as [string, string]);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocument(p, { refusal: 'not_in_chat' }); });
+        await expect(page.locator('.document-pane')).toHaveCount(0);
+        const box = page.getByRole('textbox').first();
+        await box.fill('Write up the action items');
+        await box.press('Enter');
+        const pane = page.locator('.document-pane.is-docked');
+        await expect(pane.locator('.dp-status')).toContainText(words.writing);
+        await expect(pane.getByRole('heading', { name: 'Action items from Aug 28' })).toBeVisible();
+        await expect(page.locator('.doc-card.is-writing')).toBeVisible();
+        expect(await page.evaluate(() => document.activeElement?.closest('.document-pane') ?? null)).toBeNull();
+        await expect(pane.getByRole('button', { name: words.edit })).toBeDisabled();
+        await shot(page, `document-writing-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`on a narrow window the document waits for its card, then opens over the chat (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 900, height: 800 });
+        await page.addInitScript(holdOnDraft, [DOCUMENT_PATH, DOCUMENT_TEXT.slice(0, 260)] as [string, string]);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocument(p, { refusal: 'not_in_chat' }); });
+        const box = page.getByRole('textbox').first();
+        await box.fill('Write up the action items');
+        await box.press('Enter');
+        const card = page.locator('.doc-card.is-writing');
+        await expect(card).toBeVisible();
+        await expect(page.locator('.document-pane')).toHaveCount(0);
+        await card.click();
+        const pane = page.locator('.document-pane.is-overlay');
+        await expect(pane).toHaveAttribute('role', 'dialog');
+        await expect(pane.getByRole('heading', { name: 'Action items from Aug 28' })).toBeVisible();
+        const box2 = await pane.boundingBox();
+        expect(box2!.x).toBeGreaterThanOrEqual(0);
+        expect(box2!.x + box2!.width).toBeLessThanOrEqual(900);
+        await shot(page, `document-narrow-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.document-pane')).toHaveCount(0);
+    });
+}
+
+test('an Arabic document reads right to left inside the English app', async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { text: ARABIC_DOCUMENT_TEXT }); });
+    await page.locator('.doc-card').click();
+    const pane = page.locator('.document-pane.is-docked');
+    const heading = pane.locator('.dp-page').getByRole('heading').first();
+    await expect(heading).toBeVisible();
+    expect(await heading.evaluate((el) => getComputedStyle(el).direction)).toBe('rtl');
+    await expect(pane.locator('.dp-tab-name span')).toHaveAttribute('dir', 'ltr');
+    expect(await pane.locator('.md-table').evaluate((t) => getComputedStyle(t).direction)).toBe('rtl');
+    expect(await pane.locator('.dp-page').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await shot(page, 'document-arabic-in-english');
+});
+
+test('a document that can only be read says why Edit is off', async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { readOnlyReason: 'encoding' }); });
+    await page.locator('.doc-card').click();
+    const pane = page.locator('.document-pane.is-docked');
+    await expect(pane.getByRole('button', { name: 'Edit' })).toBeDisabled();
+    await expect(pane.getByRole('status').filter({ hasText: 'UTF-8' })).toBeVisible();
+    expect(await audit(page)).toEqual([]);
+});
+
+test('a document that is gone says so and offers the folder', async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { refusal: 'gone' }); });
+    await page.locator('.doc-card').click();
+    const pane = page.locator('.document-pane.is-docked');
+    await expect(pane.getByRole('alert')).toContainText('no longer on disk');
+    await expect(pane.getByRole('button', { name: 'Try again' })).toBeVisible();
     expect(await audit(page)).toEqual([]);
 });
 

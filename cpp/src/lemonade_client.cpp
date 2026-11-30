@@ -285,6 +285,13 @@ int LemonadeClient::slotsInFlags(const std::vector<std::string>& flags) {
     return 0;
 }
 
+json LemonadeClient::serverProps() {
+    if (baseUrl_.size() >= 7 && baseUrl_.substr(baseUrl_.size() - 7) == "/api/v1") return json();
+    std::string root = baseUrl_;
+    if (root.size() >= 3 && root.substr(root.size() - 3) == "/v1") root.resize(root.size() - 3);
+    return json::parse(http_.get(root + "/props", {}, 10, 10).body);
+}
+
 ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
     ModelCapacity cap;
     const bool lemonade = baseUrl_.size() >= 7 && baseUrl_.substr(baseUrl_.size() - 7) == "/api/v1";
@@ -613,6 +620,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
 
     SseParser parser(onToken);
     if (reasoningCallback_) parser.setReasoningCallback(reasoningCallback_);
+    if (toolCallCallback_) parser.setToolCallCallback(toolCallCallback_);
     std::string rawBytes;
 
     httpPostStreaming(

@@ -43,6 +43,29 @@ std::optional<bool> knownToolCalling(const std::string& modelId) {
     return std::nullopt;
 }
 
+std::optional<bool> propsToolCalling(const nlohmann::json& props) {
+    if (!props.is_object()) return std::nullopt;
+    if (const auto caps = props.find("chat_template_caps"); caps != props.end() && caps->is_object()) {
+        if (const auto tools = caps->find("supports_tools"); tools != caps->end() && tools->is_boolean()) {
+            return tools->get<bool>();
+        }
+    }
+    const auto tmpl = props.find("chat_template");
+    if (tmpl == props.end() || !tmpl->is_string()) return std::nullopt;
+    const std::string& text = tmpl->get_ref<const std::string&>();
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) return std::nullopt;
+    const auto identifier = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+    };
+    // "tools" as a whole template identifier, not "tools_in_user_message" or "toolset".
+    for (size_t at = text.find("tools"); at != std::string::npos; at = text.find("tools", at + 1)) {
+        const bool startsWord = at == 0 || !identifier(text[at - 1]);
+        const bool endsWord = at + 5 >= text.size() || !identifier(text[at + 5]);
+        if (startsWord && endsWord) return true;
+    }
+    return false;
+}
+
 namespace {
 
 // Python's _model_ids_match: trimmed, a leading "user." dropped, case ignored.

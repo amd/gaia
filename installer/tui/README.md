@@ -63,6 +63,13 @@ in the lock is refused outright rather than downgraded to that weaker check. Sam
 contract as `hub/agents/gaia/npm/src/fetch.ts`. There is no unverified path; do
 not add one.
 
+Beside the agent it writes `gaia-agent.install.json` (its version and SHA-256),
+and every package installs that file next to `gaia-agent`. GAIA's daemon starts
+the packaged agent only when it still matches the record, as it does for the
+one-line installers' copy. A builder refuses a payload whose record does not
+match its `gaia-agent`, and warns when there is none: that is only right for a
+stand-in agent, never for a release.
+
 The committed lock carries real hashes only once a flagship release fills it in:
 `release_agent_gaia.yml` regenerates it with
 `hub/agents/gaia/python/packaging/gen_binaries_lock.py` and opens a PR
