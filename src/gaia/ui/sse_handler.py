@@ -3395,10 +3395,14 @@ def _fix_double_escaped(text: str) -> str:
     return text
 
 
+_CODE_FENCE_RE = re.compile(r"^[ \t]*`{3,}", re.MULTILINE)
+
+
 def clean_reply_text(text: str) -> str:
     """Strip the LLM output artifacts a reply must not be stored with."""
     if not text:
         return text
+    original = text
     text = _strip_native_envelope(text)
     text = _TOOL_CALL_JSON_SUB_RE.sub("", text)
     # _clean_answer_json MUST run before _THOUGHT_JSON_SUB_RE, or a leaked
@@ -3411,6 +3415,7 @@ def clean_reply_text(text: str) -> str:
     text = _fix_double_escaped(text)
     # 3+ closing braces at the end are a leaked nested tool result.
     text = re.sub(r"\}{3,}\s*$", "", text).strip()
-    # A code fence left after JSON extraction, e.g. "}\n```".
-    text = re.sub(r"[\n\s]*`{3,}\s*$", "", text).strip()
+    # A fence left by a removed JSON envelope, e.g. "}\n```"; a balanced one is the reply's own.
+    if text != original.strip() and len(_CODE_FENCE_RE.findall(text)) % 2:
+        text = re.sub(r"[\n\s]*`{3,}\s*$", "", text).strip()
     return text
