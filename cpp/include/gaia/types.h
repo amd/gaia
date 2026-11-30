@@ -297,7 +297,12 @@ struct ToolInfo {
     /// What an "always allow" answer covers for one call. Unset = the whole
     /// tool. A shell tool returns the program ("pytest"), so one approval never
     /// becomes permission to run anything.
+    /// "" means nothing is narrow enough to grant: the call is asked about every time.
     std::function<std::string(const json& args)> grantScope;
+
+    /// Tools with the same family share their grants (a write's "always" covers an
+    /// edit there). Unset = the tool's own name.
+    std::string grantFamily;
 
     /// For a CONFIRM tool: false lets this one call run without asking (a
     /// read-only shell command). Unset = every call asks.

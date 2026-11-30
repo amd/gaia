@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <gaia/console.h>
+#include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
@@ -424,6 +425,11 @@ std::string grantLabel(const std::string& key) {
         const std::string scope = key.substr(shell.size());
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
+    }
+    const std::string family = std::string(FileIOTools::kFileChangeFamily) + ":";
+    if (key.rfind(family, 0) == 0 && key.size() >= family.size() + 2) {
+        const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
+        return "changes to files in " + visible(fs::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
     return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
 }
@@ -954,7 +960,7 @@ bool StdioServer::askForPath(const std::string& path) {
 ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args) {
     const bool pathAccess = tool == kPathAccessPrompt;
     // "Always" is only offered where the grant is narrower than the tool: a
-    // write to one file must not approve every later write.
+    // write's covers the one folder it lands in, never every later write.
     const ToolInfo* info = agent_.tools().findTool(tool);
     const bool shell = tool == "bash_execute";
     // A line of several commands gets no "always": a label for it reads as covering less than it does.
@@ -962,7 +968,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
     const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                          judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-    const std::string key = info && info->grantScope && !chained ? tool + ":" + scope : "";
+    const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
     // Read off the lock: it looks at the files the command names.
     const std::string unchecked = shell ? agent_.shellApprovalNote(argOf(args, "command")) : "";
     const bool edit = tool == "file_write" || tool == "file_edit";

@@ -188,6 +188,15 @@ public:
     /// On error: {"error": string}
     static ToolInfo fileSearch();
 
+    /// The grant family file_write and file_edit share: "always" on one covers the other.
+    static constexpr const char* kFileChangeFamily = "file_change";
+
+    /// What "always" covers for a write or edit of `path`: "<folder>/*" for the
+    /// folder the file sits directly in, or "" when no folder grant is safe (a
+    /// home or root folder, a hidden or .git part, a folder on PATH, a link out
+    /// of the folder, a file with another name). The Python agent's folder grant.
+    static std::string changeScope(const std::string& path);
+
 private:
     // Implementation callbacks
     static json doFileRead(const json& args);

@@ -1465,6 +1465,89 @@ static std::string absoluteResultPath(const std::string& path) {
     return ec ? path : abs.lexically_normal().u8string();
 }
 
+namespace {
+// Compared the way the filesystem compares names: Windows ignores case.
+std::string sameNameKey(const fs::path& p) {
+    std::string s = p.generic_u8string();
+#ifdef _WIN32
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+#endif
+    return s;
+}
+
+fs::path homeFolder() {
+#ifdef _WIN32
+    const wchar_t* home = _wgetenv(L"USERPROFILE");
+    return home && *home ? fs::path(home) : fs::path();
+#else
+    const char* home = std::getenv("HOME");
+    return home && *home ? fs::u8path(home) : fs::path();
+#endif
+}
+
+bool hiddenPart(const fs::path& p) {
+    for (const auto& part : p) {
+        const std::string name = part.u8string();
+        if (name.size() > 1 && name[0] == '.' && name != "..") return true;
+    }
+    return false;
+}
+
+// Writing here can change what runs unasked: a folder on PATH, or a program cmd.exe finds first.
+bool whereCodeRuns(const fs::path& target) {
+    std::error_code ec;
+    const std::string parent = sameNameKey(fs::weakly_canonical(target.parent_path(), ec));
+#ifdef _WIN32
+    const char sep = ';';
+    std::string ext = target.extension().u8string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (ext == ".com" || ext == ".exe" || ext == ".bat" || ext == ".cmd") return true;
+#else
+    const char sep = ':';
+#endif
+    const char* path = std::getenv("PATH");
+    std::stringstream entries(path ? path : "");
+    for (std::string entry; std::getline(entries, entry, sep);) {
+        if (entry.empty()) continue;
+        std::error_code entryEc;
+        if (sameNameKey(fs::weakly_canonical(fs::u8path(entry), entryEc)) == parent) return true;
+    }
+    return false;
+}
+}  // namespace
+
+std::string FileIOTools::changeScope(const std::string& path) {
+    if (path.empty()) return "";
+    std::error_code ec;
+    const fs::path target = fs::absolute(fs::u8path(path), ec).lexically_normal();
+    if (ec || !target.has_filename()) return "";
+    const fs::path parent = target.parent_path();
+    if (parent.empty() || parent == parent.root_path()) return "";
+    const fs::path realTarget = fs::weakly_canonical(target, ec);
+    if (ec) return "";
+    const fs::path realParent = fs::weakly_canonical(parent, ec);
+    if (ec) return "";
+    // A link that leads out of the folder is asked about on its own.
+    if (sameNameKey(realTarget.parent_path()) != sameNameKey(realParent)) return "";
+    const fs::path home = homeFolder();
+    for (const fs::path& folder : {parent, realParent}) {
+        if (folder == folder.root_path()) return "";
+        if (!home.empty() && sameNameKey(fs::weakly_canonical(folder, ec)) == sameNameKey(fs::weakly_canonical(home, ec))) {
+            return "";
+        }
+    }
+    for (const fs::path& p : {target, realTarget}) {
+        if (hiddenPart(p) || whereCodeRuns(p)) return "";
+    }
+    // Writes go into the file in place, so another name for it would change too.
+    std::error_code linkEc;
+    if (fs::is_regular_file(realTarget, linkEc)) {
+        const auto links = fs::hard_link_count(realTarget, linkEc);
+        if (linkEc || links > 1) return "";
+    }
+    return parent.generic_u8string() + "/*";
+}
+
 // ---------------------------------------------------------------------------
 // fileWrite
 // ---------------------------------------------------------------------------
@@ -1484,6 +1567,8 @@ ToolInfo FileIOTools::fileWrite() {
          "The text content to write to the file"},
     };
     info.callback = doFileWrite;
+    info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
+    info.grantFamily = kFileChangeFamily;
     return info;
 }
 
@@ -1596,6 +1681,8 @@ ToolInfo FileIOTools::fileEdit() {
          "The text to replace old_string with"},
     };
     info.callback = doFileEdit;
+    info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
+    info.grantFamily = kFileChangeFamily;
     return info;
 }
 

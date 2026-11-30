@@ -334,6 +334,48 @@ TEST_F(FileToolsTest, FileWrite_MissingContent) {
     EXPECT_TRUE(result["error"].get<std::string>().find("content") != std::string::npos);
 }
 
+// The Python agent's folder grant: the folder the file sits in, shared by writes and edits.
+TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIsSafe) {
+    const auto key = [](const ToolInfo& tool, const fs::path& p) { return grantKeyOf(tool, {{"path", p.string()}}); };
+    const ToolInfo write = FileIOTools::fileWrite(), edit = FileIOTools::fileEdit();
+    const fs::path notes = fs::path(writeFile("notes/a.txt", "a"));
+    const std::string folderKey = "file_change:" + (tempDir_ / "notes").lexically_normal().generic_string() + "/*";
+    EXPECT_EQ(key(write, notes), folderKey);
+    EXPECT_EQ(key(edit, notes), folderKey) << "an edit shares the write's grant";
+    EXPECT_EQ(key(write, tempDir_ / "notes" / "new.txt"), folderKey) << "a file not written yet";
+    EXPECT_NE(key(write, tempDir_ / "notes" / "sub" / "b.txt"), folderKey) << "a subfolder is another grant";
+
+    EXPECT_EQ(key(write, tempDir_ / ".config" / "a.txt"), "") << "a hidden folder";
+    EXPECT_EQ(key(write, tempDir_ / ".env"), "") << "a hidden file";
+    EXPECT_EQ(key(write, tempDir_ / "repo" / ".git" / "hooks" / "pre-commit"), "");
+    EXPECT_EQ(key(write, tempDir_.root_path() / "a.txt"), "") << "a drive root";
+    EXPECT_EQ(key(write, fs::path()), "");
+#ifndef _WIN32
+    if (const char* home = std::getenv("HOME")) EXPECT_EQ(key(write, fs::path(home) / "a.txt"), "") << "the home folder";
+
+    // A link that leads out of the folder.
+    const fs::path outside = fs::path(writeFile("elsewhere/real.txt", "r"));
+    fs::create_directories(tempDir_ / "inside");
+    fs::create_symlink(outside, tempDir_ / "inside" / "link.txt");
+    EXPECT_EQ(key(write, tempDir_ / "inside" / "link.txt"), "");
+
+    // Another name for the same file.
+    const fs::path original = fs::path(writeFile("linked/a.txt", "a"));
+    fs::create_hard_link(original, tempDir_ / "linked" / "b.txt");
+    EXPECT_EQ(key(write, original), "");
+
+    // A folder on PATH runs what is written there.
+    const fs::path bin = tempDir_ / "bin";
+    fs::create_directories(bin);
+    const char* oldPath = std::getenv("PATH");
+    const std::string saved = oldPath ? oldPath : "";
+    setenv("PATH", (bin.string() + ":" + saved).c_str(), 1);
+    EXPECT_EQ(key(write, bin / "tool"), "");
+    setenv("PATH", saved.c_str(), 1);
+    EXPECT_EQ(key(write, bin / "tool"), "file_change:" + bin.lexically_normal().generic_string() + "/*");
+#endif
+}
+
 // ---------------------------------------------------------------------------
 // file_edit tests
 // ---------------------------------------------------------------------------

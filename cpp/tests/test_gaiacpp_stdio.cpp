@@ -789,7 +789,7 @@ TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
     ask("write it");
     const json prompt = waitFor("needs_confirmation");
     ASSERT_TRUE(prompt.is_object());
-    EXPECT_FALSE(prompt.contains("always_scope")) << "a file write has no scope narrow enough to grant";
+    EXPECT_EQ(prompt.value("always_scope", ""), "changes to files in " + work_.string()) << prompt.dump();
     for (const char* key : {"run_id", "action", "summary", "confirm_id", "risk"}) {
         ASSERT_TRUE(prompt.contains(key) && prompt[key].is_string() && !prompt[key].get<std::string>().empty()) << key;
     }
@@ -1141,29 +1141,46 @@ TEST_F(GaiacppStdio, ADecisionForAnotherApprovalIsDropped) {
     EXPECT_EQ(count("needs_confirmation"), 1u);
 }
 
-TEST_F(GaiacppStdio, AlwaysOnAFileWriteCoversThatOneCallOnly) {
-    const fs::path source = work_ / "src" / "a.py", hook = work_ / ".git" / "hooks" / "pre-commit";
+TEST_F(GaiacppStdio, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
+    const fs::path source = work_ / "src" / "a.py", sibling = work_ / "src" / "b.py",
+                   above = work_ / "c.py", hook = work_ / ".git" / "hooks" / "pre-commit";
     mock_.pushResponse(toolCall("file_write", {{"path", source.string()}, {"content", "1"}}));
     mock_.pushResponse(answer("One."));
-    mock_.pushResponse(toolCall("file_write", {{"path", hook.string()}, {"content", "2"}}));
+    mock_.pushResponse(toolCall("file_edit", {{"path", source.string()}, {"old_string", "1"}, {"new_string", "2"}}));
+    mock_.pushResponse(toolCall("file_write", {{"path", sibling.string()}, {"content", "3"}}));
     mock_.pushResponse(answer("Two."));
+    mock_.pushResponse(toolCall("file_write", {{"path", above.string()}, {"content", "4"}}));
+    mock_.pushResponse(answer("Three."));
+    mock_.pushResponse(toolCall("file_write", {{"path", hook.string()}, {"content", "5"}}));
+    mock_.pushResponse(answer("Four."));
     start();
     ask("write the source file");
     const json prompt = waitFor("needs_confirmation");
     ASSERT_TRUE(prompt.is_object());
-    EXPECT_FALSE(prompt.contains("always_scope")) << "always is not offered for a file write";
-    decide("always", prompt["confirm_id"]);  // a host that sends it anyway
+    EXPECT_EQ(prompt.value("always_scope", ""), "changes to files in " + source.parent_path().string());
+    decide("always", prompt["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_TRUE(fs::exists(source));
-    EXPECT_TRUE(logBuf_.contains("'always' was not offered for file_write"));
+
+    ask("edit it and write its neighbour");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "an edit and a write in the granted folder ran unasked";
+    EXPECT_TRUE(fs::exists(sibling));
+
+    ask("write one folder up");
+    const json up = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(up.is_object()) << "the folder above still asks";
+    decide("deny", up["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    EXPECT_FALSE(fs::exists(above));
 
     ask("write the hook");
-    const json again = waitFor("needs_confirmation", 2);
-    ASSERT_TRUE(again.is_object()) << "another file still asks";
-    EXPECT_FALSE(fs::exists(hook));
-    decide("deny", again["confirm_id"]);
-    ASSERT_TRUE(waitTerminal(2).is_object());
-    EXPECT_FALSE(fs::exists(hook));
+    const json hooked = waitFor("needs_confirmation", 3);
+    ASSERT_TRUE(hooked.is_object()) << "a .git file still asks";
+    EXPECT_FALSE(hooked.contains("always_scope")) << "no folder grant where a write can run code: " << hooked.dump();
+    decide("always", hooked["confirm_id"]);  // a host that sends it anyway
+    ASSERT_TRUE(waitTerminal(4).is_object());
+    EXPECT_TRUE(logBuf_.contains("'always' was not offered for file_write"));
 }
 
 TEST_F(GaiacppStdio, AlwaysForAShellCommandCoversThatProgramOnly) {

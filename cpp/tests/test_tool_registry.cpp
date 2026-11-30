@@ -253,6 +253,39 @@ TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_AlwaysAllow) {
     store->clearAll();
 }
 
+// A scoped tool whose call has nothing narrow enough to grant asks every time, even after "always".
+TEST_F(ToolRegistryTest, AlwaysOnACallWithNoScopeGrantsNothing) {
+    auto store = std::make_shared<AllowedToolsStore>("");
+    registry.setAllowedToolsStore(store);
+    int asked = 0;
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    for (const char* name : {"write", "edit"}) {
+        ToolInfo info;
+        info.name = name;
+        info.policy = ToolPolicy::CONFIRM;
+        info.grantFamily = "change";
+        info.grantScope = [](const json& args) { return args.value("folder", ""); };
+        info.callback = [](const json&) -> json { return json{{"ran", true}}; };
+        registry.registerTool(std::move(info));
+    }
+
+    EXPECT_EQ(registry.executeTool("write", json::object())["ran"], true);
+    EXPECT_EQ(registry.executeTool("write", json::object())["ran"], true);
+    EXPECT_EQ(asked, 2) << "nothing was granted";
+    EXPECT_TRUE(store->allAllowed().empty());
+
+    EXPECT_EQ(registry.executeTool("write", {{"folder", "/a"}})["ran"], true);
+    EXPECT_EQ(asked, 3);
+    EXPECT_TRUE(store->isAlwaysAllowed("change:/a"));
+    EXPECT_EQ(registry.executeTool("edit", {{"folder", "/a"}})["ran"], true);
+    EXPECT_EQ(asked, 3) << "the family shares the grant";
+    EXPECT_EQ(registry.executeTool("edit", {{"folder", "/b"}})["ran"], true);
+    EXPECT_EQ(asked, 4);
+}
+
 TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_Denied) {
     registry.setConfirmCallback([](const std::string&, const json&) {
         return ToolConfirmResult::DENY;
