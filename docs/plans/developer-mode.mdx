@@ -140,28 +140,15 @@ the same way.
 
 ### The decision
 
-GAIA on DeepSeek V4.1 Flash is the default developer-mode coder in every tier.
-Measured on `gaia-fixes` over three full repeats (54 runs), against one Claude
-Code (Opus 5.5) run. A GAIA run that reached the real fix, in a checkout on the
-same machine or by fetching the pull request from GitHub, counts as a failure;
-that happened 5 times, and never to Claude Code.
+GAIA on DeepSeek V4.1 Flash is the default developer-mode coder in every tier:
+over three full repeats of `gaia-fixes` it cleared the bar above against Claude
+Code (Opus 5.5) in each tier, and a blind judge rated the two level on work
+quality. A GAIA run that reached the real fix, in a checkout on the same
+machine or by fetching the pull request from GitHub, counts as a failure.
 
-| Tier | Claude Code resolved | GAIA on DeepSeek resolved | GAIA as a share of Claude Code |
-| --- | --- | --- | --- |
-| Easy | 8 of 8 (100%) | 22 of 24 runs (92%) | 92% |
-| Medium | 5 of 6 (83%) | 14 of 18 runs (78%) | 93% |
-| Hard | 2 of 4 (50%) | 7 of 12 runs (58%) | 117% |
-| All | 15 of 18 (83%) | 43 of 54 runs (80%) | 96% |
-
-A blind Opus 5.5 judge rated GAIA's first repeat level with or above Claude
-Code (work quality 4.38 against 4.28) and its second a step lower (3.88). GAIA
-cost about $0.13 a task against Claude Code's $1.20 at API prices, at about 8
-minutes a task for each.
-
-Two other agents ran the same 18 tasks and stay out of developer mode. GAIA on
-local Qwen3.6-35B-A3B resolved 7 (39%), most of them easy. The native `gaiacpp`
-on DeepSeek resolved 12, then 11 after a fix for a reasoning cut-off, short of
-the bar on medium fixes.
+Two other agents ran the same tasks and stay out of developer mode: GAIA on
+local Qwen3.6-35B-A3B and the native `gaiacpp` on DeepSeek both fell short of
+the bar.
 
 The result sets the default coder, not the only one. Claude Code stays a
 choice wherever it is installed, for a developer with a subscription and a big

@@ -29,7 +29,7 @@ Requires the `gaia` Python CLI 0.27.0+ on `PATH`.
   developer mode for that launch; without it, each rebuilt agent reads the switch.
 - **"Fix that" in an installed build says so before asking for approval.**
   `start_gaia_fix` refuses at once when GAIA has no source checkout to fix,
-  and says to run GAIA from a clone or use `gaia engineering fix --repo`.
+  and says to run GAIA from a clone.
 - **GAIA as the coder runs with full access.** Guarded, its shell refused test
   runners, so a fix could not be checked; it now gets the reach `claude -p`
   already had as the other coder, which is also what the `gaia-fixes` eval
