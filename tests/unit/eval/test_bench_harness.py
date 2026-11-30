@@ -470,3 +470,82 @@ def test_a_missing_gaiacpp_binary_says_how_to_get_one(tmp_path, monkeypatch):
     monkeypatch.setattr(harness.shutil, "which", lambda _name: None)
     with pytest.raises(FileNotFoundError, match="GAIA_BENCH_GAIACPP"):
         harness.gaiacpp_binary()
+
+
+def _task_checkout(tmp_path):
+    """A task checkout whose ``gaia`` says where it was imported from."""
+    checkout = tmp_path / "task" / "gaia"
+    for package in (
+        checkout / "src" / "gaia",
+        checkout / "hub/agents/gaia/python/gaiapy",
+    ):
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("WHERE = 'task checkout'\n")
+    return checkout
+
+
+def test_the_agents_own_python_imports_the_task_checkout_not_the_host(tmp_path):
+    import subprocess
+
+    from gaia.eval.bench import gaiafix
+
+    checkout = _task_checkout(tmp_path)
+    env = harness.conditions_env(
+        harness.Conditions(
+            time_limit_s=60,
+            path_prefix=(),
+            extra_env={},
+            gateway_url="http://127.0.0.1:9",
+            tool_pythonpath=gaiafix.import_roots(checkout),
+        ),
+        harness.GAIACPP,
+        "fireworks.deepseek-v4p1-flash",
+    )
+    # The host Python here has GAIA editable-installed from a checkout with fixes.
+    out = subprocess.run(
+        [sys.executable, "-c", "import gaia, gaiapy; print(gaia.WHERE, gaiapy.WHERE)"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert out.strip() == "task checkout task checkout"
+
+
+def test_the_gaia_child_hands_its_tools_the_task_checkout(tmp_path, monkeypatch):
+    from gaia.eval.bench import gaia_child
+
+    seen = {}
+
+    def fake_run_agent(*args, **kwargs):
+        seen["pythonpath"] = os.environ.get("PYTHONPATH")
+        return {"conversation": []}, "", ""
+
+    monkeypatch.setattr(ft, "_run_agent", fake_run_agent)
+    monkeypatch.setenv("PYTHONPATH", "/harness/src")
+    gaia_child.run(
+        {
+            "prompt": "fix it",
+            "model": "m",
+            "max_steps": 1,
+            "workdir": str(tmp_path),
+            "memory_db": str(tmp_path / "m.db"),
+            "progress": str(tmp_path / "p.jsonl"),
+            "tool_pythonpath": ["/task/src", "/task/hub/agents/gaia/python"],
+        }
+    )
+    assert seen["pythonpath"] == os.pathsep.join(
+        ["/task/src", "/task/hub/agents/gaia/python"]
+    )
+
+
+def test_a_fix_task_gives_the_agent_the_checkouts_import_roots(tmp_path):
+    from gaia.eval.bench import gaiafix
+
+    checkout = _task_checkout(tmp_path)
+    assert gaiafix.import_roots(checkout) == (
+        str(checkout / "src"),
+        str(checkout / "hub/agents/gaia/python"),
+    )
+    assert gaiafix.import_roots(tmp_path / "nothing-here") == ()

@@ -67,6 +67,8 @@ class Conditions:
     full_access: bool = False
     #: The only Python the agent may run, when the host's must stay out of reach.
     tool_python: Optional[Path] = None
+    #: ``PYTHONPATH`` for the agent's own commands, so ``import gaia`` is the task's.
+    tool_pythonpath: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -138,6 +140,8 @@ def conditions_env(conditions: Conditions, harness: str, model: str) -> Dict[str
     env = agent_env(path_prefix=conditions.path_prefix, extra=extra)
     if conditions.tool_python is not None:
         isolate_python(env, conditions.tool_python)
+    if conditions.tool_pythonpath:
+        env["PYTHONPATH"] = os.pathsep.join(conditions.tool_pythonpath)
     return env
 
 
@@ -213,6 +217,7 @@ def run_gaia(
                 "tool_python": (
                     str(conditions.tool_python) if conditions.tool_python else None
                 ),
+                "tool_pythonpath": list(conditions.tool_pythonpath),
                 "outcome": str(outcome_path),
                 "progress": str(progress_path),
             }
@@ -221,6 +226,7 @@ def run_gaia(
     )
     env = conditions_env(conditions, GAIA, model)
     env["GAIA_MEMORY_DB"] = str(memory_db)
+    # The child imports the harness's GAIA; it hands its tools tool_pythonpath.
     env["PYTHONPATH"] = os.pathsep.join(
         [*import_roots(), *filter(None, [env.get("PYTHONPATH")])]
     )

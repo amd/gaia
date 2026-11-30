@@ -1309,6 +1309,11 @@ def _conditions(
         fence=(fenced, (root,), read_only) if ctx.config.fence else None,
         full_access=ctx.config.full_access,
         tool_python=tool_python,
+        tool_pythonpath=(
+            gaiafix.import_roots(workdir)
+            if task is not None and task.check == gaiafix.CHECK
+            else ()
+        ),
     )
 
 

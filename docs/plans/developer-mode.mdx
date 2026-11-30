@@ -158,6 +158,11 @@ Code (work quality 4.38 against 4.28) and its second a step lower (3.88). GAIA
 cost about $0.13 a task against Claude Code's $1.20 at API prices, at about 8
 minutes a task for each.
 
+Two other agents ran the same 18 tasks and stay out of developer mode. GAIA on
+local Qwen3.6-35B-A3B resolved 7 (39%), most of them easy. The native `gaiacpp`
+on DeepSeek resolved 12, then 11 after a fix for a reasoning cut-off, short of
+the bar on medium fixes.
+
 The result sets the default coder, not the only one. Claude Code stays a
 choice wherever it is installed, for a developer with a subscription and a big
 feature to build; GAIA stays a choice everywhere, because not everyone has

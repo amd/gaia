@@ -60,6 +60,16 @@ class GaiaFixError(RuntimeError):
     """A task's tests could not be fetched or run as pinned."""
 
 
+def import_roots(workdir: Path) -> Tuple[str, ...]:
+    """Where ``gaia`` and the hub agents import from inside the task's checkout.
+
+    The host's ``gaia`` is an editable install of a checkout that already holds
+    the fix; without these first on ``PYTHONPATH`` the agent's own runs import it.
+    """
+    roots = [workdir / "src", *sorted((workdir / "hub" / "agents").glob("*/python"))]
+    return tuple(str(r) for r in roots if r.is_dir())
+
+
 def _is_python(path: str) -> bool:
     return path.endswith(".py")
 

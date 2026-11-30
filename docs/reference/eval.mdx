@@ -704,6 +704,10 @@ the fix added or changed.
   whatever decides how a test run behaves: `conftest.py`, pytest settings, a
   module that shadows the runner, and Go test files beside the graded ones all
   go back to the parent commit first. The scorecard says when that happened.
+- The agent's own Python commands import `gaia` and the flagship from the
+  task's checkout (its `src/` and `hub/agents/*/python` come first on
+  `PYTHONPATH`). Without that, the host's editable install of GAIA, which holds
+  the fix, answered `import gaia` and its tracebacks led the agent to the fix.
 - Work the agent committed counts: the diff is taken against the parent commit.
 - A run that changed nothing fails without running anything.
 - A task fails as contaminated when a tool call named a path inside a GAIA
