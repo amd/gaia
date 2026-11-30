@@ -36,7 +36,7 @@ describe('locale registry', () => {
     it('registers each code once, with metadata Settings can list', () => {
         const codes = LOCALES.map((l) => l.meta.code);
         expect(new Set(codes).size).toBe(codes.length);
-        expect(LOCALES.map((l) => stripIsolates(localeOptionLabel(l.meta)))).toEqual(['English', 'العربية (Arabic)', 'Português (Brasil) (Portuguese (Brazil))']);
+        expect(LOCALES.map((l) => stripIsolates(localeOptionLabel(l.meta)))).toEqual(['English', 'العربية (Arabic)', 'Português (Brasil)']);
         expect(getLocale('ar').meta.dir).toBe('rtl');
         expect(getLocale('pt-BR').meta.dir).toBe('ltr');
     });
@@ -161,7 +161,7 @@ describe('useT and the language setting', () => {
     it('is a Settings > General option listing every registered locale', async () => {
         render(<GeneralSettings />);
         const select = screen.getByLabelText('Language') as HTMLSelectElement;
-        expect([...select.options].map((o) => stripIsolates(o.textContent ?? ''))).toEqual(['English', 'العربية (Arabic)', 'Português (Brasil) (Portuguese (Brazil))']);
+        expect([...select.options].map((o) => stripIsolates(o.textContent ?? ''))).toEqual(['English', 'العربية (Arabic)', 'Português (Brasil)']);
         await userEvent.selectOptions(select, 'ar');
         expect(useChatStore.getState().locale).toBe('ar');
         expect(screen.getByLabelText(readsAs('اللغة (Language)'))).toHaveValue('ar');

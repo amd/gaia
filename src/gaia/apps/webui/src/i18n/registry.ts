@@ -81,9 +81,9 @@ export function withHint(code: string, label: string, hint: string): string {
     return getLocale(code).meta.dir === 'rtl' ? `${label} ${isolate(`(${hint})`, 'ltr')}` : `${label} (${hint})`;
 }
 
-/** How Settings lists a locale: "English", "العربية (Arabic)". */
+/** How Settings lists a locale: "English", "العربية (Arabic)"; one without bracketed English shows only its own name. */
 export function localeOptionLabel(meta: LocaleMeta): string {
-    if (meta.nativeName === meta.englishName) return meta.nativeName;
+    if (meta.nativeName === meta.englishName || !meta.showEnglishInBrackets) return meta.nativeName;
     return meta.dir === 'rtl'
         ? `${isolate(meta.nativeName, 'rtl')} ${isolate(`(${meta.englishName})`, 'ltr')}`
         : `${meta.nativeName} (${meta.englishName})`;
