@@ -286,6 +286,30 @@ def _header_row_index(rows: List[tuple]) -> int:
     return 0
 
 
+_NUMBER_CELL = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
+
+HEADERLESS_CSV_NOTE = (
+    "The first row looks like data, not column names, so every row was read "
+    "as data and the columns are numbered 1, 2, … from the left."
+)
+
+
+def _csv_has_no_header(content: str, delimiter: str) -> bool:
+    """True when a CSV's first row is data rather than column names.
+
+    The stdlib sniffer alone calls an all-text header (``name,city``) data,
+    so a first row is only treated as data when it also holds a number.
+    A header made only of numbers (a row of years) is read as data.
+    """
+    first = next(csv.reader(content.splitlines()[:1], delimiter=delimiter), [])
+    if not any(_NUMBER_CELL.match(cell.strip()) for cell in first):
+        return False
+    try:
+        return not csv.Sniffer().has_header(content[:4096])
+    except csv.Error:
+        return False
+
+
 def _match_column(name: str, columns: List[str]) -> str | None:
     """The column *name* means: exact, else the one column equal ignoring case."""
     name = name.strip()
@@ -1898,10 +1922,18 @@ class FileSearchToolsMixin:
                     except csv.Error:
                         pass  # Use default delimiter
 
-                    reader = csv.DictReader(content.splitlines(), delimiter=delimiter)
-                    columns = reader.fieldnames or []
-                    for row in reader:
-                        rows.append(dict(row))
+                    lines = content.splitlines()
+                    if _csv_has_no_header(content, delimiter):
+                        data = [r for r in csv.reader(lines, delimiter=delimiter) if r]
+                        width = max(len(r) for r in data)
+                        columns = [str(i) for i in range(1, width + 1)]
+                        rows = [dict(zip(columns, r)) for r in data]
+                        sheets = {"header_detected": False}
+                    else:
+                        reader = csv.DictReader(lines, delimiter=delimiter)
+                        columns = reader.fieldnames or []
+                        for row in reader:
+                            rows.append(dict(row))
                 except Exception as e:
                     error = f"Error parsing CSV/TSV file: {e}"
 
@@ -2477,12 +2509,22 @@ class FileSearchToolsMixin:
                                     delimiter = dialect.delimiter
                                 except csv.Error:
                                     pass
-                                reader = csv.DictReader(
-                                    file_content.splitlines(), delimiter=delimiter
-                                )
-                                result["csv_columns"] = reader.fieldnames or []
-                                # Count rows (subtract header)
-                                result["csv_row_count"] = max(0, len(lines) - 1)
+                                if _csv_has_no_header(file_content, delimiter):
+                                    width = max(
+                                        len(r)
+                                        for r in csv.reader(lines, delimiter=delimiter)
+                                    )
+                                    result["csv_columns"] = [
+                                        str(i) for i in range(1, width + 1)
+                                    ]
+                                    result["csv_row_count"] = len(lines)
+                                    result["header_detected"] = False
+                                    result["header_note"] = HEADERLESS_CSV_NOTE
+                                else:
+                                    reader = csv.DictReader(lines, delimiter=delimiter)
+                                    result["csv_columns"] = reader.fieldnames or []
+                                    # Count rows (subtract header)
+                                    result["csv_row_count"] = max(0, len(lines) - 1)
                             except Exception as e:
                                 logger.debug(f"Could not parse CSV structure: {e}")
                 else:
@@ -2647,6 +2689,11 @@ class FileSearchToolsMixin:
                             f"has {', '.join(repr(n) for n in others)}; pass "
                             "sheet=<name> to analyze one."
                         )
+                if sheet_info and sheet_info.get("header_detected") is False:
+                    sheet_fields = {
+                        "header_detected": False,
+                        "header_note": HEADERLESS_CSV_NOTE,
+                    }
 
                 if read_error:
                     return {

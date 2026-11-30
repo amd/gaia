@@ -1903,3 +1903,52 @@ class TestAnalyzeDataFileBreakdownPeriods:
         trends = result["trends_analysis"]
         assert [m["period"] for m in trends["monthly"]] == ["2025-03"]
         assert "weekly" not in trends
+
+
+class TestHeaderlessCsv:
+    """A CSV whose first row is data must not lose that row to the header."""
+
+    def test_analyze_sums_every_row(self, sandboxed_read_tools):
+        tools, safe_dir, _ = sandboxed_read_tools
+        path = safe_dir / "counts.csv"
+        path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
+
+        result = tools["analyze_data_file"](str(path), columns="2")
+
+        assert result["status"] == "success"
+        assert result["header_detected"] is False
+        assert "header_note" in result
+        assert result["columns"] == ["1", "2"]
+        assert result["row_count"] == 3
+        assert result["summary"]["2"]["sum"] == 17.0
+
+    def test_file_info_counts_every_row(self, sandboxed_read_tools):
+        tools, safe_dir, _ = sandboxed_read_tools
+        path = safe_dir / "counts.csv"
+        path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
+
+        result = tools["get_file_info"](str(path))
+
+        assert result["csv_columns"] == ["1", "2"]
+        assert result["csv_row_count"] == 3
+        assert result["header_detected"] is False
+
+    @pytest.mark.parametrize(
+        "content, columns",
+        [
+            ("name,count\nalpha,3\nbeta,5\n", ["name", "count"]),
+            ("name,city\nalice,paris\nbob,london\n", ["name", "city"]),
+            ("id,name\n1,alice\n2,bob\n", ["id", "name"]),
+        ],
+    )
+    def test_real_header_is_kept(self, sandboxed_read_tools, content, columns):
+        tools, safe_dir, _ = sandboxed_read_tools
+        path = safe_dir / "data.csv"
+        path.write_text(content, encoding="utf-8")
+
+        result = tools["analyze_data_file"](str(path))
+
+        assert result["columns"] == columns
+        assert result["row_count"] == 2
+        assert "header_detected" not in result
+        assert "header_detected" not in tools["get_file_info"](str(path))
