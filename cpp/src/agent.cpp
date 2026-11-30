@@ -811,6 +811,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         }
     }
 
+    requestSentAt_.reset();
+    firstPieceAt_.reset();
+
     // Build OpenAI-compatible request.
     // NOTE: n_ctx is intentionally omitted — context size is set at model load
     // time via LemonadeClient::loadModel() / ensureModelLoaded(), not per-request.
@@ -873,6 +876,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         bool inWord = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
         lemonade_.setReasoningCallback([&](const std::string& piece) {
+            if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             for (const unsigned char ch : piece) {
                 const bool space = std::isspace(ch) != 0;
                 if (!space && !inWord) ++reasonedWords;
@@ -887,10 +891,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             LemonadeClient& client;
             ~ClearReasoning() { client.setReasoningCallback({}); }
         } clearReasoning{lemonade_};
+        firstPieceAt_.reset();
+        requestSentAt_ = std::chrono::steady_clock::now();
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
                 [this, &accumulated](const std::string& token) {
+                    if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
                     accumulated += token;
                     console_->printStreamToken(token);
                 },
@@ -2238,6 +2245,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               {"input_tokens", u.promptTokens},
                               {"cached_tokens", u.cachedTokens},
                               {"output_tokens", u.completionTokens}});
+        // Only a streamed call has a first piece to time; any other stays unmeasured.
+        if (requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_) {
+            llmCallLog.back()["ttft_s"] =
+                std::round(std::chrono::duration<double>(*firstPieceAt_ - *requestSentAt_).count() * 1000) / 1000;
+        }
         if (stepLogger_) {
             json line = llmCallLog.back();
             line["kind"] = "llm";
