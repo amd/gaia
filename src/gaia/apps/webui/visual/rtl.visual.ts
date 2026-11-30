@@ -990,6 +990,40 @@ test("a reply that makes the chat's first file opens the session panel beside it
     expect(await audit(page)).toEqual([]);
 });
 
+for (const locale of ['en', 'ar'] as const) {
+    test(`an output says what it was made from, on its row's own edge (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1200, height: 900 });
+        const row = (id: string, kind: string, name: string, detail: string) => ({
+            id, kind, name, path: `C:\\Users\\me\\.gaia\\cache\\${name}`, detail,
+            message_id: 2, created_at: null, change: null, state: 'present', openable: true, revealable: true,
+        });
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/outputs`, json({
+                session_id: ANSWER_SESSION,
+                items: [
+                    row('o1', 'audio', 'dictation_notes_20261129_210756_42e510.mp3', 'notes.md'),
+                    row('o2', 'image', 'image_1.png', 'قطة على حصيرة عند الغروب'),
+                    row('o3', 'audio', 'music_1.wav', 'A slow lo-fi piano loop with soft rain and a warm vinyl crackle, ninety seconds long'),
+                ],
+            }));
+        });
+        await page.getByRole('button', { name: /Show session panel|إظهار لوحة الجلسة/ }).click();
+        const section = page.locator('.session-panel [data-section="outputs"]');
+        const header = section.locator('[aria-expanded]').first();
+        if ((await header.getAttribute('aria-expanded')) === 'false') await header.click();
+        const details = section.locator('.sp-item-detail');
+        await expect(details).toHaveCount(3);
+        await expect(details.nth(0)).toHaveText('notes.md');
+        // Every detail sits on the row's edge whatever its own script: left in English, right in Arabic.
+        const edge = locale === 'ar' ? 'right' : 'left';
+        for (let i = 0; i < 3; i++) await expect(details.nth(i)).toHaveCSS('text-align', edge);
+        // A long prompt stays one line and fades at the panel's edge rather than spilling past it.
+        await expect(details.nth(2)).toHaveCSS('white-space', 'nowrap');
+        await shot(page, `outputs-made-from-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 test('a chat at phone width goes straight from the header to the conversation', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, `#${ANSWER_SESSION}`);
