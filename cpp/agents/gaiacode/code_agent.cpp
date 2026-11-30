@@ -77,6 +77,8 @@ void CodeAgent::registerTools() {
                 std::transform(upper.begin(), upper.end(), upper.begin(),
                                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
                 if (steering.count(upper)) return true;
+                // The loader's own settings: some load code, others (LD_DEBUG_OUTPUT) write files.
+                if (upper.rfind("LD_", 0) == 0 || upper.rfind("DYLD_", 0) == 0) return true;
             }
             for (const char* q : {" 2>/dev/null ", " >/dev/null ", " 2>nul ", " >nul ", " 2>&1 "}) {
                 for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");

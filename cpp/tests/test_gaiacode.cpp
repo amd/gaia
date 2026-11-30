@@ -545,6 +545,11 @@ TEST(GaiacodeEvents, AReadAsksOnceTheShellReadsWildcardsAnotherWay) {
     // What * matches is the shell's to decide, and this variable changes it for every later command.
     repo.run("bash_execute", {{"command", "export GLOBIGNORE=x"}});
     EXPECT_TRUE(shell->needsConfirm({{"command", "cat calc.py"}}));
+    // The loader's settings: one of them writes a file for every program that starts.
+    repo.run("bash_execute", {{"command", "unset GLOBIGNORE"}});
+    EXPECT_FALSE(shell->needsConfirm({{"command", "cat calc.py"}}));
+    repo.run("bash_execute", {{"command", "export LD_DEBUG_OUTPUT=dbg"}});
+    EXPECT_TRUE(shell->needsConfirm({{"command", "cat calc.py"}}));
 }
 
 TEST(GaiacodeChecks, TheApprovalCardNamesTheRunnerTheProjectChose) {

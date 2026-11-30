@@ -307,6 +307,7 @@ TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
     std::string parent = ProcessRunner::run("git rev-list -n 1 --skip=1 HEAD", 30000).stdout_output;
     while (!parent.empty() && (parent.back() == '\n' || parent.back() == '\r')) parent.pop_back();
     const json byNewName = GitTools::gitDiff().callback({{"ref", parent}, {"path", "conf/settings.txt"}});
+    const json wholeRange = GitTools::gitDiff().callback({{"ref", parent}});
     fs::current_path(before);
     std::error_code ec;
     for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
@@ -328,9 +329,12 @@ TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
     EXPECT_EQ(blob.size(), 40u) << blob;
     EXPECT_TRUE(byId.contains("error")) << byId.dump();
     EXPECT_TRUE(byIds.contains("error")) << byIds.dump();
-    ASSERT_TRUE(byNewName.contains("diff")) << byNewName.dump();
-    EXPECT_EQ(byNewName["diff"].get<std::string>().find("A=1"), std::string::npos) << byNewName.dump();
-    EXPECT_NE(byNewName["diff"].get<std::string>().find("not shown"), std::string::npos) << byNewName.dump();
+    ASSERT_TRUE(byNewName.contains("error")) << byNewName.dump();
+    EXPECT_NE(byNewName["error"].get<std::string>().find("without path"), std::string::npos) << byNewName.dump();
+    ASSERT_TRUE(wholeRange.contains("diff")) << wholeRange.dump();
+    EXPECT_EQ(wholeRange["diff"].get<std::string>().find("A=1"), std::string::npos) << wholeRange.dump();
+    EXPECT_NE(wholeRange["diff"].get<std::string>().find("not shown"), std::string::npos) << wholeRange.dump();
+    EXPECT_NE(wholeRange["diff"].get<std::string>().find("+two"), std::string::npos) << wholeRange.dump();
     EXPECT_FALSE(byRange.contains("error")) << "a range of commits is still a ref: " << byRange.dump();
     ASSERT_TRUE(renamed.contains("content")) << renamed.dump();
     EXPECT_EQ(renamed["content"].get<std::string>().find("first-value"), std::string::npos) << renamed.dump();

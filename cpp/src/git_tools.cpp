@@ -19,7 +19,7 @@ constexpr std::size_t kMaxOutputBytes = 32u * 1024u;
 
 /// Run `git <command>` via ProcessRunner, capturing stdout+stderr. `failure`
 /// receives why git did not succeed, or "" when it exited 0.
-std::string runGit(const std::string& command, std::string& failure) {
+std::string runGit(const std::string& command, std::string& failure, std::size_t maxOutputBytes = kMaxOutputBytes) {
 #ifdef _WIN32
     // By full path: cmd.exe would run a git.bat or git.exe in the repository before the real one.
     const std::string gitPath = gaia::findProgramOnPath("git");
@@ -48,11 +48,11 @@ std::string runGit(const std::string& command, std::string& failure) {
         if (command.compare(0, n, sub) == 0 && (command.size() == n || command[n] == ' ')) {
             // Plain text with git's own a/ and b/ in front of each name, whatever the config says:
             // the part of a patch for a key file is found by its header.
-            // Renames are followed whatever the config says, so a renamed key file keeps its old name
+            // Names are given from the top of the repository and renames are followed whatever the config says, so a renamed key file keeps its old name
             // in the header. A commit is printed in git's own layout: a configured one can ask for a
             // signature check, which starts a program.
             guarded = git + kGuards + sub +
-                      " --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ -M" +
+                      " --no-ext-diff --no-textconv --no-color --no-relative --src-prefix=a/ --dst-prefix=b/ -M" +
                       (std::strcmp(sub, "diff") == 0 ? "" : " --pretty=medium") + command.substr(n) + close;
         }
     }
@@ -61,7 +61,7 @@ std::string runGit(const std::string& command, std::string& failure) {
         /*timeoutMs=*/30000,
         /*cwd=*/"",
         /*env=*/{},
-        /*maxOutputBytes=*/kMaxOutputBytes
+        /*maxOutputBytes=*/maxOutputBytes
     );
     // Merge stderr into stdout for backwards compatibility
     if (!result.stderr_output.empty()) {
@@ -92,7 +92,7 @@ std::string truncateOutput(const std::string& output) {
 
 /// A patch with the part for each key or .env file replaced by one line: the change to such a
 /// file is its contents, which file_read refuses to show.
-std::string hideCredentialFileHunks(const std::string& patch, const std::vector<std::string>& renamedKeyFiles = {}) {
+std::string hideCredentialFileHunks(const std::string& patch) {
     std::string out;
     bool hidden = false;
     std::istringstream lines(patch);
@@ -106,16 +106,6 @@ std::string hideCredentialFileHunks(const std::string& patch, const std::vector<
                 while (!word.empty() && (word.back() == '\r' || word.back() == '"')) word.pop_back();
                 const std::string last = word.substr(word.find_last_of('/') + 1);
                 if (gaia::isCredentialFileName(last)) name = last;
-            }
-            // A key file renamed to a plain name, when the diff was limited to the new name alone.
-            std::string header = line;
-            while (!header.empty() && (header.back() == '\r' || header.back() == '"')) header.pop_back();
-            for (const std::string& renamed : renamedKeyFiles) {
-                const std::string tail = "b/" + renamed;
-                if (header.size() >= tail.size() &&
-                    header.compare(header.size() - tail.size(), tail.size(), tail) == 0) {
-                    name = renamed;
-                }
             }
             hidden = !name.empty();
             out += line + "\n";
@@ -289,24 +279,39 @@ json GitTools::doGitDiff(const json& args) {
     if (!failure.empty()) {
         return json{{"error", failure}};
     }
-    // Limited to a path, git no longer sees the old name of a file renamed into it: ask without the path.
-    std::vector<std::string> renamedKeyFiles;
+    // Limited to a path, git no longer reports the old name of a file renamed into it, and the old
+    // name is what tells a key file's part of the patch apart. So a diff limited to a path is not
+    // given over changes that rename one: the whole diff still is, with that part left out.
     if (args.contains("path") && args["path"].is_string()) {
-        std::string names = "diff --name-status";
+        constexpr std::size_t kNamesLimit = 8u * 1024u * 1024u;
+        std::string names = "diff --name-status -z";
         if (staged) names += " --staged";
         if (args.contains("ref") && args["ref"].is_string()) names += " " + args["ref"].get<std::string>();
-        std::istringstream lines(runGit(names, failure));
+        const std::string listed = runGit(names, failure, kNamesLimit);
         if (!failure.empty()) {
             return json{{"error", failure}};
         }
-        for (std::string line; std::getline(lines, line);) {
-            // "R100<tab>old<tab>new"
-            const size_t first = line.find('\t'), second = line.find('\t', first + 1);
-            if (line.empty() || line[0] != 'R' || second == std::string::npos) continue;
-            std::string renamed = line.substr(second + 1);
-            while (!renamed.empty() && (renamed.back() == '\r' || renamed.back() == '"')) renamed.pop_back();
-            const std::string old = line.substr(first + 1, second - first - 1);
-            if (isCredentialFileName(old.substr(old.find_last_of("/\"") + 1))) renamedKeyFiles.push_back(renamed);
+        // "R100\0old\0new\0M\0name\0": a rename or copy carries two names, anything else one.
+        bool renamesKeyFile = listed.size() >= kNamesLimit;  // too long to read whole: can't tell
+        for (std::size_t at = 0; at < listed.size() && !renamesKeyFile;) {
+            const std::size_t statusEnd = listed.find('\0', at);
+            if (statusEnd == std::string::npos) break;
+            const bool moved = listed[at] == 'R' || listed[at] == 'C';
+            const std::size_t oldEnd = listed.find('\0', statusEnd + 1);
+            if (oldEnd == std::string::npos) break;
+            const std::string old = listed.substr(statusEnd + 1, oldEnd - statusEnd - 1);
+            if (moved && isCredentialFileName(old.substr(old.find_last_of('/') + 1))) renamesKeyFile = true;
+            at = oldEnd + 1;
+            if (moved) {
+                const std::size_t newEnd = listed.find('\0', at);
+                if (newEnd == std::string::npos) break;
+                at = newEnd + 1;
+            }
+        }
+        if (renamesKeyFile) {
+            return json{{"error", "These changes rename a file that holds credentials, keys or secrets, and a diff "
+                                  "limited to a path can't tell its part apart. Call git_diff without path: that "
+                                  "part is left out there."}};
         }
     }
 
@@ -334,8 +339,7 @@ json GitTools::doGitDiff(const json& args) {
         filesChanged = (totalLines > 1) ? totalLines - 1 : totalLines;
     }
 
-    return json{{"diff", truncateOutput(hideCredentialFileHunks(diffOutput, renamedKeyFiles))},
-                {"files_changed", filesChanged}};
+    return json{{"diff", truncateOutput(hideCredentialFileHunks(diffOutput))}, {"files_changed", filesChanged}};
 }
 
 // ---------------------------------------------------------------------------
