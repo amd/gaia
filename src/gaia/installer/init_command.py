@@ -4511,7 +4511,7 @@ def retest_model(
     )
     return (
         passed,
-        None if error is None else str(error),
+        error if error is None or isinstance(error, str) else str(error),
         None if passed else kind_of_test_failure(error),
     )
 

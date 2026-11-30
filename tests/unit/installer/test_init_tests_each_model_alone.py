@@ -314,6 +314,9 @@ def test_retest_model_reads_active_chats_from_run_manager(monkeypatch):
 
     passed, error, kind = init_command.retest_model(server.client, EMBED)
     assert passed is False
+    assert isinstance(error, init_command.MemoryInUseShortfall)
+    assert error.models == (CHAT,)
+    assert error.chats == ("Design Review",)
     assert kind == "memory_in_use"
     assert CHAT in error
     assert "Design Review" in error
