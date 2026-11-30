@@ -100,7 +100,7 @@
 /* A narrow row gives way in this order before the run mode is cut: the Research
    label, the folder's name (its icon stays), the day's spend, then the chat's
    spend, then the context bar (its % stays). The Fast and light chip's label fades
-   first of all, then goes, then the chip; Settings › Agent & model still says it. */
+   first of all, then goes; the feather icon and its title stay to name the agent. */
 @container composer-row (max-width: 640px) {
     .composer-row .folder-chip { flex-shrink: 0; }
     .folder-chip .composer-chip-label { display: none; }
@@ -110,10 +110,6 @@
     .spend-meter-today { display: none; }
     .composer-chip-agent .composer-chip-label { display: none; }
     .composer-chip.composer-chip-agent { min-width: 0; }
-}
-
-@container composer-row (max-width: 480px) {
-    .composer-chip.composer-chip-agent { display: none; }
 }
 
 @container composer-row (max-width: 580px) {
@@ -228,7 +224,7 @@
 .composer-attachments {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
+    align-items: center;
     gap: 6px;
     list-style: none;
 }

@@ -177,6 +177,13 @@ class TestDeriveNarration:
         assert len(narration) < 150
         assert narration.endswith("…")
 
+    def test_long_file_path_keeps_its_file_name(self):
+        path = "/private/var/folders/56/abcdefghijklmnopqrstuvwxyz0000gn/T/gaia-bug-hunt/2026-11-29/work/notes.txt"
+        narration = derive_narration("read_file", {"file_path": path})
+        assert narration.startswith("Reading file: …")
+        assert narration.endswith("/work/notes.txt")
+        assert len(narration) < 150
+
     # -- the fallback: a tool nobody taught this module ---------------------
 
     def test_unknown_tool_with_known_verb_still_reads_as_an_action(self):

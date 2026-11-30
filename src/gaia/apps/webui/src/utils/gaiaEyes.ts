@@ -42,6 +42,7 @@ function prose(answer: string): string {
         .replace(/```[\s\S]*?(```|$)/g, '')
         .replace(/`[^`\n]*`/g, '')
         .replace(/\bhttps?:\/\/\S+/g, '')
+        .replace(/(?<![\w.-])(?:www\.|[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:\/|(?=[?#]\S)))(?:\S*[^\s?!.,;:)\]"'”’])?/gi, '')
         .replace(/^\s{0,3}#{1,6}\s.*$/gm, '')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
@@ -188,16 +189,26 @@ const REPLY_PHRASES: ReadonlyArray<[EyesMood, readonly string[]]> = [
 const REPLY_OPENING_CHARS = 280;
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// Whole phrases in any script: `\b` only knows ASCII letters.
+// Whole phrases in any script (`\b` only knows ASCII letters), never part of a file name like error.log.
 const REPLY_RULES: ReadonlyArray<[EyesMood, RegExp]> = REPLY_PHRASES.map(([mood, phrases]) => [
     mood,
-    new RegExp(`(?<![\\p{L}\\p{N}_])(?:${phrases.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}_])`, 'iu'),
+    new RegExp(
+        `(?<![\\p{L}\\p{N}_]|[\\p{L}\\p{N}_][./\\\\])(?:${phrases.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}_]|[./\\\\][\\p{L}\\p{N}_])`,
+        'iu',
+    ),
 ]);
+/** Words she quotes or a problem she has solved: not how she feels about the reply. */
+const NOT_HER_MOOD = [
+    /"[^"\n]*"|“[^”\n]*”|«[^»\n]*»/g,
+    /^\s{0,3}>.*$/gm,
+    /(?<!(?:\bnot|n't|\bnever)\s+(?:\w+\s+)?)\b(fixed|resolved|solved|corrected|cleared|handled)\s+(?:(?:the|that|this|those|these|your|an?|all)\s+)?(?:[\w-]+\s+){0,2}?(errors?|failures?)\b/gi,
+];
 
 /** GAIA's reaction to her finished reply: an apology or error, a greeting or thanks, a question back; else null. */
 export function replyMood(answer: string): EyesMood | null {
     // A code block cut off by the slice reads as code to the end, so it is still skipped.
-    const opening = prose(answer.slice(0, 4 * REPLY_OPENING_CHARS)).slice(0, REPLY_OPENING_CHARS).replace(/’/g, "'");
+    let opening = prose(answer.slice(0, 4 * REPLY_OPENING_CHARS)).slice(0, REPLY_OPENING_CHARS).replace(/’/g, "'");
+    for (const pattern of NOT_HER_MOOD) opening = opening.replace(pattern, '');
     for (const [mood, pattern] of REPLY_RULES) {
         if (pattern.test(opening)) return mood;
     }

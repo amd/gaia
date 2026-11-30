@@ -879,8 +879,7 @@ textarea:focus-visible {
     -webkit-app-region: drag;
 }
 :root[data-titlebar] :is(button, a, input, textarea, select, label, summary,
-    [role="button"], [role="tab"], [role="menu"], [role="dialog"], [contenteditable="true"],
-    .settings-overlay) {
+    [role="button"], [role="tab"], [role="menu"], [role="dialog"], [contenteditable="true"]) {
     -webkit-app-region: no-drag;
 }
 /* A Latin name in a right-to-left UI: dir="auto" makes it truncate at its end,
@@ -918,6 +917,19 @@ textarea:focus-visible {
 /* macOS: the traffic lights sit at the top left, over the sidebar's first row. */
 :root[data-titlebar="mac"] .sb-top {
     padding-left: 84px;
+}
+/* Open, left to right: the window buttons get the first row to themselves,
+   with the sidebar button at its far end, level with them. GAIA's mark and
+   name sit on a row of their own below, not squeezed in beside the buttons. */
+:root[data-titlebar="mac"]:not([dir="rtl"]) .sb:not(.is-collapsed) .sb-top {
+    position: relative;
+    padding-top: var(--titlebar-h);
+    padding-left: 14px;
+}
+:root[data-titlebar="mac"]:not([dir="rtl"]) .sb:not(.is-collapsed) .sb-top .sb-icon-btn {
+    position: absolute;
+    top: 6px;
+    right: 10px;
 }
 /* The collapsed rail widens to hold the traffic lights, with the same 16px
    margin on each side, and its top row moves below them. */
