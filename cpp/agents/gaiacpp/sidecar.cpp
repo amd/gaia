@@ -66,7 +66,7 @@ constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't re
 // so its answer time leaves out the time spent waiting on the user, as Full-featured's does.
 json turnRecord(const json& telemetry) {
     std::map<int, json> steps;
-    auto stepStats = [&steps](int step) -> json& {
+    auto stepStatsOf = [&steps](int step) -> json& {
         json& s = steps[step];
         if (s.is_null()) s = {{"type", "stats"}, {"tools", json::array()}};
         return s;
@@ -74,23 +74,42 @@ json turnRecord(const json& telemetry) {
     double llmSeconds = 0.0;
     double toolSeconds = 0.0;
     size_t llmCalls = 0;
+    std::map<int, double> decodeTokens, decodeSeconds;  // per step, for its output rate
     for (const auto& call : telemetry.value("llm_calls", json::array())) {
-        llmSeconds += call.value("wall_s", 0.0);
+        const int step = call.value("step", 0);
+        const double wall = call.value("wall_s", 0.0);
+        llmSeconds += wall;
         ++llmCalls;
         const long in = call.value("input_tokens", 0L), out = call.value("output_tokens", 0L);
         if (in <= 0 && out <= 0) continue;  // a call that reported no usage stays unmeasured
-        json& stats = stepStats(call.value("step", 0))["performance_stats"];
+        json& stepStats = stepStatsOf(step);
+        stepStats["llm_calls"] = stepStats.value("llm_calls", 0) + 1;
+        json& stats = stepStats["performance_stats"];
         if (stats.is_null()) stats = json::object();
         stats["prompt_tokens"] = stats.value("prompt_tokens", 0L) + in;
         stats["completion_tokens"] = stats.value("completion_tokens", 0L) + out;
         stats["cached_tokens"] = stats.value("cached_tokens", 0L) + call.value("cached_tokens", 0L);
+        // As Full-featured does: the step's first-word time is its first call's, and the output
+        // rate counts the tokens after the first over the time after it (a call with no first-word
+        // mark counts all its tokens over its whole wall time).
+        const bool timed = call.contains("ttft_s");
+        if (timed && !stepStats.contains("ttft_seconds")) stepStats["ttft_seconds"] = call["ttft_s"];
+        const double decode = timed ? wall - call["ttft_s"].get<double>() : wall;
+        const double tokens = timed ? static_cast<double>(out) - 1 : static_cast<double>(out);
+        if (decode > 0 && tokens > 0) {
+            decodeTokens[step] += tokens;
+            decodeSeconds[step] += decode;
+        }
+    }
+    for (const auto& [step, seconds] : decodeSeconds) {
+        stepStatsOf(step)["output_tok_per_s"] = std::round(decodeTokens[step] / seconds * 100) / 100;
     }
     for (const auto& call : telemetry.value("tool_calls", json::array())) {
         const double seconds = call.value("wall_s", 0.0);
         toolSeconds += seconds;
         json tool = {{"name", call.value("name", "")}, {"seconds", seconds}};
         if (call.value("wait_s", 0.0) > 0) tool["approval_wait_seconds"] = call["wait_s"];
-        stepStats(call.value("step", 0))["tools"].push_back(std::move(tool));
+        stepStatsOf(call.value("step", 0))["tools"].push_back(std::move(tool));
     }
     json conversation = json::array();
     for (auto& [step, stats] : steps) conversation.push_back({{"role", "system"}, {"content", std::move(stats)}});
