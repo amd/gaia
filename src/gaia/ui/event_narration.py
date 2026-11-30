@@ -219,7 +219,6 @@ _NARRATION_OVERRIDES = {
     "sign_in_cli": "Signing in to a tool",
     "skill_status": "Checking skills",
     "sleep": "Waiting",
-    "app_help": "Checking the app guide",
     "take_screenshot": "Taking a screenshot",
     "text_to_speech": "Reading aloud",
     "unload_skill": "Putting away skill",
