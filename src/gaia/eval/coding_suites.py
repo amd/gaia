@@ -104,6 +104,12 @@ def run_environment(
     if base_url:
         env["KW_LOCAL_BASE_URL"] = base_url
     env.setdefault("KW_GAIA_PYTHON", gaia_python or sys.executable)
+    # The agent's own `python` must be the one with GAIA's requirements, or the
+    # tests it runs on a GAIA task fail on imports the grader's run would pass.
+    python_dir = str(Path(env["KW_GAIA_PYTHON"]).expanduser().resolve().parent)
+    path = env.get("PATH", "")
+    if python_dir not in path.split(os.pathsep):
+        env["PATH"] = python_dir + (os.pathsep + path if path else "")
     if (CHECKOUT / ".git").exists():
         env.setdefault("KW_CODING_URL_AMD_GAIA", str(CHECKOUT))
     return env

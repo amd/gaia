@@ -5,6 +5,7 @@ and environment, and passes on its report. No model and no network: the
 "checkout" here is a stand-in whose two tools print what the real ones print."""
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -104,6 +105,8 @@ def test_the_environment_points_the_runner_at_gaiacode_and_this_checkout():
         and env["KW_LOCAL_BASE_URL"] == "http://h/v1"
     )
     assert env["KW_GAIA_PYTHON"] == sys.executable and env["PYTHONUTF8"] == "1"
+    # The agent's `python` is the one with GAIA's requirements: its folder leads PATH.
+    assert env["PATH"].split(os.pathsep) == [str(Path(sys.executable).parent), "p"]
     assert Path(env["KW_CODING_URL_AMD_GAIA"]) == suites.CHECKOUT
     kept = suites.run_environment(
         {"KW_GAIA_PYTHON": "/mine", "KW_CODING_URL_AMD_GAIA": "/clone"}

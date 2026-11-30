@@ -826,7 +826,7 @@ gaia eval coding --suite coding --agent claude-code --model sonnet
 - **Two suites.** `coding-smoke` is a fixed subset short enough to run after a change to an agent. `coding` is every task: run it before a release and when comparing agents.
 - **What you get.** `results.json` and a one-file `report.html` in `--out`: tasks resolved by kind, language and difficulty; the times the agent ended its reply with `STATUS: DONE` on work whose tests fail; steps, tokens and time. Every figure is the ai-pc-evals grader's. Nothing here scores anything.
 - **Agents.** `gaiacode` (the default), `gaia` (the Python agent) and `claude-code` (the baseline). gaiacode names its model: the default is `fireworks.deepseek-v4p1-flash`, the model its headless runs are made with; pass `--model` for a local one.
-- **The GAIA tasks** (`--tag src:gaia`) check out GAIA at an old commit and run that commit's tests, so they need a Python with GAIA's development requirements. This command names the Python it runs under (`KW_GAIA_PYTHON`) and this checkout as the place to fetch GAIA's commits from (`KW_CODING_URL_AMD_GAIA`), unless you have set them.
+- **The GAIA tasks** (`--tag src:gaia`) check out GAIA at an old commit and run that commit's tests, so they need a Python with GAIA's development requirements. This command names the Python it runs under (`KW_GAIA_PYTHON`) and this checkout as the place to fetch GAIA's commits from (`KW_CODING_URL_AMD_GAIA`), unless you have set them. It also puts that Python's folder first on `PATH`, so the `python` the agent runs has the same requirements as the one that grades it.
 - **One eval at a time.** The command takes the machine-wide eval lock, like every `gaia eval` that uses a model.
 
 | Setting | What it is |
