@@ -221,7 +221,7 @@ TEST(GaiacodeChecks, ARunStoppedAtItsDeadlineSaysSoAndWhatToRunInstead) {
     const fs::path dir = freshDir("gaiacode-run-checks-deadline");
     writeFile(dir / "pytest", "#!/bin/sh\nsleep 30\necho '3 passed in 0.01s'\n");
     fs::permissions(dir / "pytest", fs::perms::owner_all, fs::perm_options::add);
-    auto session = std::make_shared<ShellSession>(dir.u8string());
+    auto session = std::make_shared<ShellSession>(dir.u8string(), BashTools::detectShell());
 
     const json out = runChecksTool(session, nullptr).callback({{"command", "./pytest | tail -5"}, {"timeout_ms", 1000}});
     EXPECT_TRUE(out.value("timed_out", false)) << out.dump();
@@ -803,7 +803,7 @@ TEST(GaiacodeChecks, ARunNamesTheProgramItsCommandWas) {
     const fs::path dir = freshDir("gaiacode-run-checks-program");
     writeFile(dir / "bin" / "python3", "#!/bin/sh\necho '2 passed in 0.01s'\n");
     fs::permissions(dir / "bin" / "python3", fs::perms::owner_all, fs::perm_options::add);
-    auto session = std::make_shared<ShellSession>(dir.u8string());
+    auto session = std::make_shared<ShellSession>(dir.u8string(), BashTools::detectShell());
     session->run("export PATH=\"$PWD/bin:$PATH\"", 10000);
     const ToolInfo tool = runChecksTool(session, nullptr);
 
