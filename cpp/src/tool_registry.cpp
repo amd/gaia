@@ -15,6 +15,19 @@ void ToolRegistry::registerTool(ToolInfo info) {
     if (tools_.count(info.name)) {
         throw std::runtime_error("Tool already registered: " + info.name);
     }
+    if (!info.draftArgument.empty()) {
+        const bool isText = std::any_of(info.parameters.begin(), info.parameters.end(), [&](const ToolParameter& p) {
+            return p.name == info.draftArgument && p.type == ToolParamType::STRING;
+        });
+        if (!isText) {
+            throw std::runtime_error("Tool '" + info.name + "' sets draftArgument '" + info.draftArgument +
+                                     "', which is not one of its string parameters. Name a string parameter "
+                                     "or leave draftArgument empty.");
+        }
+    } else if (info.draftTarget) {
+        throw std::runtime_error("Tool '" + info.name + "' sets draftTarget without draftArgument: the target "
+                                 "names the file a draft is for. Set draftArgument too.");
+    }
     std::string name = info.name;
     tools_.emplace(std::move(name), std::move(info));
 }
@@ -249,10 +262,10 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
     // 3. CONFIRM check
     if (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs))) {
-        // Fast path: already permanently allowed
+        // Fast path: already permanently allowed (only when the tool permits standing grants)
         const std::string grantKey =
             tool->grantScope ? resolvedName + ":" + tool->grantScope(effectiveArgs) : resolvedName;
-        if (allowedStore_ && allowedStore_->isAlwaysAllowed(grantKey)) {
+        if (tool->allowAlways && allowedStore_ && allowedStore_->isAlwaysAllowed(grantKey)) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -267,7 +280,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 noteApproved(resolvedName, effectiveArgs);
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
-                if (allowedStore_) {
+                if (tool->allowAlways && allowedStore_) {
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {

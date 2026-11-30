@@ -7,6 +7,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "gaia/tool_draft.h"
 
 #include <algorithm>
 #include <cctype>
@@ -267,9 +268,10 @@ Agent::Agent(const AgentConfig& config)
 
     // Auto-install terminal confirm callback for interactive agents
     if (!config_.silentMode) {
-        tools_.setConfirmCallback([this, ask = makeStdinConfirmCallback()](const std::string& tool, const json& args) {
+        tools_.setConfirmCallback([this](const std::string& tool, const json& /*args*/) {
             releaseNpu();
-            return ask(tool, args);
+            const ToolInfo* info = tools_.findTool(tool);
+            return promptStdinConfirm(tool, !info || info->allowAlways);
         });
     }
 
@@ -646,6 +648,15 @@ std::string raiseLimit(const AgentConfig& cfg) {
                : cfg.replyLimitRemedy;
 }
 
+std::string reasoningOnlyHint(const AgentConfig& cfg) {
+    return "the model put its whole reply in its reasoning and left the answer empty. This model "
+           "likely needs native tool calls: " +
+           (cfg.nativeToolsRemedy.empty()
+                ? std::string("run gaiacpp again with --native-tools always (or set "
+                              "AgentConfig::nativeToolCalls to Always). See https://amd-gaia.ai/docs/cpp/gaia-agent")
+                : cfg.nativeToolsRemedy);
+}
+
 /// A stream that failed after part of the reply was shown. Sending the request
 /// again would show that text twice, so it is never retried.
 struct PartialStreamError : std::runtime_error {
@@ -729,7 +740,8 @@ StreamSummary summarizeStream(const std::string& raw) {
         if (delta == choice.end() || !delta->is_object()) continue;
         for (const char* key : {"reasoning_content", "reasoning"}) {
             const auto text = delta->find(key);
-            if (text != delta->end() && text->is_string() && !text->get_ref<const std::string&>().empty()) {
+            if (text != delta->end() && text->is_string() &&
+                text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
                 summary.reasoned = true;
             }
         }
@@ -874,9 +886,24 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             nextReport = now + std::chrono::seconds(2);
             console_->printReasoningProgress(reasonedWords);
         });
+        // A file being written shows as it grows rather than only once it is saved.
+        ToolDraftReporter drafts(
+            [this](const std::string& name) {
+                const ToolInfo* tool = tools_.findTool(name);
+                return tool ? tool : tools_.findTool(tools_.resolveName(name));
+            },
+            [this](const std::string& tool, const ToolCallDraft& draft) {
+                console_->printToolDraft(tool, draft.text, draft.target);
+            });
+        if (nativeTools) {
+            lemonade_.setToolCallCallback([&drafts](const ToolCall& call) { drafts.onToolCall(call); });
+        }
         struct ClearReasoning {
             LemonadeClient& client;
-            ~ClearReasoning() { client.setReasoningCallback({}); }
+            ~ClearReasoning() {
+                client.setReasoningCallback({});
+                client.setToolCallCallback({});
+            }
         } clearReasoning{lemonade_};
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
@@ -960,6 +987,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 (summary.reasoned ? " (its reasoning used the whole limit)" : "") + ". " + raiseLimit(cfg) +
                 " or ask for a shorter answer.");
         }
+        if (summary.reasoned && !cfg.useNativeToolCalls()) {
+            throw UnreadableLlmReply("Empty reply: " + reasoningOnlyHint(cfg));
+        }
         throw UnreadableLlmReply(summary.reasoned ? "The model sent reasoning but no answer"
                                                   : "Streaming response contained no tokens");
     }
@@ -1001,15 +1031,23 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 return {text, extractUsage(responseJson),
                         parseToolCallsArray(message["tool_calls"]), finish};
             }
+            bool reasoned = false;
+            for (const char* key : {"reasoning_content", "reasoning"}) {
+                const auto text = message.find(key);
+                if (text != message.end() && text->is_string() &&
+                    text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
+                    reasoned = true;
+                }
+            }
             if (message.contains("content") && message["content"].is_string()) {
                 return {message["content"].get<std::string>(), extractUsage(responseJson), {},
-                        finish};
+                        finish, reasoned};
             }
             // No text and no calls (a cut-off reasoning block, or a reply that
             // announces tool calls and carries none): an empty reply, which the
             // loop asks about once before stopping.
             if (!message.contains("content") || message["content"].is_null()) {
-                return {std::string(), extractUsage(responseJson), {}, finish};
+                return {std::string(), extractUsage(responseJson), {}, finish, reasoned};
             }
         }
     }
@@ -2028,40 +2066,48 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
     if (auto known = knownToolCalling(cfg.modelId)) return *known;
     const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
     if (auto it = serverToolCalling_.find(key); it != serverToolCalling_.end()) return it->second;
-    bool labelled = false;
     const auto toolCalling = [](const json& model) {
         const auto labels = model.find("labels");
         return labels != model.end() && labels->is_array() &&
                std::find(labels->begin(), labels->end(), "tool-calling") != labels->end();
     };
+    std::optional<bool> answer;
     // One model's entry first: the server builds the whole catalog one request at a time,
     // which many agents starting together would queue on.
     try {
         const json model = lemonade_.getModelDetails(cfg.modelId);
-        if (model.is_object() && model.value("id", "") == cfg.modelId) {
-            labelled = toolCalling(model);
-            serverToolCalling_[key] = labelled;
-            return labelled;
-        }
+        if (model.is_object() && model.value("id", "") == cfg.modelId) answer = toolCalling(model);
     } catch (const std::exception&) {
         // No such route on this server, or an id it cannot take in a path: the catalog answers instead.
     }
-    try {
-        const json catalog = lemonade_.listModels(true);
-        if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) return false;
-        for (const auto& model : catalog["data"]) {
-            if (!model.is_object() || model.value("id", "") != cfg.modelId) continue;
-            labelled = toolCalling(model);
-            break;
+    if (!answer) {
+        try {
+            const json catalog = lemonade_.listModels(true);
+            if (catalog.is_object() && catalog.contains("data") && catalog["data"].is_array()) {
+                answer = false;
+                for (const auto& model : catalog["data"]) {
+                    if (!model.is_object() || model.value("id", "") != cfg.modelId) continue;
+                    answer = toolCalling(model);
+                    break;
+                }
+            }
+        } catch (const std::exception& e) {
+            if (cfg.debug) std::cerr << "[agent] no model catalog at " << cfg.baseUrl << ": " << e.what() << "\n";
         }
-    } catch (const std::exception& e) {
-        // A server with no catalog says nothing either way: keep the text
-        // protocol every server accepts, and ask again next turn.
-        if (cfg.debug) std::cerr << "[agent] no model catalog at " << cfg.baseUrl << ": " << e.what() << "\n";
-        return false;
     }
-    serverToolCalling_[key] = labelled;
-    return labelled;
+    // A bare llama.cpp server labels nothing, but its chat template says whether it takes tools.
+    if (!answer.value_or(false)) {
+        try {
+            if (auto fromTemplate = propsToolCalling(lemonade_.serverProps())) answer = fromTemplate;
+        } catch (const std::exception& e) {
+            if (cfg.debug) std::cerr << "[agent] no /props at " << cfg.baseUrl << ": " << e.what() << "\n";
+        }
+    }
+    // A server that says nothing either way keeps the text protocol every server accepts,
+    // and is asked again next turn.
+    if (!answer) return false;
+    serverToolCalling_[key] = *answer;
+    return *answer;
 }
 
 json Agent::processQueryInternal(const std::vector<Message>& userMessages, int maxSteps) {
@@ -2189,13 +2235,20 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         messages.push_back(msg);
     }
 
+    std::vector<Message> turnMessages = userMessages;
+    struct TurnEndGuard {
+        Agent* self;
+        ~TurnEndGuard() { self->onTurnEnd(); }
+    } turnEndGuard{this};
+    prepareTurnMessages(turnMessages);
+
     const size_t turnStart = messages.size();
     // Append caller-supplied user messages verbatim (may contain image parts).
-    for (const auto& m : userMessages) {
+    for (const auto& m : turnMessages) {
         messages.push_back(m);
     }
 
-    const std::string userInput = summarizeUserInput(userMessages);
+    const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
     onTurnStart();
 
@@ -2248,6 +2301,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     };
     bool emptyAtLimit = false;  // an empty reply that had used the whole reply limit
+    bool emptyReasoned = false;  // an empty reply whose text all went to reasoning
     // After a compact model's runaway reply, the next ask is short so another costs a minute,
     // not four. A reasoning model needs its full limit to think, so it keeps it.
     AgentConfig shortCfg = cfg;
@@ -2662,6 +2716,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (response.find_first_not_of(" \t\r\n") == std::string::npos) {
             const bool atLimit = llmResult.finishReason == "length";
             emptyAtLimit = emptyAtLimit || atLimit;
+            emptyReasoned = emptyReasoned || llmResult.reasoned;
             shortNext = atLimit && cfg.compactFeatures();
             if (emptyNudged) {
                 stopReason = "empty";
@@ -2918,7 +2973,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 logLlmCall(stepsTaken, closingStarted, closingResult.usage);
                 std::string text = closingResult.content;
                 const ParsedResponse p = parseLlmResponse(text);
-                if (!cfg.useNativeToolCalls() && p.answer.has_value()) {
+                if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+                    text.clear();  // the parser's stock apology is not the model's answer
+                } else if (!cfg.useNativeToolCalls() && p.answer.has_value()) {
                     text = *p.answer;
                 } else if (p.toolName.has_value() || p.malformedToolCall.has_value()) {
                     text.clear();  // a tool call written as text is not an answer
@@ -2948,6 +3005,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                            std::to_string(lastLimit) +
                                            " tokens without giving an answer. " + raiseLimit(cfg) +
                                            " or pick a model that reasons less."
+                                 : emptyReasoned && !cfg.useNativeToolCalls()
+                                     ? "Task stopped: " + reasoningOnlyHint(cfg)
                                      : std::string("Task stopped: the model returned empty replies."))
                               : "Reached maximum steps limit (" + std::to_string(stepsLimit) + " steps).";
             console_->printWarning(finalAnswer);

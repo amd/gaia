@@ -810,7 +810,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/sessions` | Reopen a past session — see [Reopening a session](#reopening-a-session) |
 | `/sessions all` | The same list with eval and scheduled runs included |
 | `/quit` | Quit, like `Ctrl+C`. `/exit` does the same |
-| `/<skill-name>` | Run an installed skill on the rest of the line, as in Claude Code: `/pdf turn notes.md into a report`. The palette lists your skills after the commands above. See [Skills](/guides/gaia#skills) |
+| `/<skill-name>` | Run an installed skill, as in Claude Code: at the start, on the rest of the line (`/pdf turn notes.md into a report`), or named later in it (`turn notes.md into a report with /pdf`). The palette lists your skills after the commands above. See [Skills](/guides/gaia#skills) |
 
 ### How full the context is
 
@@ -842,8 +842,8 @@ their own — `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/
 needs a peer new enough to serve it (see the [memory guide](/guides/memory#terminal-ui-memory)).
 `/agents` is always available.
 
-On `gaiacpp`, the native agent, `/sessions`, `/context`, `/skills`, `/research`
-and `/image` are not available yet. They drop out of `/help` and the palette
+On `gaiacpp`, the native agent, `/sessions`, `/context`, `/skills` and `/image`
+are not available yet. They drop out of `/help` and the palette
 too, and typing one answers with a line that names the Python agent
 (`/agent gaiapy` switches to it). Every other command works on both programs.
 
@@ -1345,6 +1345,13 @@ the GPU (`gaia config set llamacpp_backend vulkan`, or Settings → Advanced →
 Model server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI
 NPU, chosen by picking that model. It applies the next time the chat model
 loads.
+
+## Asking GAIA about the terminal app
+
+Ask how to do something in the terminal app, such as "how do I switch models?"
+or "how do I reopen a session?", and GAIA looks the answer up in this guide
+before it replies. It names the key or command to use. It can't change a
+setting for you.
 
 ## Next steps
 

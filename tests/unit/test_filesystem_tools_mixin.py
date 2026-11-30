@@ -676,7 +676,8 @@ class TestFindFiles:
             (tmp_path / f"match_{i:03d}.txt").write_text(f"content {i}")
 
         result = self.find(query="match_", scope=str(tmp_path), max_results=5)
-        assert "Found 5" in result
+        # Cut at the cap, it says so instead of reading as a count of 5.
+        assert result.startswith("Found more than 5 result(s); listed are the first 5.")
 
     def test_find_with_fs_index(self, tmp_path):
         """When _fs_index is available, uses index for name search."""
@@ -1349,7 +1350,7 @@ class TestSearchNamesIndirect:
         for i in range(20):
             (tmp_path / f"item_{i:03d}.txt").write_text(f"item {i}")
         result = self.find(query="item_", scope=str(tmp_path), max_results=5)
-        assert "Found 5" in result
+        assert result.startswith("Found more than 5 result(s); listed are the first 5.")
 
     def test_skips_hidden_and_default_excludes(self, tmp_path):
         """Search skips hidden files and default-excluded directories."""

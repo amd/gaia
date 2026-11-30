@@ -3647,9 +3647,10 @@ _EMPTY_MODEL_ANSWER_MSG = (
 )
 
 
-#: Card kinds that record what a tool did rather than answer the user, so a
-#: turn that shows only these and no text still ends as "no answer".
-_NON_ANSWER_RENDERS = frozenset({"diff"})
+#: Card kinds that record what a tool did, or point somewhere, rather than
+#: answer the user, so a turn that shows only these and no text still ends as
+#: "no answer".
+_NON_ANSWER_RENDERS = frozenset({"diff", "app_help"})
 
 _NO_ANSWER_AFTER_TOOLS_MSG = (
     "GAIA ran its tools but didn't write an answer. Send your message again, "

@@ -683,7 +683,7 @@ def with_chat_model(profile: str, model_ids, resolve_chat) -> list:
     if profile == "sd":
         return ids
     if profile == "npu":
-        # The pick replaces the floor model; GAIA reads no images on the NPU.
+        # The pick replaces the floor model; no second model loads beside the NPU.
         chat = resolve_chat().model_id
         ids = [m for m in ids if not _model_ids_match(m, NPU_DEFAULT_MODEL_NAME)]
         return [chat, *(m for m in ids if not _model_ids_match(m, chat))]
@@ -1001,22 +1001,12 @@ def _agent_ready_for_check(agent_id: str) -> bool:
         return False
     from gaia.daemon.sidecars import fetch as sidecar_fetch
     from gaia.daemon.sidecars.errors import IntegrityError
-    from gaia.home import gaia_home
 
     try:
-        if sidecar_fetch.installer_verified_binary(agent_id) is not None:
-            return True
+        return sidecar_fetch.installer_verified_binary(agent_id) is not None
     except IntegrityError as e:
         log.warning("Not counting the installed GAIA agent: %s", e)
         return False
-    # The terminal packages (.deb, .rpm, .pkg, Windows setup) write no install
-    # record yet, and the TUI runs their copy directly. GAIA's bin dir is the
-    # install scripts', which always record theirs.
-    placed = sidecar_fetch.installer_placed_flagship()
-    return (
-        placed is not None
-        and placed.parent.resolve() != (gaia_home() / "bin").resolve()
-    )
 
 
 def _agent_build_missing(agent_id: str) -> Tuple[Optional[str], Optional[str]]:
@@ -3378,12 +3368,46 @@ class InitCommand:
         )
         return success, error
 
+    def _test_alone_when_short(self, test, client, model_id: str) -> tuple:
+        """Run *test*; when the load is refused for memory, unload the models
+        loaded before it and run it once more, so each model is judged alone.
+
+        Only on GAIA's own server: a user's server keeps its models, and a
+        refusal there is reported as it came.
+        """
+        from gaia.llm.lemonade_client import PIN_UNLOAD_SETTLE_DEADLINE_S
+
+        success, error = test(client, model_id)
+        if (
+            success
+            or not isinstance(error, MemoryShortfall)
+            or self._uses_saved_server()
+            or self._lemonade_base_url
+        ):
+            return success, error
+        others = [
+            name
+            for entry in client.health_check().get("all_models_loaded") or []
+            if isinstance(entry, dict)
+            and (name := entry.get("model_name"))
+            and not model_choice.ids_match(name, model_id)
+        ]
+        if not others:
+            return success, error
+        for name in others:
+            client.unload_model(name, ignore_if_not_loaded=True)
+            client._wait_model_state(
+                name, present=False, deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S
+            )
+        return test(client, model_id)
+
     def _test_job(self, model_id: str, chat_id: Optional[str]) -> str:
         roles = model_choice.roles_for(model_id, chat_id)
         return roles[0]
 
     def _vision_test_model(self, client) -> Optional[str]:
-        """The model setup leaves reading images; None on a cloud or NPU chat setup."""
+        """The model setup leaves reading images; None on a cloud chat setup, or on
+        an NPU chat model that reads no images."""
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, runs_on_npu
 
@@ -3391,7 +3415,7 @@ class InitCommand:
             return None
         chat = self._chat_model(client)
         if runs_on_npu(chat):
-            return None
+            return chat if model_choice.reads_images(chat) else None
         chosen = GaiaConfig.load().vision_model
         if chosen:
             return chosen
@@ -3551,7 +3575,12 @@ class InitCommand:
 
                     # Test the model
                     success, error = self._run_test(
-                        job, model_id, self._test_model_inference, client, model_id
+                        job,
+                        model_id,
+                        self._test_alone_when_short,
+                        self._test_model_inference,
+                        client,
+                        model_id,
                     )
                     if success:
                         # Show context only when verification was attempted
@@ -3596,6 +3625,7 @@ class InitCommand:
                     success, error = self._run_test(
                         model_choice.ROLE_VISION,
                         vision,
+                        self._test_alone_when_short,
                         self._test_vision,
                         client,
                         vision,
@@ -4310,7 +4340,9 @@ def retest_model(client, model_id: str, job: Optional[str] = None) -> tuple:
         test = cmd._test_vision
     else:
         test = cmd._test_model_inference
-    passed, error = cmd._within_limit(model_id, test, client, model_id)
+    passed, error = cmd._within_limit(
+        model_id, cmd._test_alone_when_short, test, client, model_id
+    )
     return (
         passed,
         None if error is None else str(error),

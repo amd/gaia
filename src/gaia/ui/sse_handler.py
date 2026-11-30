@@ -36,6 +36,11 @@ from gaia.agents.base.tools import (
 )
 from gaia.agents.base.turn_metrics import turn_log_path
 from gaia.agents.base.verification import EXECUTED_KEY, split_verification_scope
+from gaia.agents.tools.app_help import (
+    APP_HELP_CARD_KIND,
+    APP_HELP_TOOL,
+    app_card_in,
+)
 from gaia.agents.tools.connect_card import (
     CONNECT_CARD_KIND,
     CONNECT_CARD_SUMMARY,
@@ -1241,6 +1246,17 @@ class SSEOutputHandler(OutputHandler):
             event["result_data"] = connect
             event["render"] = CONNECT_CARD_KIND
             event["data"] = connect
+        # Only GAIA's own help tool may put app controls in the chat.
+        elif self._last_tool_name == APP_HELP_TOOL and (app_card := app_card_in(data)):
+            app_card = {
+                **app_card,
+                "success": success,
+                "status": "ok" if success else "error",
+                "display_message": event.get("summary") or "",
+            }
+            event["result_data"] = app_card
+            event["render"] = APP_HELP_CARD_KIND
+            event["data"] = app_card
         # The render-map card (if any) is authoritative for a registered tool —
         # set last so it always wins over the generic result_data shapes above.
         elif render_card is not None:
@@ -1360,8 +1376,11 @@ class SSEOutputHandler(OutputHandler):
             }
         )
 
-    def report_draft(self, tool: str, text: str):
-        self._emit({"type": "draft", "tool": tool, "text": text})
+    def report_draft(self, tool: str, text: str, target: str = ""):
+        event = {"type": "draft", "tool": tool, "text": text}
+        if target:
+            event["target"] = target
+        self._emit(event)
 
     # === Structured-render map (#2109) ===
 
