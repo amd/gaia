@@ -22,21 +22,15 @@ const row = (step: AgentStep) => stripIsolates(
 afterEach(() => act(() => useChatStore.getState().setLocale('en')));
 
 describe('a web page step', () => {
-    it('reads in Arabic, in the past tense once it finished', () => {
+    it('reads in Arabic, the address kept as sent', () => {
         act(() => useChatStore.getState().setLocale('ar'));
         const text = row(page());
-        expect(text).toContain('قرأ صفحة ويب');
+        expect(text).toContain('قراءة صفحة ويب');
         expect(text).toContain('example.com');
         expect(text).not.toMatch(/Fetching/);
     });
 
-    it('reads in Arabic in the present tense while it runs', () => {
-        act(() => useChatStore.getState().setLocale('ar'));
-        expect(row(page({ active: true, success: undefined, result: undefined }))).toContain('قراءة صفحة ويب');
-    });
-
-    it('says "Read web page" in English once it finished, "Reading web page" while it runs', () => {
-        expect(row(page())).toBe('Read web page: example.com');
-        expect(row(page({ active: true, success: undefined, result: undefined }))).toBe('Reading web page: example.com');
+    it('says "Reading web page" in English', () => {
+        expect(row(page())).toBe('Reading web page: example.com');
     });
 });

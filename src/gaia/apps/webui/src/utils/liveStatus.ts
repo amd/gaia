@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { enMessages } from '../i18n/locales/en';
-import { isMessageKey, ref, type MessageKey, type Param } from '../i18n/registry';
+import { ref, type MessageKey, type Param } from '../i18n/registry';
 import type { Translate } from '../i18n/useT';
 import { placeInLine } from './chatAlerts';
 
@@ -31,17 +31,12 @@ function narrationParam(narration: string): Param {
 }
 
 /** A tool row's narration in the chosen language, its detail kept once and as sent. */
-export function localizeNarration(t: Translate, narration: string, finished = false): string {
-    // A call that has run reads "Read web page", not "Reading web page".
-    const say = (key: MessageKey): MessageKey => {
-        const done = key.replace(/\.active$/, '.done');
-        return finished && isMessageKey(done) ? done : key;
-    };
+export function localizeNarration(t: Translate, narration: string): string {
     const whole = toolAction(narration);
-    if (whole) return t(say(whole));
+    if (whole) return t(whole);
     const m = /^(.+?): (.+)$/s.exec(narration);
     const key = m ? toolAction(m[1]) : undefined;
-    return m && key ? t.bare('live.toolAction', { action: t(say(key)), detail: m[2] }) : narration;
+    return m && key ? t.bare('live.toolAction', { action: t(key), detail: m[2] }) : narration;
 }
 
 /** Live status lines the backend and ChatView write in English, matched whole. */
