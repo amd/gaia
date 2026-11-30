@@ -39,6 +39,32 @@ GAIA; finished work is no longer reported as untested, unsaved or unsourced; a
 conversation can't read another's documents; and the agent can turn a document
 into audio and drive the GAIA desktop browser pane.
 
+- **Developer mode is a saved switch, runs on DeepSeek only, and can start a
+  fix.** It is on with `developer_mode: true` in `~/.gaia/config.json` (the
+  switch in both apps) as well as `--developer-mode`; `GAIA_DEVELOPER_MODE`
+  (`1` or `0`) overrides the saved value. The engineering skill and tools load
+  only on `fireworks.deepseek-v4p1-flash` or `fireworks.deepseek-v4-pro-0813`,
+  and each tool refuses after a switch to another model. Two tools are new:
+  `start_gaia_fix` runs a coding agent in a git worktree of GAIA's source after
+  the user approves, and `gaia_fix_status` reports its result.
+- **The coder and the tool set are saved choices.** `start_gaia_fix` with no
+  `coder` uses `developer_coder` from `~/.gaia/config.json` (`gaia` or
+  `claude-code`), and GAIA fixes on `developer_coder_model`. `feature_tier`
+  (`full` or `compact`) in the same file forces one tool set for every chat
+  model while developer mode is on, as `GAIA_FEATURE_TIER` does; the environment
+  variable outranks it, and
+  a chat rebuilds its agent when the saved value changes.
+- **Flipping the Developer mode switch mid-session takes effect once.** A chat
+  rebuilt for the change used to keep the launch's value, so it rebuilt on
+  every later turn and never followed the switch. `--developer-mode` now pins
+  developer mode for that launch; without it, each rebuilt agent reads the switch.
+- **"Fix that" in an installed build says so before asking for approval.**
+  `start_gaia_fix` refuses at once when GAIA has no source checkout to fix,
+  and says to run GAIA from a clone.
+- **GAIA as the coder runs with full access.** Guarded, its shell refused test
+  runners, so a fix could not be checked; it now gets the reach `claude -p`
+  already had as the other coder, which is also what the `gaia-fixes` eval
+  measured.
 - **A skill named anywhere in a message runs, as in Claude Code.** A
   `/<skill-name>` command only ran at the start of a query, so "rewrite this
   with /humanizer" was sent as plain text. An installed skill named as a whole

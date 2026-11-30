@@ -1162,13 +1162,26 @@ stdout belongs to the TUI once it is exec'd, and to machine-readable JSON for
 
 ## Developer engineering mode
 
-- **Opt-in.** The agent enables it with `--developer-mode` or `GAIA_DEVELOPER_MODE=1`
-  in the host process. `gaia engineering` and the engineering MCP server accept only
+- **Opt-in.** The agent enables it with `--developer-mode`, `GAIA_DEVELOPER_MODE=1`
+  in the host process, or `developer_mode: true` in `~/.gaia/config.json` (the
+  Developer mode switch in both apps); `GAIA_DEVELOPER_MODE=0` turns a saved
+  switch off.
+- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`
+  or `fireworks.deepseek-v4-pro-0813`. On any other model the skill and tools are
+  not loaded, and after a mid-chat model switch each tool refuses until the chat
+  is back on one of them. `gaia engineering` and the engineering MCP server accept only
   the explicit `--developer-mode` flag. It is separate from diagnostic `--dev`.
 - **Surface.** Only in that mode does the agent load the `gaia-harness-engineering`
   skill and the `share_engineering_context`, `append_engineering_context`,
-  `approve_engineering_code`, `engineering_status`, `open_engineering_app` and
-  `revoke_engineering_context` tools. Sessions without it have none of them.
+  `approve_engineering_code`, `engineering_status`, `open_engineering_app`,
+  `revoke_engineering_context`, `start_gaia_fix` and `gaia_fix_status` tools.
+- **Fixing itself.** `start_gaia_fix` asks for approval, then runs a coding agent
+  (the coder saved as `developer_coder`, GAIA on DeepSeek unless the user chose
+  the Claude Code CLI; its `coder` argument names one for a single fix) in a new
+  git worktree of the checkout
+  GAIA runs from and returns a `fix_id` at once; `gaia_fix_status` reports
+  `running`, `finished` or `failed` with the worktree, branch and files changed.
+  It needs a source checkout and applies nothing to the running GAIA. Sessions without it have none of them.
 - **Consent.** Sharing, appending and code approval each ask for a fresh approval of
   the exact content or scope shown. None of them can be remembered or auto-approved.
   Snapshots are recipient-bound and expire; revoking stops future reads.

@@ -13,7 +13,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
-import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
+import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
@@ -889,7 +889,21 @@ for (const locale of ['en', 'ar']) {
             // The closed sidebar drawer waits off screen on a phone; judge the rest there.
             const problems = await audit(page);
             expect(width > 480 ? problems : problems.filter((p) => /composer|new-chat|scrolls sideways/.test(p))).toEqual([]);
+            // The chip opens its own menu, as the model chip does, not the whole of Settings.
             await chip.click();
+            const menu = page.locator('.agent-menu');
+            await expect(menu).toBeVisible();
+            await expect(page.locator('.settings-pane-title')).toHaveCount(0);
+            await expect(menu.getByRole('radio', { checked: true })).toContainText(locale === 'ar' ? 'سريع وخفيف' : 'Fast and light');
+            // The panel slides into the window after it opens; judge where it settles.
+            const view = page.viewportSize()!;
+            await expect.poll(async () => {
+                const box = await menu.boundingBox();
+                return !!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= view.width && box.y + box.height <= view.height;
+            }, { message: 'the agent menu runs off the screen' }).toBe(true);
+            await shot(page, `${hash ? 'chat' : 'new-chat'}-agent-menu-${width}-${locale}`);
+            if (width > 480) expect(await audit(page)).toEqual([]);
+            await menu.getByRole('button', { name: locale === 'ar' ? 'إعدادات الوكيل…' : 'Agent settings…' }).click();
             await expect(page.locator('.settings-pane-title')).toHaveText(locale === 'ar' ? /الوكيل والنموذج/ : /^Agent & model$/);
         });
     }
@@ -3085,13 +3099,65 @@ test('the dynamic tools setting', async ({ page }) => {
     await open(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('tab', { name: 'متقدم' }).or(dialog.getByRole('button', { name: 'متقدم' })).first().click();
-    const title = dialog.locator('summary', { hasText: 'الأدوات الديناميكية' });
+    await dialog.getByRole('tab', { name: 'المطوّر' }).or(dialog.getByRole('button', { name: 'المطوّر' })).first().click();
+    const title = dialog.locator('#developer-dynamic-title');
     await title.scrollIntoViewIfNeeded();
-    await title.click();
+    await expect(title).toHaveText(/الأدوات الديناميكية/);
     await expect(dialog.getByText('يبدأ كل محادثة بأكثر أدوات GAIA استخدامًا', { exact: false })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('dynamic-tools-setting.png') });
 });
+
+for (const locale of ['ar', 'en']) {
+    test(`developer mode explains itself in a bubble that stays on screen (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSettingsPanes);
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        const dialog = page.getByRole('dialog');
+        await dialog.locator('[data-section="developer"]').click();
+        const row = dialog.locator('.developer-mode-row');
+        await expect(row.getByRole('switch')).toBeChecked();
+        // The switch names itself and is held back by the chat model, in words.
+        await expect(dialog.locator('.model-warning')).toContainText('DeepSeek');
+        await row.locator('.info-bubble-icon').hover();
+        const bubble = page.getByRole('tooltip');
+        await expect(bubble).toBeVisible();
+        const box = await bubble.boundingBox();
+        const view = page.viewportSize();
+        if (!box || !view) throw new Error('the developer mode bubble did not lay out');
+        expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= view.width && box.y + box.height <= view.height,
+            'the bubble runs off the screen').toBe(true);
+        // Each nested element follows its parent into view a frame later.
+        await expect.poll(() => bubble.evaluate((el) => [...el.querySelectorAll('*')].every((n) => getComputedStyle(n).visibility === 'visible'))).toBe(true);
+        await shot(page, `developer-mode-bubble-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        // Reading the bubble must not flip the switch it describes.
+        await row.locator('.info-bubble-icon').click();
+        await expect(row.getByRole('switch')).toBeChecked();
+    });
+
+    test(`the developer screen lets you pick who fixes, and with which model (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSettingsPanes);
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        const dialog = page.getByRole('dialog');
+        await dialog.locator('[data-section="developer"]').click();
+        const coder = dialog.getByRole('radiogroup').filter({ has: page.getByRole('radio', { name: 'Claude Code' }) });
+        const model = dialog.locator('.developer-coder-models');
+        await coder.scrollIntoViewIfNeeded();
+        await expect(coder.getByRole('radio', { checked: true })).toHaveText(/GAIA/);
+        // A model id reads left to right in both languages.
+        await expect(model.locator('bdi').first()).toHaveAttribute('dir', 'ltr');
+        // Nothing on this screen folds away: no chevron to sit off its row.
+        await expect(dialog.locator('.settings-pane details')).toHaveCount(0);
+        const pane = await dialog.locator('.settings-pane').boundingBox();
+        for (const field of [coder, model]) {
+            const box = await field.boundingBox();
+            if (!box || !pane) throw new Error('the coder choice did not lay out');
+            expect(box.x >= pane.x && box.x + box.width <= pane.x + pane.width,
+                'a coder field runs past the settings pane').toBe(true);
+        }
+        await shot(page, `developer-coder-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
 
 /** Holds the chat stream open on one status event, so the live line stays up. */
 const holdStreamOn = (page: Page, event: object) =>
@@ -4209,7 +4275,7 @@ for (const locale of ['ar', 'en']) {
         expect(await audit(page)).toEqual([]);
     });
 
-    for (const section of ['general', 'permissions', 'skills', 'memory', 'notifications', 'privacy', 'advanced', 'about']) {
+    for (const section of ['general', 'permissions', 'skills', 'memory', 'notifications', 'privacy', 'advanced', 'developer', 'about']) {
         test(`settings ${section} pane (${locale})`, async ({ page }) => {
             await open(page, '', locale, withSettingsPanes);
             await page.getByRole('button', { name: /Settings/ }).first().click();
@@ -5131,7 +5197,7 @@ test('no spending chip on a model on this PC', async ({ page }) => {
     await expect(page.locator('.spend-meter')).toHaveCount(0);
 });
 
-for (const section of ['general', 'permissions', 'skills', 'memory', 'notifications', 'privacy', 'advanced', 'about']) {
+for (const section of ['general', 'permissions', 'skills', 'memory', 'notifications', 'privacy', 'advanced', 'developer', 'about']) {
     test(`settings ${section} pane has no leftover English`, async ({ page }) => {
         await open(page, '', 'ar', withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
@@ -8446,12 +8512,95 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+/** The share of the title bar band, sampled every 10 px, where a press drags the window. */
+const dragShare = (page: Page): Promise<{ share: number; blockers: string[] }> =>
+    page.evaluate(() => {
+        const y = 14;
+        const visible = [...document.querySelectorAll('*')].filter((el) => (el as HTMLElement).checkVisibility());
+        const region = (el: Element) => getComputedStyle(el).getPropertyValue('-webkit-app-region');
+        const noDrag = visible.filter((el) => region(el) === 'no-drag');
+        const blockers = new Set<string>();
+        let free = 0;
+        let samples = 0;
+        for (let x = 5; x < innerWidth; x += 10) {
+            samples++;
+            const over = noDrag.filter((el) => {
+                const r = el.getBoundingClientRect();
+                return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+            });
+            if (!over.length) free++;
+            for (const el of over) blockers.add(`${el.tagName.toLowerCase()}.${(el as HTMLElement).className}`.slice(0, 60));
+        }
+        return { share: free / samples, blockers: [...blockers] };
+    });
+
+for (const titleBar of ['mac', 'overlay']) {
+    // With Settings open the whole window once refused to move: its backdrop was marked no-drag.
+    test(`the title bar drags the window in a chat and with Settings or a dialog open (${titleBar})`, async ({ page }) => {
+        await open(page, '', 'en', async (p) => {
+            await withSettingsPanes(p);
+            await p.addInitScript((kind) => {
+                Object.assign(window, { gaiaWindow: { titleBar: kind, setColors: async () => true } });
+            }, titleBar);
+        });
+        await expect(page.locator(':root')).toHaveAttribute('data-titlebar', titleBar);
+        const check = async (where: string) => {
+            const { share, blockers } = await dragShare(page);
+            expect(share, `${where}: only ${Math.round(share * 100)}% of the title bar drags; in the way: ${blockers.join(', ')}`).toBeGreaterThan(0.5);
+        };
+        await check('new chat');
+        await page.locator('.sb').getByText('Rainier weather and Aug 28 action items').click();
+        await expect(page.locator('.task-header')).toBeVisible();
+        await check('open chat');
+        await page.getByRole('button', { name: /^Settings$/ }).first().click();
+        await expect(page.getByRole('dialog')).toBeVisible();
+        await check('Settings open');
+    });
+}
+
+// On macOS the mark and name once sat squeezed beside the window buttons, lower than them.
+test('on macOS the window buttons get their own row and GAIA sits below them', async ({ page }) => {
+    await open(page, '', 'en', async (p) => {
+        await p.addInitScript(() => {
+            Object.assign(window, { gaiaWindow: { titleBar: 'mac', setColors: async () => true } });
+        });
+    });
+    await expect(page.locator(':root')).toHaveAttribute('data-titlebar', 'mac');
+    // Stand-ins for the three native buttons, where services/window-frame.cjs puts them.
+    await page.addStyleTag({ content: 'body::after { content: ""; position: fixed; left: 16px; top: 16px; width: 52px; height: 12px; border-radius: 6px; background: repeating-linear-gradient(90deg, #999 0 12px, transparent 12px 20px); z-index: 999; pointer-events: none; }' });
+    const m = await page.evaluate(() => {
+        const box = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
+        const brand = box('.sb-brand');
+        const toggle = box('.sb-top .sb-icon-btn');
+        return { brandTop: brand.top, brandLeft: brand.left, toggleMid: toggle.top + toggle.height / 2 };
+    });
+    expect(m.brandTop, 'the mark is beside the window buttons, not below them').toBeGreaterThanOrEqual(40);
+    expect(m.brandLeft, 'the mark is indented as if the buttons were on its row').toBeLessThan(24);
+    expect(Math.abs(m.toggleMid - 22), 'the sidebar button is not level with the window buttons').toBeLessThanOrEqual(1);
+    await shot(page, 'mac-titlebar-sidebar-en');
+    expect(await audit(page)).toEqual([]);
+});
+
 // ── The document pane: a document the chat wrote, beside the chat ────────
 
 const DOC_WORDS = {
     en: { open: 'Open action-items.md', edit: 'Edit', preview: 'Preview', saved: 'Saved', conflict: 'This file changed on disk while you were editing.', keep: 'Keep mine', writing: 'GAIA is writing', close: 'Close document', show: 'Show document' },
     ar: { open: /فتح/, edit: /تحرير/, preview: /معاينة/, saved: /تم الحفظ/, conflict: /تغيّر هذا الملف على القرص/, keep: /الاحتفاظ بنسختي/, writing: /GAIA يكتب/, close: /إغلاق المستند/, show: /إظهار المستند/ },
 } as const;
+
+test('a paragraph wrapped in the file reads as one in the document pane, and a block of labels keeps its lines', async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { text: WRAPPED_DOCUMENT_TEXT }); });
+    await page.locator('.doc-card').click();
+    const paragraphs = page.locator('.document-pane.is-docked .dp-page p');
+    await expect(paragraphs).toHaveCount(2);
+    await expect(paragraphs.nth(0).locator('br')).toHaveCount(2);
+    await expect(paragraphs.nth(1).locator('br')).toHaveCount(0);
+    // A bullet's lines are shorter than the margin by its marker.
+    await expect(page.locator('.document-pane.is-docked .dp-page li')).toContainText('before the crew meets today.');
+    await expect(page.locator('.document-pane.is-docked .dp-page li br')).toHaveCount(0);
+    await shot(page, 'document-pane-wrapped');
+    expect(await audit(page)).toEqual([]);
+});
 
 for (const locale of ['ar', 'en'] as const) {
     const words = DOC_WORDS[locale];
