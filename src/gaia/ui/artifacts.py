@@ -292,6 +292,9 @@ def write_artifact(
                 version=state_of(resolved).get("version", current_version),
             )
         write_bytes_atomic(resolved, data, mode=stat.S_IMODE(st.st_mode))
+        # Stat inside the same handling as the write: a file removed in the
+        # moment after it was saved is "gone", not an unhandled 500.
+        modified = os.stat(resolved).st_mtime
     except FileNotFoundError as e:
         raise _gone(resolved) from e
     except PermissionError as e:
@@ -310,7 +313,7 @@ def write_artifact(
         "path": str(resolved),
         "version": version_of(data),
         "size": len(data),
-        "modified": os.stat(resolved).st_mtime,
+        "modified": modified,
     }
 
 
