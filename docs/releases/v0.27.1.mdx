@@ -1,0 +1,53 @@
+---
+title: "v0.27.1"
+description: "Steer Fast and light replies mid-turn, plus fixes for the Agent UI, terminal UI, gaiacpp, memory and the skill hub."
+---
+
+# GAIA v0.27.1 Release Notes
+
+## What's New
+
+- **Steer a Fast and light reply while it runs** — a message sent mid-reply is folded into the next step, and **Add to this reply** now shows on its queued messages. (PR [#9289](https://github.com/amd/gaia/pull/9289))
+- **The README says what a plain install runs** — `pip install amd-gaia` alone covers `gaia llm` and the SDK; `gaia init` adds what `gaia chat` and `gaia -p` need. (PR [#9323](https://github.com/amd/gaia/pull/9323))
+
+## Bug Fixes
+
+- **A document read aloud is listed under Outputs**, where it can be opened, and each picture or recording says what it was made from. (PR [#9368](https://github.com/amd/gaia/pull/9368))
+- **The model-wait line no longer blames another chat** — it reads "Waiting for the model to be free", and the setup and model-load wait lines are translated. (PR [#9322](https://github.com/amd/gaia/pull/9322))
+- **The chat search box keeps its clear button in place** when you type in the other language's direction. (PR [#9322](https://github.com/amd/gaia/pull/9322))
+- **The document upload error is translated in Arabic** — titles, details, links and Dismiss. (PR [#9345](https://github.com/amd/gaia/pull/9345))
+- **Adding a folder ends with readable sentences** instead of one run-on line with the indexer's wording. (PR [#9326](https://github.com/amd/gaia/pull/9326))
+- **A one-word thought says "1 word"** in the terminal UI and the Python agent. (PR [#9308](https://github.com/amd/gaia/pull/9308))
+- **gaiacpp asks about a Windows virtual environment's folder**, not its `python.exe`, as it already did on Linux and macOS. (PR [#9321](https://github.com/amd/gaia/pull/9321))
+- **GAIA no longer says it saved everything when a memory save was refused** — the answer names what was left out. (PR [#8926](https://github.com/amd/gaia/pull/8926))
+- **The skill hub's offline cache follows `GAIA_HOME`** instead of writing to the real `~/.gaia`. (PR [#9337](https://github.com/amd/gaia/pull/9337))
+- **The v0.27.0 notes are corrected** — 544 commits, gaiacpp ships only in the Apple-silicon macOS installer, and MCP server secrets keep their own Keychain items. (PRs [#9318](https://github.com/amd/gaia/pull/9318), [#9323](https://github.com/amd/gaia/pull/9323))
+
+## Contributors
+
+Thanks to the community members who contributed to this release:
+
+- [@tylerbea](https://github.com/tylerbea) — steering a Fast and light reply while it runs (PR [#9289](https://github.com/amd/gaia/pull/9289))
+- [@KrBeTect2025](https://github.com/KrBeTect2025) — "1 word" in reasoning progress (PR [#9308](https://github.com/amd/gaia/pull/9308))
+- [@akshat-lakhera](https://github.com/akshat-lakhera) — honest answers when a memory save is refused (PR [#8926](https://github.com/amd/gaia/pull/8926))
+
+## Full Changelog
+
+**14 commits** since v0.27.0:
+
+- `a9927fbea4` — fix(ui): a document read aloud shows under Outputs, with what each output was made from (#9368)
+- `9a3049d5e1` — test(setup-journey): run the journeys on a developer's Windows PC (#9306)
+- `0dd6d0d9a6` — fix(ui): the Memory page clears its timers when it closes (#9346)
+- `9b4542fa66` — test(ui): the search-box layout check waits for the page and answers its search (#9354)
+- `f256efa3e2` — feat(gaiacpp): support mid-turn follow-up steering (#9289)
+- `68fdfa4a68` — fix(ui): translate the document upload error toast (#9345)
+- `b94323ba5b` — fix(hub): keep the offline catalog cache in GAIA's home (#9337)
+- `e27438d94e` — fix(memory): reject collective save claims when a memory write was refused (#8926)
+- `bef3e1d876` — fix(ui): a folder's result message reads as sentences (#9326)
+- `48e65276c5` — fix(ui): truthful model-wait line, and a search box that stays put (#9322)
+- `0a39983e25` — fix(gaiacpp): ask about a Windows virtual environment, not its python.exe (#9321)
+- `ca67a49572` — docs: what a plain pip install runs, and two v0.27.0 note fixes (#9323)
+- `60133ab943` — docs(release): v0.27.0 shipped 544 commits, not 540 (#9318)
+- `028be1070b` — fix: say "1 word" in reasoning progress in the TUI and Python agent (#9308)
+
+Full Changelog: [v0.27.0...v0.27.1](https://github.com/amd/gaia/compare/v0.27.0...v0.27.1)

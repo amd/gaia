@@ -189,11 +189,20 @@ def configure_console(console: Any, skip_permissions: bool, full_access: bool) -
 
 
 def _with_unattended_refusal(result: Dict[str, Any], console: Any) -> Dict[str, Any]:
-    """*result* failed at the tool nobody could approve, as the relayed run ends."""
+    """*result* failed at the tool nobody could approve, as the relayed run ends.
+
+    A tool that succeeded after the denial means the agent worked around it:
+    the answer stands, with a line naming the skipped step.
+    """
     denial = console.unattended_denial()
     if denial is None or result.get("status") != "success":
         return result
-    from gaia.agents.base.console import cli_refusal_message
+    from gaia.agents.base.console import cli_refusal_message, cli_skipped_step_note
+
+    answer = str(result.get("result") or "").rstrip()
+    if answer and console.recovered_from_denial():
+        note = cli_skipped_step_note(denial.tool)
+        return {**result, "result": f"{answer}\n\n{note}"}
 
     refusal = cli_refusal_message(denial.tool)
     return {**result, "status": "error", "result": refusal, "error": refusal}
