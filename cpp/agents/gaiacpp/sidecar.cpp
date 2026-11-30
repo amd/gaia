@@ -391,6 +391,32 @@ constexpr const char* kModelServerDown = "model_server_down";
 
 Surface surfaceOf(const std::string& name) { return name == "agent_ui" ? Surface::App : Surface::Terminal; }
 
+// One file's failure as the person reads it: its name and a short reason, never a path or parser output.
+std::string plainIndexFailure(const std::string& name, const std::string& path, std::string err) {
+    const std::string prefix = "Can't index " + name + ": ";
+    auto has = [&](const char* part) { return err.find(part) != std::string::npos; };
+    std::string reason;
+    if (has("is not installed")) {
+        reason = has("unzip") ? "this PC has no unzip program to open Word files; install unzip and add it again"
+                              : "a program needed to read it is not installed on this PC";
+    } else if (has("Can't read Word file")) {
+        reason = "it isn't a valid Word file; it looks damaged";
+    } else if (has("Can't read PDF")) {
+        reason = "it isn't a readable PDF; it looks damaged or password-protected";
+    } else if (has("has no text layer")) {
+        reason = "it has no text to read; it may be scanned pages";
+    } else if (has("MB of text")) {
+        reason = "it has too much text; split it into smaller files";
+    } else {
+        for (size_t at; !path.empty() && (at = err.find(path)) != std::string::npos;) err.replace(at, path.size(), name);
+        if (err.rfind(prefix, 0) == 0) return err.substr(0, err.find('\n'));
+        err = err.substr(0, err.find('\n'));
+        const bool pathLike = err.find('/') != std::string::npos || err.find('\\') != std::string::npos;
+        reason = pathLike || err.empty() ? "it couldn't be read" : err;
+    }
+    return prefix + reason;
+}
+
 struct BadRequest : std::runtime_error {
     int status;
     BadRequest(int s, const std::string& m) : std::runtime_error(m), status(s) {}
@@ -1786,15 +1812,22 @@ private:
                 err = r["failed"][0].value("error", "");
             }
             if (err.empty()) err = "Could not index " + name + ".";
-            failed.push_back({{"document", name}, {"file", d}, {"error", err}});
-            if (unreadable.empty() && r.contains("failed") && r["failed"].is_array()) {
+            std::string missingProgram;
+            if (r.contains("failed") && r["failed"].is_array()) {
                 for (const auto& f : r["failed"]) {
                     if (f.is_object() && f.contains("missing_program")) {
-                        unreadable = MissingDocumentReader::remedy(name, f.value("missing_program", ""));
+                        missingProgram = f.value("missing_program", "");
                         break;
                     }
                 }
             }
+            if (!missingProgram.empty()) {
+                err = MissingDocumentReader::remedy(name, missingProgram);
+                if (unreadable.empty()) unreadable = err;
+            } else {
+                err = plainIndexFailure(name, d, err);
+            }
+            failed.push_back({{"document", name}, {"file", d}, {"error", err}});
         }
         const std::string status = failed.empty() ? "ok" : (indexed.empty() ? "error" : "partial");
         auto passageLabel = [](size_t n) { return std::to_string(n) + (n == 1 ? " passage" : " passages"); };
@@ -1829,7 +1862,8 @@ private:
         }
         json data = {{"status", status}, {"indexed", indexed}, {"failed", failed},
                      {"summary", summary}, {"display_message", summary}};
-        if (!failed.empty()) data["has_errors"] = true;
+        // Some files read fine, so the step is not a failure; the summary names the ones that were not.
+        if (!failed.empty() && indexed.empty()) data["has_errors"] = true;
         s.console->emit({{"type", "tool_result"}, {"tool", "index_documents"}, {"data", data}});
         return unreadable;
     }
