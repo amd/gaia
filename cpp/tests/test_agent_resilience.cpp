@@ -1415,12 +1415,16 @@ TEST(AgentResilience, ALongToolErrorWithABadByteIsClippedAndStillSent) {
     ASSERT_EQ(bodies.size(), 2u);
     std::string recovery;
     const json sent = json::parse(bodies[1]);
+    int users = 0;
     for (const auto& m : sent["messages"]) {
-        if (m.value("role", "") != "user" || !m.contains("content") || !m["content"].is_string()) continue;
-        const std::string text = m["content"].get<std::string>();
-        if (text.find("TOOL EXECUTION FAILED") != std::string::npos) recovery = text;
+        if (m.value("role", "") == "user") ++users;
+        if (m.value("role", "") != "tool" || !m.contains("content") || !m["content"].is_string()) continue;
+        // The note rides on the failed call's result, not in a user message of its own.
+        const json result = json::parse(m["content"].get<std::string>(), nullptr, false);
+        if (result.is_object() && result.contains("gaia_note")) recovery = result["gaia_note"].get<std::string>();
     }
-    ASSERT_FALSE(recovery.empty());
+    EXPECT_EQ(users, 1) << "a failed call must not read as a new request from the user";
+    ASSERT_NE(recovery.find("TOOL EXECUTION FAILED"), std::string::npos);
     EXPECT_LT(recovery.size(), 2400u);
     size_t replaced = 0;
     for (size_t at = recovery.find("\xEF\xBF\xBD"); at != std::string::npos;

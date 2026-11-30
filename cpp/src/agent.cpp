@@ -2463,7 +2463,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 errorMsg.content +=
                     R"(Respond with {"thought": "...", "goal": "...", "tool": "...", "tool_args": {...}})";
             }
-            messages.push_back(errorMsg);
+            // Under native tool calls the note rides on the failed call's own result: a user message
+            // would read as a new request, and chat templates then drop the reasoning of every step
+            // before it, so the server re-reads the whole conversation after each failed call.
+            if (cfg.useNativeToolCalls() && !messages.empty() && messages.back().role == MessageRole::TOOL) {
+                Message& result = messages.back();
+                json parsed = json::parse(result.content, nullptr, false);
+                if (parsed.is_object()) {
+                    parsed["gaia_note"] = errorMsg.content;
+                    result.content = parsed.dump(-1, ' ', false, json::error_handler_t::replace);
+                } else {
+                    result.content += "\n\n" + errorMsg.content;
+                }
+            } else {
+                messages.push_back(errorMsg);
+            }
 
             executionState_ = AgentState::PLANNING;
         }

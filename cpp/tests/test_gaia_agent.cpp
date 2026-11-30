@@ -3701,6 +3701,43 @@ TEST(GaiaAgentTest, AModelWithNoReasoningLevelIsNotOfferedTheTool) {
     EXPECT_FALSE(json::parse(sent).contains("chat_template_kwargs"));
 }
 
+// Where two requests stop agreeing, as the server's prompt cache sees them: the length of their
+// common prefix, in characters of the serialized messages.
+static std::size_t sharedPrefix(const std::string& a, const std::string& b) {
+    const std::string ma = json::parse(a)["messages"].dump(), mb = json::parse(b)["messages"].dump();
+    std::size_t n = 0;
+    while (n < ma.size() && n < mb.size() && ma[n] == mb[n]) ++n;
+    return n;
+}
+
+TEST(GaiaAgentTest, EachStepOfATurnExtendsThePreviousRequestSoTheServerCanReuseIt) {
+    Workdir w;
+    std::ofstream(w.path / "notes.txt") << "alpha\nbeta\n";
+    SkillHome skills;
+    skills.skill("tester", "", "Run the tests, then report.");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("load_skill", {{"name", "tester"}}));
+    mock.pushResponse(toolCall("file_read", {{"path", "notes.txt"}}));
+    mock.pushResponse(toolCall("file_read", {{"path", "notes.txt"}}));
+    mock.pushResponse(toolCall("file_read", {{"path", "notes.txt"}}));
+    mock.pushResponse(answer("Done."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("read notes.txt a few times");
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 5u);
+    for (std::size_t i = 1; i < bodies.size(); ++i) {
+        const std::string prev = json::parse(bodies[i - 1])["messages"].dump();
+        const std::size_t shared = sharedPrefix(bodies[i - 1], bodies[i]);
+        // The previous request, all but its closing bracket, is where the next one starts.
+        EXPECT_GE(shared + 1, prev.size()) << "request " << i << " rewrites the earlier one at character " << shared
+                                           << " of " << prev.size() << ": ..."
+                                           << prev.substr(shared > 120 ? shared - 120 : 0, 240);
+    }
+}
+
 // Stands in for `gaia skill tool-host --tool-set skill_learning`: it keeps every request it is
 // sent, answers a lesson with a receipt, and says every skill's taught body is TAUGHT_BODY.
 struct FakeLearningHost {
