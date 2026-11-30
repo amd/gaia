@@ -567,7 +567,9 @@ nine tools unless it says so up front — pass a `session_id` and answer, send
 `skip_permissions: true` (contract ≥ 2.32, a caller token required) to run them
 unasked for that one run, as `gaia -p --dangerously-skip-permissions` does, or
 perform the mutation from your own code and let the agent do the reading and
-reasoning. With `surface: "cli"` the refusal names the `gaia -p` flag instead.
+reasoning. With `surface: "cli"` the gated call is denied in place instead and
+the agent carries on: a later tool that succeeds keeps the answer, with a note
+naming the skipped step, and the refusal or note names the `gaia -p` flag.
 
 ## 9. File-access scope
 

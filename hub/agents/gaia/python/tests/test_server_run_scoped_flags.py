@@ -53,6 +53,8 @@ class _ToolAgent:
     wait_for_stop = False
     #: Park the turn here, deaf to the stop, like a model call in flight.
     hang = None
+    #: After the gated call, another tool succeeds and the turn still answers.
+    recovers = False
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
@@ -103,6 +105,9 @@ class _ToolAgent:
         if self.gated_call is not None:
             tool, args = self.gated_call
             self.approved = self.console.confirm_tool_execution(tool, args)
+            if self.recovers:
+                self.console.note_tool_succeeded()
+                return {"answer": "read it instead"}
             return {"answer": f"approved={self.approved}"}
         return {"answer": "done"}
 
@@ -181,6 +186,20 @@ def test_without_an_override_a_headless_gated_call_is_refused_naming_the_flag(
     assert "--dangerously-skip-permissions" in final["answer"]
     assert "surface that supports confirmation" not in final["answer"]
     assert agents[-1].approved is False
+
+
+def test_a_headless_run_that_works_around_a_denial_keeps_its_answer(built, monkeypatch):
+    client, agents = built
+    monkeypatch.setattr(_ToolAgent, "gated_call", _WRITE)
+    monkeypatch.setattr(_ToolAgent, "recovers", True)
+    response = _query(client, surface="cli", can_answer_questions=False)
+    final = _final(response)
+    assert not final.get("failed")
+    assert final["answer"].startswith("read it instead\n\nNote: I skipped 'write_file'")
+    assert "--dangerously-skip-permissions" in final["answer"]
+    assert agents[-1].approved is False
+    # Denied in place: nothing asked a question nobody could answer.
+    assert "needs_confirmation" not in {e["type"] for e in _events(response)}
 
 
 def test_a_path_prompt_names_full_access_not_the_pre_approval_flag(built, monkeypatch):

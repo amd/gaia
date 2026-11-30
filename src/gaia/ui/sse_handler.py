@@ -24,7 +24,12 @@ from pathlib import Path
 from typing import Any, ClassVar, Dict, Iterator, List, Optional
 
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, call_risk
-from gaia.agents.base.console import Denial, OutputHandler, timeout_denial_message
+from gaia.agents.base.console import (
+    Denial,
+    OutputHandler,
+    timeout_denial_message,
+    unattended_denial_message,
+)
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
@@ -2410,6 +2415,14 @@ class SSEOutputHandler(OutputHandler):
                 tool_name,
             )
             return True
+
+        # gaia -p through the agent service: deny so the agent can work around it.
+        if self.approval_surface == "cli" and not self.answers_confirmations:
+            return self.deny_tool_execution(
+                tool_name,
+                unattended_denial_message(tool_name, "cli"),
+                unattended=True,
+            )
 
         # Background mode: immediately deny — no semaphore hold, no waiting.
         if self.background_mode:

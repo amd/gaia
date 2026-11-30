@@ -1082,6 +1082,24 @@ def _confirmation_refusal(action: str, surface: str = "service") -> Dict[str, An
     return {"type": "final", "failed": True, "answer": answer}
 
 
+def _with_cli_denial(final: Dict[str, Any], handler: Any) -> Dict[str, Any]:
+    """*final* for ``gaia -p`` after a gated call nobody could approve.
+
+    As in process: a tool that succeeded after the denial means the agent
+    worked around it, so the answer stands with a note; otherwise it failed.
+    """
+    denial = handler.unattended_denial()
+    if denial is None or final.get("failed"):
+        return final
+    from gaia.agents.base.console import cli_refusal_message, cli_skipped_step_note
+
+    answer = str(final.get("answer") or "").rstrip()
+    if answer and handler.recovered_from_denial():
+        note = cli_skipped_step_note(denial.tool)
+        return {**final, "answer": f"{answer}\n\n{note}"}
+    return {**final, "failed": True, "answer": cli_refusal_message(denial.tool)}
+
+
 #: Step name the attached-document indexing is reported under — the same one
 #: the in-process Agent UI path uses, so both read alike.
 _ATTACH_TOOL = "index_documents"
@@ -1305,6 +1323,8 @@ def _declare_who_answers(handler: Any, session: Any, request: "QueryRequest") ->
         session is not None and request.can_answer_questions is not False
     )
     handler.nobody_answers = not handler.answers_confirmations
+    if request.surface == "cli":
+        handler.approval_surface = "cli"
 
 
 def _apply_run_permissions(handler: Any, request: "QueryRequest") -> None:
@@ -2429,6 +2449,8 @@ async def query(request: QueryRequest):
             final = {**final, "session_created": True}
         if final.get("type") != "final":
             return final
+        if request.surface == "cli":
+            final = _with_cli_denial(final, handler)
         final = await _with_run_limits(
             final, run, thread, timed=request.time_limit is not None
         )
