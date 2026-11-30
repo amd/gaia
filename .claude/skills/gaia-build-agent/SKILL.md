@@ -100,9 +100,9 @@ v0.17.5); an in-repo package under `hub/agents/` adds a `gaia-agent.yaml` manife
 There is no publish step: GAIA ships one agent (the flagship) through the TUI and
 the Agent UI, and has no public catalog to list a new agent in. A user-authored
 agent runs from `~/.gaia/agents/<id>/`; an in-repo one is loaded through its entry
-point. Keep its docs in sync per the CLAUDE.md doc-sync rule. Releasing one of the
-agents GAIA itself ships (the email sidecar's frozen binary + npm client) is
-maintainer work — the [`agent-hub-release`](../agent-hub-release/SKILL.md) skill.
+point. Keep its docs in sync per the CLAUDE.md doc-sync rule. Releasing the agent
+GAIA itself ships (the flagship's frozen binary + npm client) is maintainer work —
+the [`agent-hub-release`](../agent-hub-release/SKILL.md) skill.
 
 ## Reference
 

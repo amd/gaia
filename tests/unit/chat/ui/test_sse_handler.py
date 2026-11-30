@@ -1766,6 +1766,24 @@ class TestFormatToolArgs:
         result = _format_tool_args("tool", {"fields": ["a", "b"], "file": "x.html"})
         assert result == "fields: a, b\nfile: x.html"
 
+    def test_multiline_value_forces_one_row_per_argument(self):
+        result = _format_tool_args(
+            "write_file", {"file_path": "a.py", "content": "def f():\n    return 1"}
+        )
+        assert result == "file_path: a.py\ncontent: def f():\n      return 1"
+
+    def test_continuation_lines_never_start_at_column_zero(self):
+        yaml_text = "version: '3'\nservices:\n  web:\n    image: x"
+        py_text = "if a:\n    x = 1\nelse:\n    x = 2"
+        for value in (yaml_text, py_text):
+            result = _format_tool_args(
+                "write_file", {"file_path": "f", "content": value}
+            )
+            first, *rest = result.split("\n")
+            assert first == "file_path: f"
+            assert rest[0].startswith("content: ")
+            assert all(line.startswith("  ") for line in rest[1:])
+
     def test_numeric_values(self):
         result = _format_tool_args("tool", {"count": 42})
         assert "count: 42" in result

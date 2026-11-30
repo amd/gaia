@@ -265,7 +265,7 @@ gaia/                           # repo root
     │   ├── gaiacpp/            # gaiacpp — the general-purpose GAIA agent (CLI, headless, server)
     │   └── <id>/gaia-agent.yaml  # Packaging manifest per agent (see agents/README.md)
     ├── packaging/
-    │   ├── package_agents.py   # Packages each agent's binary for the Agent Hub
+    │   ├── package_agents.py   # Packages each agent's binary with its manifest and checksum
     │   └── package_lemonade.py # Packages gaiacpp as a Lemonade release archive
     ├── examples/
     │   ├── health_agent.cpp    # Windows System Health Agent (MCP/CUA demo)
