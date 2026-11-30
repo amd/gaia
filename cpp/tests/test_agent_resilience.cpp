@@ -1133,6 +1133,57 @@ TEST(AgentResilience, EmptyRepliesAtTheLengthLimitNameTheLimit) {
     EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("hit the length limit"), std::string::npos);
 }
 
+// One retry was all a reasoning model got: two replies spent thinking ended the run before its first edit.
+TEST(AgentResilience, AReplySpentOnReasoningTwiceIsAskedForOneSmallStep) {
+    bench::MockLlmServer mock;
+    const std::string spent =
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})";
+    mock.pushResponses(spent, 2);
+    mock.pushResponse(call("c1", "add", R"({"a":1,"b":2})"));
+    mock.pushResponse(answer("3"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "3") << r.dump();
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    const std::vector<std::string> bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 3u);
+    EXPECT_NE(lastUserText(bodies[1]).find("hit the length limit"), std::string::npos);
+    const std::string second = lastUserText(bodies[2]);
+    EXPECT_NE(second.find("one small step"), std::string::npos) << second;
+    EXPECT_NE(second.find("single tool call"), std::string::npos) << second;
+}
+
+TEST(AgentResilience, AThirdReplySpentOnReasoningStopsAndTheAnswerSaysWhy) {
+    bench::MockLlmServer mock;
+    const std::string spent =
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})";
+    mock.pushResponses(spent, 3);
+    mock.pushResponse(answer("I read the code and changed nothing."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"].get<std::string>();
+    EXPECT_NE(result.find("I read the code and changed nothing."), std::string::npos) << result;
+    EXPECT_NE(result.find("Stopped early: the model used its whole reply limit"), std::string::npos) << result;
+    EXPECT_EQ(mock.receivedBodies().size(), 4u) << "two asks, then the closing answer";
+    EXPECT_NE(r["status"], "success") << r.dump();
+}
+
+// An empty reply that did not hit the limit keeps its single retry.
+TEST(AgentResilience, AnEmptyReplyBelowTheLimitStillGetsOneRetry) {
+    bench::MockLlmServer mock;
+    const std::string empty =
+        R"({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":""}}]})";
+    mock.pushResponses(empty, 2);
+    mock.pushResponse(answer("Nothing came back."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(mock.receivedBodies().size(), 3u) << "one retry, then the closing answer";
+    EXPECT_EQ(r["result"].get<std::string>().find("reply limit"), std::string::npos) << r.dump();
+}
+
 TEST(AgentResilience, ACloudReplyCutOffWhileReasoningIsAskedAgainNotFailed) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", R"({"a":1})"));
