@@ -31,9 +31,6 @@ var harnesses = func() []Harness {
 	return doc.Harnesses
 }()
 
-// Harnesses lists every harness this build knows the name of, runnable or not.
-func Harnesses() []Harness { return append([]Harness(nil), harnesses...) }
-
 // HarnessNamed is the harness called name, and whether this build knows it.
 func HarnessNamed(name string) (Harness, bool) {
 	for _, h := range harnesses {

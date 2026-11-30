@@ -340,12 +340,12 @@ gaia eval agent --compare eval/results/run_A/scorecard.json eval/results/run_B/s
 The comparison shows per-scenario deltas, regressions (PASS to FAIL), and improvements (FAIL to PASS).
 
 <Warning>
-`--save-baseline` overwrites `eval/results/baseline.json`, which is committed to the
-repository. It writes the new scorecard whenever the flag is set, even for a run
+`--save-baseline` overwrites `eval/results/baseline.json`, a local file that git
+ignores. It writes the new scorecard whenever the flag is set, even for a run
 where every scenario fails or errors, and the command still exits 0. Only pass
-it after a run you've checked, and review
-`git diff eval/results/baseline.json` before committing. If a bad run replaced it,
-restore it with `git checkout -- eval/results/baseline.json`.
+it after a run you've checked. With no saved baseline, a one-path `--compare`
+fails; pass both paths instead. GAIA's committed flagship baselines are
+`tests/fixtures/eval_baselines/gaia-flagship/scorecard_<category>.json`.
 </Warning>
 
 ### Auto-Fix Mode
