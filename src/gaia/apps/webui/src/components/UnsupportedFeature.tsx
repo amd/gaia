@@ -22,7 +22,8 @@ interface FileTypeCategory {
     titleKey: MessageKey;
     messageKey: MessageKey;
     alternatives: string[];
-    featureTitle: string;
+    /** Null when the file already works another way, so there is nothing to request. */
+    featureTitle: string | null;
 }
 
 const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
@@ -46,7 +47,7 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         alternatives: [
             'Attach the video to a chat, and GAIA will transcribe it',
         ],
-        featureTitle: 'Support video files in the document library',
+        featureTitle: null,
     },
     {
         label: 'Audio',
@@ -57,7 +58,7 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         alternatives: [
             'Attach the recording to a chat, and GAIA will transcribe it',
         ],
-        featureTitle: 'Support audio files in the document library',
+        featureTitle: null,
     },
     {
         label: 'Archive',
@@ -321,7 +322,7 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
     } else if (isFileTypeError && category) {
         title = t(category.titleKey);
         detail = t(category.messageKey);
-        issueUrl = featureRequestUrl(category.featureTitle);
+        issueUrl = category.featureTitle ? featureRequestUrl(category.featureTitle) : null;
         Icon = AlertTriangle;
     } else if (isFileTypeError && !ext) {
         title = t('docs.uploadError.noExtension', { name: filename });

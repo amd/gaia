@@ -1370,12 +1370,13 @@ function CommandOutputView({ output }: { output: CommandOutput }) {
                     )}
                 </div>
             </div>
-            <div className="cmd-line">
+            {/* A terminal reads left to right even inside an Arabic answer. */}
+            <div className="cmd-line" dir="ltr">
                 <span className="cmd-prompt">$</span>
                 <span className="cmd-text">{markStrayDirection(output.command)}</span>
             </div>
-            {output.stdout && <pre className="cmd-stdout">{markStrayDirection(output.stdout)}</pre>}
-            {output.stderr && <pre className="cmd-stderr">{markStrayDirection(output.stderr)}</pre>}
+            {output.stdout && <pre className="cmd-stdout" dir="ltr">{markStrayDirection(output.stdout)}</pre>}
+            {output.stderr && <pre className="cmd-stderr" dir="ltr">{markStrayDirection(output.stderr)}</pre>}
             {output.truncated && (
                 <div className="cmd-truncated">{t('activity.truncated')}</div>
             )}
