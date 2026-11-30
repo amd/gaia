@@ -13,7 +13,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
-import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
+import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, holdOnDraft, holdOnEdit, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
@@ -8359,8 +8359,8 @@ for (const locale of ['ar', 'en']) {
 // ── The document pane: a document the chat wrote, beside the chat ────────
 
 const DOC_WORDS = {
-    en: { open: 'Open action-items.md', edit: 'Edit', preview: 'Preview', saved: 'Saved', conflict: 'This file changed on disk while you were editing.', keep: 'Keep mine', writing: 'GAIA is writing', close: 'Close document', show: 'Show document' },
-    ar: { open: /فتح/, edit: /تحرير/, preview: /معاينة/, saved: /تم الحفظ/, conflict: /تغيّر هذا الملف على القرص/, keep: /الاحتفاظ بنسختي/, writing: /GAIA يكتب/, close: /إغلاق المستند/, show: /إظهار المستند/ },
+    en: { open: 'Open action-items.md', edit: 'Source', preview: 'Preview', saved: 'Saved', conflict: 'This file changed on disk while you were editing.', keep: 'Keep mine', writing: 'GAIA is writing', close: 'Close document', show: 'Show document' },
+    ar: { open: /فتح/, edit: /المصدر/, preview: /معاينة/, saved: /تم الحفظ/, conflict: /تغيّر هذا الملف على القرص/, keep: /الاحتفاظ بنسختي/, writing: /GAIA يكتب/, close: /إغلاق المستند/, show: /إظهار المستند/ },
 } as const;
 
 for (const locale of ['ar', 'en'] as const) {
@@ -8464,6 +8464,51 @@ for (const locale of ['ar', 'en'] as const) {
     });
 }
 
+for (const locale of ['ar', 'en'] as const) {
+    test(`a paragraph in the document is edited where it stands, and saves itself (${locale})`, async ({ page }) => {
+        let doc!: Awaited<ReturnType<typeof withDocument>>;
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { doc = await withDocument(p); });
+        await page.locator('.doc-card').click();
+        const pane = page.locator('.document-pane.is-docked');
+        await pane.getByText('Kestrel trail crew, monthly meeting.').click();
+        const editor = pane.locator('.dp-block-editor');
+        await expect(editor).toBeFocused();
+        await expect(editor).toHaveValue('Kestrel trail crew, monthly meeting. Next meeting **Sep 25**.');
+        // The rest of the page is still the formatted document.
+        await expect(pane.getByRole('heading', { name: 'Owners' })).toBeVisible();
+        const [block, pageBox] = await Promise.all([editor.boundingBox(), pane.locator('.dp-scroll').boundingBox()]);
+        expect(block!.x).toBeGreaterThanOrEqual(pageBox!.x);
+        expect(block!.x + block!.width).toBeLessThanOrEqual(pageBox!.x + pageBox!.width + 1);
+        await editor.press('End');
+        await editor.pressSequentially(' Bring gloves.');
+        await shot(page, `document-inline-edit-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await expect(pane.locator('.dp-status')).toContainText(DOC_WORDS[locale].saved);
+        expect(doc.saved.at(-1)).toContain('Next meeting **Sep 25**. Bring gloves.\n\n## Owners');
+        await editor.press('Escape');
+        await expect(pane.getByText('Bring gloves.').first()).toBeVisible();
+        await expect(pane.locator('.dp-block-editor')).toHaveCount(0);
+    });
+
+    test(`the document shows where GAIA is editing while its edit runs (${locale})`, async ({ page }) => {
+        await page.addInitScript(holdOnEdit, [DOCUMENT_PATH, '- Bear lockers: budget is capped at `$2,400` for both.'] as [string, string]);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocument(p); });
+        await page.locator('.doc-card').click();
+        const pane = page.locator('.document-pane.is-docked');
+        await expect(pane.getByRole('heading', { name: 'Notes' })).toBeVisible();
+        const box = page.getByRole('textbox').first();
+        await box.fill('Confirm the bear locker budget in the notes');
+        await box.press('Enter');
+        const working = pane.locator('.dp-block.is-working');
+        await expect(working).toHaveCount(1);
+        await expect(working).toContainText('Bear lockers');
+        await expect(pane.locator('.dp-status.is-live')).toBeVisible();
+        await shot(page, `document-gaia-editing-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.document-pane', '.md-content, .dp-tab-name')).toEqual([]);
+    });
+}
+
 test('an Arabic document reads right to left inside the English app', async ({ page }) => {
     await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { text: ARABIC_DOCUMENT_TEXT }); });
     await page.locator('.doc-card').click();
@@ -8481,7 +8526,7 @@ test('a document that can only be read says why Edit is off', async ({ page }) =
     await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { readOnlyReason: 'encoding' }); });
     await page.locator('.doc-card').click();
     const pane = page.locator('.document-pane.is-docked');
-    await expect(pane.getByRole('button', { name: 'Edit' })).toBeDisabled();
+    await expect(pane.getByRole('button', { name: 'Source' })).toBeDisabled();
     await expect(pane.getByRole('status').filter({ hasText: 'UTF-8' })).toBeVisible();
     expect(await audit(page)).toEqual([]);
 });

@@ -151,3 +151,23 @@ export function holdOnDraft([path, text]: [string, string]): void {
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     };
 }
+
+/** A turn caught while GAIA's edit of the document is running: the tool call, and no result yet. */
+export function holdOnEdit([path, find]: [string, string]): void {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!url.includes('/api/chat/send')) return realFetch(input, init);
+        const events = [
+            { type: 'tool_start', tool: 'edit_file', detail: '', narration: 'Editing file: action-items.md' },
+            { type: 'tool_args', tool: 'edit_file', args: { file_path: path, old_content: find, new_content: `${find} (confirmed)` } },
+        ];
+        const encoder = new TextEncoder();
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                for (const event of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+            },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+}
