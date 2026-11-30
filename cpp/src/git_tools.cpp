@@ -46,21 +46,21 @@ std::string runGit(const std::string& command, std::string& failure, std::size_t
     for (const char* sub : {"diff", "show", "log"}) {
         const size_t n = std::strlen(sub);
         if (command.compare(0, n, sub) == 0 && (command.size() == n || command[n] == ' ')) {
-            // Plain text with git's own a/ and b/ in front of each name, whatever the config says:
-            // the part of a patch for a key file is found by its header.
-            // Names are given from the top of the repository and renames are followed whatever the config says, so a renamed key file keeps its old name
-            // in the header. A commit is printed in git's own layout: a configured one can ask for a
-            // signature check, which starts a program.
-            guarded = git + kGuards + sub +
-                      " --no-ext-diff --no-textconv --no-color --no-relative --src-prefix=a/ --dst-prefix=b/ -M" +
-                      (std::strcmp(sub, "diff") == 0 ? "" : " --pretty=medium") + command.substr(n) + close;
+            // One fixed layout whatever the config says: a key file's part of a patch is found by its
+            // header, and no setting may start a program (a submodule's own diff, a signature check).
+            static const std::string kLayout = " --no-ext-diff --no-textconv --no-color --no-relative"
+                                               " --submodule=short --src-prefix=a/ --dst-prefix=b/ -M";
+            guarded = git + kGuards + sub + kLayout + (std::strcmp(sub, "diff") == 0 ? "" : " --pretty=medium") +
+                      command.substr(n) + close;
         }
     }
     auto result = gaia::ProcessRunner::run(
         guarded,
         /*timeoutMs=*/30000,
         /*cwd=*/"",
-        /*env=*/{},
+        // Reading never fetches: a clone made without its file contents would start the transport
+        // program its config names to get them.
+        /*env=*/{{"GIT_NO_LAZY_FETCH", "1"}},
         /*maxOutputBytes=*/maxOutputBytes
     );
     // Merge stderr into stdout for backwards compatibility
