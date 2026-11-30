@@ -43,6 +43,10 @@ def test_an_open_fix_pr_stops_every_step_that_could_push(job):
     for s in steps[1:]:
         if s["name"] in ("Check the auto-fix outcome", "Notify on auto-fix failure"):
             continue
+        if s["name"] in ("Package the fix", "Upload the fix"):
+            # Only reachable through the outcome step, which needs Claude to have run.
+            assert s.get("if") == "steps.outcome.outputs.outcome == 'A'", s["name"]
+            continue
         assert s.get("if") == "steps.existing.outputs.pr == ''", s["name"]
 
 
@@ -153,17 +157,21 @@ def test_a_decline_passes_and_says_why_in_the_summary(run_check):
 
 
 @needs_bash
-def test_a_claimed_pr_that_does_not_exist_fails(run_check):
-    result, _ = run_check("Outcome: A\nFixed it.\n", open_pr="")
-    assert result.returncode == 1
-    assert "PR missing" in result.stdout
+def test_a_fix_is_handed_to_packaging(run_step):
+    result, summary, outputs = run_step(
+        "Check the auto-fix outcome", "Outcome: A\nFixed it.\n"
+    )
+    assert result.returncode == 0
+    assert "outcome=A" in outputs
+    assert "package" in result.stdout
+    assert "Fixed it." in summary
 
 
 @needs_bash
-def test_a_claimed_pr_that_exists_passes(run_check):
-    result, _ = run_check("Outcome: A\nFixed it.\n", open_pr="123")
+def test_the_outcome_check_needs_no_github_access(run_check):
+    # The agent can't open a PR, so the check never asks GitHub for one.
+    result, _ = run_check("Outcome: A\nFixed it.\n", fail_gh=True)
     assert result.returncode == 0
-    assert "#123" in result.stdout
 
 
 @needs_bash
@@ -261,20 +269,6 @@ def test_no_bug_label_dispatches_nothing(run_handoff, labels):
     result, calls = run_handoff(labels)
     assert result.returncode == 0
     assert "workflow run" not in calls
-
-
-@needs_bash
-def test_a_fix_pr_under_another_branch_counts(run_check):
-    result, _ = run_check("Outcome: A\nFixed it.\n", open_pr="", linked="77")
-    assert result.returncode == 0
-    assert "#77" in result.stdout
-
-
-@needs_bash
-def test_a_failing_lookup_warns_without_failing_the_job(run_check):
-    result, _ = run_check("Outcome: A\nFixed it.\n", fail_gh=True)
-    assert result.returncode == 0
-    assert "not verified" in result.stdout
 
 
 @needs_bash
@@ -509,16 +503,230 @@ def test_a_reply_with_no_outcome_still_fails_and_shows_the_reply(run_check, tmp_
 
 
 @needs_bash
-def test_an_open_fix_pr_is_outcome_a_without_a_file(run_check):
-    result, summary = run_check(None, open_pr="77")
-    assert result.returncode == 0
-    assert "Fix PR #77 is open" in summary
+def test_an_open_pr_is_not_taken_as_an_outcome(run_check):
+    result, _ = run_check(None, open_pr="77")
+    assert result.returncode == 1
+    assert "without an outcome" in result.stdout
 
 
 @needs_bash
-def test_a_stated_fix_with_no_pr_still_fails(run_check, tmp_path):
+def test_a_fix_stated_only_in_the_reply_goes_to_packaging(run_step, tmp_path):
     exec_file = tmp_path / "exec.json"
-    exec_file.write_text(transcript(result="Outcome: A\nOpened a PR."))
-    result, _ = run_check(None, exec_file=str(exec_file))
+    exec_file.write_text(transcript(result="Outcome: A\nCommitted the fix."))
+    result, _, outputs = run_step(
+        "Check the auto-fix outcome", exec_file=str(exec_file)
+    )
+    assert result.returncode == 0
+    assert "outcome=A" in outputs
+
+
+# --- the agent never holds a write token; the job that does runs no LLM -----------
+
+
+@pytest.fixture(scope="module")
+def jobs():
+    return yaml.safe_load(CLAUDE_YML.read_text(encoding="utf-8"))["jobs"]
+
+
+def uses_claude(s):
+    return "claude-code-action" in s.get("uses", "")
+
+
+def test_no_job_hands_claude_a_contents_write_token(jobs):
+    for name, j in jobs.items():
+        if any(uses_claude(s) for s in j.get("steps", [])):
+            assert j.get("permissions", {}).get("contents") != "write", name
+
+
+def test_the_agent_job_is_read_only_and_keeps_no_checkout_credential(job):
+    assert job["permissions"]["contents"] == "read"
+    assert job["permissions"]["pull-requests"] == "read"
+    assert step(job, "Checkout repository")["with"]["persist-credentials"] is False
+
+
+def test_the_base_is_recorded_before_claude_runs(job):
+    names = [s.get("id") for s in job["steps"]]
+    assert names.index("base") < names.index("claude")
+    assert "steps.base.outputs.sha" in step(job, "Package the fix")["env"]["BASE_SHA"]
+
+
+def test_the_prompt_never_asks_the_agent_to_push_or_open_the_pr(job):
+    text = prompt(job)
+    assert "git push origin" not in text
+    assert "gh pr create \\" not in text
+    assert "do NOT push or run `gh pr create`" in text
+    for name in ("pr-title.txt", "pr-body.md", "draft", "issue-comment.md"):
+        assert f"/tmp/autofix/{name}" in text
+
+
+def test_packaging_reads_what_the_prompt_writes(job):
+    assert "--meta-dir /tmp/autofix" in step(job, "Package the fix")["run"]
+
+
+@pytest.fixture(scope="module")
+def publish(jobs):
+    return jobs["auto-fix-publish"]
+
+
+def test_publish_runs_only_after_a_fix_and_runs_no_llm(publish):
+    assert publish["needs"] == "auto-fix"
+    assert publish["if"] == "needs.auto-fix.outputs.outcome == 'A'"
+    assert not any(uses_claude(s) for s in publish["steps"])
+    assert publish["permissions"]["contents"] == "write"
+
+
+def test_publish_checks_out_main_and_never_the_fix(publish):
+    checkout = step(publish, "Checkout main")
+    assert checkout["with"]["ref"] == "main"
+    for s in publish["steps"]:
+        run = s.get("run", "")
+        assert "git checkout" not in run and "git switch" not in run, s["name"]
+        assert "pip install" not in run and "pytest" not in run, s["name"]
+
+
+def test_publish_checks_the_fix_before_pushing(publish):
+    names = [s["name"] for s in publish["steps"]]
+    assert names.index("Check the fix") < names.index("Push the branch and open the PR")
+    assert "autofix_publish.py verify" in step(publish, "Check the fix")["run"]
+    assert "--main-ref origin/main" in step(publish, "Check the fix")["run"]
+
+
+def test_publish_failure_is_handed_to_a_maintainer(publish):
+    assert step(publish, "Notify on publish failure")["if"] == "failure()"
+
+
+FAKE_GH_PUBLISH = """#!/bin/sh
+echo "$*" >> "$GH_LOG"
+case "$1 $2" in
+  "pr list") printf "%s" "$FAKE_PR" ;;
+  "pr create") echo "https://github.com/amd/gaia/pull/901" ;;
+  "issue comment")
+    while [ $# -gt 0 ]; do
+      [ "$1" = "--body-file" ] && cp "$2" "$COMMENT_OUT"
+      shift
+    done ;;
+esac
+"""
+
+
+@pytest.fixture
+def run_publish(publish, tmp_path):
+    """Run the push-and-PR step against a real local remote and a stand-in gh."""
+
+    def git(cwd, *args):
+        return subprocess.run(
+            ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(remote))
+    repo = tmp_path / "repo"
+    git(tmp_path, "clone", "-q", str(remote), str(repo))
+    for key, value in (("user.name", "t"), ("user.email", "t@example.com")):
+        git(repo, "config", key, value)
+    (repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+    git(repo, "add", "a.py")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "-b", "autofix/issue-42")
+    (repo / "a.py").write_text("a = 2\n", encoding="utf-8")
+    git(repo, "commit", "-qam", "fix")
+    git(repo, "checkout", "-q", "main")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH_PUBLISH, encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    fix = tmp_path / "fix"
+    fix.mkdir()
+    log, comment = tmp_path / "gh.log", tmp_path / "comment.md"
+
+    def run(draft="no", open_pr=""):
+        for name, value in (
+            ("pr-title.txt", "fix(app): guard a\n"),
+            ("pr-body.md", "Fixes it.\n\nCloses #42\n"),
+            ("draft", f"{draft}\n"),
+            ("issue-comment.md", "**What was fixed:** a.\n"),
+        ):
+            (fix / name).write_text(value, encoding="utf-8")
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "FAKE_PR": open_pr,
+            "GH_LOG": str(log),
+            "COMMENT_OUT": str(comment),
+            "ISSUE_NUMBER": "42",
+            "REPO": "amd/gaia",
+            "FIX_DIR": str(fix),
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        }
+        result = subprocess.run(
+            [
+                "bash",
+                "-e",
+                "-c",
+                step(publish, "Push the branch and open the PR")["run"],
+            ],
+            env=env,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        pushed = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "refs/heads/autofix/issue-42"],
+            cwd=remote,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        calls = log.read_text(encoding="utf-8") if log.exists() else ""
+        posted = comment.read_text(encoding="utf-8") if comment.exists() else ""
+        return result, pushed, calls, posted
+
+    return run
+
+
+@needs_bash
+def test_publish_pushes_opens_the_pr_and_links_it_on_the_issue(run_publish):
+    result, pushed, calls, posted = run_publish()
+    assert result.returncode == 0, result.stderr
+    assert pushed
+    create = next(line for line in calls.splitlines() if line.startswith("pr create"))
+    assert "--head autofix/issue-42" in create and "--base main" in create
+    assert "--draft" not in create
+    assert posted.startswith("Opened #901 with a fix.\n\n**What was fixed:**")
+
+
+@needs_bash
+def test_publish_opens_a_draft_when_asked(run_publish):
+    result, _, calls, _ = run_publish(draft="yes")
+    assert result.returncode == 0, result.stderr
+    assert "--draft" in next(c for c in calls.splitlines() if c.startswith("pr create"))
+
+
+@needs_bash
+def test_publish_pushes_nothing_when_a_fix_pr_opened_meanwhile(run_publish):
+    result, pushed, calls, _ = run_publish(open_pr="55")
+    assert result.returncode == 0
+    assert not pushed
+    assert "pr create" not in calls
+    assert "#55" in result.stdout
+
+
+@needs_bash
+def test_publish_names_a_leftover_branch_instead_of_a_bare_push_failure(
+    run_publish, tmp_path
+):
+    subprocess.run(
+        ["git", "push", "-q", "origin", "autofix/issue-42"],
+        cwd=tmp_path / "repo",
+        check=True,
+        capture_output=True,
+    )
+    result, _, calls, _ = run_publish()
     assert result.returncode == 1
-    assert "PR missing" in result.stdout
+    assert "already on origin" in result.stdout
+    assert "pr create" not in calls
