@@ -38,10 +38,11 @@ std::string runGit(const std::string& command, std::string& failure, std::size_t
     // a file-system monitor, an external diff, a textconv filter.
     // Nor may a folder that only looks like a git directory (HEAD, config, objects) supply that config.
     // A signature check starts the program the config names for it. A rename is looked for however
-    // many files a commit touches: a renamed key file is known by its old name.
+    // many files a commit touches: a renamed key file is known by its old name. A diff leaves the
+    // index as it found it: writing it would run the index-change hook.
     static const std::string kGuards =
         " -c core.fsmonitor=false -c safe.bareRepository=explicit -c log.showSignature=false"
-        " -c diff.renameLimit=0 ";
+        " -c diff.renameLimit=0 -c diff.autoRefreshIndex=false ";
     std::string guarded = git + kGuards + command + close;
     for (const char* sub : {"diff", "show", "log"}) {
         const size_t n = std::strlen(sub);

@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <gaia/git_tools.h>
 #include <gaia/process.h>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -279,9 +280,18 @@ TEST(GitToolsTest, ReadingARepositoryRunsNoneOfItsHooks) {
     const fs::path dir = fs::temp_directory_path() / ("gaia-git-hook-" + std::to_string(std::random_device{}()));
     fs::create_directories(dir);
     { std::ofstream(dir / "notes.txt") << "one\n"; }
+    { std::ofstream(dir / "same.txt") << "same\n"; }
     for (const char* c : {"git init -q", "git -c user.email=t@t -c user.name=t add -A",
                           "git -c user.email=t@t -c user.name=t commit -qm init"}) {
         ASSERT_EQ(ProcessRunner::run(c, 30000, dir.u8string()).exitCode, 0) << c;
+    }
+    // A file saved again with the same contents: only its times differ from what the index holds,
+    // which is the case a diff would settle by rewriting the index.
+    {
+        std::error_code timeEc;
+        fs::last_write_time(dir / "same.txt", fs::last_write_time(dir / "same.txt", timeEc) + std::chrono::minutes(5),
+                            timeEc);
+        ASSERT_FALSE(timeEc) << timeEc.message();
     }
     // The hook git runs after it rewrites the index, which a status does when a file's times changed.
     { std::ofstream(dir / ".git" / "hooks" / "post-index-change", std::ios::binary) << "#!/bin/sh\ntouch hook-ran\n"; }
