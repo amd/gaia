@@ -13,7 +13,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
-import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
+import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
@@ -8362,6 +8362,17 @@ const DOC_WORDS = {
     en: { open: 'Open action-items.md', edit: 'Edit', preview: 'Preview', saved: 'Saved', conflict: 'This file changed on disk while you were editing.', keep: 'Keep mine', writing: 'GAIA is writing', close: 'Close document', show: 'Show document' },
     ar: { open: /فتح/, edit: /تحرير/, preview: /معاينة/, saved: /تم الحفظ/, conflict: /تغيّر هذا الملف على القرص/, keep: /الاحتفاظ بنسختي/, writing: /GAIA يكتب/, close: /إغلاق المستند/, show: /إظهار المستند/ },
 } as const;
+
+test('a paragraph wrapped in the file reads as one in the document pane, and a block of labels keeps its lines', async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { text: WRAPPED_DOCUMENT_TEXT }); });
+    await page.locator('.doc-card').click();
+    const paragraphs = page.locator('.document-pane.is-docked .dp-page p');
+    await expect(paragraphs).toHaveCount(2);
+    await expect(paragraphs.nth(0).locator('br')).toHaveCount(2);
+    await expect(paragraphs.nth(1).locator('br')).toHaveCount(0);
+    await shot(page, 'document-pane-wrapped');
+    expect(await audit(page)).toEqual([]);
+});
 
 for (const locale of ['ar', 'en'] as const) {
     const words = DOC_WORDS[locale];

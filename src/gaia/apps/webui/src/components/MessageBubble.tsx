@@ -12,7 +12,7 @@ import remarkMath from 'remark-math';
 import temml from 'temml';
 import 'temml/dist/Temml-Local.css';
 import remarkWindowsPaths from '../utils/remarkWindowsPaths';
-import { remarkSoftBreaks } from '../utils/remarkSoftBreaks';
+import { remarkDocumentBreaks, remarkSoftBreaks } from '../utils/remarkSoftBreaks';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
 import { AgentActivity, timelineShowsFinalGlyph } from './AgentActivity';
@@ -1441,7 +1441,11 @@ const NO_WRITTEN_FILES: readonly string[] = [];
 // Single dollars are money ("$5 and $10"); normalizeMathDelimiters turns real maths into `$$`.
 const REMARK_MATH: [typeof remarkMath, { singleDollarTextMath: boolean }] = [remarkMath, { singleDollarTextMath: false }];
 
-export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES }: { content: string; showCursor?: boolean; isStreaming?: boolean; writtenFiles?: readonly string[] }) {
+const CHAT_PLUGINS = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, remarkSoftBreaks];
+const FILE_PLUGINS = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, remarkDocumentBreaks];
+
+/** `file`: the content is a Markdown file, whose hard-wrapped lines are one paragraph. */
+export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, file = false }: { content: string; showCursor?: boolean; isStreaming?: boolean; writtenFiles?: readonly string[]; file?: boolean }) {
     const documents = useChatStore((s) => s.documents);
     const citations = useMemo(() => buildCitationIndex(documents), [documents]);
     const markdown = useMemo(() => normalizeMathDelimiters(content), [content]);
@@ -1454,7 +1458,7 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
         <WrittenFilesContext.Provider value={writtenFiles}>
         <div className="md-content">
             <ReactMarkdown
-                remarkPlugins={[remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, remarkSoftBreaks]}
+                remarkPlugins={file ? FILE_PLUGINS : CHAT_PLUGINS}
                 disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}
                 urlTransform={safeUrlTransform}
                 components={MARKDOWN_COMPONENTS}
