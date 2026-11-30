@@ -570,7 +570,7 @@ def publish(jobs):
 
 def test_publish_runs_only_after_a_fix_and_runs_no_llm(publish):
     assert publish["needs"] == "auto-fix"
-    assert publish["if"] == "needs.auto-fix.outputs.outcome == 'A'"
+    assert publish["if"] == "success() && needs.auto-fix.outputs.outcome == 'A'"
     assert not any(uses_claude(s) for s in publish["steps"])
     assert publish["permissions"]["contents"] == "write"
 

@@ -1745,7 +1745,7 @@ jobs:
   # the bundle from scratch because the agent's runner is untrusted.
   auto-fix-publish:
     needs: auto-fix
-    if: needs.auto-fix.outputs.outcome == 'A'
+    if: success() && needs.auto-fix.outputs.outcome == 'A'
     runs-on: ubuntu-latest
     permissions:
       contents: write        # push autofix/issue-N
