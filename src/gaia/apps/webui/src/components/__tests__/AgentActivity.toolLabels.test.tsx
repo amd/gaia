@@ -3,7 +3,8 @@
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { AgentActivity } from '../AgentActivity';
+import { AgentActivity, failureText } from '../AgentActivity';
+import { translator } from '../../i18n/useT';
 import type { AgentStep } from '../../types';
 
 vi.mock('../../services/api');
@@ -241,4 +242,11 @@ it('shows short "Searching web failed" on a collapsed failed search_web row and 
 
     fireEvent.click(rowBtn);
     expect(screen.getByText(reason)).toBeInTheDocument();
+});
+
+it('keeps Arabic bracketed glosses unnested on failed search_web rows', () => {
+    const tAr = translator('ar');
+    const text = failureText({ ...step('search_web', false, false), result: 'offline' }, tAr);
+    expect(text).toContain('Searching web failed');
+    expect(text).not.toMatch(/\([^)]*\(/);
 });
