@@ -1664,9 +1664,9 @@ class TestGetSearchRootsDirect:
         home = Path(td).resolve()
         here = home / "project"
         here.mkdir()
-        (home / "Documents").mkdir()
-        (home / "Documents" / "vault.txt").write_text("the other one")
-        (home / "Documents" / "old vault notes.txt").write_text("x")
+        (home / "archive").mkdir()
+        (home / "archive" / "vault.txt").write_text("the other one")
+        (home / "archive" / "old vault notes.txt").write_text("x")
         return home, here
 
     def test_an_exact_name_in_the_chat_folder_ends_a_smart_search(self):
@@ -1677,7 +1677,7 @@ class TestGetSearchRootsDirect:
             (here / "vault.txt").write_text("the one meant")
             result, outside = self._smart_find("Vault.TXT", here, home)
         assert str(here / "vault.txt") in result
-        assert "Documents" not in result.split("Found in")[0]
+        assert "archive" not in result.split("Found in")[0]
         assert outside == [], "no folder outside the chat's own was walked"
         assert "scope='home'" in result
 
@@ -1696,7 +1696,7 @@ class TestGetSearchRootsDirect:
                 if in_chat_folder:
                     (here / "vault.txt").write_text("the one meant")
                 result, _ = self._smart_find(query, here, home, **kwargs)
-            assert str(home / "Documents" / "vault.txt") in result, (query, kwargs)
+            assert str(home / "archive" / "vault.txt") in result, (query, kwargs)
             assert "so no other folder was searched" not in result, (query, kwargs)
 
 
