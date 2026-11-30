@@ -497,6 +497,20 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
         } else if (r.passed < 0) {
             out["note"] = "The output didn't say how many tests ran; read it before reporting a result.";
         }
+        // A turn keeps the first 20,000 characters of a result as written out, where a colour code
+        // or a backslash takes several: the output's end, then the names, give way until it fits.
+        constexpr size_t kRecord = 16000;
+        const auto written = [&out] { return out.dump(-1, ' ', false, json::error_handler_t::replace).size(); };
+        std::string tail = out["output"].get<std::string>();
+        while (written() > kRecord && tail.size() > 400) {
+            tail = "…" + tail.substr(tail.size() - tail.size() / 2);
+            out["output"] = tail;
+        }
+        while (written() > kRecord && !shown.empty()) {
+            shown.pop_back();
+            out["failures"] = shown;
+            out["failures_not_listed"] = r.failures.size() - shown.size();
+        }
         return out;
     };
     return info;

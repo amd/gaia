@@ -882,8 +882,8 @@ TEST(GaiacppCodeHelper, ALongFailingRunStillCountsAgainstTheClaim) {
     WorkIn in(w.path);
     const json r = agent.processQuery("Change x.py and make sure the tests pass.");
     EXPECT_TRUE(has(r.value("result", ""), "couldn't confirm")) << r.value("result", "");
-    // The same, when the record is too long to keep whole and the command names no test runner:
-    // colour codes take six characters each once recorded, so the runner's summary is clipped away.
+    // The same when the output is full of colour codes, which take six characters each once
+    // recorded, and the command names no test runner: the record must stay whole, summary included.
     for (const char* script : {"exit 1", "exit 0"}) {  // a failure hidden behind exit 0 counts too
         Folder v;
         std::ofstream(v.path / "run_all.sh", std::ios::binary)
@@ -914,7 +914,9 @@ TEST(GaiacppCodeHelper, ALongFailingRunStillCountsAgainstTheClaim) {
         EXPECT_TRUE(has(clipped.value("result", ""), "couldn't confirm")) << script << ": " << clipped.value("result", "");
         const json whole = code::runChecksTool(BashTools::newSession(v.path.u8string()), v.workspace())
                                .callback({{"command", "sh run_all.sh"}});
-        EXPECT_GT(whole.dump().size(), 20000u) << "the record must be long enough to be clipped, or this proves nothing";
+        EXPECT_LE(whole.dump().size(), 20000u) << "a turn keeps only that much of a result";
+        EXPECT_TRUE(has(whole.value("output", ""), "400 failed")) << "the summary is at the end, which is kept";
+        EXPECT_EQ(whole.value("failed", 0), 400);
     }
     // And run_checks names only so many failures, with a count of the rest.
     const json out = code::runChecksTool(BashTools::newSession(w.path.u8string()), w.workspace())

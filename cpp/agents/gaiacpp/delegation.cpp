@@ -125,8 +125,9 @@ void GaiaAgent::addHelperCalls(std::vector<CallSeen>& seen) const {
             // The record was clipped past its end, and the runner's summary went with it. Its
             // start still holds the folder, the exit code and the failure count (the keys are
             // sorted, and a quote inside a string is escaped, so these match only the real keys).
-            // A run that failed is rebuilt small and whole, since it can only speak against a
-            // claim; a clipped pass backs nothing.
+            // run_checks keeps its result short enough not to be clipped, so this is the rare
+            // case of a very long command. A run that exited with an error is rebuilt small and
+            // whole, since it can only speak against a claim; anything else backs nothing.
             static const std::regex exitCode(R"rx("exit_code":(-?\d+))rx");
             static const std::regex failedCount(R"rx("failed":(\d+))rx");
             static const std::regex cwdText(R"rx("cwd":("(?:[^"\\]|\\.)*"))rx");
@@ -134,11 +135,11 @@ void GaiaAgent::addHelperCalls(std::vector<CallSeen>& seen) const {
             long long code = 0, failures = 0;
             if (std::regex_search(c.output, m, exitCode) && m[1].length() < 12) code = std::stoll(m[1].str());
             if (std::regex_search(c.output, m, failedCount) && m[1].length() < 12) failures = std::stoll(m[1].str());
-            if (code == 0 && failures == 0) {
+            if (code == 0) {
                 merged.push_back({"bash_execute", json{{"command", command}}, R"({"executed":false})", false});
                 continue;
             }
-            json rebuilt = {{"exit_code", code != 0 ? code : 1},
+            json rebuilt = {{"exit_code", code},
                             {"output", std::to_string(failures > 0 ? failures : 1) + " failed in 0.00s"}};
             if (std::regex_search(c.output, m, cwdText)) {
                 const json folder = json::parse(m[1].str(), nullptr, false);
