@@ -157,6 +157,7 @@ async function indexAndAttachFiles(
                 if (result.failed > 0) {
                     failed += result.failed;
                     lastError = result.errors[0] ?? lastError;
+                    lastErrorKind = result.failures?.[0]?.kind ?? null;
                 }
                 if (newIds.length > 0) {
                     newIds.forEach(id => docIds.push(id));
