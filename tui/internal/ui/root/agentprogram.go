@@ -315,8 +315,13 @@ func (m FlagshipModel) programListing() string {
 		fmt.Fprintf(&b, "This session is pinned to %s by %s; a switch here is saved for later launches.\n",
 			current, m.agentPin)
 	}
-	fmt.Fprintf(&b, "Switch with /agent %s or /agent %s. The choice is saved and shared with the Agent UI.",
-		preflight.FlagshipAgentPython, preflight.FlagshipAgentNative)
+	var ways []string
+	for _, opt := range programOptions() {
+		ways = append(ways, "/agent "+opt.choice)
+	}
+	last := len(ways) - 1
+	fmt.Fprintf(&b, "Switch with %s or %s. The choice is saved and shared with the Agent UI.",
+		strings.Join(ways[:last], ", "), ways[last])
 	return b.String()
 }
 
@@ -335,6 +340,10 @@ func (m FlagshipModel) programUnavailable(choice string) string {
 		}
 		if missing.Binary == catalog.NativeAgentBinary {
 			return "Not on this PC yet: /agent " + choice + " offers to download it."
+		}
+		if catalog.NativeHarness(missing.Binary) {
+			// Nothing to download yet, so no step to offer: say so rather than list folders.
+			return "Not on this PC: this GAIA release has no " + missing.Binary + " to download yet."
 		}
 		return "Unavailable: not installed. Looked in: " + strings.Join(missing.Lookup.Looked, ", ")
 	}

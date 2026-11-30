@@ -468,6 +468,7 @@ if(GAIA_BUILD_GAIACODE)
         apps/sidecar.cpp
         apps/stdio_server.cpp
         apps/gaia_setup.cpp
+        apps/tui_launch.cpp
     )
     # Bundled skills sit beside the binary, where SkillLibrary looks first.
     add_custom_command(TARGET gaiacode POST_BUILD
@@ -628,6 +629,7 @@ if(GAIA_BUILD_TESTS)
             tests/test_gaiacode_cli.cpp
             tests/test_gaiacode_github.cpp
             tests/test_gaiacode_apps.cpp
+            apps/tui_launch.cpp
             agents/gaiacode/code_agent.cpp
             agents/gaiacode/check_runner.cpp
             agents/gaiacode/github.cpp

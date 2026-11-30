@@ -50,7 +50,7 @@ HARNESSES: Tuple[Harness, ...] = (
     Harness(
         "gaiacpp", native=True, label="Fast and light", status="beta", runnable=True
     ),
-    Harness("gaiacode", native=True, label="Coding", status="beta", runnable=False),
+    Harness("gaiacode", native=True, label="Coding", status="beta", runnable=True),
 )
 
 

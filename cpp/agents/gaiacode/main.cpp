@@ -3,6 +3,7 @@
 //
 // gaiacode: GAIA's native coding agent.
 //
+//   gaiacode                                    In a terminal: GAIA's terminal UI on gaiacode
 //   gaiacode -p "task" [--output-format json]   One headless run (task from stdin when omitted)
 //   gaiacode --stdio                            The GAIA terminal UI's agent child (JSON Lines)
 //   gaiacode --host H --port P                  The GAIA daemon's "gaia" sidecar, for the Agent UI
@@ -31,6 +32,7 @@
 #include "../../apps/bash_tools.h"
 #include "../../apps/sidecar.h"
 #include "../../apps/stdio_server.h"
+#include "../../apps/tui_launch.h"
 #include "code_agent.h"
 
 #ifndef GAIACODE_VERSION
@@ -45,6 +47,7 @@ struct Cli {
     std::optional<std::string> prompt;
     bool print = false;
     bool stdio = false;
+    bool tui = false;  // no mode named, in a terminal: open the terminal UI
     bool acceptEdits = false;
     bool dev = false;
     std::string host = "127.0.0.1";
@@ -70,6 +73,7 @@ const char* kUsage =
     "gaiacode " GAIACODE_VERSION " — GAIA's native coding agent (in development)\n"
     "\n"
     "Usage:\n"
+    "  gaiacode [--model ID] [--cwd DIR]         In a terminal: open GAIA's terminal UI on gaiacode\n"
     "  gaiacode -p [TASK] --model ID [options]   One headless run; TASK from stdin when omitted\n"
     "  gaiacode --stdio --model ID [options]     Agent child of the GAIA terminal UI\n"
     "  gaiacode --host H --port P                The GAIA daemon's sidecar for the Agent UI\n"
@@ -194,11 +198,15 @@ Cli parse(int argc, char** argv) {
     if (cli.print && cli.stdio) usageError("-p and --stdio are two different modes; pass one");
     if (!cli.stdio && (cli.acceptEdits || cli.dev)) usageError("--accept-edits and --dev go with --stdio");
     if (cli.model.empty()) cli.model = gaia::getEnvVar("GAIA_MODEL_ID");
-    if (!cli.print && !cli.stdio) {
-        if (!sidecarLaunch()) {
+    if (!cli.print && !cli.stdio && !sidecarLaunch()) {
+        if (!gaia::terminalAttached()) {
             usageError("gaiacode has no interactive mode of its own: pass -p for one run, or use it from GAIA's "
                        "terminal UI or Agent UI");
         }
+        cli.tui = true;
+        return cli;  // the terminal UI asks for a model when none is chosen
+    }
+    if (!cli.print && !cli.stdio) {
         // Each chat brings its own folders and approvals; a flag that looked applied would mislead.
         if (cli.fullAccess || cli.skipPermissions || !cli.allowDirs.empty() || !cli.cwd.empty()) {
             usageError("--full-access, --dangerously-skip-permissions, --allow-dir and --cwd don't apply to the "
@@ -242,6 +250,25 @@ gaia::code::CodeAgent::Options appOptions(const Cli& cli, const gaia::GaiaAgent:
     }
     if (cli.noSkills) options.skills = false;
     return options;
+}
+
+// A bare `gaiacode` in a terminal: GAIA's terminal UI, running this very program as its agent.
+int runTerminalUi(const Cli& cli) {
+    if (!cli.cwd.empty()) {
+        std::error_code ec;
+        fs::current_path(fs::u8path(cli.cwd), ec);
+        if (ec) throw std::runtime_error("Cannot work in --cwd " + cli.cwd + ": " + ec.message());
+    }
+    const gaia::TerminalUiPlaces places = gaia::terminalUiPlaces();
+    const std::string tui = gaia::findTerminalUi(places.besideDir, places.gaiaBinDir, places.pathVar);
+    if (tui.empty()) {
+        throw std::runtime_error(
+            "GAIA's terminal UI (gaia-cli) is not installed on this PC, so there is nothing to open. Install GAIA "
+            "from https://amd-gaia.ai/#install, or run one task with: gaiacode -p \"<task>\" --model <id>");
+    }
+    const std::string self = gaia::ownProgramPath();
+    if (self.empty()) throw std::runtime_error("Could not work out where gaiacode itself is, to hand it to " + tui);
+    return gaia::runTerminalUi(tui, self, cli.model);
 }
 
 int runSidecar(const Cli& cli) {
@@ -444,6 +471,7 @@ int main(int argc, char** argv) {
     }
     const Cli cli = parse(argc, argv);
     try {
+        if (cli.tui) return runTerminalUi(cli);
         if (!cli.print && !cli.stdio) return runSidecar(cli);
         std::signal(SIGINT, onSignal);
         std::signal(SIGTERM, onSignal);

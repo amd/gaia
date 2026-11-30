@@ -527,18 +527,18 @@ func TestAMissingGaiapyIsReportedUnderTheNameTyped(t *testing.T) {
 }
 
 // gaiacode isn't offered yet: naming it is refused, never answered by another program.
-func TestGaiacodeIsRefusedUntilItIsOffered(t *testing.T) {
+func TestGaiacodeThatIsNotInstalledIsMissingNotRefused(t *testing.T) {
 	isolateNative(t)
 	_, _, err := ForFlagship("gaiacode")
-	if err == nil || !strings.Contains(err.Error(), "isn't available") {
-		t.Fatalf("an unoffered gaiacode was accepted: %v", err)
+	var missing *MissingProgramError
+	if !errors.As(err, &missing) || missing.Binary != "gaiacode" {
+		t.Fatalf("a gaiacode that isn't installed should be reported missing, got: %v", err)
 	}
 }
 
-// Under the eval override it runs from a build of its own, as a native stdio child.
-func TestGaiacodeRunsUnderTheEvalOverride(t *testing.T) {
+// It runs from its own build, as a native stdio child, with no override.
+func TestGaiacodeRunsFromItsOwnBuild(t *testing.T) {
 	f := isolateNative(t)
-	t.Setenv(UnprovenHarnessEnv, "gaiacode")
 	build := writeProgram(t, filepath.Join(f.cwd, "build"), "gaiacode")
 	t.Setenv("GAIA_GAIACODE_PATH", build)
 	writeProgram(t, f.path, NativeAgentBinary) // a gaiacpp on PATH must not answer for it
@@ -570,16 +570,15 @@ func TestNativeHarnessOfNamesTheBuild(t *testing.T) {
 }
 
 // A path to a gaiacode build is no way around it not being offered yet.
-func TestAPathToAnUnofferedHarnessIsRefused(t *testing.T) {
+func TestAPathToGaiacodeRunsItAsGaiacode(t *testing.T) {
 	f := isolateNative(t)
 	build := writeProgram(t, filepath.Join(f.cwd, "build"), "gaiacode")
-	_, _, err := ForFlagship(build)
-	if err == nil || !strings.Contains(err.Error(), "isn't available") {
-		t.Fatalf("a path to an unoffered gaiacode was accepted: %v", err)
+	cat, _, err := ForFlagship(build)
+	if err != nil {
+		t.Fatalf("a path to gaiacode was refused: %v", err)
 	}
-	t.Setenv(UnprovenHarnessEnv, "gaiacode")
-	if _, _, err := ForFlagship(build); err != nil {
-		t.Fatalf("under the eval override a path to gaiacode was refused: %v", err)
+	if a := cat.Get(FlagshipID); !a.Native || a.Harness != "gaiacode" {
+		t.Fatalf("a path to gaiacode ran as native %v harness %q", a.Native, a.Harness)
 	}
 }
 

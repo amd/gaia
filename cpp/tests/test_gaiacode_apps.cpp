@@ -24,6 +24,7 @@
 #include "../agents/gaiacode/code_agent.h"
 #include "../apps/bash_tools.h"
 #include "../apps/stdio_server.h"
+#include "../apps/tui_launch.h"
 #include "gaia/types.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
@@ -548,6 +549,63 @@ std::pair<int, std::string> launch(const std::vector<std::string>& args) {
     std::error_code ec;
     fs::remove_all(dir, ec);
     return {code, err};
+}
+
+// ---------------------------------------------------------------- bare `gaiacode` in a terminal
+
+namespace {
+// An empty runnable file standing in for the terminal UI.
+fs::path plantTerminalUi(const fs::path& dir, const std::string& name) {
+    fs::create_directories(dir);
+    const fs::path file = dir / name;
+    std::ofstream(file, std::ios::binary) << "x";
+    fs::permissions(file, fs::perms::owner_all, fs::perm_options::add);
+    return file;
+}
+}  // namespace
+
+TEST(GaiacodeTerminalUi, IsFoundBesideTheProgramThenInGaiasBinThenOnPath) {
+    const fs::path root = freshRoot("gaiacode-tui-find");
+    const std::vector<std::string> names = gaia::terminalUiNames();
+    ASSERT_EQ(names.size(), 2u);
+    const fs::path beside = root / "beside", bin = root / "bin", onPath = root / "onpath";
+    for (const auto& d : {beside, bin, onPath}) fs::create_directories(d);
+#ifdef _WIN32
+    const std::string pathVar = (root / "elsewhere").u8string() + ";" + onPath.u8string();
+#else
+    const std::string pathVar = (root / "elsewhere").u8string() + ":" + onPath.u8string();
+#endif
+    EXPECT_EQ(gaia::findTerminalUi(beside.u8string(), bin.u8string(), pathVar), "") << "none installed";
+
+    const fs::path third = plantTerminalUi(onPath, names[0]);
+    EXPECT_EQ(gaia::findTerminalUi(beside.u8string(), bin.u8string(), pathVar), third.u8string());
+    const fs::path second = plantTerminalUi(bin, names[0]);
+    EXPECT_EQ(gaia::findTerminalUi(beside.u8string(), bin.u8string(), pathVar), second.u8string());
+    // An older install's name is taken where the current one is absent, and loses to it where both are.
+    const fs::path older = plantTerminalUi(beside, names[1]);
+    EXPECT_EQ(gaia::findTerminalUi(beside.u8string(), bin.u8string(), pathVar), older.u8string());
+    const fs::path first = plantTerminalUi(beside, names[0]);
+    EXPECT_EQ(gaia::findTerminalUi(beside.u8string(), bin.u8string(), pathVar), first.u8string());
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(GaiacodeTerminalUi, ARelativePathEntryIsNeverSearched) {
+    // "." on PATH would run whatever the folder being worked on holds.
+    const fs::path root = freshRoot("gaiacode-tui-relative");
+    plantTerminalUi(root, gaia::terminalUiNames()[0]);
+    const fs::path before = fs::current_path();
+    fs::current_path(root);
+    EXPECT_EQ(gaia::findTerminalUi("", "", "."), "");
+    fs::current_path(before);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+TEST(GaiacodeTerminalUi, TheProgramKnowsItsOwnPath) {
+    const std::string self = gaia::ownProgramPath();
+    ASSERT_FALSE(self.empty());
+    EXPECT_TRUE(fs::exists(fs::u8path(self))) << self;
 }
 
 TEST(GaiacodeLaunch, NoModeOutsideTheDaemonSaysWhereToUseIt) {

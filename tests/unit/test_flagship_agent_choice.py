@@ -117,19 +117,17 @@ def test_starting_an_unknown_harness_says_to_choose_another_in_settings():
     assert "'rust'" in str(e.value) and "Settings" in str(e.value)
 
 
-def test_starting_gaiacode_before_this_version_can_run_it_says_so():
+def test_a_saved_gaiacode_is_the_program_that_runs():
     _save_raw("gaiacode")
-    with pytest.raises(HarnessUnavailableError) as e:
-        fetch.chosen_flagship()
-    assert "gaiacode" in str(e.value) and "isn't available in this version" in str(
-        e.value
-    )
+    assert fetch.chosen_flagship() == "gaiacode"
 
 
-def test_gaiacode_cannot_be_set_until_this_version_can_run_it():
+def test_gaiacode_can_be_chosen_and_an_unknown_program_cannot():
+    _choose("gaiacode")
+    assert fetch.saved_flagship() == "gaiacode"
     with pytest.raises(GaiaConfigError) as e:
-        GaiaConfig.load().set("flagship_agent", "gaiacode")
-    assert "gaiapy, gaiacpp" in str(e.value)
+        GaiaConfig.load().set("flagship_agent", "gaiarust")
+    assert "gaiapy, gaiacpp, gaiacode" in str(e.value)
 
 
 def test_a_malformed_value_in_the_file_is_an_error_naming_the_key():
