@@ -1766,6 +1766,12 @@ class TestFormatToolArgs:
         result = _format_tool_args("tool", {"fields": ["a", "b"], "file": "x.html"})
         assert result == "fields: a, b\nfile: x.html"
 
+    def test_multiline_value_forces_one_row_per_argument(self):
+        result = _format_tool_args(
+            "write_file", {"file_path": "a.py", "content": "def f():\n    return 1"}
+        )
+        assert result == "file_path: a.py\ncontent: def f():\n    return 1"
+
     def test_numeric_values(self):
         result = _format_tool_args("tool", {"count": 42})
         assert "count: 42" in result

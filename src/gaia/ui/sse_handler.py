@@ -3042,7 +3042,7 @@ def _format_tool_args(  # pylint: disable=unused-argument
             parts.append(f"{key}: {value}")
 
     # A value that itself holds ", " would be split into fake rows by the UI.
-    one_line = len(parts) <= 2 and not any(", " in p for p in parts)
+    one_line = len(parts) <= 2 and not any(", " in p or "\n" in p for p in parts)
     return ", ".join(parts) if one_line else "\n".join(parts)
 
 
