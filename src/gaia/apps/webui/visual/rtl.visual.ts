@@ -2955,6 +2955,34 @@ for (const locale of ['ar', 'en']) {
         await shot(page, `files-${locale}-zoomed`);
     });
 
+    // A folder's damaged file showed the indexer's English reason under a "1 file(s)" title.
+    test(`a folder added from the file browser names its damaged file in the interface language (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await withOldFile(p);
+            await p.route('**/api/files/browse**', (route) => route.fulfill({
+                json: {
+                    current_path: 'C:\\Users\\me\\Documents', parent_path: 'C:\\Users\\me', quick_links: [],
+                    entries: [{ name: 'Reports', path: 'C:\\Users\\me\\Documents\\Reports', type: 'folder', size: 0, extension: '', modified: OLD_FILE.at }],
+                },
+            }));
+            await p.route('**/api/documents/index-folder', (route) => route.fulfill({ json: {
+                indexed: 0, failed: 1, skipped: 0, documents: [],
+                errors: ['broken.pdf: Could not read PDF: broken.pdf'],
+                failures: [{ file: 'broken.pdf', kind: 'corrupted' }],
+            } }));
+        });
+        await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
+        await page.getByRole('button', { name: /Browse files/ }).click();
+        await page.locator('.fb-entry').getByRole('checkbox').click();
+        await page.getByRole('button', { name: /Add to library|إضافة إلى المكتبة/ }).click();
+        const toast = page.locator('.upload-error-toast');
+        await expect(toast).toContainText(locale === 'ar' ? 'يبدو أن الملف تالف' : 'The file looks damaged');
+        await expect(toast).toContainText('broken.pdf');
+        await expect(toast).not.toContainText(/file\(s\)|Could not read PDF/);
+        if (locale === 'ar') expect(await untranslated(page, '.upload-error-toast', 'bdi')).toEqual([]);
+        await shot(page, `files-${locale}-folder-damaged`);
+    });
+
     // A long path scrolls inside the path bar; the open folder and Go up stayed out of reach.
     test(`the file browser keeps the open folder and Go up in view four folders deep (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width: 800, height: 600 });
