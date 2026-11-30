@@ -1061,6 +1061,33 @@ TEST_F(GaiacppSidecar, TheFinalEventSaysHowLongTheTurnWaitedOnItsUser) {
     EXPECT_LE(waited, tools[0]["seconds"].get<double>()) << perf.dump();
 }
 
+// The Agent UI's "Under the hood" panel reads the first word and the output rate off final.performance.
+TEST_F(GaiacppSidecar, TheFinalEventTimesTheFirstWordOfAStreamedAnswer) {
+    mock().enableSseStreaming(true);
+    auto event = [](const json& e) { return "data: " + e.dump() + "\n\n"; };
+    const auto piece = [](const std::string& text) {
+        return json{{"choices", json::array({{{"index", 0}, {"delta", {{"content", text}}}}})}};
+    };
+    mock().pushSseStream(event(piece("Hello")) + event(piece(" world")) +
+                         event({{"choices", json::array()},
+                                {"usage", {{"prompt_tokens", 900}, {"completion_tokens", 7}, {"total_tokens", 907}}}}) +
+                         "data: [DONE]\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-first-word", "What is the capital of France?", {{"session_id", "chat-first-word"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const json& final = events.back();
+    ASSERT_TRUE(final.contains("performance")) << final.dump();
+    const json& steps = final["performance"]["conversation"];
+    ASSERT_FALSE(steps.empty()) << final.dump();
+    const json& step = steps[0]["content"];
+    ASSERT_TRUE(step.contains("ttft_seconds")) << final.dump();
+    EXPECT_GE(step["ttft_seconds"].get<double>(), 0.0);
+    EXPECT_EQ(step["llm_calls"], 1);
+}
+
 TEST_F(GaiacppSidecar, AlwaysOnAFileWriteAllowsOnlyThatWrite) {
     const fs::path first = work_ / "notes.txt";
     const fs::path hook = work_ / ".git" / "hooks" / "pre-commit";
