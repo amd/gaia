@@ -270,13 +270,13 @@ TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("gaia-git-keyfile-" + std::to_string(std::random_device{}()));
     fs::create_directories(dir / "conf");
-    { std::ofstream(dir / "conf" / ".env") << "TOKEN=first-value\nA=1\nB=2\nC=3\nD=4\n"; }
+    { std::ofstream(dir / "conf" / ".env") << "TOKEN=first-value\nA=1\nB=2\nC=3\nD=4\nE=5\nF=6\nG=7\nH=8\nI=9\nJ=10\n"; }
     { std::ofstream(dir / "notes.txt") << "one\n"; }
     for (const char* c : {"git init -q", "git -c user.email=t@t -c user.name=t add -A",
                           "git -c user.email=t@t -c user.name=t commit -qm init"}) {
         ASSERT_EQ(ProcessRunner::run(c, 30000, dir.u8string()).exitCode, 0) << c;
     }
-    { std::ofstream(dir / "conf" / ".env") << "TOKEN=second-value\nA=1\nB=2\nC=3\nD=4\n"; }
+    { std::ofstream(dir / "conf" / ".env") << "TOKEN=second-value\nA=1\nB=2\nC=3\nD=4\nE=5\nF=6\nG=7\nH=8\nI=9\nJ=10\n"; }
     // Whatever the repository's config says about colour and prefixes, the key file's part is found.
     for (const char* c : {"git config color.ui always", "git config diff.dstPrefix b/notes.txt_"}) {
         ASSERT_EQ(ProcessRunner::run(c, 30000, dir.u8string()).exitCode, 0) << c;
@@ -297,12 +297,16 @@ TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
     const json byRange = GitTools::gitDiff().callback({{"ref", "HEAD..HEAD"}});
     // A rename is followed even where the config turns that off.
     EXPECT_EQ(ProcessRunner::run("git config diff.renames false", 30000).exitCode, 0);
-    { std::ofstream(dir / "conf" / ".env") << "A=1\nB=2\nC=3\nD=4\n"; }
+    { std::ofstream(dir / "conf" / ".env") << "A=1\nB=2\nC=3\nD=4\nE=5\nF=6\nG=7\nH=8\nI=9\nJ=10\n"; }
     for (const char* c : {"git mv conf/.env conf/settings.txt",
                           "git -c user.email=t@t -c user.name=t commit -qam rename"}) {
         EXPECT_EQ(ProcessRunner::run(c, 30000).exitCode, 0) << c;
     }
     const json renamed = GitTools::gitShow().callback(json::object());
+    // The same rename seen through a diff limited to the new name.
+    std::string parent = ProcessRunner::run("git rev-list -n 1 --skip=1 HEAD", 30000).stdout_output;
+    while (!parent.empty() && (parent.back() == '\n' || parent.back() == '\r')) parent.pop_back();
+    const json byNewName = GitTools::gitDiff().callback({{"ref", parent}, {"path", "conf/settings.txt"}});
     fs::current_path(before);
     std::error_code ec;
     for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
@@ -324,6 +328,9 @@ TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
     EXPECT_EQ(blob.size(), 40u) << blob;
     EXPECT_TRUE(byId.contains("error")) << byId.dump();
     EXPECT_TRUE(byIds.contains("error")) << byIds.dump();
+    ASSERT_TRUE(byNewName.contains("diff")) << byNewName.dump();
+    EXPECT_EQ(byNewName["diff"].get<std::string>().find("A=1"), std::string::npos) << byNewName.dump();
+    EXPECT_NE(byNewName["diff"].get<std::string>().find("not shown"), std::string::npos) << byNewName.dump();
     EXPECT_FALSE(byRange.contains("error")) << "a range of commits is still a ref: " << byRange.dump();
     ASSERT_TRUE(renamed.contains("content")) << renamed.dump();
     EXPECT_EQ(renamed["content"].get<std::string>().find("first-value"), std::string::npos) << renamed.dump();

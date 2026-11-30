@@ -69,7 +69,9 @@ void CodeAgent::registerTools() {
             // An exported PATH or preload decides which program `ls` is.
             static const std::set<std::string> steering = {
                 "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
-                "GCONV_PATH", "BASH_ENV", "ENV", "PS4", "CDPATH", "PROMPT_COMMAND", "IFS"};
+                "GCONV_PATH", "BASH_ENV", "ENV", "PS4", "CDPATH", "PROMPT_COMMAND", "IFS",
+                // These change what a wildcard or ~ stands for, or how the shell and grep read a line.
+                "GLOBIGNORE", "SHELLOPTS", "BASHOPTS", "POSIXLY_CORRECT", "HOME", "GREP_OPTIONS"};
             for (const auto& [name, value] : session.environment()) {
                 std::string upper = name;
                 std::transform(upper.begin(), upper.end(), upper.begin(),

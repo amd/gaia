@@ -535,6 +535,18 @@ TEST(GaiacodeEvents, AnEditInsideASubmoduleIsSeen) {
     fs::remove_all(lib);
 }
 
+TEST(GaiacodeEvents, AReadAsksOnceTheShellReadsWildcardsAnotherWay) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the commands below";
+    MeasuredRepo repo("gaiacode-steered-globs");
+    const ToolInfo* shell = repo.agent->toolRegistry().findTool("bash_execute");
+    ASSERT_NE(shell, nullptr);
+    ASSERT_TRUE(static_cast<bool>(shell->needsConfirm));
+    EXPECT_FALSE(shell->needsConfirm({{"command", "cat calc.py"}})) << "a plain read in a plain shell";
+    // What * matches is the shell's to decide, and this variable changes it for every later command.
+    repo.run("bash_execute", {{"command", "export GLOBIGNORE=x"}});
+    EXPECT_TRUE(shell->needsConfirm({{"command", "cat calc.py"}}));
+}
+
 TEST(GaiacodeChecks, TheApprovalCardNamesTheRunnerTheProjectChose) {
     const fs::path dir = freshDir("gaiacode-card-runner");
     writeFile(dir / "package.json", R"({"scripts": {"test": "node run.js"}})");

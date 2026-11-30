@@ -92,7 +92,7 @@ std::string truncateOutput(const std::string& output) {
 
 /// A patch with the part for each key or .env file replaced by one line: the change to such a
 /// file is its contents, which file_read refuses to show.
-std::string hideCredentialFileHunks(const std::string& patch) {
+std::string hideCredentialFileHunks(const std::string& patch, const std::vector<std::string>& renamedKeyFiles = {}) {
     std::string out;
     bool hidden = false;
     std::istringstream lines(patch);
@@ -106,6 +106,16 @@ std::string hideCredentialFileHunks(const std::string& patch) {
                 while (!word.empty() && (word.back() == '\r' || word.back() == '"')) word.pop_back();
                 const std::string last = word.substr(word.find_last_of('/') + 1);
                 if (gaia::isCredentialFileName(last)) name = last;
+            }
+            // A key file renamed to a plain name, when the diff was limited to the new name alone.
+            std::string header = line;
+            while (!header.empty() && (header.back() == '\r' || header.back() == '"')) header.pop_back();
+            for (const std::string& renamed : renamedKeyFiles) {
+                const std::string tail = "b/" + renamed;
+                if (header.size() >= tail.size() &&
+                    header.compare(header.size() - tail.size(), tail.size(), tail) == 0) {
+                    name = renamed;
+                }
             }
             hidden = !name.empty();
             out += line + "\n";
@@ -279,6 +289,26 @@ json GitTools::doGitDiff(const json& args) {
     if (!failure.empty()) {
         return json{{"error", failure}};
     }
+    // Limited to a path, git no longer sees the old name of a file renamed into it: ask without the path.
+    std::vector<std::string> renamedKeyFiles;
+    if (args.contains("path") && args["path"].is_string()) {
+        std::string names = "diff --name-status";
+        if (staged) names += " --staged";
+        if (args.contains("ref") && args["ref"].is_string()) names += " " + args["ref"].get<std::string>();
+        std::istringstream lines(runGit(names, failure));
+        if (!failure.empty()) {
+            return json{{"error", failure}};
+        }
+        for (std::string line; std::getline(lines, line);) {
+            // "R100<tab>old<tab>new"
+            const size_t first = line.find('\t'), second = line.find('\t', first + 1);
+            if (line.empty() || line[0] != 'R' || second == std::string::npos) continue;
+            std::string renamed = line.substr(second + 1);
+            while (!renamed.empty() && (renamed.back() == '\r' || renamed.back() == '"')) renamed.pop_back();
+            const std::string old = line.substr(first + 1, second - first - 1);
+            if (isCredentialFileName(old.substr(old.find_last_of("/\"") + 1))) renamedKeyFiles.push_back(renamed);
+        }
+    }
 
     // Count files changed via --stat
     std::string statCmd = "diff --stat";
@@ -304,7 +334,8 @@ json GitTools::doGitDiff(const json& args) {
         filesChanged = (totalLines > 1) ? totalLines - 1 : totalLines;
     }
 
-    return json{{"diff", truncateOutput(hideCredentialFileHunks(diffOutput))}, {"files_changed", filesChanged}};
+    return json{{"diff", truncateOutput(hideCredentialFileHunks(diffOutput, renamedKeyFiles))},
+                {"files_changed", filesChanged}};
 }
 
 // ---------------------------------------------------------------------------
