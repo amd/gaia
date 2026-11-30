@@ -884,8 +884,8 @@ textarea:focus-visible {
 }
 /* A Latin name in a right-to-left UI: dir="auto" makes it truncate at its end,
    and this keeps it on the label's own edge. */
-:root[dir="rtl"] :is(.sb-location-name, .composer-chip-label,
-    .new-chat-folder-name, .sp-item-name, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
+:root[dir="rtl"] :is(.sb-location-name, .composer-chip-label, .new-chat-folder-name, .sp-item-name,
+    .sp-item-detail, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
     text-align: right;
 }
 /* A library name reads left to right so its extension stays last; it still sits on the row's own edge. */
@@ -893,8 +893,8 @@ textarea:focus-visible {
     text-align: right;
 }
 /* The mirror: an Arabic name in a left-to-right UI stays on the left. */
-:root:not([dir="rtl"]) :is(.sb-location-name, .composer-chip-label,
-    .new-chat-folder-name, .sp-item-name, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
+:root:not([dir="rtl"]) :is(.sb-location-name, .composer-chip-label, .new-chat-folder-name, .sp-item-name,
+    .sp-item-detail, .connection-banner__text, .schedule-card-name, .msg-cut-off)[dir="auto"] {
     text-align: left;
 }
 /* A clamped block aligned to its end pushes its "…" past the edge, so these keep their own start. */

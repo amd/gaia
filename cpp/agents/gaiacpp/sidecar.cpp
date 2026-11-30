@@ -91,12 +91,15 @@ struct Run {
     bool skipPermissions = false;  // gated tools run unasked; a path outside still isn't granted
     int timeLimit = 0;             // seconds, 0 = none
     std::atomic<bool> timedOut{false};
+    std::function<bool(const std::string&)> enqueueFollowup;  // guarded by mu; live only during processQuery
+    std::function<void()> clearFollowups;                     // guarded by mu; clears pending follow-ups on cancel
 
     // Under the lock, so a waiter between its check and its sleep can't miss it.
     void cancel() {
         {
             std::lock_guard<std::mutex> lock(mu);
             cancelled = true;
+            if (clearFollowups) clearFollowups();
         }
         cv.notify_all();
     }
@@ -230,6 +233,7 @@ struct Session {
     std::shared_ptr<std::atomic<bool>> memoryPrivate = std::make_shared<std::atomic<bool>>(false);
     std::set<std::string> folderRoots;  // allowed folders (grow-only per chat)
     std::set<std::string> docRoots;     // currently attached files (synced each turn)
+    std::set<std::string> fileRoots;    // allowed files, e.g. images and recordings (synced each turn)
     std::set<std::string> builtWith;    // combined roots the agent was built with
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
     std::set<std::string> declined;     // paths the user said no to in declinedRun
@@ -240,6 +244,7 @@ struct Session {
     std::set<std::string> effectiveRoots() const {
         std::set<std::string> out = folderRoots;
         out.insert(docRoots.begin(), docRoots.end());
+        out.insert(fileRoots.begin(), fileRoots.end());
         return out;
     }
     std::string workingDirectory;
@@ -269,7 +274,7 @@ std::string toolCategory(const ToolInfo& t) {
     static const std::map<std::string, std::string> known = {
         {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
         {"file_search", "file_search"}, {"bash_execute", "shell"}, {"env_inspect", "shell"},
-        {"web_fetch", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
+        {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"}};
@@ -295,7 +300,7 @@ bool sameOrInside(const std::string& path, const std::string& folder) {
 
 std::string toolRisk(const std::string& tool) {
     if (tool == "bash_execute") return "execute";
-    if (tool == "web_fetch" || tool == "take_screenshot") return "read";
+    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
 
@@ -899,12 +904,40 @@ private:
             if (!admit(req, res, true)) return;
             sendDetail(res, 404, "This agent asks no questions mid-turn");
         });
-        // 409 tells the UI to send the text as the next message instead.
         server_.Post(R"(/v1/gaia/query/([^/]+)/followup)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             const std::string id = req.matches[1];
-            if (!findRun(id)) return sendDetail(res, 404, "No run " + id + " in flight");
-            sendDetail(res, 409, "gaiacpp takes messages between turns, not during one");
+            const json body = json::parse(req.body, nullptr, false);
+            if (!body.is_object() || !body.contains("text") || !body["text"].is_string()) {
+                return sendDetail(res, 422, "text must be a non-empty string");
+            }
+            const std::string raw = body["text"].get<std::string>();
+            const size_t first = raw.find_first_not_of(" \t\r\n\f\v");
+            if (first == std::string::npos) {
+                return sendDetail(res, 422, "text must be a non-empty string");
+            }
+            const std::string trimmed = raw.substr(first, raw.find_last_not_of(" \t\r\n\f\v") - first + 1);
+            auto run = findRun(id);
+            if (!run) {
+                return sendDetail(
+                    res, 404,
+                    "No run " + id +
+                        " is in flight, so the follow-up was not delivered. It may have already finished or been "
+                        "cancelled — send it as a new query instead.");
+            }
+            bool accepted = false;
+            {
+                std::lock_guard<std::mutex> lock(run->mu);
+                if (!run->cancelled.load() && !run->finished && run->enqueueFollowup) {
+                    accepted = run->enqueueFollowup(trimmed);
+                }
+            }
+            if (!accepted) {
+                return sendDetail(
+                    res, 409,
+                    "Run " + id + " cannot take a follow-up right now; send it as a new query instead.");
+            }
+            sendJson(res, 200, {{"run_id", id}, {"delivered", true}});
         });
         server_.Post(R"(/v1/gaia/sessions/([^/]+)/bypass)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -977,6 +1010,7 @@ private:
         if (action == "file_edit") return "Editing file";
         if (action == "bash_execute") return "Running a shell command";
         if (action == "web_fetch") return "Reading web page";
+        if (action == "web_search") return "Searching the web";
         if (action == "take_screenshot") return "Taking screenshot";
         if (action == "generate_image") return "Generating image";
         if (action == kPathAccessPrompt) return "Accessing a folder or file";
@@ -1195,6 +1229,7 @@ private:
         if (!sid.empty() && !validSessionId(sid)) throw BadRequest(400, "Invalid session_id");
         const bool hasDocuments = body.contains("documents") && !body["documents"].is_null();
         const auto documents = absolutePaths(body, "documents");
+        const bool hasAllowed = body.contains("allowed_paths") && !body["allowed_paths"].is_null();
         const auto allowed = absolutePaths(body, "allowed_paths");
         std::string workdir;
         if (body.contains("working_directory") && !body["working_directory"].is_null()) {
@@ -1334,21 +1369,22 @@ private:
                           << std::endl;
             }
         }
-        // Folder scope only grows within a chat; attached files follow the current list so detaching revokes access.
-        const std::set<std::string> currentAllowed(allowed.begin(), allowed.end());
+        // Folders only grow within a chat; files follow the current lists so detaching one revokes access.
         const std::set<std::string> currentDocs(documents.begin(), documents.end());
-        if (hasDocuments) {
-            for (const auto& prev : s->docRoots) {
-                if (!currentDocs.count(prev) && !currentAllowed.count(prev)) {
-                    s->folderRoots.erase(prev);
+        if (hasDocuments) s->docRoots = currentDocs;
+        if (hasAllowed) {
+            std::set<std::string> currentFiles;
+            for (const auto& p : allowed) {
+                std::error_code ec;
+                if (fs::is_directory(fs::u8path(p), ec)) {
+                    s->folderRoots.insert(p);
+                } else if (!currentDocs.count(p)) {
+                    currentFiles.insert(p);
                 }
             }
-            s->docRoots = currentDocs;
+            s->fileRoots = std::move(currentFiles);
         }
-        for (const auto& p : allowed) {
-            if (!currentDocs.count(p)) s->folderRoots.insert(p);
-        }
-        if (!s->folderRoots.empty() || !s->docRoots.empty()) s->scoped = true;
+        if (!s->folderRoots.empty() || !s->docRoots.empty() || !s->fileRoots.empty()) s->scoped = true;
         if (!memory.empty()) {
             s->memoryOff->store(memory == "off");
             s->memoryPrivate->store(memory == "private");
@@ -1405,7 +1441,7 @@ private:
                 }
                 ensureAgent(*s, server);
                 if (s->temporary) {
-                    if (s->noWeb) withheld.push_back("web_fetch");
+                    if (s->noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search"});
                     if (s->noSkills && !SkillLibrary().skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
@@ -1468,6 +1504,22 @@ private:
                     }
                     ~StopLimiter() { stop(); }
                 } stopLimiter{limitMu, limitCv, turnOver, limiter};
+                GaiaAgent* liveAgent = s->agent.get();
+                {
+                    std::lock_guard<std::mutex> lock(run->mu);
+                    run->enqueueFollowup = [liveAgent](const std::string& msg) {
+                        return liveAgent->queueFollowup(msg);
+                    };
+                    run->clearFollowups = [liveAgent]() { liveAgent->clearPendingFollowups(); };
+                }
+                struct ClearFollowupHook {
+                    Run& r;
+                    ~ClearFollowupHook() {
+                        std::lock_guard<std::mutex> lock(r.mu);
+                        r.enqueueFollowup = nullptr;
+                        r.clearFollowups = nullptr;
+                    }
+                } clearFollowupHook{*run};
                 json r = s->agent->processQuery(text, maxSteps);
                 stopLimiter.stop();  // a finished answer is never relabelled as stopped at the limit
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

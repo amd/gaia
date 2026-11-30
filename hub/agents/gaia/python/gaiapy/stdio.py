@@ -632,14 +632,17 @@ def _model_state_event(agent: Any) -> Dict[str, Any]:
 def _skill_commands(agent: Any) -> List[Dict[str, str]]:
     """Installed skills, for the TUI's ``/`` list: typing ``/<name>`` runs one.
 
-    Empty for an agent without the skill library: it cannot run them.
+    Empty for an agent without the skill library: it cannot run them. Always-on
+    skills are left out: they are in every turn already, so there is nothing to run.
     """
     if not callable(getattr(agent, "activate_skill", None)):
         return []
     skills = agent.skill_manager.discover()
+    always_on = agent._always_on_skill_names
     return [
         {"name": name, "description": skills[name].description or ""}
         for name in sorted(skills)
+        if name not in always_on
     ]
 
 
