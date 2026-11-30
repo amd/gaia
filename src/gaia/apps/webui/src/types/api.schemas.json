@@ -4056,6 +4056,17 @@
         "default": true,
         "title": "Reveal",
         "type": "boolean"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Session Id"
       }
     },
     "required": [
