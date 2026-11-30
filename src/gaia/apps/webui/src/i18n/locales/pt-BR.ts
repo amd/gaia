@@ -207,7 +207,7 @@ const messages: Messages = {
     'newChat.agent.cantDownload': '{name} não pode ser baixado aqui: {reason}',
     'newChat.agent.checkFailed': 'Não foi possível verificar se {name} pode ser baixado: {error}',
     'newChat.agent.switchFailed': 'Não foi possível mudar para a versão Completa: {error}',
-    'newChat.agent.pythonMissing': 'ela não está instalada neste PC, então {name} continua sendo seu agente.',
+    'newChat.agent.pythonMissing': 'ela não está instalada neste PC, então o Rápido e leve continua sendo seu agente.',
     'newChat.agent.kept': 'Sua mensagem continua na caixa. Envie-a quando o agente iniciar.',
     'newChat.agent.starting': 'Iniciando o agente…',
     'newChat.docs.forChat': 'Documentos para esta conversa',
