@@ -103,7 +103,7 @@ describe('reading images while chat runs on the NPU', () => {
         render(<ModelNeededDialog />);
         let sent: Promise<boolean> = Promise.resolve(false);
         await act(async () => { sent = useModelNeededStore.getState().ensure('vision'); });
-        expect(screen.getByRole('dialog', { name: "GAIA can't read images on the NPU" })).toHaveTextContent('switch the chat model to the GPU');
+        expect(screen.getByRole('dialog', { name: "This NPU chat model can't read images" })).toHaveTextContent('switch the chat model to Gemma 4 E4B NPU, or to the GPU');
         expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: 'Send without the image' }));
         await expect(sent).resolves.toBe(true);

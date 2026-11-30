@@ -217,3 +217,23 @@ describe("models by job: what you'll get", () => {
         expect(fact('Documents and memory')).toHaveTextContent(EMBED.name);
     });
 });
+
+describe('reading images on the NPU', () => {
+    const NPU_GEMMA = entry({ id: 'gemma4-it-e4b-FLM', name: 'Gemma 4 E4B NPU', recipe: 'flm', roles: ['chat'], reads_images: true, planned: true, selected: true });
+    const NPU_TEXT = entry({ id: 'qwen3-4b-FLM', name: 'Qwen3 4B NPU', recipe: 'flm', roles: ['chat'], reads_images: false, planned: true, selected: true });
+
+    it('says an NPU model that reads images handles them, and offers no second model', () => {
+        render(<Harness plan={plan([NPU_GEMMA, GEMMA_CHAT, EMBED])} />);
+        expect(job('Reading images').getByText('Handled by Gemma 4 E4B NPU')).toBeInTheDocument();
+        expect(job('Reading images').queryByRole('radio')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Choose a different model for images' })).not.toBeInTheDocument();
+        expect(fact('Reading images')).toHaveTextContent('Gemma 4 E4B NPU');
+    });
+
+    it('says reading images is off for an NPU model that reads none', () => {
+        render(<Harness plan={plan([NPU_TEXT, GEMMA_CHAT, EMBED])} />);
+        expect(screen.getByText(/Qwen3 4B NPU runs on the NPU and doesn't read images/)).toBeInTheDocument();
+        expect(job('Reading images').queryByRole('radio')).not.toBeInTheDocument();
+        expect(fact('Reading images')).toHaveTextContent('Off on the NPU');
+    });
+});
