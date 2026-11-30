@@ -932,8 +932,10 @@ class TestPlainUserCopy:
         errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert [e["content"] for e in errors] == [
             f"{GAIA_PROFILE.start_failed_message} "
+            'The agent said: "File "server.py", line 55, in <module>". '
             f"The details are in this log folder: {log_dir}"
         ]
+        assert errors[0]["fatal"] is True
         visible = errors[0]["content"].lower()
         for word in ("sidecar", "daemon", "ensure", "traceback", "\u001b"):
             assert word not in visible, word
@@ -991,6 +993,40 @@ class TestPlainUserCopy:
         assert GAIA_PROFILE.start_failed_text(kind) == (
             GAIA_PROFILE.start_failed_message
         )
+
+    def test_a_failed_start_shows_the_agents_last_line_and_its_saved_report(
+        self, tmp_path, monkeypatch
+    ):
+        """gaiacpp that exits at launch: the user sees what it printed, the
+        agent log button's folder, and the problem report the daemon saved."""
+        monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+        detail = (
+            "the daemon refused to ensure the 'gaia' sidecar: Cannot start the "
+            "GAIA agent: /bin/gaiacpp --version did not print a version (exit 1): "
+            "'gaiacpp: fatal: cannot load model runtime\\n'. Switch back to the "
+            "Python agent in Settings \u203a Agent & model. Sidecar logs: /x/logs.\n"
+            "A problem report for this was saved on this PC as "
+            "GF-20261130-001904-b74e; nothing was sent anywhere."
+        )
+        text = GAIA_PROFILE.start_failed_text("start_failed", detail)
+
+        assert 'The agent said: "gaiacpp: fatal: cannot load model runtime".' in text
+        assert f"{tmp_path / 'agents' / 'gaia' / 'logs'}" in text
+        assert text.endswith(
+            "A problem report for this was saved on this PC as "
+            "GF-20261130-001904-b74e; nothing was sent anywhere."
+        )
+        assert "--version" not in text and "Sidecar" not in text
+
+    def test_a_start_failure_with_no_output_names_only_the_report(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+        detail = "dev mode needs a source dir\nA problem report for this was saved on this PC as GF-20261130-001904-b74e; nothing was sent anywhere."
+        text = GAIA_PROFILE.start_failed_text("", detail)
+
+        assert "The agent said" not in text
+        assert "GF-20261130-001904-b74e" in text
 
     def test_a_sidecar_error_detail_still_passes_through(self):
         class _P:

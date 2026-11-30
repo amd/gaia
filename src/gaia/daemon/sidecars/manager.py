@@ -827,10 +827,15 @@ class AgentSidecarManager:
         except SidecarInhibitedError:
             raise
         except (SidecarSpawnError, HealthTimeoutError) as e:
-            self._record_start_failure(e)
+            from gaia.llm.failure_record import record_note
+
+            note = record_note(self._record_start_failure(e))
+            if note:
+                # In place: a per-raise ``kind`` lives on the instance.
+                e.args = (f"{e}\n{note}",)
             raise
 
-    def _record_start_failure(self, exc: BaseException) -> None:
+    def _record_start_failure(self, exc: BaseException) -> Optional[str]:
         """Save a local fault record for a sidecar that never came up."""
         from gaia.llm.failure_record import record_local_failure
 
@@ -847,6 +852,7 @@ class AgentSidecarManager:
                 self.spec.agent_id,
                 record_id,
             )
+        return record_id
 
     def _start_locked(self, max_attempts: int) -> str:
         if self.is_running:
