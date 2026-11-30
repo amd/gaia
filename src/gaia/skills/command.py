@@ -29,6 +29,18 @@ _TOKEN = re.compile(
     re.IGNORECASE,
 )
 
+# Code is quoted text, never a command: fenced blocks, then inline spans.
+_CODE = re.compile(
+    r"^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*(?P=fence)[ \t]*$|\Z)"
+    r"|`[^`\n]+`",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def _without_code(text: str) -> str:
+    """*text* with its code blanked to spaces, so offsets still line up."""
+    return _CODE.sub(lambda m: " " * len(m.group(0)), text)
+
 
 @dataclass(frozen=True)
 class SkillCommand:
@@ -41,16 +53,16 @@ class SkillCommand:
 
 def names_a_skill(text: str) -> bool:
     """Whether *text* holds a word shaped like a skill command, installed or not."""
-    return _TOKEN.search(text or "") is not None
+    return _TOKEN.search(_without_code(text or "")) is not None
 
 
 def parse_skill_command(text: str, installed: Container[str]) -> Optional[SkillCommand]:
     """The first installed skill *text* names as ``/<name>``, or ``None``.
 
     The word may start the message or follow any whitespace, in any case;
-    ``/etc/hosts`` and ``/tmp/x.txt`` never match. A Claude Code plugin's skill
-    is typed as Claude Code types it: ``/<plugin>:<skill>``. Only the first
-    installed one runs, so a turn carries one skill's instructions.
+    ``/etc/hosts``, ``/tmp/x.txt`` and a word inside code never match. A Claude
+    Code plugin's skill is typed as Claude Code types it: ``/<plugin>:<skill>``.
+    Only the first installed one runs, so a turn carries one skill's instructions.
 
     A command that starts the message is cut from the request, as before. One
     later in a sentence stays in it, so "rewrite this with /humanizer" still
@@ -59,7 +71,7 @@ def parse_skill_command(text: str, installed: Container[str]) -> Optional[SkillC
     text = text or ""
     lead = _LEAD.match(text).group(0)
     typed = text[len(lead) :]
-    for match in _TOKEN.finditer(typed):
+    for match in _TOKEN.finditer(_without_code(typed)):
         name = match.group("name").lower()
         if name not in installed:
             continue

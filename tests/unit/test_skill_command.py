@@ -99,6 +99,30 @@ def test_the_shape_check_ignores_paths_and_counts_any_name():
     assert not names_a_skill("see /etc/hosts and https://x.test/pdf")
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```\n/pdf\n```",
+        "```bash\ncd /docx\n```",
+        "~~~\n/humanizer go\n~~~",
+        "  ```\n  /pdf\n  ```",
+        "````\n```\n/pdf\n````",
+        "```\nunclosed /pdf",
+        "run `gaia /pdf` for it",
+        "half is 1/2, see /usr/bin and https://x.test/pdf",
+    ],
+)
+def test_a_command_inside_code_or_a_path_never_runs(text):
+    assert parse(text) is None
+    assert not names_a_skill(text)
+
+
+def test_a_command_after_code_still_runs_and_keeps_the_code():
+    text = "```\n/pdf\n```\nrewrite that with /humanizer"
+    command = parse(text)
+    assert command == SkillCommand(name="humanizer", request=text)
+
+
 def test_keeps_host_notes_in_front():
     lead = "[This chat is working in the folder /w/[x]. Here.]\n\n"
     assert parse(lead + "/pdf go") == SkillCommand(name="pdf", request="go", lead=lead)

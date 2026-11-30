@@ -182,6 +182,28 @@ func TestSkillCommandInAnyCaseRunsTheSkill(t *testing.T) {
 	}
 }
 
+// A skill name inside code is quoted text: research mode still wraps the line.
+func TestResearchModeWrapsASkillNamedOnlyInCode(t *testing.T) {
+	m := flagshipModel(t)
+	m.researchMode = true
+	m.skillCommands = []event.SkillCommand{{Name: "docx", Description: "Word documents."}}
+	for _, line := range []string{
+		"```\n/docx\n```",
+		"```bash\ncd /docx\n```",
+		"~~~\n/docx go\n~~~",
+		"```\nunclosed /docx",
+		"why does `gaia /docx` fail",
+	} {
+		if got := m.withResearch(line); got != "/research "+line {
+			t.Errorf("%q was sent as %q, want the research prefix", line, got)
+		}
+	}
+	line := "```\n/docx\n```\nredo it with /Docx"
+	if got, want := m.withResearch(line), "```\n/docx\n```\nredo it with /docx"; got != want {
+		t.Errorf("%q was sent as %q, want %q", line, got, want)
+	}
+}
+
 func TestResearchIsRefusedOnAnotherAgent(t *testing.T) {
 	m, _ := newTestModel(t) // the email agent
 	next, _ := m.submit("/research anything")

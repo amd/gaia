@@ -247,8 +247,9 @@ than quietly omitted. A malformed skill under a read-only `claude-import` root i
 another tool's file, so `gaia skill list` reports it as a warning and still exits `0`.
 
 Plugins are read the way Claude Code reads them: `~/.claude/plugins/installed_plugins.json`
-names each user-scope install, `enabledPlugins` in `~/.claude/settings.json` (else
-the plugin's `defaultEnabled`) says whether it is on, and its skills are
+names each user-scope install, `enabledPlugins` says whether it is on (`~/.claude/settings.json`,
+overridden by the project's `.claude/settings.json` and then its `settings.local.json`;
+else the plugin's `defaultEnabled`), and its skills are
 `skills/<name>/SKILL.md`, the folders its `plugin.json` `skills` key adds, or a lone
 `SKILL.md` at its root. With no `installed_plugins.json` there are no plugin skills;
 one that does not parse is logged as a warning naming the file, and every other
@@ -628,7 +629,8 @@ again — dropping it would change the block from turn to turn. The project's ow
 model that gets the full project context (Claude by default; see
 [Project instructions and skills](/guides/project-map#project-instructions-and-skills)).
 Other models get them loadable by name but unlisted. Other `.claude/skills`
-imports (`claude-import`: `~/.claude/skills`, or a working directory that is
+imports (`claude-import`: `~/.claude/skills`, the skills of enabled Claude Code
+plugins, or a working directory that is
 not a known project) are loadable by name but not listed.
 
 A `claude-project` or `claude-import` skill is parsed the way Claude Code

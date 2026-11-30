@@ -323,6 +323,35 @@ def test_a_one_skill_plugin_in_its_version_folder_logs_no_warning(
     log.warning.assert_not_called()
 
 
+def test_a_projects_settings_turn_plugins_on_and_off_over_the_users(
+    claude_home, tmp_path
+):
+    project = tmp_path / "project"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps(
+            {"enabledPlugins": {"garden-kit@market": False, "old-tools@market": True}}
+        ),
+        encoding="utf-8",
+    )
+    manager = SkillManager(
+        user_skills_root=tmp_path / "gaia-home" / "skills", project_dir=project
+    )
+    assert "garden-kit:plant-care" not in {s.name for s in manager.list_skills()}
+    assert "old-tools:legacy" in {s.name for s in manager.list_skills()}
+
+    (project / ".claude" / "settings.local.json").write_text(
+        json.dumps({"enabledPlugins": {"garden-kit@market": True}}), encoding="utf-8"
+    )
+    names = {s.name for s in manager.reload().values()}
+    assert {"garden-kit:plant-care", "old-tools:legacy"} <= names
+
+    (project / ".claude" / "settings.local.json").write_text("[", encoding="utf-8")
+    with patch("gaia.skills.manager._WARNED_IMPORT_ERRORS", set()):
+        names = {s.name for s in manager.reload().values()}
+    assert not any(":" in name for name in names)
+
+
 def test_no_plugin_registry_means_no_plugin_skills(claude_home, tmp_path):
     (claude_home / ".claude" / "plugins" / "installed_plugins.json").unlink()
 

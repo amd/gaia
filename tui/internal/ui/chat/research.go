@@ -87,12 +87,22 @@ var skillCommandRE = regexp.MustCompile(`^/((?:[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*:)?
 // wordRE splits a line into the words a skill command is looked for in.
 var wordRE = regexp.MustCompile(`\S+`)
 
+// codeRE is code, which is quoted text and never a command: fenced blocks,
+// then inline spans.
+var codeRE = regexp.MustCompile("(?ms)^[ \t]*`{3,}[^\n]*\n.*?(?:^[ \t]*`{3,}[ \t]*$|\\z)" +
+	"|^[ \t]*~{3,}[^\n]*\n.*?(?:^[ \t]*~{3,}[ \t]*$|\\z)" +
+	"|`[^`\n]+`")
+
 // asSkillCommand is query with the first installed skill it names lowercased,
-// and true. A mistyped name or a path such as /tmp/notes.txt is not one.
-// Before the agent has reported its skills, a line holding any word of that
-// shape is sent as typed: the agent decides, as it would with research mode off.
+// and true. A mistyped name, a path such as /tmp/notes.txt, or a word inside
+// code is not one. Before the agent has reported its skills, a line holding
+// any word of that shape is sent as typed: the agent decides, as it would with
+// research mode off.
 func (m ChatModel) asSkillCommand(query string) (string, bool) {
-	for _, word := range wordRE.FindAllStringIndex(query, -1) {
+	prose := codeRE.ReplaceAllStringFunc(query, func(code string) string {
+		return strings.Repeat(" ", len(code))
+	})
+	for _, word := range wordRE.FindAllStringIndex(prose, -1) {
 		match := skillCommandRE.FindStringSubmatchIndex(query[word[0]:word[1]])
 		if match == nil {
 			continue

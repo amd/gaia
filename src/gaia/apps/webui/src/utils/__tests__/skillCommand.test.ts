@@ -34,6 +34,18 @@ describe('findSkillCommand', () => {
         }
     });
 
+    it('never matches a word inside code, fenced or inline', () => {
+        for (const text of ['```\n/pdf\n```', '```bash\ncd /pdf\n```', '~~~\n/humanizer go\n~~~', '  ```\n  /pdf\n  ```', '````\n```\n/pdf\n````', '```\nunclosed /pdf', 'run `gaia /pdf` for it']) {
+            expect(marked(text), text).toBeNull();
+            expect(namesASkill(text), text).toBe(false);
+        }
+    });
+
+    it('marks a command after code at its own offset', () => {
+        const text = '```\n/pdf\n```\nrewrite that with /humanizer';
+        expect(findSkillCommand(text, INSTALLED)).toEqual({ start: text.indexOf('/humanizer'), end: text.length, name: 'humanizer' });
+    });
+
     it('reads a map of skills as well as a set of names', () => {
         expect(findSkillCommand('go /pdf', new Map([['pdf', {}]]))?.name).toBe('pdf');
     });

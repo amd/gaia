@@ -7,8 +7,8 @@
  *
  * A command is one whitespace-separated word: `/name` or a Claude Code
  * plugin's `/plugin:name`, in any case, then any sentence punctuation. It may
- * start the message or come later in it. `/tmp/x.txt`, `/etc/hosts` and a URL
- * are never one. The first word that names an installed skill is the one
+ * start the message or come later in it. `/tmp/x.txt`, `/etc/hosts`, a URL
+ * and a word inside code are never one. The first word that names an installed skill is the one
  * that runs.
  */
 
@@ -22,9 +22,17 @@ export interface SkillWord {
     name: string;
 }
 
+/** Code is quoted text, never a command: fenced blocks, then inline spans. */
+const CODE = /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*$|(?![\s\S]))|`[^`\n]+`/gm;
+
+/** *text* with its code blanked to spaces, so offsets still line up. */
+function withoutCode(text: string): string {
+    return text.replace(CODE, (code) => ' '.repeat(code.length));
+}
+
 /** Every word shaped like a skill command, installed or not, in order. */
 function commandWords(text: string): SkillWord[] {
-    return Array.from(text.matchAll(COMMAND_WORD), (m) => ({
+    return Array.from(withoutCode(text).matchAll(COMMAND_WORD), (m) => ({
         start: m.index,
         end: m.index + 1 + m[1].length,
         name: m[1].toLowerCase(),

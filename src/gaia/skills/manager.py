@@ -166,24 +166,32 @@ def _plugin_skill_folders(base: Path, manifest: dict) -> list[Path]:
     return folders
 
 
-def claude_plugin_skill_roots() -> list[SkillRoot]:
-    """The skill folders of the Claude Code plugins enabled for this user.
+def claude_plugin_skill_roots(project_dir: Optional[Path] = None) -> list[SkillRoot]:
+    """The skill folders of the Claude Code plugins enabled for this user here.
 
     Read as Claude Code reads them: ``~/.claude/plugins/installed_plugins.json``
-    names each user-scope install, ``enabledPlugins`` in
-    ``~/.claude/settings.json`` (else the plugin's ``defaultEnabled``) says
-    whether it is on, and its skills are ``skills/<name>/SKILL.md``, the
-    folders its manifest's ``skills`` adds, or a lone ``SKILL.md`` at its root.
-    No registry means no plugins; an unreadable file is warned about, naming it.
+    names each user-scope install, ``enabledPlugins`` says whether it is on
+    (``~/.claude/settings.json``, overridden by the project's
+    ``.claude/settings.json`` and then its ``settings.local.json``; else the
+    plugin's ``defaultEnabled``), and its skills are ``skills/<name>/SKILL.md``,
+    the folders its manifest's ``skills`` adds, or a lone ``SKILL.md`` at its
+    root. *project_dir* defaults to the working directory, as for
+    :func:`claude_skills_dirs`. No registry means no plugins; an unreadable
+    file is warned about, naming it.
     """
     claude = Path.home() / ".claude"
     registry = claude / "plugins" / "installed_plugins.json"
-    settings = claude / "settings.json"
+    project = (Path(project_dir) if project_dir is not None else Path.cwd()) / ".claude"
     where = registry
     try:
         installs = _json_object(registry, "plugins")
-        where = settings
-        enabled = _json_object(settings, "enabledPlugins")
+        enabled: dict = {}
+        for where in (
+            claude / "settings.json",
+            project / "settings.json",
+            project / "settings.local.json",
+        ):
+            enabled.update(_json_object(where, "enabledPlugins"))
     except (OSError, ValueError) as exc:
         _warn_once(f"Not listing Claude Code plugin skills: {where}", str(exc))
         return []
@@ -317,7 +325,7 @@ class SkillManager:
             )
             if self._claude_dirs is None:
                 if self._plugin_roots is None:
-                    self._plugin_roots = claude_plugin_skill_roots()
+                    self._plugin_roots = claude_plugin_skill_roots(self._project_dir)
                 roots.extend(self._plugin_roots)
         return roots
 
