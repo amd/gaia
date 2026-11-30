@@ -2888,6 +2888,8 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
                 "type": "agent_error",
                 "content": _agent_ui_wording(_cloud_not_connected_text(model_id)),
                 "failure": MODEL_UNAVAILABLE,
+                # Ends the turn, so the saved reply carries the text and its Settings button.
+                "fatal": True,
             }
         )
         return False
@@ -6603,7 +6605,8 @@ def _settled_quietly(future) -> None:
 
 
 # Failures retrying can't fix until the file itself changes: RAG's pdf_status,
-# xlsx_status and pptx_status values, plus "empty_file" for an empty file.
+# docx_status, xlsx_status and pptx_status values, plus "empty_file" for an
+# empty file.
 PERMANENT_INDEX_FAILURES = frozenset(
     {"corrupted", "encrypted", "empty", "empty_file", "unsupported_workbook"}
 )
@@ -6810,6 +6813,7 @@ async def _index_document(
                 else result.get("pdf_status")
                 or result.get("xlsx_status")
                 or result.get("pptx_status")
+                or result.get("docx_status")
             )
             if kind in PERMANENT_INDEX_FAILURES:
                 raise UnreadableDocumentError(message, kind)
