@@ -233,6 +233,7 @@ struct Session {
     std::shared_ptr<std::atomic<bool>> memoryPrivate = std::make_shared<std::atomic<bool>>(false);
     std::set<std::string> folderRoots;  // allowed folders (grow-only per chat)
     std::set<std::string> docRoots;     // currently attached files (synced each turn)
+    std::set<std::string> fileRoots;    // allowed files, e.g. images and recordings (synced each turn)
     std::set<std::string> builtWith;    // combined roots the agent was built with
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
     std::set<std::string> declined;     // paths the user said no to in declinedRun
@@ -243,6 +244,7 @@ struct Session {
     std::set<std::string> effectiveRoots() const {
         std::set<std::string> out = folderRoots;
         out.insert(docRoots.begin(), docRoots.end());
+        out.insert(fileRoots.begin(), fileRoots.end());
         return out;
     }
     std::string workingDirectory;
@@ -1227,6 +1229,7 @@ private:
         if (!sid.empty() && !validSessionId(sid)) throw BadRequest(400, "Invalid session_id");
         const bool hasDocuments = body.contains("documents") && !body["documents"].is_null();
         const auto documents = absolutePaths(body, "documents");
+        const bool hasAllowed = body.contains("allowed_paths") && !body["allowed_paths"].is_null();
         const auto allowed = absolutePaths(body, "allowed_paths");
         std::string workdir;
         if (body.contains("working_directory") && !body["working_directory"].is_null()) {
@@ -1366,21 +1369,22 @@ private:
                           << std::endl;
             }
         }
-        // Folder scope only grows within a chat; attached files follow the current list so detaching revokes access.
-        const std::set<std::string> currentAllowed(allowed.begin(), allowed.end());
+        // Folders only grow within a chat; files follow the current lists so detaching one revokes access.
         const std::set<std::string> currentDocs(documents.begin(), documents.end());
-        if (hasDocuments) {
-            for (const auto& prev : s->docRoots) {
-                if (!currentDocs.count(prev) && !currentAllowed.count(prev)) {
-                    s->folderRoots.erase(prev);
+        if (hasDocuments) s->docRoots = currentDocs;
+        if (hasAllowed) {
+            std::set<std::string> currentFiles;
+            for (const auto& p : allowed) {
+                std::error_code ec;
+                if (fs::is_directory(fs::u8path(p), ec)) {
+                    s->folderRoots.insert(p);
+                } else if (!currentDocs.count(p)) {
+                    currentFiles.insert(p);
                 }
             }
-            s->docRoots = currentDocs;
+            s->fileRoots = std::move(currentFiles);
         }
-        for (const auto& p : allowed) {
-            if (!currentDocs.count(p)) s->folderRoots.insert(p);
-        }
-        if (!s->folderRoots.empty() || !s->docRoots.empty()) s->scoped = true;
+        if (!s->folderRoots.empty() || !s->docRoots.empty() || !s->fileRoots.empty()) s->scoped = true;
         if (!memory.empty()) {
             s->memoryOff->store(memory == "off");
             s->memoryPrivate->store(memory == "private");
