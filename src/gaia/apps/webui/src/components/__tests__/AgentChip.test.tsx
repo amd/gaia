@@ -109,6 +109,10 @@ describe('AgentChip', () => {
         expect(screen.queryByRole('button')).not.toBeInTheDocument();
     });
 
+    it('never hides the whole chip in a narrow composer; the icon stays to name the agent', () => {
+        expect(composerCss).not.toMatch(/\.composer-chip(\.composer-chip-agent|-agent)\s*\{[^}]*display:\s*none/);
+    });
+
     it('omits English gloss inside compact agent and memory chip labels so RTL clipping never slices their start', () => {
         expect(composerCss).toMatch(/:is\(\.composer-chip-agent,\s*\.composer-chip-memory\)\s+\.composer-chip-label\s+\.i18n-gloss\.i18n-gloss\s*\{[^}]*display:\s*none/);
     });
