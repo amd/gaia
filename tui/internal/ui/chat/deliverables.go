@@ -97,18 +97,13 @@ func findDeliverables(work []ActivityItem, answer string, since time.Time) []del
 			note(touched, w)
 		}
 		if c := it.Call.Command; c != "" {
-			reads, into := onlyReadsFiles(c), cdTarget(c)
-			for _, p := range deliverablePathRe.FindAllString(c, -1) {
-				// After `cd dir &&` a bare name is a file in dir.
-				at := p
-				if into != "" && !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") {
-					at = filepath.Join(into, p)
-				}
+			reads := onlyReadsFiles(c)
+			for _, at := range commandPaths(c) {
 				if reads {
 					note(onlyRead, at)
 					continue
 				}
-				candidates = append(candidates, candidate{p, false})
+				candidates = append(candidates, candidate{at, false})
 				note(touched, at)
 			}
 		}
@@ -198,16 +193,123 @@ func readerWrites(prog string, args []string) bool {
 	return prog == "uniq" && operands > 1
 }
 
-// cdTarget is the folder a command moves to first (`cd dir && …`), or "".
-func cdTarget(cmd string) string {
-	parts := splitShell(cmd)
-	if len(parts) < 2 {
-		return ""
+// commandPaths lists the paths a command names, each joined onto the folder
+// the shell has moved to (`cd dir && …`) by the part that names it. A relative
+// path after a move whose folder can't be known is dropped, so a same-named
+// file somewhere else is never taken for it.
+func commandPaths(cmd string) []string {
+	var out []string
+	dir, known := "", true
+	// After `cd x || …` the next part runs only if the move failed.
+	orElse := strings.Contains(cmd, "||")
+	for _, part := range splitShell(cmd) {
+		if next, moves := cdInto(part); moves {
+			switch {
+			case next == "" || orElse || pipeStage(cmd, part):
+				known = false
+			case anchoredPath(next):
+				dir, known = next, true
+			default:
+				dir = filepath.Join(dir, next)
+			}
+			// An unsplit multi-line part (`cd out` then `… > /abs/r.md`) still names full paths.
+			for _, p := range deliverablePathRe.FindAllString(part, -1) {
+				if anchoredPath(p) {
+					out = append(out, p)
+				}
+			}
+			continue
+		}
+		if mentionsMove.MatchString(part) {
+			// A move this split can't place: a later line, `bash -c '…'`, cmd's `&`.
+			known = false
+		}
+		for _, p := range deliverablePathRe.FindAllString(part, -1) {
+			switch {
+			case anchoredPath(p):
+				out = append(out, p)
+			case !known:
+			case dir != "" && (p[0] == '/' || p[0] == '\\'):
+				// Rooted but not absolute (`\out` on Windows): not under dir.
+			default:
+				out = append(out, filepath.Join(dir, p))
+			}
+		}
 	}
-	if prog, args := program(parts[0]); (prog == "cd" || prog == "pushd") && len(args) == 1 {
-		return strings.Trim(args[0], `"'`)
+	return out
+}
+
+// pipeStage reports whether part sits next to a single | in cmd: a cd there
+// runs in its own subshell and doesn't move the shell.
+func pipeStage(cmd, part string) bool {
+	for from := 0; ; {
+		i := strings.Index(cmd[from:], part)
+		if i < 0 {
+			return false
+		}
+		i += from
+		before := strings.TrimRight(cmd[:i], " \t")
+		after := strings.TrimLeft(cmd[i+len(part):], " \t")
+		if strings.HasSuffix(before, "|") && !strings.HasSuffix(before, "||") ||
+			strings.HasPrefix(after, "|") && !strings.HasPrefix(after, "||") {
+			return true
+		}
+		from = i + 1
 	}
-	return ""
+}
+
+var mentionsMove = regexp.MustCompile(
+	`(?i)(?:^|[\s;&|({'"])(?:cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)(?:[\s;&|)}'"]|$)`)
+
+// cdInto reports whether a command part changes the shell's folder, and to
+// which folder — "" when that can't be read off the part.
+func cdInto(part string) (string, bool) {
+	part = strings.TrimSpace(part)
+	sub := strings.HasPrefix(part, "(") || strings.HasPrefix(part, "{")
+	fields := strings.Fields(strings.TrimLeft(part, "({ "))
+	if len(fields) == 0 {
+		return "", false
+	}
+	prog, _ := program(fields[0])
+	switch prog {
+	case "cd", "chdir", "pushd", "set-location", "sl", "push-location":
+	case "popd", "pop-location":
+		return "", true
+	default:
+		return "", false
+	}
+	if sub {
+		// The move ends with the group, somewhere later in the command.
+		return "", true
+	}
+	arg := strings.TrimSpace(strings.TrimPrefix(strings.TrimLeft(part, "({ "), fields[0]))
+	if arg == "" {
+		if prog == "cd" {
+			return "~", true
+		}
+		return "", true
+	}
+	if n := len(arg); n >= 2 && (arg[0] == '"' || arg[0] == '\'') && arg[n-1] == arg[0] &&
+		!strings.ContainsRune(arg[1:n-1], rune(arg[0])) {
+		arg = arg[1 : n-1]
+	} else if strings.ContainsAny(arg, " \t\r\n\"'") {
+		return "", true
+	}
+	if arg == "" || strings.HasPrefix(arg, "-") || strings.ContainsAny(arg, "$`*?%") ||
+		(strings.HasPrefix(arg, "~") && arg != "~" && arg[1] != '/' && arg[1] != '\\') {
+		return "", true
+	}
+	if !anchoredPath(arg) && (arg[0] == '/' || arg[0] == '\\' || (len(arg) > 1 && arg[1] == ':')) {
+		// Rooted but not absolute (`\out`), or drive-relative (`D:`): not knowable.
+		return "", true
+	}
+	return arg, true
+}
+
+// anchoredPath reports a path that doesn't depend on the shell's folder.
+func anchoredPath(p string) bool {
+	return filepath.IsAbs(p) || strings.HasPrefix(p, "~") ||
+		(len(p) > 2 && p[1] == ':' && (p[2] == '\\' || p[2] == '/'))
 }
 
 // deliverableScan bounds how many candidate paths one turn may stat.

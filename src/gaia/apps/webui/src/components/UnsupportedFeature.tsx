@@ -230,12 +230,12 @@ export function bugReportUrl(title: string, errorDetail?: string): string {
 // ── Upload Error Toast ───────────────────────────────────────────────────
 
 /** Failures retrying can't fix until the file changes (the backend's error kind), and what to do instead. */
-export const PERMANENT_FAILURE_HINTS: Record<string, string> = {
-    corrupted: 'The file looks damaged. Re-download or re-export it, then add the new copy.',
-    encrypted: 'The PDF needs a password to open. Save a copy without the password, then add that.',
-    empty: 'The PDF has no readable text, which usually means it is a scan. Run OCR on it, then add it again.',
-    empty_file: 'This file is empty. Add content to it, then add it again.',
-    unsupported_workbook: 'This is an old .xls workbook or has a password. Open it in Excel, save a copy as .xlsx without a password, then add that.',
+export const PERMANENT_FAILURE_HINTS: Record<string, MessageKey> = {
+    corrupted: 'docs.failureHint.corrupted',
+    encrypted: 'docs.failureHint.encrypted',
+    empty: 'docs.failureHint.empty',
+    empty_file: 'docs.failureHint.emptyFile',
+    unsupported_workbook: 'docs.failureHint.unsupportedWorkbook',
 };
 
 interface UploadErrorToastProps {
@@ -293,8 +293,8 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
 
     // A wrong path, a file outside the readable folders or a damaged file is the user's to fix, not a bug to report.
     if (permanentHint) {
-        title = `"${filename}" can't be read`;
-        detail = permanentHint;
+        title = t('docs.cantBeRead', { name: filename });
+        detail = t(permanentHint);
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (serverFailureText(kind, t)) {
