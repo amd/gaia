@@ -230,6 +230,10 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
                              "grep -rh KEY co*", "cd co* && cat app.yaml", "cd c*f && grep -h KEY app.yaml"}) {
         EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
     }
+    // cd with nothing but an option goes home.
+    for (const char* asks : {"cd -- && ls", "cd -P && ls", "cd -e && cat notes.txt", "cd -Pe; ls", "cd - && ls"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
     for (const char* ok : {"cd conf && cat app.yaml"}) {
         EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
     }

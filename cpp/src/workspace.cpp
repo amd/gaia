@@ -964,7 +964,8 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
     for (const auto& words : segments) {
         if (words.empty()) return false;
         const bool cd = words[0] == "cd";
-        if (cd && (words.size() != 2 || words[1] == "-")) return false;  // home, or the previous folder
+        // Home, or the previous folder: `cd`, `cd -`, and `cd` with only an option (`cd --`, `cd -P`).
+        if (cd && (words.size() != 2 || words[1].empty() || words[1][0] == '-')) return false;
         // The shell picks the folder a wildcard stands for, and every later word is read from it.
         if (cd && words[1].find_first_of("*?[") != std::string::npos) return false;
         // With CDPATH set, `cd name` can land in a folder that is not under this one.
