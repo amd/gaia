@@ -9,8 +9,8 @@ guarantee is what lets the daemon relay and the Go TUI treat every agent
 identically.
 
 The event translation itself is NOT reimplemented here — it lives in
-``gaia.ui.sse_translation.CanonicalTranslator``, shared with the email sidecar,
-so the two agents cannot drift into private dialects of the same contract.
+``gaia.ui.sse_translation.CanonicalTranslator``, so this sidecar cannot drift
+into a private dialect of the contract.
 
 Scope note: the surfaces here are ``/init`` (readiness preflight), ``/query``,
 ``/query/{run_id}/cancel``, ``/query/{run_id}/respond``,
@@ -25,7 +25,7 @@ the same way over ``/tool_decision`` — but only when there is a session to
 hold the grant AND the caller declared it can answer (``can_confirm`` in
 ``query()``). A one-shot request (no ``session_id``, or
 ``can_answer_questions: false``) still ends such a run with a refusal (the
-stateless D1 stub, same as email) rather than parking a run nobody can
+stateless D1 stub) rather than parking a run nobody can
 answer. A ``surface: "cli"`` one-shot (``gaia -p``) instead denies the call and
 goes on, and its ``final`` is judged as an in-process ``gaia -p`` judges it.
 
@@ -532,7 +532,7 @@ class QueryRespondRequest(_Strict):
         description=(
             "The answer: an option's 'value' (or its 'label'), or free text "
             "when the question set allow_free_text. The spec §5.1 name, shared "
-            "with the email agent, the Agent UI and the TUI."
+            "with the Agent UI and the TUI."
         ),
     )
     response: Optional[str] = Field(
@@ -1614,8 +1614,7 @@ async def init() -> Dict[str, Any]:
         },
         "hint": hint,
     }
-    # 503 when not ready, mirroring the email sidecar so one client code path
-    # handles both agents.
+    # 503 when not ready, so clients can poll for readiness.
     return JSONResponse(body, status_code=200 if ready else 503)
 
 
@@ -2638,7 +2637,7 @@ async def cancel_query(run_id: str) -> QueryCancelResponse:
 
 
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8141  # 8131 is the email sidecar; never 4001.
+DEFAULT_PORT = 8141  # Never 4001.
 
 
 @router.post("/query/{run_id}/respond", response_model=QueryRespondResponse)
