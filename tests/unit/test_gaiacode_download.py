@@ -342,3 +342,31 @@ def test_a_chosen_gaiacode_that_fails_its_check_is_a_problem_setup_reports(
     problem = agent_programs.chosen_agent_problem()
     assert problem is not None and "Download it again" in problem["detail"]
     assert "Settings" in problem["detail"]
+
+
+def test_a_second_download_of_the_same_program_is_refused_while_one_runs(
+    release, tmp_path
+):
+    """The Agent UI and the terminal UI can both ask: the second must not sweep the first."""
+    from gaia.daemon.lock import try_lock, unlock
+
+    bin_dir = tmp_path / "home" / "bin"
+    bin_dir.mkdir(parents=True)
+    lock = bin_dir / "gaiacode-download.lock"
+    fd = gaiacpp_fetch.os.open(
+        str(lock), gaiacpp_fetch.os.O_RDWR | gaiacpp_fetch.os.O_CREAT
+    )
+    assert try_lock(fd)
+    in_flight = bin_dir / "gaiacode-part-the-other-windows"
+    in_flight.write_bytes(b"half of the archive")
+    try:
+        with pytest.raises(RuntimeError, match="already being downloaded"):
+            gaiacpp_fetch.download(core_version="0.26.1", name=NAME)
+        assert in_flight.read_bytes() == b"half of the archive"
+        assert not _folder(tmp_path).exists()
+    finally:
+        unlock(fd)
+        gaiacpp_fetch.os.close(fd)
+    # Freed, the download goes through and leaves no lock behind.
+    gaiacpp_fetch.download(core_version="0.26.1", name=NAME)
+    assert [p.name for p in bin_dir.iterdir()] == [NAME]

@@ -456,12 +456,25 @@ export function MemoryDashboard() {
 
     // ── Toast helpers ──────────────────────────────────────────────────
 
+    const toastTimersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
     const showToast = useCallback((text: string, type: ToastMessage['type'] = 'info') => {
         const id = ++toastIdRef.current;
         setToasts(prev => [...prev, { id, text, type }]);
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+            toastTimersRef.current.delete(timer);
             setToasts(prev => prev.filter(toast => toast.id !== id));
         }, 4000);
+        toastTimersRef.current.add(timer);
+    }, []);
+
+    // Timers still pending when the page closes would update it after it is gone.
+    useEffect(() => {
+        const toastTimers = toastTimersRef.current;
+        return () => {
+            toastTimers.forEach((timer) => clearTimeout(timer));
+            if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+            if (convSearchTimeoutRef.current) clearTimeout(convSearchTimeoutRef.current);
+        };
     }, []);
 
     // Close maintenance menu on outside click

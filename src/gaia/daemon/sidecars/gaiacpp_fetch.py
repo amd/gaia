@@ -14,6 +14,7 @@ where gaiacpp never reads them.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -560,6 +561,28 @@ def _check_stamp(binary: Path, info: NativeDownload, name: str) -> None:
         )
 
 
+def _restore_record(record_path: Path, previous: Optional[bytes], name: str) -> None:
+    """Put back the record the copy in use had; a failure leaves it failing its check."""
+    try:
+        if previous is None:
+            record_path.unlink(missing_ok=True)
+        else:
+            restore_tmp = (
+                record_path.parent / f"{_part_prefix(name)}record-restore.json"
+            )
+            restore_tmp.write_bytes(previous)
+            os.replace(restore_tmp, record_path)
+    except OSError as e:
+        logger.warning(
+            "%s: could not restore the download record at %s: %s; the copy "
+            "there will fail its check until %s is downloaded again",
+            name,
+            record_path,
+            e,
+            name,
+        )
+
+
 def _kept_aside(folder: Path) -> Path:
     """Where the copy in use waits while a new one is swapped in.
 
@@ -647,6 +670,31 @@ def _install_unpacked(
         shutil.rmtree(staged, ignore_errors=True)
 
 
+@contextlib.contextmanager
+def _one_download(workdir: Path, name: str):
+    """Hold *name*'s download for this process: a second one would clear its files."""
+    from gaia.daemon.lock import try_lock, unlock
+
+    path = workdir / f"{name}-download.lock"
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+    if not try_lock(fd):
+        os.close(fd)
+        raise RuntimeError(
+            f"{name} is already being downloaded by another GAIA window. Wait for "
+            "that download to finish, then choose it again."
+        )
+    try:
+        yield
+    finally:
+        unlock(fd)
+        os.close(fd)
+        try:
+            path.unlink()
+        except OSError:
+            # Another download took the lock the moment it was freed: it is theirs now.
+            logger.debug("%s: the download lock at %s is in use again", name, path)
+
+
 def download(
     progress: Optional[Progress] = None,
     *,
@@ -672,51 +720,62 @@ def download(
     # An archive is staged beside the program's own folder, never inside it.
     workdir = target.parent.parent if archive else target.parent
     workdir.mkdir(parents=True, exist_ok=True)
-    # Left by a download the app was closed in the middle of.
-    if archive:
-        _restore_interrupted(target.parent)
-    part = _part_prefix(name)
-    for stale in workdir.glob(f"{part}*"):
-        if stale.is_dir():
-            shutil.rmtree(stale, ignore_errors=True)
-        else:
-            stale.unlink(missing_ok=True)
-    # Ends in the real suffix: Windows only runs it for the version check as an .exe.
-    suffix = (
-        "".join(Path(urlsplit(info.url).path).suffixes[-2:])
-        if archive
-        else target.suffix
-    )
-    fd, tmp_name = tempfile.mkstemp(prefix=part, suffix=suffix, dir=workdir)
-    tmp = Path(tmp_name)
-    try:
-        _fetch_verified(info, tmp, fd, name, progress, session, cancelled)
+    with _one_download(workdir, name):
+        # Left by a download the app was closed in the middle of.
         if archive:
-            _install_unpacked(info, tmp, target, name)
-        else:
-            _check_stamp(tmp, info, name)
-            record = {"version": info.version, "sha256": info.sha256, "tag": info.tag}
-            record_path = target.parent / fetch.native_install_record_name(name)
-            record_tmp = target.parent / f"{part}record.json"
-            record_tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-            try:
-                # The program first: if this fails, the copy in use keeps its own record.
-                os.replace(tmp, target)
-            except OSError as e:
-                record_tmp.unlink(missing_ok=True)
-                raise RuntimeError(
-                    f"could not put {name} at {target}: {e}. If GAIA is using it, "
-                    "stop the answer in progress and try again."
-                ) from e
-            try:
-                os.replace(record_tmp, record_path)
-            except OSError as e:
-                # Left as it is, the new program fails its check against the old record.
-                raise RuntimeError(
-                    f"{name} was installed at {target} but its record could not be "
-                    f"written to {record_path}: {e}. Download it again."
-                ) from e
-    finally:
-        tmp.unlink(missing_ok=True)
+            _restore_interrupted(target.parent)
+        part = _part_prefix(name)
+        for stale in workdir.glob(f"{part}*"):
+            if stale.is_dir():
+                shutil.rmtree(stale, ignore_errors=True)
+            else:
+                stale.unlink(missing_ok=True)
+        # Ends in the real suffix: Windows only runs it for the version check as an .exe.
+        suffix = (
+            "".join(Path(urlsplit(info.url).path).suffixes[-2:])
+            if archive
+            else target.suffix
+        )
+        fd, tmp_name = tempfile.mkstemp(prefix=part, suffix=suffix, dir=workdir)
+        tmp = Path(tmp_name)
+        try:
+            _fetch_verified(info, tmp, fd, name, progress, session, cancelled)
+            if archive:
+                _install_unpacked(info, tmp, target, name)
+            else:
+                _check_stamp(tmp, info, name)
+                record = {
+                    "version": info.version,
+                    "sha256": info.sha256,
+                    "tag": info.tag,
+                }
+                record_path = target.parent / fetch.native_install_record_name(name)
+                record_tmp = target.parent / f"{part}record.json"
+                try:
+                    previous_record = record_path.read_bytes()
+                except FileNotFoundError:
+                    previous_record = None
+                record_tmp.write_text(
+                    json.dumps(record, indent=2) + "\n", encoding="utf-8"
+                )
+                try:
+                    # The record first: a program installed without one would run unchecked.
+                    os.replace(record_tmp, record_path)
+                except OSError as e:
+                    record_tmp.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        f"could not write the {name} download record to {record_path}: "
+                        f"{e}. Nothing was installed; try the download again."
+                    ) from e
+                try:
+                    os.replace(tmp, target)
+                except OSError as e:
+                    _restore_record(record_path, previous_record, name)
+                    raise RuntimeError(
+                        f"could not put {name} at {target}: {e}. If GAIA is using it, "
+                        "stop the answer in progress and try again."
+                    ) from e
+        finally:
+            tmp.unlink(missing_ok=True)
     logger.info("%s %s installed at %s", name, info.version, target)
     return target
