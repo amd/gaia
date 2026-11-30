@@ -1981,6 +1981,7 @@ gaia config set default_model Qwen3.6-35B-A3B-GGUF # persist a default model
 | `default_device` | `gpu` | Default inference device (`cpu` / `gpu` / `npu`) for commands that load without naming a model. A model always runs on the device it was built for |
 | `context_sizes` | _(empty)_ | Context window per local model, set in the Agent UI under **Settings → Agent & model** (`gaia config set` refuses it). A model not listed gets GAIA's automatic size; `GAIA_CTX_SIZE` overrides it |
 | `custom_models` | _(empty)_ | Local models you added from a Hugging Face link, managed with [`gaia model`](#model-command), the Agent UI or the TUI (`gaia config set` refuses it) |
+| `developer_mode` | `false` | Let GAIA work on its own source: the flagship loads its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks, on `gaiapy`. Also the **Developer mode** switch in the Agent UI and `/developer` in the terminal UI. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it |
 | `dynamic_tools` | `true` | Start each flagship session on its most-used tools in short form and move to every tool at most once, which cuts the first reply and keeps the prompt cache warm. Applies to new sessions. `GAIA_DYNAMIC_TOOLS` overrides it |
 | `profile` | `chat` | Last `gaia init` profile |
 | `vision_model` | _(unset)_ | Model that reads scans and images, when you chose one in setup. Unset uses the chat model if it reads images, otherwise Gemma 4 E4B; when that one isn't downloaded, a tested image-reading model that is |
@@ -2821,7 +2822,7 @@ gaia eval tasks gateway --port 8788                # One model gateway for a who
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--harness` | `gaia` | `gaia` (the flagship) or `claude-code` (`claude -p`) |
+| `--harness` | `gaia` | `gaia` (the flagship), `claude-code` (`claude -p`) or `gaiacpp` (the native agent; the binary on PATH or the one `GAIA_BENCH_GAIACPP` names) |
 | `--repeats` | `1` | Run the suite N times, into `<out>/r1`, `<out>/r2`… |
 | `--tasks` | all | Comma-separated task ids to run from the suite |
 | `--run-timeout` | `1800` | Wall-clock cap per task, the same for every harness |
@@ -4669,7 +4670,7 @@ consent prompt on every share. Normal mode exposes none of this. See the
 [developer engineering guide](/guides/harness-engineering) for the full workflow.
 
 ```bash
-gaia engineering --developer-mode {setup,connect,share,status,append,approve-code,open,revoke} [OPTIONS]
+gaia engineering --developer-mode {setup,connect,share,fix,status,append,approve-code,open,revoke} [OPTIONS]
 ```
 
 ### Subcommands
@@ -4679,6 +4680,7 @@ gaia engineering --developer-mode {setup,connect,share,status,append,approve-cod
 | `gaia engineering setup` | Prepare the cached source repository used for worktrees |
 | `gaia engineering connect <claude\|codex>` | Write a private MCP pairing configuration for the chosen coding app |
 | `gaia engineering share <claude\|codex> --summary <text> --context-file <path>` | Review and share an explicit, consent-gated context snapshot |
+| `gaia engineering fix "<problem>" [--coder gaia\|claude-code] [--model <id>] [--repo <path>] [--worktrees-dir <path>] [--time-limit <s>] [--json]` | Make a git worktree from the commit this GAIA runs (under `~/gaia-fixes`) and run a coding agent on the problem inside it: with no `--coder`, the coder chosen on the Developer screen (`developer_coder` in `~/.gaia/config.json`; GAIA on `fireworks.deepseek-v4p1-flash` unless changed), or `claude -p` with `--coder claude-code`. Prints the branch, the folder and the files changed, and applies nothing to the running GAIA. The coder runs with full access (your permissions, its own tool calls approved, test runners allowed) and is told to stay in that folder and not to commit or push, so review the branch before merging it. Needs a source checkout (or `--repo`) and developer mode, which the saved switch also satisfies |
 | `gaia engineering status <job_id>` | Show a shared job's diagnosis, approval and preview state |
 | `gaia engineering append <job_id> --context-file <path>` | Append follow-up feedback to an existing job |
 | `gaia engineering approve-code <job_id>` | Approve the code scope for the displayed diagnosis revision |

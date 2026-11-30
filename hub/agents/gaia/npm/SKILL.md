@@ -567,7 +567,13 @@ nine tools unless it says so up front — pass a `session_id` and answer, send
 `skip_permissions: true` (contract ≥ 2.32, a caller token required) to run them
 unasked for that one run, as `gaia -p --dangerously-skip-permissions` does, or
 perform the mutation from your own code and let the agent do the reading and
-reasoning. With `surface: "cli"` the refusal names the `gaia -p` flag instead.
+reasoning.
+
+With `surface: "cli"` (how `gaia -p` calls it) the run is not cut off at the
+prompt: the gated call is denied, the agent goes on, and `final` is judged as an
+in-process `gaia -p` judges it. If a tool call succeeds after the last denial,
+the answer stands and ends with a note naming the skipped step; otherwise the
+`final` carries `failed: true` and a refusal naming the `gaia -p` flag.
 
 ## 9. File-access scope
 
@@ -899,9 +905,13 @@ HTTP query.
 
 ## Developer engineering mode
 
-Available only when GAIA was started with `--developer-mode` (or
-`GAIA_DEVELOPER_MODE=1`). If the engineering tools are missing, say that developer
-mode is off; don't route around it with shell or file tools. When describing a
+Available only when developer mode is on (the Developer mode switch, `--developer-mode`
+or `GAIA_DEVELOPER_MODE=1`) and the chat model is DeepSeek on Fireworks. If the
+engineering tools are missing, say that developer mode is off or the model is not
+one it runs on; don't route around it with shell or file tools. A fix started with
+`start_gaia_fix` goes to the coder the developer chose on the Developer screen
+(leave `coder` empty unless they name one) and runs in the background: say it is done only once `gaia_fix_status`
+reports `finished`, and say that nothing was applied to the running GAIA. When describing a
 handoff, claim only what happened:
 
 - Context was shared only after the user approved that exact snapshot in the prompt.

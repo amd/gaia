@@ -344,7 +344,16 @@ void Agent::setDebug(bool debug) {
 }
 
 void Agent::setToolConfirmCallback(ToolConfirmCallback cb) {
-    tools_.setConfirmCallback(std::move(cb));
+    if (!cb) {
+        tools_.setConfirmCallback(nullptr);
+        return;
+    }
+    tools_.setConfirmCallback([this, cb = std::move(cb)](const std::string& tool, const json& args) {
+        const auto asked = std::chrono::steady_clock::now();
+        const ToolConfirmResult decision = cb(tool, args);
+        addApprovalWait(std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+        return decision;
+    });
 }
 
 void Agent::setDefaultPolicy(ToolPolicy policy) {
@@ -876,6 +885,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         bool inWord = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
         lemonade_.setReasoningCallback([&](const std::string& piece) {
+            console_->printReasoningDelta(piece);
             for (const unsigned char ch : piece) {
                 const bool space = std::isspace(ch) != 0;
                 if (!space && !inWord) ++reasonedWords;
@@ -1471,6 +1481,7 @@ std::string clippedArgs(const json& args) {
 json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     const auto started = std::chrono::steady_clock::now();
     const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
+    toolApprovalWait_ = 0.0;
     json result;
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
@@ -1489,7 +1500,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
     turnToolCalls_.push_back({resolved.empty() ? toolName : resolved, toolArgs,
                               !toolFailure(result).has_value(), turnStep_, wall, startedOnDisk,
-                              std::move(output)});
+                              std::move(output), std::min(toolApprovalWait_, wall)});
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
         stepLogger_({{"kind", "tool"},
@@ -3140,6 +3151,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                {"args", std::move(args)},
                                {"wall_s", std::round(call.wallSeconds * 1000) / 1000},
                                {"ok", call.succeeded}});
+        if (call.approvalWaitSeconds > 0) {
+            toolCallLog.back()["wait_s"] = std::round(call.approvalWaitSeconds * 1000) / 1000;
+        }
     }
     result["telemetry"] = {{"llm_calls", std::move(llmCallLog)},
                            {"tool_calls", std::move(toolCallLog)}};

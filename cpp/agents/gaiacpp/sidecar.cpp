@@ -61,6 +61,43 @@ const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools
                                                  "no_skills", "skip_permissions", "full_access"};
 // Shown by the Agent UI's context meter in place of a measurement.
 constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't report what fills its context.";
+
+// A turn's timings in the shape the Agent UI measures turns from (turn_insights.turn_record),
+// so its answer time leaves out the time spent waiting on the user, as Full-featured's does.
+json turnRecord(const json& telemetry) {
+    std::map<int, json> steps;
+    auto stepStats = [&steps](int step) -> json& {
+        json& s = steps[step];
+        if (s.is_null()) s = {{"type", "stats"}, {"tools", json::array()}};
+        return s;
+    };
+    double llmSeconds = 0.0;
+    double toolSeconds = 0.0;
+    size_t llmCalls = 0;
+    for (const auto& call : telemetry.value("llm_calls", json::array())) {
+        llmSeconds += call.value("wall_s", 0.0);
+        ++llmCalls;
+        const long in = call.value("input_tokens", 0L), out = call.value("output_tokens", 0L);
+        if (in <= 0 && out <= 0) continue;  // a call that reported no usage stays unmeasured
+        json& stats = stepStats(call.value("step", 0))["performance_stats"];
+        if (stats.is_null()) stats = json::object();
+        stats["prompt_tokens"] = stats.value("prompt_tokens", 0L) + in;
+        stats["completion_tokens"] = stats.value("completion_tokens", 0L) + out;
+        stats["cached_tokens"] = stats.value("cached_tokens", 0L) + call.value("cached_tokens", 0L);
+    }
+    for (const auto& call : telemetry.value("tool_calls", json::array())) {
+        const double seconds = call.value("wall_s", 0.0);
+        toolSeconds += seconds;
+        json tool = {{"name", call.value("name", "")}, {"seconds", seconds}};
+        if (call.value("wait_s", 0.0) > 0) tool["approval_wait_seconds"] = call["wait_s"];
+        stepStats(call.value("step", 0))["tools"].push_back(std::move(tool));
+    }
+    json conversation = json::array();
+    for (auto& [step, stats] : steps) conversation.push_back({{"role", "system"}, {"content", std::move(stats)}});
+    return {{"timing_summary", {{"llm_seconds", llmSeconds}, {"tool_seconds", toolSeconds}, {"llm_calls", llmCalls}}},
+            {"conversation", std::move(conversation)}};
+}
+
 constexpr auto kKeepalive = std::chrono::seconds(10);
 constexpr int kStreamWorkers = 64;
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
@@ -148,13 +185,14 @@ public:
         emit({{"type", "status"}, {"message", "Step " + std::to_string(step) + " of " + std::to_string(limit)}});
     }
     void printStateInfo(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
-    void printThought(const std::string& t) override {
+    void printThought(const std::string& t) override { printReasoningDelta(t); }
+    void printReasoningDelta(const std::string& piece) override {
         bool reasoning;
         {
             std::lock_guard<std::mutex> lock(mu_);
             reasoning = reasoning_;
         }
-        if (reasoning && !t.empty()) emit({{"type", "reasoning"}, {"delta", t}});
+        if (reasoning && !piece.empty()) emit({{"type", "reasoning"}, {"delta", piece}});
     }
     void printGoal(const std::string&) override {}
     void printPlan(const json&, int) override {}
@@ -1554,6 +1592,9 @@ private:
                 } else {
                     terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage},
                                 {"context_error", kNoContextMeasure}};
+                    if (r.contains("telemetry") && r["telemetry"].is_object()) {
+                        terminal["performance"] = turnRecord(r["telemetry"]);
+                    }
                     if (r.value("status", "success") == "error") {
                         terminal["failed"] = true;
                         terminal["failure"] = r.value("error", r.value("result", "The turn failed"));

@@ -12,7 +12,7 @@ import remarkMath from 'remark-math';
 import temml from 'temml';
 import 'temml/dist/Temml-Local.css';
 import remarkWindowsPaths from '../utils/remarkWindowsPaths';
-import { remarkSoftBreaks } from '../utils/remarkSoftBreaks';
+import { remarkDocumentBreaks, remarkSoftBreaks } from '../utils/remarkSoftBreaks';
 import { remarkSkillCommand } from '../utils/remarkSkillCommand';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { namesASkill } from '../utils/skillCommand';
@@ -1459,21 +1459,23 @@ const NO_WRITTEN_FILES: readonly string[] = [];
 // Single dollars are money ("$5 and $10"); normalizeMathDelimiters turns real maths into `$$`.
 const REMARK_MATH: [typeof remarkMath, { singleDollarTextMath: boolean }] = [remarkMath, { singleDollarTextMath: false }];
 
-export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null }: {
+export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false }: {
     content: string;
     showCursor?: boolean;
     isStreaming?: boolean;
     writtenFiles?: readonly string[];
     /** For what the user typed: marks the skill command that ran. */
     skills?: ReadonlyMap<string, SkillInfo> | null;
+    /** The content is a Markdown file, whose hard-wrapped lines are one paragraph. */
+    file?: boolean;
 }) {
     const documents = useChatStore((s) => s.documents);
     const citations = useMemo(() => buildCitationIndex(documents), [documents]);
     const markdown = useMemo(() => normalizeMathDelimiters(content), [content]);
     const remarkPlugins = useMemo(() => {
-        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, remarkSoftBreaks] as PluggableList;
+        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
         return skills ? [...base, [remarkSkillCommand, { skills }]] as PluggableList : base;
-    }, [skills]);
+    }, [skills, file]);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 

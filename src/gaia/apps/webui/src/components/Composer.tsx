@@ -68,7 +68,8 @@ export function Composer({
     const tooLong = sentLength > MAX_MESSAGE_CHARS;
     const chipsBlock = useElementChipsBlock(streaming);
     // A refused file would silently vanish on send, so it must be removed first.
-    const refusedNames = attachments.attachments.filter((a) => a.error).map((a) => a.name).join(', ');
+    const refused = attachments.attachments.filter((a) => a.error);
+    const refusedNames = refused.map((a) => a.name).join(', ');
     const canSend = !disabled && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refusedNames && !chipsBlock;
 
     const shownPlaceholder = disabledReason || placeholder || t('composer.placeholder');
@@ -270,7 +271,7 @@ export function Composer({
                 </p>
             )}
             {refusedNames && hasContent && (
-                <p className="composer-limit-error" role="alert">{t('composer.removeRefused', { names: refusedNames })}</p>
+                <p className="composer-limit-error" role="alert">{t.plural('composer.removeRefused', refused.length, { names: refusedNames })}</p>
             )}
             <div className="composer-row">
                 <div className="composer-row-left">

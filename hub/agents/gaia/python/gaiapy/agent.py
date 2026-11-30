@@ -74,8 +74,10 @@ from gaiapy.research import (
     split_research_command,
 )
 
+from gaia import developer_mode
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest
 from gaia.agents.base.history import context_window
+from gaia.agents.base.model_features import tier_override
 from gaia.agents.base.project_map import ProjectMapMixin, is_code_repository
 from gaia.agents.base.skill_catalog import catalog_env_override
 from gaia.agents.base.skill_loader import (
@@ -293,10 +295,13 @@ class GaiaAgentConfig(ChatAgentConfig):
     # resolution order is explicit arg -> env -> manifest default.
     skill_set: Optional[str] = None
 
-    # Explicit opt-in, independent of diagnostic --dev output. Inherited by WebUI.
-    developer_mode: bool = field(
-        default_factory=lambda: os.environ.get("GAIA_DEVELOPER_MODE") == "1"
-    )
+    # Explicit opt-in, independent of diagnostic --dev output: the environment,
+    # else the Developer mode switch both apps save. Runs only on a model that
+    # passed the coding evals (gaia.developer_mode).
+    developer_mode: bool = field(default_factory=developer_mode.is_requested)
+    #: Set when a launch flag decided ``developer_mode``: the saved switch moving
+    #: then changes nothing, so the agent is not rebuilt for it.
+    developer_mode_pinned: bool = False
 
     # Lazy skill-body activation (#2848 follow-up): per-turn semantic
     # selection of which LOADED skill's body actually renders, instead of
@@ -515,6 +520,22 @@ class GaiaAgent(
         requested = resolved.model_id
         if requested is None and not resolved.use_claude:
             requested = GaiaConfig.load().default_model
+        self._feature_tier_at_build = tier_override()[0]
+        #: Developer mode as asked for and what stops it; the apps show this.
+        # A Claude session names no chat model of its own, so nothing passes the gate.
+        self.developer_mode_state = developer_mode.resolve(
+            None if resolved.use_claude else requested,
+            asked=resolved.developer_mode,
+        )
+        if resolved.developer_mode and not self.developer_mode_state.active:
+            logger.warning(
+                "[gaia] developer mode is on but not running: the chat model is "
+                "%s and it needs %s",
+                requested or "not set",
+                developer_mode.REQUIRED_MODEL_LABEL,
+            )
+        # Decided before the tools register: they are built in super().__init__.
+        resolved.developer_mode = self.developer_mode_state.active
         if is_hybrid_model(requested):
             router = HybridRouter()
             # Built on the cheap model; each turn's route switches as needed.
@@ -526,6 +547,29 @@ class GaiaAgent(
         if self.config.developer_mode:
             self.load_skill(ENGINEERING_SKILL)
             self._start_engineering_setup()
+
+    def built_settings_changed(self) -> bool:
+        """Also true when the Developer mode switch moved since this agent was built."""
+        return (
+            super().built_settings_changed()
+            or self.developer_mode_changed()
+            or self.feature_tier_changed()
+        )
+
+    def feature_tier_changed(self) -> bool:
+        """True when the forced feature tier differs from the one this agent was built with."""
+        built = getattr(self, "_feature_tier_at_build", None)
+        return built is not None and built != tier_override()[0]
+
+    def developer_mode_changed(self) -> bool:
+        """True when developer mode is asked for differently than at build time.
+
+        The engineering skill and tools register as the agent is built, so a
+        chat must rebuild its agent to follow the switch.
+        """
+        if getattr(self.config, "developer_mode_pinned", False):
+            return False
+        return developer_mode.is_requested() != self.developer_mode_state.requested
 
     def process_query(self, user_input, *args, **kwargs):
         """Run a turn; on ``hybrid``, first move to the model its route picks.
