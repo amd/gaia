@@ -379,7 +379,20 @@ class AgentSidecarManager:
         # A binary of its own: the dev-mode source launch does not apply to it.
         self.resolved_mode = "user"
         self.mode_agnostic = True
-        return [str(binary), "--host", self.host, "--port", str(port)], {}
+        from gaia.agents.base.model_features import tier_override
+
+        argv = [str(binary), "--host", self.host, "--port", str(port)]
+        try:
+            tier, locked = tier_override()
+        except ValueError as e:
+            raise SidecarSpawnError(
+                f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
+            ) from e
+        # Forward the saved developer setting; when GAIA_FEATURE_TIER is set
+        # (locked), gaiacpp reads the env var directly so it keeps precedence.
+        if tier and not locked:
+            argv.extend(["--feature-tier", tier])
+        return argv, {}
 
     def build_spawn_command(self, *, port: int):
         if port == RESERVED_PORT:
@@ -423,17 +436,26 @@ class AgentSidecarManager:
                         f"The copy at {placed} has no install record to "
                         "verify it against, so it is not started.\n"
                     )
+                command = fetch.install_command(self.spec.agent_id)
+                from_source = (
+                    f"from a GAIA source checkout, set {self.spec.mode_env_var}=dev "
+                    "to run the agent from source.\n"
+                )
+                fix = (
+                    "Fix it one of these ways:\n"
+                    f"  * Install '{self.spec.agent_id}' — run `{command}` (or "
+                    "click Install in the Agent UI). It downloads and verifies the "
+                    "binary and records the install this resolver reads.\n"
+                    f"  * Or, {from_source}"
+                    if command
+                    else f"GAIA publishes no '{self.spec.agent_id}' download, so "
+                    f"{from_source}"
+                )
                 raise SidecarSpawnError(
                     f"Cannot start the {self.spec.display_name} agent: no verified "
                     f"sidecar binary is available in user mode. {e}\n"
                     f"{unrecorded}"
-                    "Fix it one of these ways:\n"
-                    f"  * Install '{self.spec.agent_id}' — run "
-                    f"`{fetch.install_command(self.spec.agent_id)}` (or click "
-                    "Install in the Agent UI). It downloads and verifies the binary and "
-                    "records the install this resolver reads.\n"
-                    f"  * Or, from a GAIA source checkout, set "
-                    f"{self.spec.mode_env_var}=dev to run the agent from source.\n"
+                    f"{fix}"
                     f"Sidecar logs: {self.log_dir}.{docs}"
                 ) from e
             self.installed_binary_version = result.version
@@ -827,10 +849,15 @@ class AgentSidecarManager:
         except SidecarInhibitedError:
             raise
         except (SidecarSpawnError, HealthTimeoutError) as e:
-            self._record_start_failure(e)
+            from gaia.llm.failure_record import record_note
+
+            note = record_note(self._record_start_failure(e))
+            if note:
+                # In place: a per-raise ``kind`` lives on the instance.
+                e.args = (f"{e}\n{note}",)
             raise
 
-    def _record_start_failure(self, exc: BaseException) -> None:
+    def _record_start_failure(self, exc: BaseException) -> Optional[str]:
         """Save a local fault record for a sidecar that never came up."""
         from gaia.llm.failure_record import record_local_failure
 
@@ -847,6 +874,7 @@ class AgentSidecarManager:
                 self.spec.agent_id,
                 record_id,
             )
+        return record_id
 
     def _start_locked(self, max_attempts: int) -> str:
         if self.is_running:

@@ -30,8 +30,8 @@ directly onto the flags below:
     github-triage    -> MCP connector  (inherited from ChatAgent)
 
 Skills are discovered from the bundled ``skills/`` directory (highest-precedence
-root) and declared in ``gaia-agent.yaml``. Following the email agent's precedent
-(#2848), **no skill set loads by default** — the manifest ships its
+root) and declared in ``gaia-agent.yaml``. Per #2848, **no skill set loads by
+default** — the manifest ships its
 ``default_skill_set`` commented out until an eval measures the prompt-token cost.
 No sets are declared, so any ``GAIA_SKILL_SET`` stops startup. Task skills load
 mid-session through the skill-library tools in
@@ -209,7 +209,7 @@ _MANIFEST_CANDIDATES = (
     Path(__file__).resolve().parent.parent / "gaia-agent.yaml",
 )
 
-#: Env override for the active skill set, mirroring the email agent's channel.
+#: Env override for the active skill set.
 SKILL_SET_ENV = "GAIA_SKILL_SET"
 
 #: Env override for the fast conversational path (#4103).

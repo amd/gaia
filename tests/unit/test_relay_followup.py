@@ -156,6 +156,45 @@ class TestRelayInbox:
         assert followups.deliver("s-relay", "for the new turn") is True
         followups.close_relay_inbox("s-relay", newer)
 
+    def test_tracked_sidecar_commits_only_drained_and_returns_unread(self):
+        def send_tracked(text):
+            self.sent.append(text)
+            return {"delivered": True, "tracks_taken": True}
+
+        inbox = followups.open_relay_inbox("s-tracked", send_tracked, self.taken.append)
+        assert followups.deliver("s-tracked", "first") is True
+        assert followups.deliver("s-tracked", "second") is True
+        # Neither is committed until the sidecar emits followup_taken.
+        assert self.taken == []
+
+        inbox.mark_taken("first")
+        assert self.taken == ["first"]
+
+        returned = followups.close_relay_inbox("s-tracked", inbox)
+        assert returned == ["second"]
+        assert followups.last_outcome("s-tracked") == {
+            "taken": ["first"],
+            "returned": ["second"],
+        }
+
+    def test_tracked_sidecar_handles_early_taken_event_before_relay_returns(self):
+        inbox_holder = []
+
+        def send_and_take_immediately(text):
+            self.sent.append(text)
+            inbox_holder[0].mark_taken(text)
+            return {"delivered": True, "tracks_taken": True}
+
+        inbox = followups.open_relay_inbox(
+            "s-early", send_and_take_immediately, self.taken.append
+        )
+        inbox_holder.append(inbox)
+        assert followups.deliver("s-early", "fast") is True
+        returned = followups.close_relay_inbox("s-early", inbox)
+        assert returned == []
+        assert self.taken == ["fast"]
+        assert followups.last_outcome("s-early") == {"taken": ["fast"], "returned": []}
+
 
 # ── POST /api/chat/followup for a relayed turn ─────────────────────────────
 
@@ -477,3 +516,69 @@ def test_gaiacpp_enables_followups_like_python_flagship(monkeypatch):
 
     assert {"type": "followup_unavailable"} not in _run_with(fetch.NATIVE_FLAGSHIP)
     assert {"type": "followup_unavailable"} not in _run_with(fetch.PYTHON_FLAGSHIP)
+
+
+def test_dispatch_sidecar_query_returns_unread_followup_on_tracked_sidecar(monkeypatch):
+    """When a tracked sidecar stops before draining a follow-up, emit followup_returned."""
+    from gaia.daemon.sidecars import fetch
+    from gaia.ui._chat_helpers import _dispatch_sidecar_query
+
+    recorded = []
+
+    class _Proxy:
+        base_url = "http://127.0.0.1:9"
+
+        def init(self):
+            return 200, {}
+
+        def followup(self, _run_id, text):
+            return {"delivered": True, "tracks_taken": True, "text": text}
+
+    class _Handle:
+        api_version = "2.27"
+
+        def proxy(self):
+            return _Proxy()
+
+    class _SSE:
+        def __init__(self):
+            self.events = []
+            self.cancelled = threading.Event()
+            self.relay_ignores_internet = False
+
+        def _emit(self, event):
+            self.events.append(event)
+
+    sse = _SSE()
+    monkeypatch.setattr(fetch, "saved_flagship", lambda: fetch.NATIVE_FLAGSHIP)
+    monkeypatch.setattr(daemon_client_module, "acquire_handle", lambda _id: _Handle())
+    monkeypatch.setattr("gaia.daemon.client.deferred_restart_notice", lambda: None)
+    monkeypatch.setattr(
+        chat_helpers_module, "_replay_cloud_key_for_relay", lambda *_a: True
+    )
+    monkeypatch.setattr("gaia.ui.sidecar.grants.reconcile", lambda *_a, **_kw: None)
+
+    def _fake_relay(*_a, **kw):
+        # Deliver two follow-ups mid-turn; only the first is drained by the sidecar.
+        assert followups.deliver("s-track-dispatch", "read me") is True
+        assert followups.deliver("s-track-dispatch", "never read") is True
+        kw["on_followup_taken"]("read me")
+
+    monkeypatch.setattr("gaia.ui.sidecar.relay.relay_query", _fake_relay)
+    _dispatch_sidecar_query(
+        sse,
+        ChatRequest(session_id="s-track-dispatch", message="hi", stream=True),
+        [],
+        "m",
+        "gaia",
+        session_id="s-track-dispatch",
+        record_followup=recorded.append,
+    )
+
+    assert recorded == ["read me"]
+    assert {"type": "followup_taken", "text": "read me"} in sse.events
+    assert {"type": "followup_returned", "texts": ["never read"]} in sse.events
+    assert followups.last_outcome("s-track-dispatch") == {
+        "taken": ["read me"],
+        "returned": ["never read"],
+    }
