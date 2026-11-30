@@ -301,13 +301,21 @@ func TestAFileWrittenAfterCdIsLookedUpWhereTheShellWas(t *testing.T) {
 		{"popd", `popd && python3 make.py > report.xlsx`, ""},
 		{"subshell", `(cd out && python3 make.py > report.xlsx)`, ""},
 		{"unquoted spaces", `cd my out && python3 make.py > report.xlsx`, ""},
-		{"cd on a later line", "mkdir out\ncd out\npython3 make.py > report.xlsx", ""},
-		{"cd then a newline", "cd out\npython3 make.py > report.xlsx", ""},
+		{"cd on a later line", "mkdir out\ncd out\npython3 make.py > report.xlsx", "out/report.xlsx"},
+		{"cd then a newline", "cd out\npython3 make.py > report.xlsx", "out/report.xlsx"},
 		{"cd that only runs on failure", `cd out || python3 make.py > report.xlsx`, ""},
-		{"cd inside bash -c", `bash -c 'cd out && python3 make.py > report.xlsx'`, ""},
-		{"cmd ampersand", `mkdir out & cd out & python3 make.py > report.xlsx`, ""},
+		{"cd that exits on failure", `cd out || exit 1; python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"cd inside bash -c", `bash -c 'cd out && python3 make.py > report.xlsx'`, "out/report.xlsx"},
+		{"bash -c cannot move the shell", `bash -c 'cd out'; python3 make.py > report.xlsx`, "report.xlsx"},
+		{"cmd ampersand", `mkdir out & cd out & python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"cd with a double dash", `cd -- out && python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"powershell path option", `Set-Location -Path out; python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"builtin cd", `builtin cd out && python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"command cd", `command cd out && python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"cd named in quotes", `echo "a && cd out" > report.xlsx`, "report.xlsx"},
+		{"cd in a command substitution", `echo "$(cd out && pwd)" > report.xlsx`, "report.xlsx"},
+		{"cd in an uncalled function", "f() { cd out; }\npython3 make.py > report.xlsx", "report.xlsx"},
 		{"drive-relative cd", `cd D: && python3 make.py > report.xlsx`, ""},
-		{"quoted &&", `echo "a && cd out" > report.xlsx`, ""},
 		{"cd as a pipe stage", `cd out | true; python3 make.py > report.xlsx`, ""},
 		{"cd after a pipe", `ls | cd out; python3 make.py > report.xlsx`, ""},
 		{"pipe after the cd step", `cd out && python3 make.py | tee report.xlsx`, "out/report.xlsx"},
@@ -317,10 +325,11 @@ func TestAFileWrittenAfterCdIsLookedUpWhereTheShellWas(t *testing.T) {
 			dir := t.TempDir()
 			withPathBase(t, dir)
 			start := time.Now()
-			// A same-named file in the start folder that changed during the turn.
+			// Same-named files outside the target folder that changed during the turn.
 			if tc.at != "report.xlsx" {
 				writeFile(t, filepath.Join(dir, "report.xlsx"), "unrelated")
 			}
+			writeFile(t, filepath.Join(dir, "out", "report.xlsx"), "unrelated")
 			var want string
 			if tc.at != "" {
 				want = filepath.Join(dir, filepath.FromSlash(tc.at))
@@ -338,6 +347,22 @@ func TestAFileWrittenAfterCdIsLookedUpWhereTheShellWas(t *testing.T) {
 				t.Fatalf("deliverables = %+v, want only %s", got, want)
 			}
 		})
+	}
+}
+
+// A later absolute cd is followed even when an earlier || made a folder unknown.
+func TestAnAbsoluteCdAfterAnOrListIsFollowed(t *testing.T) {
+	dir := t.TempDir()
+	withPathBase(t, dir)
+	start := time.Now()
+	writeFile(t, filepath.Join(dir, "first", "report.xlsx"), "unrelated")
+	made := filepath.Join(dir, "final", "report.xlsx")
+	writeFile(t, made, "new")
+	cmd := "cd first || true; cd " + filepath.Join(dir, "final") + " && python3 make.py > report.xlsx"
+	ran := ActivityItem{Kind: "tool", Tool: "bash_execute", Done: true, Call: callInfo{Category: catShell, Command: cmd}}
+	got := findDeliverables([]ActivityItem{ran}, "", start)
+	if len(got) != 1 || got[0].Path != made {
+		t.Fatalf("deliverables = %+v, want only %s", got, made)
 	}
 }
 

@@ -194,83 +194,241 @@ func readerWrites(prog string, args []string) bool {
 }
 
 // commandPaths lists the paths a command names, each joined onto the folder
-// the shell has moved to (`cd dir && …`) by the part that names it. A relative
-// path after a move whose folder can't be known is dropped, so a same-named
-// file somewhere else is never taken for it.
+// the shell has moved to by the part that names it. A relative path after a
+// move whose folder can't be known is dropped, so a same-named file somewhere
+// else is never taken for it.
 func commandPaths(cmd string) []string {
-	var out []string
-	dir, known := "", true
-	// After `cd x || …` the next part runs only if the move failed.
-	orElse := strings.Contains(cmd, "||")
-	for _, part := range splitShell(cmd) {
-		if next, moves := cdInto(part); moves {
+	out, _, _ := commandPathsFrom(cmd, "", true)
+	return out
+}
+
+type commandPart struct {
+	text   string
+	before string
+	after  string
+}
+
+// splitCommandParts cuts commands at the separators a shell or cmd uses,
+// outside quotes and inside no group. Braces and parentheses mask a group, so
+// a cd in a function, a subshell or a command substitution cannot move the
+// shell that runs the later parts.
+func splitCommandParts(cmd string) []commandPart {
+	var out []commandPart
+	var cur strings.Builder
+	pending := ""
+	var quote rune
+	braces, parens := 0, 0
+	runes := []rune(cmd)
+	flush := func(sep string) {
+		seg := strings.TrimSpace(cur.String())
+		cur.Reset()
+		if seg == "" {
+			return
+		}
+		out = append(out, commandPart{text: seg, before: pending, after: sep})
+		pending = sep
+	}
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if quote != 0 {
+			cur.WriteRune(r)
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quote = r
+			cur.WriteRune(r)
+		case '{':
+			braces++
+			cur.WriteRune(r)
+		case '}':
+			if braces > 0 {
+				braces--
+			}
+			cur.WriteRune(r)
+		case '(':
+			parens++
+			cur.WriteRune(r)
+		case ')':
+			if parens > 0 {
+				parens--
+			}
+			cur.WriteRune(r)
+		default:
+			if braces > 0 || parens > 0 {
+				cur.WriteRune(r)
+				continue
+			}
 			switch {
-			case next == "" || orElse || pipeStage(cmd, part):
+			case r == '\n' || r == ';':
+				flush(string(r))
+			case r == '&':
+				switch {
+				case i+1 < len(runes) && runes[i+1] == '&':
+					i++
+					flush("&&")
+				case (i > 0 && runes[i-1] == '>') || (i+1 < len(runes) && runes[i+1] == '>'):
+					cur.WriteRune(r)
+				default:
+					flush("&")
+				}
+			case r == '|':
+				if i+1 < len(runes) && runes[i+1] == '|' {
+					i++
+					flush("||")
+				} else {
+					flush("|")
+				}
+			default:
+				cur.WriteRune(r)
+			}
+		}
+	}
+	flush("")
+	return out
+}
+
+// commandPathsFrom walks parts with the folder state they run in. A wrapper
+// body is walked with that state but cannot move the shell around it.
+func commandPathsFrom(cmd string, dir string, known bool) ([]string, string, bool) {
+	var out []string
+	lastMoved := false
+	for _, part := range splitCommandParts(cmd) {
+		text := strings.TrimSpace(part.text)
+		if isFunctionDefinition(text) {
+			lastMoved = false
+			continue
+		}
+		if strings.HasPrefix(text, "(") || strings.HasPrefix(text, "{") {
+			out = append(out, anchoredPaths(text)...)
+			lastMoved = false
+			continue
+		}
+		if body, outer, ok := shellWrapperBody(text); ok {
+			inner, _, _ := commandPathsFrom(body, dir, known)
+			out = append(out, inner...)
+			out = append(out, pathsIn(outer, dir, known)...)
+			lastMoved = false
+			continue
+		}
+		if part.before == "||" && !isExit(text) && (lastMoved || movesShell(text)) {
+			known = false
+		}
+		if part.before == "|" || part.after == "|" {
+			if movesShell(text) {
+				out = append(out, anchoredPaths(text)...)
+				known = false
+			} else {
+				out = append(out, pathsIn(text, dir, known)...)
+			}
+			lastMoved = false
+			continue
+		}
+		if next, moves := cdInto(text); moves {
+			switch {
+			case next == "":
 				known = false
 			case anchoredPath(next):
 				dir, known = next, true
 			default:
 				dir = filepath.Join(dir, next)
 			}
-			// An unsplit multi-line part (`cd out` then `… > /abs/r.md`) still names full paths.
-			for _, p := range deliverablePathRe.FindAllString(part, -1) {
-				if anchoredPath(p) {
-					out = append(out, p)
-				}
-			}
+			out = append(out, anchoredPaths(text)...)
+			lastMoved = true
 			continue
 		}
-		if mentionsMove.MatchString(part) {
-			// A move this split can't place: a later line, `bash -c '…'`, cmd's `&`.
-			known = false
-		}
-		for _, p := range deliverablePathRe.FindAllString(part, -1) {
-			switch {
-			case anchoredPath(p):
-				out = append(out, p)
-			case !known:
-			case dir != "" && (p[0] == '/' || p[0] == '\\'):
-				// Rooted but not absolute (`\out` on Windows): not under dir.
-			default:
-				out = append(out, filepath.Join(dir, p))
-			}
+		out = append(out, pathsIn(text, dir, known)...)
+		lastMoved = false
+	}
+	return out, dir, known
+}
+
+func pathsIn(text, dir string, known bool) []string {
+	var out []string
+	for _, p := range deliverablePathRe.FindAllString(text, -1) {
+		switch {
+		case anchoredPath(p):
+			out = append(out, p)
+		case !known:
+		case dir != "" && (p[0] == '/' || p[0] == '\\'):
+			// Rooted but not absolute (`\out` on Windows): not under dir.
+		default:
+			out = append(out, filepath.Join(dir, p))
 		}
 	}
 	return out
 }
 
-// pipeStage reports whether part sits next to a single | in cmd: a cd there
-// runs in its own subshell and doesn't move the shell.
-func pipeStage(cmd, part string) bool {
-	for from := 0; ; {
-		i := strings.Index(cmd[from:], part)
-		if i < 0 {
-			return false
+func anchoredPaths(text string) []string {
+	var out []string
+	for _, p := range deliverablePathRe.FindAllString(text, -1) {
+		if anchoredPath(p) {
+			out = append(out, p)
 		}
-		i += from
-		before := strings.TrimRight(cmd[:i], " \t")
-		after := strings.TrimLeft(cmd[i+len(part):], " \t")
-		if strings.HasSuffix(before, "|") && !strings.HasSuffix(before, "||") ||
-			strings.HasPrefix(after, "|") && !strings.HasPrefix(after, "||") {
-			return true
-		}
-		from = i + 1
 	}
+	return out
 }
 
-var mentionsMove = regexp.MustCompile(
-	`(?i)(?:^|[\s;&|({'"])(?:cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)(?:[\s;&|)}'"]|$)`)
+func isFunctionDefinition(text string) bool {
+	fields := strings.Fields(text)
+	return len(fields) > 0 && (strings.EqualFold(fields[0], "function") || strings.HasSuffix(fields[0], "()"))
+}
+
+func isExit(text string) bool {
+	prog, _ := program(text)
+	return prog == "exit" || prog == "return" || prog == "throw"
+}
+
+func movesShell(text string) bool {
+	_, moves := cdInto(text)
+	return moves
+}
+
+// shellWrapperBody unwraps `bash -c '…'` and its equivalents. The body runs in
+// a child shell; the outer text keeps only redirects and other paths.
+func shellWrapperBody(part string) (body, outer string, ok bool) {
+	prog, args := program(part)
+	if prog == "" {
+		return "", "", false
+	}
+	for i, a := range args {
+		if i+1 >= len(args) || !wrapperFlag(prog, strings.Trim(a, `"'`)) {
+			continue
+		}
+		body = trimShellQuotes(strings.Join(args[i+1:], " "))
+		if body == "" {
+			return "", "", false
+		}
+		outer = ""
+		if at := strings.Index(part, body); at >= 0 {
+			outer = part[:at] + strings.Repeat(" ", len(body)) + part[at+len(body):]
+		}
+		return body, outer, true
+	}
+	return "", "", false
+}
+
+func trimShellQuotes(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && (s[0] == '\'' || s[0] == '"') && s[len(s)-1] == s[0] {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
 
 // cdInto reports whether a command part changes the shell's folder, and to
-// which folder — "" when that can't be read off the part.
+// which folder "" when that can't be read off the part.
 func cdInto(part string) (string, bool) {
-	part = strings.TrimSpace(part)
-	sub := strings.HasPrefix(part, "(") || strings.HasPrefix(part, "{")
-	fields := strings.Fields(strings.TrimLeft(part, "({ "))
-	if len(fields) == 0 {
-		return "", false
+	prog, args := program(strings.TrimSpace(part))
+	for prog == "builtin" || prog == "command" {
+		if len(args) == 0 {
+			return "", false
+		}
+		prog, args = program(strings.Join(args, " "))
 	}
-	prog, _ := program(fields[0])
 	switch prog {
 	case "cd", "chdir", "pushd", "set-location", "sl", "push-location":
 	case "popd", "pop-location":
@@ -278,17 +436,14 @@ func cdInto(part string) (string, bool) {
 	default:
 		return "", false
 	}
-	if sub {
-		// The move ends with the group, somewhere later in the command.
-		return "", true
-	}
-	arg := strings.TrimSpace(strings.TrimPrefix(strings.TrimLeft(part, "({ "), fields[0]))
-	if arg == "" {
+	args = dropCdOptions(args)
+	if len(args) == 0 {
 		if prog == "cd" {
 			return "~", true
 		}
 		return "", true
 	}
+	arg := strings.TrimSpace(strings.Join(args, " "))
 	if n := len(arg); n >= 2 && (arg[0] == '"' || arg[0] == '\'') && arg[n-1] == arg[0] &&
 		!strings.ContainsRune(arg[1:n-1], rune(arg[0])) {
 		arg = arg[1 : n-1]
@@ -304,6 +459,27 @@ func cdInto(part string) (string, bool) {
 		return "", true
 	}
 	return arg, true
+}
+
+func dropCdOptions(args []string) []string {
+	var out []string
+	for _, a := range args {
+		lower := strings.ToLower(a)
+		switch lower {
+		case "--", "-l", "-p", "-path", "-literalpath":
+			continue
+		}
+		if _, ok := strings.CutPrefix(lower, "-path="); ok {
+			out = append(out, a[len("-path="):])
+			continue
+		}
+		if _, ok := strings.CutPrefix(lower, "-literalpath="); ok {
+			out = append(out, a[len("-literalpath="):])
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // anchoredPath reports a path that doesn't depend on the shell's folder.
