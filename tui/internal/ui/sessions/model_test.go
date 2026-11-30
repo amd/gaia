@@ -434,11 +434,11 @@ func TestXStopsOnlyAWorkingChildOfThisChat(t *testing.T) {
 		{"a child waiting on the user", "bbbb0001", "bbbb0003", "bbbb0003", ""},
 		{"a finished child", "bbbb0001", "bbbb0004", "", "not working"},
 		{"a failed child", "bbbb0001", "bbbb0005", "", "not working"},
-		{"another chat's child", "bbbb0001", "bbbb0006", "", "Only a session this chat started"},
-		{"an unrelated session", "bbbb0001", "bbbb0007", "", "Only a session this chat started"},
-		{"this session", "bbbb0001", "bbbb0001", "", "Only a session this chat started"},
-		{"a child seen from another chat", "bbbb0007", "bbbb0002", "", "Only a session this chat started"},
-		{"no chat open", "", "bbbb0007", "", "Only a session this chat started"},
+		{"another chat's child", "bbbb0001", "bbbb0006", "", "Only a session started from this one"},
+		{"an unrelated session", "bbbb0001", "bbbb0007", "", "Only a session started from this one"},
+		{"this session", "bbbb0001", "bbbb0001", "", "Only a session started from this one"},
+		{"a child seen from another chat", "bbbb0007", "bbbb0002", "", "Only a session started from this one"},
+		{"no chat open", "", "bbbb0007", "", "Only a session started from this one"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := pick(t, familyPanel(t, dir, tc.current, 100, 24), tc.id)
@@ -610,7 +610,7 @@ func TestWaitingForAChildToStop(t *testing.T) {
 func TestTheStopQuestionCountsThisChatsWorkingSessions(t *testing.T) {
 	other := sessionstore.Session{ID: "bbbb0007", Title: "Plan the offsite"}
 	view := plain(familyPanel(t, family(t), "bbbb0001", 100, 24).AskStopTurn(other).View())
-	if !strings.Contains(view, "Switching also stops the 2 sessions this chat started that are still working.") {
+	if !strings.Contains(view, "Switching also stops the 2 sessions this one started that are still working.") {
 		t.Fatalf("no mention of the working sessions:\n%s", view)
 	}
 	alone := plain(panel(t, standard(t), "aaaa0003", false, 100, 24).AskStopTurn(other).View())

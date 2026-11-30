@@ -393,7 +393,7 @@ surface — the agent's other transport can collect an approval; see SPEC §5.5.
 
 Thirteen of the agent's 106 tools mutate the machine and need explicit approval
 before they run. (Inside GAIA's own apps it has 116: the extra ten start, steer
-and file side chats, need no approval, and are never registered over this
+and file side sessions, need no approval, and are never registered over this
 surface.) (Gemma 4 E4B, on the GPU or the NPU, gets fewer: it is not
 offered the scratchpad, email, send-email, calendar, image-generation or skill-hub
 tools, so `install_skill` and `remove_skill` never reach it.) Ten sit in the base `TOOLS_REQUIRING_CONFIRMATION` set —

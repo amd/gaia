@@ -1,6 +1,6 @@
 
   Sessions
-  Chats only. Press a to include eval and scheduled runs.
+  Your sessions only. Press a to include eval and scheduled runs.
 
   Pinned
     ✓ done              Plan the offsite                                                    1d ago

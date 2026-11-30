@@ -14,12 +14,13 @@ GAIA; finished work is no longer reported as untested, unsaved or unsourced; a
 conversation can't read another's documents; and the agent can turn a document
 into audio and drive the GAIA desktop browser pane.
 
-- **Side chats inside GAIA's apps.** In the Agent UI and the terminal UI, on
-  any model but Qwen3.5 2B and Gemma 4 E2B, the agent gets ten more tools (116 in all): seven to start a
-  side chat on a task, message it, wait for its report and stop it, and three
-  to group, pin and rename the user's chats. They need a session host, so they
-  are never registered over `/query` and this surface still has 106. Those two
-  small models go without them until they pass the side-chat eval.
+- **Side sessions inside GAIA's apps.** In the Agent UI and the terminal UI, on
+  any model but Qwen3.5 2B and Gemma 4 E2B, the agent
+  gets ten more tools (116 in all): seven to start a side session on a task,
+  message it, wait for its report and stop it, and three to group, pin and
+  rename the user's sessions. They need a session host, so they are never
+  registered over `/query` and this surface still has 106. Those models go
+  without them until they pass the side-session eval.
 - **`gaia -p` flags work on an installed GAIA (contract 2.32).** There the
   turn runs on this sidecar, which had no way to take a time limit, a tool
   restriction or a permission override, so `gaia -p` refused them and a

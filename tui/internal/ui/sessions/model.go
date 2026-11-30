@@ -408,7 +408,7 @@ func (m Model) typeTitle(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) stopSelected(s sessionstore.Session) (tea.Model, tea.Cmd) {
 	switch {
 	case m.current == "" || s.Parent != m.current:
-		m.notice = "Only a session this chat started can be stopped from here."
+		m.notice = "Only a session started from this one can be stopped from here."
 	case !s.Working():
 		m.notice = "That session is not working, so there is nothing to stop."
 	default:
@@ -579,7 +579,7 @@ func (m Model) View() string {
 	if m.allKinds {
 		lines = append(lines, dim.Render("Every kind, eval and scheduled runs included."))
 	} else {
-		lines = append(lines, dim.Render("Chats only. Press a to include eval and scheduled runs."))
+		lines = append(lines, dim.Render("Your sessions only. Press a to include eval and scheduled runs."))
 	}
 	lines = append(lines, "")
 
@@ -752,9 +752,9 @@ func (m Model) stopView(w int, accent, dim lipgloss.Style) string {
 	body := []string{fmt.Sprintf("A turn is still running. Stop it and switch to %q?", t)}
 	switch n := m.runningChildren(m.stopFor.ID); {
 	case n == 1:
-		body = append(body, "Switching also stops the session this chat started that is still working.")
+		body = append(body, "Switching also stops the session this one started that is still working.")
 	case n > 1:
-		body = append(body, fmt.Sprintf("Switching also stops the %d sessions this chat started that are still working.", n))
+		body = append(body, fmt.Sprintf("Switching also stops the %d sessions this one started that are still working.", n))
 	}
 	body = append(body, "", "s  stop the turn and switch", "k  keep it running")
 	return question(w, accent, dim, "A turn is still running", body, "s stop and switch · k or esc keep it running")

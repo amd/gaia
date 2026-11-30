@@ -228,7 +228,7 @@ class ProcessSessionHost:
         if meta is None or not (
             meta.get("kind") == session_index.KIND_CHAT or chat_id == self._parent_id
         ):
-            raise SessionHostError(f"No listed chat has the id {chat_id!r}.")
+            raise SessionHostError(f"No listed session has the id {chat_id!r}.")
 
     def set_group(self, chat_id: str, group: Optional[str]) -> None:
         self._listed_chat(chat_id)
@@ -343,7 +343,7 @@ class ProcessSessionHost:
             raise SessionHostError(f"{target} is not a folder on this PC.")
         if not _inside(target, self._cwd):
             raise SessionHostError(
-                f"{target} is outside the folder this chat works in "
+                f"{target} is outside the folder this session works in "
                 f"({self._cwd}). A started session can only work inside it."
             )
         return target

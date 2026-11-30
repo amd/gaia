@@ -95,8 +95,8 @@ FULL = ModelFeatures(
 # Measured on Gemma 4 E4B (GPU and NPU): no scratchpad scenario passed, email
 # passed 2/12 and followed phishing, image generation only ever fired on an
 # injected request, and no skill-hub scenario passed. Calendar has no compact
-# eval yet, and it writes to a real calendar. Side chats passed select_side_chats
-# on Gemma 4 E4B (3 of 3) and Qwen3.5 4B (2 of 2); Qwen3.5 2B failed it twice.
+# eval yet, and it writes to a real calendar. Side sessions passed select_side_chats
+# on Gemma 4 E4B GPU (3 of 3) and Qwen3.5 4B (2 of 2); Qwen3.5 2B failed it.
 COMPACT = ModelFeatures(
     scratchpad=False,
     email=False,

@@ -99,17 +99,20 @@ sentences: it can start other chats for side tasks (`start_session`, then
 them a plain request ("do these as two side tasks") was answered with "I can't". The
 tools also sit in two bundles (`sessions`, `chat_filing`) for per-turn tool selection.
 
-**The words follow the app.** The Agent UI says *chat* and the TUI says *session*, so
-the notes each host writes for the model (briefs, reports, the wait result) use that
-app's word, and the model's answers repeat it.
+**One word in both apps.** The Agent UI and the TUI both call them *sessions*, and the
+notes each host writes for the model (briefs, reports, the wait result) say *session*
+too, so the model's answers match what the user reads. The prompt still treats "side
+chat" as a request for one, since users say it.
 
 The tools need a model that can plan across sessions. They are a `sessions` feature in
 `model_features.py`, on for both tiers. A model that fails the side-chat eval
-(`select_side_chats`) lists the feature in its `withheld_features`: Qwen3.5 2B, which
-failed it twice (first doing both jobs itself, then, once the start result said not to,
+(`select_side_chats`) lists the feature in its `withheld_features`, and so does a model
+that hasn't run it: a feature is offered only where it has passed. Qwen3.5 2B failed it
+three times (first doing both jobs itself, then, once the start result said not to,
 counting files outside the folder it was given; a hint to pass the job's folder made it
-skip side chats altogether), and Gemma 4 E2B on the NPU, which
-hasn't run it. Gemma 4 E4B passed it 3 of 3 and Qwen3.5 4B 2 of 2.
+skip side sessions altogether). A model's GGUF result on the GPU stands for its
+FastFlowLM build on the NPU: Gemma 4 E4B passed it 3 of 3 (so its NPU build has it too)
+and Qwen3.5 4B 2 of 2; Gemma 4 E2B waits for its GGUF run.
 
 ## 5. How a result gets back
 

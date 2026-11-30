@@ -173,6 +173,7 @@ def test_a_larger_model_switched_to_gemma_loses_the_features(full_tools):
 
 def test_a_failed_switch_keeps_the_old_features(gemma):
     before = set(gemma._tools_registry)
+    features = gemma.model_features
 
     def _boom():
         raise RuntimeError("prompt composition bug")
@@ -180,7 +181,7 @@ def test_a_failed_switch_keeps_the_old_features(gemma):
     gemma.rebuild_system_prompt = _boom
     with pytest.raises(RuntimeError, match="rolled back"):
         _switch(gemma, LARGE_DEFAULT_MODEL_NAME)
-    assert gemma.model_features is COMPACT
+    assert gemma.model_features == features
     assert set(gemma._tools_registry) == before
 
 
@@ -272,8 +273,6 @@ def test_a_model_without_side_chats_reads_the_same_prompt_and_tools_with_a_host(
     """A session host adds nothing for a model that withholds side chats."""
 
     class _FilingHost:
-        noun = "chat"
-
         def chats(self):
             return []
 
@@ -284,16 +283,14 @@ def test_a_model_without_side_chats_reads_the_same_prompt_and_tools_with_a_host(
     ) as with_host:
         assert with_host._compose_system_prompt() == prompt
         assert set(with_host._tools_registry) == tools
-        assert "Side chats" not in prompt
+        assert "Side sessions" not in prompt
 
 
-def test_gemma_with_a_session_host_is_told_about_side_chats():
+def test_gemma_with_a_session_host_is_told_about_side_sessions():
     class _FilingHost:
-        noun = "chat"
-
         def chats(self):
             return []
 
     with _agent(DEFAULT_MODEL_NAME, session_host=_FilingHost()) as gemma:
-        assert "Side chats" in gemma._compose_system_prompt()
+        assert "Side sessions" in gemma._compose_system_prompt()
         assert {"start_session", "wait_for_sessions"} <= set(gemma._tools_registry)

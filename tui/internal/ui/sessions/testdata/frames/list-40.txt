@@ -1,7 +1,7 @@
 
   Sessions
-  Chats only. Press a to include eval
-  and scheduled runs.
+  Your sessions only. Press a to
+  include eval and scheduled runs.
 
   Needs you
   › Clean up ~/Downloads and archive …
