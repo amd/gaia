@@ -41,17 +41,6 @@ func stubGaiaBinary(t *testing.T, path string) {
 	t.Cleanup(func() { gaiainit.Binary = orig })
 }
 
-// --- dispatch: /setup is a command, never a question -----------------------
-
-func TestSetupCommandIsNeverSentAsAQuery(t *testing.T) {
-	if !isSetupCommand("/setup") {
-		t.Error(`"/setup" must be recognised as a local command`)
-	}
-	if isSetupCommand("what does /setup do") {
-		t.Error("a question about setup is still a question")
-	}
-}
-
 func TestSetupIsListedInHelp(t *testing.T) {
 	view := components.RenderHelpOverlay(components.HelpContextChat, "", 100, 40, 0)
 	if !strings.Contains(view, "/setup") {

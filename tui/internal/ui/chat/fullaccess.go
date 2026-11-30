@@ -4,8 +4,6 @@
 package chat
 
 import (
-	"strings"
-
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -182,21 +180,6 @@ func (m ChatModel) applyLaunchFullAccess() ChatModel {
 		Content: "[!] " + reason + ": " + m.agentName + " runs tools without asking.\n    " + undo,
 	})
 	return m
-}
-
-// isFullAccessCommand reports whether a composed line is one of the full-access
-// forms, so the composer never sends it to the agent as a question.
-//
-// The retired /bypass forms are recognised too, so they get a rename notice
-// instead of reaching the agent as a question.
-func isFullAccessCommand(query string) bool {
-	switch strings.TrimSpace(query) {
-	case "/full-access", "/full-access on", "/full-access off", "/full-access confirm",
-		"/full-access always", "/full-access never",
-		"/bypass", "/bypass on", "/bypass off", "/bypass confirm":
-		return true
-	}
-	return false
 }
 
 // setFullAccessDefault persists the preference so it survives this session.

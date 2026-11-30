@@ -356,23 +356,6 @@ func TestLaunchFlagShowsTheBannerImmediately(t *testing.T) {
 	}
 }
 
-// The full-access forms never reach the agent as a question — in either the
-// current spelling or the retired /bypass one, which gets a rename notice.
-func TestFullAccessCommandsAreNeverSentAsQueries(t *testing.T) {
-	for _, cmd := range []string{
-		"/full-access", "/full-access on", "/full-access off", "/full-access confirm",
-		"/full-access always", "/full-access never",
-		"/bypass", "/bypass on", "/bypass off", "/bypass confirm",
-	} {
-		if !isFullAccessCommand(cmd) {
-			t.Errorf("%q must be recognised as a local command", cmd)
-		}
-	}
-	if isFullAccessCommand("what does /full-access do") {
-		t.Error("a question about full access is still a question")
-	}
-}
-
 // A call the agent would not scope offers only y/n in the live chat view. This
 // is the guard against one keypress on a single `gh` command handing over the
 // shell for the session: the agent decides what is grantable, and a bare
