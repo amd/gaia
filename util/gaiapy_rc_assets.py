@@ -18,7 +18,8 @@ Usage::
     python util/gaiapy_rc_assets.py release --artifacts artifacts \\
         --tag v0.25.0-rc3 --commit "$GITHUB_SHA" --out release-assets
 
-    # stage one platform's binary under its installed name (Windows setup)
+    # stage one platform's binary under its installed name, with the install
+    # record the daemon verifies it against (the terminal packages)
     python util/gaiapy_rc_assets.py stage --artifacts artifacts \\
         --platform win32-x64 --out stage/win-x64
 """
@@ -40,6 +41,8 @@ AGENT_YAML = REPO_ROOT / "hub/agents/gaia/python/gaia-agent.yaml"
 RELEASE_MANIFEST_NAME = "gaia-agent-release.json"
 AGENT_YAML_ASSET_NAME = "gaia-agent.yaml"
 SCHEMA_VERSION = 1
+# Read by gaia.daemon.sidecars.fetch.installer_verified_binary; a test pins the two.
+INSTALL_RECORD_NAME = "gaia-agent.install.json"
 
 REQUIRED_PLATFORMS = ("win32-x64", "darwin-arm64", "linux-x64")
 OPTIONAL_PLATFORMS = ("darwin-x64",)
@@ -138,7 +141,7 @@ def build_release(
     return manifest
 
 
-def stage(artifacts: Path, platform: str, out: Path) -> Path:
+def stage(artifacts: Path, platform: str, out: Path, version: str) -> Path:
     found = collect(artifacts)
     _require(found, [platform])
     meta, binary = found[platform]
@@ -146,6 +149,8 @@ def stage(artifacts: Path, platform: str, out: Path) -> Path:
     dest = out / meta["executable"]
     shutil.copyfile(binary, dest)
     dest.chmod(0o755)
+    record = {"id": "gaia", "version": version, "sha256": meta["sha256"]}
+    (out / INSTALL_RECORD_NAME).write_text(json.dumps(record) + "\n", encoding="utf-8")
     return dest
 
 
@@ -173,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(manifest, indent=2))
     else:
-        dest = stage(args.artifacts, args.platform, args.out)
+        dest = stage(args.artifacts, args.platform, args.out, agent_version())
         print(f"staged {dest} ({dest.stat().st_size} bytes)")
     return 0
 
