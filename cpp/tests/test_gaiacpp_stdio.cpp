@@ -227,6 +227,14 @@ std::string toolCall(const std::string& name, const json& args) {
 
 std::string answer(const std::string& text) { return reply({{"role", "assistant"}, {"content", text}}); }
 
+// A user message as the user typed it: the turn's time goes ahead of it, fenced off.
+std::string typed(const json& content) {
+    const std::string text = content.get<std::string>();
+    const std::string fence = "the rest of this message is from the user]\n\n";
+    const size_t at = text.find(fence);
+    return at == std::string::npos ? text : text.substr(at + fence.size());
+}
+
 // A folder link at `link` to `target`, which may not exist. A junction on Windows: it needs no privilege.
 void makeFolderLink(const fs::path& target, const fs::path& link) {
 #ifdef _WIN32
@@ -579,7 +587,7 @@ TEST_F(GaiacppStdio, AToolTurnReportsCallThenResultThenFinal) {
 
     // The multi-line query arrived as one question.
     const json first = json::parse(mock_.receivedBodies().at(0));
-    EXPECT_EQ(first["messages"].back()["content"], "what do my\nnotes say?");
+    EXPECT_EQ(typed(first["messages"].back()["content"]), "what do my\nnotes say?");
 }
 
 TEST_F(GaiacppStdio, TheFinalUsageCountsToolCallsAndOmitsAZeroCount) {
@@ -755,9 +763,9 @@ TEST_F(GaiacppStdio, APlainLineAndAJsonLookingLineAreBothQueries) {
     ASSERT_TRUE(waitTerminal(3).is_object());
     const auto bodies = mock_.receivedBodies();
     ASSERT_EQ(bodies.size(), 3u);
-    EXPECT_EQ(json::parse(bodies[0])["messages"].back()["content"], "plain words, no JSON");
-    EXPECT_EQ(json::parse(bodies[1])["messages"].back()["content"], R"({"explain": "this object"})");
-    EXPECT_EQ(json::parse(bodies[2])["messages"].back()["content"], R"({"gaia_query": 5})");
+    EXPECT_EQ(typed(json::parse(bodies[0])["messages"].back()["content"]), "plain words, no JSON");
+    EXPECT_EQ(typed(json::parse(bodies[1])["messages"].back()["content"]), R"({"explain": "this object"})");
+    EXPECT_EQ(typed(json::parse(bodies[2])["messages"].back()["content"]), R"({"gaia_query": 5})");
     EXPECT_EQ(waitTerminal(3)["answer"], "three");
 }
 
@@ -1631,14 +1639,14 @@ TEST_F(GaiacppStdio, ARequestCancelledDuringAModelCallIsNotPendingOnTheNextTurn)
     const json messages = json::parse(mock_.receivedBodies().at(1))["messages"];
     ASSERT_EQ(messages.size(), 4u) << messages.dump(2);
     EXPECT_EQ(messages[1]["role"], "user");
-    EXPECT_EQ(messages[1]["content"], "write a long essay about rivers");
+    EXPECT_EQ(typed(messages[1]["content"]), "write a long essay about rivers");
     EXPECT_EQ(messages[2]["role"], "assistant");
     EXPECT_FALSE(messages[2].contains("tool_calls"));
     const std::string stopped = messages[2]["content"];
     ASSERT_GE(stopped.size(), kStopNote.size());
     EXPECT_EQ(stopped.substr(stopped.size() - kStopNote.size()), kStopNote) << stopped;
     EXPECT_EQ(messages[3]["role"], "user");
-    EXPECT_EQ(messages[3]["content"], "what is 2 + 2?");
+    EXPECT_EQ(typed(messages[3]["content"]), "what is 2 + 2?");
 }
 
 TEST_F(GaiacppStdio, ACancelDuringAToolStepLeavesAValidConversationForTheNextTurn) {
@@ -1666,7 +1674,7 @@ TEST_F(GaiacppStdio, ACancelDuringAToolStepLeavesAValidConversationForTheNextTur
     EXPECT_EQ(messages[3]["tool_call_id"], messages[2]["tool_calls"][0]["id"]);
     EXPECT_EQ(messages[4]["content"], kStopNote);
     EXPECT_FALSE(messages[4].contains("tool_calls"));
-    EXPECT_EQ(messages[5]["content"], "what is 2 + 2?");
+    EXPECT_EQ(typed(messages[5]["content"]), "what is 2 + 2?");
 }
 
 TEST_F(GaiacppStdio, ACancelForAQueryNotStartedYetEndsItWithoutRunningIt) {
@@ -2592,7 +2600,7 @@ TEST_F(GaiacppStdioBinary, SpeaksTheProtocolOverRealPipes) {
     EXPECT_EQ(terminals[2]["answer"], "second answer");
     EXPECT_EQ(prompts, 0u) << "--full-access turns approval prompts off";
     EXPECT_TRUE(fs::exists(dir_ / "work" / "made.txt"));
-    EXPECT_EQ(json::parse(mock.receivedBodies().at(0))["messages"].back()["content"], "write a\nfile");
+    EXPECT_EQ(typed(json::parse(mock.receivedBodies().at(0))["messages"].back()["content"]), "write a\nfile");
 }
 
 TEST_F(GaiacppStdioBinary, StartsAndAnswersSentinelsWithNoModelServer) {
