@@ -705,6 +705,8 @@ function App() {
         setCurrentSession(null);
         setMessages([]);
         setNewChatFocus((n) => n + 1);
+        // Remount NewChat even when already on New chat so local attachments reset.
+        setNewChatSeed((n) => n + 1);
     }, [setCurrentSession, setMessages]);
 
     // ── Desktop tray: its icon follows this window; its menu acts here ──
