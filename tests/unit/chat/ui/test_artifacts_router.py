@@ -6,6 +6,7 @@ overwriting anyone, and never inside a running turn."""
 import asyncio
 import json
 import os
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -70,6 +71,10 @@ def _save(client, session_id, path, content, base):
         _url(session_id, "/content"),
         json={"path": str(path), "content": content, "base_version": base},
     )
+
+
+def _disk_error(*args, **kwargs):
+    raise OSError("disk gone")
 
 
 def test_lists_only_the_documents_the_chat_wrote(client, session_id, home):
@@ -254,6 +259,73 @@ def test_the_user_can_save_while_gaia_is_working(client, session_id, home):
     assert plan.read_text(encoding="utf-8") == "# Mine\n"
 
 
+def test_a_turn_that_starts_mid_save_still_records_the_edit(
+    client, session_id, home, monkeypatch
+):
+    """A turn beginning while the save worker runs must still mark the edit."""
+    import httpx
+
+    plan = home / "plan.md"
+    _wrote(client, session_id, plan)
+    base = _read(client, session_id, plan).json()["version"]
+
+    real_write = artifacts.write_artifact
+    real_note = artifacts.note_user_edit
+    entered_write = threading.Event()
+    release_write = threading.Event()
+    recorded = []
+
+    def slow_write(*args, **kwargs):
+        entered_write.set()
+        assert release_write.wait(5)
+        return real_write(*args, **kwargs)
+
+    def note(session, path):
+        recorded.append((session, path))
+        return real_note(session, path)
+
+    monkeypatch.setattr(artifacts, "write_artifact", slow_write)
+    monkeypatch.setattr(artifacts, "note_user_edit", note)
+
+    async def race():
+        transport = httpx.ASGITransport(app=client.app, client=("127.0.0.1", 50000))
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://127.0.0.1",
+            headers={
+                "x-gaia-ui": "1",
+                "authorization": f"Bearer {client.app.state.ui_api_token}",
+            },
+        ) as api:
+            save = asyncio.create_task(
+                api.put(
+                    _url(session_id, "/content"),
+                    json={
+                        "path": str(plan),
+                        "content": "# Mine\n",
+                        "base_version": base,
+                    },
+                )
+            )
+            assert await asyncio.to_thread(entered_write.wait, 5)
+            # The chat turn starts only after the save worker is already busy.
+            lock = client.app.state.session_locks.setdefault(session_id, asyncio.Lock())
+            await lock.acquire()
+            try:
+                assert not save.done()
+                release_write.set()
+                saved = await save
+            finally:
+                lock.release()
+            return saved
+
+    saved = asyncio.run(race())
+
+    assert saved.status_code == 200, saved.text
+    assert recorded == [(session_id, str(plan))]
+    assert plan.read_text(encoding="utf-8") == "# Mine\n"
+
+
 def test_undo_asks_before_discarding_what_the_user_typed_during_the_turn(
     client, session_id, home
 ):
@@ -312,6 +384,152 @@ def test_an_edit_outside_a_turn_is_not_held_against_undo(client, session_id, hom
 
     assert undo.status_code == 200, undo.text
     assert plan.read_text(encoding="utf-8") == "# Plan\n"
+
+
+def test_a_save_during_an_undo_is_not_overwritten(
+    client, session_id, home, monkeypatch
+):
+    """A save between Undo's check and restore must not lose the user's text."""
+    import httpx
+
+    plan = home / "plan.md"
+    plan.write_text("# Before\n", encoding="utf-8")
+    rec = fs.TurnRecorder(session_id, "t-race", fs.snapshots_root())
+    rec.capture(plan, "edit_file")
+    plan.write_text("# After\n", encoding="utf-8")
+    rec.finish()
+    _wrote(client, session_id, plan, text="# After\n")
+    base = _read(client, session_id, plan).json()["version"]
+
+    real_apply = fs._apply
+    entered = threading.Event()
+    release = threading.Event()
+    save_attempted = threading.Event()
+
+    class SignallingLock(asyncio.Lock):
+        async def acquire(self):
+            if self.locked():
+                save_attempted.set()
+            return await super().acquire()
+
+    client.app.state.document_locks[session_id] = SignallingLock()
+
+    def slow_apply(*args, **kwargs):
+        # Undo has already checked that the file matches its snapshot. Pause
+        # before it writes, which is the window where a pane save was lost.
+        entered.set()
+        release.wait(5)
+        return real_apply(*args, **kwargs)
+
+    monkeypatch.setattr(fs, "_apply", slow_apply)
+
+    async def race():
+        transport = httpx.ASGITransport(app=client.app, client=("127.0.0.1", 50000))
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://127.0.0.1",
+            headers={
+                "x-gaia-ui": "1",
+                "authorization": f"Bearer {client.app.state.ui_api_token}",
+            },
+        ) as api:
+            undo = asyncio.create_task(
+                api.post(f"/api/sessions/{session_id}/changes/t-race/undo", json={})
+            )
+            assert await asyncio.to_thread(entered.wait, 5)
+            save = asyncio.create_task(
+                api.put(
+                    _url(session_id, "/content"),
+                    json={
+                        "path": str(plan),
+                        "content": "# Mine\n",
+                        "base_version": base,
+                    },
+                )
+            )
+            assert await asyncio.to_thread(save_attempted.wait, 5)
+            assert not save.done(), "save should be waiting for the document lock"
+            release.set()
+            return await asyncio.gather(save, undo)
+
+    saved, undone = asyncio.run(race())
+
+    assert undone.status_code == 200, undone.text
+    # On the old code the save lands while restore is paused, is 200, and is
+    # then silently replaced by the restore. With the document lock it waits
+    # until the restore is over and is refused with the version to re-read.
+    assert saved.status_code == 409, saved.text
+    assert saved.json()["detail"]["status"] == "conflict"
+    assert saved.json()["detail"]["version"] == artifacts.version_of(plan.read_bytes())
+    assert plan.read_text(encoding="utf-8") == "# Before\n"
+
+
+def test_a_file_that_vanishes_during_a_save_is_gone(
+    client, session_id, home, monkeypatch
+):
+    plan = home / "plan.md"
+    _wrote(client, session_id, plan)
+    base = _read(client, session_id, plan).json()["version"]
+    real_write = artifacts.write_bytes_atomic
+
+    def write_then_delete(path, data, **kwargs):
+        real_write(path, data, **kwargs)
+        os.unlink(path)
+
+    monkeypatch.setattr(artifacts, "write_bytes_atomic", write_then_delete)
+
+    resp = _save(client, session_id, plan, "# Mine\n", base)
+
+    assert resp.status_code == 404
+    assert resp.json()["detail"]["status"] == "gone"
+
+
+def test_a_listing_failure_names_listing_not_undo(client, session_id, monkeypatch):
+    monkeypatch.setattr(artifacts, "list_artifacts", _disk_error)
+
+    resp = client.get(_url(session_id))
+
+    assert resp.status_code == 500
+    assert resp.json()["detail"] == "Could not list this chat's documents: disk gone"
+
+
+def test_a_read_failure_names_opening_not_undo(client, session_id, home, monkeypatch):
+    plan = home / "plan.md"
+    _wrote(client, session_id, plan)
+    monkeypatch.setattr(artifacts, "read_artifact", _disk_error)
+
+    resp = _read(client, session_id, plan)
+
+    assert resp.status_code == 500
+    assert resp.json()["detail"] == "Could not open this document: disk gone"
+
+
+def test_a_save_failure_names_saving_not_undo(client, session_id, home, monkeypatch):
+    plan = home / "plan.md"
+    _wrote(client, session_id, plan)
+    base = _read(client, session_id, plan).json()["version"]
+    monkeypatch.setattr(artifacts, "write_artifact", _disk_error)
+
+    resp = _save(client, session_id, plan, "# Mine\n", base)
+
+    assert resp.status_code == 500
+    assert resp.json()["detail"] == "Could not save this document: disk gone"
+
+
+def test_recording_an_edit_for_undo_keeps_its_own_message(
+    client, session_id, home, monkeypatch
+):
+    plan = home / "plan.md"
+    _wrote(client, session_id, plan)
+    base = _read(client, session_id, plan).json()["version"]
+    monkeypatch.setattr(artifacts, "note_user_edit", _disk_error)
+
+    resp = _during_a_turn(
+        client, session_id, lambda: _save(client, session_id, plan, "# Mine\n", base)
+    )
+
+    assert resp.status_code == 500
+    assert resp.json()["detail"] == "Could not record this edit for Undo: disk gone"
 
 
 def test_no_save_over_mobile_access(client, session_id, home):
