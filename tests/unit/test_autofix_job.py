@@ -717,11 +717,26 @@ def test_publish_pushes_nothing_when_a_fix_pr_opened_meanwhile(run_publish):
 
 
 @needs_bash
+def test_publish_rerun_after_a_failed_pr_create_opens_the_pr(run_publish, tmp_path):
+    subprocess.run(
+        ["git", "push", "-q", "origin", "autofix/issue-42"],
+        cwd=tmp_path / "repo",
+        check=True,
+        capture_output=True,
+    )
+    result, pushed, calls, _ = run_publish()
+    assert result.returncode == 0, result.stderr
+    assert pushed
+    assert "pr create" in calls
+
+
+@needs_bash
 def test_publish_names_a_leftover_branch_instead_of_a_bare_push_failure(
     run_publish, tmp_path
 ):
+    # A different commit on origin's branch, e.g. from an earlier, closed fix PR.
     subprocess.run(
-        ["git", "push", "-q", "origin", "autofix/issue-42"],
+        ["git", "push", "-q", "origin", "main:refs/heads/autofix/issue-42"],
         cwd=tmp_path / "repo",
         check=True,
         capture_output=True,

@@ -1252,7 +1252,8 @@ jobs:
     outputs:
       outcome: ${{ steps.outcome.outputs.outcome }}
     # Queue, never cancel: a second start must not kill a fix mid-run. It waits, then
-    # the first step skips it if the first run opened a PR.
+    # the first step skips it if a PR is open by then; if not, auto-fix-publish drops
+    # the duplicate fix.
     concurrency:
       group: claude-auto-fix-${{ github.event.issue.number || inputs.issue_number }}
       cancel-in-progress: false
@@ -1788,16 +1789,19 @@ jobs:
             echo "::notice title=Auto-fix PR already open::#$ISSUE_NUMBER already has fix PR #$open, so this fix was not pushed."
             exit 0
           fi
-          # A leftover branch (e.g. from a closed fix PR) would reject the push; say so.
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            echo "::error title=Auto-fix branch exists::$branch is already on origin with no open PR. Delete it, then re-run this job to publish the fix."
+          # The same commit already on origin is a re-run after a failed PR create; carry on.
+          # Anything else there (e.g. from a closed fix PR) would reject the push; say so.
+          remote=$(git ls-remote --heads origin "$branch" | cut -f1)
+          if [ -z "$remote" ]; then
+            git push origin "refs/heads/$branch:refs/heads/$branch"
+          elif [ "$remote" != "$(git rev-parse "refs/heads/$branch")" ]; then
+            echo "::error title=Auto-fix branch exists::$branch is already on origin with other commits and no open PR. Delete it, then re-run this job to publish the fix."
             exit 1
           fi
-          git push origin "refs/heads/$branch:refs/heads/$branch"
-          draft=()
-          if [ "$(cat "$FIX_DIR/draft")" = yes ]; then draft=(--draft); fi
+          draft=""
+          if [ "$(cat "$FIX_DIR/draft")" = yes ]; then draft="--draft"; fi
           url=$(gh pr create --repo "$REPO" --base main --head "$branch" \
-            --title "$(cat "$FIX_DIR/pr-title.txt")" --body-file "$FIX_DIR/pr-body.md" "${draft[@]}")
+            --title "$(cat "$FIX_DIR/pr-title.txt")" --body-file "$FIX_DIR/pr-body.md" ${draft:+"$draft"})
           pr=${url##*/}
           { printf 'Opened #%s with a fix.\n\n' "$pr"; cat "$FIX_DIR/issue-comment.md"; } > "$RUNNER_TEMP/issue-comment.md"
           gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body-file "$RUNNER_TEMP/issue-comment.md"
