@@ -26,6 +26,7 @@ import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
 import { useChatStore } from './stores/chatStore';
 import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
+import { restoreFailedText } from './utils/restoreNotice';
 import { useNotificationStore } from './stores/notificationStore';
 import { useScheduleStore } from './stores/scheduleStore';
 import { useGoalHealthStore } from './stores/goalHealthStore';
@@ -393,6 +394,7 @@ function App() {
             slowSince.current = null;
             setBackendSlow(false);
             setBackendError(null);
+            useChatStore.getState().setBackendStalled(false);
             setBackendConnected(false);
             setSystemStatus(null);
             return;
@@ -405,6 +407,7 @@ function App() {
             slowSince.current = null;
             setBackendSlow(false);
             setBackendError(`HTTP ${outcome.httpStatus}: ${outcome.message}`);
+            useChatStore.getState().setBackendStalled(false);
             setBackendConnected(true);
             return;
         }
@@ -433,6 +436,7 @@ function App() {
         slowSince.current = null;
         setBackendSlow(false);
         setBackendError(null);
+        useChatStore.getState().setBackendStalled(false);
         setBackendConnected(true);
         // One slow health probe under load is not an outage.
         failCount.current = status.lemonade_running ? 0 : failCount.current + 1;
@@ -995,7 +999,7 @@ function App() {
                 )}
                 {restoreNotice && !restoreNotice.ok && (
                     <div className="app-notice is-warning" role="status">
-                        <span>{restoreNotice.message}</span>
+                        <span>{restoreFailedText(t, restoreNotice)}</span>
                         <button type="button" className="link-btn" onClick={() => { dismissRestoreNotice(); openSettings('model'); }}>
                             {t('model.restore.pick')}
                         </button>

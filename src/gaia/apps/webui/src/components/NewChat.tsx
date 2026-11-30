@@ -12,19 +12,18 @@ import { ModelChip } from './ModelChip';
 import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
 import { PrivateChip } from './PrivateChip';
-import { ResearchChip } from './ResearchChip';
+import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
 import { TryChips } from './TryChips';
 import { useAttachments } from '../hooks/useAttachments';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
 import * as api from '../services/api';
 import { isStarting } from '../services/statusPoll';
-import { researchOn, useChatStore } from '../stores/chatStore';
-import { withResearchCommand } from '../utils/research';
+import { useChatStore } from '../stores/chatStore';
 import { displayModelName, useModelNames, useModelStore } from '../stores/modelStore';
 import * as messageQueue from '../utils/messageQueue';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { log } from '../utils/logger';
-import { requestErrorText } from '../utils/requestErrors';
+import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
 import { FlagshipMissing } from '../utils/newTask';
 import { durationMs, prefersReducedMotion } from '../utils/motion';
 import { deviceLabel } from '../utils/modelLabels';
@@ -202,13 +201,15 @@ function SetupFailed({ error }: { error: string }) {
 /** An empty chat: a greeting and the composer over the NPU backdrop. Created on the first message. */
 export function NewChat({ onSend, initialText = '', focusRequest = 0, agentMissing = false, agentRefused: heldRefused = false }: NewChatProps) {
     const t = useT();
-    const researchMode = useChatStore((s) => researchOn(s, null));
+    const researchMode = useResearchMode(null);
     const starting = useChatStore((s) => isStarting(s.systemStatus));
     const download = useChatStore((s) => s.systemStatus?.download_progress ?? null);
     // Moot once chats run in the cloud or a local model has loaded after all.
     const setupError = useChatStore((s) => (s.systemStatus?.model_loaded ? null : s.systemStatus?.setup_error ?? null));
     const remote = useModelStore((s) => !!s.active?.remote);
     const [text, setText] = useSavedDraft(NEW_CHAT_DRAFT_KEY, initialText);
+    const textNowRef = useRef(text);
+    textNowRef.current = text;
     const [error, setError] = useState<string | null>(null);
     const [agentRefused, setAgentRefused] = useState(heldRefused);
     const [sending, setSending] = useState(false);
@@ -309,14 +310,31 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, agentMissi
         }
     }, [attachments, onSend]);
 
-    const submit = useCallback(() => {
+    const readingSkillsRef = useRef(false);
+    const submit = useCallback(async () => {
         // It would only fail: the box keeps the message until the agent is back.
         if (agentProblem) {
             setKeptForAgent(true);
             return;
         }
-        return send(attachments.compose(withResearchCommand(text.trim(), researchOn(useChatStore.getState(), null))), text.trim());
-    }, [agentProblem, attachments, send, text]);
+        const typed = text.trim();
+        if (readingSkillsRef.current) return;
+        if (researchNeedsSkills(typed, null)) {
+            readingSkillsRef.current = true;
+            setError(null);
+            try {
+                await readSkillsForResearch(typed, null);
+            } catch (err) {
+                setError(t('composer.researchSkillsUnavailable', { error: requestErrorParam(err) }));
+                return;
+            } finally {
+                readingSkillsRef.current = false;
+            }
+            // Edited during the wait: the box now holds the message the user means, so it stays unsent.
+            if (textNowRef.current !== text) return;
+        }
+        await send(attachments.compose(withResearch(typed, null)), typed);
+    }, [agentProblem, attachments, send, text, t]);
 
     useEffect(() => {
         if (focusRequest) inputRef.current?.focus();

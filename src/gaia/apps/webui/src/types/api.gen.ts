@@ -132,6 +132,7 @@ export interface ApiSchemas {
   SkillLinkAddRequest: SkillLinkAddRequest;
   SkillLinkRequest: SkillLinkRequest;
   SkipModelRequest: SkipModelRequest;
+  SkippedFile: SkippedFile;
   SourceInfo: SourceInfo;
   SourceLoc: SourceLoc;
   SpeakRequest: SpeakRequest;
@@ -839,7 +840,16 @@ export interface IndexFolderResponse {
   failed?: number;
   indexed?: number;
   skipped?: number;
+  skipped_files?: SkippedFile[];
+  skipped_files_truncated?: boolean;
   skipped_images?: number;
+}
+/**
+ * One file left out of folder indexing, with the reason it was left out.
+ */
+export interface SkippedFile {
+  file: string;
+  reason: "unsupported_type" | "credential_file";
 }
 export interface InferenceCommit {
   insights: InferenceCommitItem[];
@@ -1015,10 +1025,12 @@ export interface MessageListResponse {
  * A single message.
  */
 export interface MessageResponse {
+  agent_program?: string | null;
   agent_steps?: AgentStepResponse[] | null;
   content: string;
   created_at: string;
   failed?: boolean;
+  failure?: string | null;
   id: number;
   library_notices?: string[] | null;
   page_elements?: PageElement[] | null;

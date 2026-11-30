@@ -18,7 +18,9 @@ import { PERMANENT_FAILURE_HINTS, UploadErrorToast, getUnsupportedCategory, isEx
 import type { Document, IndexFolderResponse } from '../types';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
 import { pluralKey } from '../i18n/registry';
+import { shownTitle } from '../utils/sessionTitle';
 import { IndexingProgress } from './IndexingProgress';
+import { describeSkippedFiles } from './folderIndexResult';
 import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn } from '../utils/documentFailure';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
@@ -29,6 +31,15 @@ function splitFailureReason(lastError: string): { summary: string; more: string 
     const text = lastError.replace(/^RAG indexing failed for [^:]+:\s*/, '').trim();
     const [first, ...rest] = text.split('\n');
     return { summary: first.trim(), more: rest.join('\n').trim() };
+}
+
+/** A folder's first indexing error as one sentence: "empty.txt: File is empty." */
+function folderErrorSentence(error: string): string {
+    let line = error.split('\n')[0].replace(/RAG indexing failed for [^:]+:\s*/, '').trim();
+    const name = line.split(':')[0];
+    // "broken.pdf: Could not read PDF: broken.pdf" names the file once.
+    if (name !== line && line.endsWith(`: ${name}`)) line = line.slice(0, -(name.length + 2));
+    return /[.!?]$/.test(line) ? line : `${line}.`;
 }
 
 /** One sentence on what folder indexing added, skipped and couldn't read. */
@@ -44,13 +55,14 @@ function describeFolderResult(t: Translate, folderName: string, result: IndexFol
         if (skipped > 0) {
             parts.push(say(pluralKey('docs.folder.skipped', skipped), { n: skipped }));
         }
+        parts.push(...describeSkippedFiles(say, result));
         const images = result.skipped_images ?? 0;
         if (images > 0) {
             parts.push(say(pluralKey('docs.folder.images', images), { n: images }));
         }
         if (result.failed > 0) {
             parts.push(say(pluralKey('docs.folder.failed', result.failed), { n: result.failed }));
-            if (result.errors[0]) parts.push(result.errors[0].split('\n')[0]);
+            if (result.errors[0]) parts.push(folderErrorSentence(result.errors[0]));
         }
         parts.push(say('docs.folder.noSubfolders'));
         return parts.join(' ');
@@ -173,7 +185,7 @@ export function DocumentLibrary() {
     // A chat searches only its own attachments, so the user picks where new documents go.
     const [target, setTarget] = useState<'chat' | 'next'>(currentSessionId ? 'chat' : 'next');
     const targetSessionId = target === 'chat' ? currentSessionId : null;
-    const targetChatName = `“${currentSession?.title || t('docs.untitledChat')}”`;
+    const targetChatName = `“${shownTitle(t, currentSession) || t('docs.untitledChat')}”`;
     const [notice, setNotice] = useState('');
     const [filter, setFilter] = useState('');
     const filterText = documents.length > FILTER_AFTER ? filter.trim().toLowerCase() : '';
@@ -429,8 +441,15 @@ export function DocumentLibrary() {
                 const name = doc.filename || filename;
                 setActionError(serverNotAddedText(doc.error_kind, name, t) ?? t('docs.notAdded', { name }));
             } else if (doc?.id) {
+                // The server matches by content, so a renamed copy comes back as the file already there.
+                const picked = visibleName(filename);
+                const existingName = visibleName(doc.filename || filename);
+                const sameAs = picked !== existingName
+                    && useChatStore.getState().documents.some((d) => d.id === doc.id)
+                    ? existingName : null;
                 try {
                     await attachToTarget(doc.id, doc.filename || filename);
+                    if (sameAs) setNotice((prev) => `${t('docs.sameContents', { name: picked, existing: sameAs })} ${prev}`);
                 } catch (attachErr) {
                     log.doc.error(`Could not attach "${filename}" to ${targetChatName}`, attachErr);
                     setUploadError({

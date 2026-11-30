@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
 import { Activity, Edit3, Download, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
@@ -40,7 +40,7 @@ import { Composer } from './Composer';
 import { ModelChip } from './ModelChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
-import { ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
 import { HistoryNotice } from './ChatNotices';
 import { PermissionPrompt } from './PermissionPrompt';
 import { QueuedMessages } from './QueuedMessages';
@@ -148,6 +148,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     const session = sessions.find((s) => s.id === sessionId);
     const [input, setInput] = useChatDraft(sessionId, session?.private);
+    const inputNowRef = useRef(input);
+    inputNowRef.current = input;
     const [editingTitle, setEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState('');
     const [isDragOver, setIsDragOver] = useState(false);
@@ -200,6 +202,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const toolOccurredRef = useRef(false);
     const sendMessageRef = useRef<(text?: string, options?: SendOptions) => Promise<boolean>>(async () => false);
     const checkingModelRef = useRef(false);
+    const readingSkillsRef = useRef(false);
     // Messages typed while a reply runs, kept per chat in the store, and whether the user stopped that reply.
     const queue = useChatStore((s) => s.messageQueues[sessionId] ?? NO_QUEUE);
     const setQueue = useCallback(
@@ -257,6 +260,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Load messages on mount, then poll for external changes (MCP, API)
     const lastMsgCountRef = useRef<number>(0);
+    // True once this chat's history has loaded, so a chat with no messages shows its empty state, not a flash of it.
+    const [historyLoaded, setHistoryLoaded] = useState(false);
     // Messages sent from this view; a history load that started before one must not replace it.
     const sentRef = useRef<number>(0);
 
@@ -295,6 +300,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     setMessages(keepFailedReply(shown, msgs));
                     lastMsgCountRef.current = msgs.length;
                 }
+                if (isInitial) setHistoryLoaded(true);
             } catch (err) {
                 if (cancelled) return;
                 if (isInitial) {
@@ -338,7 +344,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // Auto-scroll (throttled) — scrolls at most once per 100ms while
     // streaming, and also schedules a trailing scroll so the final chunk
     // is never missed.  Only fires when the user hasn't scrolled away.
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (!isNearBottomRef.current) return;
 
         const now = Date.now();
@@ -353,15 +359,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
             messagesEndRef.current?.scrollIntoView({ behavior: 'instant' });
         };
 
-        if (elapsed >= THROTTLE_MS) {
-            // Enough time passed — scroll immediately
-            doScroll();
-        }
+        // A loaded history lands on its end before it paints; only streaming chunks wait.
+        if (!isStreaming || elapsed >= THROTTLE_MS) doScroll();
 
         // Always schedule a trailing scroll so the very last update is caught
         if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
         scrollTimerRef.current = setTimeout(doScroll, THROTTLE_MS);
-    }, [messages, streamingContent, agentSteps]);
+    }, [messages, streamingContent, agentSteps, isStreaming]);
 
     // Focus input
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
@@ -509,6 +513,23 @@ export function ChatView({ sessionId }: ChatViewProps) {
         const text = (fromComposer ? input : givenText ?? '').trim();
         const hasAttachments = fromComposer && attach.hasUploaded;
         const hasImage = fromComposer && attach.hasImage;
+        if (fromComposer && readingSkillsRef.current) return false;
+        let leftDuringRead = false;
+        if (fromComposer && researchNeedsSkills(text, sessionId)) {
+            readingSkillsRef.current = true;
+            setActionError(null);
+            try {
+                await readSkillsForResearch(text, sessionId);
+            } catch (err) {
+                setActionError(t('composer.researchSkillsUnavailable', { error: requestErrorParam(err) }));
+                return false;
+            } finally {
+                readingSkillsRef.current = false;
+            }
+            // Edited during the wait: the box now holds the message the user means, so it stays unsent.
+            if (inputNowRef.current !== input) return false;
+            leftDuringRead = isStale();
+        }
         const takeDraft = () => {
             if (!fromComposer) return text;
             const composed = attach.compose(withResearch(text, sessionId));
@@ -516,6 +537,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
             attach.clear();
             inputRef.current?.focus();
             return composed;
+        };
+        const queueForLeftChat = () => {
+            const queued = takeDraft();
+            if (fromComposer && !session?.private) clearSavedDraft(chatDraftKey(sessionId));
+            setQueue((q) => messageQueue.enqueue(q, queued, 'queued'));
+            return true;
         };
 
         // User just sent a message — re-pin scroll to the bottom so the
@@ -530,6 +557,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             notTaken({ kind: 'failed', error: messageQueue.retiredAgentError(retiredAgent) });
             return false;
         }
+        // The user opened another chat during the skill read: this chat's queue sends it.
+        if (leftDuringRead) return queueForLeftChat();
         // Waiting messages go first, so a new one joins the end of the line.
         const waiting = !options?.opening && (useChatStore.getState().messageQueues[sessionId] ?? NO_QUEUE).length > 0;
         if (reattach) {
@@ -560,12 +589,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 checkingModelRef.current = false;
             }
             // The user opened another chat during the check: this chat's queue sends it, out of that chat's view.
-            if (isStale()) {
-                const queued = takeDraft();
-                if (fromComposer && !session?.private) clearSavedDraft(chatDraftKey(sessionId));
-                setQueue((q) => messageQueue.enqueue(q, queued, 'queued'));
-                return true;
-            }
+            if (isStale()) return queueForLeftChat();
         }
 
         // Build message text with attachment references
@@ -1046,7 +1070,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         stopState,
                         historyNotice,
                         libraryNotices: event.library_notices,
+                        failed: event.failed ? true : undefined,
                         failure: event.failed ? event.failure : undefined,
+                        agentProgram: event.failed ? event.agent_program : undefined,
                     };
                     if (historyNotice) historyNotices.set(assistantMsg.id, historyNotice);
                     settledIdsRef.current.add(assistantMsg.id);
@@ -1088,7 +1114,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                     ...m,
                                     cards: prev?.cards ?? m.cards,
                                     stopState: m.stopState ?? prevMsgs.find((p) => p.id === m.id)?.stopState,
+                                    failed: m.failed ?? prevMsgs.find((p) => p.id === m.id)?.failed,
                                     failure: m.failure ?? prevMsgs.find((p) => p.id === m.id)?.failure,
+                                    agentProgram: m.agentProgram ?? prevMsgs.find((p) => p.id === m.id)?.agentProgram,
                                 };
                             });
                             carryMessageKeys(prevMsgs, msgs, messageKeysRef.current);
@@ -1220,8 +1248,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     created_at: new Date().toISOString(),
                     rag_sources: null,
                     failed: !mayStillFinish(err),
+                    stalled: err instanceof api.StreamTimeoutError || undefined,
                     failureText: err.message || undefined,
                 };
+                // A send nobody started in time is the clearest sign GAIA is stuck; say so now.
+                if (err instanceof api.StreamTimeoutError && err.endpoint === 'send') {
+                    useChatStore.getState().setBackendStalled(true);
+                }
                 addMessage(errMsg);
                 setStreaming(false);
                 clearStreamContent();
@@ -1237,7 +1270,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         streamController = controller;
         abortRef.current = controller;
         return true;
-    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, removeMessage, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale]);
+    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, removeMessage, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
 
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
@@ -1590,10 +1623,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
         if (e.dataTransfer.files.length === 0) return;
 
         const dropped = Array.from(e.dataTransfer.files);
-        // A recording is transcribed by the agent, not indexed as a document.
-        const recordings = dropped.filter((file) => isMediaFile(file.name));
-        if (recordings.length > 0) attach.addFiles(recordings);
-        const documents = dropped.filter((file) => !isMediaFile(file.name));
+        // Recordings and photos ride with the message, as on the message box; the rest are indexed.
+        const isAttachment = (file: File) => isMediaFile(file.name) || file.type.startsWith('image/');
+        const attachments = dropped.filter(isAttachment);
+        if (attachments.length > 0) attach.addFiles(attachments);
+        const documents = dropped.filter((file) => !isAttachment(file));
         if (documents.length === 0) return;
 
         if (!(await ensureModel('embedding'))) return;
@@ -1642,9 +1676,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
             className={`task-view ${isDragOver ? 'drag-active' : ''}`}
             style={{ '--session-panel-w': `${panelWidth}px` } as CSSProperties}
             onDrop={handleDrop}
+            // The composer handles its own drops and stops them, so clear the overlay on the way down.
+            onDropCapture={() => setIsDragOver(false)}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
-            aria-label={shownTitle(session?.title) || 'Chat'}
+            aria-label={shownTitle(t, session) || 'Chat'}
         >
             <TurnAnnouncer busy={busy} />
             <header className="task-header">
@@ -1667,7 +1703,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         />
                     ) : (
                         <button type="button" className="task-title" onClick={startEditTitle} title={t('row.rename')}>
-                            <span>{isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(session?.title)}</span>
+                            <span>{isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session)}</span>
                             <Edit3 size={12} aria-hidden="true" className="task-title-edit" />
                         </button>
                     )}
@@ -1719,6 +1755,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                     </div>
                                 </div>
                             ))}
+                        </div>
+                    )}
+
+                    {historyLoaded && rows.length === 0 && !isStreaming && !openingShown && !pendingPrompt && (
+                        <div className="chat-empty">
+                            <h2 className="chat-empty-title">{t('chat.empty.title')}</h2>
+                            {!retiredAgent && <p className="chat-empty-hint">{t('chat.empty.hint')}</p>}
                         </div>
                     )}
 

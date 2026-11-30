@@ -2515,6 +2515,18 @@
         "title": "Skipped",
         "type": "integer"
       },
+      "skipped_files": {
+        "items": {
+          "$ref": "#/components/schemas/SkippedFile"
+        },
+        "title": "Skipped Files",
+        "type": "array"
+      },
+      "skipped_files_truncated": {
+        "default": false,
+        "title": "Skipped Files Truncated",
+        "type": "boolean"
+      },
       "skipped_images": {
         "default": 0,
         "title": "Skipped Images",
@@ -3417,6 +3429,17 @@
   "MessageResponse": {
     "description": "A single message.",
     "properties": {
+      "agent_program": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Agent Program"
+      },
       "agent_steps": {
         "anyOf": [
           {
@@ -3443,6 +3466,17 @@
         "default": false,
         "title": "Failed",
         "type": "boolean"
+      },
+      "failure": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Failure"
       },
       "id": {
         "title": "Id",
@@ -5452,6 +5486,29 @@
       "model_id"
     ],
     "title": "SkipModelRequest",
+    "type": "object"
+  },
+  "SkippedFile": {
+    "description": "One file left out of folder indexing, with the reason it was left out.",
+    "properties": {
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "reason": {
+        "enum": [
+          "unsupported_type",
+          "credential_file"
+        ],
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "file",
+      "reason"
+    ],
+    "title": "SkippedFile",
     "type": "object"
   },
   "SourceInfo": {

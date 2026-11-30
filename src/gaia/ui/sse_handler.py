@@ -31,6 +31,7 @@ from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_fai
 from gaia.agents.base.tools import (
     get_tool_display_label,
     get_tool_metadata,
+    reasoning_progress_message,
     tool_call_progress_message,
 )
 from gaia.agents.base.turn_metrics import turn_log_path
@@ -52,6 +53,9 @@ from gaia.ui.event_narration import (
     derive_narration,
     format_count,
     grant_phrase,
+    is_private_memory_write,
+    sanitize_memory_args,
+    sanitize_memory_result,
     tool_phrase,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
@@ -744,6 +748,7 @@ class SSEOutputHandler(OutputHandler):
         self._confirm_tool = None
         self._confirm_args = None
         self._tool_start_time: Optional[float] = None
+        self._last_tool_sensitive: bool = False
         # The turn's place on the model (``turn_queue.TurnSlot``); given up
         # while a prompt or question waits on the user. None outside a chat run.
         self.turn_slot = None
@@ -998,6 +1003,7 @@ class SSEOutputHandler(OutputHandler):
 
     def print_tool_usage(self, tool_name: str):
         self.record_tool_started(tool_name)
+        self._last_tool_sensitive = False
         self._pending_diff_card = None
         # Prefer an explicit display label from the tool registry; fall back
         # to the legacy description map in this module when none is provided.
@@ -1017,6 +1023,7 @@ class SSEOutputHandler(OutputHandler):
 
     def print_tool_complete(self):
         self._tool_start_time = None  # Reset in case tool_result was skipped
+        self._last_tool_sensitive = False
         success, self._last_tool_success = self._last_tool_success, True
         self._emit(
             {
@@ -1039,18 +1046,22 @@ class SSEOutputHandler(OutputHandler):
                     data,
                 )
                 data = {}
+            self._last_tool_sensitive = is_private_memory_write(
+                self._last_tool_name, data
+            )
+            safe_args = sanitize_memory_args(self._last_tool_name, data)
             # A call with no arguments keeps the tool_start label, not a blank.
             detail = (
-                _format_tool_args(self._last_tool_name, data)
-                if data
+                _format_tool_args(self._last_tool_name, safe_args)
+                if safe_args
                 else self._last_tool_label
             )
-            self.record_tool_args(data)
+            self.record_tool_args(safe_args)
             self._emit(
                 {
                     "type": "tool_args",
                     "tool": self._last_tool_name,
-                    "args": data,
+                    "args": safe_args,
                     "detail": detail,
                     "narration": derive_narration(self._last_tool_name, data),
                 }
@@ -1064,6 +1075,9 @@ class SSEOutputHandler(OutputHandler):
         # depending on the LLM echoing it into the final answer (the former
         # fence-injection hack, #1000, removed here).
         render_card = self._render_card_payload(data)
+
+        if self._last_tool_sensitive:
+            data = sanitize_memory_result(self._last_tool_name, data)
 
         # For tool results, provide a detailed summary
         summary = _summarize_tool_result(data)
@@ -1825,7 +1839,7 @@ class SSEOutputHandler(OutputHandler):
         if tool is None and held:
             words = len(held.split())
             self.report_phase(
-                "reasoning", f"Reasoning — {words:,} words so far", words=words
+                "reasoning", reasoning_progress_message(words), words=words
             )
             return
         self.report_phase(
@@ -3012,6 +3026,7 @@ def _format_tool_args(  # pylint: disable=unused-argument
     """Format tool arguments into a human-readable string."""
     if not args:
         return ""
+    args = sanitize_memory_args(tool_name, args)
 
     parts = []
     for key, value in args.items():
@@ -3147,6 +3162,18 @@ def _listing_summary(data: Dict[str, Any]) -> str:
     return f"{display_msg}\n{listed}" if display_msg else f"Found {found}:\n{listed}"
 
 
+def _truncate_summary(text: str, limit: int = 200) -> str:
+    """Shorten *text* to at most *limit* chars on a word boundary with an ellipsis."""
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    if " " in cut and text[limit - 1] != " ":
+        head = cut.rsplit(" ", 1)[0].rstrip()
+        if head:
+            cut = head
+    return f"{cut}…"
+
+
 def _summarize_tool_result(data: Dict[str, Any]) -> str:
     """Create a detailed human-readable summary of a tool result."""
     if not isinstance(data, dict):
@@ -3250,10 +3277,10 @@ def _summarize_tool_result(data: Dict[str, Any]) -> str:
         status = data["status"]
         # Written for the user; message may be written for the model.
         if data.get("display_message"):
-            return str(data["display_message"])[:200]
+            return _truncate_summary(str(data["display_message"]))
         msg = data.get("message", data.get("error", ""))
         if msg:
-            return f"{status}: {str(msg)[:200]}"
+            return f"{status}: {_truncate_summary(str(msg))}"
         # A bare "success" tells the user nothing. Report what came back
         # instead, when the payload carries a countable collection (#2804).
         return _count_summary(data) or str(status)

@@ -58,7 +58,13 @@ type errMsg struct {
 }
 type doneMsg struct{ ch <-chan interface{} }
 type sendQueryMsg struct{ query string }
-type channelReadyMsg struct{ ch <-chan interface{} }
+
+// turnSeq scopes it like errMsg: a channel from an abandoned turn must not
+// replace the live turn's. Always set it from the turn that called Send.
+type channelReadyMsg struct {
+	ch      <-chan interface{}
+	turnSeq int
+}
 
 // cancelRequestFailedMsg carries a failure of the out-of-band Cancel() call
 // (client.AgentCanceler, #2901) — asking the server to stop the run, not the
@@ -941,6 +947,11 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.startWarmUp()
 
 	case channelReadyMsg:
+		if msg.turnSeq == 0 || msg.turnSeq != m.turnSeq {
+			// Send for an abandoned turn returned late; drain its channel so
+			// the producer can finish, and leave the live turn alone.
+			return m, drainStale(msg.ch)
+		}
 		m.events = msg.ch
 		return m, waitForEvent(m.events)
 
@@ -976,6 +987,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case connectorsRevokedMsg:
 		return m.handleConnectorsRevoked(msg)
+
+	case connectorsAllowedMsg:
+		return m.handleConnectorsAllowed(msg)
 
 	case connectorsSignInMsg:
 		return m.handleConnectorsSignIn(msg)
@@ -1823,6 +1837,13 @@ func (m *ChatModel) restoreToComposer(text string) {
 // "/clear" typed mid-turn still clears when it finally lands instead of being
 // sent to the agent as a literal question.
 func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
+	query = normalizeCommand(query)
+	if why := m.nativeUnavailable(query); why != "" {
+		return m.refuseCommand(why)
+	}
+	if isQuitCommand(query) {
+		return m, tea.Quit
+	}
 	// `/update` takes a free-form version argument, so like /model it is
 	// dispatched before the exact-match switch.
 	if isUpdateCommand(query) {
@@ -2063,6 +2084,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		return m.handleAutomationsCommand(query)
 	}
 
+	if why := m.unrunnableCommand(query); why != "" {
+		return m.refuseCommand(why)
+	}
 	return m.sendQuery(m.withResearch(query))
 }
 
@@ -2112,9 +2136,22 @@ func (m ChatModel) startTurn(query string) (tea.Model, tea.Cmd) {
 			if err != nil {
 				return errMsg{err: err, turnSeq: seq}
 			}
-			return channelReadyMsg{ch: ch}
+			return channelReadyMsg{ch: ch, turnSeq: seq}
 		},
 	)
+}
+
+// drainStale reads a superseded turn's channel until it closes, dropping its
+// events.
+func drainStale(ch <-chan interface{}) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		for range ch {
+		}
+		return nil
+	}
 }
 
 func waitForEvent(ch <-chan interface{}) tea.Cmd {
@@ -3167,7 +3204,7 @@ func (m ChatModel) phasePhrase() string {
 		return "Loading more tools"
 	case "reasoning":
 		if m.phase.words > 0 {
-			return "Reasoning · " + commas(m.phase.words) + " words"
+			return "Reasoning · " + commas(m.phase.words) + " " + pluralize("words", m.phase.words)
 		}
 		return "Reasoning"
 	}
@@ -3659,7 +3696,7 @@ func (m ChatModel) agentIdentity() string {
 	}
 	if m.nativeAgent() {
 		// Two programs can answer as this agent; say which one is.
-		identity += " (" + catalog.NativeAgentBinary + " · Beta)"
+		identity += " (" + catalog.HarnessLabel(catalog.NativeAgentBinary) + " · Beta)"
 	}
 	return identity
 }

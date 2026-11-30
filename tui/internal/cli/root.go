@@ -11,6 +11,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/ui"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
@@ -305,6 +306,11 @@ func init() {
 	// not a mistake. root_test.go pins this.
 	cobra.MousetrapHelpText = ""
 
+	daemon.SavedFlagshipHarness = func() (string, error) {
+		saved, err := preflight.ReadFlagshipAgent()
+		return saved.Choice, err
+	}
+
 	rootCmd.Flags().StringVar(&resumeArg, "resume", "",
 		"reopen a past session: bare --resume lists recent sessions (ones waiting "+
 			"on you first) to pick from; --resume=<id> reopens that one directly")
@@ -377,10 +383,13 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&mockAgent, "mock", "",
 		"path to a stand-in agent binary, for tests (overrides the agent being launched)")
 	rootCmd.PersistentFlags().StringVar(&agentProgram, "agent-program", "",
-		"which agent program GAIA runs on: "+catalog.NativeAgentBinary+" (the native agent), "+
-			catalog.PythonAgentBinary+" or "+catalog.PythonAgentChoice+" (the Python agent), or a path to either. Unset runs "+
+		"which agent program GAIA runs on: "+catalog.NativeAgentBinary+" ("+
+			catalog.HarnessLabel(catalog.NativeAgentBinary)+", the native agent), "+
+			catalog.PythonAgentBinary+" or "+catalog.PythonAgentChoice+" ("+
+			catalog.HarnessLabel(catalog.PythonAgentChoice)+", the Python agent), or a path to either. Unset runs "+
 			"the one saved with /agent ("+preflight.FlagshipAgentKey+" in config.json), else "+
-			catalog.PythonAgentBinary+"; a named one that is missing is an error. Overrides "+catalog.AgentEnv)
+			catalog.PythonAgentBinary+" ("+catalog.HarnessLabel(catalog.PythonAgentChoice)+"); "+
+			"a named one that is missing is an error. Overrides "+catalog.AgentEnv)
 	rootCmd.PersistentFlags().StringVar(&tracePath, "trace", "",
 		"record every agent event — tool calls WITH their arguments, results, errors "+
 			"and timings — to a JSONL file, one event per line, for later inspection. "+

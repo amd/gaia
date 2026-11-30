@@ -30,6 +30,15 @@ function narrationParam(narration: string): Param {
     return m && key ? ref('live.toolAction', { action: ref(key), detail: m[2] }) : narration;
 }
 
+/** A tool row's narration in the chosen language, its detail kept once and as sent. */
+export function localizeNarration(t: Translate, narration: string): string {
+    const whole = toolAction(narration);
+    if (whole) return t(whole);
+    const m = /^(.+?): (.+)$/s.exec(narration);
+    const key = m ? toolAction(m[1]) : undefined;
+    return m && key ? t.bare('live.toolAction', { action: t(key), detail: m[2] }) : narration;
+}
+
 /** Live status lines the backend and ChatView write in English, matched whole. */
 const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Thinking...': 'msg.thinking',
@@ -49,6 +58,13 @@ const SKILL_RELOAD_REASONS = new Map<string, Parameters<Translate>[0]>([
     ['it failed to load with the current settings', 'live.skillReloadFailed'],
 ]);
 
+/** Why a chat has no context measurement, in the chosen language; an unknown reason stays as sent. */
+export function localizeContextReason(t: Translate, reason: string): string {
+    return reason === "Not available yet: gaiacpp doesn't report what fills its context."
+        ? t('ctx.nativeUnavailable')
+        : reason;
+}
+
 /**
  * `label` in the chosen language when it is a status line GAIA knows; any other
  * line (a tool's progress, a retry notice) is shown as the backend wrote it.
@@ -63,8 +79,8 @@ export function localizeLiveStatus(t: Translate, label: string): string {
     }
     let m = /^(Full access|Accept edits) is on, so GAIA didn't ask first\. (.+)$/s.exec(label);
     if (m) return t(m[1] === 'Full access' ? 'live.fullAccessAuto' : 'live.acceptEditsAuto', { action: narrationParam(m[2]) });
-    m = /^Reasoning — ([\d,]+) words so far$/.exec(label);
-    if (m) return t('live.reasoningWords', { n: m[1] });
+    m = /^Reasoning — ([\d,]+) words? so far$/.exec(label);
+    if (m) return m[1] === '1' ? t.plural('chat.reasoningWords', 1, { n: m[1] }) : t('live.reasoningWords', { n: m[1] });
     m = /^Connection lost\. Reconnecting \(attempt (\d+) of (\d+)\)…$/.exec(label);
     if (m) return t('live.reconnectingStream', { attempt: m[1], max: m[2] });
     // A model id has no spaces, so "Downloading the embedding model …" is not one of these.
@@ -94,5 +110,7 @@ export function localizeLiveStatus(t: Translate, label: string): string {
     if (label === 'Downloaded the speech model') return t('live.speechModelDoneNoSize');
     m = /^Downloading (\S+)$/.exec(label);
     if (m) return t('live.downloadingModel', { model: m[1] });
+    m = /^Undo may not work for this turn: (\S+) doesn't record file changes yet\.$/.exec(label);
+    if (m) return t('turnChanges.nativeNoUndo', { name: m[1] });
     return label;
 }
