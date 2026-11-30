@@ -75,11 +75,16 @@ def judge(
     class _Host(ShellToolsMixin):
         """What the shell tool's own check reads off its agent."""
 
+        def __init__(self) -> None:
+            super().__init__()
+            self.path_validator = PathValidator(
+                allowed_paths=list(allowed_dirs), interactive_check=lambda: False
+            )
+            self._granted_binaries = BinaryGrants()
+            self._shell_session = None
+            self.console = None
+
     host = _Host()
-    host.path_validator = PathValidator(
-        allowed_paths=list(allowed_dirs), interactive_check=lambda: False
-    )
-    host._granted_binaries = BinaryGrants()
     for name in names:
         host._granted_binaries.grant(name, skill_name="loaded")
     # The shell tool trusts its session to be inside the chat's folders, since
@@ -87,7 +92,6 @@ def judge(
     if not host.path_validator.is_path_allowed(cwd, prompt_user=False):
         return CONFIRM, "the command would run outside the chat's folders"
     host._shell_session = ShellSession(start_cwd=cwd)
-    host.console = None
     covered = host.skill_grant_covers_call(
         _POLICY_GATED_SHELL_TOOL, {"command": command}
     )

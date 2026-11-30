@@ -187,9 +187,13 @@ def needs_confirmation(agent: Any, name: str, arguments: Dict[str, Any]) -> bool
     click on a signed-in site, a sign-in). A hook that fails says yes: a gate
     that opens when it is confused is not a gate.
     """
-    from gaia.agents.base.agent import Agent
-
-    for hook in Agent.confirmation_hooks.__func__(type(agent)):
+    # Every class's hooks, as Agent.confirmation_hooks gathers them.
+    hooks: List[str] = []
+    for klass in type(agent).__mro__:
+        for declared in getattr(klass, "CONFIRMATION_HOOKS", ()) or ():
+            if declared not in hooks:
+                hooks.append(declared)
+    for hook in hooks:
         check = getattr(agent, hook, None)
         if not callable(check):
             continue

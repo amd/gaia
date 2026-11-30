@@ -606,8 +606,6 @@ def _add_grant_check_parser(sub: argparse._SubParsersAction) -> None:
 
 
 def _handle_grant_check(args: argparse.Namespace) -> int:
-    import json as _json
-
     from gaia.skills.grant_check import judge
 
     if not args.line or not args.cwd:
@@ -618,7 +616,7 @@ def _handle_grant_check(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     granted = [name for name in args.granted.split(",") if name.strip()]
     outcome, reason = judge(args.line, granted, args.cwd, args.allow_dir)
-    print(_json.dumps({"outcome": outcome, "reason": reason}))
+    print(json.dumps({"outcome": outcome, "reason": reason}))
     return EXIT_OK
 
 
@@ -629,12 +627,10 @@ def _handle_tool_host(args: argparse.Namespace) -> int:
         print(tool_host.PROBE_MARKER)
         return EXIT_OK
     if args.list_tool_sets:
-        import json as _json
-
         from gaia.logger import route_console_logging_to_stderr
 
         route_console_logging_to_stderr()
-        print(_json.dumps(tool_host.tool_sets()))
+        print(json.dumps(tool_host.tool_sets()))
         return EXIT_OK
     if bool(args.skill_dir) == bool(args.tool_set):
         sys.stderr.write(

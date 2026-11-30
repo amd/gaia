@@ -298,6 +298,7 @@ const std::map<std::string, std::string>& GaiaAgent::skillToolAliases() {
         {"run_shell_command", "bash_execute"},
         {"execute_python_file", "run_python"},
         {"fetch_page", "web_fetch"},
+        {"search_web", "web_search"},
         {"transcribe_media", "transcribe_audio"},
         {"search_code_index", "search_code"},
     };
@@ -1679,9 +1680,9 @@ bool GaiaAgent::grantRulesAllow(const std::string& command, const std::vector<st
     const std::string host = skillHostCommand();
     if (host.empty() || cwd.empty()) return false;
 #ifdef _WIN32
-    constexpr bool windows = true;
+    static constexpr bool windows = true;
 #else
-    constexpr bool windows = false;
+    static constexpr bool windows = false;
 #endif
     const auto quoted = [](const std::string& text) { return StdioTransport::quoteArgument(text, windows); };
     std::string names;
