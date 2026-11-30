@@ -60,6 +60,7 @@ import { useResourceMonitorStore } from '../stores/resourceMonitorStore';
 import { useAttachments } from '../hooks/useAttachments';
 import { useAnswerComparison } from '../hooks/useAnswerComparison';
 import { useContextUsage } from '../hooks/useContextUsage';
+import { contextReason } from '../utils/contextReason';
 import { useJumpToMessage } from '../hooks/useJumpToMessage';
 import { useFollowScroll } from '../hooks/useFollowScroll';
 import { useChatExport } from '../hooks/useChatExport';
@@ -374,7 +375,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     useEffect(() => { userStoppedRef.current = false; }, [sessionId]);
 
-    const { contextUsage, refreshContext, showContextUsage } = useContextUsage(sessionId, isStale);
+    const { contextUsage, contextUnavailable, refreshContext, showContextUsage } = useContextUsage(sessionId, isStale);
     const { comparison, comparing, comparingRef, handleRetryWith, handleKeepAnswer, handleCloseComparison, closeForNewTurn } =
         useAnswerComparison({ sessionId, isStreaming, isStale, setMessages, refreshContext });
 
@@ -1741,7 +1742,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             {showResources && (
                 <ResourceMonitor
                     onClose={closeResources}
-                    chat={{ sessionId, busy, context: contextUsage, contextUnavailable }}
+                    chat={{ sessionId, busy, context: contextUsage, contextUnavailable: contextUnavailable && contextReason(t, contextUnavailable) }}
                 />
             )}
             {!showResources && resourcesClosedNote && (

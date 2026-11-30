@@ -2379,7 +2379,9 @@ for (const [locale, width] of [['ar', 1400], ['en', 1400], ['ar', 1920], ['en', 
     test(`resource usage strip holds still while its numbers change (${locale}, ${width}px)`, async ({ page }) => {
         await page.setViewportSize({ width, height: 900 });
         let busy = false;
+        await withPanelOpen(page);
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withResourceStrip(p);
             await p.route('**/api/system/resources', (route) => route.fulfill({ json: busy ? BUSY_RESOURCES : RESOURCES }));
         });
         const strip = page.locator('.resource-strip');
@@ -2419,6 +2421,7 @@ for (const locale of ['ar', 'en'] as const) {
     for (const view of DETAIL_VIEWS) {
         test(`resource usage details: ${view.tone} (${locale})`, async ({ page }) => {
             let busy = false;
+            await withPanelOpen(page);
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
                 await withContextUsage(p);
                 await p.route('**/api/system/resources', (route) => route.fulfill({ json: busy ? BUSY_RESOURCES : RESOURCES }));
@@ -2486,6 +2489,7 @@ const MODEL_TILE_STATES = [
 for (const locale of ['ar', 'en'] as const) {
     for (const state of MODEL_TILE_STATES) {
         test(`resource usage strip model tiles: ${state.name} (${locale})`, async ({ page }) => {
+            await withPanelOpen(page);
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
                 await withContextUsage(p);
                 await p.route(`**/api/chat/performance/${ANSWER_SESSION}`, (route) => route.fulfill({ json: state.performance }));
