@@ -4,6 +4,7 @@
 #include "gaia_agent.h"
 
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -48,6 +49,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                                      "\nNothing was changed. Move that file aside to start a new memory, or run "
                                      "with --no-memory to work without one.");
         }
+    }
+    if (options_.automations) {
+        automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
     }
     if (options_.documents) {
         EmbedFunction embed;
@@ -154,6 +158,7 @@ void GaiaAgent::registerTools() {
         skillToolsRegistered_ = true;
     }
     if (memory_) memory_->registerTools(toolRegistry());
+    if (automations_) automations_->registerTools(toolRegistry());
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
@@ -400,6 +405,14 @@ std::vector<std::string> GaiaAgent::foldersInUse() const {
 }
 
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
+    if (ask) {
+        ask = [this, ask = std::move(ask)](const std::string& path) {
+            const auto asked = std::chrono::steady_clock::now();
+            const bool granted = ask(path);
+            addApprovalWait(std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+            return granted;
+        };
+    }
     askPathAccess_ = std::move(ask);
     if (workspace_ && askPathAccess_) {
         workspace_->setRemedy("That location can't be opened from this chat: if the user needs it, tell them so.");
@@ -444,6 +457,15 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "When helpers come back, answer from their conclusions: do not read the same material again "
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
+                : std::string()) +
+           (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
+                ? std::string(
+                      "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
+                      "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
+                      "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
+                      "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
+                      "at, and say. If create_automation notes that Discord is not connected yet, mention that "
+                      "automations deliver through Discord under Settings > Messaging.")
                 : std::string()) +
            systemContext() +
            turnResearchBrief_ +

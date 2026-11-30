@@ -435,9 +435,12 @@ server the GAIA host uses (`LEMONADE_BASE_URL`). A failed model request also
 names the `host:port` it went through; on a base URL the user set, a local
 model's failure reads "the model server at `host:port`", not "Lemonade on this
 machine". Pre-2.20 binaries `422` the field and word every such error for the
-TUI. With `"cli"`, a gated tool refused on a run nobody can answer names the
-`gaia -p` flag that allows it (`--dangerously-skip-permissions`, or
-`--full-access` for a path outside the run's scope).
+TUI. With `"cli"`, a gated tool on a run nobody can answer is denied and the
+run goes on. If a tool call succeeds after the last denial, `final` keeps the
+answer and ends it with a note naming the skipped step; otherwise `final` is
+`failed: true` with a refusal. Both name the `gaia -p` flag that allows the step
+(`--dangerously-skip-permissions`, or `--full-access` for a path outside the
+run's scope).
 
 **One-shot run fields** (contract ≥ 2.32) are the `gaia -p` flags, for a
 request with no `session_id`; with one they are a `422`, so none of them can
@@ -445,7 +448,8 @@ outlive the run or reach a chat. `time_limit` (seconds, ≥ 1) gives the turn a
 wall-clock budget: the agent wraps up before it, a stop ends the turn at it,
 and a model call still running 5 s later is abandoned; `final.time_limit_reached`
 is `true` when the limit stopped the turn. `disallowed_tools` (tool-name globs),
-`no_web` and `no_skills` withhold tools for the run, as the CLI flags do; a
+`no_web` and `no_skills` withhold tools for the run and tell the model so, as
+the CLI flags do; a
 glob that matches no tool is a `400`, and `final.withheld_tools` lists what was
 withheld. `skip_permissions` runs confirmation-gated tools without asking, with
 the shell guardrails still on and out-of-scope paths still refused;
@@ -700,12 +704,15 @@ collapses the rest to a one-line menu entry (re-activated by calling
 `GAIA_DYNAMIC_SKILLS_TAU=<float>` overrides its threshold; an embedder outage
 disables it for the session and every body renders.
 
-A query that starts with `/<skill-name>`, where the name is an installed skill,
-runs on that skill, as in Claude Code: the agent loads it exactly as
-`load_skill` would (same gates, same refusals), keeps its body in the prompt for
-the turn, and sends the model the rest of the line as the request. Host notes in
-front of the line (one `[…]` line each, then a blank line) are kept. Anything
-else, such as `/tmp/notes.txt`, is sent unchanged. A load that is refused is
+A query that names an installed skill as `/<skill-name>` runs on that skill,
+as in Claude Code: the agent loads it exactly as `load_skill` would (same gates,
+same refusals) and keeps its body in the prompt for the turn. The command is a
+whole word, in any case, at the start of the query or after any whitespace, and
+may end in sentence punctuation (`with /pdf.`). Only the first installed skill
+named runs. A command that starts the query is cut from it, and the rest is the
+request; one later in a sentence stays in the request, which is sent whole.
+Host notes in front of the query (one `[…]` line each, then a blank line) are
+kept. Anything else, such as `/tmp/notes.txt` or a URL, is sent unchanged. A load that is refused is
 reported to the user with its fix, and the request is not attempted. This holds
 on `/v1/gaia/query`, over stdio and in `process_query`.
 
@@ -1158,13 +1165,26 @@ stdout belongs to the TUI once it is exec'd, and to machine-readable JSON for
 
 ## Developer engineering mode
 
-- **Opt-in.** The agent enables it with `--developer-mode` or `GAIA_DEVELOPER_MODE=1`
-  in the host process. `gaia engineering` and the engineering MCP server accept only
+- **Opt-in.** The agent enables it with `--developer-mode`, `GAIA_DEVELOPER_MODE=1`
+  in the host process, or `developer_mode: true` in `~/.gaia/config.json` (the
+  Developer mode switch in both apps); `GAIA_DEVELOPER_MODE=0` turns a saved
+  switch off.
+- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`
+  or `fireworks.deepseek-v4-pro-0813`. On any other model the skill and tools are
+  not loaded, and after a mid-chat model switch each tool refuses until the chat
+  is back on one of them. `gaia engineering` and the engineering MCP server accept only
   the explicit `--developer-mode` flag. It is separate from diagnostic `--dev`.
 - **Surface.** Only in that mode does the agent load the `gaia-harness-engineering`
   skill and the `share_engineering_context`, `append_engineering_context`,
-  `approve_engineering_code`, `engineering_status`, `open_engineering_app` and
-  `revoke_engineering_context` tools. Sessions without it have none of them.
+  `approve_engineering_code`, `engineering_status`, `open_engineering_app`,
+  `revoke_engineering_context`, `start_gaia_fix` and `gaia_fix_status` tools.
+- **Fixing itself.** `start_gaia_fix` asks for approval, then runs a coding agent
+  (the coder saved as `developer_coder`, GAIA on DeepSeek unless the user chose
+  the Claude Code CLI; its `coder` argument names one for a single fix) in a new
+  git worktree of the checkout
+  GAIA runs from and returns a `fix_id` at once; `gaia_fix_status` reports
+  `running`, `finished` or `failed` with the worktree, branch and files changed.
+  It needs a source checkout and applies nothing to the running GAIA. Sessions without it have none of them.
 - **Consent.** Sharing, appending and code approval each ask for a fresh approval of
   the exact content or scope shown. None of them can be remembered or auto-approved.
   Snapshots are recipient-bound and expire; revoking stops future reads.
