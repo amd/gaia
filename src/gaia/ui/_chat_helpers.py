@@ -2297,13 +2297,22 @@ def _extend_cached_scope(agent, allowed: list) -> None:
     it on the next turn instead of leaving it readable for the rest of the chat.
     A new agent is never handed a stale file, so a rebuilt one already behaves
     this way; only a cached one needs the pruning.
+
+    Only files that a previous call added from the attachment list are ever
+    pruned. A path the user approved at the access card is granted "for this
+    session" and lands in the same set, so it is remembered apart from the
+    attachment list and left alone here, exactly as the sidecar keeps
+    ``approved`` apart from ``folderRoots``.
     """
     validator = getattr(agent, "path_validator", None)
     if validator is None:
         return
     current_files = {Path(p).resolve() for p in allowed if not Path(p).is_dir()}
-    stale_files = {p for p in validator.allowed_paths if not p.is_dir()} - current_files
+    # Files the previous call granted from the attachment list, minus those
+    # still attached, are the ones this turn must revoke.
+    stale_files = set(getattr(agent, "_attached_scope_files", ())) - current_files
     validator.allowed_paths -= stale_files
+    agent._attached_scope_files = current_files
     for path in allowed:
         validator.add_allowed_path(path)
 

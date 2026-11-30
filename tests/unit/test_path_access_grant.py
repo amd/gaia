@@ -349,6 +349,25 @@ def test_an_attached_folder_outlives_a_detached_file(layout):
     ), "an attached folder was treated as a file and revoked"
 
 
+def test_a_file_the_user_approved_mid_chat_stays_readable_on_later_turns(layout):
+    # The user approves an outside path at the access card: PathValidator
+    # grants it for the session by adding it to allowed_paths directly.
+    approved = layout["notes"]
+    agent = SimpleNamespace(
+        path_validator=PathValidator(allowed_paths=[str(layout["scope"])])
+    )
+    agent.path_validator.allowed_paths.add(approved.resolve())
+    _extend_cached_scope(agent, _compute_allowed_paths([str(layout["pdf"])]))
+
+    # A later turn with the attachment removed must not revoke the approval.
+    _extend_cached_scope(agent, _compute_allowed_paths([]))
+    _extend_cached_scope(agent, _compute_allowed_paths([]))
+
+    assert agent.path_validator.is_path_allowed(
+        str(approved), prompt_user=False
+    ), "a user-approved file was revoked, so the user is asked again every turn"
+
+
 # ── D: one unanswered prompt per path per turn ────────────────────────────
 
 
