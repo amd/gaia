@@ -709,6 +709,81 @@ TEST_F(GaiacppSidecar, ReasoningProgressUsesSingularWordForOneWord) {
     EXPECT_TRUE(found) << "no 1-word reasoning status was reported: " << t.describe();
 }
 
+// The Agent UI saves streamed reasoning as the reply's Thought row; a turn that asks for it gets it.
+TEST_F(GaiacppSidecar, StreamedReasoningReachesATurnThatAsksForIt) {
+    mock().enableSseStreaming(true);
+    auto piece = [](const json& delta, const json& finish) {
+        return "data: " +
+               json{{"choices", json::array({{{"index", 0}, {"delta", delta}, {"finish_reason", finish}}})}}.dump() +
+               "\n\n";
+    };
+    const std::string stream = piece({{"reasoning_content", "Three days: "}}, nullptr) +
+                               piece({{"reasoning_content", "Alfama, Belem, Sintra."}}, nullptr) +
+                               piece({{"content", "Day 1: Alfama."}}, "stop") + "data: [DONE]\n\n";
+    mock().pushSseStream(stream);
+    mock().pushSseStream(stream);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    auto reasoningOf = [](const std::vector<json>& events) {
+        std::string text;
+        for (const auto& e : events) {
+            if (e.value("type", "") == "reasoning") text += e.value("delta", "");
+        }
+        return text;
+    };
+
+    Turn asked(port_, queryBody("run-reason", "plan Lisbon", {{"session_id", "chat-reason"}, {"reasoning", true}}));
+    ASSERT_TRUE(asked.waitDone()) << asked.describe();
+    auto events = asked.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << asked.describe();
+    EXPECT_EQ(reasoningOf(events), "Three days: Alfama, Belem, Sintra.") << asked.describe();
+    EXPECT_EQ(events.back().value("answer", ""), "Day 1: Alfama.");
+
+    Turn unasked(port_, queryBody("run-quiet", "plan Lisbon", {{"session_id", "chat-quiet"}}));
+    ASSERT_TRUE(unasked.waitDone()) << unasked.describe();
+    EXPECT_EQ(reasoningOf(unasked.events()), "") << unasked.describe();
+}
+
+// The Agent UI's document pane fills from these while the model is still writing the call.
+TEST_F(GaiacppSidecar, AFileBeingWrittenStreamsAsADraftNamingItsFile) {
+    const fs::path target = work_ / "plan.md";
+    std::string head = json{{"path", target.string()}}.dump();
+    head.pop_back();
+    const auto chunk = [](const json& delta) {
+        return "data: " + json{{"choices", json::array({{{"index", 0}, {"delta", delta}}})}}.dump() + "\n\n";
+    };
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(
+        chunk({{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                            {"function", {{"name", "file_write"}, {"arguments", head}}}}})}}) +
+        chunk({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", R"(,"content":"# Plan\n\nFir)"}}}}})}}) +
+        chunk({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", R"(st stop.\n"})"}}}}})}}) +
+        "data: [DONE]\n\n");
+    mock().pushSseStream(chunk({{"content", "Saved the plan."}}) + "data: [DONE]\n\n");
+    // Gemma is a native tool caller, so its call arrives as tool_calls deltas.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}));
+
+    Turn t(port_, queryBody("run-draft", "write the plan",
+                            {{"session_id", "chat-draft"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << t.describe();
+    const int draftAt = indexOf(t.events(), "draft");
+    ASSERT_GE(draftAt, 0) << "no draft before the approval card: " << t.describe();
+    const json draft = t.events()[static_cast<size_t>(draftAt)];
+    EXPECT_EQ(draft, (json{{"type", "draft"}, {"tool", "file_write"}, {"text", "# Plan\n\nFir"},
+                           {"target", target.string()}}));
+    EXPECT_LT(draftAt, indexOf(t.events(), "tool_call")) << t.describe();
+    EXPECT_FALSE(fs::exists(target)) << "drafted while still unwritten";
+
+    auto r = decideFor("run-draft", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(r && r->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(readFile(target), "# Plan\n\nFirst stop.\n") << t.describe();
+    for (const auto& e : t.events()) {
+        if (e.value("type", "") == "tool_result") EXPECT_EQ(e["data"].value("path", ""), target.string());
+    }
+}
+
 TEST_F(GaiacppSidecar, TheHelperSettingReachesAChatsAgent) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MAX_HELPERS", std::string("0")}}));
     mock().pushResponse(answerReply("hi"));
@@ -946,6 +1021,44 @@ json grantKeys(const json& body) {
     json keys = json::array();
     for (const auto& g : body["grants"]) keys.push_back(g["key"]);
     return keys;
+}
+
+// The Agent UI leaves the time a turn waited on its user out of "Answered in"; it reads that off final.performance.
+TEST_F(GaiacppSidecar, TheFinalEventSaysHowLongTheTurnWaitedOnItsUser) {
+    const fs::path file = work_ / "waited.txt";
+    mock().pushResponse(toolReply("file_write", writeArgs(file, "hi")));
+    mock().pushResponse(answerReply("Wrote it."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const std::string run = "run-wait";
+    Turn t(port_, queryBody(run, "write a file",
+                            {{"session_id", "chat-wait"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitEvent([&](const json& e) { return isConfirmFor(e, file); });
+    ASSERT_TRUE(card) << t.describe();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    auto allow = decide(run, "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(allow);
+    ASSERT_EQ(allow->status, 200) << allow->body;
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const json& final = events.back();
+    ASSERT_TRUE(final.contains("performance")) << final.dump();
+    const json& perf = final["performance"];
+    EXPECT_EQ(perf["timing_summary"]["llm_calls"], 2) << perf.dump();
+    EXPECT_GE(perf["timing_summary"]["tool_seconds"].get<double>(), 1.2) << perf.dump();
+    std::vector<json> tools;
+    for (const auto& entry : perf["conversation"]) {
+        EXPECT_EQ(entry["role"], "system");
+        EXPECT_EQ(entry["content"]["type"], "stats");
+        for (const auto& tool : entry["content"]["tools"]) tools.push_back(tool);
+    }
+    ASSERT_EQ(tools.size(), 1u) << perf.dump();
+    EXPECT_EQ(tools[0]["name"], "file_write");
+    const double waited = tools[0].value("approval_wait_seconds", 0.0);
+    EXPECT_GE(waited, 1.2) << perf.dump();
+    EXPECT_LE(waited, tools[0]["seconds"].get<double>()) << perf.dump();
 }
 
 TEST_F(GaiacppSidecar, AlwaysOnAFileWriteAllowsOnlyThatWrite) {
@@ -1566,6 +1679,42 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
     for (const auto& body : mock().receivedBodies()) {
         EXPECT_EQ(body.find("outside secret 4471"), std::string::npos) << "the model must not see the refused file";
     }
+}
+
+// The folder card's question names the path as stdio mode does: joiners, direction marks and tabs as codes.
+TEST_F(GaiacppSidecar, HiddenCharactersInAFolderCardPathShowAsCodes) {
+    const std::string path = (root_ / "outside" / "").string() + "in\xE2\x80\x8Dvoice\xE2\x80\xAEtxt.exe\tx";
+    mock().pushResponse(toolReply("file_read", {{"path", path}}));
+    mock().pushResponse(answerReply("I can't read that."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const std::string run = "run-hidden-path";
+    Turn t(port_, queryBody(run, "read it",
+                            {{"session_id", "chat-hidden-path"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitEvent(isFolderCard);
+    ASSERT_TRUE(card) << "no folder card: " << t.describe();
+    const std::string summary = (*card)["summary"].get<std::string>();
+    EXPECT_NE(summary.find("in[U+200D]voice[U+202E]txt.exe[U+0009]x"), std::string::npos) << summary;
+    for (const char* raw : {"\xE2\x80\x8D", "\xE2\x80\xAE", "\t"}) {
+        EXPECT_EQ(summary.find(raw), std::string::npos) << "raw hidden character in: " << card->dump();
+    }
+    EXPECT_EQ((*card)["args"].value("path", ""), path) << "the call itself stays as the model sent it";
+    auto deny = decide(run, "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(deny);
+    ASSERT_EQ(deny->status, 200) << deny->body;
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+}
+
+// A shell card's summary codes joiners and direction marks but keeps the command's tabs and line breaks.
+TEST_F(GaiacppSidecar, HiddenCharactersInAShellCardSummaryShowAsCodes) {
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir a\xE2\x80\x8D" "b\xE2\x80\x8F" "c\td"}}));
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    auto card = runTurn(*this, port_, "run-hidden-sh", "chat-hidden-sh", json::array({work_.string()}), "deny");
+    ASSERT_TRUE(card);
+    EXPECT_EQ((*card)["summary"], "Run: mkdir a[U+200D]b[U+200F]c\td") << card->dump();
+    EXPECT_FALSE(fs::exists(work_ / "a"));
 }
 
 TEST_F(GaiacppSidecar, ApprovingTheFolderCardOpensThatPathForThatChatOnly) {
@@ -2355,9 +2504,11 @@ TEST_F(GaiacppSidecar, NoWebLeavesOutWebFetchAndTellsTheModel) {
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
     const auto withheld = events.back()["withheld_tools"].get<std::vector<std::string>>();
     EXPECT_NE(std::find(withheld.begin(), withheld.end(), "web_fetch"), withheld.end()) << t.describe();
+    EXPECT_NE(std::find(withheld.begin(), withheld.end(), "web_search"), withheld.end()) << t.describe();
     const auto bodies = mock().receivedBodies();
     ASSERT_FALSE(bodies.empty());
     EXPECT_EQ(bodies.front().find("- web_fetch("), std::string::npos) << "the model isn't offered it";
+    EXPECT_EQ(bodies.front().find("- web_search("), std::string::npos) << "the model isn't offered web_search";
     EXPECT_NE(bodies.front().find("Web access is off for this run"), std::string::npos);
 }
 
@@ -2756,6 +2907,115 @@ TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
         auto card = t.waitEvent(isFolderCard);
         ASSERT_TRUE(card) << "a chat that lost its only file must not fall back to home: " << t.describe();
         auto deny = decide("run-only-2", "deny", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(deny);
+        ASSERT_EQ(deny->status, 200) << deny->body;
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+        EXPECT_EQ(t.raw().find("8830"), std::string::npos) << "home file must not leak: " << t.describe();
+    }
+}
+
+TEST_F(GaiacppSidecar, DetachingAnImageOrRecordingRevokesItButKeepsFolders) {
+    // The Agent UI sends images and recordings only in allowed_paths, never in documents.
+    const fs::path image = root_ / "outside" / "Photo Of Receipt.PNG";
+    const fs::path recording = root_ / "outside" / "memo.M4A";
+    std::ofstream(image) << "image text 6620";
+    std::ofstream(recording) << "recording text 7731";
+    const fs::path granted = root_ / "outside" / "granted";
+    fs::create_directories(granted);
+    std::ofstream(granted / "kept.txt") << "folder text 5154";
+
+    // Turn 1: both attached, plus a folder; all three read without a card.
+    mock().pushResponse(toolReply("file_read", {{"path", image.string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", recording.string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (granted / "kept.txt").string()}}));
+    mock().pushResponse(answerReply("Read all three."));
+    // Turn 2: image detached, folder no longer listed — the image asks again, the folder stays.
+    mock().pushResponse(toolReply("file_read", {{"path", (granted / "kept.txt").string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", recording.string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", image.string()}}));
+    mock().pushResponse(answerReply("Checked the image."));
+    // Turn 3: recording detached too.
+    mock().pushResponse(toolReply("file_read", {{"path", recording.string()}}));
+    mock().pushResponse(answerReply("Checked the recording."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    {
+        Turn t(port_, queryBody("run-att-1", "read them",
+                                {{"session_id", "chat-attach"},
+                                 {"allowed_paths", json::array({work_.string(), granted.string(), image.string(),
+                                                                recording.string()})},
+                                 {"documents", json::array()}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        EXPECT_EQ(countFolderCards(events), 0) << "attached files need no card: " << t.describe();
+        EXPECT_NE(t.raw().find("image text 6620"), std::string::npos) << t.describe();
+        EXPECT_NE(t.raw().find("recording text 7731"), std::string::npos) << t.describe();
+        EXPECT_NE(t.raw().find("folder text 5154"), std::string::npos) << t.describe();
+    }
+
+    {
+        Turn t(port_, queryBody("run-att-2", "read the image again",
+                                {{"session_id", "chat-attach"},
+                                 {"allowed_paths", json::array({work_.string(), recording.string()})},
+                                 {"documents", json::array()}}));
+        auto card = t.waitEvent(isFolderCard);
+        ASSERT_TRUE(card) << "a detached image must ask again: " << t.describe();
+        EXPECT_EQ((*card)["args"].value("path", ""), image.string()) << card->dump();
+        auto deny = decide("run-att-2", "deny", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(deny);
+        ASSERT_EQ(deny->status, 200) << deny->body;
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        EXPECT_EQ(countFolderCards(events), 1) << "only the detached image asks: " << t.describe();
+        EXPECT_EQ(t.raw().find("image text 6620"), std::string::npos) << "detached image must not leak";
+        EXPECT_NE(t.raw().find("recording text 7731"), std::string::npos) << "attached recording stays readable";
+        EXPECT_NE(t.raw().find("folder text 5154"), std::string::npos) << "a granted folder is kept for the chat";
+    }
+
+    {
+        Turn t(port_, queryBody("run-att-3", "read the recording again",
+                                {{"session_id", "chat-attach"},
+                                 {"allowed_paths", json::array({work_.string()})},
+                                 {"documents", json::array()}}));
+        auto card = t.waitEvent(isFolderCard);
+        ASSERT_TRUE(card) << "a detached recording must ask again: " << t.describe();
+        EXPECT_EQ((*card)["args"].value("path", ""), recording.string()) << card->dump();
+        auto deny = decide("run-att-3", "deny", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(deny);
+        ASSERT_EQ(deny->status, 200) << deny->body;
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+        EXPECT_EQ(t.raw().find("recording text 7731"), std::string::npos) << "detached recording must not leak";
+    }
+}
+
+TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedImageDoesNotOpenHome) {
+    const fs::path image = root_ / "outside" / "only.jpg";
+    std::ofstream(image) << "only image 3390";
+    const fs::path homeFile = root_ / "home" / "private.txt";
+    std::ofstream(homeFile) << "home private 8830";
+
+    mock().pushResponse(answerReply("Attached."));
+    mock().pushResponse(toolReply("file_read", {{"path", homeFile.string()}}));
+    mock().pushResponse(answerReply("Checked home after detach."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    {
+        Turn t(port_, queryBody("run-only-img-1", "attach it",
+                                {{"session_id", "chat-only-img"}, {"allowed_paths", json::array({image.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+
+    {
+        Turn t(port_, queryBody("run-only-img-2", "read my home file",
+                                {{"session_id", "chat-only-img"}, {"allowed_paths", json::array()}}));
+        auto card = t.waitEvent(isFolderCard);
+        ASSERT_TRUE(card) << "a chat that lost its only image must not fall back to home: " << t.describe();
+        auto deny = decide("run-only-img-2", "deny", (*card)["confirm_id"].get<std::string>());
         ASSERT_TRUE(deny);
         ASSERT_EQ(deny->status, 200) << deny->body;
         ASSERT_TRUE(t.waitDone()) << t.describe();

@@ -22,6 +22,7 @@
 
 #include <httplib.h>
 
+#include <gaia/automation_store.h>
 #include <gaia/console.h>
 #include <gaia/document_index.h>
 #include <gaia/ignore.h>
@@ -34,6 +35,7 @@
 #include "bash_tools.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "stdio_server.h"
 #include "wire_util.h"
 
 #ifndef GAIACPP_VERSION
@@ -59,6 +61,43 @@ const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools
                                                  "no_skills", "skip_permissions", "full_access"};
 // Shown by the Agent UI's context meter in place of a measurement.
 constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't report what fills its context.";
+
+// A turn's timings in the shape the Agent UI measures turns from (turn_insights.turn_record),
+// so its answer time leaves out the time spent waiting on the user, as Full-featured's does.
+json turnRecord(const json& telemetry) {
+    std::map<int, json> steps;
+    auto stepStats = [&steps](int step) -> json& {
+        json& s = steps[step];
+        if (s.is_null()) s = {{"type", "stats"}, {"tools", json::array()}};
+        return s;
+    };
+    double llmSeconds = 0.0;
+    double toolSeconds = 0.0;
+    size_t llmCalls = 0;
+    for (const auto& call : telemetry.value("llm_calls", json::array())) {
+        llmSeconds += call.value("wall_s", 0.0);
+        ++llmCalls;
+        const long in = call.value("input_tokens", 0L), out = call.value("output_tokens", 0L);
+        if (in <= 0 && out <= 0) continue;  // a call that reported no usage stays unmeasured
+        json& stats = stepStats(call.value("step", 0))["performance_stats"];
+        if (stats.is_null()) stats = json::object();
+        stats["prompt_tokens"] = stats.value("prompt_tokens", 0L) + in;
+        stats["completion_tokens"] = stats.value("completion_tokens", 0L) + out;
+        stats["cached_tokens"] = stats.value("cached_tokens", 0L) + call.value("cached_tokens", 0L);
+    }
+    for (const auto& call : telemetry.value("tool_calls", json::array())) {
+        const double seconds = call.value("wall_s", 0.0);
+        toolSeconds += seconds;
+        json tool = {{"name", call.value("name", "")}, {"seconds", seconds}};
+        if (call.value("wait_s", 0.0) > 0) tool["approval_wait_seconds"] = call["wait_s"];
+        stepStats(call.value("step", 0))["tools"].push_back(std::move(tool));
+    }
+    json conversation = json::array();
+    for (auto& [step, stats] : steps) conversation.push_back({{"role", "system"}, {"content", std::move(stats)}});
+    return {{"timing_summary", {{"llm_seconds", llmSeconds}, {"tool_seconds", toolSeconds}, {"llm_calls", llmCalls}}},
+            {"conversation", std::move(conversation)}};
+}
+
 constexpr auto kKeepalive = std::chrono::seconds(10);
 constexpr int kStreamWorkers = 64;
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
@@ -146,13 +185,14 @@ public:
         emit({{"type", "status"}, {"message", "Step " + std::to_string(step) + " of " + std::to_string(limit)}});
     }
     void printStateInfo(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
-    void printThought(const std::string& t) override {
+    void printThought(const std::string& t) override { printReasoningDelta(t); }
+    void printReasoningDelta(const std::string& piece) override {
         bool reasoning;
         {
             std::lock_guard<std::mutex> lock(mu_);
             reasoning = reasoning_;
         }
-        if (reasoning && !t.empty()) emit({{"type", "reasoning"}, {"delta", t}});
+        if (reasoning && !piece.empty()) emit({{"type", "reasoning"}, {"delta", piece}});
     }
     void printGoal(const std::string&) override {}
     void printPlan(const json&, int) override {}
@@ -183,6 +223,11 @@ public:
     void printReasoningProgress(size_t words) override {
         emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
               {"message", "Reasoning - " + std::to_string(words) + (words == 1 ? " word so far" : " words so far")}});
+    }
+    void printToolDraft(const std::string& tool, const std::string& text, const std::string& target) override {
+        json ev = {{"type", "draft"}, {"tool", tool}, {"text", text}};
+        if (!target.empty()) ev["target"] = target;
+        emit(ev);
     }
     void startProgress(const std::string&) override {}
     void stopProgress() override {}
@@ -233,6 +278,7 @@ struct Session {
     std::shared_ptr<std::atomic<bool>> memoryPrivate = std::make_shared<std::atomic<bool>>(false);
     std::set<std::string> folderRoots;  // allowed folders (grow-only per chat)
     std::set<std::string> docRoots;     // currently attached files (synced each turn)
+    std::set<std::string> fileRoots;    // allowed files, e.g. images and recordings (synced each turn)
     std::set<std::string> builtWith;    // combined roots the agent was built with
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
     std::set<std::string> declined;     // paths the user said no to in declinedRun
@@ -243,6 +289,7 @@ struct Session {
     std::set<std::string> effectiveRoots() const {
         std::set<std::string> out = folderRoots;
         out.insert(docRoots.begin(), docRoots.end());
+        out.insert(fileRoots.begin(), fileRoots.end());
         return out;
     }
     std::string workingDirectory;
@@ -260,10 +307,10 @@ std::string grantLabel(const std::string& key) {
     const std::string shell = "bash_execute:";
     if (key.rfind(shell, 0) == 0) {
         const std::string scope = key.substr(shell.size());
-        if (scope.rfind("cmd:", 0) == 0) return "Run " + scope.substr(4) + " commands";
-        if (scope.rfind("exact:", 0) == 0) return "Run `" + scope.substr(6) + "`";
+        if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
+        if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
     }
-    return "Use " + key.substr(0, key.find(':'));
+    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
 }
 
 std::string toolCategory(const ToolInfo& t) {
@@ -272,10 +319,13 @@ std::string toolCategory(const ToolInfo& t) {
     static const std::map<std::string, std::string> known = {
         {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
         {"file_search", "file_search"}, {"bash_execute", "shell"}, {"env_inspect", "shell"},
-        {"web_fetch", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
+        {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"transcribe_audio", "audio"},
-        {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"}};
+        {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
+        {"list_automations", "automations"}, {"create_automation", "automations"}, {"edit_automation", "automations"},
+        {"pause_automation", "automations"}, {"resume_automation", "automations"},
+        {"remove_automation", "automations"}};
     auto it = known.find(t.name);
     return it == known.end() ? "agent" : it->second;
 }
@@ -284,7 +334,7 @@ std::string toolCategory(const ToolInfo& t) {
 constexpr const char* kPathAccessPrompt = "allow_path_access";
 
 std::string pathAccessQuestion(const json& args) {
-    const std::string path = args.value("path", "");
+    const std::string path = visible(args.value("path", ""), Shown::Name);
     const std::string kind = args.value("kind", "");
     if (kind == "folder") return "Allow GAIA to use the folder " + path + " and everything in it for this session?";
     if (kind == "file") return "Allow GAIA to use the file " + path + " for this session?";
@@ -298,7 +348,7 @@ bool sameOrInside(const std::string& path, const std::string& folder) {
 
 std::string toolRisk(const std::string& tool) {
     if (tool == "bash_execute") return "execute";
-    if (tool == "web_fetch" || tool == "take_screenshot") return "read";
+    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
 
@@ -576,6 +626,7 @@ private:
         cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
         cfg.maxTokensFromWindow = true;  // GAIA_MAX_TOKENS still sets it
         cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
+        cfg.nativeToolsRemedy = GaiaAgent::kChatNativeToolsRemedy;
         cfg.temperature = 0.2;
         cfg.cardSampling = true;  // the model's published sampling, as the Python agent sends
         cfg.silentMode = true;
@@ -692,12 +743,16 @@ private:
         const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
         const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;
-        const std::string key = info && info->grantScope && !chained ? tool + ":" + scope : "";
+        const std::string key =
+            info && info->allowAlways && info->grantScope && !chained ? tool + ":" + scope : "";
+        const std::string autoSummary = AutomationStore::confirmSummary(tool, args);
+        const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
+                                          : pathAccess ? pathAccessQuestion(args)
+                                                       : !autoSummary.empty() ? autoSummary : "Use " + tool;
         json ev = {{"type", "needs_confirmation"},
                    {"run_id", run->id},
                    {"action", tool},
-                   {"summary", shell ? "Run: " + args.value("command", "")
-                                     : pathAccess ? pathAccessQuestion(args) : "Use " + tool},
+                   {"summary", summary},
                    {"confirm_id", confirmId},
                    {"args", args}};
         if (!pathAccess) {
@@ -711,7 +766,7 @@ private:
         if (!s.workingDirectory.empty()) ev["prompt_context"] = {{"working_directory", s.workingDirectory}};
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
-        if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = unchecked;
+        if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();
@@ -728,7 +783,7 @@ private:
         if (!answered) {
             run->push({{"type", "status"},
                        {"message", pathAccess ? "No answer to the folder request in 10 minutes, so " +
-                                                    args.value("path", "") + " stays closed."
+                                                    visible(args.value("path", ""), Shown::Name) + " stays closed."
                                               : "No answer to the approval request in 10 minutes, so " + tool +
                                                     " was not run."}});
         }
@@ -1034,6 +1089,7 @@ private:
         if (action == "file_edit") return "Editing file";
         if (action == "bash_execute") return "Running a shell command";
         if (action == "web_fetch") return "Reading web page";
+        if (action == "web_search") return "Searching the web";
         if (action == "take_screenshot") return "Taking screenshot";
         if (action == "generate_image") return "Generating image";
         if (action == kPathAccessPrompt) return "Accessing a folder or file";
@@ -1252,6 +1308,7 @@ private:
         if (!sid.empty() && !validSessionId(sid)) throw BadRequest(400, "Invalid session_id");
         const bool hasDocuments = body.contains("documents") && !body["documents"].is_null();
         const auto documents = absolutePaths(body, "documents");
+        const bool hasAllowed = body.contains("allowed_paths") && !body["allowed_paths"].is_null();
         const auto allowed = absolutePaths(body, "allowed_paths");
         std::string workdir;
         if (body.contains("working_directory") && !body["working_directory"].is_null()) {
@@ -1391,21 +1448,22 @@ private:
                           << std::endl;
             }
         }
-        // Folder scope only grows within a chat; attached files follow the current list so detaching revokes access.
-        const std::set<std::string> currentAllowed(allowed.begin(), allowed.end());
+        // Folders only grow within a chat; files follow the current lists so detaching one revokes access.
         const std::set<std::string> currentDocs(documents.begin(), documents.end());
-        if (hasDocuments) {
-            for (const auto& prev : s->docRoots) {
-                if (!currentDocs.count(prev) && !currentAllowed.count(prev)) {
-                    s->folderRoots.erase(prev);
+        if (hasDocuments) s->docRoots = currentDocs;
+        if (hasAllowed) {
+            std::set<std::string> currentFiles;
+            for (const auto& p : allowed) {
+                std::error_code ec;
+                if (fs::is_directory(fs::u8path(p), ec)) {
+                    s->folderRoots.insert(p);
+                } else if (!currentDocs.count(p)) {
+                    currentFiles.insert(p);
                 }
             }
-            s->docRoots = currentDocs;
+            s->fileRoots = std::move(currentFiles);
         }
-        for (const auto& p : allowed) {
-            if (!currentDocs.count(p)) s->folderRoots.insert(p);
-        }
-        if (!s->folderRoots.empty() || !s->docRoots.empty()) s->scoped = true;
+        if (!s->folderRoots.empty() || !s->docRoots.empty() || !s->fileRoots.empty()) s->scoped = true;
         if (!memory.empty()) {
             s->memoryOff->store(memory == "off");
             s->memoryPrivate->store(memory == "private");
@@ -1462,7 +1520,7 @@ private:
                 }
                 ensureAgent(*s, server);
                 if (s->temporary) {
-                    if (s->noWeb) withheld.push_back("web_fetch");
+                    if (s->noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search"});
                     if (s->noSkills && !SkillLibrary().skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
@@ -1560,6 +1618,9 @@ private:
                 } else {
                     terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage},
                                 {"context_error", kNoContextMeasure}};
+                    if (r.contains("telemetry") && r["telemetry"].is_object()) {
+                        terminal["performance"] = turnRecord(r["telemetry"]);
+                    }
                     if (r.value("status", "success") == "error") {
                         terminal["failed"] = true;
                         terminal["failure"] = r.value("error", r.value("result", "The turn failed"));

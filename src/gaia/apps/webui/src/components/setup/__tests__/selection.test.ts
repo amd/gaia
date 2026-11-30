@@ -325,3 +325,38 @@ describe('what is saved as vision_model', () => {
         expect(savedVision(p.catalog!, sel)).toBeNull();
     });
 });
+
+describe('reading images while chat runs on the NPU', () => {
+    const NPU_GEMMA = entry({ id: 'gemma4-it-e4b-FLM', name: 'Gemma 4 E4B NPU', recipe: 'flm', roles: ['chat'], reads_images: true, gaia_model: true, size_gb: 9.1 });
+    const OTHER_VISION = entry({ id: 'Qwen3-VL-4B-Instruct-GGUF', roles: ['vision'], chat_choice: false, gaia_model: false, size_gb: 3 });
+    const onNpu = (chat: typeof NPU_GEMMA, extra: Partial<SetupPlan> = {}) =>
+        plan([chat, GEMMA_CHAT, EMBED, OTHER_VISION], { chat_model: { id: chat.id, user_set: true, size_gb: 9.1, downloaded: false }, ...extra });
+
+    it('lets an NPU model that reads images read them, with no second model', () => {
+        const p = onNpu(NPU_GEMMA);
+        const sel = initialSelection(p);
+        expect(resolveVision(p.catalog!, sel)).toBe(NPU_GEMMA.id);
+        expect(pendingDownloads(p.catalog!, sel).map((e) => e.id)).not.toContain(GEMMA.id);
+        expect(savedVision(p.catalog!, sel)).toBeNull();
+    });
+
+    it('never loads a saved vision model beside the NPU model', () => {
+        const p = onNpu(NPU_GEMMA, { vision_model: OTHER_VISION.id });
+        const sel = initialSelection(p);
+        expect(resolveVision(p.catalog!, sel)).toBe(NPU_GEMMA.id);
+        expect(pendingDownloads(p.catalog!, sel).map((e) => e.id)).not.toContain(OTHER_VISION.id);
+        expect(savedVision(p.catalog!, sel)).toBeNull();
+    });
+
+    it('keeps Skip for now on the NPU', () => {
+        const p = onNpu(NPU_GEMMA);
+        expect(resolveVision(p.catalog!, pickVision(initialSelection(p), p.catalog!, VISION_NONE))).toBeNull();
+    });
+
+    it('turns reading images off for an NPU model that reads none', () => {
+        const p = onNpu({ ...FLM, reads_images: false });
+        const sel = initialSelection(p);
+        expect(resolveVision(p.catalog!, sel)).toBeNull();
+        expect(pendingDownloads(p.catalog!, sel).map((e) => e.id)).not.toContain(GEMMA.id);
+    });
+});
