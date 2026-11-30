@@ -284,6 +284,7 @@ def _dispatch_one(
     offers_always: bool = False,
     session_id: Optional[str] = None,
     approved_before: Optional[List[str]] = None,
+    on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> bool:
     """Emit one canonical event as a UI event. Returns True if terminal.
 
@@ -649,6 +650,16 @@ def _dispatch_one(
         handler._emit(error)
         return True
 
+    elif etype == "followup_taken":
+        text = event.get("text")
+        if isinstance(text, str) and text and on_followup_taken is not None:
+            on_followup_taken(text)
+
+    elif etype == "followup_returned":
+        # Untaken messages are returned uniformly by close_relay_inbox() when
+        # the turn closes so normal end and Stop cancel behave identically.
+        pass
+
     else:
         handler._emit(
             {
@@ -782,6 +793,7 @@ def relay_query(
     surface: Optional[str] = None,
     turns: Optional[List[List[Dict[str, Any]]]] = None,
     reasoning: bool = False,
+    on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
 
@@ -1013,6 +1025,7 @@ def relay_query(
                 offers_always,
                 session_id,
                 approved_before,
+                on_followup_taken=on_followup_taken,
             ):
                 terminated = True
                 break

@@ -3433,11 +3433,14 @@ def _dispatch_sidecar_query(
             reasoning=reasoning_supported(profile, handle.api_version),
             max_steps=max_steps,
             turns=relayed_turns,
+            on_followup_taken=inbox.mark_taken if inbox is not None else None,
         )
     finally:
         sse_handler.relay_ignores_internet = False
         if inbox is not None:
-            followups.close_relay_inbox(session_id, inbox)
+            untaken = followups.close_relay_inbox(session_id, inbox)
+            if untaken:
+                sse_handler._emit({"type": "followup_returned", "texts": untaken})
     if session_id and profile.min_context_api_version is not None:
         record_relayed_context(
             session_id,
