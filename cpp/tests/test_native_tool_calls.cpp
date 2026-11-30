@@ -2142,7 +2142,7 @@ TEST(ReasoningOnlyReplyTest, StreamedWhitespaceReasoningIsNotReasoning) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
     const std::string stream =
-        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\n\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\\n\"}}]}\n\n"
         "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
         "data: [DONE]\n\n";
     for (int i = 0; i < 4; ++i) mock.pushSseStream(stream);

@@ -668,8 +668,7 @@ StreamSummary summarizeStream(const std::string& raw) {
         for (const char* key : {"reasoning_content", "reasoning"}) {
             const auto text = delta->find(key);
             if (text != delta->end() && text->is_string() &&
-                text->get_ref<const std::string&>().find_first_not_of(" 	
-") != std::string::npos) {
+                text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
                 summary.reasoned = true;
             }
         }
