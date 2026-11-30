@@ -10,7 +10,7 @@ icon: "flask-vial"
 GAIA's live evaluation surface is these commands: `gaia eval sessions` (replay
 real Claude Code sessions), `gaia eval agent` (the scenario-based Agent UI
 benchmark), `gaia eval tasks` (the flagship's coding-task gate), `gaia eval
-code` (a code-editing benchmark scored by running the tests, not by a judge),
+coding` (the ai-pc-evals coding suites, decided by hidden tests, not by a judge),
 `gaia eval retrieval` (RAG retrieval quality, answer accuracy and scale on
 real documents), `gaia eval retrieval --component code` (code search
 recall, scale and robustness on real repositories, no LLM), and `gaia eval
@@ -872,6 +872,39 @@ An abridged, illustrative file:
 <Warning>
   The run step never holds the judge's credentials: `run` removes `ANTHROPIC_API_KEY` and the `CLAUDE_CODE_OAUTH_TOKEN*` tokens from its own environment before the agent starts, because the agent runs shell commands. In CI they exist only in the judge step. The CI artifact is public and holds each task's transcript and diffs as well as the scores; every file is scanned for the CI credentials and redacted before upload, but that catches credentials only.
 </Warning>
+
+## Coding suites
+
+`gaia eval coding` answers one question: how well does a GAIA agent do programming work, measured the same way as any other coding agent? The tasks and the grader are not in this repository. They are the `coding` and `coding-smoke` suites of [ai-pc-evals](https://github.com/amd/ai-pc-evals), AMD's shared benchmark for AI PC agents; this command finds a checkout of it, runs its runner with a GAIA agent under test, and passes on what its grader wrote. It replaces `gaia eval code`, whose seven tasks measured the same thing on a smaller scale.
+
+```bash
+git clone https://github.com/amd/ai-pc-evals ~/ai-pc-evals
+python -m pip install -r ~/ai-pc-evals/requirements.txt
+
+# The short suite on gaiacode, with DeepSeek on Fireworks through Lemonade
+gaia eval coding --evals-dir ~/ai-pc-evals --gaiacode-binary cpp/build/gaiacode
+
+# The long suite, and the cloud baseline to compare with
+gaia eval coding --suite coding --gaiacode-binary cpp/build/gaiacode
+gaia eval coding --suite coding --agent claude-code --model claude-opus-5-5
+```
+
+- **What a task is.** A project in a git repository, a request, and tests the agent never gets. A task is resolved only when every hidden test passes. The suites cover fixes, features, refactoring, test writing, performance, kernel-style work that verifies without an NPU or GPU, a git workflow, and real merged fixes from GAIA, ROCm, FastFlowLM and widely used open-source projects, replayed from the commit before each change, in Python, Go, TypeScript and C++. `docs/CODING_BENCHMARK.md` in the [ai-pc-evals repository](https://github.com/amd/ai-pc-evals) has the rest.
+- **Two suites.** `coding-smoke` is a fixed subset short enough to run after a change to an agent. `coding` is every task: run it before a release and when comparing agents.
+- **What you get.** `results.json` and a one-file `report.html` in `--out`: tasks resolved by kind, language and difficulty; the times the agent ended its reply with `STATUS: DONE` on work whose tests fail; steps, tokens and time. Every figure is the ai-pc-evals grader's. Nothing here scores anything.
+- **Agents.** `gaiacode` (the default), `gaia` (the Python agent) and `claude-code` (the baseline). gaiacode names its model: the default is `fireworks.deepseek-v4p1-flash`, the model its headless runs are made with; pass `--model` for a local one.
+- **The GAIA tasks** (`--tag src:gaia`) check out GAIA at an old commit and run that commit's tests, so they need a Python with GAIA's development requirements. This command names the Python it runs under (`KW_GAIA_PYTHON`) and this checkout as the place to fetch GAIA's commits from (`KW_CODING_URL_AMD_GAIA`), unless you have set them. It also puts that Python's folder first on `PATH`, so the `python` the agent runs has the same requirements as the one that grades it.
+- **One eval at a time.** The command takes the machine-wide eval lock, like every `gaia eval` that uses a model.
+
+| Setting | What it is |
+|---|---|
+| `AI_PC_EVALS_DIR` | The ai-pc-evals checkout, when `--evals-dir` is not given |
+| `AI_PC_EVALS_PYTHON` | The Python with ai-pc-evals' requirements, when `--python` is not given |
+| `GAIACODE_EXE` | The gaiacode binary, when `--gaiacode-binary` is not given |
+
+<Note>
+  Other evals here still overlap these suites and are not removed yet: the coding suites of `gaia eval tasks` (`core`, `full`, `adversarial`, `everyday`, `therock`), which feed a CI job and the published model comparison, and the scenarios of `gaia_git` and `gaia_code` that ask for a code change. They go once the coding suites supply those numbers.
+</Note>
 
 ## Code Retrieval Benchmark
 

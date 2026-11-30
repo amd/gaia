@@ -2745,21 +2745,28 @@ gaia eval sessions [--control PATH] [--limit N] [--project DIR] [--out DIR] [--d
 
 Judging uses your Claude Code login first, then `ANTHROPIC_API_KEY`.
 
-### Code Benchmark
+### Coding Suites
 
-Each task ships a project and a test suite; the agent is asked to change it and
-the suite decides pass/fail — no LLM judge. A TUI must already be running with
-a control port, since this drives *that* session so the run is visible.
+Runs the coding benchmark of [ai-pc-evals](https://github.com/amd/ai-pc-evals) with a GAIA
+agent under test. Each task is a project, a request and tests the agent never sees; that
+repository's grader decides, with no LLM judge. See [Coding suites](/reference/eval#coding-suites).
 
 ```bash
-gaia eval code --control ~/.gaia/tui/control.json
+gaia eval coding --evals-dir ~/ai-pc-evals --gaiacode-binary cpp/build/gaiacode
 ```
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--control` | – | Path to the running TUI's `control.json` |
-| `--out` | `eval/results/code-<timestamp>` | Output directory |
-| `--workspace` | a temp directory | Where to materialize the task projects |
+| `--evals-dir` | `$AI_PC_EVALS_DIR` | The ai-pc-evals checkout |
+| `--suite` | `coding-smoke` | `coding-smoke` (short) or `coding` (every task) |
+| `--agent` | `gaiacode` | `gaiacode`, `gaia` or `claude-code` |
+| `--model` | `fireworks.deepseek-v4p1-flash` for gaiacode | The model to run on; required for the other agents |
+| `--gaiacode-binary` | `gaiacode` on `PATH` | Path to the gaiacode binary |
+| `--base-url` | gaiacode's own (Lemonade) | The model server gaiacode talks to |
+| `--tasks` | all | Only these tasks (comma-separated ids or globs) |
+| `--tag` | all | Only tasks with one of these tags, e.g. `kind:kernel`, `lang:go`, `src:gaia` |
+| `--python` | `$AI_PC_EVALS_PYTHON`, else this Python | The Python with ai-pc-evals' requirements |
+| `--out` | `eval/results/<suite>-<agent>-<model>-<timestamp>` | Where `results.json` and `report.html` go |
 
 ---
 

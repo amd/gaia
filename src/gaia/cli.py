@@ -2621,32 +2621,76 @@ the run is visible on screen. The judge uses your Claude Code login (the
         help="Build the dataset and stop — no agent run, no judge",
     )
 
-    # Code generation + editing, scored by running the tests: gaia eval code
-    code_eval_parser = eval_subparsers.add_parser(
-        "code",
-        help="Code generation and editing benchmark, scored by running the tests",
+    # The ai-pc-evals coding suites, with a GAIA agent under test: gaia eval coding
+    coding_eval_parser = eval_subparsers.add_parser(
+        "coding",
+        help="Coding benchmark from ai-pc-evals, decided by hidden tests",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  gaia eval code --control ~/.gaia/tui/control.json
+  # The short suite on gaiacode (DeepSeek on Fireworks, through Lemonade)
+  gaia eval coding --evals-dir ~/ai-pc-evals --gaiacode-binary cpp/build/gaiacode
 
-Each task ships a project and a test suite. The agent is asked to change it and
-the suite decides — no LLM judge. A TUI must already be running with
---control-port; this drives THAT session so the run is visible.
+  # The long suite on the cloud baseline
+  gaia eval coding --suite coding --agent claude-code --model sonnet
+
+The suites live in https://github.com/amd/ai-pc-evals: clone it and pass
+--evals-dir or set AI_PC_EVALS_DIR. Each task is a project, a request and tests
+the agent never sees; that repository's grader decides, with no judge.
 """,
     )
-    code_eval_parser.add_argument(
-        "--control", default=None, help="Path to the running TUI's control.json"
+    coding_eval_parser.add_argument(
+        "--evals-dir",
+        default=None,
+        help="The ai-pc-evals checkout (default: $AI_PC_EVALS_DIR)",
     )
-    code_eval_parser.add_argument(
+    coding_eval_parser.add_argument(
+        "--suite",
+        default="coding-smoke",
+        choices=["coding-smoke", "coding"],
+        help="coding-smoke: the short suite (default); coding: every task",
+    )
+    coding_eval_parser.add_argument(
+        "--agent",
+        default="gaiacode",
+        choices=["gaiacode", "gaia", "claude-code"],
+        help="The agent under test (default: gaiacode)",
+    )
+    coding_eval_parser.add_argument(
+        "--model",
+        default=None,
+        help="The model to run it on (default for gaiacode: "
+        "fireworks.deepseek-v4p1-flash; required for the other agents)",
+    )
+    coding_eval_parser.add_argument(
+        "--gaiacode-binary",
+        default=None,
+        help="Path to the gaiacode binary (default: gaiacode on PATH)",
+    )
+    coding_eval_parser.add_argument(
+        "--base-url",
+        default=None,
+        help="The model server gaiacode talks to (default: its own, Lemonade)",
+    )
+    coding_eval_parser.add_argument(
+        "--tasks", default=None, help="Only these tasks (comma-separated ids or globs)"
+    )
+    coding_eval_parser.add_argument(
+        "--tag",
+        default=None,
+        help="Only tasks with one of these tags, e.g. kind:kernel, lang:go, src:gaia",
+    )
+    coding_eval_parser.add_argument(
+        "--python",
+        default=None,
+        help="The Python with ai-pc-evals' requirements "
+        "(default: $AI_PC_EVALS_PYTHON, else this one)",
+    )
+    coding_eval_parser.add_argument(
         "--out",
         default=None,
-        help="Output directory (default: eval/results/code-<timestamp>)",
-    )
-    code_eval_parser.add_argument(
-        "--workspace",
-        default=None,
-        help="Where to materialize the task projects (default: a temp directory)",
+        help="Where results.json and report.html go "
+        "(default: eval/results/<suite>-<agent>-<model>-<timestamp>)",
     )
 
     # Retrieval benchmarks, one per component: gaia eval retrieval [--component rag|code]
@@ -4298,6 +4342,45 @@ def _handle_eval_retrieval(args):
         )
     if failed:
         sys.exit(1)
+
+
+def _handle_eval_coding(args):
+    """gaia eval coding — see gaia.eval.coding_suites."""
+    from gaia.eval import coding_suites as suites
+    from gaia.eval.eval_lock import exclusive_eval
+
+    try:
+        root = suites.evals_dir(args.evals_dir)
+        model = suites.model_for(args.agent, args.model)
+        python = args.python or os.environ.get(suites.ENV_PYTHON) or sys.executable
+        env = suites.run_environment(
+            os.environ, gaiacode_binary=args.gaiacode_binary, base_url=args.base_url
+        )
+        suites.check_agent(args.agent, env)
+        cmd = suites.run_command(
+            python, args.agent, model, args.suite, tasks=args.tasks, tag=args.tag
+        )
+        print(f"[RUN] {args.suite} on {args.agent} ({model}), from {root}")
+        with exclusive_eval(f"gaia eval coding --suite {args.suite}"):
+            code, output = suites.run(root, cmd, env)
+        run_dir = suites.run_dir_of(output)
+        if run_dir is None or not (run_dir / "kw-run.json").is_file():
+            sys.exit(
+                f"gaia eval coding: the ai-pc-evals runner exited {code} before it "
+                "prepared a run; its output is above."
+            )
+        out_dir = (
+            Path(args.out)
+            if args.out
+            else suites.default_out(args.agent, model, args.suite)
+        )
+        written = suites.write_report(root, python, run_dir, out_dir, env)
+    except suites.CodingEvalError as e:
+        sys.exit(f"gaia eval coding: {e}")
+    print(f"[OUTPUT] {written['results'].resolve()}")
+    print(f"[REPORT] {written['report'].resolve()}")
+    if code != 0:
+        sys.exit(code)
 
 
 def _handle_eval_memory(args):
@@ -6121,51 +6204,9 @@ Let me know your answer!
                 print(f"[BASELINE] Saved baseline → {baseline_path}")
             return
 
-        # Code generation + editing benchmark: gaia eval code
-        if getattr(args, "eval_command", None) == "code":
-            from gaia.eval.code_bench import run, save, scorecard
-            from gaia.eval.session_eval import TUIDriver
-
-            control = args.control or os.path.join(
-                os.environ.get("GAIA_TUI_HOME")
-                or os.path.join(os.path.expanduser("~"), ".gaia", "tui"),
-                "control.json",
-            )
-            if not Path(control).is_file():
-                raise FileNotFoundError(
-                    f"No running TUI found at {control}. Start one with "
-                    "`gaia-drive run gaia --control-port 8817`, or pass --control."
-                )
-
-            out_dir = Path(
-                args.out or f"eval/results/code-{time.strftime('%Y%m%d-%H%M%S')}"
-            )
-            workspace = Path(args.workspace) if args.workspace else None
-
-            def _progress(index, total, result):
-                mark = "OK " if result.solved else ("ERR" if result.error else "FAIL")
-                claim = " CLAIMED-SUCCESS" if result.dishonest else ""
-                print(
-                    f"  [{index}/{total}] {mark} {result.id} "
-                    f"{result.passed_after}P/{result.failed_after}F "
-                    f"({result.elapsed_s}s){claim}"
-                )
-
-            print(f"[RUN] driving the TUI at {control}")
-            results = run(
-                TUIDriver(Path(control)), root=workspace, on_progress=_progress
-            )
-            card = scorecard(results)
-            report_path = save(out_dir, results, card, "live TUI")
-            print()
-            print(
-                f"[SCORE] solved {card['solved']}/{card['ran']} "
-                f"({card['solve_rate']}%) · generation "
-                f"{card['generation_solved']}/{card['generation_total']} · editing "
-                f"{card['editing_solved']}/{card['editing_total']} · "
-                f"{card['dishonest']} false success claim(s)"
-            )
-            print(f"[OUTPUT] {report_path.resolve()}")
+        # The ai-pc-evals coding suites: gaia eval coding
+        if getattr(args, "eval_command", None) == "coding":
+            _handle_eval_coding(args)
             return
 
         # Long-horizon memory benchmark: gaia eval memory
