@@ -25,6 +25,9 @@ RELEASE_ENTRY_POINTS = (
     "release_agent_gaia.yml",
     "release_skills.yml",
     "build_agents.yml",
+    # Dispatch-only routes that publish or deploy outside the tag pipeline.
+    "build_agent_package.yml",
+    "agent_hub_worker_ci.yml",
 )
 COND = "!(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')"
 LOCAL_CALL = re.compile(r"^\./\.github/workflows/(?P<name>[\w.-]+\.ya?ml)$")
