@@ -99,6 +99,7 @@ OPENABLE_SUFFIXES = frozenset(
         ".webp",
         ".bmp",
         ".wav",
+        ".mp3",
     }
 )
 
@@ -128,12 +129,16 @@ def search_hits(text: str) -> List[Dict[str, str]]:
 
 
 def _search_sources(data: Any) -> Optional[List[Any]]:
-    """A ``search_web`` result's hits, from its text or from the summary a
-    relayed turn carries instead; None when it is neither."""
+    """A ``search_web`` result's hits, from its text, from the summary a
+    relayed turn carries, or from ``gaiacpp``'s structured ``results`` list;
+    None when it is none of those."""
     if isinstance(data, str):
         return search_hits(data)
-    if isinstance(data, dict) and isinstance(data.get("sources"), list):
-        return data["sources"]
+    if isinstance(data, dict):
+        if isinstance(data.get("sources"), list):
+            return data["sources"]
+        if isinstance(data.get("results"), list):
+            return data["results"]
     return None
 
 
@@ -413,6 +418,22 @@ class TurnLedger:
                         "name": Path(path).name,
                         "path": path,
                         "detail": args.get("prompt"),
+                    }
+                    if path != kept and isinstance(kept, str):
+                        item["copy_of"] = kept
+                    out.append(item)
+            elif tool == "dictate_document" and isinstance(data, dict):
+                kept = data.get("audio_path")
+                path = data.get("file_path") or kept
+                if isinstance(path, str) and path:
+                    source = args.get("file_path")
+                    item = {
+                        "kind": "audio",
+                        "name": Path(path).name,
+                        "path": path,
+                        "detail": (
+                            Path(source).name if isinstance(source, str) else None
+                        ),
                     }
                     if path != kept and isinstance(kept, str):
                         item["copy_of"] = kept

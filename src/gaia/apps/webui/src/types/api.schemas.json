@@ -2096,6 +2096,31 @@
     "title": "FileUploadResponse",
     "type": "object"
   },
+  "FolderFailure": {
+    "description": "One file folder indexing couldn't add, with the error kind the UI translates.",
+    "properties": {
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Kind"
+      }
+    },
+    "required": [
+      "file"
+    ],
+    "title": "FolderFailure",
+    "type": "object"
+  },
   "FolderRequest": {
     "properties": {
       "path": {
@@ -2504,6 +2529,13 @@
         "default": 0,
         "title": "Failed",
         "type": "integer"
+      },
+      "failures": {
+        "items": {
+          "$ref": "#/components/schemas/FolderFailure"
+        },
+        "title": "Failures",
+        "type": "array"
       },
       "indexed": {
         "default": 0,
@@ -3566,6 +3598,19 @@
       "created_at"
     ],
     "title": "MessageResponse",
+    "type": "object"
+  },
+  "ModeUpdate": {
+    "properties": {
+      "chat": {
+        "title": "Chat",
+        "type": "string"
+      }
+    },
+    "required": [
+      "chat"
+    ],
+    "title": "ModeUpdate",
     "type": "object"
   },
   "ModelServerBackendRequest": {
@@ -4915,6 +4960,30 @@
       "after"
     ],
     "title": "SearchSnippet",
+    "type": "object"
+  },
+  "SelectModeRequest": {
+    "properties": {
+      "chat": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Chat"
+      },
+      "mode": {
+        "title": "Mode",
+        "type": "string"
+      }
+    },
+    "required": [
+      "mode"
+    ],
+    "title": "SelectModeRequest",
     "type": "object"
   },
   "SelectModelRequest": {
