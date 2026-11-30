@@ -1398,6 +1398,28 @@ TEST(ToolSchemaTest, EmptyRegistryProducesAnEmptyArray) {
     EXPECT_TRUE(schemas.empty());
 }
 
+TEST(ToolRegistryConfirm, AnAlwaysForAToolThatAsksEveryTimeCountsForThatCallOnly) {
+    ToolRegistry registry;
+    ToolInfo info;
+    info.name = "click";
+    info.description = "Click.";
+    info.policy = ToolPolicy::CONFIRM;
+    info.askEveryTime = true;
+    info.callback = [](const json&) -> json { return json{{"status", "success"}}; };
+    registry.registerTool(std::move(info));
+    auto store = std::make_shared<AllowedToolsStore>("");  // in memory
+    registry.setAllowedToolsStore(store);
+    int asked = 0;
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    EXPECT_EQ(registry.executeTool("click", json{{"ref", "g1e1"}}).value("status", ""), "success");
+    EXPECT_EQ(registry.executeTool("click", json{{"ref", "g1e1"}}).value("status", ""), "success");
+    EXPECT_EQ(asked, 2) << "nothing was remembered";
+    EXPECT_FALSE(store->isAlwaysAllowed("click"));
+}
+
 TEST(ToolSchemaTest, EveryListSaysWhatItHoldsSoAStrictChatTemplateAcceptsIt) {
     ToolRegistry registry;
     ToolParameter nested{"plan", ToolParamType::OBJECT, false, "A plan.",

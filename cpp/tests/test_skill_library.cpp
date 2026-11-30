@@ -299,6 +299,19 @@ TEST(SkillLibraryTest, ASkillWhoseToolsAreMissingIsLeftOutOfTheCatalogAndRefused
     EXPECT_EQ(byName["needs-python"]["missing_tools"], json::array({"run_python"}));
 }
 
+TEST(SkillLibraryTest, AnExcludedSkillIsNeitherListedNorLoadable) {
+    TempTree t;
+    t.raw("user", "browser-pane", skillNeeding("browser-pane", "read_file"));
+    t.raw("user", "runs-here", skillNeeding("runs-here", "read_file"));
+    SkillLibrary lib({t.root("user", "user")});
+    EXPECT_EQ(lib.skills().count("browser-pane"), 1u);
+    lib.setExcludedSkills({"browser-pane"});
+    lib.refresh();
+    EXPECT_EQ(lib.skills().count("browser-pane"), 0u);
+    EXPECT_EQ(lib.skills().count("runs-here"), 1u);
+    EXPECT_FALSE(lib.loadSkill("browser-pane"));
+}
+
 TEST(SkillLibraryTest, ASkillWhoseToolsThisPcWithholdsIsRefusedWithThePcsReason) {
     TempTree t;
     t.raw("user", "speaks", skillNeeding("speaks", "read_file,text_to_speech"));

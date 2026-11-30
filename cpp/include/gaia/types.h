@@ -309,6 +309,10 @@ struct ToolInfo {
     /// read-only shell command). Unset = every call asks.
     std::function<bool(const json& args)> needsConfirm;
 
+    /// True when no answer may stand for a later call: an "always" counts for this call only
+    /// and is never stored. Set it with no grantScope, so no prompt offers "always" at all.
+    bool askEveryTime = false;
+
     /// True when one result may take a quarter of the context window instead of the usual cap:
     /// for a tool whose result is already the short form of a lot of reading.
     bool wideResult = false;

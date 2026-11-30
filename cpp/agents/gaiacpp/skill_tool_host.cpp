@@ -180,7 +180,8 @@ json toolSetHostConfig(const std::string& command, const std::string& set,
         args.push_back(dir);
     }
     // Transcribing or analysing a long recording may take two hours on the Python agent too.
-    const int timeout = set == "audio" ? 7230 : set == "dictation" ? 3630 : kSkillToolCallSeconds;
+    // A sign-in waits up to five minutes for the user, as on the Python agent.
+    const int timeout = set == "audio" ? 7230 : set == "dictation" ? 3630 : set == "browser_use" ? 390 : kSkillToolCallSeconds;
     return {{"type", "stdio"}, {"command", command}, {"args", args}, {"timeout", timeout}};
 }
 
@@ -217,7 +218,7 @@ std::string toolSetOutputFolder(const std::string& set) {
     return "";
 }
 
-bool toolSetGoesOnline(const std::string& set) { return set == "browser" || set == "email"; }
+bool toolSetGoesOnline(const std::string& set) { return set == "browser" || set == "browser_use" || set == "email"; }
 
 bool toolSetWithheldWhenCompact(const std::string& set) { return set == "email" || set == "sd"; }
 

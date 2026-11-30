@@ -78,6 +78,7 @@ var toolPhrases = map[string]toolPhrase{
 	"request_user_input":   {Without: "Asking you a question"},
 	"sleep":                {Without: "Waiting"},
 	"set_reasoning_effort": {Without: "Setting reasoning effort"},
+	"use_live_browser":     {Without: "Starting the browser"},
 	"read_clipboard":       {Without: "Reading your clipboard"},
 	"write_clipboard":      {Without: "Copying to your clipboard"},
 	"notify_desktop":       {With: "Sending a notification: %s", Without: "Sending a notification", Arg: "title"},

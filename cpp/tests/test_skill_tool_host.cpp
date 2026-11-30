@@ -112,6 +112,11 @@ TEST(SkillToolHost, AHostedToolsResultIsHandedOnAsTheToolReturnedIt) {
     EXPECT_EQ(hostedToolResult("text"), json("text"));
 }
 
+TEST(SkillToolHost, TheLiveBrowserGoesOnlineAndWaitsForASignIn) {
+    EXPECT_TRUE(toolSetGoesOnline("browser_use"));
+    EXPECT_EQ(toolSetHostConfig("gaia", "browser_use", {})["timeout"], 390);
+}
+
 TEST(SkillToolHost, SpeechIsOffWhereGaiaHasNotProvenItsVoice) {
     EXPECT_EQ(speechUnprovenReason("win32"), "");
     EXPECT_EQ(speechUnprovenReason("linux"), "");

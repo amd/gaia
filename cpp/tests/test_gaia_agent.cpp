@@ -3887,6 +3887,137 @@ TEST(GaiaAgentTest, WithMemoryOffNothingLearnedIsReadOrKept) {
     EXPECT_FALSE(offered(sent, kLessonToolName));
 }
 
+// Stands in for `gaia skill tool-host --tool-set browser_use`: it serves browser_click and says a
+// click needs approval only when its ref is "danger". With `broken`, it can't answer the check.
+struct FakeBrowserHost {
+    Workdir dir;
+    std::string command;
+    explicit FakeBrowserHost(bool broken = false) {
+        const fs::path script = dir.path / "fakebrowser.sh";
+        const std::string check =
+            broken ? "echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"error\\\":{\\\"code\\\":-32000,\\\"message\\\":\\\"no browser\\\"}}\""
+                   : "case \"$line\" in *'\"ref\":\"danger\"'*) c=true;; *) c=false;; esac; "
+                     "echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"confirm\\\":$c}}\"";
+        std::ofstream(script)
+            << "#!/bin/sh\n"
+               "while IFS= read -r line; do\n"
+               "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n"
+               "  case \"$line\" in\n"
+               "    *'\"initialize\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"protocolVersion\\\":\\\"2024-11-05\\\",\\\"capabilities\\\":{\\\"tools\\\":{}},\\\"serverInfo\\\":{\\\"name\\\":\\\"fake\\\",\\\"version\\\":\\\"1\\\"}}}\";;\n"
+               "    *'\"tools/list\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"tools\\\":[{\\\"name\\\":\\\"browser_click\\\",\\\"description\\\":\\\"Click.\\\",\\\"inputSchema\\\":{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"ref\\\":{\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"ref\\\"]}}]}}\";;\n"
+               "    *'\"gaia/needs_confirmation\"'*) " << check << ";;\n"
+               "    *'\"tools/call\"'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"CLICKED\\\"}],\\\"isError\\\":false}}\";;\n"
+               "    *'\"gaia/'*) echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$id,\\\"result\\\":{}}\";;\n"
+               "  esac\n"
+               "done\n";
+        fs::permissions(script, fs::perms::owner_all);
+        command = script.u8string();
+    }
+};
+
+const char* const kBrowserClick = "mcp_gaia-browser_use_browser_click";
+
+GaiaAgent::Options browserOptions(const Workdir& w, const FakeBrowserHost& host) {
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.skillToolHost = true;
+    o.skillHostCommand = host.command;
+    o.skillToolSets = {{"browser_use", {"browser_click"}}};
+    return o;
+}
+
+TEST(GaiaAgentTest, TheLiveBrowserAsksOnlyWhereThePythonAgentsCheckSaysTo) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("web-check", "    tools_required:\n      - browser_click\n", "Click what the user names.");
+    FakeBrowserHost host;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall(kBrowserClick, {{"ref", "g1e2"}}));
+    mock.pushResponse(toolCall(kBrowserClick, {{"ref", "danger"}}));
+    mock.pushResponse(toolCall(kBrowserClick, {{"ref", "danger"}}));  // the very same call asks again
+    mock.pushResponse(answer("Done."));
+    GaiaAgent agent(cfgFor(mock), browserOptions(w, host));
+    std::vector<json> asked;
+    agent.setToolConfirmCallback([&](const std::string&, const json& args) {
+        asked.push_back(args);
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+
+    agent.processQuery("/web-check click search, then delete");
+
+    ASSERT_EQ(asked.size(), 2u) << "only flagged clicks ask, and an \"always\" stands for no later call";
+    EXPECT_EQ(asked[0], (json{{"ref", "danger"}}));
+    EXPECT_EQ(asked[1], (json{{"ref", "danger"}}));
+    const ToolInfo* click = agent.tools().findTool(kBrowserClick);
+    ASSERT_NE(click, nullptr);
+    EXPECT_EQ(click->policy, ToolPolicy::CONFIRM);
+    EXPECT_TRUE(click->askEveryTime);
+    EXPECT_FALSE(static_cast<bool>(click->grantScope)) << "so no prompt offers \"always\"";
+}
+
+TEST(GaiaAgentTest, TheLiveBrowserJoinsWhenARequestNeedsItAndNotWithTheWebOff) {
+    Workdir w;
+    FakeBrowserHost host;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("use_live_browser", json::object()));
+    mock.pushResponse(toolCall(kBrowserClick, {{"ref", "g1e2"}}));
+    mock.pushResponse(answer("Done."));
+    GaiaAgent::Options o = browserOptions(w, host);
+    o.skills = false;  // no skill is needed for the browser
+    GaiaAgent agent(cfgFor(mock), o);
+
+    agent.processQuery("click search on the page");
+
+    const auto bodies = mock.receivedBodies();
+    EXPECT_TRUE(offered(bodies.at(0), "use_live_browser"));
+    EXPECT_FALSE(offered(bodies.at(0), kBrowserClick)) << "no browser until a request needs one";
+    EXPECT_TRUE(offered(bodies.at(1), kBrowserClick));
+    EXPECT_FALSE(offered(bodies.at(1), "use_live_browser")) << "started once";
+    EXPECT_NE(bodies.at(2).find("CLICKED"), std::string::npos) << "an ordinary click needs no approval";
+
+    Workdir w2;
+    bench::MockLlmServer offline;
+    offline.pushResponse(answer("No browser."));
+    GaiaAgent::Options off = browserOptions(w2, host);
+    off.skills = false;
+    off.webOff = true;
+    GaiaAgent noWeb(cfgFor(offline), off);
+    noWeb.processQuery("click search on the page");
+    EXPECT_FALSE(offered(offline.receivedBodies().at(0), "use_live_browser"));
+
+    // Disallowing the browser's tools by name leaves out the tool that would bring them.
+    Workdir w3;
+    bench::MockLlmServer blocked;
+    blocked.pushResponse(answer("No browser."));
+    GaiaAgent::Options b = browserOptions(w3, host);
+    b.skills = false;
+    GaiaAgent noBrowser(cfgFor(blocked), b);
+    noBrowser.setDisallowedTools({"mcp_gaia-browser_use_*"});
+    noBrowser.processQuery("click search on the page");
+    EXPECT_FALSE(offered(blocked.receivedBodies().at(0), "use_live_browser"));
+}
+
+TEST(GaiaAgentTest, TheLiveBrowserAsksWhenItsCheckCannotAnswer) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("web-check", "    tools_required:\n      - browser_click\n", "Click what the user names.");
+    FakeBrowserHost host(/*broken=*/true);
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall(kBrowserClick, {{"ref", "g1e2"}}));
+    mock.pushResponse(answer("Done."));
+    GaiaAgent agent(cfgFor(mock), browserOptions(w, host));
+    int asked = 0;
+    agent.setToolConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+
+    agent.processQuery("/web-check click search");
+
+    EXPECT_EQ(asked, 1) << "a gate that can't be checked stays shut";
+    EXPECT_NE(mock.receivedBodies().at(1).find("denied"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, WithNoToolHostSuchASkillStaysUnavailable) {
     Workdir w;
     SkillHome skills;

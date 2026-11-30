@@ -157,6 +157,7 @@ void SkillLibrary::refresh() {
         for (const auto& dir : dirs) {
             try {
                 Skill s = parseSkillMetadata(dir.string(), root.label, root.readOnly);
+                if (excluded_.count(s.name)) continue;
                 auto it = skills_.find(s.name);
                 if (it != skills_.end()) {
                     shadowed_.push_back(s.name + " (" + root.label + ") shadowed by " + it->second.root);

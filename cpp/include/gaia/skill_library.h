@@ -111,6 +111,10 @@ public:
     /// skill as authored, the hook returns the body with those applied. Unset, the authored body runs.
     void setBodyOverlay(std::function<std::string(const Skill&)> overlay) { bodyOverlay_ = std::move(overlay); }
 
+    /// Skills this host never offers, whatever is installed (one that only works beside the
+    /// GAIA desktop window, in a host that has none). Applies from the next refresh().
+    void setExcludedSkills(std::set<std::string> names) { excluded_ = std::move(names); }
+
     /// Tools this PC withholds whatever the agent, each with the reason the user is told.
     void setWithheldTools(std::map<std::string, std::string> reasons) { withheldTools_ = std::move(reasons); }
 
@@ -184,6 +188,7 @@ private:
     std::function<bool()> skillToolHost_;
     std::function<std::string(const std::string&)> servedTool_;
     std::map<std::string, std::string> withheldTools_;
+    std::set<std::string> excluded_;
     std::function<std::string(const Skill&)> bodyOverlay_;
     std::string bodyToRun(const Skill& skill) const { return bodyOverlay_ ? bodyOverlay_(skill) : skill.body; }
     std::string ownName(const std::string& required) const;

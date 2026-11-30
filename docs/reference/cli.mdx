@@ -3185,7 +3185,7 @@ Skills are discovered from these roots, highest precedence first:
     | Option | Description |
     |--------|-------------|
     | `--skill-dir` | The skill's folder, the one that holds `SKILL.md` |
-    | `--tool-set` | Serve one of GAIA's own Python tool sets instead of a skill's tools: `email`, `browser`, `audio`, `audio_generation`, `dictation`, `sd` or `skill_learning`. A set this PC doesn't offer (speech on macOS) is refused with the reason and left out of `--list-tool-sets` |
+    | `--tool-set` | Serve one of GAIA's own Python tool sets instead of a skill's tools: `email`, `browser`, `browser_use`, `audio`, `audio_generation`, `dictation`, `sd` or `skill_learning`. A set that registers nothing here (the live browser without Playwright) is left out of `--list-tool-sets`. A set this PC doesn't offer (speech on macOS) is refused with the reason and left out of `--list-tool-sets` |
     | `--list-tool-sets` | Print the tool sets this GAIA serves and the tools each brings, as JSON, and exit |
     | `--allow-dir` | A folder the skill's tools may read and write. Repeatable; with none, they may use no folder |
     | `--private` | The chat is private or has memory off: a tool saves no preferences |

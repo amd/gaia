@@ -379,6 +379,7 @@ private:
     std::string learnedBody(const Skill& skill);
     json skillsInUseForLearning() const;
     bool learningFailed_ = false;
+    bool browserFailed_ = false;
     std::vector<std::string> disallowedTools_;
     void dropDisallowedArrivals();
     std::set<std::string> learnedBodyWarned_;  // skills whose overlay failure was reported
@@ -389,6 +390,7 @@ private:
     std::atomic<bool> pendingOutsideContent_{false};
     const std::map<std::string, std::vector<std::string>>& toolSets() const;
     std::string startToolSets(const Skill& skill);
+    std::string startToolSet(const std::string& set);
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;
 

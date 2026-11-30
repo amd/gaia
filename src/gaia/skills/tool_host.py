@@ -29,6 +29,10 @@ import sys
 from pathlib import Path
 from typing import IO, Any, Dict, List, Optional
 
+from gaia.logger import get_logger
+
+logger = get_logger(__name__)
+
 PROTOCOL_VERSION = "2024-11-05"
 
 #: Printed by ``--probe``: a caller checks this before offering skills that need it.
@@ -174,6 +178,37 @@ def _effective_body(agent: Any, params: Dict[str, Any]) -> Dict[str, Any]:
     agent.overlaid_skills.pop(name, None)
     resolved = effective_skill_body(agent, SimpleNamespace(name=name, body=body))
     return {"body": resolved, "applied": agent.overlaid_skills.get(name, [])}
+
+
+def needs_confirmation(agent: Any, name: str, arguments: Dict[str, Any]) -> bool:
+    """Whether the user must approve this call first, by the tool set's own hooks.
+
+    The same hooks the Python agent consults (``CONFIRMATION_HOOKS``: a browser
+    click on a signed-in site, a sign-in). A hook that fails says yes: a gate
+    that opens when it is confused is not a gate.
+    """
+    from gaia.agents.base.agent import Agent
+
+    for hook in Agent.confirmation_hooks.__func__(type(agent)):
+        check = getattr(agent, hook, None)
+        if not callable(check):
+            continue
+        try:
+            if check(name, arguments):
+                return True
+        except Exception as exc:  # noqa: BLE001 - the call is asked about instead
+            logger.warning(
+                "%s could not judge %s (%s); the user is asked first", hook, name, exc
+            )
+            return True
+    return False
+
+
+def close(host: Any) -> None:
+    """Release what a tool set holds open, such as a browser."""
+    cleanup = getattr(getattr(host, "agent", None), "cleanup_browser_use", None)
+    if callable(cleanup):
+        cleanup()
 
 
 def online_refusal(agent: Any, arguments: Dict[str, Any]) -> Optional[str]:
@@ -339,13 +374,15 @@ TOOL_SETS: Dict[str, tuple] = {
     "audio": ("register_audio_tools", None),
     "audio_generation": ("init_audio_generation", None),
     "browser": ("register_browser_tools", _web_client),
+    # Registers nothing where Playwright is not installed, so it is then not listed.
+    "browser_use": ("register_browser_use_tools", None),
     "dictation": ("register_dictation_tools", None),
     "email": ("register_email_tools", None),
     "sd": ("init_sd", None),
     "skill_learning": ("register_skill_learning_tools", None),
 }
 #: Sets whose every tool goes online: not served at all with the web off.
-ONLINE_TOOL_SETS = frozenset({"browser", "email"})
+ONLINE_TOOL_SETS = frozenset({"browser", "browser_use", "email"})
 
 
 class ToolSetHost:
@@ -473,7 +510,9 @@ def tool_sets() -> Dict[str, List[str]]:
     found: Dict[str, List[str]] = {}
     for name in sorted(TOOL_SETS):
         try:
-            found[name] = sorted(ToolSetHost(name, []).tools)
+            tools = sorted(ToolSetHost(name, []).tools)
+            if tools:  # a set that registers nothing here is not offered
+                found[name] = tools
         except (
             Exception
         ) as exc:  # noqa: BLE001 - one unusable set must not hide the rest
@@ -543,6 +582,21 @@ def handle(host: Any, message: Dict[str, Any]) -> Optional[dict]:
                 },
             )
         return _reply(request_id, _effective_body(host.agent, params))
+    if method == "gaia/needs_confirmation":
+        name, arguments = params.get("name"), params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(name, str) or not isinstance(arguments, dict):
+            return _reply(
+                request_id,
+                error={
+                    "code": -32602,
+                    "message": "gaia/needs_confirmation needs a tool name and an object of arguments.",
+                },
+            )
+        return _reply(
+            request_id, {"confirm": needs_confirmation(host.agent, name, arguments)}
+        )
     if method == "tools/list":
         return _reply(request_id, {"tools": host.listing()})
     if method == "tools/call":
@@ -605,7 +659,10 @@ def main(
         assert skill_dir is not None
         host = ToolHost(skill_dir, allowed_dirs, private, offline, model)
     stdin = open(sys.stdin.fileno(), "r", encoding="utf-8", closefd=False)
-    serve(host, stdin, protocol)
+    try:
+        serve(host, stdin, protocol)
+    finally:
+        close(host)
     return 0
 
 

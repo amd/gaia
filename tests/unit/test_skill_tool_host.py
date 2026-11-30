@@ -322,12 +322,16 @@ def test_the_command_keeps_a_tools_print_off_the_protocol(skill_dir, tmp_path):
 # --- the Python agent's own tool sets --------------------------------------
 
 
-def test_every_tool_set_builds_and_leaves_the_registry_as_it_was(tmp_path):
+def test_every_tool_set_builds_and_leaves_the_registry_as_it_was(tmp_path, monkeypatch):
     from gaia.skills.tool_host import TOOL_SETS, ToolSetHost, tool_sets
 
+    # Where every set can be built: speech is offered and the live browser installed.
+    monkeypatch.setattr("gaia.config._current_platform", lambda: "linux")
+    monkeypatch.setattr("gaia.browser.driver.installed", lambda: True)
     before = dict(_TOOL_REGISTRY)
     listed = tool_sets()
     assert set(listed) == set(TOOL_SETS)
+    assert "browser_click" in listed["browser_use"]
     assert "list_inbox" in listed["email"]
     assert {"search_web", "download_file"} <= set(listed["browser"])
     assert "transcribe_media" in listed["audio"]
@@ -597,3 +601,105 @@ def test_the_learning_requests_are_the_learning_hosts_alone(tmp_path):
     audio = ToolSetHost("audio", [str(tmp_path)])
     reply = _ask(audio, "gaia/effective_body", {"name": "briefs", "body": _BRIEF})
     assert reply["error"]["code"] == -32601
+
+
+class _GatedAgent:
+    """A tool set's agent whose hooks say which calls need the user first."""
+
+    CONFIRMATION_HOOKS = ("first_check", "second_check")
+
+    def __init__(self, broken=False):
+        self.broken = broken
+        self.closed = False
+
+    def first_check(self, name, arguments):
+        return False
+
+    def second_check(self, name, arguments):
+        if self.broken:
+            raise RuntimeError("the browser went away")
+        return arguments.get("ref") == "delete"
+
+    def cleanup_browser_use(self):
+        self.closed = True
+
+
+class _GatedHost:
+    def __init__(self, agent):
+        self.agent = agent
+
+
+def test_a_call_needs_approval_when_any_of_the_sets_own_checks_says_so():
+    host = _GatedHost(_GatedAgent())
+    asks = lambda args: _ask(  # noqa: E731
+        host, "gaia/needs_confirmation", {"name": "browser_click", "arguments": args}
+    )["result"]
+    assert asks({"ref": "delete"}) == {"confirm": True}
+    assert asks({"ref": "search"}) == {"confirm": False}
+    malformed = _ask(host, "gaia/needs_confirmation", {"name": 3})
+    assert malformed["error"]["code"] == -32602
+
+
+def test_a_check_that_fails_asks_the_user():
+    """A gate that opens when it is confused is not a gate."""
+    host = _GatedHost(_GatedAgent(broken=True))
+    reply = _ask(
+        host,
+        "gaia/needs_confirmation",
+        {"name": "browser_click", "arguments": {"ref": "search"}},
+    )
+    assert reply["result"] == {"confirm": True}
+
+
+def test_a_set_with_no_checks_never_asks_and_closing_releases_the_browser():
+    from gaia.skills.tool_host import close, needs_confirmation
+
+    assert needs_confirmation(object(), "anything", {}) is False
+    agent = _GatedAgent()
+    close(_GatedHost(agent))
+    assert agent.closed
+    close(_GatedHost(object()))  # nothing to release
+
+
+def test_a_set_that_registers_nothing_here_is_not_listed(monkeypatch):
+    """Without Playwright the live browser registers no tool, so it is not offered."""
+    from gaia.browser import driver
+    from gaia.skills.tool_host import tool_sets
+
+    monkeypatch.setattr(driver, "installed", lambda: False)
+    assert "browser_use" not in tool_sets()
+
+
+def test_the_real_browser_check_asks_where_the_python_agent_does(monkeypatch, tmp_path):
+    """Through the host: signing in and a click on "Delete account" ask, a search doesn't."""
+    monkeypatch.setattr("gaia.browser.driver.installed", lambda: True)
+    from gaia.skills.tool_host import ToolSetHost
+
+    host = ToolSetHost("browser_use", [str(tmp_path)])
+    asks = lambda name, args: _ask(  # noqa: E731
+        host, "gaia/needs_confirmation", {"name": name, "arguments": args}
+    )["result"]["confirm"]
+    # What the last snapshot showed, as the open and snapshot tools record it.
+    host.agent._browser_last_elements = {"g1e2": "Search", "g1e3": "Delete account"}
+    assert asks("browser_login", {"url": "https://example.com/login"}) is True
+    assert asks("browser_click", {"ref": "g1e3"}) is True
+    assert asks("browser_click", {"ref": "g1e2"}) is False
+    assert asks("browser_snapshot", {}) is False
+
+
+def test_hooks_from_every_parent_class_are_asked(monkeypatch):
+    class Base:
+        CONFIRMATION_HOOKS = ("base_check",)
+
+        def base_check(self, name, arguments):
+            return name == "from_base"
+
+    class Child(Base):
+        CONFIRMATION_HOOKS = ("child_check",)
+
+        def child_check(self, name, arguments):
+            return False
+
+    from gaia.skills.tool_host import needs_confirmation
+
+    assert needs_confirmation(Child(), "from_base", {}) is True

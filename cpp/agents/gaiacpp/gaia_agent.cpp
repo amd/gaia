@@ -322,6 +322,10 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
+        // Its tools drive the browser pane beside a GAIA desktop chat, which only the Python agent
+        // is attached to; the Python agent hides it too in a chat with no pane.
+        skills_->setExcludedSkills({"browser-pane"});
+        skills_->refresh();
         // Asked each time, so a tool withheld for this turn hides the skills that need it.
         for (ToolInfo& tool : skillCardTools()) {
             tool.enabled = false;  // offered once its skill is loaded
@@ -584,6 +588,35 @@ void GaiaAgent::registerTools() {
                                               [this] { return this->config().modelId; });
         effort.enabled = false;
         toolRegistry().registerTool(std::move(effort));
+    }
+    {
+        // The live browser carries a real Chromium, so its tools join only when a request needs
+        // them, as the Python agent pulls in its browser bundle.
+        ToolInfo browser;
+        browser.name = "use_live_browser";
+        browser.description =
+            "Start a real browser for the rest of this chat: open pages that need JavaScript, click and type, "
+            "and sign in to sites. Call it only when reading a page with web_fetch is not enough.";
+        browser.policy = ToolPolicy::ALLOW;
+        browser.enabled = false;
+        browser.callback = [this](const json&) -> json {
+            if (const std::string why = startToolSet("browser_use"); !why.empty()) {
+                browserFailed_ = true;  // not offered again this chat
+                toolRegistry().setEnabled("use_live_browser", false);
+                return json{{"status", "error"}, {"error", why + " Tell the user the live browser is unavailable."}};
+            }
+            json arrived = json::array();
+            const std::string prefix = "mcp_" + toolSetServer("browser_use") + "_";
+            for (const auto& [name, info] : toolRegistry().allTools()) {
+                if (name.rfind(prefix, 0) == 0 && info.enabled) arrived.push_back(name);
+            }
+            toolRegistry().setEnabled("use_live_browser", false);
+            return json{{"status", "success"},
+                        {"tools_registered", arrived},
+                        {"note", "The browser tools are in your tool list now: call them directly. Signing in, an "
+                                 "action that can't be undone and acting on a signed-in site ask the user first."}};
+        };
+        toolRegistry().registerTool(std::move(browser));
     }
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
@@ -1213,49 +1246,80 @@ std::string GaiaAgent::servedToolName(const std::map<std::string, std::vector<st
 
 // Starts the tool sets that serve the tools `skill` requires and this agent lacks. Returns why
 // one could not start, or "".
+// Starts one served tool set and offers its tools. Returns why it could not start, or "".
+std::string GaiaAgent::startToolSet(const std::string& set) {
+    if (toolSetHosts_.count(set)) return "";
+    const auto& sets = toolSets();
+    if (!sets.count(set)) return "GAIA serves no " + set + " tools here.";
+    const std::string command = skillHostCommand();
+    const json config =
+        toolSetHostConfig(command, set, foldersInUse(), memoryOff() || memoryPrivate(), options_.webOff,
+                          this->config().modelId);
+    if (!connectMcpServer(toolSetServer(set), config)) {
+        return "GAIA's " + set + " tools could not be started with " + command + " skill tool-host. Run `" +
+               command + " skill tool-host --tool-set " + set + "` in a terminal to see why.";
+    }
+    toolSetHosts_.insert(set);
+    // A set saves what it makes into a folder of GAIA's own; the agent has to read it back
+    // (to summarise a transcript, to look at an image), as the Python agent reads its own.
+    const std::string made = toolSetOutputFolder(set);
+    if (workspace_ && !made.empty() && !gaiaHome().empty()) {
+        std::error_code failed;
+        const fs::path folder = fs::u8path(gaiaHome()) / fs::u8path(made);
+        fs::create_directories(folder, failed);
+        if (!failed) workspace_->addRoot(folder.u8string());
+    }
+    for (const auto& brought : sets.at(set)) {
+        const std::string registered = toolSetToolName(set, brought);
+        if (!toolRegistry().hasTool(registered)) continue;
+        ToolInfo info = toolRegistry().allTools().at(registered);
+        toolRegistry().removeTool(registered);
+        // A tool this agent has itself is not offered twice (the set's fetch_page beside web_fetch).
+        const auto alias = skillToolAliases().find(brought);
+        if (toolRegistry().hasTool(alias == skillToolAliases().end() ? brought : alias->second)) continue;
+        if (set == "browser_use") {
+            // The live browser asks only where the Python agent does (signing in, an action that
+            // can't be undone, a signed-in site), by asking that agent's own check. No answer stands
+            // for a later call, as on the Python agent: element refs restart with every new browser.
+            const std::string server = toolSetServer(set);
+            info.needsConfirm = [this, server, brought](const json& args) {
+                MCPClient* client = mcpClient(server);
+                if (!client) return true;
+                try {
+                    const json answer =
+                        client->extensionRequest("gaia/needs_confirmation", {{"name", brought}, {"arguments", args}});
+                    return !answer.is_object() || answer.value("confirm", true);
+                } catch (const std::exception& e) {
+                    console().printWarning("GAIA could not check whether " + brought + " needs your approval (" +
+                                           e.what() + "), so it asks.");
+                    return true;
+                }
+            };
+            info.askEveryTime = true;
+        } else {
+            // One approval may cover a tool for the rest of the chat.
+            info.grantScope = [](const json&) { return std::string("tool"); };
+        }
+        info.callback = [inner = std::move(info.callback)](const json& args) { return hostedToolResult(inner(args)); };
+        toolRegistry().registerTool(std::move(info));
+    }
+    dropDisallowedArrivals();
+    return "";
+}
+
 std::string GaiaAgent::startToolSets(const Skill& skill) {
     const std::vector<std::string> served = skills_->servedTools(skill);
     if (served.empty()) return "";
-    const std::string command = skillHostCommand();
     const auto& sets = toolSets();
     for (const auto& tool : served) {
         std::string set;
         for (const auto& [name, tools] : sets) {
             if (std::find(tools.begin(), tools.end(), tool) != tools.end()) set = name;
         }
-        if (set.empty() || toolSetHosts_.count(set)) continue;
-        const json config =
-            toolSetHostConfig(command, set, foldersInUse(), memoryOff() || memoryPrivate(), options_.webOff,
-                              this->config().modelId);
-        if (!connectMcpServer(toolSetServer(set), config)) {
-            return "the '" + skill.name + "' skill needs " + tool + ", and GAIA's " + set + " tools could not be "
-                   "started with " + command + " skill tool-host. Run `" + command + " skill tool-host --tool-set " +
-                   set + "` in a terminal to see why.";
+        if (set.empty()) continue;
+        if (const std::string why = startToolSet(set); !why.empty()) {
+            return "the '" + skill.name + "' skill needs " + tool + ", and " + why;
         }
-        toolSetHosts_.insert(set);
-        // A set saves what it makes into a folder of GAIA's own; the agent has to read it back
-        // (to summarise a transcript, to look at an image), as the Python agent reads its own.
-        const std::string made = toolSetOutputFolder(set);
-        if (workspace_ && !made.empty() && !gaiaHome().empty()) {
-            std::error_code failed;
-            const fs::path folder = fs::u8path(gaiaHome()) / fs::u8path(made);
-            fs::create_directories(folder, failed);
-            if (!failed) workspace_->addRoot(folder.u8string());
-        }
-        for (const auto& brought : sets.at(set)) {
-            const std::string registered = toolSetToolName(set, brought);
-            if (!toolRegistry().hasTool(registered)) continue;
-            ToolInfo info = toolRegistry().allTools().at(registered);
-            toolRegistry().removeTool(registered);
-            // A tool this agent has itself is not offered twice (the set's fetch_page beside web_fetch).
-            const auto alias = skillToolAliases().find(brought);
-            if (toolRegistry().hasTool(alias == skillToolAliases().end() ? brought : alias->second)) continue;
-            // One approval may cover a tool for the rest of the chat.
-            info.grantScope = [](const json&) { return std::string("tool"); };
-            info.callback = [inner = std::move(info.callback)](const json& args) { return hostedToolResult(inner(args)); };
-            toolRegistry().registerTool(std::move(info));
-        }
-        dropDisallowedArrivals();
     }
     return "";
 }
@@ -1632,6 +1696,16 @@ void GaiaAgent::onTurnStart() {
     if (const bool graded = knownReasoningEffort(config().modelId).has_value();
         toolRegistry().hasTool("set_reasoning_effort") && toolRegistry().isEnabled("set_reasoning_effort") != graded) {
         toolRegistry().setEnabled("set_reasoning_effort", graded);
+    }
+    if (toolRegistry().hasTool("use_live_browser")) {
+        const bool offline = options_.webOff || (options_.internetOff && options_.internetOff->load());
+        bool disallowed = false;
+        for (const auto& pattern : disallowedTools_) {
+            disallowed = disallowed || globMatch(pattern, toolSetToolName("browser_use", "browser_open"));
+        }
+        const bool on = !offline && !disallowed && !browserFailed_ && !toolSetHosts_.count("browser_use") &&
+                        toolSets().count("browser_use") > 0;
+        if (toolRegistry().isEnabled("use_live_browser") != on) toolRegistry().setEnabled("use_live_browser", on);
     }
     // The lesson tool is offered while a skill is in use and memory may be written.
     if (const std::string lesson = toolSetToolName(kLearningSet, kLessonTool); toolRegistry().hasTool(lesson)) {

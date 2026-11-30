@@ -57,6 +57,7 @@
     "search_skill_hub",
     "sleep",
     "set_reasoning_effort",
+    "use_live_browser",
     "summarize_document",
     "take_screenshot",
     "transcribe_audio",
