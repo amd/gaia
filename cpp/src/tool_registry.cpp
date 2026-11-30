@@ -11,6 +11,26 @@
 
 namespace gaia {
 
+namespace {
+
+// Plain action wording for model-facing denial payloads so internal snake_case
+// tool IDs (e.g. bash_execute) are not echoed back to the user.
+std::string deniedActionLabel(const std::string& tool) {
+    if (tool == "bash_execute") return "Running that shell command";
+    if (tool == "file_write") return "Writing that file";
+    if (tool == "file_edit") return "Editing that file";
+    if (tool == "web_fetch") return "Reading that web page";
+    if (tool == "web_search") return "Searching the web";
+    if (tool == "take_screenshot") return "Taking a screenshot";
+    if (tool == "generate_image") return "Generating an image";
+    if (tool == "create_automation") return "Creating that automation";
+    if (tool == "edit_automation") return "Editing that automation";
+    if (tool == "remove_automation") return "Removing that automation";
+    return "This action";
+}
+
+}  // namespace
+
 std::string grantKeyOf(const ToolInfo& tool, const json& args) {
     if (!tool.allowAlways || !tool.grantScope) return "";
     const std::string scope = tool.grantScope(args);
@@ -292,7 +312,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
             } else if (decision == ToolConfirmResult::DENY) {
                 noteDeclined(resolvedName, effectiveArgs);
                 return json{{"status", "denied"},
-                            {"error", "Tool '" + resolvedName + "' execution denied by user"},
+                            {"error", deniedActionLabel(resolvedName) + " was denied by user."},
                             {"hint", declinedHint()}};
             } else if (decision == ToolConfirmResult::UNATTENDED) {
                 // Nobody said no, so other routes stay open and nothing is remembered.
@@ -588,7 +608,8 @@ const char* ToolRegistry::declinedHint() {
            "file through another tool is the same call. Carry on with the task by a "
            "different, legitimate means (another tool, a loaded skill's tool, reading "
            "the files directly), and say in your answer what you could not do. If "
-           "nothing else can do the job, tell the user what you need and why.";
+           "nothing else can do the job, tell the user what you need and why. "
+           "Describe the declined action in plain words without naming internal tool IDs.";
 }
 
 void ToolRegistry::beginTurn(const std::string& userMessage) {
