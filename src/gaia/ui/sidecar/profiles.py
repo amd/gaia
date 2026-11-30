@@ -16,6 +16,8 @@ scopes). This is presentation — what the Agent UI shows while relaying one.
 
 from __future__ import annotations
 
+import ast
+import re
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Dict, FrozenSet, Mapping, Optional, Tuple
@@ -31,6 +33,41 @@ from gaia.daemon.sidecars.errors import (
     KIND_SERVICE_OUTDATED,
     KIND_SERVICE_UNREACHABLE,
 )
+from gaia.llm.failure_record import RECORD_ID_RE, record_note
+
+#: The last output the agent left before it died: the log tail a daemon start
+#: failure ends with, or the quoted output of ``gaiacpp --version``.
+_LOG_TAIL_RE = re.compile(r"(?:Last log output|Sidecar log):\s*(?P<tail>.*)\Z", re.S)
+_VERSION_OUTPUT_RE = re.compile(
+    r"\(exit -?\d+\): (?P<quoted>'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")"
+)
+_RECORD_NOTE_RE = re.compile(r"\n?A problem report for this was saved[^\n]*")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_CAUSE_MAX_CHARS = 200
+
+
+def start_failure_cause(detail: str) -> str:
+    """The agent's own last line from a start failure's *detail*, or ``""``.
+
+    The daemon's text names its internals; only what the agent itself printed
+    is safe and useful to show.
+    """
+    text = _RECORD_NOTE_RE.sub("", detail)
+    tail = _LOG_TAIL_RE.search(text)
+    if tail:
+        output = tail.group("tail")
+    else:
+        quoted = _VERSION_OUTPUT_RE.search(text)
+        if not quoted:
+            return ""
+        try:
+            output = ast.literal_eval(quoted.group("quoted"))
+        except (ValueError, SyntaxError):
+            return ""
+    lines = [_ANSI_RE.sub("", line).strip() for line in output.splitlines()]
+    last = next((line for line in reversed(lines) if line), "")
+    return last[:_CAUSE_MAX_CHARS]
+
 
 #: The saved agent program is one this version can't run; retrying won't help.
 HARNESS_UNAVAILABLE_MESSAGE = (
@@ -209,12 +246,13 @@ class RelayProfile:
         """:attr:`stream_ended_message`, plus the agent's log folder once it exists."""
         return self._with_log_folder(self.stream_ended_message)
 
-    def start_failed_text(self, kind: str = "") -> str:
+    def start_failed_text(self, kind: str = "", detail: str = "") -> str:
         """What to tell the user when the agent can't start, for failure *kind*.
 
         *kind* is a :attr:`SidecarError.kind`. A crash, or a kind with no
-        specific next step, gets :attr:`start_failed_message` and the agent's
-        log folder.
+        specific next step, gets :attr:`start_failed_message`, the last line
+        the agent printed (from *detail*, the daemon's text), the agent's log
+        folder and the saved problem report's name.
         """
         if kind == KIND_OUT_OF_DATE:
             return self.version_upgrade_message
@@ -222,18 +260,28 @@ class RelayProfile:
             return HARNESS_UNAVAILABLE_MESSAGE
         message = _SERVICE_START_FAILED_MESSAGES.get(kind)
         if message is None:
-            return self._with_log_folder(self.start_failed_message)
+            return self._start_failed_with_detail(detail)
         log_path = daemon_paths.log_path()
         if not log_path.is_file():
             return message
         return f"{message} The details are in this log: {log_path}"
 
-    def _with_log_folder(self, message: str) -> str:
+    def _start_failed_with_detail(self, detail: str) -> str:
+        message = self.start_failed_message
+        cause = start_failure_cause(detail)
+        if cause:
+            message = f'{message} The agent said: "{cause}".'
+        # An agent that never ran has no log folder yet, but the button needs its name.
+        text = self._with_log_folder(message, always=bool(detail))
+        record = RECORD_ID_RE.search(detail)
+        return f"{text}\n\n{record_note(record.group())}" if record else text
+
+    def _with_log_folder(self, message: str, always: bool = False) -> str:
         # Resolved per call so it names the real folder under the current GAIA home.
         if not self.agent_id:
             return message
         log_dir = gaia_agents_dir() / self.agent_id / "logs"
-        if not log_dir.is_dir():
+        if not always and not log_dir.is_dir():
             return message
         return f"{message} The details are in this log folder: {log_dir}"
 
