@@ -354,8 +354,8 @@ jobs:
         run: |
           # pipefail: the default `bash -e` would report tee's status, not claude's.
           set -o pipefail
-          # claude-code pinned — bump deliberately. Direct CLI = no GitHub auth / no github token.
-          npm install -g @anthropic-ai/claude-code@2.1.282
+          # Same pin as .github/actions/install-claude-cli (a local action is unsafe here). Direct CLI = no GitHub auth / no github token.
+          npm install -g @anthropic-ai/claude-code@2.1.322
           # One token per step: the agent runs Bash, so the other account's token is
           # never in this environment. The tail decides whether to retry on it.
           printf '%s' "$EVIDENCE_PROMPT" > "$RUNNER_TEMP/evidence-prompt.txt"
