@@ -238,7 +238,9 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
                              "grep -r KEY . | cat -n", "grep -rZ KEY . | cat -v", "grep -rZ KEY . | tail -zn1",
                              "grep -r KEY . | tail -1b", "grep -r KEY . | grep -nT KEY",
                              "grep -r KEY . | grep -H --label=x KEY", "grep -r --color=always KEY . | cat -A",
-                             "grep -r KEY . | grep --color=always KEY", "grep -r KEY . | head -c 40"}) {
+                             "grep -r KEY . | grep --color=always KEY", "grep -r KEY . | head -c 40",
+                             "grep -r KEY . | tail +4c", "grep -r KEY . | tail +2b", "grep -r KEY . | tail +4cf",
+                             "grep -r KEY . | head -5 | tail +4c -"}) {
         EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
     }
     for (const char* ok : {"grep -rn KEY . | head -20", "grep -rn KEY . | tail -n 5", "grep -r KEY . | grep -v x",
@@ -246,7 +248,8 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
                            "cat notes.txt | grep -o x", "grep -ro KEY .", "grep -r KEY . | cat",
                            "grep -r KEY . | grep -in key", "grep -r KEY . | tail -3", "grep -r KEY . | head -n 5",
                            "grep -r KEY . | head --lines=5", "grep -r KEY . | grep -e KEY -m 2",
-                           "grep -r KEY . | grep -c KEY", "grep -r KEY . | tail -n +2", "grep -rn KEY src | cat -n"}) {
+                           "grep -r KEY . | grep -c KEY", "grep -r KEY . | tail -n +2", "grep -rn KEY src | cat -n",
+                           "grep -r KEY . | tail +4", "grep -r KEY . | head --lines 5", "grep -r KEY . | tail -q -n 3"}) {
         EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
     }
     // cd with nothing but an option goes home.

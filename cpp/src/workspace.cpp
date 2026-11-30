@@ -899,6 +899,8 @@ bool keepsLinesWhole(const std::vector<std::string>& words) {
                                             "--line-number"};
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
+        // tail's old +N starts at a line, but +Nc and +Nb start at a byte, part-way into one.
+        if (program == "tail" && w.size() > 1 && w[0] == '+' && !wholeNumber(w.substr(1))) return false;
         if (w.size() < 2 || w[0] != '-') continue;  // a pattern, a count, a file, or - for the input
         if (program == "cat") return false;
         if (program == "grep") {
@@ -921,9 +923,13 @@ bool keepsLinesWhole(const std::vector<std::string>& words) {
             continue;
         }
         // head and tail: a number of lines, in any of its spellings.
-        if (w == "-n") {
+        if (w == "-n" || (abbreviates(w, "--lines") && w.find('=') == std::string::npos)) {
             ++i;
             continue;
+        }
+        if (w == "-q" || w == "-v" || abbreviates(w, "--quiet") || abbreviates(w, "--silent") ||
+            abbreviates(w, "--verbose")) {
+            continue;  // whether each file's name is printed above its lines
         }
         const size_t digits = w.find_first_not_of("+-", 2);
         const bool lines = (w[1] == 'n' && digits != std::string::npos && wholeNumber(w.substr(digits))) ||
