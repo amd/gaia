@@ -23,6 +23,7 @@ export type StreamEventType =
     | 'answer'       // Final answer from agent
     | 'agent_error'  // Agent-level error (non-fatal)
     | 'permission_request' // Tool confirmation request
+    | 'permission_resolved' // Tool confirmation answered or timed out
     | 'needs_confirmation' // Stateless confirmation card (sidecar relay, #2109) — informational, non-blocking
     | 'needs_input' // Mid-run question (#2595) — answerable; the run blocks until POST /chat/user-input
     | 'policy_alert' // Governance policy blocked a tool

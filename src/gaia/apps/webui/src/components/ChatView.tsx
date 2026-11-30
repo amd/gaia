@@ -83,7 +83,7 @@ import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
 
 /** Events that only come after the agent got past a permission prompt. */
-const RESOLVES_PROMPTS = new Set(['tool_start', 'tool_end', 'tool_result']);
+const RESOLVES_PROMPTS = new Set(['tool_start', 'tool_end', 'tool_result', 'permission_resolved']);
 const RECONNECTING_PREFIX = 'Connection lost. Reconnecting';
 /** Same as ANSWER_CHECK_PHASE in sse_handler.py: a check's reply replaces the draft answer. */
 const ANSWER_CHECK_PHASE = 'answer_check';
@@ -834,6 +834,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 // The run moved past any prompt still open, so a replayed one is already resolved.
                 if (RESOLVES_PROMPTS.has(event.type)) {
                     useNotificationStore.getState().dismissSessionPrompts(sessionId);
+                }
+                if (event.type === 'permission_resolved') {
+                    return;
                 }
                 if (event.type === 'permission_request') {
                     showPermissionRequest(event, sessionId);
