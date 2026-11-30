@@ -57,6 +57,9 @@ def test_skills_tells_the_tui_what_it_can_offer_as_slash_commands():
             self.description = description
 
     class _RunnableAgent(_Agent):
+        # Always on: already in every turn, so there is nothing to run.
+        _always_on_skill_names = frozenset({"gaia-voice"})
+
         def activate_skill(self, name, how="model"):
             raise AssertionError("listing must not load anything")
 
@@ -64,6 +67,7 @@ def test_skills_tells_the_tui_what_it_can_offer_as_slash_commands():
     agent.skill_manager.discover = lambda: {
         "deslop": _Skill("Tidy code."),
         "bro": _Skill(None),
+        "gaia-voice": _Skill("How GAIA writes."),
     }
 
     status = _events(agent, "/skills")[0]
