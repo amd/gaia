@@ -2000,15 +2000,15 @@ TEST(GaiaAgentTest, AnyPartOfALongPageIsReachableWithoutFetchingItAgain) {
     EXPECT_NE(past.value("error", "").find("past the end"), std::string::npos) << past.dump().substr(0, 300);
 
     EXPECT_EQ(page.hits.load(), 1) << "the page was downloaded again";
-    EXPECT_EQ(asked, 1) << "the user was asked again for a page already read this turn";
+    EXPECT_EQ(asked, 0) << "reading a web page asks nothing, as on Full-featured";
 
-    // A new turn starts fresh: the page may have changed, and the user is asked again.
+    // A new turn starts fresh: the page may have changed, so it is downloaded again.
     mock.pushResponse(answer("ok"));
     agent.processQuery("thanks");
     json later = agent.toolRegistry().executeTool("web_fetch", json{{"url", page.url()}});
     EXPECT_EQ(later["status"], "success");
     EXPECT_EQ(page.hits.load(), 2);
-    EXPECT_EQ(asked, 2);
+    EXPECT_EQ(asked, 0);
 }
 
 // ---- NPU ----
