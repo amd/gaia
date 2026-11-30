@@ -115,6 +115,9 @@ def run(spec: Dict[str, Any]) -> Dict[str, Any]:
     progress.write_text("", encoding="utf-8")
     if spec.get("tool_python"):
         use_tool_python(spec["tool_python"])
+    if spec.get("tool_pythonpath"):
+        # This process already imported GAIA; its tools' commands get the task's.
+        os.environ["PYTHONPATH"] = os.pathsep.join(spec["tool_pythonpath"])
     outcome, error, kind = (
         flagship_tasks._run_agent(  # pylint: disable=protected-access
             spec["prompt"],

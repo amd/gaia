@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Developer host gates and real permission UI behavior, without model inference."""
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -14,8 +15,10 @@ from gaiapy.engineering_tools import (
 )
 from gaiapy.stdio import build_parser
 
+from gaia import developer_mode
 from gaia.agents.base.console import OutputHandler
 from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.config import GaiaConfig
 from gaia.skills.manager import SkillManager
 
 _REGISTERED_TEST_TOOLS = {}
@@ -31,6 +34,7 @@ def registered():
     console.confirm_tool_execution.return_value = True
     host = EngineeringToolsMixin()
     host.config = SimpleNamespace(developer_mode=True)
+    host.model_id = DEVELOPER_MODEL
     host.console = console
     host._engineering = service
     _REGISTERED_TEST_TOOLS.update(host.register_engineering_tools())
@@ -42,6 +46,9 @@ def registered():
         _TOOL_REGISTRY.update(saved)
 
 
+DEVELOPER_MODEL = "fireworks.deepseek-v4p1-flash"
+
+
 def call(name, **kwargs):
     return _REGISTERED_TEST_TOOLS[name]["function"](**kwargs)
 
@@ -51,9 +58,10 @@ def test_environment_and_stdio_are_explicit_opt_in(monkeypatch):
     assert not GaiaAgentConfig().developer_mode
     assert not build_parser().parse_args(["--dev"]).developer_mode
     assert build_parser().parse_args(["--developer-mode"]).developer_mode
+    # Without the flag the launch decides nothing; each agent reads the switch.
+    assert build_parser().parse_args([]).developer_mode is None
     monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
     assert GaiaAgentConfig().developer_mode
-    assert build_parser().parse_args([]).developer_mode
     assert not GaiaAgentConfig(developer_mode=False).developer_mode
 
 
@@ -151,7 +159,12 @@ def test_real_host_keeps_skill_resident_and_tools_out_of_normal_mode(monkeypatch
     saved = dict(_TOOL_REGISTRY)
     try:
         developer = GaiaAgent(
-            config=GaiaAgentConfig(silent_mode=True, developer_mode=True)
+            config=GaiaAgentConfig(
+                silent_mode=True,
+                developer_mode=True,
+                model_id=DEVELOPER_MODEL,
+                skip_lemonade=True,
+            )
         )
         assert ENGINEERING_SKILL in developer.loaded_skills
         assert ENGINEERING_SKILL in developer._always_on_skill_names
@@ -237,7 +250,12 @@ def test_overlapping_chat_construction_never_sees_developer_tools(monkeypatch):
     try:
         monkeypatch.setattr(ChatAgent, "_register_tools", overlap)
         developer = GaiaAgent(
-            config=GaiaAgentConfig(silent_mode=True, developer_mode=True)
+            config=GaiaAgentConfig(
+                silent_mode=True,
+                developer_mode=True,
+                model_id=DEVELOPER_MODEL,
+                skip_lemonade=True,
+            )
         )
         assert observed
         assert not set(ENGINEERING_TOOL_NAMES) & observed[0]
@@ -245,6 +263,166 @@ def test_overlapping_chat_construction_never_sees_developer_tools(monkeypatch):
     finally:
         _TOOL_REGISTRY.clear()
         _TOOL_REGISTRY.update(saved)
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["Gemma-4-E4B-it-GGUF", "fireworks.glm-5p3-flash", "amd.DeepSeek-V4.1-Flash"],
+)
+def test_developer_mode_does_not_run_on_another_model(monkeypatch, model):
+    monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
+    monkeypatch.setattr(GaiaAgent, "_start_engineering_setup", lambda self: None)
+    saved = dict(_TOOL_REGISTRY)
+    try:
+        agent = GaiaAgent(
+            config=GaiaAgentConfig(
+                silent_mode=True,
+                developer_mode=True,
+                model_id=model,
+                skip_lemonade=True,
+            )
+        )
+        assert not agent.config.developer_mode
+        assert agent.developer_mode_state.requested
+        assert agent.developer_mode_state.blocked_by == "model"
+        assert ENGINEERING_SKILL not in agent.loaded_skills
+        assert not set(ENGINEERING_TOOL_NAMES) & agent._tools_registry.keys()
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+
+def test_the_tools_refuse_once_the_chat_leaves_the_developer_model(registered):
+    host, service, _console = registered
+    host.model_id = "Gemma-4-E4B-it-GGUF"
+    with pytest.raises(
+        PermissionError, match="this chat is now on Gemma-4-E4B-it-GGUF"
+    ):
+        call("revoke_engineering_context", job_id="job")
+    with pytest.raises(PermissionError, match="runs only on DeepSeek on Fireworks"):
+        call("share_engineering_context", backend="claude", summary="s", context="c")
+    service.revoke.assert_not_called()
+    service.share.assert_not_called()
+    host.model_id = DEVELOPER_MODEL
+    call("revoke_engineering_context", job_id="job")
+    service.revoke.assert_called_once_with("job")
+
+
+def test_a_chat_rebuilds_its_agent_when_the_switch_moves(monkeypatch, tmp_path):
+    monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    # The suite pins the tier through the environment, which outranks the setting.
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    saved = dict(_TOOL_REGISTRY)
+    try:
+        agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True, skip_lemonade=True))
+        assert not agent.developer_mode_changed()
+        GaiaConfig.save_key("developer_mode", True)
+        assert agent.developer_mode_changed()
+        assert agent.built_settings_changed()
+        GaiaConfig.save_key("developer_mode", False)
+        assert not agent.developer_mode_changed()
+        assert not agent.built_settings_changed()
+        GaiaConfig.save_keys({"developer_mode": True, "feature_tier": "full"})
+        assert agent.feature_tier_changed()
+        assert agent.built_settings_changed()
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+
+def _wait_for(host, fix_id):
+    for thread in threading.enumerate():
+        if thread.name == f"gaia-fix-{fix_id}":
+            thread.join(timeout=10)
+    return call("gaia_fix_status", fix_id=fix_id)
+
+
+def test_a_fix_starts_only_after_approval_and_reports_its_result(
+    registered, monkeypatch
+):
+    from gaia.engineering import coder
+
+    host, _service, console = registered
+    seen = []
+    result = coder.FixResult(
+        worktree="/w/fix-1",
+        branch="gaia/fix-1",
+        base_commit="a" * 40,
+        coder="gaia",
+        model=DEVELOPER_MODEL,
+        exit_code=0,
+        changed_files=["src/x.py"],
+        answer="Fixed it.",
+    )
+
+    def fake_fix(problem, *, coder):
+        seen.append((problem, coder))
+        return result
+
+    monkeypatch.setattr(coder, "start_fix", fake_fix)
+
+    started = call("start_gaia_fix", problem="The chip is clipped in Arabic.")
+    assert started["status"] == "running"
+    (asked_name, asked_args), _ = console.confirm_tool_execution.call_args
+    assert asked_name == "start_gaia_fix"
+    assert asked_args["problem"] == "The chip is clipped in Arabic."
+    assert asked_args["coder"] == "gaia"
+
+    done = _wait_for(host, started["fix_id"])
+    assert seen == [("The chip is clipped in Arabic.", "gaia")]
+    assert done["status"] == "finished"
+    assert (done["worktree"], done["branch"]) == ("/w/fix-1", "gaia/fix-1")
+    assert done["changed_files"] == ["src/x.py"]
+    assert "GAIA applied nothing to the copy you are running" in done["summary"]
+    listed = call("gaia_fix_status")["fixes"]
+    assert [f["fix_id"] for f in listed] == [started["fix_id"]]
+
+
+def test_a_declined_fix_never_starts(registered, monkeypatch):
+    from gaia.engineering import coder
+
+    _host, _service, console = registered
+    console.confirm_tool_execution.return_value = False
+    monkeypatch.setattr(coder, "start_fix", lambda *a, **k: pytest.fail("started"))
+    assert call("start_gaia_fix", problem="x is wrong")["status"] == "denied"
+    assert call("gaia_fix_status")["fixes"] == []
+
+
+def test_a_fix_that_cannot_run_is_reported_as_failed_with_the_reason(
+    registered, monkeypatch
+):
+    from gaia.engineering import coder
+
+    host, _service, _console = registered
+
+    error = coder.CoderError("This GAIA is an installed build")
+
+    def refuse(problem, *, coder):
+        raise error
+
+    monkeypatch.setattr(coder, "start_fix", refuse)
+    started = call("start_gaia_fix", problem="x is wrong")
+    done = _wait_for(host, started["fix_id"])
+    assert done["status"] == "failed"
+    assert "installed build" in done["error"]
+
+
+def test_fix_tools_refuse_bad_input_and_another_model(registered):
+    host, _service, console = registered
+    assert (
+        "coder must be one of"
+        in call("start_gaia_fix", problem="x", coder="cursor")["error"]
+    )
+    assert call("start_gaia_fix", problem="  ")["error"] == "problem is empty"
+    assert "No fix nope" in call("gaia_fix_status", fix_id="nope")["error"]
+    console.confirm_tool_execution.assert_not_called()
+    host.model_id = "Gemma-4-E4B-it-GGUF"
+    with pytest.raises(PermissionError, match="runs only on DeepSeek on Fireworks"):
+        call("start_gaia_fix", problem="x is wrong")
+    with pytest.raises(PermissionError):
+        call("gaia_fix_status")
 
 
 def test_explicit_tool_registry_never_touches_global():
@@ -263,3 +441,66 @@ def test_explicit_tool_registry_never_touches_global():
         local["isolated_developer_test_tool"]["parameters"]["value"]["type"] == "string"
     )
     assert _TOOL_REGISTRY == global_before
+
+
+def test_a_rebuilt_agent_follows_the_switch_and_stops_asking_to_rebuild(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    saved = dict(_TOOL_REGISTRY)
+    try:
+        first = GaiaAgent(config=GaiaAgentConfig(silent_mode=True, skip_lemonade=True))
+        GaiaConfig.save_key("developer_mode", True)
+        assert first.developer_mode_changed()
+        # The host rebuilds with no developer_mode of its own, as stdio now does.
+        rebuilt = GaiaAgent(
+            config=GaiaAgentConfig(silent_mode=True, skip_lemonade=True)
+        )
+        assert rebuilt.developer_mode_state.requested is True
+        assert not rebuilt.developer_mode_changed()
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+
+def test_a_launch_flag_is_never_a_reason_to_rebuild(monkeypatch, tmp_path):
+    monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    saved = dict(_TOOL_REGISTRY)
+    try:
+        agent = GaiaAgent(
+            config=GaiaAgentConfig(
+                silent_mode=True,
+                skip_lemonade=True,
+                developer_mode=True,
+                developer_mode_pinned=True,
+            )
+        )
+        assert not agent.developer_mode_changed(), "saved switch is off"
+        GaiaConfig.save_key("developer_mode", True)
+        assert not agent.developer_mode_changed()
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+
+def test_a_fix_in_an_installed_build_is_refused_before_asking(registered, monkeypatch):
+    from gaia.engineering import coder
+
+    _host, _service, console = registered
+
+    def no_source():
+        raise coder.CoderError("This GAIA is an installed build ... --repo.")
+
+    monkeypatch.setattr(coder, "running_checkout", no_source)
+    out = call("start_gaia_fix", problem="x is wrong")
+    assert out["status"] == "error"
+    assert "installed build" in out["error"] and "clone" in out["error"]
+    assert "clone of https://github.com/amd/gaia" in out["error"]
+    # A chat can't pass flags, so the refusal names no command to type.
+    assert "--repo" not in out["error"] and "terminal" not in out["error"]
+    console.confirm_tool_execution.assert_not_called()

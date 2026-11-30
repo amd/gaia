@@ -154,3 +154,16 @@ def test_a_choice_offers_what_the_app_labels_it():
     assert app_help.CONTROLS["appearance"].choices == tuple(english[k] for k in themes)
     card = app_help.app_help_card(["appearance"], [])
     assert '"Appearance" (Light, Dark, Match system)' in app_help.describe_card(card)
+
+
+def test_every_settings_tab_is_a_place_a_button_can_open():
+    """A tab the guides name but the card can't open made app_help raise."""
+    missing = [
+        t for t in app_help.SETTINGS_TABS if f"settings.{t}" not in app_help.PLACES
+    ]
+    assert not missing, f"add a place in app_help.PLACES for: {missing}"
+
+
+def test_every_place_a_guide_section_names_is_a_place():
+    for section in app_help.load_sections():
+        assert set(section.places) <= set(app_help.PLACES), section.title
