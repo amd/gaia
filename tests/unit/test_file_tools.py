@@ -1278,7 +1278,7 @@ def _analyze_csv(tmp_path, text, **kwargs):
 
 
 class TestHeaderlessCsv:
-    def test_headerless_csv_keeps_the_first_record_in_both_tools(self, tmp_path):
+    def test_headerless_csv_flags_ambiguous_first_row_in_both_tools(self, tmp_path):
         path = tmp_path / "counts.csv"
         path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
         _StubMixin().register_file_search_tools()
@@ -1286,14 +1286,14 @@ class TestHeaderlessCsv:
         analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
         info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
 
-        assert analyze["header_detected"] is False
-        assert "numbered column names" in analyze["header_note"]
-        assert analyze["columns"] == ["1", "2"]
-        assert analyze["row_count"] == 3
-        assert analyze["summary"]["2"]["sum"] == 17
-        assert info["header_detected"] is False
-        assert info["csv_columns"] == ["1", "2"]
-        assert info["csv_row_count"] == 3
+        assert "first row may be data" in analyze["header_note"]
+        assert "['alpha', '3']" in analyze["header_note"]
+        assert analyze["columns"] == ["alpha", "3"]
+        assert analyze["row_count"] == 2
+        assert analyze["summary"]["3"]["sum"] == 14
+        assert info["header_note"] == analyze["header_note"]
+        assert info["csv_columns"] == ["alpha", "3"]
+        assert info["csv_row_count"] == 2
 
     def test_named_header_is_still_a_header(self, tmp_path):
         path = tmp_path / "counts.csv"
@@ -1303,13 +1303,13 @@ class TestHeaderlessCsv:
         analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
         info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
 
-        assert analyze["header_detected"] is True
+        assert "header_note" not in analyze
         assert analyze["columns"] == ["name", "count"]
         assert analyze["row_count"] == 2
         assert analyze["summary"]["count"]["sum"] == 8
         assert info["csv_row_count"] == 2
 
-    def test_headerless_tsv_uses_the_same_detection(self, tmp_path):
+    def test_headerless_tsv_uses_the_same_warning(self, tmp_path):
         path = tmp_path / "counts.tsv"
         path.write_text("alpha\t3\nbeta\t5\ngamma\t9\n", encoding="utf-8")
         _StubMixin().register_file_search_tools()
@@ -1317,14 +1317,32 @@ class TestHeaderlessCsv:
         analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
         info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
 
-        assert analyze["header_detected"] is False
-        assert analyze["summary"]["2"]["sum"] == 17
-        assert info["csv_row_count"] == 3
+        assert "first row may be data" in analyze["header_note"]
+        assert analyze["summary"]["3"]["sum"] == 14
+        assert info["csv_row_count"] == 2
+        assert info["header_note"] == analyze["header_note"]
+
+    def test_numeric_years_in_pivot_header_are_not_treated_as_data(self, tmp_path):
+        path = tmp_path / "pivot.csv"
+        path.write_text("Region,2024,2025\nWest,10,20\nEast,30,40\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert analyze["columns"] == ["Region", "2024", "2025"]
+        assert analyze["row_count"] == 2
+        assert analyze["summary"]["2024"]["sum"] == 40
+        assert analyze["summary"]["2025"]["sum"] == 60
+        assert "first row may be data" in analyze["header_note"]
+        assert info["csv_columns"] == analyze["columns"]
+        assert info["csv_row_count"] == 2
+        assert info["header_note"] == analyze["header_note"]
 
     @pytest.mark.parametrize("text", ["a,b\nc,d\ne,f\n", "alpha,3\n"])
     def test_ambiguous_input_keeps_existing_header_behavior(self, text):
-        rows, columns, header_detected = _read_delimited_rows(text, ",")
-        assert header_detected is True
+        rows, columns, header_note = _read_delimited_rows(text, ",")
+        assert header_note is None
         assert columns == text.splitlines()[0].split(",")
         assert len(rows) == len(text.splitlines()) - 1
 
