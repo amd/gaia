@@ -527,3 +527,17 @@ class TestNativeEnvelopeNeverStreams:
     def test_clean_reply_text_keeps_a_fenced_envelope_after_prose(self):
         text = "Example:\n```json\n" + _native_envelope() + "\n```\nDone."
         assert clean_reply_text(text) == text
+
+    def test_clean_reply_text_keeps_a_reply_that_ends_in_a_code_block(self):
+        text = 'Here you go:\n\n```bash\necho "hello"\n```'
+        assert clean_reply_text(text) == text
+        only_code = '```bash\necho "hello"\n```'
+        assert clean_reply_text(only_code) == only_code
+
+    def test_clean_reply_text_keeps_a_closing_fence_when_an_envelope_is_removed(self):
+        code = '```bash\necho "hello"\n```'
+        assert clean_reply_text(code + " " + _native_envelope()) == code
+
+    def test_clean_reply_text_drops_a_fence_left_by_a_removed_envelope(self):
+        text = 'Sure.\n{"tool": "run_python", "tool_args": {"code": "x"}}\n```'
+        assert clean_reply_text(text) == "Sure."

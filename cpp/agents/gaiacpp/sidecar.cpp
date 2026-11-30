@@ -61,6 +61,62 @@ const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools
                                                  "no_skills", "skip_permissions", "full_access"};
 // Shown by the Agent UI's context meter in place of a measurement.
 constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't report what fills its context.";
+
+// A turn's timings in the shape the Agent UI measures turns from (turn_insights.turn_record),
+// so its answer time leaves out the time spent waiting on the user, as Full-featured's does.
+json turnRecord(const json& telemetry) {
+    std::map<int, json> steps;
+    auto stepStatsOf = [&steps](int step) -> json& {
+        json& s = steps[step];
+        if (s.is_null()) s = {{"type", "stats"}, {"tools", json::array()}};
+        return s;
+    };
+    double llmSeconds = 0.0;
+    double toolSeconds = 0.0;
+    size_t llmCalls = 0;
+    std::map<int, double> decodeTokens, decodeSeconds;  // per step, for its output rate
+    for (const auto& call : telemetry.value("llm_calls", json::array())) {
+        const int step = call.value("step", 0);
+        const double wall = call.value("wall_s", 0.0);
+        llmSeconds += wall;
+        ++llmCalls;
+        const long in = call.value("input_tokens", 0L), out = call.value("output_tokens", 0L);
+        if (in <= 0 && out <= 0) continue;  // a call that reported no usage stays unmeasured
+        json& stepStats = stepStatsOf(step);
+        stepStats["llm_calls"] = stepStats.value("llm_calls", 0) + 1;
+        json& stats = stepStats["performance_stats"];
+        if (stats.is_null()) stats = json::object();
+        stats["prompt_tokens"] = stats.value("prompt_tokens", 0L) + in;
+        stats["completion_tokens"] = stats.value("completion_tokens", 0L) + out;
+        stats["cached_tokens"] = stats.value("cached_tokens", 0L) + call.value("cached_tokens", 0L);
+        // As Full-featured does: the step's first-word time is its first call's, and the output
+        // rate counts the tokens after the first over the time after it (a call with no first-word
+        // mark counts all its tokens over its whole wall time).
+        const bool timed = call.contains("ttft_s");
+        if (timed && !stepStats.contains("ttft_seconds")) stepStats["ttft_seconds"] = call["ttft_s"];
+        const double decode = timed ? wall - call["ttft_s"].get<double>() : wall;
+        const double tokens = timed ? static_cast<double>(out) - 1 : static_cast<double>(out);
+        if (decode > 0 && tokens > 0) {
+            decodeTokens[step] += tokens;
+            decodeSeconds[step] += decode;
+        }
+    }
+    for (const auto& [step, seconds] : decodeSeconds) {
+        stepStatsOf(step)["output_tok_per_s"] = std::round(decodeTokens[step] / seconds * 100) / 100;
+    }
+    for (const auto& call : telemetry.value("tool_calls", json::array())) {
+        const double seconds = call.value("wall_s", 0.0);
+        toolSeconds += seconds;
+        json tool = {{"name", call.value("name", "")}, {"seconds", seconds}};
+        if (call.value("wait_s", 0.0) > 0) tool["approval_wait_seconds"] = call["wait_s"];
+        stepStatsOf(call.value("step", 0))["tools"].push_back(std::move(tool));
+    }
+    json conversation = json::array();
+    for (auto& [step, stats] : steps) conversation.push_back({{"role", "system"}, {"content", std::move(stats)}});
+    return {{"timing_summary", {{"llm_seconds", llmSeconds}, {"tool_seconds", toolSeconds}, {"llm_calls", llmCalls}}},
+            {"conversation", std::move(conversation)}};
+}
+
 constexpr auto kKeepalive = std::chrono::seconds(10);
 constexpr int kStreamWorkers = 64;
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
@@ -148,13 +204,14 @@ public:
         emit({{"type", "status"}, {"message", "Step " + std::to_string(step) + " of " + std::to_string(limit)}});
     }
     void printStateInfo(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
-    void printThought(const std::string& t) override {
+    void printThought(const std::string& t) override { printReasoningDelta(t); }
+    void printReasoningDelta(const std::string& piece) override {
         bool reasoning;
         {
             std::lock_guard<std::mutex> lock(mu_);
             reasoning = reasoning_;
         }
-        if (reasoning && !t.empty()) emit({{"type", "reasoning"}, {"delta", t}});
+        if (reasoning && !piece.empty()) emit({{"type", "reasoning"}, {"delta", piece}});
     }
     void printGoal(const std::string&) override {}
     void printPlan(const json&, int) override {}
@@ -352,6 +409,32 @@ struct UnreadableAttachment : std::runtime_error {
 constexpr const char* kModelServerDown = "model_server_down";
 
 Surface surfaceOf(const std::string& name) { return name == "agent_ui" ? Surface::App : Surface::Terminal; }
+
+// One file's failure as the person reads it: its name and a short reason, never a path or parser output.
+std::string plainIndexFailure(const std::string& name, const std::string& path, std::string err) {
+    const std::string prefix = "Can't index " + name + ": ";
+    auto has = [&](const char* part) { return err.find(part) != std::string::npos; };
+    std::string reason;
+    if (has("is not installed")) {
+        reason = has("unzip") ? "this PC has no unzip program to open Word files; install unzip and add it again"
+                              : "a program needed to read it is not installed on this PC";
+    } else if (has("Can't read Word file")) {
+        reason = "it isn't a valid Word file; it looks damaged";
+    } else if (has("Can't read PDF")) {
+        reason = "it isn't a readable PDF; it looks damaged or password-protected";
+    } else if (has("has no text layer")) {
+        reason = "it has no text to read; it may be scanned pages";
+    } else if (has("MB of text")) {
+        reason = "it has too much text; split it into smaller files";
+    } else {
+        for (size_t at; !path.empty() && (at = err.find(path)) != std::string::npos;) err.replace(at, path.size(), name);
+        if (err.rfind(prefix, 0) == 0) return err.substr(0, err.find('\n'));
+        err = err.substr(0, err.find('\n'));
+        const bool pathLike = err.find('/') != std::string::npos || err.find('\\') != std::string::npos;
+        reason = pathLike || err.empty() ? "it couldn't be read" : err;
+    }
+    return prefix + reason;
+}
 
 struct BadRequest : std::runtime_error {
     int status;
@@ -1554,6 +1637,9 @@ private:
                 } else {
                     terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage},
                                 {"context_error", kNoContextMeasure}};
+                    if (r.contains("telemetry") && r["telemetry"].is_object()) {
+                        terminal["performance"] = turnRecord(r["telemetry"]);
+                    }
                     if (r.value("status", "success") == "error") {
                         terminal["failed"] = true;
                         terminal["failure"] = r.value("error", r.value("result", "The turn failed"));
@@ -1745,15 +1831,22 @@ private:
                 err = r["failed"][0].value("error", "");
             }
             if (err.empty()) err = "Could not index " + name + ".";
-            failed.push_back({{"document", name}, {"file", d}, {"error", err}});
-            if (unreadable.empty() && r.contains("failed") && r["failed"].is_array()) {
+            std::string missingProgram;
+            if (r.contains("failed") && r["failed"].is_array()) {
                 for (const auto& f : r["failed"]) {
                     if (f.is_object() && f.contains("missing_program")) {
-                        unreadable = MissingDocumentReader::remedy(name, f.value("missing_program", ""));
+                        missingProgram = f.value("missing_program", "");
                         break;
                     }
                 }
             }
+            if (!missingProgram.empty()) {
+                err = MissingDocumentReader::remedy(name, missingProgram);
+                if (unreadable.empty()) unreadable = err;
+            } else {
+                err = plainIndexFailure(name, d, err);
+            }
+            failed.push_back({{"document", name}, {"file", d}, {"error", err}});
         }
         const std::string status = failed.empty() ? "ok" : (indexed.empty() ? "error" : "partial");
         auto passageLabel = [](size_t n) { return std::to_string(n) + (n == 1 ? " passage" : " passages"); };
@@ -1788,7 +1881,8 @@ private:
         }
         json data = {{"status", status}, {"indexed", indexed}, {"failed", failed},
                      {"summary", summary}, {"display_message", summary}};
-        if (!failed.empty()) data["has_errors"] = true;
+        // Some files read fine, so the step is not a failure; the summary names the ones that were not.
+        if (!failed.empty() && indexed.empty()) data["has_errors"] = true;
         s.console->emit({{"type", "tool_result"}, {"tool", "index_documents"}, {"data", data}});
         return unreadable;
     }

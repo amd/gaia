@@ -2888,6 +2888,8 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
                 "type": "agent_error",
                 "content": _agent_ui_wording(_cloud_not_connected_text(model_id)),
                 "failure": MODEL_UNAVAILABLE,
+                # Ends the turn, so the saved reply carries the text and its Settings button.
+                "fatal": True,
             }
         )
         return False
@@ -3109,7 +3111,12 @@ def _dispatch_sidecar_query(
         # The daemon's text names its internals and can carry a traceback.
         logger.error("chat: could not start the %s agent: %s", agent_type, exc)
         sse_handler._emit(
-            {"type": "agent_error", "content": profile.start_failed_text(exc.kind)}
+            {
+                "type": "agent_error",
+                "content": profile.start_failed_text(exc.kind, str(exc)),
+                # Ends the turn, so the saved reply carries the cause and its buttons.
+                "fatal": True,
+            }
         )
         return
 
@@ -5573,7 +5580,18 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     refusal_failure = event["failure"]
 
                 # Capture agent steps for persistence
-                if event_type == "thinking":
+                if (
+                    event_type == "thinking"
+                    and captured_steps
+                    and captured_steps[-1].get("type") == "thinking"
+                    and captured_steps[-1].get("active")
+                ):
+                    # A streamed piece continues the thought it belongs to.
+                    last_step = captured_steps[-1]
+                    last_step["detail"] = (last_step.get("detail") or "") + (
+                        event.get("content") or ""
+                    )
+                elif event_type == "thinking":
                     step_id += 1
                     # Deactivate previous steps
                     for s in captured_steps:
@@ -6635,7 +6653,8 @@ def _settled_quietly(future) -> None:
 
 
 # Failures retrying can't fix until the file itself changes: RAG's pdf_status,
-# xlsx_status and pptx_status values, plus "empty_file" for an empty file.
+# docx_status, xlsx_status and pptx_status values, plus "empty_file" for an
+# empty file.
 PERMANENT_INDEX_FAILURES = frozenset(
     {"corrupted", "encrypted", "empty", "empty_file", "unsupported_workbook"}
 )
@@ -6842,6 +6861,7 @@ async def _index_document(
                 else result.get("pdf_status")
                 or result.get("xlsx_status")
                 or result.get("pptx_status")
+                or result.get("docx_status")
             )
             if kind in PERMANENT_INDEX_FAILURES:
                 raise UnreadableDocumentError(message, kind)
