@@ -2343,7 +2343,7 @@ MODELS = {
         max_ctx_size=131072,
         tool_calling=True,
         feature_tier="compact",
-        # Side sessions wait for select_side_chats on the GGUF build.
+        # select_side_chats on the GGUF build failed twice: a miscount, then no side sessions.
         withheld_features=frozenset({"sessions"}),
     ),
     # --- NPU twin of the GPU default (FastFlowLM build, a Lemonade built-in) ---

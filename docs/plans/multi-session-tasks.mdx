@@ -112,7 +112,8 @@ three times (first doing both jobs itself, then, once the start result said not 
 counting files outside the folder it was given; a hint to pass the job's folder made it
 skip side sessions altogether). A model's GGUF result on the GPU stands for its
 FastFlowLM build on the NPU: Gemma 4 E4B passed it 3 of 3 (so its NPU build has it too)
-and Qwen3.5 4B 2 of 2; Gemma 4 E2B waits for its GGUF run.
+and Qwen3.5 4B 2 of 2. Gemma 4 E2B's GGUF build failed it twice, the same two ways as
+Qwen3.5 2B, so neither of its builds gets side sessions.
 
 ## 5. How a result gets back
 
