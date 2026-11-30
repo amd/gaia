@@ -58,7 +58,7 @@ Headless runs deny tools that change things (shell, writes, web) unless you pass
 
 `gaiacpp` talks to any OpenAI-compatible endpoint. Settings apply in this order, each overriding the one before:
 
-1. Built-in defaults: the model server and model GAIA set up (below), a 32768-token context window, 16384 output tokens, temperature 0.2 and a 1000-step limit
+1. Built-in defaults: the model server and model GAIA set up (below), a 32768-token context window, 16384 output tokens, a 1000-step limit, and the sampling the model's card publishes (temperature 0.2 for a model GAIA has no card for). A `temperature` in the settings file or `--temperature` replaces the card's sampling with that temperature alone
 2. The settings file: `--config FILE`, else `$GAIACPP_CONFIG`, else `$XDG_CONFIG_HOME/gaiacpp/config.json` or `~/.config/gaiacpp/config.json` (`%APPDATA%\gaiacpp\config.json` on Windows) when it exists
 3. Environment: `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS`, `GAIA_FEATURE_TIER`, `GAIA_MAX_HELPERS`. `GAIA_AGENT_MAX_STEPS`, the name the Python agent reads, sets the step limit too; when both are set, `GAIA_MAX_STEPS` wins
 4. Flags: `--base-url`, `-m/--model`, `--provider`, `--api-key-env`, `--ctx-size`, `--max-tokens`, `--max-steps`, `--temperature`, `--native-tools`, `--feature-tier`, `--max-helpers`
@@ -330,7 +330,7 @@ A request body larger than 32 MB is answered with 413 and the limit. SIGTERM or 
 
 `gaiacpp` can stand in for the Python flagship behind the GAIA daemon, so the Agent UI chats with it unchanged. The daemon starts an installed agent binary as `<binary> --host 127.0.0.1 --port <P>` with its token in `GAIA_GAIA_SIDECAR_TOKEN_FILE`; when that variable (or `GAIA_GAIA_SIDECAR_TOKEN`) is set, `gaiacpp` serves the flagship's sidecar API, version 2.27:
 
-- Chat over Server-Sent Events: streamed text, tool activity, approvals with "always allow in this chat", Stop, and full access. A line of several shell commands is not offered "always" (except `cd <folder> && <one command>`, offered as that command), and the card for a shell command GAIA can't check carries that warning as its risk note.
+- Chat over Server-Sent Events: streamed text, tool activity, mid-turn follow-ups (`POST /query/{run_id}/followup`), approvals with "always allow in this chat", Stop, and full access. A line of several shell commands is not offered "always" (except `cd <folder> && <one command>`, offered as that command), and the card for a shell command GAIA can't check carries that warning as its risk note.
 - Per-chat folder scope (`allowed_paths`), working folder, attached documents, memory on, private or off, and internet off. Each can change between turns, and internet and memory also apply mid-turn (turning memory back on brings its tools back from the next turn).
 - A folder card when a tool reaches outside the chat's folders. A file tool given an outside path, or a shell command that names one, raises the flagship's `allow_path_access` prompt ("Let GAIA use this folder?"). Allow opens that path for the rest of the chat and the call goes on. A no, or 10 minutes without an answer, refuses the call, and the same path isn't asked about again in that turn. With full access on, the path opens without asking, as it does on the Python flagship. A write through a link is asked about by where it lands. A network share, a shell wildcard and a link named in a shell command are refused without a card. The answer is kept in memory, so the card comes back after the agent restarts.
 - Each chat's tools (`/sessions/{id}/tools`), its "always" answers (`/sessions/{id}/grants`), the skills list (`/skills`) and the memory list (`/memory`).
@@ -344,7 +344,6 @@ A request with no `session_id` also takes the `gaia -p` flags, as the Python fla
 
 A few things answer the way an older flagship would, and the UI copes with each:
 
-- A message sent mid-turn gets 409, so the UI sends it as the next message.
 - Undo reports "Undo may not work for this turn", because file changes aren't recorded yet.
 - The reply carries no context-window measurement, so the context meter stays empty.
 

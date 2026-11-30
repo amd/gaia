@@ -121,6 +121,8 @@ function OutputsList({ items, onJumpToMessage }: { items: OutputItem[]; onJumpTo
                     const state = stateKey(item);
                     const changed = item.change && item.kind !== 'document' ? CHANGE_LABEL[item.change] : undefined;
                     const when = whenMessage(item.created_at, Date.now(), dateLocale(t));
+                    // A picture's or track's prompt, or the document read aloud; other kinds' details are internal.
+                    const madeFrom = (item.kind === 'image' || item.kind === 'audio') && item.detail ? item.detail : null;
                     // One line per language, bracketed once: kind, time, state.
                     const meta = t.compose((say) => [
                         changed ? say('out.kindChanged', { kind: ref(label), change: ref(changed) }) : say(label),
@@ -132,6 +134,7 @@ function OutputsList({ items, onJumpToMessage }: { items: OutputItem[]; onJumpTo
                             <Icon size={13} className="sp-item-icon" aria-hidden="true" />
                             <div className="sp-item-text">
                                 <span className="sp-item-name" dir="ltr" title={visibleName(item.path ?? item.name)}>{visibleName(item.name)}</span>
+                                {madeFrom && <span className="sp-item-detail" dir="auto" title={madeFrom}>{madeFrom}</span>}
                                 <span className="sp-meta">
                                     {meta}
                                 </span>
