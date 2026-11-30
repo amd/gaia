@@ -57,6 +57,7 @@ QUERIES: dict[str, list[str]] = {
     "source-watch": ["monitor a website", "watch a URL for changes"],
     "summarize": ["summarize a pdf", "key decisions"],
     "transcribe-meeting": ["meeting notes", "transcribe a recording"],
+    "ui-design": ["design a landing page", "dashboard mockup"],
 }
 
 
