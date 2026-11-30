@@ -42,6 +42,7 @@ sys.path.insert(0, str(REPO_ROOT / "installer" / "tui"))
 sys.path.insert(0, str(REPO_ROOT / "util"))
 
 import artifacts  # noqa: E402
+import gaiacode_release_assets  # noqa: E402
 import gaiacpp_release_assets  # noqa: E402
 from release_tag import ReleaseTag, parse_tag  # noqa: E402
 
@@ -74,6 +75,9 @@ CORE_FILES = (
 # gaiacpp, the native agent: the archives Lemonade installs from, the bare
 # binaries, the pin file and their checksums.
 GAIACPP_FILES = tuple(gaiacpp_release_assets.release_files())
+# gaiacode, the native coding agent: one archive per platform (the program and
+# its skills) and their checksums, which the apps download.
+GAIACODE_FILES = tuple(gaiacode_release_assets.release_files())
 UPDATE_FEEDS = ("latest.yml", "latest-mac.yml", "latest-linux.yml")
 
 
@@ -93,6 +97,7 @@ def promised_assets(rel: ReleaseTag, windows_setup: bool = True) -> list[str]:
         *TUI_FILES,
         *CORE_FILES,
         *GAIACPP_FILES,
+        *GAIACODE_FILES,
         INSTALLER_SUMS,
     ]
     for platform in sorted(artifacts.ARTIFACTS):

@@ -37,8 +37,17 @@ tools.
 | Terminal UI | Type `/agent gaiacode` |
 | A terminal | Type `gaiacode` in the project's folder: the terminal UI opens on it |
 
-A switch applies from the next message. If gaiacode isn't on this PC, its row says so:
-this GAIA release has no gaiacode to download yet.
+A switch applies from the next message.
+
+## Getting it
+
+If gaiacode isn't on this PC yet, choosing it downloads it first. In the Agent UI its row
+has a **Download** button, and first-run setup downloads it in the Download step; in the
+terminal UI, `/agent gaiacode` offers the download and switches once it is in. The download
+comes from this GAIA release, is checked against the release's checksums before anything is
+installed, and brings gaiacode's skills with it.
+
+A GAIA release that carries no gaiacode says so on its row instead of offering the button.
 
 ## Choosing its model
 

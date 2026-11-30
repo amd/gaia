@@ -125,7 +125,7 @@ Cli parse(int argc, char** argv) {
             std::cout << kUsage;
             std::exit(0);
         } else if (a == "--version") {
-            std::cout << "gaiacode " << GAIACODE_VERSION << "\n";
+            std::cout << "gaiacode " GAIACODE_VERSION "\n";
             std::exit(0);
         } else if (a == "-p" || a == "--print") {
             cli.print = true;

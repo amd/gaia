@@ -153,6 +153,7 @@ jobs:
           set -euo pipefail
           # A release stamps its own version; any other build keeps the project's.
           cmake -B cpp/build -S cpp ${GAIACPP_VERSION:+"-DGAIACPP_VERSION=${GAIACPP_VERSION}"} \
+            ${GAIACPP_VERSION:+"-DGAIACODE_VERSION=${GAIACPP_VERSION}"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
             -DGAIA_BUILD_TESTS=OFF \
@@ -204,6 +205,28 @@ jobs:
           "${bin}" --mcp < init.json | head -n 1 | tee mcp.json
           grep -q '"serverInfo"' mcp.json
 
+      # gaiacode ships in the same release: the same start and version check.
+      - name: Smoke-test gaiacode
+        shell: bash
+        env:
+          GAIACODE_VERSION: ${{ inputs.version }}
+          GAIA_HOME: ${{ runner.temp }}/gaia-home
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f \( -name gaiacode -o -name gaiacode.exe \) | head -n1)"
+          [ -n "${bin}" ] || { echo "::error::the build produced no gaiacode binary"; exit 1; }
+          got="$("${bin}" --version | tr -d '\r')"
+          if [ -n "${GAIACODE_VERSION}" ]; then
+            want="gaiacode ${GAIACODE_VERSION}"
+            [ "${got}" = "${want}" ] || { echo "::error::gaiacode --version printed '${got}', expected '${want}'"; exit 1; }
+          else
+            case "${got}" in
+              gaiacode\ [0-9]*) ;;
+              *) echo "::error::gaiacode --version printed '${got}', expected 'gaiacode <version>'"; exit 1 ;;
+            esac
+          fi
+          "${bin}" --help > /dev/null
+
       # The same bytes, against a model server that misbehaves on purpose.
       - name: Chaos test gaiacpp
         shell: bash
@@ -253,6 +276,15 @@ jobs:
           --arch ${{ matrix.lemonade_arch }}
           --version ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'v0.0.0-dev' }}
           --out dist/lemonade
+
+      # The program and its skills in one archive: what the apps download.
+      - name: Package gaiacode for the release (${{ matrix.lemonade_os }}-${{ matrix.lemonade_arch }})
+        run: >-
+          python cpp/packaging/package_gaiacode.py
+          --build-dir cpp/build
+          --os ${{ matrix.lemonade_os }}
+          --arch ${{ matrix.lemonade_arch }}
+          --out dist/gaiacode-release
 
       - name: Show packaged artifacts
         shell: bash
@@ -362,8 +394,10 @@ jobs:
           for agent_dir in bundle/*/; do
             [ -d "$agent_dir" ] || continue
             agent_id="$(basename "$agent_dir")"
-            # lemonade/ holds release archives, not a hub agent; hashed below.
+            # lemonade/ and gaiacode-release/ hold release archives, not a hub
+            # agent; lemonade's are hashed below, gaiacode's when attached.
             [ "$agent_id" = "lemonade" ] && continue
+            [ "$agent_id" = "gaiacode-release" ] && continue
             ( cd "$agent_dir"
               # Hash every shipped binary (everything except yaml/checksum files).
               : > checksums.sha256
@@ -388,6 +422,10 @@ jobs:
             sha256sum "${archives[@]}" > checksums.sha256
           )
           sed "s|\$| (lemonade)|" bundle/lemonade/checksums.sha256 >> bundle/CHECKSUMS.sha256
+
+          for archive in gaiacode-windows-x64.zip gaiacode-linux-x64.tar.gz gaiacode-darwin-arm64.tar.gz; do
+            [ -s "bundle/gaiacode-release/${archive}" ] || { echo "::error::the bundle has no gaiacode-release/${archive}"; exit 1; }
+          done
 
           echo "=== release bundle ==="
           find bundle -type f | sort

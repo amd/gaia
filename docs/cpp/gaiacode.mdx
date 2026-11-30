@@ -124,11 +124,23 @@ folder (`--cwd` and `--model` are passed on). It looks for the terminal UI (`gai
 an older install) beside itself, then in GAIA's `bin` folder, then on `PATH`; when there is none it says
 so and exits with an error rather than starting another mode. With no terminal attached it prints its usage.
 
-No release ships gaiacode yet, so the apps offer no download for it: a copy that isn't on the PC is shown
-as not available, and a build of your own is found through `GAIA_GAIACODE_PATH`. The eval lanes run it the
-same way (`python util/run_eval_lane.py --harness gaiacode --harness-binary <path> --agent-model <id>`).
-A saved `flagship_agent: gaiacode` whose program is missing fails with a message to choose another agent
-program, and the Python agent never answers in its place.
+Each GAIA release attaches gaiacode as one archive per platform, holding the program and its `skills`
+folder, with their checksums in `gaiacode-SHA256SUMS.txt`:
+
+| Platform | Archive |
+|---|---|
+| Windows x64 | `gaiacode-windows-x64.zip` |
+| Linux x64 | `gaiacode-linux-x64.tar.gz` |
+| macOS, Apple silicon | `gaiacode-darwin-arm64.tar.gz` |
+
+The Agent UI and the terminal UI download the archive when gaiacode is chosen and isn't on the PC, check
+it against that list, and unpack it into a folder of its own, `<GAIA home>/bin/gaiacode/`, so its skills
+sit beside it and no other program reads them. The record written there pins the program's checksum, and
+a copy that no longer matches it is not run. A build of your own is found through `GAIA_GAIACODE_PATH`;
+the eval lanes run it the same way
+(`python util/run_eval_lane.py --harness gaiacode --harness-binary <path> --agent-model <id>`).
+A saved `flagship_agent: gaiacode` whose program is missing fails with a message to download it or choose
+another agent program, and the Python agent never answers in its place.
 
 ## GitHub
 
