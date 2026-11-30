@@ -177,6 +177,13 @@
     outline: none;
     background: transparent;
     font-size: 13px;
+    /* Typed text takes its own direction; the box and its clear button keep the page's. */
+    unicode-bidi: plaintext;
+}
+
+/* Right-to-left text in a left-to-right box ends at the clear button; keep them apart. */
+.sb-search input::-webkit-search-cancel-button {
+    margin-inline-start: 6px;
 }
 
 .sb-search input:focus-visible {
