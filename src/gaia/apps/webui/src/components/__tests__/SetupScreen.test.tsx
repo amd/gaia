@@ -1058,7 +1058,7 @@ describe('SetupScreen: agent', () => {
         expect(await screen.findByText(`Couldn't switch the agent: ${busy}`)).toBeInTheDocument();
         expect(mockedApi.startSetup).not.toHaveBeenCalled();
         expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: 'Carry on with gaiapy' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Carry on with Full-featured' }));
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
         expect(mockedApi.updateSettings).toHaveBeenCalledTimes(1);
     });
@@ -1092,12 +1092,12 @@ describe('SetupScreen: agent', () => {
             mockedApi.startAgentDownload.mockResolvedValue(job({ state: 'failed', error: 'Connection reset.' }));
             await pick(/gaiacpp/);
             clickContinue();
-            const failed = (await screen.findByText("gaiacpp didn't download.")).closest('[role="alert"]') as HTMLElement;
-            expect(failed).toHaveTextContent('Try again, or carry on with gaiapy');
+            const failed = (await screen.findByText("Fast and light didn't download.")).closest('[role="alert"]') as HTMLElement;
+            expect(failed).toHaveTextContent('Try again, or carry on with Full-featured');
             expect(mockedApi.startSetup).not.toHaveBeenCalled();
             fireEvent.click(within(failed).getByRole('button', { name: /Retry/ }));
             await waitFor(() => expect(mockedApi.startAgentDownload).toHaveBeenCalledTimes(2));
-            fireEvent.click(await screen.findByRole('button', { name: 'Carry on with gaiapy' }));
+            fireEvent.click(await screen.findByRole('button', { name: 'Carry on with Full-featured' }));
             await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
             expect(mockedApi.updateSettings).not.toHaveBeenCalled();
         });

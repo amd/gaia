@@ -32,9 +32,9 @@ beforeEach(() => {
 
 describe('AgentDownload refusals', () => {
     it.each([
-        ['gaiacpp_update_chat_busy', 'GAIA is answering in a chat', 'يجيب GAIA حاليًا في محادثة'],
+        ['gaiacpp_update_chat_busy', 'updating Fast and light now would cut that answer off', 'يجيب GAIA حاليًا في محادثة'],
         ['gaiacpp_update_setup_busy', 'GAIA is still setting up', 'ما زال GAIA يكمِل الإعداد'],
-        ['gaiacpp_already_installed', 'gaiacpp is already installed on this PC', 'مثبّت بالفعل على هذا الجهاز'],
+        ['gaiacpp_already_installed', 'Fast and light is already installed on this PC', 'مثبّت بالفعل على هذا الجهاز'],
     ] as const)('shows refusal %s in the chosen language, not the server\'s English', async (code, en, ar) => {
         const raw = 'raw English from server';
         mockedApi.startAgentDownload.mockRejectedValue(

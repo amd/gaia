@@ -207,7 +207,7 @@ describe('AgentChoice', () => {
     it.each([
         ['agent_switch_chat_busy', 409, 'GAIA is answering in a chat', 'يجيب GAIA حاليًا في محادثة'],
         ['agent_switch_setup_busy', 409, 'GAIA is still setting up', 'ما زال GAIA يكمِل الإعداد'],
-        ['gaiacpp_not_installed', 422, 'gaiacpp is not installed on this PC', 'غير مثبّت على هذا الجهاز'],
+        ['gaiacpp_not_installed', 422, 'Fast and light is not installed on this PC', 'غير مثبّت على هذا الجهاز'],
     ] as const)('translates structured switch error %s into Arabic without leaking raw English', async (code, status, en, ar) => {
         const raw = 'raw English from server';
         mockedApi.updateSettings.mockRejectedValue(
@@ -303,8 +303,8 @@ describe('AgentChoice in Settings: downloading gaiacpp', () => {
         render(<AgentChoice inSettings />);
         fireEvent.click(await download());
         const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent("gaiacpp didn't download.");
-        expect(alert).toHaveTextContent('gaiapy stays the agent.');
+        expect(alert).toHaveTextContent("Fast and light didn't download.");
+        expect(alert).toHaveTextContent('Full-featured stays the agent.');
         expect(alert).toBeVisible();
         expect(screen.getByRole('radio', { name: /gaiapy/ })).toHaveAttribute('aria-checked', 'true');
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
@@ -317,13 +317,26 @@ describe('AgentChoice in Settings: downloading gaiacpp', () => {
         expect(await screen.findByRole('progressbar', { name: /gaiacpp/ })).toBeVisible();
     });
 
+    it('a failed download names both agents by their chosen-language names, never gaiacpp or gaiapy', async () => {
+        mockedApi.startAgentDownload.mockResolvedValueOnce(job({ state: 'failed', error: 'Checksum mismatch.' }));
+        render(<AgentChoice inSettings />);
+        fireEvent.click(await download());
+        await screen.findByRole('alert');
+        act(() => { useChatStore.setState({ locale: 'ar' }); });
+        const alert = await screen.findByRole('alert');
+        const text = stripIsolates(alert.textContent ?? '');
+        expect(text).toContain('لم يكتمل تنزيل سريع وخفيف');
+        expect(text).toContain('يبقى كامل الميزات هو الوكيل');
+        expect(text).not.toContain('gaiapy');
+    });
+
     it('a download the server forgot (it restarted) is a failure with Retry, not a vanished row', async () => {
         mockedApi.startAgentDownload.mockResolvedValue(job({ bytes_done: 2_720_000 }));
         mockedApi.getAgentDownload.mockResolvedValue({ state: 'idle', bytes_done: 0, bytes_total: null, error: null });
         render(<AgentChoice inSettings />);
         fireEvent.click(await download());
         const alert = await screen.findByRole('alert', {}, { timeout: 3000 });
-        expect(alert).toHaveTextContent("gaiacpp didn't download.");
+        expect(alert).toHaveTextContent("Fast and light didn't download.");
         expect(alert).toHaveTextContent('The download stopped because GAIA restarted.');
         expect(within(alert).getByRole('button', { name: /Retry/ })).toBeVisible();
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
