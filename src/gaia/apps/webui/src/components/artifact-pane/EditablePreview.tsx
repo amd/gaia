@@ -18,7 +18,8 @@ export function Body({ kind, text: latest, streaming }: { kind: DocumentKind; te
     // A draft arrives whole several times a second; rendering may lag a beat behind it.
     const deferred = useDeferredValue(latest);
     const text = streaming ? deferred : latest;
-    if (kind === 'text') return <pre className="dp-plain" dir="auto">{text}{streaming && <span className="cursor" />}</pre>;
+    // A page's source is never rendered here; HtmlPreview renders pages in their sandbox.
+    if (kind !== 'markdown') return <pre className="dp-plain" dir="auto">{text}{streaming && <span className="cursor" />}</pre>;
     return <RenderedContent content={text} showCursor={streaming} isStreaming={streaming} />;
 }
 

@@ -28,7 +28,7 @@ const WIDTH_KEY = 'gaia.documentPane.width';
 /** Chats whose tabs are remembered, most recently used first. */
 export const REMEMBERED_CHATS = 100;
 
-const DOCUMENT_SUFFIX = /\.(md|markdown|mdx|txt)$/i;
+const DOCUMENT_SUFFIX = /\.(md|markdown|mdx|txt|html?)$/i;
 /** A tool whose result may have put a document on disk. */
 const WRITES_FILES = /write|edit|append|replace|create|update|save/i;
 const READS_FILES = /^(read_file|file_read)$/;

@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,8 +39,10 @@ logger = get_logger(__name__)
 
 MARKDOWN_SUFFIXES = frozenset({".md", ".markdown", ".mdx"})
 TEXT_SUFFIXES = frozenset({".txt"})
+#: Pages: shown only inside the sandbox :func:`page_html` serves them into.
+HTML_SUFFIXES = frozenset({".html", ".htm"})
 #: The document types the pane shows and saves. Never a script or a config file.
-ARTIFACT_SUFFIXES = MARKDOWN_SUFFIXES | TEXT_SUFFIXES
+ARTIFACT_SUFFIXES = MARKDOWN_SUFFIXES | TEXT_SUFFIXES | HTML_SUFFIXES
 
 #: Past this a document is opened in its own app, not held in the page.
 MAX_BYTES = 1_000_000
@@ -70,12 +73,14 @@ class ArtifactError(Exception):
 
 
 def kind_of(path: str) -> Optional[str]:
-    """``markdown`` or ``text`` for a document the pane shows, else None."""
+    """``markdown``, ``text`` or ``html`` for a document the pane shows, else None."""
     suffix = Path(path).suffix.lower()
     if suffix in MARKDOWN_SUFFIXES:
         return "markdown"
     if suffix in TEXT_SUFFIXES:
         return "text"
+    if suffix in HTML_SUFFIXES:
+        return "html"
     return None
 
 
@@ -371,6 +376,82 @@ def state_of(resolved: Path) -> Dict[str, Any]:
             return {"type": "deleted"}
         return {"type": "error", "status": e.code}
     return {"type": "changed", "version": version_of(data), "size": len(data)}
+
+
+#: Policy for a page the pane renders. The page is untrusted: it runs in an
+#: opaque origin with no network at all, because the desktop app adds the API
+#: token to every request its window makes to the backend.
+PAGE_CSP = "; ".join(
+    [
+        "sandbox allow-scripts",
+        "default-src 'none'",
+        "script-src 'unsafe-inline'",
+        "style-src 'unsafe-inline'",
+        "img-src data: blob:",
+        "font-src data:",
+        "media-src data: blob:",
+        "connect-src 'none'",
+        "frame-src 'none'",
+        "child-src 'none'",
+        "worker-src 'none'",
+        "manifest-src 'none'",
+        "object-src 'none'",
+        "form-action 'none'",
+        "base-uri 'none'",
+        # The app's own page as a browser tab, the desktop app's file:// window, or a dev server.
+        "frame-ancestors 'self' file: http://localhost:* http://127.0.0.1:*",
+    ]
+)
+
+#: Device access a page could ask for; none is ever granted.
+PAGE_PERMISSIONS = (
+    "camera=(), microphone=(), geolocation=(), display-capture=(), "
+    "clipboard-read=(), usb=(), serial=(), hid=(), bluetooth=()"
+)
+
+#: Runs first in every rendered page. It removes WebRTC, which no content policy
+#: governs and which could otherwise signal out to a STUN or TURN server; then
+#: tells the pane what the policy blocked, what failed and where the reader
+#: scrolled, and puts the scroll back after a reload.
+PAGE_REPORTER = """<script>(function(){
+['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCIceTransport','RTCRtpSender','RTCRtpReceiver'].forEach(function(n){try{Object.defineProperty(window,n,{value:undefined,writable:false,configurable:false})}catch(e){}});
+var post=function(m){m.gaiaArtifact=1;try{parent.postMessage(m,'*')}catch(e){}};
+var cut=function(v,n){return String(v==null?'':v).slice(0,n)};
+addEventListener('securitypolicyviolation',function(e){post({type:'blocked',uri:cut(e.blockedURI,200),directive:cut(e.effectiveDirective,40)})});
+addEventListener('error',function(e){if(e.message)post({type:'error',message:cut(e.message,300)})});
+addEventListener('unhandledrejection',function(e){var r=e.reason;post({type:'error',message:cut(r&&r.message||r,300)})});
+var t;addEventListener('scroll',function(){clearTimeout(t);t=setTimeout(function(){post({type:'scroll',y:Math.round(scrollY)})},150)},{passive:true});
+var m=/[?&]scroll=(\\d+)/.exec(location.search);
+addEventListener('load',function(){if(m)scrollTo(0,+m[1]);post({type:'ready'})});
+})();</script>"""
+
+#: A byte-order mark and a doctype stay first, or the page drops into quirks mode.
+_PREAMBLE = re.compile(r"\A\ufeff?\s*(?:<!doctype[^>]*>)?", re.IGNORECASE)
+
+
+def _with_reporter(page: str) -> str:
+    """*page* with the reporter as the first thing in it that can run.
+
+    The parser moves a leading script into the head and merges a later
+    ``<html>``'s attributes, so no tag is searched for: a ``<head>`` inside a
+    comment or a script string can never catch it.
+    """
+    start = _PREAMBLE.match(page).end()
+    return page[:start] + PAGE_REPORTER + page[start:]
+
+
+def page_html(db: ChatDatabase, session_id: str, path: str) -> str:
+    """One of the chat's HTML pages, ready to be served into the pane's sandbox."""
+    resolved = _locate(db, session_id, path)
+    if kind_of(str(resolved)) != "html":
+        raise ArtifactError(
+            415,
+            "not_a_page",
+            f"{resolved.name} is not a web page, so it is not rendered.",
+        )
+    data, _ = _read_bytes(resolved)
+    text, _ = _decode(resolved, data)
+    return _with_reporter(text)
 
 
 def locate(db: ChatDatabase, session_id: str, path: str) -> Path:

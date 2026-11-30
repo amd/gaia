@@ -1797,7 +1797,7 @@ agent at once, so they take effect on its next step.
 
   <Accordion title="GET /api/sessions/{session_id}/artifacts">
     The documents this chat wrote that the document pane can show: `.md`,
-    `.markdown`, `.mdx` and `.txt` files from the chat's outputs that are still
+    `.markdown`, `.mdx`, `.txt`, `.html` and `.htm` files from the chat's outputs that are still
     on disk, newest first.
 
     ```json
@@ -1810,7 +1810,7 @@ agent at once, so they take effect on its next step.
     }
     ```
 
-    `kind` is `markdown` or `text`. `message_id` is null while the turn that is
+    `kind` is `markdown`, `text` or `html`. `message_id` is null while the turn that is
     writing the file is still running. Only a path in this list is served by the
     two routes below; any other path is a **404** with `detail.status`
     `not_in_chat`.
@@ -1833,6 +1833,32 @@ agent at once, so they take effect on its next step.
     Refusals carry `detail.status`: `not_in_chat` or `gone` (**404**),
     `symlink` (**400**), `protected` or `outside` (**403**), `too_large`
     (**413**, over 1 MB) and `not_text` (**415**).
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/page">
+    One of the chat's `.html` or `.htm` documents as a page, for the document
+    pane's sandboxed frame. Query: `path`. Same membership and safety checks as
+    `/artifacts/content`; any other kind of document is a **415** with
+    `detail.status` `not_a_page`.
+
+    The page is untrusted, so it is served with an opaque origin and no
+    network at all: `Content-Security-Policy: sandbox allow-scripts;
+    default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';
+    img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri
+    'none'` (plus the other fetch directives set to `'none'`), along with
+    `Permissions-Policy` denying every device, `Referrer-Policy: no-referrer`
+    and `Cache-Control: no-store`.
+
+    A short script is added as the first thing in the page. It removes the
+    WebRTC constructors, which no content policy governs and which could
+    otherwise reach a STUN or TURN server; then it posts what the
+    policy blocked, script errors and the scroll position to the parent window
+    as `{"gaiaArtifact": 1, "type": "blocked" | "error" | "scroll" | "ready"}`,
+    and restores the scroll position given as `scroll` in the query.
+
+    This is the only API route a frame may load: any other `/api` or `/v1`
+    request with `Sec-Fetch-Dest: iframe` (or `frame`, `embed`, `object`) is
+    refused with **403**, so a page cannot steer its own frame to the API.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">

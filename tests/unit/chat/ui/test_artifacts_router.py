@@ -455,3 +455,166 @@ def test_the_watcher_says_why_and_stops_when_the_file_cannot_be_read(
     monkeypatch.setattr(artifacts, "MAX_BYTES", 5)
 
     assert artifacts.state_of(plan) == {"type": "error", "status": "too_large"}
+
+
+# ── Web pages ────────────────────────────────────────────────────────────
+
+PAGE = "<!doctype html><html><head><title>Plan</title></head><body><h1>Plan</h1></body></html>"
+
+
+def _page(client, session_id, path):
+    return client.get(_url(session_id, "/page"), params={"path": str(path)})
+
+
+def test_a_web_page_is_a_document_of_its_own_kind(client, session_id, home):
+    page = home / "plan.html"
+    _wrote(client, session_id, page, PAGE)
+
+    (item,) = client.get(_url(session_id)).json()["items"]
+    body = _read(client, session_id, page).json()
+
+    assert item["kind"] == "html"
+    assert body["kind"] == "html"
+    assert body["content"] == PAGE
+
+
+def test_a_web_page_is_served_sealed_off(client, session_id, home):
+    page = home / "plan.html"
+    _wrote(client, session_id, page, PAGE)
+
+    resp = _page(client, session_id, page)
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/html")
+    policy = [d.strip() for d in resp.headers["content-security-policy"].split(";")]
+    assert policy[0] == "sandbox allow-scripts"
+    for must in (
+        "default-src 'none'",
+        "connect-src 'none'",
+        "form-action 'none'",
+        "base-uri 'none'",
+        "frame-src 'none'",
+        "worker-src 'none'",
+        "object-src 'none'",
+    ):
+        assert must in policy
+    # An opaque origin: the page never shares the app's cookies or storage.
+    assert "allow-same-origin" not in resp.headers["content-security-policy"]
+    # Nothing the page loads may come from a network address.
+    assert not any("http" in d for d in policy if not d.startswith("frame-ancestors"))
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert resp.headers["cache-control"] == "no-store"
+
+
+def test_the_reporter_runs_before_anything_on_the_page(client, session_id, home):
+    page = home / "plan.html"
+    _wrote(client, session_id, page, PAGE)
+
+    html = _page(client, session_id, page).text
+
+    assert html.startswith("<!doctype html><script>")
+    assert html.index("gaiaArtifact") < html.index("<title>")
+    assert html.endswith(PAGE[len("<!doctype html>") :])
+
+
+@pytest.mark.parametrize(
+    "source, before",
+    [
+        ("<p>bare</p>", ""),
+        ("<!DOCTYPE html>\n<p>x</p>", "<!DOCTYPE html>"),
+        ("\ufeff<!doctype html><p>x</p>", "\ufeff<!doctype html>"),
+        ("  \n<!doctype html><html>", "  \n<!doctype html>"),
+        ("<HTML lang=en><BODY>x", ""),
+        # A <head> in a comment or a script string never catches the reporter.
+        ("<!-- <head> --><html><head></head>", ""),
+        ('<html><body><script>var t="<head>"</script>', ""),
+    ],
+)
+def test_the_reporter_goes_first_whatever_the_page_starts_with(source, before):
+    html = artifacts._with_reporter(source)
+
+    assert html == before + artifacts.PAGE_REPORTER + source[len(before) :]
+
+
+def test_only_a_web_page_is_rendered(client, session_id, home):
+    notes = home / "notes.md"
+    _wrote(client, session_id, notes, "# <script>alert(1)</script>")
+
+    resp = _page(client, session_id, notes)
+
+    assert resp.status_code == 415
+    assert resp.json()["detail"]["status"] == "not_a_page"
+
+
+def test_a_page_the_chat_did_not_write_is_not_rendered(client, session_id, home):
+    _wrote(client, session_id, home / "plan.html", PAGE)
+    other = home / "other.html"
+    other.write_text("<p>private</p>", encoding="utf-8")
+    other_chat = client.post("/api/sessions", json={}).json()["id"]
+
+    assert _page(client, session_id, other).status_code == 404
+    assert _page(client, other_chat, home / "plan.html").status_code == 404
+
+
+def test_a_web_page_saves_like_any_document(client, session_id, home):
+    page = home / "plan.html"
+    _wrote(client, session_id, page, PAGE)
+    base = _read(client, session_id, page).json()["version"]
+
+    resp = _save(
+        client, session_id, page, PAGE.replace("Plan</h1>", "Plan v2</h1>"), base
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert "Plan v2" in _page(client, session_id, page).text
+
+
+def test_a_page_cannot_open_the_api_inside_its_frame(client, session_id, home):
+    page = home / "plan.html"
+    _wrote(client, session_id, page, PAGE)
+    frame = {"Sec-Fetch-Dest": "iframe"}
+
+    for path in (
+        "/api/sessions",
+        f"/api/sessions/{session_id}/messages",
+        "/api/files/preview",
+        f"/api/sessions/{session_id}/artifacts/content",
+    ):
+        resp = client.get(path, params={"path": str(page)}, headers=frame)
+        assert resp.status_code == 403, path
+
+    # The page itself still loads into its frame.
+    shown = client.get(
+        _url(session_id, "/page"), params={"path": str(page)}, headers=frame
+    )
+    assert shown.status_code == 200
+    # And the app's own requests are untouched.
+    assert (
+        client.get("/api/sessions", headers={"Sec-Fetch-Dest": "empty"}).status_code
+        == 200
+    )
+
+
+def test_a_page_is_denied_every_device(client, session_id, home):
+    page = home / "plan.html"
+    _wrote(client, session_id, page, PAGE)
+
+    policy = _page(client, session_id, page).headers["permissions-policy"]
+
+    for device in (
+        "camera=()",
+        "microphone=()",
+        "geolocation=()",
+        "display-capture=()",
+    ):
+        assert device in policy
+
+
+def test_the_page_loses_webrtc_before_its_own_scripts_run():
+    """No content policy governs WebRTC, which could signal out through a STUN or TURN server."""
+    reporter = artifacts.PAGE_REPORTER
+    for name in ("RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel"):
+        assert f"'{name}'" in reporter
+    assert "configurable:false" in reporter
+    assert reporter.index("RTCPeerConnection") < reporter.index("var post")

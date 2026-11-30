@@ -3,7 +3,7 @@
 
 /** A document a chat wrote, as the document pane's endpoints describe it. */
 
-export type DocumentKind = 'markdown' | 'text';
+export type DocumentKind = 'markdown' | 'text' | 'html';
 
 export interface DocumentItem {
     path: string;
@@ -24,7 +24,7 @@ export interface DocumentContent {
     path: string;
     name: string;
     kind: DocumentKind;
-    /** Line endings are LF here; a save restores the file's own. */
+    /** The page's source for an `html` document; line endings are LF here, and a save restores the file's own. */
     content: string;
     /** Names this content; a save sends it back as `base_version`. */
     version: string;

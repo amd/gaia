@@ -274,14 +274,40 @@ beside the chat, so you read it formatted instead of opening another app.
 - **Undo knows which edits were yours.** Undoing a turn you typed during first
   warns that it would discard your edits too.
 
+### Web pages
+
+A web page GAIA writes (`.html`) opens in the same pane, running as a page:
+charts drawn by its scripts work, and it reloads where you were reading
+whenever GAIA or you change the file. **Source** shows and edits its HTML, with
+the same saving and merging as any document.
+
+The page runs sealed off, and the pane says so above it:
+
+- It cannot reach the internet or GAIA, so it cannot send anything anywhere
+  or load scripts, fonts or images from the web. If it tries, the pane lists
+  the addresses it was stopped from reaching. Pages GAIA writes for the pane
+  should carry everything they need inside the file.
+- It cannot read your files, other chats, or the app's own storage, and it
+  cannot open windows, submit forms, move to another page or use your camera,
+  microphone or location.
+- Script errors in the page show above it, so a broken chart doesn't fail
+  silently.
+
+One thing a page can still do is make your PC look up a web address name, for
+example through a link hint. The lookup reveals that name to your DNS provider;
+nothing can be sent or received through it.
+
+To open a page in your own browser instead, use **Show in folder** in the
+pane's toolbar.
+
 The pane shares the right side with the session panel and the browser pane, so
 opening one closes the others. It opens on its own only for the chat you are
 looking at, only on a window wide enough to keep the chat readable, and never
 after you have closed it in that chat; the cursor stays in the message box. On
 a narrow window, select the card to open the document on top of the chat.
 
-It shows `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself
-wrote, up to 1 MB. Other files open in their own app from **Outputs**. A file
+It shows `.md`, `.markdown`, `.mdx`, `.txt`, `.html` and `.htm` files that the
+chat itself wrote, up to 1 MB. Other files open in their own app from **Outputs**. A file
 that isn't saved as UTF-8 can be read here but not edited. Editing works on the
 PC running GAIA, not over mobile access.
 

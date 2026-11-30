@@ -27,6 +27,7 @@ import { requestErrorParam } from '../../utils/requestErrors';
 import { mergeText } from '../../utils/mergeText';
 import { log } from '../../utils/logger';
 import { Body, EditablePreview, type Caret, type EditablePreviewHandle } from './EditablePreview';
+import { HtmlPreview } from './HtmlPreview';
 import { splitBlocks } from '../../utils/markdownBlocks';
 import { visibleName } from '../CalendarApproval';
 import { useT, type Translate } from '../../i18n/useT';
@@ -338,7 +339,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
     const stickRef = useRef(true);
 
     const writing = live?.status === 'writing';
-    const kind = doc.doc?.kind ?? (/\.txt$/i.test(path) ? 'text' : 'markdown');
+    const kind = doc.doc?.kind ?? (/\.txt$/i.test(path) ? 'text' : /\.html?$/i.test(path) ? 'html' : 'markdown');
     const readOnlyReason = doc.doc?.read_only_reason ?? null;
     const editable = doc.loaded.state === 'ready' && readOnlyReason === null;
     const shown: string | null = writing ? live.text : doc.draft ?? doc.doc?.content ?? (doc.loaded.state === 'deleted' ? doc.loaded.doc.content : null);
@@ -492,8 +493,14 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
                     />
                 ) : writing ? (
                     <div className="dp-page" dir="auto">
-                        <Body kind={kind} text={shown} streaming />
+                        {/* A page is rendered once it is on disk; until then its source streams in. */}
+                        <Body kind={kind === 'html' ? 'text' : kind} text={shown} streaming />
                     </div>
+                ) : kind === 'html' && doc.doc ? (
+                    <>
+                        {doc.draft !== null && <p className="dp-notice" role="status">{t('docPane.html.unsavedNote')}</p>}
+                        <HtmlPreview chat={chat} path={doc.doc.path} name={name} version={doc.doc.version} />
+                    </>
                 ) : shown.trim() === '' && !editable ? (
                     <p className="dp-empty">{t('docPane.emptyDocument')}</p>
                 ) : (

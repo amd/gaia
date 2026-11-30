@@ -408,6 +408,47 @@
     white-space: nowrap;
 }
 
+/* ── A web page, sandboxed ─────────────────────────────────────────── */
+
+.dp-scroll:has(> .dp-html) { overflow: hidden; }
+
+.dp-html {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+/* Always above the page, so nothing the page draws can pass for GAIA itself. */
+.dp-html-note {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-light);
+}
+
+.dp-html-note > svg { flex-shrink: 0; color: var(--accent); }
+
+.dp-html-blocked { display: block; }
+.dp-html-blocked summary { cursor: pointer; }
+.dp-html-blocked ul { margin: 6px 0 0; padding-inline-start: 18px; }
+
+.dp-html-error { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+
+.dp-html-frame {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    border: none;
+    /* The page draws its own background; this only shows while it loads. */
+    background: var(--bg-card);
+}
+
 /* ── The card under an answer ───────────────────────────────────────── */
 
 .doc-cards {

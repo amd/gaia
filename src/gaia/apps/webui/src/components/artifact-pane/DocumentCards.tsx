@@ -61,7 +61,7 @@ export function DocumentCards({ files, live = false }: DocumentCardsProps) {
                         <span className="doc-card-icon" aria-hidden="true"><FileText size={16} /></span>
                         <span className="doc-card-text">
                             <span className="doc-card-name" dir="ltr">{name}</span>
-                            <span className="doc-card-meta">{t(current && status === 'ready' ? 'docPane.card.shown' : META[status])}</span>
+                            <span className="doc-card-meta">{t(status === 'ready' && /\.html?$/i.test(path) ? (current ? 'docPane.card.shownPage' : 'docPane.card.readyPage') : current && status === 'ready' ? 'docPane.card.shown' : META[status])}</span>
                         </span>
                     </button>
                 );

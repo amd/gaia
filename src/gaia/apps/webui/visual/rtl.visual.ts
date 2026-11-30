@@ -13,7 +13,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
-import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, holdOnDraft, holdOnEdit, withDocument } from './document-scenes';
+import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, holdOnDraft, holdOnEdit, withDocument, withPage } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
@@ -8508,6 +8508,46 @@ for (const locale of ['ar', 'en'] as const) {
         if (locale === 'ar') expect(await untranslated(page, '.document-pane', '.md-content, .dp-tab-name')).toEqual([]);
     });
 }
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a web page the answer wrote renders beside the chat, sealed off (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withPage);
+        const card = page.locator('.doc-card');
+        await expect(card).toContainText(locale === 'en' ? 'Web page' : /صفحة ويب/);
+        await card.click();
+        const pane = page.locator('.document-pane.is-docked');
+        const frame = pane.locator('iframe.dp-html-frame');
+        await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+        await expect(page.frameLocator('iframe.dp-html-frame').locator('h1')).toHaveText('Kestrel trail, October');
+        // The label stays outside the page, so nothing the page draws can pass for GAIA.
+        const [note, box] = await Promise.all([pane.locator('.dp-html-note').boundingBox(), frame.boundingBox()]);
+        expect(note!.y + note!.height).toBeLessThanOrEqual(box!.y + 1);
+        await expect(pane.locator('.dp-html-blocked')).toBeVisible();
+        await expect(pane.locator('.dp-html-blocked')).toContainText(locale === 'en' ? 'tried to reach 1 address' : /عنوان واحد/);
+        // The page fills the pane and the pane never scrolls sideways.
+        expect(box!.height).toBeGreaterThan(500);
+        expect(await pane.locator('.dp-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await shot(page, `document-web-page-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.document-pane', '.dp-tab-name, bdi')).toEqual([]);
+        await pane.getByRole('button', { name: DOC_WORDS[locale].edit }).click();
+        await expect(pane.locator('.dp-editor')).toHaveValue(/Kestrel trail, October/);
+        await expect(pane.locator('iframe')).toHaveCount(0);
+    });
+}
+
+test('on a narrow window a web page opens over the chat from its card', async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 800 });
+    await open(page, `#${ANSWER_SESSION}`, 'en', withPage);
+    await page.locator('.doc-card').click();
+    const pane = page.locator('.document-pane.is-overlay');
+    await expect(pane).toHaveAttribute('role', 'dialog');
+    await expect(page.frameLocator('iframe.dp-html-frame').locator('h1')).toHaveText('Kestrel trail, October');
+    const box = await pane.boundingBox();
+    expect(box!.x + box!.width).toBeLessThanOrEqual(900);
+    await shot(page, 'document-web-page-narrow');
+    expect(await audit(page)).toEqual([]);
+});
 
 test('an Arabic document reads right to left inside the English app', async ({ page }) => {
     await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { text: ARABIC_DOCUMENT_TEXT }); });

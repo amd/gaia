@@ -9,7 +9,7 @@ import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from gaia.agents.base import file_snapshots
@@ -116,6 +116,28 @@ async def read_artifact(session_id: str, path: str, db: ChatDatabase = Depends(g
     """One of the chat's documents in full."""
     _require_session(db, session_id)
     return await _run(artifacts.read_artifact, db, session_id, path)
+
+
+@router.get("/api/sessions/{session_id}/artifacts/page", response_class=HTMLResponse)
+async def render_page(session_id: str, path: str, db: ChatDatabase = Depends(get_db)):
+    """One of the chat's HTML pages, for the pane's sandboxed frame only.
+
+    The page is untrusted: its policy gives it an opaque origin, no network and
+    no way to submit, open windows or leave its frame.
+    """
+    _require_session(db, session_id)
+    page = await _run(artifacts.page_html, db, session_id, path)
+    return HTMLResponse(
+        page,
+        headers={
+            "Content-Security-Policy": artifacts.PAGE_CSP,
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+            "Cross-Origin-Resource-Policy": "same-origin",
+            "Permissions-Policy": artifacts.PAGE_PERMISSIONS,
+        },
+    )
 
 
 @router.put(
