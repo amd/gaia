@@ -128,7 +128,9 @@ export function AgentDownloadRow({ job, name, onRetry, failedNote, interrupted =
     const total = job.bytes_total ?? 0;
     const pct = job.state === 'done' ? 100 : total > 0 ? Math.min(100, (job.bytes_done / total) * 100) : 0;
     const state = stateWord(job, t);
-    const sizes = total > 0 ? `${formatBytes(job.bytes_done)} / ${formatBytes(total)}` : formatBytes(job.bytes_done);
+    // Nothing yet and no total known: no figure, rather than "0.0 GB".
+    const done = job.bytes_done > 0 ? formatBytes(job.bytes_done) : '0 MB';
+    const sizes = total > 0 ? `${done} / ${formatBytes(total)}` : job.bytes_done > 0 ? done : '';
     return (
         <ul className="dl-list agent-download">
             <li className={`dl-row is-${job.state === 'done' ? 'ready' : job.state}${job.state === 'downloading' ? ' is-live' : ''}`}>
@@ -151,7 +153,7 @@ export function AgentDownloadRow({ job, name, onRetry, failedNote, interrupted =
                 >
                     <span className="dl-fill" style={{ inlineSize: `${pct}%` }} />
                 </div>
-                {job.state === 'downloading' && <p className="dl-detail"><bdi>{ltrIn(t.locale, sizes)}</bdi></p>}
+                {job.state === 'downloading' && sizes && <p className="dl-detail"><bdi>{ltrIn(t.locale, sizes)}</bdi></p>}
                 {job.state === 'failed' && (
                     <div className="dl-fail" role="alert">
                         <p className="dl-error" id={errId}>{t('setup.agent.downloadFailed', { name })}</p>

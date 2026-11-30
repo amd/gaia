@@ -177,6 +177,10 @@ jobs:
           bin="$(find cpp/build -type f -name gaiacpp | head -n1)"
           [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
           python util/check_glibc_floor.py "${bin}" --max "${{ matrix.glibc_floor }}"
+          # gaiacode ships to the same distros.
+          code="$(find cpp/build -type f -name gaiacode | head -n1)"
+          [ -n "${code}" ] || { echo "::error::the build produced no gaiacode binary"; exit 1; }
+          python util/check_glibc_floor.py "${code}" --max "${{ matrix.glibc_floor }}"
 
       # The shipped bytes, run on the platform they ship to: a binary that
       # cannot start, or reports another version, must not reach packaging.
