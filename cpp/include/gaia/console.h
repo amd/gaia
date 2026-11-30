@@ -64,6 +64,9 @@ public:
     /// few seconds, so a long think is not silence. Default: nothing.
     virtual void printReasoningProgress(size_t /*words*/) {}
 
+    /// One streamed piece of the model's reasoning, as it arrives. Default: nothing.
+    virtual void printReasoningDelta(const std::string& /*piece*/) {}
+
     // === Completion Methods ===
     virtual void printFinalAnswer(const std::string& answer,
                                   const UsageStats& usage = {}) = 0;

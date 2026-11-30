@@ -5529,7 +5529,18 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     refusal_failure = event["failure"]
 
                 # Capture agent steps for persistence
-                if event_type == "thinking":
+                last_step = captured_steps[-1] if captured_steps else None
+                if (
+                    event_type == "thinking"
+                    and last_step is not None
+                    and last_step["type"] == "thinking"
+                    and last_step.get("active")
+                ):
+                    # A streamed piece continues the thought it belongs to.
+                    last_step["detail"] = (last_step.get("detail") or "") + (
+                        event.get("content") or ""
+                    )
+                elif event_type == "thinking":
                     step_id += 1
                     # Deactivate previous steps
                     for s in captured_steps:
