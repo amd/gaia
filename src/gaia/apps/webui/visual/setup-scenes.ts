@@ -616,10 +616,10 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: async (page) => {
             await toModels(page);
             const agent = page.locator('.agent-choice');
-            await expect(agent.locator('[role="radio"]')).toHaveCount(2);
+            await expect(agent.locator('[role="radio"]')).toHaveCount(3);
             await expect(agent.locator('[role="radio"][aria-checked="true"] bdi.agent-choice-name')).toHaveText('gaiapy');
             await expect(agent.locator('[aria-disabled="true"]')).toHaveCount(noGaiacpp ? 1 : 0);
-            await expect(agent.locator('.agent-choice-size')).toHaveCount(noGaiacpp ? 1 : 2);
+            await expect(agent.locator('.agent-choice-size')).toHaveCount(noGaiacpp ? 2 : 3);
             const more = agent.locator('.agent-choice-more');
             if (expanded) await more.click();
             await expect(more).toHaveAttribute('aria-expanded', String(expanded));
