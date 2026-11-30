@@ -236,8 +236,8 @@ CONTROLS: Dict[str, Control] = {
         "Language",
         "settings.language",
         "settings.general",
-        ("language", "arabic", "right to left"),
-        ("English", "العربية (Arabic)"),
+        ("language", "arabic", "portuguese", "right to left"),
+        ("English", "العربية (Arabic)", "Português (Brasil)"),
     ),
     "resource_usage": Control(
         "Show resource usage in chats",
