@@ -1023,6 +1023,44 @@ json grantKeys(const json& body) {
     return keys;
 }
 
+// The Agent UI leaves the time a turn waited on its user out of "Answered in"; it reads that off final.performance.
+TEST_F(GaiacppSidecar, TheFinalEventSaysHowLongTheTurnWaitedOnItsUser) {
+    const fs::path file = work_ / "waited.txt";
+    mock().pushResponse(toolReply("file_write", writeArgs(file, "hi")));
+    mock().pushResponse(answerReply("Wrote it."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const std::string run = "run-wait";
+    Turn t(port_, queryBody(run, "write a file",
+                            {{"session_id", "chat-wait"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitEvent([&](const json& e) { return isConfirmFor(e, file); });
+    ASSERT_TRUE(card) << t.describe();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    auto allow = decide(run, "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(allow);
+    ASSERT_EQ(allow->status, 200) << allow->body;
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const json& final = events.back();
+    ASSERT_TRUE(final.contains("performance")) << final.dump();
+    const json& perf = final["performance"];
+    EXPECT_EQ(perf["timing_summary"]["llm_calls"], 2) << perf.dump();
+    EXPECT_GE(perf["timing_summary"]["tool_seconds"].get<double>(), 1.2) << perf.dump();
+    std::vector<json> tools;
+    for (const auto& entry : perf["conversation"]) {
+        EXPECT_EQ(entry["role"], "system");
+        EXPECT_EQ(entry["content"]["type"], "stats");
+        for (const auto& tool : entry["content"]["tools"]) tools.push_back(tool);
+    }
+    ASSERT_EQ(tools.size(), 1u) << perf.dump();
+    EXPECT_EQ(tools[0]["name"], "file_write");
+    const double waited = tools[0].value("approval_wait_seconds", 0.0);
+    EXPECT_GE(waited, 1.2) << perf.dump();
+    EXPECT_LE(waited, tools[0]["seconds"].get<double>()) << perf.dump();
+}
+
 TEST_F(GaiacppSidecar, AlwaysOnAFileWriteAllowsOnlyThatWrite) {
     const fs::path first = work_ / "notes.txt";
     const fs::path hook = work_ / ".git" / "hooks" / "pre-commit";
