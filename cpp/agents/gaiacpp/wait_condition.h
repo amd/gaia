@@ -26,4 +26,8 @@ inline constexpr int kWaitProbeTimeoutSeconds = 30;
 /// `cancelled` is polled while waiting so Stop ends the wait within a moment.
 ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cancelled);
 
+/// The probe's command as the folder checks must judge it: a relative path in it is read
+/// from `working_directory` when one is given, not from the shell's folder.
+std::string waitCommandAsRun(const json& args);
+
 }  // namespace gaia

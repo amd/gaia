@@ -50,6 +50,13 @@ bool intArg(const json& args, const char* key, int fallback, int* out) {
 
 }  // namespace
 
+std::string waitCommandAsRun(const json& args) {
+    const std::string command = args.value("command", "");
+    const auto dir = args.find("working_directory");
+    const std::string directory = dir != args.end() && dir->is_string() ? dir->get<std::string>() : "";
+    return directory.empty() ? command : "cd " + singleQuoted(directory) + " && " + command;
+}
+
 ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cancelled) {
     ToolInfo info;
     info.name = "wait_for_condition";
@@ -67,7 +74,11 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
     };
     info.policy = shell.policy;
     info.grantScope = shell.grantScope;
-    info.needsConfirm = shell.needsConfirm;
+    if (shell.needsConfirm) {
+        info.needsConfirm = [needs = shell.needsConfirm](const json& args) {
+            return needs(json{{"command", waitCommandAsRun(args)}});
+        };
+    }
     info.callback = [probe = shell.callback, cancelled = std::move(cancelled)](
                         const json& args) -> json {
         const std::string command = args.value("command", "");

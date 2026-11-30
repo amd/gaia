@@ -207,14 +207,18 @@ void GaiaAgent::registerTools() {
                 args["working_directory"].is_string() && !args["working_directory"].get<std::string>().empty()) {
                 why = openOutside([&] { return ws->judgePath(args["working_directory"].get<std::string>()); });
             }
-            if (why.empty() && args.contains("command") && args["command"].is_string() &&
-                !(readStaysInside && readStaysInside(args["command"].get<std::string>()))) {
+            // A wait's probe runs from its working_directory, so that is where its paths are judged from.
+            const bool hasCommand = args.contains("command") && args["command"].is_string();
+            const std::string asRun = !hasCommand                          ? ""
+                                      : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
+                                                                          : args["command"].get<std::string>();
+            if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
                 // A shell left in an attached file's folder opens nothing else there.
                 const std::string beside = ws->attachedFileFolder(shellFolder ? shellFolder() : "");
                 if (!beside.empty()) why = openOutside([&] { return ws->judgePath(beside); });
                 if (why.empty()) {
                     why = openOutside([&] {
-                        return ws->judgeCommand(args["command"].get<std::string>(), !BashTools::detectShell().empty(),
+                        return ws->judgeCommand(asRun, !BashTools::detectShell().empty(),
                                                 shellFolder ? shellFolder() : "");
                     });
                 }
@@ -224,7 +228,7 @@ void GaiaAgent::registerTools() {
                     returnShellInside(*ws, session);
                     ShellJudgement judged;
                     why = openOutside([&] {
-                        judged = judgeShell(args["command"].get<std::string>());
+                        judged = judgeShell(asRun);
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
                         if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),

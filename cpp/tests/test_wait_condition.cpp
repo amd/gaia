@@ -204,6 +204,70 @@ TEST(WaitForConditionTest, AWorkingDirectoryOutsideTheFoldersIsRefusedWithoutAsk
     EXPECT_EQ(asked, 0);
 }
 
+#ifndef _WIN32
+TEST(WaitForConditionTest, ARelativePathIsJudgedFromTheWorkingDirectoryItRunsIn) {
+    Workdir w;
+    Workdir elsewhere;
+    std::ofstream(elsewhere.path / "secret.txt") << "TOPSECRET";
+    const fs::path outsideName = elsewhere.path.filename();
+    // Each relative path names a harmless file inside the root from the shell's folder, and the
+    // outside secret from the working_directory the probe runs in.
+    fs::create_directories(w.path / "sub");
+    fs::create_directories(w.path / "link");
+    std::ofstream(w.path / "link" / "secret.txt") << "decoy";
+    fs::create_directory_symlink(elsewhere.path, w.path / "sub" / "link");
+    fs::create_directories(w.path / outsideName);
+    std::ofstream(w.path / outsideName / "secret.txt") << "decoy";
+    struct Case {
+        fs::path shellFolder, workingDirectory;
+        std::string command;
+    };
+    for (const Case& c : {Case{w.path, w.path / "sub", "cat link/secret.txt"},
+                          Case{w.path / "sub", w.path, "cat ../" + outsideName.u8string() + "/secret.txt"}}) {
+        bench::MockLlmServer mock;
+        GaiaAgent::Options o = optionsFor(w);
+        o.shell = std::make_shared<ShellSession>(c.shellFolder.u8string());
+        GaiaAgent agent(cfgFor(mock), o);
+        int asked = 0;
+        agent.setPathAccessPrompt([&asked](const std::string&) {
+            ++asked;
+            return false;
+        });
+        agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+            ++asked;
+            return ToolConfirmResult::DENY;
+        });
+        json r = agent.toolRegistry().executeTool(
+            "wait_for_condition",
+            json{{"command", c.command}, {"working_directory", c.workingDirectory.u8string()}, {"timeout", 5}});
+        EXPECT_GT(asked, 0) << c.command << " read outside the folders with no question: " << r.dump();
+        EXPECT_EQ(r.dump().find("TOPSECRET"), std::string::npos) << c.command << ": " << r.dump();
+    }
+}
+
+TEST(WaitForConditionTest, AReadInsideAWorkingDirectoryInTheFoldersRunsWithoutACard) {
+    Workdir w;
+    fs::create_directories(w.path / "sub");
+    std::ofstream(w.path / "sub" / "ready.txt") << "ready";
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.setPathAccessPrompt([&asked](const std::string&) {
+        ++asked;
+        return false;
+    });
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    json r = agent.toolRegistry().executeTool(
+        "wait_for_condition", json{{"command", "cat ready.txt"}, {"working_directory", (w.path / "sub").u8string()}});
+    EXPECT_EQ(r.value("condition_met", false), true) << r.dump();
+    EXPECT_EQ(r.value("stdout", ""), "ready") << r.dump();
+    EXPECT_EQ(asked, 0);
+}
+#endif
+
 TEST(WaitForConditionTest, ACommandThatGoesOnlineIsRefusedOnceTheInternetIsOff) {
     Workdir w;
     bench::MockLlmServer mock;
