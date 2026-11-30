@@ -622,11 +622,11 @@ export interface Settings {
     dynamic_tools_locked: boolean;
     /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
     developer_mode: boolean;
-    /** True when GAIA_DEVELOPER_MODE decided it, so the switch cannot change it. */
+    /** True when GAIA_DEVELOPER_MODE sets it. */
     developer_mode_locked: boolean;
     /** Why it is not running for a new chat: the chat model, the agent program, or nothing (''). */
     developer_mode_blocked_by: '' | 'model' | 'harness';
-    /** The model a new chat starts on, which `developer_mode_blocked_by` judged. */
+    /** The model a new chat starts on. */
     developer_mode_chat_model: string | null;
     /** The model the Developer pane offers to switch to. */
     developer_mode_recommended_model: string;
@@ -634,7 +634,7 @@ export interface Settings {
     developer_settings_error: string;
     /** A feature tier forced on every chat model; '' follows the model. Applies only in developer mode. */
     feature_tier: '' | 'full' | 'compact';
-    /** True when GAIA_FEATURE_TIER decided it, so the control cannot change it. */
+    /** True when GAIA_FEATURE_TIER sets it. */
     feature_tier_locked: boolean;
     /** Who does a developer-mode fix. */
     developer_coder: 'gaia' | 'claude-code';
