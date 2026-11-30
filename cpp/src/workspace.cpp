@@ -716,7 +716,13 @@ bool wildcardStaysInside(const fs::path& folder, const std::string& word, const 
 bool treeStaysInside(const fs::path& root, const Inside& inside, bool printsContents = false) {
     std::error_code ec;
     size_t seen = 0;
-    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+    // Through folder links, as the command goes: one that leads back up brings the rest of the
+    // tree with it. The count below ends a loop of links, and the answer is then "can't tell".
+    for (fs::recursive_directory_iterator it(root,
+                                             fs::directory_options::skip_permission_denied |
+                                                 fs::directory_options::follow_directory_symlink,
+                                             ec),
+         end;
          !ec && it != end; it.increment(ec)) {
         if (++seen > 20000) return false;
         if (!mayLeadOut(*it, ec)) continue;
@@ -797,6 +803,43 @@ bool printsFileContents(const std::string& program) {
 bool abbreviates(const std::string& word, const char* option) {
     const std::string name = word.substr(0, word.find('='));
     return name.size() > 2 && name.rfind("--", 0) == 0 && std::string(option).rfind(name, 0) == 0;
+}
+
+// The files and folders a grep command is given: its words less the options, their values and
+// the pattern (the first plain word, unless -e or -f gave one).
+std::vector<std::string> grepFileOperands(const std::vector<std::string>& words) {
+    static const char* const takesValue[] = {"--regexp",        "--file",         "--max-count",   "--label",
+                                             "--binary-files",  "--devices",      "--directories", "--context",
+                                             "--after-context", "--before-context", "--include",   "--exclude",
+                                             "--exclude-dir",   "--exclude-from", "--group-separator"};
+    std::vector<std::string> operands;
+    bool patternGiven = false, optionsEnded = false;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (!optionsEnded && w == "--") {
+            optionsEnded = true;
+            continue;
+        }
+        if (!optionsEnded && w.size() > 1 && w[0] == '-') {
+            if (w[1] == '-') {
+                const bool valued = std::any_of(std::begin(takesValue), std::end(takesValue),
+                                                [&](const char* option) { return abbreviates(w, option); });
+                if (abbreviates(w, "--regexp") || abbreviates(w, "--file")) patternGiven = true;
+                if (valued && w.find('=') == std::string::npos) ++i;
+                continue;
+            }
+            const size_t valued = w.find_first_of("efmABCdDX", 1);
+            if (valued != std::string::npos && (w[valued] == 'e' || w[valued] == 'f')) patternGiven = true;
+            if (valued == w.size() - 1) ++i;
+            continue;
+        }
+        if (!patternGiven) {
+            patternGiven = true;
+            continue;
+        }
+        operands.push_back(w);
+    }
+    return operands;
 }
 
 // grep -h / --no-filename, or -z, which names the file once and not on each line: matches come
@@ -1014,10 +1057,9 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
         }
         if (dropsFileNames(words) && readsItsFolder(words)) {
             bool named = false;
-            for (size_t i = 1; i < words.size(); ++i) {
-                if (words[i].empty() || words[i][0] == '-') continue;
+            for (const std::string& operand : grepFileOperands(words)) {
                 for (const auto& folder : folders) {
-                    const fs::path p = fs::u8path(expandHome(fromShellPath(words[i])));
+                    const fs::path p = fs::u8path(expandHome(fromShellPath(operand)));
                     const fs::path dir = p.is_absolute() ? p : fs::u8path(folder.path) / p;
                     std::error_code ec;
                     if (!fs::is_directory(dir, ec)) continue;

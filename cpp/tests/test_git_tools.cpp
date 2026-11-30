@@ -291,6 +291,12 @@ TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
     std::string blob = ProcessRunner::run("git rev-parse HEAD:conf/.env", 30000).stdout_output;
     while (!blob.empty() && (blob.back() == '\n' || blob.back() == '\r')) blob.pop_back();
     const json byId = GitTools::gitShow().callback({{"ref", blob}});
+    std::string other = ProcessRunner::run("git rev-parse HEAD:notes.txt", 30000).stdout_output;
+    while (!other.empty() && (other.back() == '\n' || other.back() == '\r')) other.pop_back();
+    const json byIds = GitTools::gitDiff().callback({{"ref", other + ".." + blob}});
+    const json byRange = GitTools::gitDiff().callback({{"ref", "HEAD..HEAD"}});
+    // A rename is followed even where the config turns that off.
+    EXPECT_EQ(ProcessRunner::run("git config diff.renames false", 30000).exitCode, 0);
     { std::ofstream(dir / "conf" / ".env") << "A=1\nB=2\nC=3\nD=4\n"; }
     for (const char* c : {"git mv conf/.env conf/settings.txt",
                           "git -c user.email=t@t -c user.name=t commit -qam rename"}) {
@@ -317,6 +323,8 @@ TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
     EXPECT_TRUE(byName.contains("error")) << byName.dump();
     EXPECT_EQ(blob.size(), 40u) << blob;
     EXPECT_TRUE(byId.contains("error")) << byId.dump();
+    EXPECT_TRUE(byIds.contains("error")) << byIds.dump();
+    EXPECT_FALSE(byRange.contains("error")) << "a range of commits is still a ref: " << byRange.dump();
     ASSERT_TRUE(renamed.contains("content")) << renamed.dump();
     EXPECT_EQ(renamed["content"].get<std::string>().find("first-value"), std::string::npos) << renamed.dump();
     EXPECT_EQ(renamed["content"].get<std::string>().find("second-value"), std::string::npos) << renamed.dump();

@@ -46,8 +46,12 @@ std::string runGit(const std::string& command, std::string& failure) {
         if (command.compare(0, n, sub) == 0 && (command.size() == n || command[n] == ' ')) {
             // Plain text with git's own a/ and b/ in front of each name, whatever the config says:
             // the part of a patch for a key file is found by its header.
-            guarded = git + kGuards + sub + " --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/" +
-                      command.substr(n) + close;
+            // Renames are followed whatever the config says, so a renamed key file keeps its old name
+            // in the header. A commit is printed in git's own layout: a configured one can ask for a
+            // signature check, which starts a program.
+            guarded = git + kGuards + sub +
+                      " --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ -M" +
+                      (std::strcmp(sub, "diff") == 0 ? "" : " --pretty=medium") + command.substr(n) + close;
         }
     }
     auto result = gaia::ProcessRunner::run(
@@ -110,6 +114,14 @@ std::string hideCredentialFileHunks(const std::string& patch) {
     }
     if (!patch.empty() && patch.back() != '\n' && !out.empty()) out.pop_back();
     return out;
+}
+
+/// Whether `ref` leads to a commit: rev-list names that commit, and prints nothing for a file's
+/// stored contents or a folder's listing.
+bool namesCommit(const std::string& ref) {
+    std::string failure;
+    const std::string commit = runGit("rev-list -n 1 " + ref + " --", failure);
+    return failure.empty() && commit.find_first_not_of(" \r\n") != std::string::npos;
 }
 
 /// Count non-empty lines in a string.
@@ -229,6 +241,18 @@ json GitTools::doGitDiff(const json& args) {
         if (ref.find(':') != std::string::npos) {
             return json{{"error", "ref must be a commit, branch or tag (or a range of them), not rev:path. "
                                   "Pass the file as path instead."}};
+        }
+        // So does the id of a file's stored contents: each end of a range must lead to a commit.
+        for (size_t from = 0; from <= ref.size();) {
+            const size_t dots = ref.find("..", from);
+            const std::string end = ref.substr(from, dots == std::string::npos ? dots : dots - from);
+            if (!end.empty() && !namesCommit(end)) {
+                return json{{"error", "'" + end + "' does not name a commit. ref must be a commit, branch or tag, "
+                                      "or a range of them."}};
+            }
+            if (dots == std::string::npos) break;
+            from = ref.find_first_not_of('.', dots);
+            if (from == std::string::npos) break;
         }
         cmd += " " + ref;
     }
@@ -359,10 +383,7 @@ json GitTools::doGitShow(const json& args) {
     }
     // A file's contents stored under a bare id or a tag have no name to judge them by.
     if (ref.find(':') == std::string::npos) {
-        // rev-list names the commit a ref leads to, and prints nothing for a file's contents.
-        std::string notACommit;
-        const std::string commit = runGit("rev-list -n 1 " + ref + " --", notACommit);
-        if (!notACommit.empty() || commit.find_first_not_of(" \r\n") == std::string::npos) {
+        if (!namesCommit(ref)) {
             return json{{"error", "'" + ref + "' does not name a commit. Show a commit, branch or tag, or one "
                                   "file of a commit as <commit>:<path>."}};
         }

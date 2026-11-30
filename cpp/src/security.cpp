@@ -436,8 +436,11 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             }
             // file_read refuses a key or .env file; reading one through the shell at least asks.
             if (a[0] != '-' && isCredentialFileName(a.substr(a.find_last_of("/\\") + 1))) return false;
-            // hostname with a name sets it.
-            if (program == "hostname" && a[0] != '-') return false;
+            // hostname with a name sets it, and so does a name read from a file (-F, --file).
+            static const std::set<std::string> hostnamePrints = {
+                "-s", "-f", "-i", "-I", "-d", "-A", "-y", "--short", "--fqdn", "--long", "--ip-address",
+                "--all-ip-addresses", "--domain", "--all-fqdns", "--yp", "--nis"};
+            if (program == "hostname" && !hostnamePrints.count(a)) return false;
             if (program != "find") continue;
             // -files0-from reads its starting folders from a file, which names any place.
             for (const char* bad : {"-exec", "-ok", "-delete", "-fprint", "-fls", "-files0-from"}) {

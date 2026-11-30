@@ -218,8 +218,10 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
     }
     // grep names the file on each line when it reads several, and a key file's lines are hidden;
     // a count or a list of file names shows no line at all.
+    // Nor is grep's pattern, or an option's value, a folder it reads.
     for (const char* ok : {"grep KEY *", "grep -rhc KEY .", "grep -rlh KEY .", "grep -rh --count KEY .",
-                           "grep --null -r KEY ."}) {
+                           "grep --null -r KEY .", "grep -rh --exclude-dir conf KEY src", "grep -rh conf src",
+                           "grep -rh -e conf src"}) {
         EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
     }
 #ifndef _WIN32
@@ -252,6 +254,14 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
     }
     EXPECT_TRUE(staysInside(ws, "grep -rh KEY lnk2", cwd)) << "-r does not go through the link";
     fs::remove(work / "lnk2" / "cfg");
+    // A folder link that leads back up brings the rest of the workspace into the search.
+    fs::create_directory_symlink(work, work / "lnk2" / "up", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    fs::create_symlink(work / "conf" / ".env", work / "plain.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    EXPECT_FALSE(staysInside(ws, "grep -R KEY lnk2", cwd));
+    fs::remove(work / "plain.txt");
+    fs::remove(work / "lnk2" / "up");
     fs::remove_all(work / "lnk2");
     // A file of patterns written against its option letter is a file the command reads.
     { std::ofstream(d.other / "words.txt") << "k\n"; }
