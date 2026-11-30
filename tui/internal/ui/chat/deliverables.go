@@ -200,29 +200,47 @@ func readerWrites(prog string, args []string) bool {
 func commandPaths(cmd string) []string {
 	var out []string
 	dir, known := "", true
+	// After `cd x || …` the next part runs only if the move failed.
+	orElse := strings.Contains(cmd, "||")
 	for _, part := range splitShell(cmd) {
 		if next, moves := cdInto(part); moves {
 			switch {
-			case next == "":
+			case next == "" || orElse:
 				known = false
 			case anchoredPath(next):
-				dir = next
+				dir, known = next, true
 			default:
 				dir = filepath.Join(dir, next)
 			}
+			// An unsplit multi-line part (`cd out` then `… > /abs/r.md`) still names full paths.
+			for _, p := range deliverablePathRe.FindAllString(part, -1) {
+				if anchoredPath(p) {
+					out = append(out, p)
+				}
+			}
 			continue
+		}
+		if mentionsMove.MatchString(part) {
+			// A move this split can't place: a later line, `bash -c '…'`, cmd's `&`.
+			known = false
 		}
 		for _, p := range deliverablePathRe.FindAllString(part, -1) {
 			switch {
 			case anchoredPath(p):
 				out = append(out, p)
-			case known:
+			case !known:
+			case dir != "" && (p[0] == '/' || p[0] == '\\'):
+				// Rooted but not absolute (`\out` on Windows): not under dir.
+			default:
 				out = append(out, filepath.Join(dir, p))
 			}
 		}
 	}
 	return out
 }
+
+var mentionsMove = regexp.MustCompile(
+	`(?i)(?:^|[\s;&|({'"])(?:cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)(?:[\s;&|)}'"]|$)`)
 
 // cdInto reports whether a command part changes the shell's folder, and to
 // which folder — "" when that can't be read off the part.
@@ -255,15 +273,15 @@ func cdInto(part string) (string, bool) {
 	if n := len(arg); n >= 2 && (arg[0] == '"' || arg[0] == '\'') && arg[n-1] == arg[0] &&
 		!strings.ContainsRune(arg[1:n-1], rune(arg[0])) {
 		arg = arg[1 : n-1]
-	} else if strings.ContainsAny(arg, " \t\"'") {
+	} else if strings.ContainsAny(arg, " \t\r\n\"'") {
 		return "", true
 	}
 	if arg == "" || strings.HasPrefix(arg, "-") || strings.ContainsAny(arg, "$`*?%") ||
 		(strings.HasPrefix(arg, "~") && arg != "~" && arg[1] != '/' && arg[1] != '\\') {
 		return "", true
 	}
-	if !anchoredPath(arg) && (arg[0] == '/' || arg[0] == '\\') {
-		// Rooted but not absolute (`\out` on Windows): the drive isn't known.
+	if !anchoredPath(arg) && (arg[0] == '/' || arg[0] == '\\' || (len(arg) > 1 && arg[1] == ':')) {
+		// Rooted but not absolute (`\out`), or drive-relative (`D:`): not knowable.
 		return "", true
 	}
 	return arg, true

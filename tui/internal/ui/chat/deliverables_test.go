@@ -301,6 +301,13 @@ func TestAFileWrittenAfterCdIsLookedUpWhereTheShellWas(t *testing.T) {
 		{"popd", `popd && python3 make.py > report.xlsx`, ""},
 		{"subshell", `(cd out && python3 make.py > report.xlsx)`, ""},
 		{"unquoted spaces", `cd my out && python3 make.py > report.xlsx`, ""},
+		{"cd on a later line", "mkdir out\ncd out\npython3 make.py > report.xlsx", ""},
+		{"cd then a newline", "cd out\npython3 make.py > report.xlsx", ""},
+		{"cd that only runs on failure", `cd out || python3 make.py > report.xlsx`, ""},
+		{"cd inside bash -c", `bash -c 'cd out && python3 make.py > report.xlsx'`, ""},
+		{"cmd ampersand", `mkdir out & cd out & python3 make.py > report.xlsx`, ""},
+		{"drive-relative cd", `cd D: && python3 make.py > report.xlsx`, ""},
+		{"quoted &&", `echo "a && cd out" > report.xlsx`, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,5 +335,24 @@ func TestAFileWrittenAfterCdIsLookedUpWhereTheShellWas(t *testing.T) {
 				t.Fatalf("deliverables = %+v, want only %s", got, want)
 			}
 		})
+	}
+}
+
+// A full path is found wherever it sits, even in a part whose folder can't be read.
+func TestAFullPathIsFoundAfterAnUnreadableCd(t *testing.T) {
+	dir := t.TempDir()
+	withPathBase(t, dir)
+	start := time.Now()
+	made := filepath.Join(dir, "out", "report.xlsx")
+	writeFile(t, made, "new")
+	for _, cmd := range []string{
+		"cd out\npython3 make.py > " + made,
+		"cd $X && cd " + filepath.Join(dir, "out") + " && python3 make.py > report.xlsx",
+	} {
+		ran := ActivityItem{Kind: "tool", Tool: "bash_execute", Done: true, Call: callInfo{Category: catShell, Command: cmd}}
+		got := findDeliverables([]ActivityItem{ran}, "", start)
+		if len(got) != 1 || got[0].Path != made {
+			t.Fatalf("%q: deliverables = %+v, want only %s", cmd, got, made)
+		}
 	}
 }
