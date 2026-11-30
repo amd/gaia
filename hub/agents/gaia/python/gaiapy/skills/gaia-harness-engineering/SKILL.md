@@ -9,6 +9,20 @@ This skill is enabled by the host only in developer mode. Start only when the
 developer reports a problem or requests an improvement. Do not automatically
 assess friction or start coding. Keep GAIA available for daily work.
 
+There are two ways to get a fix. When the developer asks GAIA to fix it itself
+("fix it", "can you fix that"), use `start_gaia_fix` with a complete problem
+statement: what happens, how to see it, and what should happen instead. The
+coder sees only that text. Leave `coder` empty, so the one the developer chose
+on the Developer screen does the work; name `gaia` or `claude-code` only when
+they ask for that one. It asks the developer for approval, returns a
+`fix_id` at once and runs in the background. Say that it has started and where
+to look; report it as done only after `gaia_fix_status` says `finished`, and
+then give the worktree, the branch and the files changed. Nothing is applied to
+the running GAIA: the developer reviews and merges the branch. Use
+`coder="claude-code"` only when the developer asks for Claude Code. When the
+developer wants to work in their own coding app instead, follow the steps
+below.
+
 1. Clarify expected and observed behavior. Use `engineering_status` without a
    job ID to inspect source-cache initialization and coding-app setup. Surface
    failures and connection instructions; do not claim connection or task launch
