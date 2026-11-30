@@ -216,6 +216,8 @@ export async function withoutGaiacpp(page: Page): Promise<void> {
 
 const ROUTES: Record<string, unknown> = {
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
+    // Typing in the sidebar search asks for matches after a short pause.
+    'GET /sessions/search': { query: '', results: [], truncated: false },
     [`GET /sessions/${ANSWER_SESSION}/messages`]: MESSAGES,
     'GET /system/status': SYSTEM_STATUS,
     'GET /system/warm-up': SYSTEM_STATUS.warm_up,

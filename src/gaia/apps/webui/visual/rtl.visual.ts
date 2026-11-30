@@ -840,11 +840,12 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale);
         const search = page.getByRole('searchbox');
         const uiDir = locale === 'ar' ? 'rtl' : 'ltr';
+        await expect(page.locator('html')).toHaveAttribute('dir', uiDir);
         for (const typed of ['العربية', 'lease']) {
             await search.fill(typed);
             // The box's own direction places its clear button; only the typed text may flip.
-            expect(await search.evaluate((e) => getComputedStyle(e).direction), `typing "${typed}" flipped the box`).toBe(uiDir);
-            expect(await search.evaluate((e) => getComputedStyle(e).unicodeBidi), 'typed text no longer takes its own direction').toBe('plaintext');
+            await expect(search, `typing "${typed}" flipped the box`).toHaveCSS('direction', uiDir);
+            await expect(search, 'typed text no longer takes its own direction').toHaveCSS('unicode-bidi', 'plaintext');
         }
         await search.fill('العربية');
         await shot(page, `sidebar-search-arabic-typed-${locale}`);
