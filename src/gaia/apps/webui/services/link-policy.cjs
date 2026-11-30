@@ -90,6 +90,19 @@ const NOTICE_TEXT = {
       `تعذّر على GAIA فتح "${isolate(url)}": ${isolate(reason)}. ` +
       "تأكد من وجود تطبيق على هذا الجهاز مُعدّ لفتح هذا النوع من الروابط.",
   },
+  pt: {
+    blockedTitle: "Link bloqueado",
+    notOpenedTitle: "Link não aberto",
+    ok: "OK",
+    noScheme: "sem protocolo",
+    blocked: (url, scheme) =>
+      `O GAIA se recusou a abrir "${url}" (${scheme}). ` +
+      "Só links http, https e mailto abrem fora do app — um link que " +
+      "aponta para um arquivo local ou compartilhamento de rede nunca é aberto.",
+    openFailed: (url, reason) =>
+      `O GAIA não conseguiu abrir "${url}": ${reason}. ` +
+      "Verifique se este PC tem um app configurado para esse tipo de link.",
+  },
 };
 
 /** The link-notice strings for an OS locale such as "ar-EG"; English for any language without them. */
