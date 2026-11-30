@@ -1133,8 +1133,8 @@ private:
         return false;
     }
 
-    // The folder of the virtual environment `program` runs from: <venv>/bin/python* beside
-    // <venv>/pyvenv.cfg. "" when it is not one.
+    // The folder of the virtual environment `program` runs from: <venv>/bin/python* (on
+    // Windows also <venv>\Scripts\python*) beside <venv>/pyvenv.cfg. "" when it is not one.
     std::string venvRoot(const std::string& program, const State& st) const {
         if (!ws_ || st.folderUnknown) return "";
         const fs::path name = fs::u8path(program).filename();
@@ -1145,7 +1145,10 @@ private:
         for (const auto& base : bases) {
             const fs::path link = absolute ? fs::u8path(program) : fs::u8path(base) / fs::u8path(program);
             const fs::path bin = link.parent_path();
-            if (bin.filename() != "bin" || !fs::is_regular_file(bin.parent_path() / "pyvenv.cfg", ec)) continue;
+            if (!isVenvScriptsFolder(bin.filename().u8string()) ||
+                !fs::is_regular_file(bin.parent_path() / "pyvenv.cfg", ec)) {
+                continue;
+            }
             const fs::path root = fs::weakly_canonical(bin.parent_path(), ec);
             if (!ec) return root.u8string();
         }
@@ -1168,7 +1171,10 @@ private:
             const Workspace::Place bin = ws_->locate(link.parent_path().u8string(), "");
             if (!bin.allowed || bin.system || bin.real.empty()) return false;
             const fs::path binReal = fs::u8path(bin.real);
-            if (binReal.filename() != "bin" || !fs::is_regular_file(binReal.parent_path() / "pyvenv.cfg", ec)) return false;
+            if (!isVenvScriptsFolder(binReal.filename().u8string()) ||
+                !fs::is_regular_file(binReal.parent_path() / "pyvenv.cfg", ec)) {
+                return false;
+            }
             const fs::file_status target = fs::status(link, ec);
             if (ec || !fs::is_regular_file(target) || (target.permissions() & fs::perms::owner_exec) == fs::perms::none) {
                 return false;
