@@ -142,10 +142,9 @@ def _build_clock(
 
     *executors* ships EMPTY in production — ``run()`` below calls this with no
     ``executors`` argument at all. This lands the clock machinery only; no job
-    kind has a registered executor yet. Wiring a real one (email briefing/send
-    and beyond) is a deliberate follow-up (see the PR description), not an
-    oversight — reconciling jobs before an executor exists would permanently
-    fail-mark every one of them on first fire.
+    kind has a registered executor yet. Wiring a real one is a deliberate
+    follow-up, not an oversight — reconciling jobs before an executor exists
+    would permanently fail-mark every one of them on first fire.
     """
     from gaia.automations.daemon_tick import AutomationsTick
 

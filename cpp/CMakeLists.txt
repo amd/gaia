@@ -26,7 +26,7 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
-# Static-binary packaging (Agent Hub, issue #1094)
+# Static-binary packaging (issue #1094)
 # ---------------------------------------------------------------------------
 # When building against a vcpkg *-static triplet (e.g. x64-windows-static), the
 # produced binaries must link the C runtime statically too — otherwise the .exe

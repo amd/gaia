@@ -243,8 +243,7 @@ def _validate_agent_id(agent_id: str) -> None:
     if not isinstance(agent_id, str) or not _ID_RE.match(agent_id):
         raise UnknownAgentError(
             f"'{agent_id}' is not a valid agent id. Ids are 1-52 lowercase "
-            "alphanumeric characters with internal hyphens (e.g. 'email'). "
-            "Run `gaia hub list` for the installable ids."
+            "alphanumeric characters with internal hyphens (e.g. 'gaia')."
         )
 
 
@@ -339,9 +338,9 @@ def _require_supervised(
         f"no installable agent '{agent_id}'",
     )
     raise UnknownAgentError(
-        f"{lead} — installable: {installable}. See the full catalog with "
-        f"`gaia hub list`. (Developer note: an agent is installable here only "
-        f"once gaia.daemon.sidecars.spec.builtin_specs() has an entry for it.)"
+        f"{lead} — installable: {installable}. (Developer note: an agent is "
+        f"installable here only once gaia.daemon.sidecars.spec.builtin_specs() "
+        f"has an entry for it.)"
     )
 
 
@@ -577,9 +576,7 @@ def start_install(
     try:
         installer_mod.ensure_trust_ack(agent_id, manifest, trusted=trusted)
     except installer_mod.TrustRequiredError as exc:
-        raise AgentTrustRequiredError(
-            f"{exc} From the CLI: `gaia hub install {agent_id} --trust`."
-        ) from exc
+        raise AgentTrustRequiredError(str(exc)) from exc
 
     # Checked before the sidecar is stopped: an update this core cannot run
     # must not take the running agent down.
@@ -735,7 +732,7 @@ def uninstall(
         # The installer names what failed and where to look; the third part of
         # the fail-loudly contract — what to DO next — is added here.
         raise AgentNotInstalledError(
-            f"{exc} See what is installed with `gaia hub list --installed`."
+            f"{exc} Nothing was removed; check the agent id."
         ) from exc
     except installer_mod.InstallError as exc:
         raise InstallFailedError(str(exc)) from exc

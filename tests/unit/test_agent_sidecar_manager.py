@@ -270,9 +270,10 @@ def test_user_mode_failure_is_spec_driven_no_other_agent_leak(monkeypatch):
     with pytest.raises(SidecarSpawnError) as exc_info:
         m.build_spawn_command(port=9123)
     msg = str(exc_info.value)
-    assert "gaia hub install toy" in msg
+    # Only the flagship is published, so a toy agent gets no install command.
+    assert "no 'toy' download" in msg
+    assert "gaia hub" not in msg and "gaia init" not in msg
     assert "GAIA_TOY_AGENT_MODE=dev" in msg
-    assert "gaia hub install gaia" not in msg
     assert "GAIA_GAIA_AGENT_MODE" not in msg
     assert "Docs:" not in msg  # _TOY_SPEC has no docs_url
 

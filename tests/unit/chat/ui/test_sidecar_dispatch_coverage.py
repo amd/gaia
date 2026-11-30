@@ -104,7 +104,7 @@ def test_the_unknown_agent_message_does_not_contradict_itself():
     assert "gaia init" not in detail and "gaia hub" not in detail
 
 
-def test_an_unknown_hub_agent_still_says_how_to_install_it():
+def test_an_unknown_custom_agent_says_where_custom_agents_load_from():
     """Only API callers send an id the app never listed; they need the remedy."""
     from gaia.ui.routers.sessions import _reject_unknown_agent_type
 
@@ -116,7 +116,8 @@ def test_an_unknown_hub_agent_still_says_how_to_install_it():
 
     detail = exc.value.detail
     assert "Unknown agent_type 'toy'" in detail
-    assert "`gaia hub install toy --trust`" in detail
+    assert "custom agent loads from" in detail
+    assert "gaia hub" not in detail
     assert "Settings > Setup" not in detail
 
 

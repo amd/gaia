@@ -7,8 +7,8 @@ SPDX-License-Identifier: MIT
 
 Each subdirectory here holds a `gaia-agent.yaml` packaging manifest for a native
 (C++) agent. The manifests are the contract between the C++ sources in
-[`../examples/`](../examples) and the Agent Hub: they declare identity, target
-platforms, and the packaged binary filename per platform. `gaia` keeps its
+[`../examples/`](../examples) and the packaging step: they declare identity,
+target platforms, and the packaged binary filename per platform. `gaia` keeps its
 sources here too.
 
 | id | source | platforms |

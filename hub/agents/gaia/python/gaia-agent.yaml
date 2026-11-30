@@ -66,10 +66,9 @@ requirements:
 # The bundled library under gaiapy/skills/ is the highest-precedence
 # discovery root, so a skill shipped here wins over a same-named user copy.
 #
-# `default_skill_set` is deliberately COMMENTED OUT, following the email agent's
-# precedent (#2848): loading skill bodies costs prompt tokens and shrinks the
-# result envelope, and no eval has yet measured that trade for this agent. Until
-# one has, no sets are declared (so any GAIA_SKILL_SET stops startup), task
+# `default_skill_set` is deliberately COMMENTED OUT (#2848): loading skill
+# bodies costs prompt tokens and shrinks the result envelope, and no eval has
+# yet measured that trade for this agent. Until one has, no sets are declared (so any GAIA_SKILL_SET stops startup), task
 # skills load mid-session through load_skill, and the out-of-the-box prompt
 # budget is identical to plain ChatAgent doc.
 #

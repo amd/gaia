@@ -320,8 +320,8 @@ def close_agent(agent: Any) -> None:
     get to reach disk. Callers are off the turn's critical path by then — the
     sidecar closes only after ``signal_done``.
 
-    ``close()`` is the flagship's teardown; ``close_db()`` is the email agent's,
-    accepted so a caller can hand either here. An agent exposing neither is a
+    ``close()`` is the flagship's teardown; ``close_db()``, the removed email
+    agent's name for it, is still accepted. An agent exposing neither is a
     LOUD error, not a quiet skip: this helper reached that state once already by
     probing only ``close_db``, which ``GaiaAgent`` does not define, and every
     eviction leaked the whole agent while looking like it had cleaned up.
