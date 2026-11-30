@@ -880,6 +880,30 @@ def test_start_does_not_retry_on_health_timeout(monkeypatch, tmp_path):
     assert len(spawns) == 1  # no retry on timeout
 
 
+def test_a_failed_start_names_its_saved_problem_report(monkeypatch, tmp_path):
+    # The Agent UI shows the daemon's error text, so the report's id has to be in it.
+    from gaia.llm import failure_record
+
+    monkeypatch.setattr(
+        failure_record,
+        "record_local_failure",
+        lambda *a, **k: "GF-20261130-001904-b74e",
+    )
+    monkeypatch.setenv("GAIA_GAIA_AGENT_MODE", "dev")
+    m = mgr.AgentSidecarManager(
+        _gaia_spec_with_src(tmp_path / "missing"), cache_dir=tmp_path
+    )
+
+    with pytest.raises(SidecarSpawnError) as caught:
+        m.start()
+
+    assert str(caught.value).endswith(
+        "A problem report for this was saved on this PC as "
+        "GF-20261130-001904-b74e; nothing was sent anywhere."
+    )
+    assert caught.value.kind == "start_failed"
+
+
 # ---------------------------------------------------------------------------
 # NEW in this generalization: resolved_mode is captured at spawn time, not
 # recomputed live from the (spec-driven) mode property.

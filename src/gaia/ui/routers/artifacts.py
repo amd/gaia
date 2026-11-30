@@ -17,7 +17,7 @@ from gaia.logger import get_logger
 
 from .. import artifacts
 from ..database import ChatDatabase
-from ..dependencies import get_db
+from ..dependencies import get_db, get_document_locks
 from ..run_manager import run_manager
 from ..security import require_local_pc
 
@@ -84,16 +84,14 @@ def _refusal(status: int, code: str, message: str, **extra: Any) -> HTTPExceptio
     )
 
 
-async def _run(call, *args) -> Any:
+async def _run(call, *args, failure: str = "Could not complete this request") -> Any:
+    """Run a document operation, naming what failed in the 500 answer."""
     try:
         return await asyncio.to_thread(call, *args)
     except artifacts.ArtifactError as e:
         raise _refusal(e.status, e.code, e.detail, **e.extra) from e
     except (OSError, ValueError) as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Could not record this edit for Undo: {e}",
-        ) from e
+        raise HTTPException(status_code=500, detail=f"{failure}: {e}") from e
     except file_snapshots.SnapshotError as e:
         raise HTTPException(
             status_code=500,
@@ -105,7 +103,12 @@ async def _run(call, *args) -> Any:
 async def list_artifacts(session_id: str, db: ChatDatabase = Depends(get_db)):
     """The documents this chat wrote that the pane can show."""
     _require_session(db, session_id)
-    items = await _run(artifacts.list_artifacts, db, session_id)
+    items = await _run(
+        artifacts.list_artifacts,
+        db,
+        session_id,
+        failure="Could not list this chat's documents",
+    )
     return {"session_id": session_id, "items": items}
 
 
@@ -115,7 +118,13 @@ async def list_artifacts(session_id: str, db: ChatDatabase = Depends(get_db)):
 async def read_artifact(session_id: str, path: str, db: ChatDatabase = Depends(get_db)):
     """One of the chat's documents in full."""
     _require_session(db, session_id)
-    return await _run(artifacts.read_artifact, db, session_id, path)
+    return await _run(
+        artifacts.read_artifact,
+        db,
+        session_id,
+        path,
+        failure="Could not open this document",
+    )
 
 
 @router.put(
@@ -128,6 +137,7 @@ async def save_artifact(
     body: ArtifactSave,
     request: Request,
     db: ChatDatabase = Depends(get_db),
+    document_locks: dict = Depends(get_document_locks),
 ):
     """Save the user's edit; 409 with the current version when the file moved on.
 
@@ -135,19 +145,35 @@ async def save_artifact(
     since it last read it, so both work on one document.
     """
     _require_session(db, session_id)
-    saved = await _run(
-        artifacts.write_artifact,
-        db,
-        session_id,
-        body.path,
-        body.content,
-        body.base_version,
-    )
-    lock = request.app.state.session_locks.get(session_id)
-    if (lock is not None and lock.locked()) or run_manager.is_running(session_id):
-        # The turn will record this file as it stands when it ends; Undo must
-        # know part of that is the user's.
-        await _run(artifacts.note_user_edit, session_id, saved["path"])
+    # Undo holds this lock from its user-edit check through its restore. A save
+    # waits for it instead of landing inside that window and being overwritten.
+    # It is not the chat's turn lock: autosaves still work while GAIA replies.
+    document_lock = document_locks.setdefault(session_id, asyncio.Lock())
+    async with document_lock:
+        saved = await _run(
+            artifacts.write_artifact,
+            db,
+            session_id,
+            body.path,
+            body.content,
+            body.base_version,
+            failure="Could not save this document",
+        )
+        # A turn can start while the write runs in its worker thread. Decide
+        # whether this edit needs recording only once the write has landed.
+        lock = request.app.state.session_locks.get(session_id)
+        busy = (lock is not None and lock.locked()) or run_manager.is_running(
+            session_id
+        )
+        if busy:
+            # The turn will record this file as it stands when it ends; Undo
+            # must know part of that is the user's.
+            await _run(
+                artifacts.note_user_edit,
+                session_id,
+                saved["path"],
+                failure="Could not record this edit for Undo",
+            )
     return saved
 
 
@@ -162,7 +188,9 @@ async def watch_artifact(
     after which the stream ends.
     """
     _require_session(db, session_id)
-    resolved = await _run(artifacts.locate, db, session_id, path)
+    resolved = await _run(
+        artifacts.locate, db, session_id, path, failure="Could not open this document"
+    )
 
     async def generate():
         stamp: Any = object()
