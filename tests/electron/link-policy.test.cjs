@@ -110,6 +110,7 @@ describe("linkNoticeText", () => {
   test.each([
     ["ar", "تم حظر الرابط", "لم يُفتح الرابط", "حسنًا"],
     ["AR_sa", "تم حظر الرابط", "لم يُفتح الرابط", "حسنًا"],
+    ["pt-BR", "Link bloqueado", "Link não aberto", "OK"],
     ["en-US", "Link blocked", "Link not opened", "OK"],
     ["de", "Link blocked", "Link not opened", "OK"],
     ["", "Link blocked", "Link not opened", "OK"],
@@ -123,9 +124,11 @@ describe("linkNoticeText", () => {
 
   test("every language has every string the English table has", () => {
     const en = linkNoticeText("en");
-    const ar = linkNoticeText("ar");
-    expect(Object.keys(ar).sort()).toEqual(Object.keys(en).sort());
-    for (const key of Object.keys(en)) expect(typeof ar[key]).toBe(typeof en[key]);
+    for (const code of ["ar", "pt"]) {
+      const other = linkNoticeText(code);
+      expect(Object.keys(other).sort()).toEqual(Object.keys(en).sort());
+      for (const key of Object.keys(en)) expect(typeof other[key]).toBe(typeof en[key]);
+    }
   });
 });
 

@@ -20,6 +20,8 @@ saves a day. The full reference is
 |---|---|
 | `everyday` | The 14 tasks a developer actually asks for. The comparison table's suite. |
 | `therock` | Four real merged fixes in TheRock, from the commit before the fix. Two forbid the internet in the prompt. |
+| `gaia-fixes` | Real merged fixes in GAIA itself, from the commit before each fix, passed only by the tests the fix shipped with. Tiers are suites: `gaia-fixes-easy`, `-medium`, `-hard`. Decides which coding agent does GAIA's own fixes. Pass `--gaia-url <local clone>`; prove the tasks first with `python util/validate_gaia_fix_tasks.py`. |
+| `gaia-features` | The same for merged features: the prompt states the interface the feature's tests call. Tiers `gaia-features-medium`, `-hard`, `-advanced`. Prove them with `python util/validate_gaia_fix_tasks.py --suite gaia-features`. |
 | `core` / `full` / `adversarial` | What CI gates on: the traps and the committed expectations. |
 
 ## The one rule: serial
