@@ -446,7 +446,8 @@ outlive the run or reach a chat. `time_limit` (seconds, ≥ 1) gives the turn a
 wall-clock budget: the agent wraps up before it, a stop ends the turn at it,
 and a model call still running 5 s later is abandoned; `final.time_limit_reached`
 is `true` when the limit stopped the turn. `disallowed_tools` (tool-name globs),
-`no_web` and `no_skills` withhold tools for the run, as the CLI flags do; a
+`no_web` and `no_skills` withhold tools for the run and tell the model so, as
+the CLI flags do; a
 glob that matches no tool is a `400`, and `final.withheld_tools` lists what was
 withheld. `skip_permissions` runs confirmation-gated tools without asking, with
 the shell guardrails still on and out-of-scope paths still refused;
@@ -577,6 +578,14 @@ bundled `guides` and `calculators` skills and register as `<skill>/<tool>` when
 the skill loads. A failed call carries no `render`, so a client never draws an
 invalid card ahead of the model's retry.
 
+The `app_help` tool answers a question about the GAIA app from its guides. On
+`/query` with `surface: "agent_ui"` its `tool_result` carries
+`render: "app_help"` and `data` of `{ kind: "app_help", items }`, where each
+item is `{ setting: <name> }` or `{ open: <name> }`: names of controls and
+places the Agent UI draws itself. The card carries no value and no label, and
+the agent has no tool that changes an app setting. Any other `surface` gets the
+guide text and no card.
+
 `/query` streams the answer as `token` events before its terminal `final`. A
 run cancelled mid-answer (`/cancel`, or a dropped connection) ends with an
 empty `final` and sends no `token` after the cancel, so a host keeps the text
@@ -693,12 +702,15 @@ collapses the rest to a one-line menu entry (re-activated by calling
 `GAIA_DYNAMIC_SKILLS_TAU=<float>` overrides its threshold; an embedder outage
 disables it for the session and every body renders.
 
-A query that starts with `/<skill-name>`, where the name is an installed skill,
-runs on that skill, as in Claude Code: the agent loads it exactly as
-`load_skill` would (same gates, same refusals), keeps its body in the prompt for
-the turn, and sends the model the rest of the line as the request. Host notes in
-front of the line (one `[…]` line each, then a blank line) are kept. Anything
-else, such as `/tmp/notes.txt`, is sent unchanged. A load that is refused is
+A query that names an installed skill as `/<skill-name>` runs on that skill,
+as in Claude Code: the agent loads it exactly as `load_skill` would (same gates,
+same refusals) and keeps its body in the prompt for the turn. The command is a
+whole word, in any case, at the start of the query or after any whitespace, and
+may end in sentence punctuation (`with /pdf.`). Only the first installed skill
+named runs. A command that starts the query is cut from it, and the rest is the
+request; one later in a sentence stays in the request, which is sent whole.
+Host notes in front of the query (one `[…]` line each, then a blank line) are
+kept. Anything else, such as `/tmp/notes.txt` or a URL, is sent unchanged. A load that is refused is
 reported to the user with its fix, and the request is not attempted. This holds
 on `/v1/gaia/query`, over stdio and in `process_query`.
 

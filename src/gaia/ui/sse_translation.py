@@ -419,13 +419,14 @@ class CanonicalTranslator:
         return out
 
     def _on_draft(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
-        return [
-            {
-                "type": "draft",
-                "tool": str(event.get("tool", "")),
-                "text": str(event.get("text", "")),
-            }
-        ]
+        draft = {
+            "type": "draft",
+            "tool": str(event.get("tool", "")),
+            "text": str(event.get("text", "")),
+        }
+        if event.get("target"):
+            draft["target"] = str(event["target"])
+        return [draft]
 
     def _on_step(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
         step = event.get("step")

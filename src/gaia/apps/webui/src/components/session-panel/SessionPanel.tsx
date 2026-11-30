@@ -38,6 +38,7 @@ import { useSessionFocus } from './sessionFocus';
 import { PanelSettled, useSettled } from './appear';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { useBrowserPaneOpen } from '../../stores/browserPaneStore';
+import { isDocumentPaneOpen } from '../../stores/artifactStore';
 import type { ContextUsage, Message, TurnSummary } from '../../types';
 import { useT } from '../../i18n/useT';
 import './SessionPanel.css';
@@ -63,6 +64,8 @@ function useOpenOnFirstFile(messages: Message[], busy: boolean, overlay: boolean
     useTurnEnd(busy, () => {
         if (overlay || browserOpen) return;
         const last = messages[messages.length - 1];
+        // The document the reply wrote is already beside the chat; opening here would close it.
+        if (isDocumentPaneOpen(last?.session_id ?? null)) return;
         if (last?.role !== 'assistant' || !madeFiles(last.turnSummary)) return;
         if (messages.slice(0, -1).some((m) => madeFiles(m.turnSummary))) return;
         autoOpen();

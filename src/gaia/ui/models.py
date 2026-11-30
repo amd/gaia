@@ -957,6 +957,16 @@ class SkippedFile(BaseModel):
     reason: SkippedReason
 
 
+class FolderFailure(BaseModel):
+    """One file folder indexing couldn't add, with the error kind the UI translates."""
+
+    file: str
+    # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
+    # ``unsupported_workbook``, ``model_server_down`` or ``model_server_busy``;
+    # None when the failure has no kind and only ``errors`` explains it.
+    kind: Optional[str] = None
+
+
 class IndexFolderResponse(BaseModel):
     """Response from folder indexing operation."""
 
@@ -972,6 +982,8 @@ class IndexFolderResponse(BaseModel):
     skipped_images: int = 0
     documents: List[DocumentResponse] = Field(default_factory=list)
     errors: List[str] = Field(default_factory=list)
+    # One entry per ``errors`` entry, in the same order.
+    failures: List[FolderFailure] = Field(default_factory=list)
 
 
 # ── File Search & Preview ─────────────────────────────────────────────

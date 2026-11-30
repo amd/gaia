@@ -738,6 +738,9 @@ class ModelProgress:
     bytes_before: Optional[int] = None
     #: What the download printed and reported, this model's lines only.
     log: List[str] = field(default_factory=list)
+    #: Loaded models skipped (and chats using them) for ``memory_in_use``.
+    in_use_models: List[str] = field(default_factory=list)
+    in_use_chats: List[str] = field(default_factory=list)
 
     def add_log(self, line: str) -> None:
         """Keep *line*; a progress bar's redraw replaces the one before it."""
@@ -752,7 +755,7 @@ class ModelProgress:
         from gaia.installer.model_choice import roles_for
 
         left = max(0, self.bytes_total - self.bytes_done)
-        return {
+        data = {
             "id": self.id,
             "roles": roles_for(self.id, chat_model),
             "state": self.state,
@@ -773,6 +776,11 @@ class ModelProgress:
             ),
             "log": self.log[-MODEL_LOG_SHOWN:],
         }
+        if self.in_use_models:
+            data["in_use_models"] = list(self.in_use_models)
+        if self.in_use_chats:
+            data["in_use_chats"] = list(self.in_use_chats)
+        return data
 
 
 def _bytes_on_disk(client, model_id: str) -> Optional[int]:
@@ -835,7 +843,7 @@ def _failure_text(model_id: str, kind: Optional[str]) -> str:
 
 #: Test failures that say nothing is wrong with the file: Retry tests again,
 #: and never deletes or re-downloads the model. A "broken" one is ``verify``.
-TEST_KINDS = ("memory", "stuck", "answer", "window")
+TEST_KINDS = ("memory", "memory_in_use", "stuck", "answer", "window")
 
 
 def _test_failure(
@@ -843,6 +851,11 @@ def _test_failure(
 ) -> Tuple[str, str]:
     """A failed test's row: its ``error_kind`` and what Details says."""
     why = f" ({error})" if error else ""
+    if kind == "memory_in_use":
+        return kind, error or (
+            f"{model_id} is downloaded, but the memory it needs is held by a "
+            "model serving an active chat. Wait for it to finish, then press Retry."
+        )
     if kind == "memory":
         return kind, (
             f"{model_id} is downloaded, but this PC didn't have enough free memory "
@@ -1276,6 +1289,7 @@ class SetupRunner:
             stop = threading.Event()
             self._pulls[model_id] = stop
             entry.state, entry.error, entry.speed_bps = "verifying", None, 0
+            entry.in_use_models, entry.in_use_chats = [], []
             entry.add_log(f"Testing {model_id} again")
             if self._run is not None and entry.test_job != LOAD_CHECK_JOB:
                 self._record_test(
@@ -1329,6 +1343,7 @@ class SetupRunner:
             reported_kind = kind
             if passed:
                 entry.state, entry.error, entry.error_kind = "ready", None, None
+                entry.in_use_models, entry.in_use_chats = [], []
                 self._test_failures.pop(model_id, None)
                 entry.add_log("Test passed")
             else:
@@ -1338,6 +1353,11 @@ class SetupRunner:
                     model_id, reported_kind, error
                 )
                 entry.error = crashed or entry.error
+                if entry.error_kind == "memory_in_use":
+                    entry.in_use_models = list(getattr(error, "models", ()))
+                    entry.in_use_chats = list(getattr(error, "chats", ()))
+                else:
+                    entry.in_use_models, entry.in_use_chats = [], []
                 said = (
                     "Failed to load"
                     if entry.error_kind == "verify"
@@ -1741,6 +1761,16 @@ class SetupRunner:
                     failed_kinds[model_id], failed_models[model_id] = _test_failure(
                         model_id, kind, test.get("error")
                     )
+                    self._models[model_id].in_use_models = (
+                        list(test.get("in_use_models") or ())
+                        if failed_kinds[model_id] == "memory_in_use"
+                        else []
+                    )
+                    self._models[model_id].in_use_chats = (
+                        list(test.get("in_use_chats") or ())
+                        if failed_kinds[model_id] == "memory_in_use"
+                        else []
+                    )
                     self._models[model_id].test_job = test.get("job")
                 # Downloaded but untested models stay unchecked; failed tests
                 # remain retryable so a successful retest can re-verify setup.
@@ -1838,6 +1868,16 @@ class SetupRunner:
                     i, test.get("kind"), test.get("error")
                 )
                 if i in self._models:
+                    self._models[i].in_use_models = (
+                        list(test.get("in_use_models") or ())
+                        if kinds[i] == "memory_in_use"
+                        else []
+                    )
+                    self._models[i].in_use_chats = (
+                        list(test.get("in_use_chats") or ())
+                        if kinds[i] == "memory_in_use"
+                        else []
+                    )
                     self._models[i].test_job = test.get("job")
                     # The friendly line may leave out the test's own words.
                     self._models[i].add_log(

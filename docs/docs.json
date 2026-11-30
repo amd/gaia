@@ -426,6 +426,7 @@
             "pages": [
               "plans/gaia-ui-redesign",
               "plans/session-panel-context",
+              "plans/app-help-in-chat",
               "plans/voice",
               "plans/phone-calls",
               "plans/security-model",
@@ -483,6 +484,7 @@
             "group": "Release Notes",
             "pages": [
               "releases/index",
+              "releases/v0.27.1",
               "releases/v0.27.0",
               "releases/v0.26.1",
               "releases/v0.26.0",
@@ -552,7 +554,7 @@
   "navbar": {
     "links": [
       {
-        "label": "v0.27.0 \u00b7 Lemonade 2026.48.3",
+        "label": "v0.27.1 \u00b7 Lemonade 2026.48.3",
         "href": "https://github.com/amd/gaia/releases"
       },
       {
