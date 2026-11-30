@@ -34,6 +34,11 @@ PYTHON_ROOTS = (
     "src/gaia/agents",
     "hub/agents/gaia/python/gaiapy",
 )
+#: A copy of docs/guides, which name commands for readers who have a terminal.
+#: ``app_help`` hands it to the model with its command blocks removed and the
+#: rule that an app user gets the way inside the app, never a command to type
+#: (``tests/unit/test_app_help_tools.py``).
+GUIDE_COPIES = frozenset({"src/gaia/agents/tools/app_help_sections.py"})
 #: The Agent UI's own English text.
 LOCALE = "src/gaia/apps/webui/src/i18n/locales/en.ts"
 #: The TUI. It is a terminal, so a `gaia ...` command is something its user
@@ -222,6 +227,8 @@ def _sources():
         assert folder.is_dir(), f"{root} is gone; update PYTHON_ROOTS"
         for path in sorted(folder.rglob("*.py")):
             if "tests" in path.parts:
+                continue
+            if path.relative_to(REPO).as_posix() in GUIDE_COPIES:
                 continue
             yield path, tuple(RULES), _python_strings(path)
     locale = REPO / LOCALE

@@ -20,6 +20,7 @@ import { NeedsInputCard } from './NeedsInputCard';
 import { ConnectAccountCard } from './ConnectAccountCard';
 import { GuideCard } from './guide/GuideCard';
 import { CalculatorCard } from './calculator/CalculatorCard';
+import { AppHelpCard } from './AppHelpCard';
 
 export type CardComponent = ComponentType<{ data: unknown }>;
 
@@ -35,4 +36,5 @@ export const CARD_REGISTRY: Record<string, CardComponent> = {
     connect_account: ConnectAccountCard,
     guide: GuideCard,
     calculator: CalculatorCard,
+    app_help: AppHelpCard,
 };
