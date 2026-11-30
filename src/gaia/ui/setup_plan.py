@@ -959,7 +959,7 @@ def model_need(job: str) -> Dict[str, Any]:
     except (GaiaConfigError, LemonadeClientError) as e:
         raise SetupPlanError(str(e)) from e
     if job == model_choice.ROLE_VISION and model_id is None:
-        # Chat runs on the NPU, where reading images is off: say so, offer nothing.
+        # Chat runs on an NPU model that reads no images: say so, offer nothing.
         return {
             "job": job,
             "needed": False,

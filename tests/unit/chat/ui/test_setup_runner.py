@@ -2830,3 +2830,74 @@ def test_failed_model_test_does_not_hide_a_failed_component(monkeypatch):
     assert runner._run.failed_by_tests is False
     assert view["components"] == {"server": "failed"}
     assert _models(runner)[VOICE]["state"] == "failed"
+
+
+def test_memory_retry_blocking_on_streaming_chat_names_the_chat(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from gaia.installer import init_command
+    from gaia.installer.init_command import MemoryShortfall
+    from gaia.ui import database, run_manager
+
+    runner, _row = _extra_run(monkeypatch, "memory", "Not enough free memory")
+    speak_calls = []
+
+    class _StreamingChatRetestClient(_NoPullClient):
+        base_url = "http://127.0.0.1:8000/api/v1"
+
+        def __init__(self):
+            self.loaded = ["Qwen3-0.6B-GGUF"]
+            self.unloaded = []
+
+        def health_check(self):
+            return {"all_models_loaded": [{"model_name": m} for m in self.loaded]}
+
+        def unload_model(self, model_id, **_kw):
+            self.unloaded.append(model_id)
+            if model_id in self.loaded:
+                self.loaded.remove(model_id)
+
+        def _wait_model_state(self, *_a, **_kw):
+            return True
+
+    client = _StreamingChatRetestClient()
+    active_sessions = ["sess-1234"]
+    fake_db = MagicMock()
+    fake_db.get_session.return_value = {
+        "title": "Quarterly Plan",
+        "model": "Qwen3-0.6B-GGUF",
+    }
+
+    monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
+    monkeypatch.setattr(
+        init_command.InitCommand, "_uses_saved_server", staticmethod(lambda: False)
+    )
+    monkeypatch.setattr(
+        run_manager.run_manager, "active_sessions", lambda: list(active_sessions)
+    )
+    monkeypatch.setattr(database, "ChatDatabase", lambda: fake_db)
+
+    def _fake_speak(_base_url, model_id):
+        speak_calls.append(model_id)
+        if "Qwen3-0.6B-GGUF" in client.loaded:
+            return MemoryShortfall(f"Not enough free memory to load {model_id}")
+        return None
+
+    monkeypatch.setattr(init_command, "_speak_once", _fake_speak)
+
+    runner.download_model(client, VOICE)
+    assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "failed")
+    row = _models(runner)[VOICE]
+    assert row["error_kind"] == "memory_in_use"
+    assert row["in_use_models"] == ["Qwen3-0.6B-GGUF"]
+    assert row["in_use_chats"] == ["Quarterly Plan"]
+    assert "Quarterly Plan" in row["error"]
+    assert "Qwen3-0.6B-GGUF" in row["error"]
+    assert client.unloaded == []
+
+    # Once the chat stops streaming, pressing Retry unloads the now-idle model and succeeds.
+    active_sessions.clear()
+    runner.download_model(client, VOICE)
+    assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "ready")
+    assert client.unloaded == ["Qwen3-0.6B-GGUF"]
+    assert speak_calls == [VOICE, VOICE, VOICE]

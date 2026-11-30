@@ -15,6 +15,11 @@ export interface ApiSchemas {
   AgentInfo: AgentInfo;
   AgentListResponse: AgentListResponse;
   AgentStepResponse: AgentStepResponse;
+  ArtifactContent: ArtifactContent;
+  ArtifactItem: ArtifactItem;
+  ArtifactList: ArtifactList;
+  ArtifactSave: ArtifactSave;
+  ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
   AuthorizeRequest: AuthorizeRequest;
   BackendOption: BackendOption;
@@ -320,6 +325,51 @@ export interface FileListResponse {
 export interface McpOutputResponse {
   text?: string;
   truncated?: boolean;
+}
+export interface ArtifactContent {
+  content: string;
+  kind: string;
+  modified: number;
+  name: string;
+  path: string;
+  /**
+   * 'encoding' or 'hard_link' when the pane may not save it.
+   */
+  read_only_reason?: string | null;
+  size: number;
+  /**
+   * Names this content; a save sends it back.
+   */
+  version: string;
+}
+export interface ArtifactItem {
+  change?: string | null;
+  created_at?: string | null;
+  /**
+   * 'markdown' or 'text'.
+   */
+  kind: string;
+  message_id?: number | null;
+  name: string;
+  path: string;
+}
+export interface ArtifactList {
+  items: ArtifactItem[];
+  session_id: string;
+}
+export interface ArtifactSave {
+  /**
+   * The version the edit started from; a mismatch is a 409.
+   */
+  base_version: string;
+  content: string;
+  path: string;
+}
+export interface ArtifactSaved {
+  modified: number;
+  path: string;
+  size: number;
+  version: string;
 }
 /**
  * Request to attach a document to a session.
@@ -1483,8 +1533,20 @@ export interface SettingsResponse {
   agent_mode?: string;
   context_size?: number | null;
   custom_model?: string | null;
+  developer_coder?: "gaia" | "claude-code";
+  developer_coder_claude_code_installed?: boolean;
+  developer_coder_model?: string;
+  developer_coder_models?: string[];
+  developer_mode?: boolean;
+  developer_mode_blocked_by?: "" | "model" | "harness";
+  developer_mode_chat_model?: string | null;
+  developer_mode_locked?: boolean;
+  developer_mode_recommended_model?: string;
+  developer_settings_error?: string;
   dynamic_tools?: boolean;
   dynamic_tools_locked?: boolean;
+  feature_tier?: "" | "full" | "compact";
+  feature_tier_locked?: boolean;
   flagship_agent?: string;
   gaiacpp_available?: boolean;
   model_status?: ModelStatus | null;
@@ -1509,9 +1571,25 @@ export interface SettingsUpdateRequest {
    */
   custom_model?: string | null;
   /**
+   * Who does a developer-mode fix: gaia (GAIA on DeepSeek) or claude-code (the Claude Code CLI, `claude -p`). Choosing claude-code where the CLI is not installed is refused. Applies to the next fix. Omit the field to leave it unchanged.
+   */
+  developer_coder?: ("gaia" | "claude-code") | null;
+  /**
+   * The model GAIA fixes on when it is the coder. One of developer_coder_models in the settings response; anything else is refused. Applies to the next fix. Omit to leave it unchanged.
+   */
+  developer_coder_model?: string | null;
+  /**
+   * Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.
+   */
+  developer_mode?: boolean | null;
+  /**
    * Dynamic tool loading: send the tool list in short form and full docs only as needed, to cut first-turn TTFT without breaking the prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides this at runtime when set. Omit the field to leave the persisted value unchanged.
    */
   dynamic_tools?: boolean | null;
+  /**
+   * Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.
+   */
+  feature_tier?: ("" | "full" | "compact") | null;
   /**
    * Which program is the GAIA agent: gaiapy (the Python agent) or gaiacpp (the native C++ agent, beta). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
    */
