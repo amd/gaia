@@ -2392,7 +2392,9 @@ def test_no_skills_tells_the_model_skills_are_off(stub_env):
         assert print_mode.run("list your skills", model="m", no_skills=True) == 0
     (query,) = _agent().queries
     assert query == "list your skills" + print_mode.NO_SKILLS_NOTE
-    assert "Do not look for skill files" in query
+    assert "Do not search the disk for skills" in query
+    # A SKILL.md the user names is an ordinary file, not a skill to load.
+    assert "Files the user names are still fine to read" in query
 
 
 def test_no_web_and_no_skills_add_both_notes(stub_env):

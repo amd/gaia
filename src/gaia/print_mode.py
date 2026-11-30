@@ -57,8 +57,9 @@ NO_WEB_NOTE = (
 
 #: Added under ``--no-skills``: without it a model hunted the disk for skills.
 NO_SKILLS_NOTE = (
-    "\n\n[Skills are off for this run. Do not look for skill files or "
-    "SKILL.md on disk; do the task with your other tools, or say you can't.]"
+    "\n\n[Skills are off for this run. Do not search the disk for skills to "
+    "load; do the task with your other tools, or say you can't. Files the "
+    "user names are still fine to read.]"
 )
 
 #: Tools ``--no-skills`` withholds, so no skill can be found, loaded or learned.
