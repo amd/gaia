@@ -24,7 +24,12 @@ from pathlib import Path
 from typing import Any, ClassVar, Dict, Iterator, List, Optional
 
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, call_risk
-from gaia.agents.base.console import Denial, OutputHandler, timeout_denial_message
+from gaia.agents.base.console import (
+    Denial,
+    OutputHandler,
+    timeout_denial_message,
+    unattended_denial_message,
+)
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
@@ -1376,8 +1381,11 @@ class SSEOutputHandler(OutputHandler):
             }
         )
 
-    def report_draft(self, tool: str, text: str):
-        self._emit({"type": "draft", "tool": tool, "text": text})
+    def report_draft(self, tool: str, text: str, target: str = ""):
+        event = {"type": "draft", "tool": tool, "text": text}
+        if target:
+            event["target"] = target
+        self._emit(event)
 
     # === Structured-render map (#2109) ===
 
@@ -2407,6 +2415,19 @@ class SSEOutputHandler(OutputHandler):
                 tool_name,
             )
             return True
+
+        # gaia -p: deny and let the agent go on, as the in-process console does.
+        if self.nobody_answers and self.approval_surface == "cli":
+            reason = unattended_denial_message(tool_name, "cli")
+            self._emit(
+                {
+                    "type": "tool_confirm_denied",
+                    "tool": tool_name,
+                    "reason": "unattended",
+                    "message": reason,
+                }
+            )
+            return self.deny_tool_execution(tool_name, reason, unattended=True)
 
         # Background mode: immediately deny — no semaphore hold, no waiting.
         if self.background_mode:
