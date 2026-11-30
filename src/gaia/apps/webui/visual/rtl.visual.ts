@@ -8370,6 +8370,9 @@ test('a paragraph wrapped in the file reads as one in the document pane, and a b
     await expect(paragraphs).toHaveCount(2);
     await expect(paragraphs.nth(0).locator('br')).toHaveCount(2);
     await expect(paragraphs.nth(1).locator('br')).toHaveCount(0);
+    // A bullet's lines are shorter than the margin by its marker.
+    await expect(page.locator('.document-pane.is-docked .dp-page li')).toContainText('before the crew meets today.');
+    await expect(page.locator('.document-pane.is-docked .dp-page li br')).toHaveCount(0);
     await shot(page, 'document-pane-wrapped');
     expect(await audit(page)).toEqual([]);
 });

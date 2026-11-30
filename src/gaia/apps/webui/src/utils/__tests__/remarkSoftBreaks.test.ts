@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { remarkDocumentBreaks, remarkSoftBreaks } from '../remarkSoftBreaks';
 
-type Node = { type: string; value?: string; children?: Node[] };
+type Node = { type: string; value?: string; children?: Node[]; position?: { start: { column: number } } };
 
 const text = (value: string): Node => ({ type: 'text', value });
 const para = (...children: Node[]): Node => ({ type: 'paragraph', children });
@@ -60,6 +60,37 @@ describe('remarkDocumentBreaks', () => {
         remarkDocumentBreaks()(tree);
         expect(shown(tree.children![0])).not.toContain('|');
         expect(shown(tree.children![0])).toContain('and a small tool shed');
+    });
+});
+
+describe('remarkDocumentBreaks, in a bullet or a quote', () => {
+    // 74 characters, then a 5-letter word: wrapped at 80 only once the "- " in front is counted.
+    const bullet = `${'Review the volunteer schedule and confirm every shift before the next crew'.padEnd(74, 's')}\nmeets today`;
+    const at = (column: number, ...children: Node[]): Node => ({ type: 'paragraph', children, position: { start: { column } } });
+    const margin = at(1, text(`${'m'.repeat(80)}\nend`));
+
+    it('counts the marker in front of the line', () => {
+        expect(bullet.split('\n')[0]).toHaveLength(74);
+        const tree = doc(margin, { type: 'list', children: [{ type: 'listItem', children: [at(3, text(bullet))] }] });
+        remarkDocumentBreaks()(tree);
+        expect(shown(tree.children![1].children![0].children![0])).not.toContain('|');
+    });
+
+    it('keeps the break when the same line starts at the margin', () => {
+        const tree = doc(margin, at(1, text(bullet)));
+        remarkDocumentBreaks()(tree);
+        expect(shown(tree.children![1])).toContain('|');
+    });
+
+    it('takes the wrap width from a file whose longest lines are bullets', () => {
+        const tree = doc({ type: 'list', children: [{ type: 'listItem', children: [at(3, text(`${'b'.repeat(53)} word\nnext line`))] }] });
+        remarkDocumentBreaks()(tree);
+        expect(shown(tree.children![0].children![0].children![0])).not.toContain('|');
+    });
+
+    it('measures a very large file without running out of arguments', () => {
+        const tree: Node = { type: 'root', children: Array.from({ length: 150_000 }, () => para(text('one\ntwo'))) };
+        expect(() => remarkDocumentBreaks()(tree)).not.toThrow();
     });
 });
 

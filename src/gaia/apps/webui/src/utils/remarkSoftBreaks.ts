@@ -13,6 +13,7 @@ interface MdNode {
     type: string;
     value?: string;
     children?: MdNode[];
+    position?: { start: { column: number } };
 }
 
 function splitSoftBreaks(node: MdNode): void {
@@ -96,11 +97,15 @@ function joinWrapped(node: MdNode, wrapped: boolean[], seen: { n: number }): voi
  */
 export function remarkDocumentBreaks() {
     return (tree: MdNode) => {
-        const all = paragraphs(tree).map((p) => ({ p, lines: linesOf(p) }));
-        const width = Math.max(0, ...all.flatMap(({ lines }) => lines.map((l) => l.length)).filter((n) => n <= LONGEST_WRAPPED_LINE));
-        for (const { p, lines } of all) {
+        // A bullet's or a quote's lines sit after its marker in the file, which the text leaves out.
+        const all = paragraphs(tree).map((p) => ({ p, lines: linesOf(p), indent: (p.position?.start.column ?? 1) - 1 }));
+        const width = all
+            .flatMap(({ lines, indent }) => lines.map((l) => indent + l.length))
+            .filter((n) => n <= LONGEST_WRAPPED_LINE)
+            .reduce((a, b) => Math.max(a, b), 0);
+        for (const { p, lines, indent } of all) {
             const wrapped = lines.slice(0, -1).map((line, i) => (
-                width >= NARROWEST_WRAP && line.length + 1 + lines[i + 1].split(/\s/, 1)[0].length > width
+                width >= NARROWEST_WRAP && indent + line.length + 1 + lines[i + 1].split(/\s/, 1)[0].length > width
             ));
             joinWrapped(p, wrapped, { n: 0 });
         }

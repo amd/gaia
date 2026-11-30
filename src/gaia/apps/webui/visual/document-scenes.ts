@@ -29,7 +29,8 @@ export const WRAPPED_DOCUMENT_TEXT =
     'The Maple Street Community Garden will convert the vacant lot at 412 Maple Street\n' +
     '(approximately 0.4 acres) into a shared growing space for local residents. The\n' +
     'garden will provide individual plots, a communal herb and pollinator bed, and a\n' +
-    'small tool shed.\n';
+    'small tool shed.\n\n' +
+    '- Review the volunteer schedule and confirm each single shift before the crew\n  meets today.\n';
 
 export const ARABIC_DOCUMENT_TEXT =
     '# بنود العمل من اجتماع 28 أغسطس\n\n' +
