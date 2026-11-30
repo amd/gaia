@@ -2558,6 +2558,45 @@ test('resource usage chooser and tip in Arabic', async ({ page }) => {
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar-chooser.png' });
 });
 
+/** An answer still being written, with the model's live speed every 400 ms: 30 tok/s. */
+function holdOnWriting(): void {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!url.includes('/api/chat/send')) return realFetch(input, init);
+        const send = (c: ReadableStreamDefaultController<Uint8Array>, e: object) =>
+            c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                send(controller, { type: 'chunk', content: 'The action items from Aug 28 are' });
+                let ms = 3000;
+                send(controller, { type: 'speed', tokens: 90, ms });
+                window.setInterval(() => { ms += 400; send(controller, { type: 'speed', tokens: (ms * 30) / 1000, ms }); }, 400);
+            },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`the Speed tile shows the answer's speed live while it is written (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await page.addInitScript(holdOnWriting);
+        await open(page, `#${ANSWER_SESSION}`, locale, withResourceStrip);
+        const box = page.getByRole('textbox').first();
+        await box.fill('List the action items');
+        await box.press('Enter');
+        const speed = page.locator('.resource-strip .kind-speed');
+        await expect(speed).toHaveClass(/is-live/);
+        await expect(speed.locator('.resource-value')).toHaveText('30.0 tok/s');
+        await speed.hover();
+        await expect(speed.locator('.resource-tip')).toContainText(locale === 'ar' ? 'الآن' : 'right now');
+        await expectClearOfPanel(page);
+        expect(await audit(page)).toEqual([]);
+        await page.screenshot({ path: `visual/test-results/resource-strip-${locale}-live-speed.png` });
+    });
+}
+
 test('resource usage strip at phone width', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);

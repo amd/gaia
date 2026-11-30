@@ -4517,6 +4517,7 @@ const messages: Messages = {
     'resources.tip.slowing': 'Bajando la velocidad para enfriarse.',
     'resources.tip.slowingTo': 'Bajando la velocidad para enfriarse: funciona al {pct}% de su velocidad máxima.',
     'resources.tip.speed': 'Qué tan rápido escribe {model}. El gráfico muestra las últimas respuestas de este chat.',
+    'resources.tip.speedLive': 'Qué tan rápido escribe el modelo esta respuesta, ahora mismo. Cuando termina, la reemplaza la velocidad medida de la respuesta.',
     'resources.tip.split': 'La última respuesta tardó {total} s: {model} s en el modelo, {tools} s en herramientas.',
     'resources.tip.first': 'La espera antes de que empiece a aparecer la respuesta. Incluye cargar el modelo cuando hizo falta.',
     'resources.tip.load': 'Cargar el modelo tardó {s} s.',

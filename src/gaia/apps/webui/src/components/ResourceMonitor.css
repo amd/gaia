@@ -66,6 +66,20 @@
 .resource-tile.is-new { animation: resource-appear var(--duration-spring) var(--ease); }
 @keyframes resource-appear { from { opacity: 0; transform: translateY(-3px); } }
 
+/* A dot after the label while the reading is live, as the answer is written. */
+.resource-tile.is-live .resource-label::after {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-inline-start: 5px;
+    vertical-align: middle;
+    border-radius: 50%;
+    background: currentColor;
+    animation: resource-live calc(var(--duration-slow) * 4) var(--ease) infinite alternate;
+}
+@keyframes resource-live { from { opacity: 1; } to { opacity: 0.3; } }
+
 .tone-cpu .resource-spark { color: var(--accent-blue); }
 .tone-memory .resource-spark { color: var(--accent-purple); }
 .tone-gpu .resource-spark { color: var(--accent-cyan); }
@@ -226,6 +240,7 @@
 
 @media (prefers-reduced-motion: reduce) {
     .resource-tile.is-new { animation: none; }
+    .resource-tile.is-live .resource-label::after { animation: none; }
     .resource-tile:hover .resource-tip,
     .resource-tile:focus-within .resource-tip { animation: none; }
 }
