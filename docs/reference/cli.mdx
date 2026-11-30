@@ -254,6 +254,9 @@ confirmation-gated tools are **denied** unless you pass
 When stdin and stdout are both an interactive terminal, GAIA asks you instead,
 as `gaia chat` does; piping either one in or out means nobody can answer, so the
 call is denied.
+A run that ends on that denial exits 1 with the refusal as its result. If a
+later tool call succeeds and the agent still answers, the answer is kept, ends
+with a note naming the skipped step, and the run exits 0.
 Skipping permissions answers the prompts but does not widen the shell: a command
 outside `run_shell_command`'s no-prompt list (`pytest`, `go test`, `npm run …`) is
 still refused, and file tools stay in the current directory. `--full-access`
