@@ -77,7 +77,9 @@ Exit codes: 0 when the run finished, 1 when it failed, 2 for a usage error.
 | `run_checks` | Run the project's tests and report passed, failed and skipped counts and the failing tests' names. With no command it finds the runner: pytest, `go test`, `cargo test`, an `npm test` script, or ctest in a CMake build |
 
 `run_checks` runs the repository's own code, so in a headless run it needs
-`--dangerously-skip-permissions`.
+`--dangerously-skip-permissions`. A test run stopped at its deadline is reported as
+proving nothing, with a note telling the model to run only the tests that cover its
+change instead of the whole suite.
 
 A cloned repository is someone else's text, so some commands are refused before any approval, with
 the same checks gaiacpp makes. A command that uses a file name holding shell syntax (`x;rm -rf ~`)

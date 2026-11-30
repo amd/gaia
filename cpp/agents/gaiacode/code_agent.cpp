@@ -214,6 +214,11 @@ ToolInfo CodeAgent::observed(ToolInfo tool) {
             if (!ws_ || ws_->checkPath(folder).empty()) before = treeFingerprint(folder);
         }
         json result = inner(args);
+        if (name == "bash_execute" && result.is_object() && result.value("timed_out", false) &&
+            looksLikeTestCommand(command)) {
+            const int asked = args.is_object() ? args.value("timeout_ms", 0) : 0;
+            result["note"] = deadlineNote(command, asked > 0 ? asked : 30000);  // bash_execute's default
+        }
         std::vector<TurnEvent> seen;
         const std::optional<std::string> after = before ? treeFingerprint(folder) : std::nullopt;
         const bool failed = !result.is_object() || result.value("status", "") == "error" || result.contains("error");
@@ -277,7 +282,7 @@ std::string CodeAgent::getSystemPrompt() const {
 ## How to work
 1. Look first. Read the files the task names, search for what it touches (file_search, git_status, git_log), and understand the code before changing it.
 2. Make the smallest change that does the job, in the repository's own style. Edit with file_edit; create files with file_write.
-3. Verify with run_checks after every change. It finds the project's test runner and reports how many tests passed and failed. Fix what fails and run it again.
+3. Verify with run_checks after every change. It finds the project's test runner and reports how many tests passed and failed. Fix what fails and run it again. In a large project, run the tests that cover what you changed (a test file or a test name) rather than the whole suite: a run that takes minutes is too wide. Once those pass, answer; don't keep widening the run.
 4. A rename or removal is done only when nothing still uses the old name: search for it after the last edit.
 5. Keep going until the task is done or you are truly blocked, then answer.
 

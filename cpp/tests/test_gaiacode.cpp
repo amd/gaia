@@ -215,6 +215,34 @@ TEST(GaiacodeChecks, RunChecksReportsWhatATestCommandPrinted) {
     fs::remove_all(dir);
 }
 
+// A whole-suite run stopped at its deadline said "success" with no output, and the model ran it again, wider.
+TEST(GaiacodeChecks, ARunStoppedAtItsDeadlineSaysSoAndWhatToRunInstead) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for sleep";
+    const fs::path dir = freshDir("gaiacode-run-checks-deadline");
+    writeFile(dir / "pytest", "#!/bin/sh\nsleep 30\necho '3 passed in 0.01s'\n");
+    fs::permissions(dir / "pytest", fs::perms::owner_all, fs::perm_options::add);
+    auto session = std::make_shared<ShellSession>(dir.u8string());
+
+    const json out = runChecksTool(session, nullptr).callback({{"command", "./pytest | tail -5"}, {"timeout_ms", 1000}});
+    EXPECT_TRUE(out.value("timed_out", false)) << out.dump();
+    EXPECT_FALSE(out.value("green", true));
+    const std::string note = out.value("note", "");
+    EXPECT_NE(note.find("stopped at its deadline of 1 s"), std::string::npos) << note;
+    EXPECT_NE(note.find("says nothing about whether the tests pass"), std::string::npos) << note;
+    EXPECT_NE(note.find("tests that cover what you changed"), std::string::npos) << note;
+    EXPECT_NE(note.find("pipe at the end"), std::string::npos) << "the tail kept the output back: " << note;
+    EXPECT_NE(CodeAgent::classify("run_checks", {{"command", "./pytest | tail -5"}}, out), kGreen);
+    fs::remove_all(dir);
+}
+
+TEST(GaiacodeChecks, TheDeadlineNoteFitsTheDeadline) {
+    // Seconds may simply be too short; minutes means the run is too wide.
+    EXPECT_NE(deadlineNote("pytest -q", 30000).find("Give it a longer timeout_ms"), std::string::npos);
+    const std::string wide = deadlineNote("pytest -q", 900000);
+    EXPECT_NE(wide.find("Don't run it again with a longer deadline"), std::string::npos) << wide;
+    EXPECT_EQ(wide.find("pipe at the end"), std::string::npos) << "no pipe, no advice about one";
+}
+
 TEST(GaiacodeChecks, ACommandThatIsNotATestRunIsNeverGreen) {
     // #8682 again: `python test_stats.py` printing "3 passed" is not a test run.
     const fs::path dir = freshDir("gaiacode-run-checks-script");
@@ -671,4 +699,18 @@ TEST(GaiacodeClaims, DescribingCiOrAChecksJobIsNoClaim) {
                           "The CI config now caches pip."}) {
         EXPECT_FALSE(CodeAgent::claimsTestsPass(a)) << a;
     }
+}
+
+// The same note when the model ran the tests through the shell instead of run_checks.
+TEST(GaiacodeChecks, AShellTestRunStoppedAtItsDeadlineGetsTheNoteToo) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for sleep";
+    MeasuredRepo repo("gaiacode-shell-deadline");
+    writeFile(repo.dir / "pytest", "#!/bin/sh\nsleep 30\n");
+    const json out = repo.run("bash_execute", {{"command", "./pytest -q"}, {"timeout_ms", 1000}});
+    EXPECT_TRUE(out.value("timed_out", false)) << out.dump();
+    EXPECT_NE(out.value("note", "").find("says nothing about whether the tests pass"), std::string::npos) << out.dump();
+    // A command that is not a test run keeps the shell's plain result.
+    const json other = repo.run("bash_execute", {{"command", "sleep 30"}, {"timeout_ms", 1000}});
+    EXPECT_TRUE(other.value("timed_out", false)) << other.dump();
+    EXPECT_FALSE(other.contains("note")) << other.dump();
 }

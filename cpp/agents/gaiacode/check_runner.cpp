@@ -360,6 +360,22 @@ bool looksLikeTestCommand(const std::string& command) {
     return std::any_of(segments.begin(), segments.end(), runsTests);
 }
 
+std::string deadlineNote(const std::string& command, int timeoutMs) {
+    std::string note = "The command was stopped at its deadline of " + std::to_string(timeoutMs / 1000) +
+                       " s before it finished, so it says nothing about whether the tests pass. ";
+    // A short deadline may just be too short; minutes means the run is too wide.
+    note += timeoutMs < 120000 ? "Give it a longer timeout_ms, or run only the tests that cover what you "
+                                 "changed (a test file or a test name)."
+                               : "Don't run it again with a longer deadline: run only the tests that cover "
+                                 "what you changed (a test file or a test name).";
+    // The last stage of a pipe holds everything back until the command ends.
+    static const std::regex holdsOutput(R"(\|\s*(tail|head|grep|sort|wc)\b)");
+    if (std::regex_search(command, holdsOutput)) {
+        note += " The pipe at the end kept back what had been printed; leave it off to see how far a run gets.";
+    }
+    return note;
+}
+
 ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<const Workspace> ws) {
     ToolInfo info;
     info.name = "run_checks";
@@ -368,7 +384,8 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
         "how many passed, failed and were skipped, and the failing tests' names. Finds the runner "
         "itself (pytest, go test, cargo test, npm test, ctest) when no command is given. Use it "
         "after every change before saying tests pass; an answer that says they pass is checked "
-        "against its result.";
+        "against its result. In a large project pass a command that runs the tests covering your "
+        "change, not the whole suite.";
     info.parameters = {
         {"command", ToolParamType::STRING, false, "Check command to run; default: the project's test runner."},
         {"path", ToolParamType::STRING, false, "Folder to run in; default: the shell's current folder."},
@@ -449,7 +466,9 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
                     {"test_run", r.testRun},
                     {"green", r.testRun && r.green()},
                     {"output", output.size() > kTail ? "…" + output.substr(output.size() - kTail) : output}};
-        if (!r.testRun) {
+        if (r.timedOut) {
+            out["note"] = deadlineNote(r.command, timeout);
+        } else if (!r.testRun) {
             out["note"] = "This command doesn't read as a test run, so its result can't show that tests pass.";
         } else if (clipped) {
             out["note"] = "The output was too long to keep whole, so its summary is missing: run fewer tests, or "
