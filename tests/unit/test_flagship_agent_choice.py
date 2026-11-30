@@ -297,14 +297,13 @@ def test_a_missing_gaiacode_names_its_variable_and_never_runs_python(
         _flagship_manager().build_spawn_command(port=45123)
     text = str(e.value)
     assert "gaiacode" in text and "GAIA_GAIACODE_PATH" in text and "Settings" in text
-    # Nothing to download: the Agent UI says to choose another, never "download it".
     assert e.value.kind == KIND_HARNESS_UNAVAILABLE
     from gaia.ui.routers.agent_programs import HARNESS_UNAVAILABLE, chosen_agent_problem
 
     problem = chosen_agent_problem()
     assert problem is not None and problem["code"] == HARNESS_UNAVAILABLE, problem
     # The app's own words: what is missing and what to do in the app, never a variable to set.
-    assert "none to download" in problem["detail"] and "Settings" in problem["detail"]
+    assert "Download it" in problem["detail"] and "Settings" in problem["detail"]
     assert "GAIA_GAIACODE_PATH" not in problem["detail"]
 
 
@@ -313,6 +312,12 @@ def test_the_program_list_has_a_row_for_gaiacode(monkeypatch, tmp_path):
 
     monkeypatch.setenv("GAIA_HOME", str(tmp_path))
     monkeypatch.delenv("GAIA_GAIACODE_PATH", raising=False)
+    monkeypatch.setitem(agent_programs._coding, "code", "no_release")
+    monkeypatch.setitem(
+        agent_programs._coding,
+        "reason",
+        "this GAIA release has no gaiacode to download.",
+    )
     row = agent_programs._coding_program()
     assert row["id"] == "gaiacode" and row["installed"] is False
     assert row["can_download"] is False and row["unavailable_code"] == "no_release"
@@ -324,7 +329,7 @@ def test_the_program_list_has_a_row_for_gaiacode(monkeypatch, tmp_path):
     if sys.platform != "win32":
         build.chmod(0o755)
     monkeypatch.setattr(
-        fetch, "native_flagship_version", lambda binary, name="gaiacpp": "0.1.0"
+        fetch, "native_flagship_stamp", lambda binary, name="gaiacpp": "0.1.0"
     )
     row = agent_programs._coding_program()
     assert row["installed"] is True and row["size_bytes"] == 10
@@ -351,8 +356,14 @@ def test_each_native_harness_looks_for_its_own_program(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path))
     monkeypatch.delenv("GAIA_GAIACPP_PATH", raising=False)
     monkeypatch.delenv("GAIA_GAIACODE_PATH", raising=False)
-    assert fetch.native_flagship_candidates("gaiacode")[0] == (
-        tmp_path / "bin" / fetch.native_flagship_executable_name("gaiacode")
+    # Its own folder first: a downloaded gaiacode sits there with its skills.
+    exe = fetch.native_flagship_executable_name("gaiacode")
+    assert fetch.native_flagship_candidates("gaiacode")[:2] == [
+        tmp_path / "bin" / "gaiacode" / exe,
+        tmp_path / "bin" / exe,
+    ]
+    assert fetch.native_flagship_candidates("gaiacpp")[0] == (
+        tmp_path / "bin" / fetch.native_flagship_executable_name("gaiacpp")
     )
     with pytest.raises(ValueError):
         fetch.native_flagship_candidates("gaiapy")

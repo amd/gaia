@@ -26,6 +26,16 @@ def _own_state(tmp_path, monkeypatch):
         gaiacpp_fetch.plat, "current_platform_key", lambda *a, **k: "win32-x64"
     )
     agent_programs._sizes.update(at=None, values={}, reasons={})
+
+    real = gaiacpp_fetch.program_download_info
+
+    def _no_gaiacode(name, session=None, *, core_version=None):
+        if name == fetch.NATIVE_FLAGSHIP:
+            return real(name, session, core_version=core_version)
+        raise PlatformError("this GAIA release has no gaiacode to download.")
+
+    # These tests are gaiacpp's: gaiacode's own lookup never reaches a network.
+    monkeypatch.setattr(gaiacpp_fetch, "program_download_info", _no_gaiacode)
     agent_programs._job.update(state="idle", bytes_done=0, bytes_total=None, error=None)
 
 

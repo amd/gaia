@@ -257,7 +257,8 @@ def native_flagship_candidates(name: str = NATIVE_FLAGSHIP) -> "list[Path]":
 
     Its path variable (``GAIA_GAIACPP_PATH``, ``GAIA_GAIACODE_PATH``) when set,
     GAIA's bin dir, then beside a packaged gaia and its PATH. A pip install's
-    PATH is not trusted for it.
+    PATH is not trusted for it. A program that ships with files of its own
+    (gaiacode and its skills) is downloaded into a folder named after it there.
     """
     from gaia.frozen import is_frozen
     from gaia.home import gaia_home
@@ -267,6 +268,8 @@ def native_flagship_candidates(name: str = NATIVE_FLAGSHIP) -> "list[Path]":
     explicit = os.environ.get(NATIVE_HARNESS_PATH_ENV[name], "").strip()
     if explicit:
         candidates.append(Path(explicit))
+    if name != NATIVE_FLAGSHIP:
+        candidates.append(gaia_home() / "bin" / name / exe)
     candidates.append(gaia_home() / "bin" / exe)
     if is_frozen():
         candidates.append(Path(sys.executable).parent / exe)

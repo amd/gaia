@@ -1263,8 +1263,8 @@ def _set_flagship_agent(choice: str) -> None:
             detail={
                 "status": "agent_program_not_installed",
                 "message": (
-                    f"{choice} is not on this PC, so it cannot be the agent yet, and "
-                    "this GAIA release has none to download."
+                    f"{choice} is not on this PC, so it cannot be the agent yet. "
+                    "Download it first."
                 ),
             },
         )
