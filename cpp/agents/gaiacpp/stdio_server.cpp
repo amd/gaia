@@ -296,17 +296,9 @@ bool selectorFits(const std::vector<char32_t>& cps, size_t at) {
     return false;
 }
 
-// How visible() writes a field. Prose keeps its line breaks; Line codes them.
-// Name (a path, URL, id, program or "always allow" label) codes every character
-// kept in prose and every variation selector too, CR included, as Python's
-// visible_strict does; Command does the same to a command's words but keeps
-// its tabs and line breaks.
-enum class Shown { Prose, Line, Name, Command };
+}  // namespace
 
-// Characters that hide or reorder text written as [U+XXXX], as the Python agent's
-// approval cards show them, so the card reads as the call. Bytes that aren't
-// UTF-8 pass through unchanged.
-std::string visible(const std::string& raw, Shown how = Shown::Prose) {
+std::string visible(const std::string& raw, Shown how) {
     const bool strict = how == Shown::Name || how == Shown::Command;
     std::string s;
     s.reserve(raw.size());
@@ -344,6 +336,8 @@ std::string visible(const std::string& raw, Shown how = Shown::Prose) {
     }
     return out;
 }
+
+namespace {
 
 // Up to 12 lines of text a call would write, indented, with the rest counted.
 std::string shownBlock(const std::string& text) {
@@ -968,7 +962,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
     const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                          judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-    const std::string key = info && info->grantScope && !chained ? tool + ":" + scope : "";
+    const std::string key = info && info->allowAlways && info->grantScope && !chained ? tool + ":" + scope : "";
     // Read off the lock: it looks at the files the command names.
     const std::string unchecked = shell ? agent_.shellApprovalNote(argOf(args, "command")) : "";
     const bool edit = tool == "file_write" || tool == "file_edit";

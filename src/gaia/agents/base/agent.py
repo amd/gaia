@@ -141,6 +141,7 @@ from gaia.agents.base.model_features import (
     platform_withheld_tools,
     withheld_tools,
 )
+from gaia.agents.base.person_approval import visible_strict
 from gaia.agents.base.planted_instructions import (
     acted_after,
     flag_tool_result,
@@ -3465,6 +3466,11 @@ def _judged_path(path: str) -> str:
         return canonical_path(path)
     except UncheckablePathError:
         return path
+
+
+def _shown_lines(text: str) -> str:
+    """*text* with every hidden or reordering character coded, its lines kept."""
+    return "\n".join(visible_strict(line) for line in str(text).split("\n"))
 
 
 def _record_refused_write(
@@ -7339,12 +7345,43 @@ Do NOT wrap conversational replies in JSON.
         )
 
     def _report_tool_call_draft(self, tool: str, arguments: str) -> None:
-        field = (self._tools_registry.get(tool) or {}).get("draft_argument")
+        entry = self._tools_registry.get(tool) or {}
+        field = entry.get("draft_argument")
         if not field:
             return
         text = partial_json_string(arguments, field)
-        if text:
+        if not text:
+            return
+        target = self._draft_target(entry, field, arguments)
+        if target:
+            self.console.report_draft(tool, text, target=target)
+        else:
             self.console.report_draft(tool, text)
+
+    @staticmethod
+    def _draft_target(entry: Dict[str, Any], field: str, arguments: str) -> str:
+        """The file a tool call's draft is for, once its path has been written."""
+        resolve = entry.get("draft_target")
+        if resolve is None:
+            return ""
+        # Only an argument written before the draft text is whole.
+        draft_at = arguments.find(f'"{field}"')
+        written = {
+            name: value
+            for name, spec in entry.get("parameters", {}).items()
+            if name != field
+            and spec.get("type") == "string"
+            and -1 < arguments.find(f'"{name}"') < draft_at
+            and (value := partial_json_string(arguments, name)) is not None
+        }
+        if not written:
+            return ""
+        try:
+            return str(resolve(written))
+        except (KeyError, TypeError, ValueError, OSError) as e:
+            # The call itself reports a bad path when it runs; the draft goes unnamed.
+            logger.debug("No target for the draft of %s: %s", entry.get("name"), e)
+            return ""
 
     def _report_reasoning_progress(self, words: int) -> None:
         self.console.report_phase(
@@ -9295,14 +9332,17 @@ Do NOT wrap conversational replies in JSON.
         )
         request = " ".join(str(raw or "").split())
         purpose = f" to finish “{request[:160]}”" if request else ""
+        # Names and commands read as the approval card shows them.
+        rendered = _shown_lines(denial.rendered)
         earlier = (
-            f"You declined `{denial.rendered}`"
+            f"You declined `{rendered}`"
             if denial.by_user
-            else f"`{denial.rendered}` was refused"
+            else f"`{rendered}` was refused"
         )
         question = (
             f"{earlier} earlier in this request. My next "
-            f"step{purpose} {effect.describe()} another way:\n\n{command}\n\n"
+            f"step{purpose} {_shown_lines(effect.describe())} another way:"
+            f"\n\n{_shown_lines(command)}\n\n"
             "I stopped instead of running it. Allow it once?"
         )
         timeout = getattr(console, "confirm_timeout_seconds", None) or 300
@@ -10043,7 +10083,8 @@ Do NOT wrap conversational replies in JSON.
             prompt_args = {
                 **prompt_args,
                 RISK_NOTE_ARG: (
-                    f"{outside} is outside this chat's folders. Allowing this "
+                    f"{visible_strict(str(outside))} is outside this chat's "
+                    "folders. Allowing this "
                     "also lets GAIA use that file for the rest of the chat."
                 ),
             }

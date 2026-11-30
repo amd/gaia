@@ -555,21 +555,22 @@ VISION_CHAT_MODELS = frozenset(
         MUSE_GLIMMER_MODEL_NAME,
         SMALL_DEFAULT_MODEL_NAME,
         TINY_DEFAULT_MODEL_NAME,
+        NPU_DEFAULT_MODEL_NAME,
     }
 )
 
 
-#: Why there is no vision model: GAIA reads no images while chat runs on the NPU.
+#: Why there is no vision model: chat runs on an NPU model that doesn't read images.
 VISION_OFF_ON_NPU = (
-    "GAIA can't read images while it runs on the NPU, because the NPU model "
-    "doesn't read images. To read images, switch the chat model to the GPU in "
-    "Settings > Agent & model."
+    "GAIA can't read images with this chat model: it runs on the NPU and "
+    "doesn't read images. To read images, pick Gemma 4 E4B NPU, or a model on "
+    "the GPU, as the chat model in Settings > Agent & model."
 )
 
 #: Why there is no vision model on the NPU when none that reads images is downloaded.
 VISION_NOT_INSTALLED = (
     "No image-reading model is installed on this PC, and the chat model runs on "
-    "the NPU, which doesn't read images. To read images, pick Gemma 4 E4B as the "
+    "the NPU and doesn't read images. To read images, pick Gemma 4 E4B as the "
     "chat model in Settings > Agent & model (GAIA offers to download it), then ask again."
 )
 
@@ -608,9 +609,10 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     *chat_model* is the model chat runs now, for a session that switched;
     default: the model chat reopens on.
 
-    None while the chat model runs on the NPU: reading images is off there, so
-    no second model is loaded next to it (:func:`vision_off_reason` says why).
-    A cloud chat leaves the NPU idle, so images are read there.
+    While the chat model runs on the NPU no second model is loaded next to it:
+    the chat model reads images itself when it can, else None
+    (:func:`vision_off_reason` says why). A cloud chat leaves the NPU idle, so
+    images are read there.
     Otherwise ``vision_model`` from setup when the user chose one; else the
     model chat reopens on, then the default chat model, whichever reads
     images first, because those are already downloaded; else
@@ -628,7 +630,7 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     # The catalog only changes the answer for an -FLM id, so only that asks it.
     if not cloud and runs_on_npu(current):
         if not is_cloud_model_with_catalog(current):
-            return None
+            return current if current in VISION_CHAT_MODELS else None
         cloud = True
     chosen = config.vision_model
     if chosen:
