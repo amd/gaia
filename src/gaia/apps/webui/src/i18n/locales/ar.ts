@@ -2448,6 +2448,7 @@ const messages: Messages = {
     'setup.backend.hintNoNpu': 'تعمل الدردشة على رسومات هذا الجهاز (GPU).',
     'setup.backend.hintNpuUnusable': 'تعمل الدردشة على رسومات هذا الجهاز (GPU). لا تستطيع وحدة Ryzen AI NPU في هذا الجهاز تشغيل نماذج GAIA.',
     'setup.agent.title': 'الوكيل',
+    'setup.agent.chooseTitle': 'اختر الوكيل',
     'setup.agent.gaiapy': 'كامل الميزات',
     'setup.agent.gaiacpp': 'سريع وخفيف',
     'setup.agent.beta': 'تجريبي',

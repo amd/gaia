@@ -2402,6 +2402,7 @@ const messages: Messages = {
     'setup.backend.hintNoNpu': 'El chat se ejecuta en los gráficos (GPU) de esta PC.',
     'setup.backend.hintNpuUnusable': 'El chat se ejecuta en los gráficos (GPU) de esta PC. La NPU Ryzen AI de esta PC no puede ejecutar los modelos de GAIA.',
     'setup.agent.title': 'Agente',
+    'setup.agent.chooseTitle': 'Elige tu agente',
     'setup.agent.gaiapy': 'Completo',
     'setup.agent.gaiacpp': 'Rápido y ligero',
     'setup.agent.beta': 'Beta',
