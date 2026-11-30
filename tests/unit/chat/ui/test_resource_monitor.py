@@ -387,7 +387,10 @@ def test_a_gpu_that_stops_reporting_says_why_and_cpu_still_shows(tmp_path, caplo
     assert 0 <= s.cpu_percent <= 100
     # Once it gives up it stays off and logs that once, not every second.
     probe.sample()
-    assert len([r for r in caplog.records if "unavailable" in r.getMessage()]) == 1
+    assert (
+        len([r for r in caplog.records if "GPU usage unavailable" in r.getMessage()])
+        == 1
+    )
     payload = rm.to_payload([s], 1.0)
     assert payload["devices"] == [] and "gpu_busy_percent" in payload["devices_error"]
 
