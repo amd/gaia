@@ -8855,3 +8855,88 @@ for (const [tabs, width] of [[1, undefined], [6, 360]] as const) test(`the brows
     expect((await address.boundingBox())?.width ?? 0).toBeGreaterThan(width ? 50 : 200);
     await page.locator('.bp-toolbar').screenshot({ path: test.info().outputPath(`browser-pane-toolbar-${tabs}-tabs-en.png`) });
 });
+
+const SHELL_ANSWER = {
+    messages: [MESSAGES.messages[0], {
+        ...MESSAGES.messages[1],
+        agent_steps: [{
+            id: 1, type: 'tool', label: 'Using tool', tool: 'run_shell', detail: 'git status --short', result: 'Ran command', active: false, success: true, latencyMs: 210,
+            commandOutput: { command: 'git status --short', stdout: ' M src/app.ts\n?? notes.md', stderr: '', returnCode: 0, cwd: 'C:\\Users\\me\\gaia', durationSeconds: 0.2 },
+        }],
+    }],
+    total: 2,
+};
+
+for (const locale of ['en', 'ar']) {
+    // The command and its output once mirrored in an Arabic window.
+    test(`a terminal box reads left to right, its labels in the UI language (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({ json: SHELL_ANSWER })));
+        const answer = page.locator('.msg-assistant').last();
+        await answer.locator('.flow-tool-header').click();
+        const box = answer.locator('.cmd-output');
+        for (const part of ['.cmd-line', '.cmd-stdout']) await expect(box.locator(part)).toHaveCSS('direction', 'ltr');
+        await expect(box.locator('.cmd-header')).toHaveCSS('direction', locale === 'ar' ? 'rtl' : 'ltr');
+        await shot(page, `terminal-box-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page, '.cmd-output')).toEqual([]);
+    });
+
+    // The session panel's switch once stuck on "Starting…" after a failed start.
+    test(`Phone access falls back to Off when mobile access fails to start (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route('**/api/tunnel/start', (route) => route.fulfill({
+            json: { active: false, url: null, token: null, startedAt: null, publicIp: null, error: 'ngrok could not start: authentication failed (ERR_NGROK_4018).' },
+        })));
+        const phone = page.getByRole('switch', { name: locale === 'ar' ? 'الوصول من الهاتف' : 'Phone access' });
+        await phone.click();
+        await expect(page.locator('.mobile-modal .tunnel-error')).toBeVisible();
+        await shot(page, `phone-access-failed-dialog-${locale}`);
+        await page.locator('.mobile-modal .btn-icon').click();
+        await expect(phone).toBeEnabled();
+        await expect(phone).not.toBeChecked();
+        await expect(page.locator('.session-panel')).not.toContainText(locale === 'ar' ? 'جارٍ التشغيل' : 'Starting');
+        await shot(page, `phone-access-failed-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    // The library's refusal names what to do instead, not only that it can't.
+    for (const [file, mime] of [['IMG_2041.heic', 'image/heic'], ['Team call 2026-09-14.mp4', 'video/mp4']] as const) {
+        const ext = file.split('.').pop();
+        test(`the document library refuses .${ext} and says what to do (${locale})`, async ({ page }) => {
+            await open(page, '', locale);
+            await page.locator('.sb').getByRole('button', { name: /Documents|المستندات/ }).click();
+            await page.locator('.doc-modal input[type="file"]').setInputFiles({ name: file, mimeType: mime, buffer: Buffer.from('x') });
+            const toast = page.locator('.upload-error-toast');
+            await expect(toast).toBeVisible();
+            await expect(toast).toContainText(mime === 'video/mp4' ? (locale === 'ar' ? 'أرفق الفيديو' : 'Attach the video to a chat') : 'PNG');
+            // Attaching a video already works, so there is nothing to request.
+            await expect(toast.getByRole('link')).toHaveCount(mime === 'video/mp4' ? 0 : 1);
+            await shot(page, `documents-refused-${ext}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.upload-error-toast', 'bdi')).toEqual([]);
+        });
+    }
+
+    // A dismissed warning once came back on the next five-second recheck.
+    test(`a dismissed restore warning stays dismissed through a recheck (${locale})`, async ({ page }) => {
+        let reads = 0;
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) => {
+            reads += 1;
+            return route.fulfill({ json: {
+                provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma-4-E4B-it-GGUF · local', remote: false, is_default: true,
+                restore: { status: 'failed', retry: true, message: "Couldn't restore your last model, Qwen3.6-35B-A3B-GGUF: the model server is still starting." },
+            } });
+        }));
+        const notice = page.locator('.app-notice.is-warning');
+        await expect(notice).toBeVisible();
+        await shot(page, `restore-warning-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await notice.locator('.app-notice-close').click();
+        await expect(notice).toHaveCount(0);
+        const seen = reads;
+        await expect.poll(() => reads, { timeout: 8_000 }).toBeGreaterThan(seen);
+        await page.waitForTimeout(300);
+        await expect(notice).toHaveCount(0);
+        await shot(page, `restore-warning-dismissed-${locale}`);
+    });
+}
