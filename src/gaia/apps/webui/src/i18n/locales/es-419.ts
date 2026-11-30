@@ -4318,7 +4318,7 @@ const messages: Messages = {
 export const es419: Locale = {
     meta: {
         code: 'es-419',
-        nativeName: 'Español (Latinoamérica)',
+        nativeName: 'Español Latino Americano',
         englishName: 'Latin American Spanish',
         dir: 'ltr',
         showEnglishInBrackets: false,
