@@ -195,6 +195,7 @@ subcommand instead.
 | `attempts` | Only with `--attempts` above 1: each attempt's `is_error`, `status`, `error` (why it failed), `duration_s`, steps, tool calls and tokens. The top-level counts include them |
 | `conversation` | Only with `--verbose`: the turn's messages and tool calls |
 | `withheld_tools` | Only with `--disallowed-tools`, `--no-web` or `--no-skills`: the tools this turn withheld |
+| `permission_denials` | Only when a call needed approval nobody could give: each one's `tool_name` and `tool_input`, in order. The turn still succeeds when it answers |
 | `route` | Only with `--model hybrid`: the model the turn ran on and why — `model`, `kind`, `difficulty`, `stakes`, `reason`, `classified` (false when the classifier gave no valid label), `seconds`, `sticky`, `policy` (the `hybrid_policy` in effect), `classifier_format` (`json_object` or `plain`), `fix` (what to change when the classifier failed), `degraded` and `notice` (true, with a message, once the classifier has failed 3 turns in a row) |
 
 **Exit codes.** `0` when the turn succeeded; `1` when it did not (any status other
@@ -253,10 +254,14 @@ confirmation-gated tools are **denied** unless you pass
 `GAIA_AUTO_APPROVE_TOOLS=1` — see [Confirming dangerous tools](#confirming-dangerous-tools)).
 When stdin and stdout are both an interactive terminal, GAIA asks you instead,
 as `gaia chat` does; piping either one in or out means nobody can answer, so the
-call is denied.
-A run that ends on that denial exits 1 with the refusal as its result. If a
-later tool call succeeds and the agent still answers, the answer is kept, ends
-with a note naming the skipped step, and the run exits 0.
+call is denied. The agent is told nobody can approve it and carries on, so it
+can still answer another way. A turn that answers succeeds (exit `0`): stderr
+names the skipped tools and the flag that would allow them, and json output
+lists them in `permission_denials`. A turn that ends with no answer after a
+denial fails (exit `1`) and says where it stopped. Exit `0` therefore does not
+mean every step ran: a script that depends on a file being written or a command
+being run checks `permission_denials` (absent when nothing was denied) rather
+than the exit code or the answer's wording.
 Skipping permissions answers the prompts but does not widen the shell: a command
 outside `run_shell_command`'s no-prompt list (`pytest`, `go test`, `npm run …`) is
 still refused, and file tools stay in the current directory. `--full-access`

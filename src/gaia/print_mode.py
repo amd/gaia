@@ -186,26 +186,54 @@ def configure_console(console: Any, skip_permissions: bool, full_access: bool) -
     # Asked for by name on the command line, as the TUI's /full-access is.
     console.full_access = full_access
     console.approval_surface = "cli"
+    _record_permission_denials(console)
+
+
+def _record_permission_denials(console: Any) -> None:
+    """Collect each call nobody could approve on ``console.permission_denials``."""
+    console.permission_denials = []
+    confirm = getattr(console, "confirm_tool_execution", None)
+    if confirm is None:  # a test double that never asks
+        return
+
+    def confirm_tool_execution(tool_name: str, tool_args: Any, *args, **kwargs):
+        allowed = confirm(tool_name, tool_args, *args, **kwargs)
+        if not allowed and console.confirmation_unattended(tool_name):
+            console.permission_denials.append(
+                {"tool_name": tool_name, "tool_input": tool_args}
+            )
+        return allowed
+
+    console.confirm_tool_execution = confirm_tool_execution
 
 
 def _with_unattended_refusal(result: Dict[str, Any], console: Any) -> Dict[str, Any]:
-    """*result* failed at the tool nobody could approve, as the relayed run ends.
+    """A turn that ended with no answer after a refusal failed at that refusal.
 
-    A tool that succeeded after the denial means the agent worked around it:
-    the answer stands, with a line naming the skipped step.
+    One that answered stands: the model was told nobody could approve the call
+    and may have found another way. The refusals are listed, not hidden.
     """
     denial = console.unattended_denial()
     if denial is None or result.get("status") != "success":
         return result
-    from gaia.agents.base.console import cli_refusal_message, cli_skipped_step_note
-
-    answer = str(result.get("result") or "").rstrip()
-    if answer and console.recovered_from_denial():
-        note = cli_skipped_step_note(denial.tool)
-        return {**result, "result": f"{answer}\n\n{note}"}
+    if str(result.get("result") or "").strip():
+        return result
+    from gaia.agents.base.console import cli_refusal_message
 
     refusal = cli_refusal_message(denial.tool)
     return {**result, "status": "error", "result": refusal, "error": refusal}
+
+
+def _denials_note(denials: List[Dict[str, Any]]) -> str:
+    """The stderr line for a run that answered after refusing some tools."""
+    from gaia.agents.base.console import cli_approval_remedy
+
+    names = list(dict.fromkeys(d["tool_name"] for d in denials))
+    quoted = ", ".join(f"'{n}'" for n in names)
+    return (
+        f"gaia -p: skipped {quoted}: nobody was there to approve "
+        f"{'it' if len(names) == 1 else 'them'}. {cli_approval_remedy(names[-1])}"
+    )
 
 
 def _describe(exc: BaseException) -> str:
@@ -332,6 +360,8 @@ def run(
         detail = f": {error}" if error and error != ended else ""
         print(f"❌ gaia -p: {ended}{detail}", file=sys.stderr)
         return 1
+    if record.get("permission_denials"):
+        print(f"⚠️  {_denials_note(record['permission_denials'])}", file=sys.stderr)
     return 0
 
 
@@ -803,6 +833,9 @@ def _run_turn(
     )
     if withheld:
         record["withheld_tools"] = withheld
+    denials = getattr(agent.console, "permission_denials", None)
+    if denials:
+        record["permission_denials"] = list(denials)
     return record
 
 
