@@ -28,6 +28,7 @@ export const APP_PLACES: Record<string, AppPlace> = {
     'settings.notifications': { section: 'notifications' },
     'settings.voice': { section: 'voice' },
     'settings.advanced': { section: 'advanced' },
+    'settings.developer': { section: 'developer' },
     'settings.about': { section: 'about' },
     'settings.permissions.full_access': { section: 'permissions', target: '[data-settings-target="full-access-default"]' },
     'settings.privacy.local_only': { section: 'privacy', target: '[data-settings-target="local-only"]' },

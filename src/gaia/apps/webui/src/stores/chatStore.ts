@@ -32,6 +32,7 @@ export type SettingsSection =
     | 'notifications'
     | 'voice'
     | 'advanced'
+    | 'developer'
     | 'about';
 
 export interface SettingsJump {

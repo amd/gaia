@@ -382,8 +382,10 @@ MIT licensed. © 2024-2026 Advanced Micro Devices, Inc.
 
 ## Developer engineering mode
 
-For GAIA contributors: with `--developer-mode` on, you can report a problem you hit
-while using GAIA and hand a snapshot of it, which you approve, to your own Claude
-Code or Codex app. That app diagnoses it and works on a fix in a separate git
-worktree. The mode is off unless you turn it on, and ordinary sessions never
-expose it. See the [usage guide](https://amd-gaia.ai/docs/guides/harness-engineering).
+For GAIA contributors: with developer mode on (the Developer mode switch in either
+app, or `--developer-mode`), you can report a problem you hit while using GAIA and
+either ask GAIA to fix it in a separate git worktree, or hand a snapshot of it,
+which you approve, to your own Claude Code or Codex app. It runs only when the
+chat model is DeepSeek on Fireworks. The fix is done by GAIA, or by Claude Code
+if you chose it on the Developer screen. The mode is off unless you turn it on, and
+ordinary sessions never expose it. See the [usage guide](https://amd-gaia.ai/docs/guides/harness-engineering).
