@@ -198,8 +198,36 @@ func readerWrites(prog string, args []string) bool {
 // move whose folder can't be known is dropped, so a same-named file somewhere
 // else is never taken for it.
 func commandPaths(cmd string) []string {
-	out, _, _ := commandPathsFrom(cmd, "", true)
+	out, _, _ := commandPathsFrom(cmd, "", true, detectShell(cmd))
 	return out
+}
+
+// shellKind is the shell a command line runs in. Only cmd.exe runs a single
+// & in sequence. In POSIX shells it starts the part before it in a subshell.
+type shellKind uint8
+
+const (
+	shellPOSIX shellKind = iota
+	shellCmd
+)
+
+// detectShell only names cmd.exe when the line itself says so. A bare & stays
+// conservative, since the same line can reach sh on any platform.
+func detectShell(cmd string) shellKind {
+	prog, args := program(strings.TrimSpace(cmd))
+	for _, a := range args {
+		if wrapperFlag(prog, strings.Trim(a, `"'`)) {
+			return wrapperShell(prog)
+		}
+	}
+	return shellPOSIX
+}
+
+func wrapperShell(prog string) shellKind {
+	if prog == "cmd" {
+		return shellCmd
+	}
+	return shellPOSIX
 }
 
 type commandPart struct {
@@ -211,7 +239,8 @@ type commandPart struct {
 // splitCommandParts cuts commands at the separators a shell or cmd uses,
 // outside quotes and inside no group. Braces and parentheses mask a group, so
 // a cd in a function, a subshell or a command substitution cannot move the
-// shell that runs the later parts.
+// shell that runs the later parts. A |& is one pipe separator, not a pipe
+// followed by a background marker.
 func splitCommandParts(cmd string) []commandPart {
 	var out []commandPart
 	var cur strings.Builder
@@ -276,10 +305,14 @@ func splitCommandParts(cmd string) []commandPart {
 					flush("&")
 				}
 			case r == '|':
-				if i+1 < len(runes) && runes[i+1] == '|' {
+				switch {
+				case i+1 < len(runes) && runes[i+1] == '|':
 					i++
 					flush("||")
-				} else {
+				case i+1 < len(runes) && runes[i+1] == '&':
+					i++
+					flush("|")
+				default:
 					flush("|")
 				}
 			default:
@@ -292,8 +325,10 @@ func splitCommandParts(cmd string) []commandPart {
 }
 
 // commandPathsFrom walks parts with the folder state they run in. A wrapper
-// body is walked with that state but cannot move the shell around it.
-func commandPathsFrom(cmd string, dir string, known bool) ([]string, string, bool) {
+// body is walked with that state but cannot move the shell around it. Heredoc
+// bodies are blanked before the split, so their lines are never commands.
+func commandPathsFrom(cmd, dir string, known bool, shell shellKind) ([]string, string, bool) {
+	cmd = stripHeredocBodies(cmd)
 	var out []string
 	lastMoved := false
 	for _, part := range splitCommandParts(cmd) {
@@ -304,11 +339,12 @@ func commandPathsFrom(cmd string, dir string, known bool) ([]string, string, boo
 		}
 		if strings.HasPrefix(text, "(") || strings.HasPrefix(text, "{") {
 			out = append(out, anchoredPaths(text)...)
+			out = append(out, pathsIn(groupTail(text), dir, known)...)
 			lastMoved = false
 			continue
 		}
-		if body, outer, ok := shellWrapperBody(text); ok {
-			inner, _, _ := commandPathsFrom(body, dir, known)
+		if body, outer, bodyShell, ok := shellWrapperBody(text); ok {
+			inner, _, _ := commandPathsFrom(body, dir, known, bodyShell)
 			out = append(out, inner...)
 			out = append(out, pathsIn(outer, dir, known)...)
 			lastMoved = false
@@ -324,6 +360,14 @@ func commandPathsFrom(cmd string, dir string, known bool) ([]string, string, boo
 			} else {
 				out = append(out, pathsIn(text, dir, known)...)
 			}
+			lastMoved = false
+			continue
+		}
+		if shell == shellPOSIX && part.after == "&" && movesShell(text) {
+			// A background cd runs in a subshell. Keep paths in that part
+			// under the old folder, then stop resolving relative paths.
+			out = append(out, pathsIn(text, dir, known)...)
+			known = false
 			lastMoved = false
 			continue
 		}
@@ -388,11 +432,11 @@ func movesShell(text string) bool {
 }
 
 // shellWrapperBody unwraps `bash -c '…'` and its equivalents. The body runs in
-// a child shell; the outer text keeps only redirects and other paths.
-func shellWrapperBody(part string) (body, outer string, ok bool) {
+// the wrapper's shell; the outer text keeps only redirects and other paths.
+func shellWrapperBody(part string) (body, outer string, shell shellKind, ok bool) {
 	prog, args := program(part)
 	if prog == "" {
-		return "", "", false
+		return "", "", shellPOSIX, false
 	}
 	for i, a := range args {
 		if i+1 >= len(args) || !wrapperFlag(prog, strings.Trim(a, `"'`)) {
@@ -400,15 +444,15 @@ func shellWrapperBody(part string) (body, outer string, ok bool) {
 		}
 		body = trimShellQuotes(strings.Join(args[i+1:], " "))
 		if body == "" {
-			return "", "", false
+			return "", "", shellPOSIX, false
 		}
 		outer = ""
 		if at := strings.Index(part, body); at >= 0 {
 			outer = part[:at] + strings.Repeat(" ", len(body)) + part[at+len(body):]
 		}
-		return body, outer, true
+		return body, outer, wrapperShell(prog), true
 	}
-	return "", "", false
+	return "", "", shellPOSIX, false
 }
 
 func trimShellQuotes(s string) string {
@@ -486,6 +530,142 @@ func dropCdOptions(args []string) []string {
 func anchoredPath(p string) bool {
 	return filepath.IsAbs(p) || strings.HasPrefix(p, "~") ||
 		(len(p) > 2 && p[1] == ':' && (p[2] == '\\' || p[2] == '/'))
+}
+
+// stripHeredocBodies blanks heredoc bodies so their lines are never read as
+// shell commands. An unterminated heredoc drops the rest of the text, which is
+// the conservative result.
+func stripHeredocBodies(cmd string) string {
+	lines := strings.Split(cmd, "\n")
+	remaining := []string{}
+	out := make([]string, 0, len(lines))
+	for _, raw := range lines {
+		line := strings.TrimSuffix(raw, "\r")
+		if len(remaining) > 0 {
+			out = append(out, "")
+			end := strings.TrimLeft(line, "\t ")
+			for i := 0; i < len(remaining); {
+				if end == remaining[i] {
+					remaining = append(remaining[:i], remaining[i+1:]...)
+					continue
+				}
+				i++
+			}
+			continue
+		}
+		out = append(out, line)
+		remaining = append(remaining, heredocDelimiters(line)...)
+	}
+	return strings.Join(out, "\n")
+}
+
+// heredocDelimiters reads <<WORD, <<'WORD', <<"WORD" and <<-WORD outside
+// quotes and groups. A here-string (<<<) is not a heredoc.
+func heredocDelimiters(line string) []string {
+	runes := []rune(line)
+	var delims []string
+	var quote rune
+	braces, parens := 0, 0
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch r {
+		case '\'', '"', '`':
+			quote = r
+		case '{':
+			braces++
+		case '}':
+			if braces > 0 {
+				braces--
+			}
+		case '(':
+			parens++
+		case ')':
+			if parens > 0 {
+				parens--
+			}
+		case '<':
+			if braces > 0 || parens > 0 || i+1 >= len(runes) || runes[i+1] != '<' {
+				continue
+			}
+			if i+2 < len(runes) && runes[i+2] == '<' {
+				i += 2
+				continue
+			}
+			i += 2
+			if i < len(runes) && runes[i] == '-' {
+				i++
+			}
+			if i >= len(runes) {
+				break
+			}
+			var delim strings.Builder
+			if q := runes[i]; q == '\'' || q == '"' || q == '`' {
+				i++
+				for i < len(runes) && runes[i] != q {
+					delim.WriteRune(runes[i])
+					i++
+				}
+			} else {
+				for i < len(runes) && !heredocWordEnd(runes[i]) {
+					if runes[i] == '\\' && i+1 < len(runes) {
+						i++
+					}
+					delim.WriteRune(runes[i])
+					i++
+				}
+			}
+			if delim.Len() > 0 {
+				delims = append(delims, delim.String())
+			}
+		}
+	}
+	return delims
+}
+
+func heredocWordEnd(r rune) bool {
+	return strings.ContainsRune(" \t\r;|&<>(){}", r)
+}
+
+// groupTail returns the text after a parenthesised or braced group. The group
+// cannot move the outer shell, but a redirect after it still belongs to the
+// outer command.
+func groupTail(text string) string {
+	runes := []rune(text)
+	if len(runes) == 0 || (runes[0] != '(' && runes[0] != '{') {
+		return ""
+	}
+	open, close := runes[0], rune(')')
+	if open == '{' {
+		close = '}'
+	}
+	depth := 0
+	var quote rune
+	for i, r := range runes {
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch r {
+		case '\'', '"', '`':
+			quote = r
+		case open:
+			depth++
+		case close:
+			depth--
+			if depth == 0 {
+				return string(runes[i+1:])
+			}
+		}
+	}
+	return ""
 }
 
 // deliverableScan bounds how many candidate paths one turn may stat.
