@@ -9,12 +9,14 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <set>
 #include <thread>
 
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/turn_changes.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
@@ -1996,6 +1998,168 @@ struct AllowPrivateFetch {
     }
 };
 }  // namespace
+
+namespace {
+struct FileServer {
+    httplib::Server srv;
+    std::thread t;
+    int port = 0;
+    std::atomic<int> hits{0};
+    const std::string pdf = std::string("%PDF-1.4\n") + std::string(3000, '\x01') + "%%EOF\n";
+    FileServer() {
+        srv.Get("/files/report.pdf", [this](const httplib::Request&, httplib::Response& res) {
+            ++hits;
+            res.set_content(pdf, "application/pdf");
+        });
+        srv.Get("/get", [this](const httplib::Request&, httplib::Response& res) {
+            ++hits;
+            res.set_header("Content-Disposition", "attachment; filename*=UTF-8''q3%20sales.csv");
+            res.set_content("region,total\nwest,4\n", "text/csv");
+        });
+        srv.Get("/sneaky", [this](const httplib::Request&, httplib::Response& res) {
+            ++hits;
+            res.set_header("Content-Disposition", "attachment; filename=\"../../.bashrc\"");
+            res.set_content("echo owned\n", "text/plain");
+        });
+        srv.Get("/moved", [](const httplib::Request&, httplib::Response& res) {
+            res.status = 302;
+            res.set_header("Location", "/files/report.pdf");
+        });
+        srv.Get("/missing", [](const httplib::Request&, httplib::Response& res) { res.status = 404; });
+        port = srv.bind_to_any_port("127.0.0.1");
+        t = std::thread([this] { srv.listen_after_bind(); });
+        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ~FileServer() {
+        srv.stop();
+        t.join();
+    }
+    std::string url(const std::string& path) const { return "http://127.0.0.1:" + std::to_string(port) + path; }
+};
+
+std::string slurp(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+}  // namespace
+
+TEST(GaiaAgentTest, DownloadFileSavesTheFileWhereAskedAndNeverReplacesOne) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    FileServer files;
+    AllowPrivateFetch allow;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const std::string out = (w.path / "out").u8string();
+
+    json r = agent.toolRegistry().executeTool("download_file", json{{"url", files.url("/moved")}, {"save_to", out}});
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(r["filename"], "report.pdf") << "named after the URL it landed on";
+    EXPECT_EQ(r["final_url"], files.url("/files/report.pdf"));
+    EXPECT_EQ(r["size_bytes"], files.pdf.size());
+    EXPECT_EQ(slurp(w.path / "out" / "report.pdf"), files.pdf) << "binary bytes kept as sent";
+
+    // The same name again: nothing replaced, and the model is told how to pick another.
+    json again = agent.toolRegistry().executeTool("download_file",
+                                                  json{{"url", files.url("/files/report.pdf")}, {"save_to", out}});
+    EXPECT_EQ(again["status"], "error");
+    EXPECT_NE(again.value("error", "").find("already exists"), std::string::npos) << again.dump();
+    json renamed = agent.toolRegistry().executeTool(
+        "download_file", json{{"url", files.url("/files/report.pdf")}, {"save_to", out}, {"filename", "copy.pdf"}});
+    ASSERT_EQ(renamed["status"], "success") << renamed.dump();
+    EXPECT_TRUE(fs::exists(w.path / "out" / "copy.pdf"));
+
+    // The server's own name, decoded; and a server can't pick the folder.
+    json named = agent.toolRegistry().executeTool("download_file", json{{"url", files.url("/get")}, {"save_to", out}});
+    ASSERT_EQ(named["status"], "success") << named.dump();
+    EXPECT_EQ(named["filename"], "q3 sales.csv");
+    json sneaky = agent.toolRegistry().executeTool("download_file", json{{"url", files.url("/sneaky")}, {"save_to", out}});
+    ASSERT_EQ(sneaky["status"], "success") << sneaky.dump();
+    EXPECT_EQ(sneaky["filename"], "bashrc");
+    EXPECT_TRUE(fs::exists(w.path / "out" / "bashrc"));
+    json traversal = agent.toolRegistry().executeTool(
+        "download_file", json{{"url", files.url("/get")}, {"save_to", out}, {"filename", "../escaped.csv"}});
+    ASSERT_EQ(traversal["status"], "success") << traversal.dump();
+    EXPECT_TRUE(fs::exists(w.path / "out" / "escaped.csv"));
+    EXPECT_FALSE(fs::exists(w.path / "escaped.csv"));
+
+    // No folder named and nobody to ask about Downloads: it lands in the chat's folder, not a refusal.
+    json here = agent.toolRegistry().executeTool("download_file",
+                                                 json{{"url", files.url("/files/report.pdf")}, {"filename", "here.pdf"}});
+    ASSERT_EQ(here["status"], "success") << here.dump();
+    EXPECT_TRUE(fs::exists(w.path / "here.pdf"));
+
+    json missing = agent.toolRegistry().executeTool("download_file", json{{"url", files.url("/missing")}, {"save_to", out}});
+    EXPECT_EQ(missing["status"], "error");
+    EXPECT_FALSE(fs::exists(w.path / "out" / "missing")) << "an error page is never saved as the file";
+}
+
+TEST(GaiaAgentTest, DownloadFileOutsideTheChatsFoldersAsksFirstAndAPrivateAddressIsRefused) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    FileServer files;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    std::vector<std::string> asked;
+    agent.setPathAccessPrompt([&asked](const std::string& path) {
+        asked.push_back(path);
+        return false;
+    });
+    {
+        AllowPrivateFetch allow;
+        json r = agent.toolRegistry().executeTool(
+            "download_file", json{{"url", files.url("/files/report.pdf")}, {"save_to", elsewhere.path.u8string()}});
+        EXPECT_EQ(r["status"], "error") << r.dump();
+        ASSERT_EQ(asked.size(), 1u);
+        EXPECT_EQ(files.hits.load(), 0) << "nothing is fetched for a folder the user turned down";
+        // With someone to ask, no folder named means Downloads, as on the Python agent.
+        EXPECT_EQ(agent.downloadDefaultFolder(), WebTools::defaultDownloadFolder());
+        EXPECT_TRUE(fs::is_empty(elsewhere.path / "out"));
+    }
+    // Without the test switch, a local address is refused as web_fetch refuses it.
+    json local = agent.toolRegistry().executeTool(
+        "download_file", json{{"url", files.url("/files/report.pdf")}, {"save_to", (w.path / "out").u8string()}});
+    EXPECT_EQ(local["status"], "error");
+    EXPECT_NE(local.value("error", "").find("Refused"), std::string::npos) << local.dump();
+    EXPECT_EQ(files.hits.load(), 0);
+}
+
+TEST(GaiaAgentTest, DownloadFileIsGatedAndInTheUndoRecord) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    FileServer files;
+    AllowPrivateFetch allow;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    ASSERT_TRUE(agent.toolRegistry().hasTool("download_file"));
+    int prompts = 0;
+    agent.toolRegistry().setConfirmCallback([&prompts](const std::string&, const json&) {
+        ++prompts;
+        return ToolConfirmResult::DENY;
+    });
+    json denied = agent.toolRegistry().executeTool(
+        "download_file", json{{"url", files.url("/files/report.pdf")}, {"save_to", (w.path / "out").u8string()}});
+    EXPECT_EQ(prompts, 1) << "a download asks first: it reaches the web and writes a file";
+    EXPECT_EQ(files.hits.load(), 0);
+    EXPECT_FALSE(fs::exists(w.path / "out" / "report.pdf"));
+
+    // Allowed, the new file is in the turn's record, so undo can take it away again.
+    auto recorder = std::make_shared<TurnRecorder>("s1", "t1", (w.path / "snapshots").u8string());
+    agent.setTurnRecorder(recorder);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    // Another call: the declined one is not put to the user again this chat.
+    json saved = agent.toolRegistry().executeTool(
+        "download_file", json{{"url", files.url("/files/report.pdf")}, {"save_to", (w.path / "out").u8string()},
+                              {"filename", "kept.pdf"}});
+    ASSERT_EQ(saved["status"], "success") << saved.dump();
+    EXPECT_TRUE(recorder->hasChanges());
+}
 
 TEST(GaiaAgentTest, AnyPartOfALongPageIsReachableWithoutFetchingItAgain) {
     Workdir w;

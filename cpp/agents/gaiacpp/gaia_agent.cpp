@@ -539,7 +539,13 @@ void GaiaAgent::registerTools() {
         reg.registerTool(notingUntracked(runPythonTool(std::move(python)), "run_python", "code"));
     }
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
-    if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_);
+    if (options_.webTools) {
+        WebTools::registerAll(toolRegistry(), webPages_);
+        toolRegistry().registerTool(WebTools::downloadFile(
+            ws ? std::function<std::string(const std::string&)>([ws](const std::string& p) { return ws->checkPath(p); })
+               : std::function<std::string(const std::string&)>(),
+            recordingChange("download_file"), [this] { return downloadDefaultFolder(); }));
+    }
     if (docs_) {
         docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(
                                                       [ws](const std::string& p) { return ws->checkPath(p); })
@@ -811,6 +817,9 @@ void GaiaAgent::registerTools() {
                     why = repeatedCommandRefusal(advised, earlier);
                 }
             }
+        } else if (tool.name == "download_file") {
+            const std::string folder = WebTools::downloadFolder(args, [this] { return downloadDefaultFolder(); });
+            if (!folder.empty()) why = openOutside([&] { return ws->judgePath(folder); });
         } else if (args.contains("path") && args["path"].is_string()) {
             why = openOutside([&] { return ws->judgePath(args["path"].get<std::string>()); });
             if (why.empty() && tool.name == "file_write") {
@@ -909,6 +918,16 @@ std::vector<std::string> GaiaAgent::foldersInUse() const {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     folders.insert(folders.end(), openedFolders_.begin(), openedFolders_.end());
     return folders;
+}
+
+std::string GaiaAgent::downloadDefaultFolder() const {
+    const std::string downloads = WebTools::defaultDownloadFolder();
+    // Downloads as on the Python agent, unless it is outside the chat's folders and nobody can be asked.
+    if (!workspace_ || askPathAccess_ || downloads.empty() || workspace_->judgePath(downloads).refusal.empty()) {
+        return downloads;
+    }
+    const std::vector<std::string> roots = workspace_->roots();
+    return roots.empty() ? downloads : roots.front();
 }
 
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {

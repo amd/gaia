@@ -9,6 +9,7 @@
     "create_automation",
     "create_table",
     "delegate_task",
+    "download_file",
     "drop_table",
     "dump_document",
     "edit_automation",
@@ -76,6 +77,7 @@
   "gated": [
     "bash_execute",
     "create_automation",
+    "download_file",
     "dump_document",
     "edit_automation",
     "file_edit",

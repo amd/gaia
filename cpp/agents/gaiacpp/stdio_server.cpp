@@ -77,6 +77,7 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
+    if (tool == "download_file") return "Downloading " + argOf(args, "url");
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
@@ -397,6 +398,10 @@ std::string promptSummary(const std::string& tool, const json& args) {
     }
     if (tool == "web_fetch") return one("url");
     if (tool == "web_search") return one("query");
+    if (tool == "download_file") {
+        const std::string folder = argOf(args, "save_to");
+        return one("url") + "\n\nSaved in " + (folder.empty() ? std::string("your Downloads folder") : visible(folder, Shown::Name));
+    }
     if (tool == "forget") return "Memory " + one("id");
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");

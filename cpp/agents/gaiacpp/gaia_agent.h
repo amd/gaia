@@ -117,6 +117,9 @@ public:
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
 
+    /// Where download_file saves when the call names no folder.
+    std::string downloadDefaultFolder() const;
+
     /// Record the files this turn changes, so a host can undo it; nullptr once the turn is over.
     /// While set, a file is copied before file_write or file_edit touches it (and left alone if the
     /// copy fails), and a shell command or Python run that may write is noted as work the record

@@ -342,6 +342,12 @@ TEST(InternetRefusalTest, RefusesWhatGoesOnline) {
     mcp.mcpServer = "github";
     EXPECT_NE(internetRefusal(mcp, json::object()), "");
 
+    ToolInfo download;
+    download.name = "download_file";
+    EXPECT_NE(internetRefusal(download, {{"url", "https://example.com/a.pdf"}}), "");
+    EXPECT_EQ(internetRefusal(download, {{"url", "http://localhost:8000/a.pdf"}}), "");
+    EXPECT_NE(webFetchRefusal(download, {{"url", "https://example.com/a.pdf"}}), "");
+
     ToolInfo sh;
     sh.name = "bash_execute";
     for (const char* online : {"curl https://example.com", "git pull", "git -C repo fetch origin",

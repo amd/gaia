@@ -329,7 +329,7 @@ std::string toolCategory(const ToolInfo& t) {
     static const std::map<std::string, std::string> known = {
         {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
         {"file_search", "file_search"}, {"bash_execute", "shell"}, {"env_inspect", "shell"},
-        {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
+        {"web_fetch", "browser"}, {"web_search", "browser"}, {"download_file", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
@@ -1192,6 +1192,7 @@ private:
         if (action == "bash_execute") return "Running a shell command";
         if (action == "web_fetch") return "Reading web page";
         if (action == "web_search") return "Searching the web";
+        if (action == "download_file") return "Downloading a file";
         if (action == "take_screenshot") return "Taking screenshot";
         if (action == "generate_image") return "Generating image";
         if (action == kPathAccessPrompt) return "Accessing a folder or file";
@@ -1675,7 +1676,7 @@ private:
                 }
                 ensureAgent(*s, server);
                 if (s->temporary) {
-                    if (s->noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search"});
+                    if (s->noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "download_file"});
                     if (s->noSkills && !SkillLibrary(gaiacppSkillRoots()).skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }

@@ -12,6 +12,7 @@
 #include <thread>
 
 #include <atomic>
+#include <filesystem>
 #include <map>
 #include <set>
 
@@ -472,6 +473,29 @@ TEST(WebToolsTest, RejectsNonHttpUrls) {
     reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
     json r = reg.executeTool("web_fetch", json{{"url", "file:///etc/passwd"}});
     EXPECT_EQ(r["status"], "error");
+}
+
+TEST(WebToolsTest, DownloadNameIsOneSafeFileName) {
+    EXPECT_EQ(WebTools::downloadName("", "https://x.org/a/b/report.pdf?x=1#top"), "report.pdf");
+    EXPECT_EQ(WebTools::downloadName("", "https://x.org/a/my%20file.csv"), "my file.csv");
+    EXPECT_EQ(WebTools::downloadName("", "https://x.org/"), "download");
+    EXPECT_EQ(WebTools::downloadName("attachment; filename=\"q3.xlsx\"", "https://x.org/get"), "q3.xlsx");
+    EXPECT_EQ(WebTools::downloadName("attachment; filename=plain.txt; size=3", "https://x.org/get"), "plain.txt");
+    EXPECT_EQ(WebTools::downloadName("attachment; filename=\"a.txt\"; filename*=UTF-8''%C3%A9t%C3%A9.txt",
+                                     "https://x.org/get"),
+              "\xC3\xA9t\xC3\xA9.txt");
+    EXPECT_EQ(WebTools::downloadName("attachment; filename=\"..\\\\..\\\\evil.bat\"", "https://x.org/get"), "evil.bat");
+    EXPECT_EQ(WebTools::downloadName("attachment; filename=\"a%2F..%2Fb\"", "https://x.org/get"), "a%2F..%2Fb");
+    EXPECT_EQ(WebTools::downloadName("", "https://x.org/a%2F..%2F..%2Fetc%2Fpasswd"), "passwd");
+    EXPECT_EQ(WebTools::downloadName("attachment; filename=\"..\"", "https://x.org/get"), "download");
+    EXPECT_EQ(WebTools::downloadName("attachment; filename=\"a:b?.txt\"", "https://x.org/get"), "a_b_.txt");
+    const std::string downloads = WebTools::defaultDownloadFolder();
+    ASSERT_FALSE(downloads.empty());
+    EXPECT_EQ(WebTools::downloadFolder(json::object()), downloads);
+    EXPECT_EQ(WebTools::downloadFolder(json{{"save_to", "/data/in"}}), "/data/in");
+    const std::string home = std::filesystem::u8path(downloads).parent_path().u8string();
+    EXPECT_EQ(WebTools::downloadFolder(json{{"save_to", "~/papers"}}), home + "/papers");
+    EXPECT_EQ(WebTools::downloadFolder(json{{"save_to", "~other/x"}}), "~other/x");
 }
 
 TEST(ToolRegistryCoercion, OnlyWholeValuesAreCoerced) {

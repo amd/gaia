@@ -8,7 +8,12 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
+#include <system_error>
+#include <filesystem>
+#include <regex>
 #include <set>
 #include <thread>
 #include <vector>
@@ -26,6 +31,8 @@
 #include "gaia/http_client.h"
 
 namespace gaia {
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -45,6 +52,7 @@ bool splitUrl(const std::string& url, std::string& origin, std::string& path) {
 
 constexpr int kMaxRedirects = 5;
 constexpr size_t kMaxBodyBytes = 8u * 1024u * 1024u;
+constexpr size_t kMaxDownloadBytes = 100u * 1024u * 1024u;  // Full-featured's cap
 
 std::string hostOf(const std::string& origin) {
     std::string h = origin.substr(origin.find("://") + 3);
@@ -415,10 +423,90 @@ constexpr long long kDefaultMaxChars = 12000;
 constexpr size_t kFindContextChars = 300;
 
 // Move pos back to the start of the UTF-8 character it falls in.
+// GET a public http(s) URL, following redirects by hand so each hop's address is checked.
+// `url` ends as the final URL. Returns a tool error, or null once `resp` holds the answer.
+json fetchFollowingRedirects(std::string& url, size_t cap, const std::string& accept, int timeoutSec,
+                             HttpResponse& resp) {
+    const bool allowPrivate = getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") == "1";
+
+    for (int hop = 0;; ++hop) {
+        std::string origin, path, host;
+        if (!splitUrl(url, origin, path)) {
+            return {{"status", "error"},
+                    {"error", "Not an http(s) URL: '" + url + "'. Give a full URL such as "
+                              "https://example.com/page."}};
+        }
+        if (hop > kMaxRedirects) {
+            return {{"status", "error"}, {"url", url},
+                    {"error", "Too many redirects (more than " + std::to_string(kMaxRedirects) + ")."}};
+        }
+        std::string checkedAddress;
+        if (!allowPrivate) {
+            bool resolved = false;
+            const std::string blocked = privateAddressOf(hostOf(origin), resolved, checkedAddress);
+            if (!resolved) {
+                return {{"status", "error"}, {"url", url},
+                        {"error", "Could not look up " + hostOf(origin) +
+                                      ". Check the host name and network connection."}};
+            }
+            if (!blocked.empty()) {
+                return {{"status", "error"}, {"url", url},
+                        {"error", "Refused: " + hostOf(origin) + " resolves to " + blocked +
+                                      ", a local or private address. Only public sites can be fetched."}};
+            }
+        }
+        HttpClientConfig cfg;
+        cfg.baseUrl = origin;
+        cfg.timeoutSec = timeoutSec;
+        cfg.connectTimeoutSec = 15;
+        cfg.returnRedirects = true;
+        cfg.maxResponseBytes = cap;  // stops the download; a cut after it would come too late
+        // A second lookup could answer with a different, private address than the one just checked.
+        if (!checkedAddress.empty()) cfg.hostAddresses[hostOf(origin)] = checkedAddress;
+        cfg.defaultHeaders = {{"User-Agent", "gaia-agent/1.0"},
+                              {"Accept", accept}};
+        try {
+            HttpClient client(cfg);
+            resp = client.get(path);
+        } catch (const HttpError& e) {
+            return {{"status", "error"}, {"url", url}, {"http_status", e.status()},
+                    {"error", e.what()}};
+        }
+        if (resp.status < 300 || resp.status >= 400) break;
+        const std::string location = resp.header("Location");
+        if (location.empty()) {
+            return {{"status", "error"}, {"url", url},
+                    {"error", "HTTP " + std::to_string(resp.status) + " redirect with no Location."}};
+        }
+        url = resolveLocation(origin, path, location);
+    }
+    return nullptr;
+}
+
 size_t utf8Start(const std::string& s, size_t pos) {
     if (pos >= s.size()) return s.size();
     while (pos > 0 && (static_cast<unsigned char>(s[pos]) & 0xC0) == 0x80) --pos;
     return pos;
+}
+
+// One file name, safe to save under: only the last part of a path, no control or reserved
+// characters, no leading or trailing dots or spaces; "download" when nothing is left.
+std::string safeFileName(std::string name) {
+    // Only the last part: a name from a server never picks the folder.
+    if (const size_t slash = name.find_last_of("/\\"); slash != std::string::npos) name = name.substr(slash + 1);
+    std::string safe;
+    for (const unsigned char c : name) {
+        if (c < 0x20 || c == 0x7f || std::strchr("<>:\"|?*", static_cast<char>(c))) {
+            safe += '_';
+        } else {
+            safe += static_cast<char>(c);
+        }
+    }
+    const size_t first = safe.find_first_not_of(" .");
+    const size_t last = safe.find_last_not_of(" .");
+    safe = first == std::string::npos ? std::string() : safe.substr(first, last - first + 1);
+    if (safe.size() > 200) safe.resize(utf8Start(safe, 200));
+    return safe.empty() ? "download" : safe;
 }
 
 std::string withCommas(size_t n) {
@@ -855,59 +943,10 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         }
     }
     const std::string requested = url;
-    const bool allowPrivate = getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") == "1";
-
     HttpResponse resp;
-    for (int hop = 0;; ++hop) {
-        std::string origin, path, host;
-        if (!splitUrl(url, origin, path)) {
-            return {{"status", "error"},
-                    {"error", "Not an http(s) URL: '" + url + "'. Give a full URL such as "
-                              "https://example.com/page."}};
-        }
-        if (hop > kMaxRedirects) {
-            return {{"status", "error"}, {"url", url},
-                    {"error", "Too many redirects (more than " + std::to_string(kMaxRedirects) + ")."}};
-        }
-        std::string checkedAddress;
-        if (!allowPrivate) {
-            bool resolved = false;
-            const std::string blocked = privateAddressOf(hostOf(origin), resolved, checkedAddress);
-            if (!resolved) {
-                return {{"status", "error"}, {"url", url},
-                        {"error", "Could not look up " + hostOf(origin) +
-                                      ". Check the host name and network connection."}};
-            }
-            if (!blocked.empty()) {
-                return {{"status", "error"}, {"url", url},
-                        {"error", "Refused: " + hostOf(origin) + " resolves to " + blocked +
-                                      ", a local or private address. Only public sites can be fetched."}};
-            }
-        }
-        HttpClientConfig cfg;
-        cfg.baseUrl = origin;
-        cfg.timeoutSec = 30;
-        cfg.connectTimeoutSec = 15;
-        cfg.returnRedirects = true;
-        cfg.maxResponseBytes = kMaxBodyBytes;  // stops the download; a cut after it would come too late
-        // A second lookup could answer with a different, private address than the one just checked.
-        if (!checkedAddress.empty()) cfg.hostAddresses[hostOf(origin)] = checkedAddress;
-        cfg.defaultHeaders = {{"User-Agent", "gaia-agent/1.0"},
-                              {"Accept", "text/html,text/plain,application/json,*/*"}};
-        try {
-            HttpClient client(cfg);
-            resp = client.get(path);
-        } catch (const HttpError& e) {
-            return {{"status", "error"}, {"url", url}, {"http_status", e.status()},
-                    {"error", e.what()}};
-        }
-        if (resp.status < 300 || resp.status >= 400) break;
-        const std::string location = resp.header("Location");
-        if (location.empty()) {
-            return {{"status", "error"}, {"url", url},
-                    {"error", "HTTP " + std::to_string(resp.status) + " redirect with no Location."}};
-        }
-        url = resolveLocation(origin, path, location);
+    if (json failed = fetchFollowingRedirects(url, kMaxBodyBytes, "text/html,text/plain,application/json,*/*", 30, resp);
+        !failed.is_null()) {
+        return failed;
     }
     if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
 
@@ -919,6 +958,148 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         cache->put(requested, std::move(page));
     }
     return out;
+}
+
+std::string WebTools::defaultDownloadFolder() {
+#ifdef _WIN32
+    const std::string home = getEnvVar("USERPROFILE");
+#else
+    const std::string home = getEnvVar("HOME");
+#endif
+    return home.empty() ? std::string() : (fs::u8path(home) / "Downloads").u8string();
+}
+
+std::string WebTools::downloadName(const std::string& contentDisposition, const std::string& url) {
+    std::string name;
+    // filename*=UTF-8''report%20v2.pdf (RFC 5987) wins over the plain filename= beside it.
+    static const std::regex extended(R"re(filename\*\s*=\s*([^;]+))re", std::regex::icase);
+    static const std::regex quoted(R"re(filename\s*=\s*"([^"]*)")re", std::regex::icase);
+    static const std::regex plain(R"re(filename\s*=\s*([^;]+))re", std::regex::icase);
+    std::smatch m;
+    if (std::regex_search(contentDisposition, m, extended)) {
+        name = trimAscii(m[1].str());
+        if (const size_t quotes = name.find("''"); quotes != std::string::npos) name = name.substr(quotes + 2);
+        name = urlDecode(name, false);
+    } else if (std::regex_search(contentDisposition, m, quoted) || std::regex_search(contentDisposition, m, plain)) {
+        name = trimAscii(m[1].str());
+    }
+    if (name.empty()) {
+        std::string origin, path;
+        if (splitUrl(url, origin, path)) {
+            path = path.substr(0, path.find_first_of("?#"));
+            name = urlDecode(path.substr(path.find_last_of('/') + 1), false);
+        }
+    }
+    return safeFileName(name);
+}
+
+std::string WebTools::downloadFolder(const json& args, const std::function<std::string()>& defaultFolder) {
+    const std::string asked = args.is_object() ? args.value("save_to", "") : std::string();
+    const std::string downloads = defaultDownloadFolder();
+    if (asked.empty()) return defaultFolder ? defaultFolder() : downloads;
+    if (!downloads.empty() && (asked == "~" || asked.rfind("~/", 0) == 0 || asked.rfind("~\\", 0) == 0)) {
+        return fs::u8path(downloads).parent_path().u8string() + asked.substr(1);
+    }
+    return asked;
+}
+
+ToolInfo WebTools::downloadFile(std::function<std::string(const std::string&)> checkTarget,
+                                std::function<void(const std::string&)> beforeWrite,
+                                std::function<std::string()> defaultFolder) {
+    ToolInfo info;
+    info.name = "download_file";
+    info.description =
+        "Download a file from a URL and save it on this PC: a PDF, CSV, image, archive or any other file. Use "
+        "web_fetch to read a page instead. Never replaces a file that already exists: pass filename to pick a free "
+        "name. After downloading, read or index the saved file to work with it.";
+    info.parameters = {
+        {"url", ToolParamType::STRING, true, "Direct http:// or https:// URL of the file."},
+        {"save_to", ToolParamType::STRING, false,
+         "Folder to save it in: the folder the user named, or the working folder for \"here\" or \"this "
+         "folder\" (default: the Downloads folder, or the working folder when GAIA can't use Downloads)."},
+        {"filename", ToolParamType::STRING, false,
+         "Name to save it under (default: the server's name for it, else the URL's)."},
+    };
+    info.policy = ToolPolicy::CONFIRM;
+    info.callback = [checkTarget, beforeWrite, defaultFolder](const json& args) -> json {
+        std::string url = args.value("url", "");
+        const std::string folder = downloadFolder(args, defaultFolder);
+        if (folder.empty()) {
+            return {{"status", "error"}, {"error", "No folder to save in: pass save_to."}};
+        }
+        const fs::path dir = fs::u8path(folder);
+        // Refused before any request, as a write to the same folder would be.
+        if (checkTarget) {
+            if (const std::string why = checkTarget((dir / "download").u8string()); !why.empty()) {
+                return {{"status", "error"}, {"url", url}, {"error", why}};
+            }
+        }
+        const std::string requested = url;
+        HttpResponse resp;
+        if (json failed = fetchFollowingRedirects(url, kMaxDownloadBytes + 1, "*/*", 300, resp); !failed.is_null()) {
+            return failed;
+        }
+        if (resp.body.size() > kMaxDownloadBytes) {
+            return {{"status", "error"}, {"url", url},
+                    {"error", "File too large: over " + std::to_string(kMaxDownloadBytes / (1024 * 1024)) +
+                                  " MB, the most GAIA downloads. Nothing was saved."}};
+        }
+        const std::string asked = args.value("filename", "");
+        const std::string name =
+            asked.empty() ? downloadName(resp.header("Content-Disposition"), url) : safeFileName(asked);
+        const fs::path target = dir / fs::u8path(name);
+        const std::string targetText = target.u8string();
+        if (checkTarget) {
+            if (const std::string why = checkTarget(targetText); !why.empty()) {
+                return {{"status", "error"}, {"url", url}, {"error", why}};
+            }
+        }
+        std::error_code ec;
+        if (fs::exists(fs::symlink_status(target, ec))) {
+            return {{"status", "error"}, {"url", url},
+                    {"error", targetText + " already exists, so nothing was saved. Pass filename to save under a "
+                                           "free name."}};
+        }
+        fs::create_directories(dir, ec);
+        if (ec) {
+            return {{"status", "error"}, {"url", url},
+                    {"error", "Could not create the folder " + dir.u8string() + ": " + ec.message()}};
+        }
+        if (beforeWrite) {
+            try {
+                beforeWrite(targetText);
+            } catch (const std::exception& e) {
+                return {{"status", "error"}, {"url", url}, {"error", std::string("Nothing was saved: ") + e.what()}};
+            }
+        }
+        // Exclusive create: a file that appeared since the check above is never replaced.
+#ifdef _WIN32
+        std::FILE* out = _wfopen(target.wstring().c_str(), L"wbx");
+#else
+        std::FILE* out = std::fopen(target.c_str(), "wbx");
+#endif
+        if (!out) {
+            return {{"status", "error"}, {"url", url},
+                    {"error", "Could not create " + targetText + ": " + std::error_code(errno, std::generic_category()).message() +
+                                  ". Nothing was saved."}};
+        }
+        const bool written = std::fwrite(resp.body.data(), 1, resp.body.size(), out) == resp.body.size();
+        const bool closed = std::fclose(out) == 0;
+        if (!written || !closed) {
+            fs::remove(target, ec);
+            return {{"status", "error"}, {"url", url},
+                    {"error", "Could not write " + targetText + ". Nothing was saved."}};
+        }
+        json result = {{"status", "success"},
+                       {"url", requested},
+                       {"path", targetText},
+                       {"filename", name},
+                       {"size_bytes", resp.body.size()},
+                       {"content_type", resp.header("Content-Type").empty() ? "unknown" : resp.header("Content-Type")}};
+        if (url != requested) result["final_url"] = url;
+        return result;
+    };
+    return info;
 }
 
 std::string WebTools::htmlToText(const std::string& html) {
