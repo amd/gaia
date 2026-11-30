@@ -124,6 +124,13 @@ void Agent::clearPendingFollowups() {
     pendingFollowups_.clear();
 }
 
+std::vector<std::string> Agent::takePendingFollowups() {
+    std::lock_guard<std::mutex> lock(followupMutex_);
+    std::vector<std::string> left(pendingFollowups_.begin(), pendingFollowups_.end());
+    pendingFollowups_.clear();
+    return left;
+}
+
 size_t Agent::pendingFollowupCount() const {
     std::lock_guard<std::mutex> lock(followupMutex_);
     return pendingFollowups_.size();
@@ -143,6 +150,7 @@ void Agent::applyFollowups(const std::deque<std::string>& batch, std::vector<Mes
                 "this addition: it replaces your previous draft above, which the user will not see.";
         }
         messages.push_back(std::move(m));
+        if (followupTakenCallback_) followupTakenCallback_(text);
         console_->printInfo("Picked up your follow-up: " + text);
     }
 }
@@ -2218,18 +2226,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::mutex& mu;
         std::deque<std::string>& queue;
         bool& accepting;
-        FollowupScope(std::mutex& m, std::deque<std::string>& q, bool& acc, bool open)
-            : mu(m), queue(q), accepting(acc) {
+        std::function<void(const std::vector<std::string>&)>& onReturned;
+        FollowupScope(std::mutex& m, std::deque<std::string>& q, bool& acc,
+                      std::function<void(const std::vector<std::string>&)>& ret, bool open)
+            : mu(m), queue(q), accepting(acc), onReturned(ret) {
             std::lock_guard<std::mutex> lock(mu);
             queue.clear();
             accepting = open;
         }
         ~FollowupScope() {
-            std::lock_guard<std::mutex> lock(mu);
-            accepting = false;
-            queue.clear();
+            std::vector<std::string> left;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                accepting = false;
+                if (!queue.empty()) {
+                    left.assign(queue.begin(), queue.end());
+                    queue.clear();
+                }
+            }
+            if (!left.empty() && onReturned) onReturned(left);
         }
-    } followupScope{followupMutex_, pendingFollowups_, acceptingFollowups_, stepsLimit > 0 && !cancelRequested()};
+    } followupScope{followupMutex_, pendingFollowups_, acceptingFollowups_, followupReturnedCallback_,
+                    stepsLimit > 0 && !cancelRequested()};
 
     // Reset state
     executionState_ = AgentState::PLANNING;
