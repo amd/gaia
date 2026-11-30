@@ -108,9 +108,9 @@ describe('OutputsSection', () => {
         expect(within(py).queryByRole('button', { name: 'Open' })).not.toBeInTheDocument();
         expect(within(html).queryByRole('button', { name: 'Open' })).not.toBeInTheDocument();
         fireEvent.click(within(md).getByRole('button', { name: 'Open' }));
-        expect(mocked.openFileInApp).toHaveBeenCalledWith('C:\\work\\notes.md');
+        expect(mocked.openFileInApp).toHaveBeenCalledWith('C:\\work\\notes.md', 'session-1');
         fireEvent.click(within(py).getByRole('button', { name: /Show in folder/ }));
-        expect(mocked.openFileOrFolder).toHaveBeenCalledWith('C:\\work\\build.py', true);
+        expect(mocked.openFileOrFolder).toHaveBeenCalledWith('C:\\work\\build.py', true, 'session-1');
     });
 
     it('shows undone and deleted-outside-GAIA items without actions', async () => {
@@ -260,6 +260,6 @@ describe('OutputsSection marks hidden characters in names', () => {
         expect(screen.getByRole('button', { name: /invoice\[U\+202E\]txt\.md/ })).toBeInTheDocument();
 
         fireEvent.click(within(rows()[0]).getByRole('button', { name: 'Open' }));
-        expect(mocked.openFileInApp).toHaveBeenCalledWith('C:\\work\\invoice\u202Etxt.md');
+        expect(mocked.openFileInApp).toHaveBeenCalledWith('C:\\work\\invoice\u202Etxt.md', 'session-1');
     });
 });

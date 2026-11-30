@@ -79,10 +79,12 @@ interface ThisAnswerProps {
     messages: Message[];
     /** A turn is running, so the latest answer is not the one being written. */
     busy?: boolean;
+    /** The chat, so files in a folder it was granted outside home still open. */
+    sessionId?: string;
 }
 
 /** The latest answer's sources, files and where its data went: the session panel's first section. */
-export function ThisAnswer({ messages, busy = false }: ThisAnswerProps) {
+export function ThisAnswer({ messages, busy = false, sessionId }: ThisAnswerProps) {
     const t = useT();
     const state = railState(messages, busy);
     if (!state) return null;
@@ -108,7 +110,7 @@ export function ThisAnswer({ messages, busy = false }: ThisAnswerProps) {
             ) : (
                 <>
                     <SourcesSection summary={summary} />
-                    <FilesSection summary={summary} />
+                    <FilesSection summary={summary} sessionId={sessionId} />
                     <ThisTurnSection
                         summary={summary}
                         stopped={state.kind === 'turn' && !!state.turn.stopState}
@@ -215,7 +217,7 @@ function useFileStatus(paths: string[]) {
     return { status, error };
 }
 
-function FilesSection({ summary }: { summary: TurnSummary }) {
+function FilesSection({ summary, sessionId }: { summary: TurnSummary; sessionId?: string }) {
     const t = useT();
     const files = summary.files ?? [];
     const [error, setError] = useState<string | null>(null);
@@ -256,11 +258,11 @@ function FilesSection({ summary }: { summary: TurnSummary }) {
                                 {changed && <span className="side-rail-meta">{t('rail.changedSince')}</span>}
                                 <span className="side-rail-actions">
                                     {f.openable && (
-                                        <button type="button" className="side-rail-action" onClick={() => run(api.openFileInApp(f.path), visibleName(f.name))}>
+                                        <button type="button" className="side-rail-action" onClick={() => run(api.openFileInApp(f.path, sessionId), visibleName(f.name))}>
                                             {t('sp.open')}
                                         </button>
                                     )}
-                                    <button type="button" className="side-rail-action" onClick={() => run(api.openFileOrFolder(f.path, true), visibleName(f.name))}>
+                                    <button type="button" className="side-rail-action" onClick={() => run(api.openFileOrFolder(f.path, true, sessionId), visibleName(f.name))}>
                                         <FolderOpen size={11} aria-hidden="true" />
                                         {t('sp.showInFolder')}
                                     </button>

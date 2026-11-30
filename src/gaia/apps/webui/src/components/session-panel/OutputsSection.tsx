@@ -97,12 +97,12 @@ export function OutputsSection({ sessionId, busy, onJumpToMessage }: OutputsSect
         <PanelSection id="outputs" title={t('out.title')} summary={items && items.length > 0 ? String(items.length) : null}>
             {error
                 ? <p className="sp-error">{t('out.listError', { error })}</p>
-                : <OutputsList items={items ?? []} onJumpToMessage={onJumpToMessage} />}
+                : <OutputsList items={items ?? []} sessionId={sessionId} onJumpToMessage={onJumpToMessage} />}
         </PanelSection>
     );
 }
 
-function OutputsList({ items, onJumpToMessage }: { items: OutputItem[]; onJumpToMessage: (messageId: number) => boolean }) {
+function OutputsList({ items, sessionId, onJumpToMessage }: { items: OutputItem[]; sessionId: string; onJumpToMessage: (messageId: number) => boolean }) {
     const t = useT();
     const [actionError, setActionError] = useState<string | null>(null);
     const [all, setAll] = useState(false);
@@ -154,12 +154,12 @@ function OutputsList({ items, onJumpToMessage }: { items: OutputItem[]; onJumpTo
                                         </button>
                                     )}
                                     {item.openable && item.path && (
-                                        <button type="button" className="sp-action" onClick={() => act(api.openFileInApp(item.path as string), visibleName(item.name))}>
+                                        <button type="button" className="sp-action" onClick={() => act(api.openFileInApp(item.path as string, sessionId), visibleName(item.name))}>
                                             {t('sp.open')}
                                         </button>
                                     )}
                                     {item.revealable && item.path && (
-                                        <button type="button" className="sp-action" onClick={() => act(api.openFileOrFolder(item.path as string, true), visibleName(item.name))}>
+                                        <button type="button" className="sp-action" onClick={() => act(api.openFileOrFolder(item.path as string, true, sessionId), visibleName(item.name))}>
                                             <FolderOpen size={11} aria-hidden="true" /> {t('sp.showInFolder')}
                                         </button>
                                     )}
