@@ -4,7 +4,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPrompt } from '../PermissionPrompt';
-import { useNotificationStore, PATH_ACCESS_TOOL } from '../../stores/notificationStore';
+import { useNotificationStore, PATH_ACCESS_TOOL, permissionPromptText } from '../../stores/notificationStore';
+import { translator } from '../../i18n/useT';
 import { useChatStore } from '../../stores/chatStore';
 import type { GaiaNotification } from '../../types/agent';
 import parity from './fixtures/approval-text-parity.json';
@@ -591,6 +592,51 @@ describe('PermissionPrompt heading and question in the UI language', () => {
         expect(stripIsolates(title.textContent!).trim()).toBe('هل تسمح بـ كتابة ملف؟');
         const always = screen.getAllByRole('button').map((b) => { const c = b.cloneNode(true) as HTMLElement; c.querySelectorAll('small').forEach((g) => g.remove()); return stripIsolates(c.textContent!).trim(); }).find((x) => x.startsWith('السماح دائمًا'));
         expect(always).toBe(button);
+    });
+
+    it('keeps the English bracketed gloss in English on Arabic tool prompts', () => {
+        useChatStore.setState({ locale: 'ar' });
+        const notice = request({
+            tool: 'edit_file',
+            toolLabel: 'editing file',
+            toolArgs: {},
+            alwaysScope: 'edit_file on notes.txt',
+        });
+        useNotificationStore.getState().addNotification(notice);
+        render(<PermissionPrompt sessionId="chat-1" />);
+        const heading = screen.getByRole('heading');
+        const headingGloss = stripIsolates(heading.querySelector('small')?.textContent ?? '').trim();
+        expect(headingGloss).toBe('(Allow editing file?)');
+        expect(headingGloss).not.toMatch(/[\u0600-\u06FF]/);
+
+        const { question } = permissionPromptText(notice, translator('ar'));
+        const questionGloss = stripIsolates(question).match(/\([^)]*\)/)?.[0] ?? '';
+        expect(questionGloss).toBe('(GAIA needs your OK before editing file.)');
+        expect(questionGloss).not.toMatch(/[\u0600-\u06FF]/);
+
+        const alwaysBtn = screen.getAllByRole('button').find((b) => b.textContent?.includes('السماح دائمًا'));
+        const alwaysGloss = stripIsolates(alwaysBtn?.querySelector('small')?.textContent ?? '').trim();
+        expect(alwaysGloss).toBe('(Always allow editing file notes.txt in this chat)');
+        expect(alwaysGloss).not.toMatch(/[\u0600-\u06FF]/);
+    });
+
+    it('uses grammatical Portuguese infinitives on approval prompts while keeping gerunds for live steps', () => {
+        useChatStore.setState({ locale: 'pt-BR' });
+        const notice = request({
+            tool: 'write_file',
+            toolLabel: 'writing file',
+            toolArgs: {},
+            alwaysScope: 'write_file on notes.txt',
+        });
+        useNotificationStore.getState().addNotification(notice);
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByRole('heading')).toHaveTextContent('Permitir gravar arquivo?');
+        expect(permissionPromptText(notice, translator('pt-BR')).question).toBe(
+            'O GAIA precisa da sua autorização antes de gravar arquivo.',
+        );
+        const alwaysBtn = screen.getAllByRole('button').find((b) => b.textContent?.includes('Sempre permitir'));
+        expect(alwaysBtn).toHaveTextContent('Sempre permitir gravar arquivo notes.txt nesta conversa');
+        expect(translator('pt-BR').bare('tool.write_file.active')).toBe('Gravando arquivo');
     });
 
     it('words a path prompt that backs an allowed call as a follow-up', () => {

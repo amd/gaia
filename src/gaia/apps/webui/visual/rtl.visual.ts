@@ -5726,15 +5726,15 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-const NATIVE_FAILED_REPLY = 'The model call failed at step 1, so this request is unfinished. '
-    + 'The model server at http://127.0.0.1:13305/api/v1 did not answer.\n\nNothing had run yet.';
+const NATIVE_FAILED_REPLY = 'The agent stopped before it finished, so this request is unfinished. '
+    + 'Its connection closed without a final answer.\n\nNothing had run yet.';
 
 /** The turn fails on gaiacpp; `python` says whether the Python agent is on this PC. */
 const withNativeAgentFailure = (python: boolean) => async (page: Page): Promise<void> => {
     let sent = false;
     await page.route('**/api/chat/send', (route) => {
         sent = true;
-        const done = { type: 'done', message_id: 42, content: NATIVE_FAILED_REPLY, failed: true, agent_program: 'gaiacpp' };
+        const done = { type: 'done', message_id: 42, content: NATIVE_FAILED_REPLY, failed: true, failure: 'agent_failed', agent_program: 'gaiacpp' };
         return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify(done)}\n\n` });
     });
     await page.route(new RegExp(`/api/sessions/${ANSWER_SESSION}/messages(\\?|$)`), (route) => (sent

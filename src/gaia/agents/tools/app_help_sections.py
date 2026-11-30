@@ -758,7 +758,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Agent & model",
-        "When an answer fails on Fast and light for another reason, with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light (Beta) and offers **Use Full-featured** and **Open Settings › Agent & model**. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.",
+        "When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light (Beta) and offers **Use Full-featured** and **Open Settings › Agent & model**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.",
     ),
     (
         "agent_ui",

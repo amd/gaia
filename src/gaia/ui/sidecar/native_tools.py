@@ -155,6 +155,10 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
         return "Declined by user"
     if tool in ("web_fetch", "web_search") and data.get("error"):
         err = str(data["error"]).strip()
+        # Strip raw internal tool IDs emitted by older gaiacpp offline refusals.
+        err = err.replace("didn't run web_search", "didn't search the web").replace(
+            "didn't run web_fetch", "didn't open that web page"
+        )
         http_status = data.get("http_status")
         if (
             isinstance(http_status, int)

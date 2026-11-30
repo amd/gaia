@@ -3088,7 +3088,7 @@ def _dispatch_sidecar_query(
     from gaia.llm.lemonade_client import LemonadeClientError
     from gaia.llm.model_fit import ModelFitError
     from gaia.ui.sidecar import daemon_client
-    from gaia.ui.sidecar.relay import relay_query
+    from gaia.ui.sidecar.relay import AGENT_FAILED, relay_query
 
     profile = profile_for(agent_type)
     if profile is None:
@@ -3116,6 +3116,7 @@ def _dispatch_sidecar_query(
                 "content": profile.start_failed_text(exc.kind, str(exc)),
                 # Ends the turn, so the saved reply carries the cause and its buttons.
                 "fatal": True,
+                "failure": AGENT_FAILED,
             }
         )
         return
@@ -3241,7 +3242,13 @@ def _dispatch_sidecar_query(
             exc,
         )
         sse_handler._emit(
-            {"type": "agent_error", "content": profile.start_failed_text()}
+            {
+                "type": "agent_error",
+                "content": profile.start_failed_text(),
+                # Fatal ends the turn, so the saved reply keeps the cause.
+                "fatal": True,
+                "failure": AGENT_FAILED,
+            }
         )
         return
     if (
