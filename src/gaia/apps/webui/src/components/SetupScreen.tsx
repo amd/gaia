@@ -26,7 +26,7 @@ import { StageLogs } from './setup/StageLogs';
 import { SetupFooter, SetupFooterSlot } from './setup/SetupFooter';
 import { LanguagePicker } from './setup/LanguagePicker';
 import { AgentChoice, type AgentPick } from './setup/AgentChoice';
-import { AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
+import { agentName, AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
 import { BackendChoice, applyTestedBackend } from './setup/BackendChoice';
 import { DetectedSummary } from './setup/DetectedSummary';
 import { GoBackOffer } from './setup/GoBackOffer';
@@ -35,7 +35,7 @@ import { SetupRail, type RailStep } from './setup/SetupRail';
 import { TestStep } from './setup/TestStep';
 import {
     canCreateImages, cantRunHere, catalogOf, extraModels, initialSelection, isEmbedding, isNpu, isOptional, overallFromPlan,
-    pendingDownloads, resolveVision, savedVision, shortfall, skipChanges, toggle, tooBig, totals, type Selection, onlyTight } from './setup/selection';
+    pendingDownloads, resolveVision, savedVision, shortfall, skipChanges, toggle, tooBig, totals, type Selection, onlyTight, visionOffOnNpu } from './setup/selection';
 import type {
     GpuMemoryStatus, LemonadeFound, LemonadeTarget, PreflightReport, ProviderId, SetupCatalogEntry,
     SetupConfirm, SetupModelProgress, SetupPlan, SetupProblem, SetupRunStatus, SetupTest, StartCard, FlagshipAgent, AgentPrograms,
@@ -1268,7 +1268,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                         job={agentJob}
                         name={agentPick?.id ?? 'gaiacpp'}
                         onRetry={() => void startAgentDownload()}
-                        failedNote={t('setup.agent.carryOnNote', { name: agentPick?.current ?? 'gaiapy' })}
+                        failedNote={t('setup.agent.carryOnNote', { name: agentName(agentPick?.current ?? 'gaiapy') })}
                         interrupted={agentDownload.interrupted}
                     />
                 </section>
@@ -1281,7 +1281,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             <SetupFooter>
                 {(agentFailed || agentError) && (
                     <button type="button" className="btn-secondary" onClick={carryOn} disabled={agentSaving}>
-                        {t('setup.agent.carryOn', { name: agentPick?.current ?? 'gaiapy' })}
+                        {t('setup.agent.carryOn', { name: agentName(agentPick?.current ?? 'gaiapy') })}
                     </button>
                 )}
                 {agentError && heldRun && (
@@ -1433,7 +1433,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                             <li>{t('setup.plan.why.fits', { need: formatFitGb(chatEntry.need_gb), have: formatFitGb(chatEntry.capacity_gb) })}</li>
                                         )}
                                         <li>{t('setup.plan.why.private')}</li>
-                                        {chatEntry && isNpu(chatEntry) && <li>{t('setup.plan.why.noImagesNpu')}</li>}
+                                        {visionOffOnNpu(chatEntry) && <li>{t('setup.plan.why.noImagesNpu')}</li>}
                                         {/* A model already short of room is no place to pitch a bigger one. */}
                                         {biggerOption && biggerOption.id !== chatEntry?.id && biggerOption.need_gb != null && biggerOption.capacity_gb != null && chatEntry?.fits !== false && !chatEntry?.tight && (
                                             <li>{t('setup.plan.why.bigger', { name: biggerOption.name, need: formatFitGb(biggerOption.need_gb), have: formatFitGb(biggerOption.capacity_gb) })}</li>

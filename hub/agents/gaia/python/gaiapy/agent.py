@@ -30,8 +30,8 @@ directly onto the flags below:
     github-triage    -> MCP connector  (inherited from ChatAgent)
 
 Skills are discovered from the bundled ``skills/`` directory (highest-precedence
-root) and declared in ``gaia-agent.yaml``. Following the email agent's precedent
-(#2848), **no skill set loads by default** — the manifest ships its
+root) and declared in ``gaia-agent.yaml``. Per #2848, **no skill set loads by
+default** — the manifest ships its
 ``default_skill_set`` commented out until an eval measures the prompt-token cost.
 No sets are declared, so any ``GAIA_SKILL_SET`` stops startup. Task skills load
 mid-session through the skill-library tools in
@@ -75,8 +75,10 @@ from gaiapy.research import (
     split_research_command,
 )
 
+from gaia import developer_mode
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest
 from gaia.agents.base.history import context_window
+from gaia.agents.base.model_features import tier_override
 from gaia.agents.base.project_map import ProjectMapMixin, is_code_repository
 from gaia.agents.base.skill_catalog import catalog_env_override
 from gaia.agents.base.skill_loader import (
@@ -383,7 +385,7 @@ _MANIFEST_CANDIDATES = (
     Path(__file__).resolve().parent.parent / "gaia-agent.yaml",
 )
 
-#: Env override for the active skill set, mirroring the email agent's channel.
+#: Env override for the active skill set.
 SKILL_SET_ENV = "GAIA_SKILL_SET"
 
 #: Env override for the fast conversational path (#4103).
@@ -469,10 +471,13 @@ class GaiaAgentConfig(ChatAgentConfig):
     # resolution order is explicit arg -> env -> manifest default.
     skill_set: Optional[str] = None
 
-    # Explicit opt-in, independent of diagnostic --dev output. Inherited by WebUI.
-    developer_mode: bool = field(
-        default_factory=lambda: os.environ.get("GAIA_DEVELOPER_MODE") == "1"
-    )
+    # Explicit opt-in, independent of diagnostic --dev output: the environment,
+    # else the Developer mode switch both apps save. Runs only on a model that
+    # passed the coding evals (gaia.developer_mode).
+    developer_mode: bool = field(default_factory=developer_mode.is_requested)
+    #: Set when a launch flag decided ``developer_mode``: the saved switch moving
+    #: then changes nothing, so the agent is not rebuilt for it.
+    developer_mode_pinned: bool = False
 
     # Lazy skill-body activation (#2848 follow-up): per-turn semantic
     # selection of which LOADED skill's body actually renders, instead of
@@ -691,6 +696,22 @@ class GaiaAgent(
         requested = resolved.model_id
         if requested is None and not resolved.use_claude:
             requested = GaiaConfig.load().default_model
+        self._feature_tier_at_build = tier_override()[0]
+        #: Developer mode as asked for and what stops it; the apps show this.
+        # A Claude session names no chat model of its own, so nothing passes the gate.
+        self.developer_mode_state = developer_mode.resolve(
+            None if resolved.use_claude else requested,
+            asked=resolved.developer_mode,
+        )
+        if resolved.developer_mode and not self.developer_mode_state.active:
+            logger.warning(
+                "[gaia] developer mode is on but not running: the chat model is "
+                "%s and it needs %s",
+                requested or "not set",
+                developer_mode.REQUIRED_MODEL_LABEL,
+            )
+        # Decided before the tools register: they are built in super().__init__.
+        resolved.developer_mode = self.developer_mode_state.active
         if is_hybrid_model(requested):
             router = HybridRouter()
             # Built on the cheap model; each turn's route switches as needed.
@@ -702,6 +723,29 @@ class GaiaAgent(
         if self.config.developer_mode:
             self.load_skill(ENGINEERING_SKILL)
             self._start_engineering_setup()
+
+    def built_settings_changed(self) -> bool:
+        """Also true when the Developer mode switch moved since this agent was built."""
+        return (
+            super().built_settings_changed()
+            or self.developer_mode_changed()
+            or self.feature_tier_changed()
+        )
+
+    def feature_tier_changed(self) -> bool:
+        """True when the forced feature tier differs from the one this agent was built with."""
+        built = getattr(self, "_feature_tier_at_build", None)
+        return built is not None and built != tier_override()[0]
+
+    def developer_mode_changed(self) -> bool:
+        """True when developer mode is asked for differently than at build time.
+
+        The engineering skill and tools register as the agent is built, so a
+        chat must rebuild its agent to follow the switch.
+        """
+        if getattr(self.config, "developer_mode_pinned", False):
+            return False
+        return developer_mode.is_requested() != self.developer_mode_state.requested
 
     def process_query(self, user_input, *args, **kwargs):
         """Run a turn; on ``hybrid``, first move to the model its route picks.
@@ -1016,10 +1060,10 @@ class GaiaAgent(
     def close(self, *, wait_for_mcp: bool = True) -> None:
         """Release this agent's watchers, HTTP session and SQLite handles now.
 
-        ``ChatAgent`` puts that teardown in ``__del__``, which for an instance
-        whose tool registry holds bound methods only runs when the cyclic
-        collector gets to it — far too late for a sidecar that builds an agent
-        per one-shot request. Every step is individually guarded and idempotent,
+        ``ChatAgent.close`` runs that teardown, which otherwise waits for
+        ``__del__``. An instance whose tool registry holds bound methods is
+        only finalized when the cyclic collector gets to it, far too late for
+        a sidecar that builds an agent per one-shot request. Every step is individually guarded and idempotent,
         so the later ``__del__`` is harmless. MCP servers are stopped here and
         waited for, so they are gone when ``close()`` returns; with
         ``wait_for_mcp=False`` they stop on a background thread instead, for a
@@ -1031,7 +1075,7 @@ class GaiaAgent(
                 manager.disconnect_all()
             except Exception as e:  # noqa: BLE001 — logged; the rest still runs
                 logger.error("Error stopping MCP servers during close: %s", e)
-        self.__del__()
+        super().close()
 
     def _register_tools(self) -> None:
         """ChatAgent's profile tools, plus runtime access to the skill library.
@@ -1270,14 +1314,14 @@ class GaiaAgent(
         )
 
     def _skills_in_use(self, user_input: str) -> FrozenSet[str]:
-        """Loaded skills, plus one *user_input* runs as ``/<skill-name> ...``.
+        """Loaded skills, plus the one *user_input* names as ``/<skill-name>``.
 
         The command loads its skill after the turn's context is built, so
         without it the hint would name the skill the user just typed.
         """
         from gaia.skills.command import parse_skill_command
 
-        command = parse_skill_command(user_input or "")
+        command = parse_skill_command(user_input or "", self.skill_manager.discover())
         typed = {command.name} if command is not None else set()
         return frozenset(self.loaded_skills) | typed
 

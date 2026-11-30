@@ -9,11 +9,13 @@
 #
 # -StubGaiacpp is for a setup whose gaiacpp.exe is a stand-in (the PR gate): it
 # is still installed, refused while held and removed, but not asked its version.
+# -StubSidecar is the same for gaia-agent.exe: a stand-in carries no install record.
 
 param(
     [Parameter(Mandatory = $true)][string]$Setup,
     [Parameter(Mandatory = $true)][string]$Version,
-    [switch]$StubGaiacpp
+    [switch]$StubGaiacpp,
+    [switch]$StubSidecar
 )
 
 $ErrorActionPreference = 'Stop'
@@ -200,6 +202,14 @@ if (Test-Path $uiDefault) {
 if (Test-Path $uiKey) { throw "a terminal-only install installed the desktop app" }
 foreach ($f in 'gaia-cli.exe', 'gaia-agent.exe', 'gaiacpp.exe', 'gaia.exe', '_internal', 'Uninstall.exe') {
     if (-not (Test-Path "$tuiDir\$f")) { throw "$f did not land in $tuiDir" }
+}
+# The daemon starts the installed gaia-agent.exe only when it matches this record.
+if (-not $StubSidecar) {
+    $record = "$tuiDir\gaia-agent.install.json"
+    if (-not (Test-Path $record)) { throw "the setup installed no $record, so the daemon would refuse its gaia-agent.exe" }
+    $recorded = (Get-Content -Raw $record | ConvertFrom-Json).sha256
+    $actual = (Get-FileHash -Algorithm SHA256 "$tuiDir\gaia-agent.exe").Hash.ToLower()
+    if ($recorded -ne $actual) { throw "$record records $recorded, but the installed gaia-agent.exe is $actual" }
 }
 if (Test-Path "$tuiDir\gaia-tui.exe") { throw "the old gaia-tui.exe was left in $tuiDir" }
 # gaia-cli runs the gaiacpp beside it (and $tuiDir is on PATH, checked below),

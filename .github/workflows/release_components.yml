@@ -195,7 +195,8 @@ jobs:
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - working-directory: workers/agent-hub
-        run: npm ci
+        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        run: npx -y npm@11 ci
 
       # `npm run typecheck` not `tsc --noEmit`: the script also checks
       # tsconfig.test.json, and the suite below is what actually guards the
@@ -262,7 +263,8 @@ jobs:
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - working-directory: workers/agent-hub
-        run: npm ci
+        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        run: npx -y npm@11 ci
 
       - name: Deploy
         working-directory: workers/agent-hub
@@ -397,7 +399,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # The exact bytes the tui workflow produced and the installers wrap.
       # Rebuilding here would publish a binary the installers do not contain.
@@ -510,7 +512,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - uses: actions/download-artifact@v8
         if: needs.tui.outputs.installers_ok == 'true'

@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/ui/theme"
@@ -36,12 +37,13 @@ var paletteCommands = []paletteCommand{
 	{"/memory", "View this agent's memory"},
 	{"/full-access", "Run every tool without asking first — shows a warning before it turns on"},
 	{"/setup", "Run first-time setup (gaia flagship agent only)"},
-	{"/connectors", "See connected apps and accounts; then personalize, revoke, add, remove, reconnect or default <id>"},
+	{"/connectors", "See connected apps and accounts; then personalize, allow, revoke, add, remove, reconnect or default <id>"},
 	{"/models", "Choose the models on this PC: download, skip, or pick the chat model"},
 	{"/gpu", "Give the GPU more memory so bigger models fit (integrated-GPU PCs)"},
 	{"/slack", "Connect this agent to Slack, or show the connection's status"},
 	{"/discord", "Message GAIA from a Discord DM: set it up, or show its status"},
 	{"/automations", "List reminders, alerts and triggers; pause, resume or remove one"},
+	{"/mode", "Run chat on this PC or in the cloud: /mode local, /mode cloud; alone, shows both"},
 	{"/model", "Switch the model this session runs on (gaia flagship agent only)"},
 	{"/skills", "List skills, or add one or a library: /skills add <GitHub or skills.sh link>"},
 	{"/research", "Research a topic on the web for a cited report: /research <topic>; alone, switches research mode"},
@@ -55,10 +57,12 @@ var paletteCommands = []paletteCommand{
 	{"/voice", "Pick the read-aloud voice and speed, or read every reply"},
 	{agentCommand, "See or switch the agent program: gaiapy, or gaiacpp (Beta)"},
 	{"/agents", "List installed agents and switch this session to one"},
+	{developerCommand, "Developer settings: turn developer mode on or off, and see this launch's diagnostics"},
 	{"/image", "Choose the image model, size and steps; /image open shows the last image"},
 	{"/update", "Check for a newer GAIA, install one (/update now, /update v0.25.0), or set auto-update"},
 	{"/sessions", "Reopen a past session — ones waiting on you come first"},
 	{"/sessions all", "Every session, eval and scheduled runs included"},
+	{quitCommand, "Quit GAIA; /exit and Ctrl+C do the same"},
 }
 
 // modelPalettePrefix is what turns the palette into the model picker: the
@@ -121,8 +125,8 @@ const agentPalettePrefix = agentCommand + " "
 func agentPaletteCommands() []paletteCommand {
 	return []paletteCommand{
 		{agentCommand, "Show both programs and which one is running"},
-		{agentPalettePrefix + "gaiapy", "Python agent: every tool, well tested, heavier"},
-		{agentPalettePrefix + "gaiacpp", "Native agent (Beta): fast, light, fewer tools"},
+		{agentPalettePrefix + "gaiapy", catalog.HarnessLabel(catalog.PythonAgentChoice) + ": every tool, well tested, heavier"},
+		{agentPalettePrefix + "gaiacpp", catalog.HarnessLabel(catalog.NativeAgentBinary) + " (Beta): starts quickly, fewer tools"},
 	}
 }
 
@@ -171,7 +175,13 @@ func filterPaletteCommands(value string, available map[string]bool) []paletteCom
 			continue
 		}
 		if strings.HasPrefix(c.Name, q) {
-			out = append(out, c)
+			// A name typed in full is what Enter runs, ahead of longer names
+			// listed before it that it starts ("/model" before "/models").
+			if c.Name == q {
+				out = append([]paletteCommand{c}, out...)
+			} else {
+				out = append(out, c)
+			}
 		}
 	}
 	return out

@@ -11,6 +11,7 @@ import {
     PATH_ACCESS_TOOL,
     PROJECT_TRUST_TOOL,
     permissionPromptText,
+    alwaysCommandScopeRef,
     alwaysScopeText,
     type PermissionDecision,
 } from '../stores/notificationStore';
@@ -24,6 +25,7 @@ import { pluralKey, type MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { MarkedText, markLtr } from './MarkedText';
 import { ChangePreview, fileChange } from './PermissionChangePreview';
+import { riskNoteText } from './riskNote';
 import './PermissionPrompt.css';
 
 /** One-line description of a tool call, e.g. `run_shell_command · git status`. */
@@ -211,8 +213,23 @@ export function shownScript(tool: string | undefined, args: Record<string, unkno
     return { text: null, hiddenLines: 0, unreadable: reason };
 }
 
+/** Longest command a button shows whole; a longer one keeps both ends around a visible "…". */
+const SCOPE_COMMAND_CHARS = 64;
+
+function shortCommand(cmd: string): string {
+    if (cmd.length <= SCOPE_COMMAND_CHARS) return cmd;
+    return `${cmd.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${cmd.slice(-16)}`;
+}
+
 /** A grant's folder by its name alone, for a button; the full path stays in its tooltip. */
 export function shortScope(scope: string): string {
+    // A command (gaiacpp quotes it in backticks) is never shortened by its paths: `cp /a/x /b/y`
+    // would read `cp y`, and `mkdir /a && rm -rf /b` would read `mkdir b`. It is shown as written,
+    // or cut where the cut shows.
+    if (scope.includes('`')) {
+        if (scope.length <= SCOPE_COMMAND_CHARS) return scope;
+        return `${scope.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${scope.slice(-16)}`;
+    }
     // A translated scope wraps its path in direction isolates (U+2068 ... U+2069).
     return scope.replace(/(\s\u2068?)((?:[A-Za-z]:)?[\\/][^\u2069]*)(\u2069?)$/, (_, lead: string, path: string, close: string) => {
         const name = path.split(/[\\/]/).filter(Boolean).pop();
@@ -297,6 +314,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const markedScope = notification.alwaysScope && visibleStrict(notification.alwaysScope);
     const scopeText = alwaysScopeText({ ...notification, alwaysScope: markedScope }, t)
         ?? visibleStrict(notification.alwaysLabel ?? scope ?? '');
+    const alwaysButtonScope = alwaysCommandScopeRef(markedScope, (cmd) => markLtr(shortCommand(cmd))) ?? shortScope(scopeText);
+    const alwaysHintScope = alwaysCommandScopeRef(markedScope, markLtr) ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
     const field = summarize(notification);
@@ -305,7 +324,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const hasArgs = Object.keys(args).length > 0;
     // A call GAIA's own checks don't cover is approved on its exact text, once:
     // show that text unwrapped, the folder it runs in, and its risk note.
-    const riskNote = typeof args._risk_note === 'string' ? args._risk_note : '';
+    const riskNote = typeof args._risk_note === 'string' ? riskNoteText(args._risk_note, t) : '';
     const folder = riskNote && typeof args.working_directory === 'string' ? args.working_directory : '';
     // Code is approved as written, so all of it is one click away, never only a summary.
     // A file is approved on its content too: the path alone does not say what runs.
@@ -392,9 +411,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <MarkedText text={heading} />
                     </h2>
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
-                    {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr">{shownDetail}</code></p>}
+                    {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}
-                    {riskNote && <p className="perm-card-risk" role="note"><bdi>{riskNote}</bdi></p>}
+                    {riskNote && <p className="perm-card-risk" role="note"><bdi>{visibleText(riskNote, true)}</bdi></p>}
                     {code && <CodeBlock code={visibleText(code, true)} />}
                     {script?.text != null && !script.text.trim() && (
                         <p className="perm-card-detail" data-testid="perm-script-empty">{t('prompt.scriptEmpty')}</p>
@@ -448,7 +467,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
             )}
             {suggestAlways && !expired && (
                 <p className="perm-card-hint">
-                    {t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say('prompt.alwaysHint', { scope: scopeText })}`)}
+                    <MarkedText
+                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say('prompt.alwaysHint', { scope: alwaysHintScope })}`)}
+                    />
                 </p>
             )}
             {expired ? (
@@ -467,7 +488,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             disabled={busy}
                             title={scopeText}
                         >
-                            {t('prompt.alwaysAllow', { scope: shortScope(scopeText) })}
+                            <span className="perm-btn-label"><MarkedText text={t('prompt.alwaysAllow', { scope: alwaysButtonScope })} /></span>
                         </button>
                     )}
                     <button type="button" className="perm-btn" onClick={() => answer('deny')} disabled={busy}>

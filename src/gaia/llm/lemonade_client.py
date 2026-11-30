@@ -555,21 +555,22 @@ VISION_CHAT_MODELS = frozenset(
         MUSE_GLIMMER_MODEL_NAME,
         SMALL_DEFAULT_MODEL_NAME,
         TINY_DEFAULT_MODEL_NAME,
+        NPU_DEFAULT_MODEL_NAME,
     }
 )
 
 
-#: Why there is no vision model: GAIA reads no images while chat runs on the NPU.
+#: Why there is no vision model: chat runs on an NPU model that doesn't read images.
 VISION_OFF_ON_NPU = (
-    "GAIA can't read images while it runs on the NPU, because the NPU model "
-    "doesn't read images. To read images, switch the chat model to the GPU in "
-    "Settings > Agent & model."
+    "GAIA can't read images with this chat model: it runs on the NPU and "
+    "doesn't read images. To read images, pick Gemma 4 E4B NPU, or a model on "
+    "the GPU, as the chat model in Settings > Agent & model."
 )
 
 #: Why there is no vision model on the NPU when none that reads images is downloaded.
 VISION_NOT_INSTALLED = (
     "No image-reading model is installed on this PC, and the chat model runs on "
-    "the NPU, which doesn't read images. To read images, pick Gemma 4 E4B as the "
+    "the NPU and doesn't read images. To read images, pick Gemma 4 E4B as the "
     "chat model in Settings > Agent & model (GAIA offers to download it), then ask again."
 )
 
@@ -608,9 +609,10 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     *chat_model* is the model chat runs now, for a session that switched;
     default: the model chat reopens on.
 
-    None while the chat model runs on the NPU: reading images is off there, so
-    no second model is loaded next to it (:func:`vision_off_reason` says why).
-    A cloud chat leaves the NPU idle, so images are read there.
+    While the chat model runs on the NPU no second model is loaded next to it:
+    the chat model reads images itself when it can, else None
+    (:func:`vision_off_reason` says why). A cloud chat leaves the NPU idle, so
+    images are read there.
     Otherwise ``vision_model`` from setup when the user chose one; else the
     model chat reopens on, then the default chat model, whichever reads
     images first, because those are already downloaded; else
@@ -628,7 +630,7 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     # The catalog only changes the answer for an -FLM id, so only that asks it.
     if not cloud and runs_on_npu(current):
         if not is_cloud_model_with_catalog(current):
-            return None
+            return current if current in VISION_CHAT_MODELS else None
         cloud = True
     chosen = config.vision_model
     if chosen:
@@ -1896,7 +1898,7 @@ def split_backend_spec(spec: str) -> Tuple[str, str]:
     """Split a ``recipe:backend`` spec into its two parts.
 
     ``/install`` and ``/uninstall`` take the halves as separate fields and
-    reject a combined one with 400 "Both 'recipe' and 'backend' are required".
+    reject a combined one with a 400 naming the missing ``backend``.
     """
     recipe, _, backend = (spec or "").partition(":")
     if not recipe or not backend:
@@ -4258,6 +4260,24 @@ class CloudProviderDisconnectedError(LemonadeClientError):
             f"GAIA's AI engine lost its connection to {where} (it may have "
             f"restarted), and {reason}. Reconnect {where} {TUI_PROVIDER_SETTINGS}, "
             "then send your message again."
+        )
+        self.provider = provider
+        self.model_id = model_id
+
+
+class CloudProviderUnreachableError(LemonadeClientError):
+    """GAIA's Lemonade holds the provider's key but found no models on it, so the
+    404 is its own: it could not reach the provider, or the key was refused."""
+
+    def __init__(self, provider: str, model_id: Optional[str]):
+        from gaia.llm.inference_location import provider_phrase
+
+        where = provider_phrase(provider)
+        super().__init__(
+            f"GAIA's AI engine couldn't get the list of models from {where}, so "
+            "this message wasn't sent. Check your internet connection, then send "
+            f"it again. If you are online, check the {where} key "
+            f"{TUI_PROVIDER_SETTINGS}."
         )
         self.provider = provider
         self.model_id = model_id
@@ -6946,12 +6966,15 @@ class LemonadeClient:
 
         Raises:
             CloudProviderDisconnectedError: it was lost and could not be brought back.
+            CloudProviderUnreachableError: it holds a key but lists no models.
         """
         from gaia.llm.cloud_keys import (
             PROVIDERS,
             CloudKeyError,
+            provider_found_no_models,
             provider_lost,
             reconnect_provider,
+            rediscover_models,
         )
         from gaia.llm.gateway import GatewayError
         from gaia.llm.local_only import CloudDisabledError
@@ -6961,7 +6984,24 @@ class LemonadeClient:
             return False
         try:
             if not provider_lost(provider, client=self):
-                return False
+                if not provider_found_no_models(provider, client=self):
+                    return False
+                try:
+                    found = rediscover_models(provider, client=self)
+                except (CloudKeyError, GatewayError, requests.RequestException) as e:
+                    if isinstance(e, CloudDisabledError):
+                        raise
+                    _remember_cloud_availability(model, ok=True)
+                    raise CloudProviderUnreachableError(provider, model) from e
+                if not found:
+                    # The 404 was Lemonade's own; it says nothing about the model.
+                    _remember_cloud_availability(model, ok=True)
+                    raise CloudProviderUnreachableError(provider, model) from error
+                self.log.warning(
+                    f"GAIA's Lemonade Server had found no {provider} models; it "
+                    "found them now, sending the request once more."
+                )
+                return True
             if reconnect_provider(provider, client=self):
                 reason = None
             elif provider == "fireworks":

@@ -107,7 +107,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - uses: actions/cache@v6
         if: inputs.agent_ui_release != ''
@@ -170,7 +170,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # One bounded retry: a stalled download once cancelled a whole release.
       - uses: actions/download-artifact@v8
@@ -434,7 +434,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # One bounded retry: a stalled download once cancelled a whole release.
       - uses: actions/download-artifact@v8
@@ -458,10 +458,11 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           GAIACPP: ${{ inputs.gaiacpp }}
+          SIDECAR: ${{ inputs.sidecar }}
         run: |
           $ErrorActionPreference = 'Stop'
           $name = python installer/tui/artifacts.py names --version $env:VERSION --platform win-x64
-          ./installer/tui/nsis/smoke-test.ps1 -Setup "dist/$name" -Version $env:VERSION -StubGaiacpp:($env:GAIACPP -eq 'stub')
+          ./installer/tui/nsis/smoke-test.ps1 -Setup "dist/$name" -Version $env:VERSION -StubGaiacpp:($env:GAIACPP -eq 'stub') -StubSidecar:($env:SIDECAR -eq 'stub')
 
   # Runs only when the smoke test passed, so `ok` is empty -- not "true" --
   # after any failure. Same contract as tui_installers.yml's installers-ok.

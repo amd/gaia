@@ -190,9 +190,20 @@ class TestContract:
         reason = folder_index_skip_reason(f"x{ext}")
         assert reason == rag_sdk.unsupported_document_message(f"x{ext}", ext)
 
-    @pytest.mark.parametrize("name", ["x.docx", "x.DOCX", "dir.v1/x.pptx"])
+    @pytest.mark.parametrize("name", ["x.docx", "x.DOCX", "dir.v1/x.pptx", "data.tsv"])
     def test_supported_names(self, name):
         assert folder_index_skip_reason(name) is None
+
+    def test_tsv_extracts_tab_delimited_columns(self, tmp_path):
+        tsv = tmp_path / "prices.tsv"
+        tsv.write_text("item\tprice\ncherry\t4.75\n", encoding="utf-8")
+        sdk = RAGSDK.__new__(RAGSDK)
+        sdk.log = MagicMock()
+        sdk.config = MagicMock(show_stats=False)
+        sdk._safe_open = open
+        text, _ = sdk._extract_text_from_file(str(tsv))
+        assert "Columns: item, price" in text
+        assert "item: cherry | price: 4.75" in text
 
     @pytest.mark.parametrize("name", ["x.docx.zip", "x.", "noext", ".hidden"])
     def test_unsupported_names(self, name):

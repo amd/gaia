@@ -707,6 +707,21 @@ describe('New chat right after sending a first message', () => {
         expect(useChatStore.getState().pendingPrompt).toEqual({ sessionId: 'elsewhere', text: 'NOT-MINE' });
         expect(await screen.findByLabelText('Message')).toHaveValue('');
     });
+
+    it('clears attached files when clicking New chat while already on New chat', async () => {
+        mocked.uploadFile.mockResolvedValue({ url: '/api/files/sample.csv' } as never);
+        const { container } = render(<App />);
+        await screen.findByLabelText('Message');
+
+        const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+        expect(input).not.toBeNull();
+        const file = new File(['item,count\napples,3\n'], 'sample.csv', { type: 'text/csv' });
+        await userEvent.upload(input, file);
+        expect(await screen.findByText('sample.csv')).toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole('button', { name: 'New chat' }));
+        await waitFor(() => expect(screen.queryByText('sample.csv')).not.toBeInTheDocument());
+    });
 });
 
 describe('the keyboard shortcuts sheet', () => {

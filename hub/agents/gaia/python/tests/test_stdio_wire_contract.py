@@ -259,6 +259,12 @@ def _translated_events():
             "options": [{"value": "a", "label": "A"}],
             "timeout_seconds": 30,
         },
+        {
+            "type": "draft",
+            "tool": "write_file",
+            "text": "# Notes",
+            "target": "notes.md",
+        },
     ]
     events = []
     for event in source:

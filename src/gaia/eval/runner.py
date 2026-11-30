@@ -44,7 +44,7 @@ from gaia.eval.claude_outage import (
     switch_to_backup_account,
 )
 from gaia.eval.claude_usage import describe, merge_scenario_usage, usage_from_cli
-from gaia.eval.config import DEFAULT_AGENT_TYPE
+from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_EVAL_MODEL
 from gaia.eval.eval_lock import exclusive_eval
 from gaia.eval.fixture_env import fixture_fingerprint
 from gaia.eval.fixture_env import from_env as fixture_env_from_env
@@ -52,6 +52,7 @@ from gaia.eval.fixture_env import localize
 from gaia.eval.scenario_backend import ScenarioBackend, validate_approve_prompts
 from gaia.eval.scorecard import NOT_RUN, SKIPPED_STATUSES
 from gaia.llm.local_only import assert_provider_permitted, cloud_blocked
+from gaia.ports import AGENT_UI_PORT
 from gaia.ui.api_token import UITokenError, auth_headers, read_token, token_path
 from gaia.utils.process_tree import kill_tree as _kill_tree
 
@@ -188,8 +189,8 @@ _KNOWN_PERSONAS = frozenset(
     }
 )
 
-DEFAULT_MODEL = "claude-opus-5"
-DEFAULT_BACKEND = "http://localhost:4200"
+DEFAULT_MODEL = DEFAULT_EVAL_MODEL
+DEFAULT_BACKEND = f"http://localhost:{AGENT_UI_PORT}"
 DEFAULT_BUDGET = "2.00"
 DEFAULT_TIMEOUT = 900  # seconds per scenario (base)
 # Extra seconds reserved for claude subprocess + MCP server cold-start.
@@ -3217,13 +3218,13 @@ def backend_harness(backend_url: str) -> str:
     import urllib.error
     import urllib.request
 
-    req = urllib.request.Request(
-        f"{backend_url}/api/settings", headers={"X-Gaia-UI": "1"}
-    )
     try:
+        req = urllib.request.Request(
+            f"{backend_url}/api/settings", headers=auth_headers()
+        )
         with urllib.request.urlopen(req, timeout=5) as r:
             value = json.loads(r.read().decode("utf-8")).get("flagship_agent")
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (UITokenError, urllib.error.URLError, OSError, ValueError) as e:
         logger.warning(
             "Could not read which harness %s runs (%s); the scorecard records "
             "it as %r and won't compare with any baseline.",
@@ -3777,6 +3778,18 @@ class AgentEvalRunner:
         (audit-only mode skips it — no model is driven there); see
         :mod:`gaia.eval.eval_lock`.
         """
+
+        from gaia.agents.base.model_features import tier_override
+
+        forced, from_env = tier_override()
+        if forced and not from_env:
+            # The baselines were captured with each model on its own tier.
+            print(
+                f"[WARN] Developer settings force the '{forced}' tool set on every "
+                "model, so this scorecard will not compare with the committed "
+                "baseline. Set Tools for small models back to Follow the model "
+                "(Settings > Developer) to score the shipped behaviour."
+            )
 
         if audit_only:
             from gaia.eval.audit import run_audit

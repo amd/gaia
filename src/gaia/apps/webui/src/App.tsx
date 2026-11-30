@@ -22,10 +22,12 @@ import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
+import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
 import { useChatStore } from './stores/chatStore';
 import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
+import { restoreFailedText } from './utils/restoreNotice';
 import { useNotificationStore } from './stores/notificationStore';
 import { useScheduleStore } from './stores/scheduleStore';
 import { useGoalHealthStore } from './stores/goalHealthStore';
@@ -161,6 +163,7 @@ function App() {
     const agents = useChatStore((s) => s.agents);
     const setPendingPrompt = useChatStore((s) => s.setPendingPrompt);
     const setDefaultPermissionMode = useChatStore((s) => s.setDefaultPermissionMode);
+    const setLocalOnly = useChatStore((s) => s.setLocalOnly);
     const openSettings = useChatStore((s) => s.openSettings);
     const settingsSection = useChatStore((s) => s.settingsSection);
     const syncSystemTheme = useChatStore((s) => s.syncSystemTheme);
@@ -200,6 +203,7 @@ function App() {
     // A task picked at the end of setup that needs the user to finish typing it.
     const [draftText, setDraftText] = useState('');
     const [newChatFocus, setNewChatFocus] = useState(0);
+    const [newChatAttachmentsReset, setNewChatAttachmentsReset] = useState(0);
     const [newChatSeed, setNewChatSeed] = useState(0);
     const [showMobileAccess, setShowMobileAccess] = useState(false);
     const [tunnelActive, setTunnelActive] = useState(false);
@@ -335,6 +339,10 @@ function App() {
     const loadDefaultPermissionMode = useCallback(async () => {
         setDefaultPermissionMode((await api.listAllPermissions()).default_mode);
     }, [setDefaultPermissionMode]);
+    const loadNetworkPolicy = useCallback(async () => {
+        const settings = await api.getSettings();
+        if (settings?.network_policy) setLocalOnly(settings.network_policy === 'local_ai_only');
+    }, [setLocalOnly]);
 
     // The desktop window loads before the backend listens, so these retry until answered.
     const startupLoads = useRef<Retrier[]>([]);
@@ -348,10 +356,13 @@ function App() {
             retryUntilOk(loadDefaultPermissionMode, {
                 onError: (err, n) => { if (shouldLogRetry(n)) log.api.warn(`Default permission mode unavailable (attempt ${n}); retrying`, err); },
             }),
+            retryUntilOk(loadNetworkPolicy, {
+                onError: (err, n) => { if (shouldLogRetry(n)) log.api.warn(`Network policy unavailable (attempt ${n}); retrying`, err); },
+            }),
         ];
         startupLoads.current = loads;
         return () => loads.forEach((l) => l.stop());
-    }, [checkSetup, loadAgents, loadDefaultPermissionMode]);
+    }, [checkSetup, loadAgents, loadDefaultPermissionMode, loadNetworkPolicy]);
 
     // The backend answered after being unreachable: read now what startup could not.
     const onBackendBack = useCallback(() => {
@@ -393,6 +404,7 @@ function App() {
             slowSince.current = null;
             setBackendSlow(false);
             setBackendError(null);
+            useChatStore.getState().setBackendStalled(false);
             setBackendConnected(false);
             setSystemStatus(null);
             return;
@@ -405,6 +417,7 @@ function App() {
             slowSince.current = null;
             setBackendSlow(false);
             setBackendError(`HTTP ${outcome.httpStatus}: ${outcome.message}`);
+            useChatStore.getState().setBackendStalled(false);
             setBackendConnected(true);
             return;
         }
@@ -433,6 +446,7 @@ function App() {
         slowSince.current = null;
         setBackendSlow(false);
         setBackendError(null);
+        useChatStore.getState().setBackendStalled(false);
         setBackendConnected(true);
         // One slow health probe under load is not an outage.
         failCount.current = status.lemonade_running ? 0 : failCount.current + 1;
@@ -700,6 +714,8 @@ function App() {
         setCurrentSession(null);
         setMessages([]);
         setNewChatFocus((n) => n + 1);
+        // Clear NewChat local attachments without unmounting a healthy NewChat.
+        setNewChatAttachmentsReset((n) => n + 1);
     }, [setCurrentSession, setMessages]);
 
     // ── Desktop tray: its icon follows this window; its menu acts here ──
@@ -827,34 +843,52 @@ function App() {
             .catch((err) => log.system.debug('Mobile access unavailable', err));
     }, []);
 
+    const tunnelActiveRef = useRef(tunnelActive);
+    tunnelActiveRef.current = tunnelActive;
+
+    // Every outcome is announced, so the session panel's switch never sticks on "Starting…".
     const openMobileAccess = useCallback(async () => {
-        setShowMobileAccess(true);
-        setTunnelError(null);
-        if (tunnelActive) {
-            setTunnelSetup(null);
-            return;
-        }
+        let active = tunnelActive;
         try {
+            setShowMobileAccess(true);
+            setTunnelError(null);
+            if (tunnelActive) {
+                setTunnelSetup(null);
+                return;
+            }
             const status = await api.startTunnel();
             // Kept until the retry answers, so the setup panel doesn't flash to "Starting".
             const notInstalled = status.reason === 'ngrok_not_installed';
             setTunnelSetup(notInstalled ? status.installCommands ?? [] : null);
             if (notInstalled) return;
-            if (status.error) setTunnelError(status.error);
-            else setTunnelActive(true);
+            if (status.error) {
+                log.system.error('Mobile access did not start', status.error);
+                setTunnelError(status.error);
+            } else {
+                setTunnelActive(true);
+                active = true;
+            }
         } catch (err) {
+            log.system.error('Could not start mobile access', err);
             setTunnelSetup(null);
             setTunnelError(err instanceof Error ? err.message : 'Could not start mobile access');
+        } finally {
+            announceMobileAccess(active);
         }
     }, [tunnelActive]);
 
     const stopMobileAccess = useCallback(async () => {
+        let active = tunnelActiveRef.current;
         try {
             await api.stopTunnel();
             setTunnelActive(false);
+            active = false;
             setShowMobileAccess(false);
         } catch (err) {
+            log.system.error('Could not stop mobile access', err);
             setTunnelError(err instanceof Error ? err.message : 'Could not stop mobile access');
+        } finally {
+            announceMobileAccess(active);
         }
     }, []);
 
@@ -937,7 +971,7 @@ function App() {
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
-        <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus} agentMissing={flagshipMissing} agentRefused={heldForAgent} />
+        <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus} clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent} />
     );
 
     return (
@@ -995,7 +1029,7 @@ function App() {
                 )}
                 {restoreNotice && !restoreNotice.ok && (
                     <div className="app-notice is-warning" role="status">
-                        <span>{restoreNotice.message}</span>
+                        <span>{restoreFailedText(t, restoreNotice)}</span>
                         <button type="button" className="link-btn" onClick={() => { dismissRestoreNotice(); openSettings('model'); }}>
                             {t('model.restore.pick')}
                         </button>
@@ -1013,6 +1047,7 @@ function App() {
                 </ErrorBoundary>
             </div>
             {paneApi && <BrowserPane api={paneApi} />}
+            {!showMemoryDashboard && !showSchedules && <ArtifactPane />}
 
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}

@@ -10,14 +10,16 @@ import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, S
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
+import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
-import { DEFAULT_LOCALE, applyLocale, isLocaleCode } from '../i18n/registry';
+import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
 import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQueue';
 
 /** Settings sections, in the order the settings nav shows them. */
 export type SettingsSection =
     | 'general'
     | 'setup'
+    | 'mode'
     | 'model'
     | 'images'
     | 'permissions'
@@ -30,6 +32,7 @@ export type SettingsSection =
     | 'notifications'
     | 'voice'
     | 'advanced'
+    | 'developer'
     | 'about';
 
 export interface SettingsJump {
@@ -103,8 +106,8 @@ export function readLocale(): string {
     }
     const system = typeof navigator === 'undefined' ? [] : (navigator.languages?.length ? navigator.languages : [navigator.language]);
     for (const tag of system) {
-        const code = (tag ?? '').split('-')[0].toLowerCase();
-        if (isLocaleCode(code)) return code;
+        const code = matchLocale(tag ?? '');
+        if (code) return code;
     }
     return DEFAULT_LOCALE;
 }
@@ -248,6 +251,10 @@ interface ChatState {
     /** Counts skill_use events, so the session panel's Skills section re-reads mid-reply. */
     skillUses: number;
     clearAgentSteps: () => void;
+    /** GAIA's reaction to her latest finished reply, and when it was set. It outlives the reply so a short one can't cut it off; the eyes play it only while fresh. */
+    gaiaMood: { mood: EyesMood; at: number } | null;
+    /** Note the reaction to a finished reply; null or a word the eyes can't draw is ignored. */
+    setGaiaMood: (word: string | null | undefined) => void;
     /** What the model is doing right now, from the latest phase status event; null before one arrives. */
     liveStatus: string | null;
     /** The backend's phase for `liveStatus` (`loading_model`, `reasoning`, `tool`…); null when it sent none. */
@@ -296,6 +303,9 @@ interface ChatState {
     /** Forget a failed download on the server, then clear it from the status. */
     dismissDownloadFailure: (modelName: string) => Promise<void>;
     setBackendConnected: (connected: boolean) => void;
+    /** A message got no start from GAIA in time; cleared once a status check answers. */
+    backendStalled: boolean;
+    setBackendStalled: (stalled: boolean) => void;
 
     // UI state
     /** What the user picked; `theme` is what is painted. */
@@ -332,6 +342,8 @@ interface ChatState {
     draftDocumentIds: string[];
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
+    /** Whether Local only (`local_ai_only`) blocks cloud models and web research. */
+    localOnly: boolean;
     /**
      * Research mode, per chat: while on, each message is sent as a `/research`
      * turn. The new-chat screen's choice is kept under `NEW_CHAT_RESEARCH`.
@@ -376,6 +388,7 @@ interface ChatState {
     /** After a chat is created: the next draft starts from the default again. */
     resetDraftPermissionMode: () => void;
     setDraftPrivate: (on: boolean) => void;
+    setLocalOnly: (localOnly: boolean) => void;
     /** `sessionId` null is the new-chat screen. */
     setResearch: (sessionId: string | null, on: boolean) => void;
     /**
@@ -545,10 +558,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Streaming
     isStreaming: false,
     streamingContent: '',
-    setStreaming: (streaming) => set({ isStreaming: streaming }),
+    // A new turn starts without the last reply's mood, so its eyes react to the new message.
+    setStreaming: (streaming) => set(streaming ? { isStreaming: true, gaiaMood: null } : { isStreaming: false }),
     setStreamContent: (content) => set({ streamingContent: content }),
     clearStreamContent: () => set({ streamingContent: '' }),
-    resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
+    resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], gaiaMood: null, liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
 
     // Agent activity
     agentSteps: [],
@@ -610,6 +624,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set((state) => ({ agentSteps: beforeRunningCall(state.agentSteps, step) })),
     skillUses: 0,
     clearAgentSteps: () => set({ agentSteps: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
+    gaiaMood: null,
+    setGaiaMood: (word) => {
+        const mood = asEyesMood(word);
+        if (mood) set({ gaiaMood: { mood, at: Date.now() } });
+    },
     liveStatus: null,
     livePhase: null,
     setLiveStatus: (status, phase = null) => set({ liveStatus: status, livePhase: phase }),
@@ -682,6 +701,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         });
     },
     setBackendConnected: (connected) => set({ backendConnected: connected }),
+    backendStalled: false,
+    setBackendStalled: (stalled) => set({ backendStalled: stalled }),
 
     // UI
     themePreference: readThemePreference(),
@@ -704,6 +725,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
     draftPrivate: false,
+    localOnly: false,
     research: {},
     draftFolder: null,
     setThemePreference: (pref) => {
@@ -795,13 +817,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     resetDraftPermissionMode: () =>
         set((state) => ({ draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false })),
     setDraftPrivate: (on) => set({ draftPrivate: on }),
+    setLocalOnly: (localOnly) => set(() => (localOnly ? { localOnly: true, research: {} } : { localOnly: false })),
     adoptDraftResearch: (sessionId, firstMessage) => set((state) => {
-        if (!state.research[NEW_CHAT_RESEARCH] || !isResearchMessage(firstMessage)) return {};
+        if (state.localOnly || !state.research[NEW_CHAT_RESEARCH] || !isResearchMessage(firstMessage)) return {};
         const research = { ...state.research, [sessionId]: true };
         delete research[NEW_CHAT_RESEARCH];
         return { research };
     }),
     setResearch: (sessionId, on) => set((state) => {
+        if (on && state.localOnly) return {};
         const research = { ...state.research };
         const key = sessionId ?? NEW_CHAT_RESEARCH;
         if (on) research[key] = true;

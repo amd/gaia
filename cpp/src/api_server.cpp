@@ -4,6 +4,7 @@
 // ApiServer — OpenAI-compatible HTTP server wrapping a GAIA Agent.
 
 #include "gaia/api_server.h"
+#include "lower_ascii.h"
 
 #include <algorithm>
 #include <atomic>
@@ -67,12 +68,6 @@ void sendError(httplib::Response& res, int status, const std::string& message,
                const std::string& type, const std::string& code = "") {
     res.status = status;
     res.set_content(errorJson(message, type, code).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
-}
-
-std::string lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
 }
 
 // Compares every byte of the longer input so timing doesn't leak the key.
@@ -528,7 +523,7 @@ struct ApiServer::Impl {
 
         // DNS-rebinding guard: a loopback server only answers to loopback names.
         if (isLoopbackHost(opts.host)) {
-            std::string name = lower(hostHeaderName(req.get_header_value("Host")));
+            std::string name = detail::lowerAscii(hostHeaderName(req.get_header_value("Host")));
             if (!isLoopbackHost(name)) {
                 sendError(res, 403, "Host '" + req.get_header_value("Host") +
                                         "' is not allowed; this server only answers "
@@ -542,8 +537,9 @@ struct ApiServer::Impl {
         if (req.has_header("Origin")) {
             std::string origin = req.get_header_value("Origin");
             if (!originAllowed(origin)) {
-                sendError(res, 403, "Origin '" + origin + "' is not allowed. Add it to "
-                                    "ServerOptions::allowedOrigins to permit browser access.",
+                sendError(res, 403, "Origin '" + origin + "' is not allowed. To permit browser access, start "
+                                    "gaiacpp serve with --allow-origin " + origin + " (in your own program, add it to "
+                                    "ServerOptions::allowedOrigins).",
                           "permission_error", "origin_not_allowed");
                 return HR::Handled;
             }
@@ -560,7 +556,7 @@ struct ApiServer::Impl {
             const std::string auth = req.get_header_value("Authorization");
             const std::string prefix = "Bearer ";
             const bool ok = auth.size() > prefix.size() &&
-                            lower(auth.substr(0, prefix.size())) == "bearer " &&
+                            detail::lowerAscii(auth.substr(0, prefix.size())) == "bearer " &&
                             constantTimeEquals(auth.substr(prefix.size()), opts.apiKey);
             if (!ok) {
                 res.set_header("WWW-Authenticate", "Bearer");
@@ -573,7 +569,7 @@ struct ApiServer::Impl {
 
         // JSON-only POSTs force a CORS preflight on any cross-site attempt.
         if (req.method == "POST") {
-            std::string ct = lower(req.get_header_value("Content-Type"));
+            std::string ct = detail::lowerAscii(req.get_header_value("Content-Type"));
             if (ct.rfind("application/json", 0) != 0) {
                 sendError(res, 415, "Content-Type must be application/json",
                           "invalid_request_error", "unsupported_media_type");
@@ -587,6 +583,14 @@ struct ApiServer::Impl {
 
     void setupRoutes() {
         server.set_payload_max_length(opts.maxRequestBytes);
+        // httplib refuses an oversized body itself, with an empty reply; say why.
+        server.set_error_handler([this](const httplib::Request&, httplib::Response& res) {
+            if (res.status != 413 || !res.body.empty()) return;
+            sendError(res, 413,
+                      "The request body is larger than this server accepts (" +
+                          std::to_string(opts.maxRequestBytes) + " bytes). Send a shorter conversation or smaller images.",
+                      "invalid_request_error", "request_too_large");
+        });
         // A refusal sent before the body is read leaves it unread in the socket,
         // and closing that socket resets the connection: the client loses the
         // status it was just sent. So a request with a body is refused by its

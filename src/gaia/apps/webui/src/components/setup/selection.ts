@@ -29,6 +29,8 @@ export const catalogOf = (plan: SetupPlan | null): SetupCatalogEntry[] => plan?.
 export const isVision = (e: SetupCatalogEntry) => e.roles.includes('vision');
 export const isEmbedding = (e: SetupCatalogEntry) => e.roles.includes('embedding');
 export const isNpu = (e: SetupCatalogEntry) => e.recipe === 'flm';
+/** No second model loads beside an NPU chat model, so it reads images itself or none do. */
+export const visionOffOnNpu = (chat: SetupCatalogEntry | undefined) => !!chat && isNpu(chat) && !chat.reads_images;
 /** Nothing on this PC can run it, whatever its size: not a choice to confirm. */
 export const cantRunHere = (e: SetupCatalogEntry) => e.fits === false && (e.fit_code === 'npu' || e.fit_code === 'backend');
 export const isOptional = (e: SetupCatalogEntry) => e.support === null;
@@ -38,9 +40,9 @@ export const canCreateImages = (chat: SetupCatalogEntry | undefined) => chat?.fe
  *  when it can, else GAIA's vision model. Null when the user skipped it. */
 export function resolveVision(catalog: SetupCatalogEntry[], sel: Selection): string | null {
     const chat = catalog.find((e) => e.id === sel.defaultChat);
-    // GAIA reads no images while chat runs on the NPU, so nothing else downloads for it.
-    if (chat && isNpu(chat)) return null;
+    if (visionOffOnNpu(chat)) return null;
     if (sel.vision === VISION_NONE) return null;
+    if (chat && isNpu(chat)) return chat.id;
     if (sel.vision) return sel.vision;
     if (chat?.reads_images) return chat.id;
     return catalog.find((e) => isVision(e) && e.gaia_model)?.id ?? null;

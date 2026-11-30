@@ -89,7 +89,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - uses: actions/setup-node@v7
         with:
@@ -236,7 +236,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
       - name: Download pre-built frontend
         uses: actions/download-artifact@v8
         with:
@@ -275,7 +275,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - uses: actions/setup-node@v7
         with:
@@ -291,7 +291,8 @@ jobs:
         # No silent fallback: if package-lock.json is broken, we want the
         # build to fail loudly here rather than ship a wheel with an
         # unexpected dependency tree (see CLAUDE.md "No Silent Fallbacks").
-        run: npm ci
+        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        run: npx -y npm@11 ci
 
       - name: Build frontend
         working-directory: src/gaia/apps/webui
@@ -450,7 +451,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
       - name: Check the required checks passed on this commit
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -496,7 +497,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # After the approval, immediately before the first publish: an RC whose
       # newer sibling was tagged while it built must not overwrite `next`.
@@ -637,7 +638,7 @@ jobs:
     steps:
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       # pep440_version is the tag's version for a final, X.Y.ZrcN for an RC.
       - name: Install from PyPI (with retry for propagation delay)
@@ -839,7 +840,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - uses: actions/download-artifact@v8
         with:
@@ -1332,7 +1333,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - uses: actions/download-artifact@v8
         with:
@@ -1419,7 +1420,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - name: Check the published release's assets
         env:
@@ -1464,7 +1465,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - name: Find the dry run that verified this commit
         id: locate

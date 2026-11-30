@@ -49,12 +49,20 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
-from gaia.ui.event_narration import derive_narration
+from gaia.ui.event_narration import (
+    MEMORY_WRITE_TOOLS,
+    derive_narration,
+    is_private_memory_write,
+    sanitize_memory_args,
+    sanitize_memory_result,
+)
 from gaia.ui.sidecar.native_tools import (
+    NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
     as_flagship_call,
     native_prompt_summary,
     native_result_summary,
+    normalize_native_result,
 )
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, RelayProfile
 from gaia.ui.sse_handler import (
@@ -194,6 +202,13 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
     if _is_summary_view(data) and data["summary"]:
         # The sidecar already summarized it; re-summarizing names its keys.
         return data["summary"]
+    if (
+        tool == "index_documents"
+        and isinstance(data, dict)
+        and isinstance(data.get("summary"), str)
+        and data["summary"].strip()
+    ):
+        return data["summary"]
     if isinstance(data, dict) and data:
         return _summarize_tool_result(data)
     return f"Ran {_tool_label(tool, profile).lower()}"
@@ -265,6 +280,7 @@ def _dispatch_one(
     offers_always: bool = False,
     session_id: Optional[str] = None,
     approved_before: Optional[List[str]] = None,
+    on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> bool:
     """Emit one canonical event as a UI event. Returns True if terminal.
 
@@ -388,13 +404,16 @@ def _dispatch_one(
         handler._emit(status)
 
     elif etype == "draft":
-        handler._emit(
-            {
-                "type": "draft",
-                "tool": str(event.get("tool", "")),
-                "text": str(event.get("text", "")),
-            }
-        )
+        # gaiacpp drafts under its own tool name; the UI knows the flagship's.
+        shown_tool, _ = as_flagship_call(str(event.get("tool", "")), None)
+        draft = {
+            "type": "draft",
+            "tool": shown_tool,
+            "text": str(event.get("text", "")),
+        }
+        if event.get("target"):
+            draft["target"] = str(event["target"])
+        handler._emit(draft)
 
     elif etype == "token":
         delta = event.get("delta", "")
@@ -417,17 +436,36 @@ def _dispatch_one(
         label = _tool_label(tool, profile)
         # The turn summary and the heartbeat read this state, not the events.
         handler.record_tool_started(tool)
-        if isinstance(args, dict):
-            handler.record_tool_args(args)
+        args_dict = args if isinstance(args, dict) else {}
+        sensitive_memory = is_private_memory_write(tool, args_dict)
+        handler.relay_sensitive_memory = sensitive_memory
+        safe_args = (
+            sanitize_memory_args(tool, args_dict) if isinstance(args, dict) else args
+        )
+        if isinstance(safe_args, dict):
+            handler.record_tool_args(safe_args)
             if tool == "set_loop_state" and hasattr(handler, "loop_state_directive"):
                 # The tool sets this on the console in-process; relayed, here.
-                handler.loop_state_directive = _loop_state_directive(args)
-        # The call in plain words; a sidecar older than the field gets it derived here.
-        narration = str(
-            event.get("narration")
-            or NATIVE_TOOL_LABELS.get(tool)
-            or derive_narration(tool, args if isinstance(args, dict) else {})
-        )
+                handler.loop_state_directive = _loop_state_directive(safe_args)
+        # The call in plain words; memory writes also get privacy/UUID normalization
+        # and fact enrichment here when an older sidecar binary omits them.
+        raw_narration = str(event.get("narration") or "")
+        derived = derive_narration(tool, args_dict)
+        if tool in MEMORY_WRITE_TOOLS:
+            if sensitive_memory or not raw_narration:
+                narration = derived
+            elif ": " not in raw_narration and derived.startswith(f"{raw_narration}: "):
+                narration = derived
+            elif (
+                tool in ("forget", "update_memory")
+                and ": " in raw_narration
+                and derived == raw_narration.split(": ", 1)[0]
+            ):
+                narration = derived
+            else:
+                narration = raw_narration
+        else:
+            narration = str(raw_narration or NATIVE_TOOL_LABELS.get(tool) or derived)
         start: Dict[str, Any] = {
             "type": "tool_start",
             "tool": tool,
@@ -440,12 +478,12 @@ def _dispatch_one(
             {
                 "type": "tool_args",
                 "tool": tool,
-                "args": args,
-                "detail": _format_tool_args(tool, args) or label,
+                "args": safe_args,
+                "detail": _format_tool_args(tool, safe_args) or label,
                 "narration": narration,
             }
         )
-        if tool in profile.mutating_tools:
+        if tool in profile.mutating_tools or sent_tool in NATIVE_MUTATING_TOOLS:
             handler._emit(
                 {
                     "type": "status",
@@ -460,7 +498,11 @@ def _dispatch_one(
             tool = called[1]
         else:
             tool, _ = as_flagship_call(sent_tool, None)
-        data = event.get("data")
+        data = normalize_native_result(sent_tool, event.get("data"))
+        was_sensitive = getattr(handler, "relay_sensitive_memory", False)
+        handler.relay_sensitive_memory = False
+        if was_sensitive:
+            data = sanitize_memory_result(tool, data)
         success = _derive_success(data)
         handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
@@ -601,6 +643,16 @@ def _dispatch_one(
         )
         return True
 
+    elif etype == "followup_taken":
+        text = event.get("text")
+        if isinstance(text, str) and text and on_followup_taken is not None:
+            on_followup_taken(text)
+
+    elif etype == "followup_returned":
+        # Untaken messages are returned uniformly by close_relay_inbox() when
+        # the turn closes so normal end and Stop cancel behave identically.
+        pass
+
     else:
         handler._emit(
             {
@@ -734,6 +786,7 @@ def relay_query(
     surface: Optional[str] = None,
     turns: Optional[List[List[Dict[str, Any]]]] = None,
     reasoning: bool = False,
+    on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
 
@@ -965,6 +1018,7 @@ def relay_query(
                 offers_always,
                 session_id,
                 approved_before,
+                on_followup_taken=on_followup_taken,
             ):
                 terminated = True
                 break
