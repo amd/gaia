@@ -87,7 +87,6 @@ void SseParser::processData(const std::string& payload) {
         const auto& delta = choice["delta"];
 
         if (delta.contains("tool_calls") && delta["tool_calls"].is_array()) {
-            if (toolCallSeen_) toolCallSeen_();
             accumulateToolCalls(delta["tool_calls"]);
         }
 
@@ -178,6 +177,7 @@ void SseParser::accumulateToolCalls(const json& deltaToolCalls) {
         if (fn.contains("arguments") && fn["arguments"].is_string()) {
             tc.arguments += fn["arguments"].get<std::string>();
         }
+        if (toolCallProgress_) toolCallProgress_(tc);
     }
 }
 

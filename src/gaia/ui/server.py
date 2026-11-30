@@ -70,6 +70,7 @@ from .restart_recovery import (
 )
 from .routers import agent_programs as agent_programs_router_mod
 from .routers import agents as agents_router_mod
+from .routers import artifacts as artifacts_router_mod
 from .routers import automations as automations_router_mod
 from .routers import changes as changes_router_mod
 from .routers import chat as chat_router_mod
@@ -937,6 +938,7 @@ def create_app(
     app.include_router(sessions_router_mod.router)
     app.include_router(chat_router_mod.router)
     app.include_router(changes_router_mod.router)
+    app.include_router(artifacts_router_mod.router)
     app.include_router(environment_router_mod.router)
     app.include_router(documents_router_mod.router)
     app.include_router(files_router_mod.router)

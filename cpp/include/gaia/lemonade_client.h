@@ -277,8 +277,8 @@ public:
     /// Called with each piece of reasoning a streamed reply carries; empty stops that.
     void setReasoningCallback(StreamCallback cb) { reasoningCallback_ = std::move(cb); }
 
-    /// Called for each tool_calls fragment a streamed reply carries; empty stops that.
-    void setToolCallCallback(std::function<void()> cb) { toolCallCallback_ = std::move(cb); }
+    /// Called as a streamed reply grows a tool call, with the call written so far; empty stops that.
+    void setToolCallCallback(std::function<void(const ToolCall&)> cb) { toolCallCallback_ = std::move(cb); }
 
     /// Polled on every streamed chunk; returning true ends the stream early.
     void setAbortCheck(std::function<bool()> check) {
@@ -314,7 +314,7 @@ private:
     bool hasApiKey_ = false;
     std::function<bool()> abortCheck_;
     StreamCallback reasoningCallback_;
-    std::function<void()> toolCallCallback_;
+    std::function<void(const ToolCall&)> toolCallCallback_;
     HttpClient http_;
 };
 

@@ -26,6 +26,7 @@ Unit tests are built by default and run without an LLM server. They cover all tw
 | Agent loop | `test_agent.cpp` | State machine, multi-step planning, error recovery |
 | Agent (VLM) | `test_agent_vlm.cpp` | `processQuery` image overloads, history stripping |
 | Tool registry | `test_tool_registry.cpp` | Registration, lookup, execution, parameter schemas |
+| Tool drafts | `test_tool_draft.cpp` | Text read from a tool call still being written, how often it is reported, and the file it names |
 | Tool integration | `test_tool_integration.cpp` | End-to-end tool calling with mocked LLM |
 | JSON utilities | `test_json_utils.cpp` | Multi-strategy JSON extraction, fallback parsing |
 | JSON event handler | `test_json_event_handler.cpp` | Structured JSONL event emission (thought/goal/answer) |
