@@ -6,13 +6,12 @@ import { X } from 'lucide-react';
 import * as api from '../services/api';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { cloudProviderName } from '../stores/modelStore';
 import { contextReason, type ContextUnavailable } from '../utils/contextReason';
 import { log } from '../utils/logger';
 import type { ChatPerformance, ContextUsage, TurnPerformance } from '../types';
 import { ref } from '../i18n/registry';
-import { tEn, useT, type Translate } from '../i18n/useT';
-import { formatWindow } from './modelMeta';
+import { useT, type Translate } from '../i18n/useT';
+import { formatWindow, placement } from './modelMeta';
 import './ContextPanel.css';
 
 const exact = (n: number) => n.toLocaleString('en-US');
@@ -57,18 +56,6 @@ const hitRate = (cached: number | null, total: number | null) =>
 
 /** Below this, time to first token is mostly fixed cost, not reading speed. */
 const MIN_TOKENS_TO_RATE = 256;
-
-function placement(now: ChatPerformance['now'], t: Translate = tEn): string {
-    if (now.provider === 'unknown') return t('ctx.unknown');
-    if (now.provider === 'cloud') return t('ctx.cloud');
-    if (now.provider !== 'local') return t('ctx.cloudVia', { provider: cloudProviderName(now.provider) });
-    if (!now.device) return now.loaded === false ? t('ctx.notLoadedNow') : t('ctx.unknown');
-    const device = now.device.toUpperCase();
-    const backend = now.backend === 'npu' ? 'FLM' : now.backend;
-    return backend && backend !== now.device
-        ? `${device} · ${backend.charAt(0).toUpperCase()}${backend.slice(1)}`
-        : device;
-}
 
 function Row({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
     return (

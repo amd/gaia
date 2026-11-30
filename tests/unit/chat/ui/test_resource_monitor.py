@@ -19,6 +19,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from gaia.ui import resource_details as rd
 from gaia.ui import resource_monitor as rm
 from gaia.ui.routers import resources as resources_router
 
@@ -94,13 +95,23 @@ def test_payload_before_first_sample_is_not_ready():
 def test_payload_carries_latest_reading_and_history_oldest_first():
     out = rm.to_payload([sample(10.04, 5), sample(20.06, 6, used=8)], 1.0)
     assert out["ready"] is True
-    assert out["cpu"] == {"percent": 20.1, "ghz": 4.51, "history": [10.0, 20.1]}
+    assert out["cpu"] == {
+        "percent": 20.1,
+        "ghz": 4.51,
+        "history": [10.0, 20.1],
+        "cores": [],
+        "core_groups": [],
+    }
     assert out["memory"] == {
         "used_bytes": 8,
         "total_bytes": 16,
         "percent": 50.0,
         "history": [25.0, 50.0],
+        "swap_used_bytes": None,
+        "swap_total_bytes": None,
+        "pressure": None,
     }
+    assert (out["thermal"], out["gaia"], out["detail_errors"]) == (None, None, {})
     assert out["devices"] == [
         {
             "id": GPU,
@@ -108,6 +119,7 @@ def test_payload_carries_latest_reading_and_history_oldest_first():
             "kind": "gpu",
             "percent": 6.0,
             "memory_used_bytes": 2**30,
+            "memory_shared": False,
             "history": [5.0, 6.0],
         }
     ]
@@ -1059,3 +1071,724 @@ def test_windows_networks_lists_connected_hardware_adapters_only():
     # adapter is up here but not in psutil's view, and both are correct.
     assert all(name for name in names)
     assert all(sent >= 0 and recv >= 0 for *_, sent, recv in nets.values())
+
+
+# ── Disk rates ───────────────────────────────────────────────────────────────
+
+
+class _DiskCounters:
+    def __init__(self, *reads):
+        self._reads = list(reads)
+        self.now = 0.0
+
+    def read(self):
+        return self._reads.pop(0)
+
+    def clock(self):
+        return self.now
+
+
+def test_disk_rate_is_bytes_per_second_between_reads():
+    c = _DiskCounters((1000, 5000), (3000, 5000), (3000, 9000))
+    rates = rm.DiskRates(c.read, c.clock)
+    c.now = 2.0
+    first = rates.sample()
+    assert (first.read_bytes_per_s, first.write_bytes_per_s) == (1000.0, 0.0)
+    c.now = 2.5
+    second = rates.sample()
+    assert (second.read_bytes_per_s, second.write_bytes_per_s) == (0.0, 8000.0)
+
+
+def test_a_disk_counter_reset_does_not_go_negative():
+    c = _DiskCounters((9000, 9000), (100, 9500))
+    rates = rm.DiskRates(c.read, c.clock)
+    c.now = 1.0
+    s = rates.sample()
+    assert (s.read_bytes_per_s, s.write_bytes_per_s) == (0.0, 500.0)
+
+
+def _io(read, write):
+    return SimpleNamespace(read_bytes=read, write_bytes=write)
+
+
+def test_a_pc_with_no_disk_counters_says_so(monkeypatch):
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda perdisk=False: None)
+    with pytest.raises(rm.ResourceProbeError, match="no disk counters"):
+        rm.psutil_disk_bytes()
+
+
+def test_disk_bytes_add_up_every_disk(monkeypatch, tmp_path):
+    disks = {"disk0": _io(100, 10), "disk1": _io(5, 1)}
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda perdisk=False: disks)
+    assert rm.psutil_disk_bytes(tmp_path / "no-sysfs") == (105, 11)
+
+
+def test_linux_disk_bytes_leave_out_devices_layered_on_a_disk(monkeypatch, tmp_path):
+    # An encrypted install: the same read shows on nvme0n1 and again on dm-0.
+    disks = {"nvme0n1": _io(100, 10), "dm-0": _io(100, 10), "zram0": _io(50, 50)}
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda perdisk=False: disks)
+    for name in disks:
+        (tmp_path / name).mkdir()
+    (tmp_path / "nvme0n1" / "device").mkdir()
+    assert rm.psutil_disk_bytes(tmp_path) == (100, 10)
+
+
+def test_linux_with_only_virtual_block_devices_says_so(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        psutil, "disk_io_counters", lambda perdisk=False: {"loop0": _io(1, 1)}
+    )
+    (tmp_path / "loop0").mkdir()
+    with pytest.raises(rm.ResourceProbeError, match="no hardware disk"):
+        rm.psutil_disk_bytes(tmp_path)
+
+
+def test_posix_probe_reads_disk_activity(tmp_path):
+    s = rm.PosixProbe(drm_root=tmp_path).sample()
+    assert s.disk_error is None
+    assert s.disk.read_bytes_per_s >= 0 and s.disk.write_bytes_per_s >= 0
+
+
+def test_disk_that_cannot_be_read_says_why_and_cpu_still_shows(tmp_path, monkeypatch):
+    monkeypatch.setattr(psutil, "disk_io_counters", lambda perdisk=False: None)
+    probe = rm.PosixProbe(drm_root=tmp_path)
+    for _ in range(rm.OptionalPart.MAX_FAILURES):
+        s = probe.sample()
+    assert s.disk is None
+    assert "no disk counters" in s.disk_error
+    assert 0 <= s.cpu_percent <= 100
+    payload = rm.to_payload([s], 1.0)
+    assert payload["disk"] is None and "no disk counters" in payload["disk_error"]
+    resources_router.ResourceUsage(**payload)
+
+
+def test_payload_carries_disk_history_oldest_first():
+    def sample(read, write):
+        return rm.Sample(
+            cpu_percent=1.0,
+            cpu_ghz=None,
+            memory_used_bytes=1,
+            memory_total_bytes=2,
+            disk=rm.DiskSample(read, write) if read is not None else None,
+        )
+
+    payload = rm.to_payload([sample(None, None), sample(10.4, 0), sample(2048, 512)], 1)
+    assert payload["disk"] == {
+        "read_bytes_per_s": 2048,
+        "write_bytes_per_s": 512,
+        # A sample taken before the disk could be read counts as no activity.
+        "read_history": [0, 10, 2048],
+        "write_history": [0, 0, 512],
+    }
+    assert resources_router.ResourceUsage(**payload).disk.read_history == [0, 10, 2048]
+
+
+# ── macOS GPUs ───────────────────────────────────────────────────────────────
+
+APPLE_STATS = {
+    "Device Utilization %": 37,
+    "Renderer Utilization %": 30,
+    "In use system memory": 25 * 2**30,
+    "Alloc system memory": 34 * 2**30,
+}
+
+
+def test_a_mac_gpu_is_its_device_utilization_and_memory_in_use():
+    [gpu] = rm.mac_gpu_samples([("gpu_1ce", "Apple M5 Pro", APPLE_STATS)])
+    assert (gpu.key, gpu.name, gpu.kind) == ("gpu_1ce", "Apple M5 Pro", "gpu")
+    assert (gpu.percent, gpu.memory_used_bytes) == (37.0, 25 * 2**30)
+
+
+def test_a_mac_gpu_named_in_c_string_data_is_decoded():
+    stats = {"Device Utilization %": 5, "In use system memory": 2**30}
+    [gpu] = rm.mac_gpu_samples([("gpu_2", b"Intel Iris Plus Graphics\x00", stats)])
+    assert gpu.name == "Intel Iris Plus Graphics"
+    # Off Apple silicon that figure is system memory, not the card's, so none is shown.
+    assert gpu.memory_used_bytes is None
+
+
+def test_an_apple_gpu_with_no_memory_figure_shows_none_not_zero():
+    [gpu] = rm.mac_gpu_samples([("a", "Apple M1", {"Device Utilization %": 5})])
+    assert gpu.memory_used_bytes is None
+
+
+def test_a_mac_gpu_without_a_load_figure_does_not_hide_the_one_with_it():
+    entries = [
+        ("igpu", "Intel UHD Graphics 630", {"Device Utilization %": 12}),
+        ("dgpu", "AMD Radeon Pro 5500M", {}),  # powered down
+    ]
+    assert [d.name for d in rm.mac_gpu_samples(entries)] == ["Intel UHD Graphics 630"]
+
+
+def test_a_mac_gpu_load_stays_between_0_and_100():
+    over = rm.mac_gpu_samples([("a", "GPU", {"Device Utilization %": 140})])
+    assert over[0].percent == 100.0
+
+
+def test_a_mac_with_no_gpu_in_the_registry_says_so():
+    with pytest.raises(rm.ResourceProbeError, match="lists no GPU"):
+        rm.mac_gpu_samples([])
+
+
+@pytest.mark.parametrize(
+    "stats",
+    [None, {}, {"Device Utilization %": "busy"}, {"Device Utilization %": True}],
+)
+def test_a_mac_gpu_driver_without_a_load_figure_says_which(stats):
+    with pytest.raises(rm.ResourceProbeError, match="Apple M5 Pro.*Device Utilization"):
+        rm.mac_gpu_samples([("gpu_1", "Apple M5 Pro", stats)])
+
+
+class _FakeGpus:
+    def __init__(self, entries):
+        self.entries = entries
+        self.closed = False
+
+    def sample(self):
+        return rm.mac_gpu_samples(self.entries)
+
+    def close(self):
+        self.closed = True
+
+
+def test_posix_probe_reads_the_gpus_it_is_given(tmp_path):
+    gpus = _FakeGpus([("gpu_1", "Apple M5 Pro", APPLE_STATS)])
+    probe = rm.PosixProbe(drm_root=tmp_path, gpus=lambda: gpus)
+    s = probe.sample()
+    assert [(d.name, d.percent) for d in s.devices] == [("Apple M5 Pro", 37.0)]
+    assert s.devices_error is None
+    probe.close()
+    assert gpus.closed
+
+
+def test_a_mac_gpu_that_cannot_be_read_says_why_and_cpu_still_shows(tmp_path):
+    gpus = _FakeGpus([("gpu_1", "Apple M5 Pro", {})])
+    probe = rm.PosixProbe(drm_root=tmp_path, gpus=lambda: gpus)
+    for _ in range(rm.OptionalPart.MAX_FAILURES):
+        s = probe.sample()
+    assert s.devices == []
+    assert "Apple M5 Pro" in s.devices_error
+    assert 0 <= s.cpu_percent <= 100
+
+
+def test_registry_data_in_an_unknown_shape_costs_only_the_gpu_tile(tmp_path):
+    class _Garbled(_FakeGpus):
+        def sample(self):
+            raise ValueError("Invalid file")  # as plistlib raises
+
+    probe = rm.PosixProbe(drm_root=tmp_path, gpus=lambda: _Garbled([]))
+    for _ in range(rm.OptionalPart.MAX_FAILURES):
+        s = probe.sample()
+    assert "Invalid file" in s.devices_error
+    assert s.memory_total_bytes > 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS I/O Registry")
+def test_this_macs_gpu_answers_the_registry():
+    gpus = rm.MacGpus()
+    devices = gpus.sample()
+    assert devices, "every Mac has a GPU"
+    for d in devices:
+        assert d.kind == "gpu" and d.name
+        assert 0 <= d.percent <= 100
+        assert d.memory_used_bytes is None or d.memory_used_bytes >= 0
+    # The registry id keys the history, so it must not change between reads.
+    assert [d.key for d in gpus.sample()] == [d.key for d in devices]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS I/O Registry")
+def test_the_default_probe_on_a_mac_shows_its_gpu():
+    probe = rm.default_probe()
+    try:
+        s = probe.sample()
+    finally:
+        probe.close()
+    assert s.devices_error is None
+    assert [d.kind for d in s.devices] == ["gpu"] * len(s.devices) and s.devices
+
+
+# ── Linux GPUs GAIA cannot read ──────────────────────────────────────────────
+
+
+def test_a_linux_gpu_that_publishes_no_usage_is_named_not_hidden(tmp_path, caplog):
+    (tmp_path / "card0" / "device").mkdir(parents=True)  # an Intel or NVIDIA card
+    (tmp_path / "card0-HDMI-A-1").mkdir()
+    with caplog.at_level(logging.INFO, logger=rm.logger.name):
+        probe = rm.PosixProbe(drm_root=tmp_path)
+        s = probe.sample()  # said at once: waiting won't make the driver publish it
+    assert s.devices == []
+    assert "card0" in s.devices_error and "AMD" in s.devices_error
+    assert "HDMI" not in s.devices_error
+    # An expected state on such a PC: one plain line, no error and no traceback.
+    said = [r for r in caplog.records if "GPU" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.INFO] and said[0].exc_info is None
+
+
+def test_a_pc_with_no_graphics_card_shows_no_gpu_tile_and_no_error(tmp_path):
+    probe = rm.PosixProbe(drm_root=tmp_path)
+    for _ in range(rm.OptionalPart.MAX_FAILURES + 1):
+        s = probe.sample()
+    assert s.devices == [] and s.devices_error is None
+
+
+# ── The detail view: cores, memory pressure, thermal state ───────────────────
+
+
+def test_apple_core_kinds_are_listed_slowest_first_as_macos_numbers_them():
+    ints = {
+        "hw.nperflevels": 2,
+        "hw.perflevel0.logicalcpu": 6,
+        "hw.perflevel1.logicalcpu": 12,
+    }
+    names = {"hw.perflevel0.name": "Super", "hw.perflevel1.name": "Performance"}
+    groups = rd.mac_core_groups(ints.__getitem__, names.__getitem__)
+    assert [(g.name, g.count) for g in groups] == [("Performance", 12), ("Super", 6)]
+
+
+def test_a_mac_with_one_kind_of_core_lists_no_kinds():
+    assert rd.mac_core_groups(lambda name: 1, lambda name: "Performance") == []
+
+
+def test_an_intel_mac_with_no_performance_levels_lists_no_kinds():
+    def missing(name):
+        raise FileNotFoundError(2, f"sysctl {name}")
+
+    assert rd.mac_core_groups(missing, missing) == []
+
+
+@pytest.mark.parametrize(
+    "level, word", [(1, "normal"), (2, "warning"), (4, "critical")]
+)
+def test_memory_pressure_is_worded_as_macos_levels_it(level, word):
+    assert rd.mac_memory_pressure(lambda name: level) == word
+
+
+def test_an_unknown_memory_pressure_level_is_an_error_not_a_guess():
+    with pytest.raises(ValueError, match="unknown memory pressure level \\(3\\)"):
+        rd.mac_memory_pressure(lambda name: 3)
+
+
+def test_thermal_states_are_named_and_an_unknown_one_is_an_error():
+    assert [rd.thermal_name(i) for i in range(4)] == [
+        "nominal",
+        "fair",
+        "serious",
+        "critical",
+    ]
+    with pytest.raises(ValueError, match="unknown thermal state"):
+        rd.thermal_name(7)
+
+
+def test_windows_core_loads_are_ordered_by_core_and_leave_out_totals():
+    loads = rm.core_loads(
+        [
+            ("0,10", 30.0),
+            ("0,2", 120.0),
+            ("0,_Total", 50.0),
+            ("_Total", 50.0),
+            ("0,0", 5),
+        ]
+    )
+    assert loads == [5.0, 100.0, 30.0]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS sysctl")
+def test_this_macs_details_can_be_read():
+    assert rd.mac_memory_pressure() in ("normal", "warning", "critical")
+    assert rd.MacThermal().state() in ("nominal", "fair", "serious", "critical")
+    groups = rd.core_groups()
+    if groups:  # Apple silicon
+        assert sum(g.count for g in groups) == psutil.cpu_count()
+        assert all(g.name for g in groups)
+
+
+class _Cores:
+    def __init__(self, loads):
+        self.loads = loads
+
+    def sample(self):
+        return self.loads
+
+    def close(self):
+        pass
+
+
+def _blank():
+    return rm.Sample(
+        cpu_percent=1.0, cpu_ghz=None, memory_used_bytes=1, memory_total_bytes=2
+    )
+
+
+def test_details_fill_in_cores_swap_and_gaias_processes():
+    details = rm.HostDetails(
+        lambda: _Cores([10.0, 20.0]), lambda: "http://x:1", mac=False
+    )
+    s = details.fill(_blank())
+    assert s.cpu_cores == [10.0, 20.0]
+    assert s.swap_total_bytes is not None and s.swap_used_bytes <= s.swap_total_bytes
+    assert [g.role for g in s.gaia][:1] == ["backend"]
+    # Not a Mac: no pressure or thermal state, and that is not an error.
+    assert (s.memory_pressure, s.thermal, s.core_groups) == (None, None, [])
+    assert s.detail_errors == {}
+
+
+def test_a_detail_that_cannot_be_read_says_why_and_the_rest_still_show():
+    def broken():
+        raise OSError("PdhAddEnglishCounter failed")
+
+    details = rm.HostDetails(broken, lambda: "http://x:1", mac=False)
+    for _ in range(rm.OptionalPart.MAX_FAILURES):
+        s = details.fill(_blank())
+    assert s.cpu_cores == []
+    assert "PdhAddEnglishCounter" in s.detail_errors["cores"]
+    assert s.gaia and s.swap_total_bytes is not None
+    payload = rm.to_payload([s], 1.0)
+    assert payload["cpu"]["cores"] == [] and "cores" in payload["detail_errors"]
+    resources_router.ResourceUsage(**payload)
+
+
+def test_core_kinds_that_do_not_match_the_cores_read_are_left_out():
+    details = rm.HostDetails(lambda: _Cores([1.0] * 4), lambda: "http://x:1", mac=False)
+    details._groups = [rd.CoreGroup("Efficiency", 4), rd.CoreGroup("Performance", 4)]
+    assert details.fill(_blank()).core_groups == []
+    details._groups = [rd.CoreGroup("Efficiency", 2), rd.CoreGroup("Performance", 2)]
+    assert [g.count for g in details.fill(_blank()).core_groups] == [2, 2]
+
+
+# ── GAIA's own processes ─────────────────────────────────────────────────────
+
+
+class _Proc:
+    """A stand-in for psutil.Process in a made-up process tree."""
+
+    def __init__(self, pid, name, cpu=0.0, rss=0, cmdline=(), listens=(), parent=None):
+        self.pid, self._name, self.cpu, self.rss = pid, name, cpu, rss
+        self._cmdline, self._listens, self._parent = list(cmdline), listens, parent
+        self._children = []
+        self.gone = False
+        self.denied = False
+        if parent is not None:
+            parent._children.append(self)
+
+    def _check(self):
+        if self.gone:
+            raise psutil.NoSuchProcess(self.pid)
+        if self.denied:
+            raise psutil.AccessDenied(self.pid)
+
+    def is_running(self):
+        return not self.gone
+
+    def name(self):
+        self._check()
+        return self._name
+
+    def cmdline(self):
+        return self._cmdline
+
+    def parent(self):
+        return self._parent
+
+    def parents(self):
+        out, p = [], self._parent
+        while p is not None:
+            out.append(p)
+            p = p._parent
+        return out
+
+    def children(self, recursive=False):
+        out = []
+        for c in self._children:
+            out.append(c)
+            out.extend(c.children(recursive=True))
+        return out
+
+    def cpu_percent(self, _interval):
+        self._check()
+        return self.cpu
+
+    def memory_info(self):
+        self._check()
+        return SimpleNamespace(rss=self.rss)
+
+    def net_connections(self, kind="tcp"):
+        return [
+            SimpleNamespace(status=psutil.CONN_LISTEN, laddr=SimpleNamespace(port=p))
+            for p in self._listens
+        ]
+
+
+def _gaia_tree():
+    app = _Proc(1, "gaia-desktop", cpu=8.0, rss=100)
+    _Proc(2, "GAIA Helper (Renderer)", cpu=16.0, rss=200, parent=app)
+    backend = _Proc(3, "gaia", cpu=40.0, rss=300, parent=app)
+    daemon = _Proc(
+        4,
+        "gaia",
+        cpu=0.0,
+        rss=50,
+        cmdline=["gaia", "-m", "gaia.daemon"],
+    )  # started detached, so it is nobody's child
+    backend.daemon = daemon
+    _Proc(5, "gaia-agent", cpu=80.0, rss=400, parent=daemon)
+    _Proc(6, "node", cpu=4.0, rss=60, cmdline=["node", "mcp-server.js"], parent=backend)
+    server = _Proc(7, "lemond", cpu=2.0, rss=70, listens=(13305,))
+    _Proc(8, "llama-server", cpu=400.0, rss=24_000, parent=server)
+    other = _Proc(9, "lemond", cpu=99.0, rss=999, listens=(9000,))  # another install
+    return app, backend, [app, server, other]
+
+
+def _groups(procs):
+    return {
+        g.role: (g.count, g.cpu_percent, g.memory_bytes, g.names)
+        for g in procs.sample()
+    }
+
+
+def _gaia(backend, app=None, url="http://localhost:13305/api/v1", daemon=None, **kw):
+    return rd.GaiaProcesses(
+        lambda: url,
+        backend,
+        cpu_count=8,
+        app=lambda: app,
+        daemon=lambda: daemon,
+        **kw,
+    )
+
+
+def test_gaias_processes_are_grouped_by_what_they_do(monkeypatch):
+    app, backend, everything = _gaia_tree()
+    monkeypatch.setattr(psutil, "process_iter", lambda: everything)
+    assert _groups(_gaia(backend, app, daemon=backend.daemon)) == {
+        "app": (2, 3.0, 300, ["gaia-desktop", "GAIA Helper (Renderer)"]),
+        # CPU is a share of all 8 cores, as the CPU tile counts it.
+        "backend": (2, 5.0, 350, ["gaia"]),
+        "agent": (1, 10.0, 400, ["gaia-agent"]),
+        "tools": (1, 0.5, 60, ["node"]),
+        "model_server": (1, 0.25, 70, ["lemond"]),
+        "model_runtime": (1, 50.0, 24_000, ["llama-server"]),
+    }
+
+
+def test_the_daemon_is_found_from_its_record_not_from_its_parent(monkeypatch):
+    from gaia.daemon import instance
+
+    daemon = _Proc(4, "gaia", cmdline=["gaia", "-m", "gaia.daemon"])
+    reused = _Proc(5, "Safari")  # a stale record whose pid went to another program
+    monkeypatch.setattr(psutil, "Process", {4: daemon, 5: reused}.get)
+    record = SimpleNamespace(pid=4)
+    monkeypatch.setattr(instance, "read_instance", lambda: record)
+    assert rd.daemon_process() is daemon
+    record.pid = 5
+    assert rd.daemon_process() is None
+    monkeypatch.setattr(instance, "read_instance", lambda: None)
+    assert rd.daemon_process() is None
+
+
+def test_a_backend_no_app_started_counts_no_desktop_app(monkeypatch):
+    # Run from a terminal: the parent is a shell, whatever it is called.
+    shell = _Proc(1, "gaia-dev-shell", cpu=8.0, rss=100)
+    backend = _Proc(3, "gaia", cpu=8.0, rss=300, parent=shell)
+    monkeypatch.setattr(psutil, "process_iter", lambda: [])
+    assert list(_groups(_gaia(backend))) == ["backend"]
+
+
+def test_an_agent_the_desktop_app_started_counts_as_the_agent(monkeypatch):
+    app = _Proc(1, "gaia-desktop", cpu=8.0, rss=100)
+    backend = _Proc(3, "gaia", cpu=8.0, rss=300, parent=app)
+    _Proc(5, "gaia-agent", cpu=8.0, rss=400, parent=app)
+    monkeypatch.setattr(psutil, "process_iter", lambda: [])
+    assert {r: v[0] for r, v in _groups(_gaia(backend, app)).items()} == {
+        "app": 1,
+        "backend": 1,
+        "agent": 1,
+    }
+
+
+def test_the_desktop_app_is_the_process_that_names_itself(monkeypatch):
+    assert rd.app_process({}) is None
+    assert rd.app_process({"GAIA_APP_PID": "not-a-pid"}) is None
+    assert rd.app_process({"GAIA_APP_PID": str(os.getpid())}).pid == os.getpid()
+
+    def gone(pid):
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(psutil, "Process", gone)
+    assert rd.app_process({"GAIA_APP_PID": "4242"}) is None
+
+
+def test_a_model_server_on_another_pc_or_port_is_not_counted(monkeypatch):
+    app, backend, everything = _gaia_tree()
+    monkeypatch.setattr(psutil, "process_iter", lambda: everything)
+    remote = _gaia(backend, app, url="https://models.example.com/api/v1")
+    assert "model_server" not in _groups(remote)
+    elsewhere = _gaia(backend, app, url="http://127.0.0.1:4000/api/v1")
+    assert "model_runtime" not in _groups(elsewhere)
+
+
+def test_gaias_own_model_server_under_the_backend_counts_as_the_server(monkeypatch):
+    backend = _Proc(3, "gaia", cpu=8.0, rss=300)
+    server = _Proc(7, "lemond", cpu=8.0, rss=70, listens=(13305,), parent=backend)
+    _Proc(8, "llama-server", cpu=80.0, rss=9_000, parent=server)
+    monkeypatch.setattr(psutil, "process_iter", lambda: [backend, server])
+    assert {r: v[0] for r, v in _groups(_gaia(backend)).items()} == {
+        "backend": 1,
+        "model_server": 1,
+        "model_runtime": 1,
+    }
+
+
+def test_a_model_server_that_exits_while_being_looked_up_costs_nothing_else(
+    monkeypatch,
+):
+    backend = _Proc(3, "gaia", cpu=8.0, rss=300)
+    server = _Proc(7, "lemond", cpu=8.0, rss=70, listens=(13305,))
+    monkeypatch.setattr(rd, "find_model_server", lambda port: server)
+    server.cpu_percent = lambda _i: (_ for _ in ()).throw(psutil.NoSuchProcess(7))
+    assert list(_groups(_gaia(backend))) == ["backend"]
+
+
+def test_a_process_that_exits_drops_out_and_a_new_one_is_first_read_a_sample_later(
+    monkeypatch,
+):
+    app, backend, everything = _gaia_tree()
+    monkeypatch.setattr(psutil, "process_iter", lambda: everything)
+    now = [0.0]
+    daemon = backend.daemon
+    procs = _gaia(backend, app, daemon=daemon, clock=lambda: now[0])
+    [agent] = daemon.children()
+    agent.gone = True
+    assert "agent" not in _groups(procs)
+    _Proc(10, "gaia-agent", cpu=8.0, rss=1, parent=daemon)
+    assert "agent" not in _groups(procs)  # not looked up again yet
+    now[0] = rd.MEMBERS_REFRESH_S
+    # Found at the end of this sample and read on the next: a reading taken the
+    # moment a process is found measures no time at all.
+    assert "agent" not in _groups(procs)
+    assert _groups(procs)["agent"] == (1, 1.0, 1, ["gaia-agent"])
+
+
+def test_a_process_gaia_may_not_measure_is_counted_as_unreadable_not_as_zero(
+    monkeypatch,
+):
+    app, backend, everything = _gaia_tree()
+    monkeypatch.setattr(psutil, "process_iter", lambda: everything)
+    now = [0.0]
+    procs = _gaia(backend, app, clock=lambda: now[0])
+    helper = app.children()[0]
+    helper.denied = True
+    assert _groups(procs)["app"] == (1, 1.0, 100, ["gaia-desktop"])
+    assert procs.unreadable == 1
+    # Not asked again every few seconds, so the total doesn't flicker.
+    now[0] = rd.MEMBERS_REFRESH_S
+    _groups(procs)
+    helper.denied = False
+    assert _groups(procs)["app"][0] == 1 and procs.unreadable == 1
+    helper.gone = True
+    now[0] = 2 * rd.MEMBERS_REFRESH_S
+    _groups(procs)
+    assert procs.unreadable == 0
+
+
+def test_one_process_cannot_read_busier_than_a_whole_cpu():
+    backend = _Proc(3, "gaia", cpu=6400.0, rss=1)  # a first tick on a coarse clock
+    assert _groups(_gaia(backend, url="https://elsewhere/v1"))["backend"][1] == 100.0
+
+
+def test_local_port_is_none_for_a_server_somewhere_else():
+    assert rd.local_port("http://localhost:13305/api/v1") == 13305
+    assert rd.local_port("http://127.0.0.1/api/v1") == 80
+    assert rd.local_port("https://lemonade.example.com:8443/v1") is None
+
+
+def test_this_backends_own_process_is_measured():
+    procs = rd.GaiaProcesses(lambda: "http://localhost:1/api/v1", daemon=lambda: None)
+    [backend] = [g for g in procs.sample() if g.role == "backend"]
+    assert backend.count >= 1 and backend.memory_bytes > 0
+
+
+def test_payload_carries_gaias_processes_and_their_history():
+    def with_gaia(cpu, mem):
+        s = _blank()
+        s.gaia = [
+            rd.ProcessGroup("backend", ["gaia"], 1, cpu, mem),
+            rd.ProcessGroup("model_runtime", ["llama-server"], 1, 50.0, 1000),
+        ]
+        s.cpu_cores = [5.04, 80.0]
+        s.core_groups = [rd.CoreGroup("Efficiency", 1), rd.CoreGroup("Performance", 1)]
+        s.swap_used_bytes, s.swap_total_bytes = 3, 9
+        s.memory_pressure, s.thermal = "warning", "fair"
+        return s
+
+    payload = rm.to_payload([_blank(), with_gaia(1.0, 10), with_gaia(2.26, 20)], 1.0)
+    assert payload["gaia"]["cpu_percent"] == 52.3
+    assert payload["gaia"]["memory_bytes"] == 1020
+    # The sample taken before GAIA's processes were read is a gap, not a 0.
+    assert payload["gaia"]["cpu_history"] == [51.0, 52.3]
+    assert payload["gaia"]["unreadable"] == 0
+    assert [g["role"] for g in payload["gaia"]["groups"]] == [
+        "backend",
+        "model_runtime",
+    ]
+    assert payload["cpu"]["cores"] == [5.0, 80.0]
+    assert payload["cpu"]["core_groups"] == [
+        {"name": "Efficiency", "count": 1},
+        {"name": "Performance", "count": 1},
+    ]
+    assert payload["memory"]["pressure"] == "warning" and payload["thermal"] == "fair"
+    model = resources_router.ResourceUsage(**payload)
+    assert model.gaia.groups[1].names == ["llama-server"]
+    assert (model.memory.swap_used_bytes, model.memory.swap_total_bytes) == (3, 9)
+
+
+def test_one_missed_read_of_gaias_processes_keeps_the_reading_before_it():
+    read, missed = _blank(), _blank()
+    read.gaia = [rd.ProcessGroup("backend", ["gaia"], 1, 4.0, 10)]
+    payload = rm.to_payload([read, missed], 1.0)
+    assert payload["gaia"]["cpu_percent"] == 4.0
+    assert payload["gaia"]["cpu_history"] == [4.0]
+
+
+def test_gaias_processes_that_keep_failing_are_reported_not_shown_stale():
+    read, failed = _blank(), _blank()
+    read.gaia = [rd.ProcessGroup("backend", ["gaia"], 1, 4.0, 10)]
+    failed.detail_errors = {"gaia": "access denied"}
+    payload = rm.to_payload([read, failed], 1.0)
+    assert payload["gaia"] is None and payload["detail_errors"] == {
+        "gaia": "access denied"
+    }
+
+
+def test_a_gaia_process_read_that_breaks_costs_only_its_tile():
+    class _Broken:
+        unreadable = 0
+
+        def sample(self):
+            raise psutil.AccessDenied(1)
+
+    details = rm.HostDetails(lambda: _Cores([1.0]), lambda: "http://x:1", mac=False)
+    details._parts["gaia"] = rm.OptionalPart("GAIA process", _Broken)
+    for _ in range(rm.OptionalPart.MAX_FAILURES):
+        s = details.fill(_blank())
+    assert s.gaia == [] and "gaia" in s.detail_errors
+    assert s.cpu_cores == [1.0]
+
+
+def test_core_kinds_are_read_again_until_they_can_be(monkeypatch):
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("sysctl busy")
+        return [rd.CoreGroup("Performance", 1), rd.CoreGroup("Super", 1)]
+
+    monkeypatch.setattr(rd, "core_groups", flaky)
+    monkeypatch.setattr(rd, "mac_memory_pressure", lambda: "normal")
+    monkeypatch.setattr(rd, "MacThermal", lambda: SimpleNamespace(state=lambda: "fair"))
+    details = rm.HostDetails(lambda: _Cores([1.0, 2.0]), lambda: "http://x:1", mac=True)
+    assert details.fill(_blank()).core_groups == []
+    s = details.fill(_blank())
+    assert [g.name for g in s.core_groups] == ["Performance", "Super"]
+    assert (s.memory_pressure, s.thermal) == ("normal", "fair")
+    details.fill(_blank())
+    assert len(calls) == 2  # read once it worked, not every second

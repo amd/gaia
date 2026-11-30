@@ -587,36 +587,55 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="GET /api/system/resources">
-    This PC's CPU, memory, GPU, NPU and network use for the chat's resource strip, with about a minute of history (oldest first, one sample per `interval_ms`). Needs the `X-Gaia-UI: 1` header. Sampling starts on the first request and stops on its own about 15 seconds after the last one. `ready` is `false` until the first sample is in. `503` when CPU or memory can't be read, with the reason in `detail`; a GPU or network failure alone is reported in `devices_error` or `networks_error` instead. On Linux an AMD NPU is read through its `amdxdna` driver, which reports usage on Linux 7.1 and later with the AMD PMF driver loaded; an NPU that can't be read is reported in `npus_error`.
+    This PC's CPU, memory, GPU, NPU, disk and network use for the chat's resource strip, with about a minute of history (oldest first, one sample per `interval_ms`). Needs the `X-Gaia-UI: 1` header. Sampling starts on the first request and stops on its own about 15 seconds after the last one. `ready` is `false` until the first sample is in. `503` when CPU or memory can't be read, with the reason in `detail`; a GPU, disk or network failure alone is reported in `devices_error`, `disk_error` or `networks_error` instead. On Linux an AMD NPU is read through its `amdxdna` driver, which reports usage on Linux 7.1 and later with the AMD PMF driver loaded; an NPU that can't be read is reported in `npus_error`.
 
-    On Windows the figures come from the counters Task Manager reads: CPU is `% Processor Utility`, a GPU or NPU (a compute-only adapter) is its busiest engine, and `networks` lists the connected hardware adapters (no Hyper-V, WSL or VPN interfaces). On Linux, AMD GPUs are read from sysfs and networks are interfaces with a `device` link; macOS reports CPU, memory and its `en` interfaces.
+    On Windows the figures come from the counters Task Manager reads: CPU is `% Processor Utility`, a GPU or NPU (a compute-only adapter) is its busiest engine, and `networks` lists the connected hardware adapters (no Hyper-V, WSL or VPN interfaces). On Linux, AMD GPUs are read from sysfs (a PC whose only GPUs are another maker's gets a `devices_error` saying so) and networks are interfaces with a `device` link. On macOS each GPU is read from its `IOAccelerator` entry in the I/O Registry (`Device Utilization %` and `In use system memory`, which on Apple silicon is part of system memory), and networks are the `en` interfaces. Disk rates come from the OS's running byte counters, every physical disk added together (on Linux, device-mapper, RAID, loop and zram devices are left out so traffic isn't counted twice). The strip's model tiles come from `GET /api/chat/performance/{session_id}` and `GET /api/chat/context/{session_id}`, not from this endpoint.
 
     **Response:**
     ```json
     {
       "interval_ms": 1000,
       "ready": true,
-      "cpu": { "percent": 20.4, "ghz": 4.7, "history": [18.2, 20.4] },
-      "memory": { "used_bytes": 48318382080, "total_bytes": 68289282048, "percent": 70.8, "history": [70.5, 70.8] },
+      "cpu": { "percent": 20.4, "ghz": 4.7, "history": [18.2, 20.4], "cores": [34.0, 22.1, 9.0, 41.3], "core_groups": [] },
+      "memory": { "used_bytes": 48318382080, "total_bytes": 68289282048, "percent": 70.8, "history": [70.5, 70.8], "swap_used_bytes": 644245094, "swap_total_bytes": 2147483648, "pressure": null },
+      "thermal": null,
+      "gaia": {
+        "cpu_percent": 12.4, "memory_bytes": 28132035788, "cpu_history": [11.0, 12.4], "unreadable": 0,
+        "groups": [
+          { "role": "backend", "names": ["gaia"], "count": 2, "cpu_percent": 0.4, "memory_bytes": 429496729 },
+          { "role": "model_runtime", "names": ["llama-server"], "count": 1, "cpu_percent": 12.0, "memory_bytes": 26843545600 }
+        ]
+      },
+      "detail_errors": {},
       "devices": [
         { "id": "0x00000000_0x0000d938", "name": "AMD Radeon(TM) 8060S Graphics", "kind": "gpu", "percent": 14.0, "memory_used_bytes": 32212254720, "history": [12.0, 14.0] },
         { "id": "0x00000000_0x0000f994", "name": "NPU Compute Accelerator Device", "kind": "npu", "percent": 0.0, "memory_used_bytes": 12261240832, "history": [0.0, 0.0] }
       ],
       "networks": [
         { "id": "net_0006008007000000", "name": "Ethernet 3", "description": "Realtek Gaming 2.5GbE Family Controller", "kind": "ethernet", "send_bps": 52008, "recv_bps": 47055, "send_history": [68447, 52008], "recv_history": [60059, 47055] }
-      ]
+      ],
+      "disk": { "read_bytes_per_s": 1468006, "write_bytes_per_s": 209715, "read_history": [524288, 1468006], "write_history": [0, 209715] }
     }
     ```
 
     | Field | Description |
     |-------|-------------|
     | `cpu.ghz` | Current clock speed, or `null` when the OS doesn't report it |
+    | `cpu.cores` | Percent per logical core, in the OS's order. On Windows from `% Processor Utility`, elsewhere from psutil |
+    | `cpu.core_groups` | Apple silicon's core kinds as `{name, count}` in the order of `cores`, slowest kind first; empty where every core is alike or the OS doesn't say |
     | `memory.used_bytes` | Total less available, as Task Manager's "In use" |
+    | `memory.swap_used_bytes`, `swap_total_bytes` | Swap or page file in use and its size; a total of `0` means the PC has none |
+    | `memory.pressure` | macOS's memory pressure: `normal`, `warning` or `critical`; `null` on Windows and Linux |
+    | `thermal` | macOS's thermal state: `nominal`, `fair`, `serious` or `critical`; `null` on Windows and Linux |
+    | `gaia` | GAIA's own processes: this backend and what it started, the desktop app named in `GAIA_APP_PID` with what that started, and the Lemonade server listening where GAIA expects it with the model runtimes under it. `cpu_percent` is a share of the whole CPU. `memory_bytes` is resident memory, so a model held in a GPU's or NPU's own memory may not be in it. `cpu_history` has one point per sample that could be read. `unreadable` counts processes this account may not measure, left out of the totals. `groups[].role` is `app`, `backend`, `agent`, `tools`, `model_server` or `model_runtime`. A model server on another PC, and a daemon started before this backend, are not counted |
+    | `detail_errors` | Why one of `cores`, `core_groups`, `swap`, `pressure`, `thermal` or `gaia` can't be read, by that name; the reading is then empty or `null` |
+    | `devices[].memory_shared` | `true` when the memory in use is part of system memory, as on Apple silicon |
     | `devices[].kind` | `gpu` or `npu` |
     | `devices[].memory_used_bytes` | Dedicated plus shared memory the device holds, or `null` when not reported |
     | `networks[].kind` | `ethernet`, `wifi`, or `network` when the OS doesn't say which |
     | `networks[].send_bps`, `recv_bps` | Bits per second over the last interval; the histories are the same per sample |
-    | `devices_error`, `networks_error` | Why GPUs and NPUs, or network adapters, can't be read while CPU and memory still can (for example, no GPU counters in a VM); `null` otherwise. That list is then empty |
+    | `disk.read_bytes_per_s`, `write_bytes_per_s` | Bytes per second read and written over the last interval, every physical disk together; the histories are the same per sample. `disk` is `null` when it can't be read |
+    | `devices_error`, `networks_error`, `disk_error` | Why GPUs and NPUs, network adapters, or disk activity can't be read while CPU and memory still can (for example, no GPU counters in a VM); `null` otherwise. That list is then empty |
   </Accordion>
 
   <Accordion title="PUT /api/system/model-server/backend">

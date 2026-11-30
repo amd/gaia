@@ -127,8 +127,27 @@ const noisy = (base: number, jitter: number, seed: number) => {
 export const RESOURCES = {
     interval_ms: 1000,
     ready: true,
-    cpu: { percent: 20.4, ghz: 4.7, history: noisy(16, 9, 7) },
-    memory: { used_bytes: 45 * GIB, total_bytes: 63.6 * GIB, percent: 70.8, history: noisy(70.6, 0.4, 3) },
+    cpu: {
+        percent: 20.4, ghz: 4.7, history: noisy(16, 9, 7),
+        cores: [34, 22, 9, 41, 12, 6, 3, 18, 27, 5, 2, 14, 61, 48, 8, 33, 2, 1],
+        core_groups: [{ name: 'Performance', count: 12 }, { name: 'Super', count: 6 }],
+    },
+    memory: {
+        used_bytes: 45 * GIB, total_bytes: 63.6 * GIB, percent: 70.8, history: noisy(70.6, 0.4, 3),
+        swap_used_bytes: 0.6 * GIB, swap_total_bytes: 2 * GIB, pressure: 'warning',
+    },
+    thermal: 'fair',
+    gaia: {
+        cpu_percent: 12.4, memory_bytes: 26.2 * GIB, cpu_history: noisy(11, 6, 21), unreadable: 0,
+        groups: [
+            { role: 'app', names: ['gaia-desktop', 'GAIA Helper (Renderer)', 'GAIA Helper (GPU)'], count: 4, cpu_percent: 1.1, memory_bytes: 0.5 * GIB },
+            { role: 'backend', names: ['gaia'], count: 2, cpu_percent: 0.4, memory_bytes: 0.4 * GIB },
+            { role: 'agent', names: ['gaia-agent'], count: 1, cpu_percent: 0.6, memory_bytes: 0.2 * GIB },
+            { role: 'model_server', names: ['lemond'], count: 1, cpu_percent: 0.1, memory_bytes: 0.1 * GIB },
+            { role: 'model_runtime', names: ['llama-server'], count: 2, cpu_percent: 10.2, memory_bytes: 25 * GIB },
+        ],
+    },
+    detail_errors: {},
     devices: [
         { id: '0x00000000_0x0000d938', name: 'AMD Radeon(TM) 8060S Graphics', kind: 'gpu', percent: 14, memory_used_bytes: 30 * GIB, history: noisy(12, 8, 11) },
         { id: '0x00000000_0x0000f994', name: 'NPU Compute Accelerator Device', kind: 'npu', percent: 0, memory_used_bytes: null, history: noisy(0, 0, 1) },
@@ -136,6 +155,36 @@ export const RESOURCES = {
     networks: [
         { id: 'net_0006008007000000', name: 'Ethernet 3', description: 'Realtek Gaming 2.5GbE Family Controller', kind: 'ethernet', send_bps: 0, recv_bps: 8000, send_history: noisy(20e3, 20e3, 5), recv_history: noisy(60e3, 55e3, 9) },
     ],
+    disk: { read_bytes_per_s: 1.4 * 1024 ** 2, write_bytes_per_s: 0.2 * 1024 ** 2, read_history: noisy(1.2e6, 1.1e6, 13), write_history: noisy(3e5, 3e5, 17) },
+};
+
+const turn = (id: number, rate: number, first: number, tokensIn: number, tokensOut: number, prompt: number) => ({
+    message_id: id, created_at: NOW.toISOString(), model: 'Gemma-4-E4B-it-GGUF',
+    time: { wall_seconds: 14.2, model_seconds: 11.8, gaia_seconds: 2.4, tool_seconds: 1.9, waiting_seconds: 0, own_seconds: 0.5 },
+    first_token_seconds: first, first_token_source: 'server', prefill_tokens_per_second: 910, prefill_source: 'server',
+    generation_tokens_per_second: rate, generation_source: 'server', model_calls: 3,
+    tokens_in: tokensIn, tokens_new: 640, tokens_cached: tokensIn - 640, tokens_out: tokensOut, last_prompt_tokens: prompt,
+    tool_calls: 3, tool_seconds_total: 1.9, tools: [], loads: [], cost: { kind: 'local', usd: null },
+});
+
+/** GET /chat/performance: four answers on a model loaded on the GPU. */
+export const PERFORMANCE = {
+    latest_message_id: 4,
+    turns: [turn(1, 44.1, 0.6, 5200, 180, 5400), turn(2, 38.7, 1.1, 9800, 420, 7900), turn(3, 42.9, 0.8, 11400, 260, 10100), turn(4, 41.2, 0.9, 18120, 412, 12400)],
+    totals: {
+        turns: 4, wall_seconds: 61, model_seconds: 49, gaia_seconds: 12, tokens_in: 44520, tokens_cached: 41960, tokens_out: 1272,
+        tool_calls: 9, loads: 0, load_seconds: null, usd: 0, unpriced_turns: 0,
+    },
+    now: {
+        model: 'Gemma-4-E4B-it-GGUF', provider: 'local', loaded: true, device: 'gpu', backend: 'vulkan', ctx_size: 65536,
+        weights_gb: 4.9, kv_cache_gb: 1.3, free_gb: 38.5, error: null,
+    },
+};
+
+/** GET /chat/context: a window about a fifth full. */
+export const CONTEXT_USAGE = {
+    available: true, window: 65536, reply_reserve: 4096, system: 5200, tools: 4100, documents: 0, history: 2800, query: 300, used: 12400,
+    history_budget: 40000, history_used: 2800, turns_in_view: 4, turns_hidden: 0, at_risk: [], at_risk_tokens: 0, model: 'Gemma-4-E4B-it-GGUF',
 };
 
 export const SYSTEM_STATUS = {
@@ -250,6 +299,7 @@ const ROUTES: Record<string, unknown> = {
         error: null, base_url: 'http://127.0.0.1:13305', owner: 'gaia', busy: false, restarting: false, restart_error: null,
     },
     [`GET /chat/context/${ANSWER_SESSION}`]: { session_id: ANSWER_SESSION, context: null },
+    [`GET /chat/performance/${ANSWER_SESSION}`]: PERFORMANCE,
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',

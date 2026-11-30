@@ -25,6 +25,20 @@ const USAGE: ResourceUsage = {
     devices: [],
 };
 
+/** GET /api/chat/performance for a chat with no answer yet, its model loaded on the GPU. */
+const PERFORMANCE = {
+    latest_message_id: null,
+    turns: [],
+    totals: {
+        turns: 0, wall_seconds: null, model_seconds: null, gaia_seconds: null, tokens_in: null, tokens_cached: null,
+        tokens_out: null, tool_calls: null, loads: 0, load_seconds: null, usd: null, unpriced_turns: 0,
+    },
+    now: {
+        model: 'Qwen3.6-35B-A3B-GGUF', provider: 'local', loaded: true, device: 'gpu', backend: 'metal', ctx_size: 65536,
+        weights_gb: 23.3, kv_cache_gb: 1.3, free_gb: 12, error: null,
+    },
+};
+
 let resourceReads = 0;
 
 function turnOn() {
@@ -58,6 +72,14 @@ beforeEach(() => {
             body = { session_id: session.id, mode: 'ask', grants: [] };
         } else if (url.pathname === '/api/chat/active') {
             body = { session_ids: [] };
+        } else if (url.pathname === `/api/chat/performance/${session.id}`) {
+            body = PERFORMANCE;
+        } else if (url.pathname === `/api/chat/context/${session.id}`) {
+            body = {
+                available: true, window: 65536, reply_reserve: 4096, system: 5200, tools: 4100, documents: 0, history: 2800,
+                query: 300, used: 12400, history_budget: 40000, history_used: 2800, turns_in_view: 4, turns_hidden: 0,
+                at_risk: [], at_risk_tokens: 0,
+            };
         } else if (url.pathname === '/api/documents') {
             body = { documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 };
         } else {
@@ -97,6 +119,17 @@ describe('resource usage in a chat', () => {
         useResourceMonitorStore.getState().reload();
         renderChat();
         expect(await screen.findByRole('region', { name: 'Resource usage on this PC' })).toBeInTheDocument();
+    });
+
+    it("shows the open chat's model and context window after this PC's tiles", async () => {
+        turnOn();
+        renderChat();
+        const region = await screen.findByRole('region', { name: 'Resource usage on this PC' });
+        await screen.findByText('12K/64K');
+        const labels = [...region.querySelectorAll('.resource-label')].map((el) => el.firstChild?.textContent);
+        expect(labels.slice(-3)).toEqual(['Model', 'Tokens/s', 'Context']);
+        expect(screen.getByText('Qwen3.6-35B-A3B-GGUF', { selector: '.resource-detail' })).toBeInTheDocument();
+        expect(screen.getByText('No answer yet')).toBeInTheDocument();
     });
 
     it('once turned on, sits under the header with a pressed toggle', async () => {

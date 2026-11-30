@@ -4,6 +4,7 @@
 .resource-strip {
     container-type: inline-size;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     padding-block: 6px;
@@ -31,11 +32,10 @@
     cursor: pointer;
 }
 
-/* Tiles keep their content's width and wrap before they would overlap. */
+/* Tiles sit in even columns (140px is TILE_MIN_PX); once measured, the component sets how many, so the rows fill evenly. */
 .resource-tiles {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
     gap: 6px 12px;
     flex: 1;
     min-width: 0;
@@ -46,59 +46,118 @@
 .resource-tiles.is-stale { opacity: 0.55; }
 
 .resource-tile {
-    flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    min-width: 0;
     color: var(--text-primary);
 }
-.tone-cpu .resource-spark { color: var(--accent-blue); }
-.tone-memory .resource-spark { color: var(--accent-purple); }
-.tone-gpu .resource-spark { color: var(--accent-cyan); }
-.tone-npu .resource-spark { color: var(--accent-green); }
-.tone-network .resource-spark { color: var(--accent-yellow); }
+.tone-cpu {
+    --tone: var(--accent-blue);
+}
+.tone-memory {
+    --tone: var(--accent-purple);
+}
+.tone-gpu {
+    --tone: var(--accent-cyan);
+}
+.tone-npu {
+    --tone: var(--accent-green);
+}
+.tone-disk {
+    --tone: var(--text-secondary);
+}
+.tone-network {
+    --tone: var(--accent-yellow);
+}
+.tone-gaia,
+.tone-model {
+    --tone: var(--accent-solid);
+}
+.resource-spark { color: var(--tone); }
+
+/* A tile that opens its details is a button filling the tile. */
+.resource-tile-button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    inline-size: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 2px 4px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    cursor: pointer;
+    position: relative;
+}
+/* The spoken-only device name waits at the far end, clear of the graph. */
+.resource-tile-button .resource-sr-only { inset-block-start: 0; inset-inline-end: 0; }
+.resource-tile-button:hover,
+.resource-tile.is-open .resource-tile-button { background: var(--bg-input); }
+.resource-tile-button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+/* The same inset on a tile that opens nothing, so every graph lines up. */
+.resource-tile:not(:has(.resource-tile-button)) { padding: 2px 4px; }
+
+/* The graph's own box, so a long figure beside it is cut at the text's edge and never runs under it. */
+.resource-graph { display: flex; flex-shrink: 0; }
+/* Where graphs would take more than three rows, the component drops them and keeps the figures. */
+.resource-tiles.no-graphs .resource-graph { display: none; }
 
 /* Task Manager's thumbnail: a square box in the tile's colour, a faint grid,
  * and a thin line over a light fill. */
 .resource-spark {
     flex-shrink: 0;
-    width: 56px;
+    width: 40px;
     height: 34px;
     border: 1px solid currentColor;
     background: var(--bg-input);
     overflow: hidden;
 }
+/* A tile with nothing to graph keeps the box, so every tile's text lines up. */
+.resource-spark.is-empty { border-style: dashed; opacity: 0.45; }
+.resource-spark.is-icon { display: flex; align-items: center; justify-content: center; }
 .resource-spark-grid { fill: none; stroke: currentColor; stroke-opacity: 0.14; stroke-width: 1; }
 .resource-spark-area { fill: currentColor; fill-opacity: 0.18; }
 .resource-spark-line { fill: none; stroke: currentColor; stroke-width: 1; }
-.resource-spark-line.is-dashed { stroke-dasharray: 3 2; }
+/* The second series (send, write) differs in colour as well as dash, so neither is the only cue. */
+.resource-spark-line.is-dashed { stroke: var(--accent-blue); stroke-dasharray: 3 2; }
 
 .resource-text {
     display: flex;
     flex-direction: column;
+    /* Each line keeps its own width, so a left-to-right figure still starts at the tile's leading edge in rtl. */
+    align-items: flex-start;
+    flex: 1;
     min-width: 0;
     line-height: 1.25;
-}
-.resource-label {
     font-size: 12px;
-    font-weight: 500;
     white-space: nowrap;
+}
+.resource-head {
+    display: flex;
+    align-items: baseline;
+    align-self: stretch;
+    gap: 6px;
+    min-width: 0;
+}
+.resource-label { font-weight: 500; color: var(--text-primary); }
+.resource-value { flex-shrink: 0; }
+/* A label gives way before its figure does; its cut end fades. */
+.resource-label,
+.resource-detail {
+    min-width: 0;
     overflow: hidden;
     text-overflow: clip;
     animation: fade-cut-inline both;
     animation-timeline: scroll(self inline);
-    color: var(--text-primary);
-}
-.resource-reading {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    min-width: 0;
-    font-size: 12px;
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
 }
-.resource-value { color: var(--text-primary); }
+.resource-value { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.resource-detail { max-width: 100%; color: var(--text-muted); }
 .resource-sr-only {
     position: absolute;
     width: 1px;
@@ -106,14 +165,6 @@
     overflow: hidden;
     clip: rect(0 0 0 0);
     white-space: nowrap;
-}
-.resource-detail {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: clip;
-    animation: fade-cut-inline both;
-    animation-timeline: scroll(self inline);
-    color: var(--text-muted);
 }
 
 .resource-status {
@@ -129,14 +180,96 @@
 
 .resource-close { flex-shrink: 0; align-self: flex-start; }
 
-/* A small window keeps one row: graphs go, tiles share the width. */
-@container (max-width: 860px) {
-    .resource-tiles { flex-wrap: nowrap; gap: 12px; }
-    .resource-tile { flex: 1 1 0; min-width: 0; overflow: hidden; }
-    .resource-spark { display: none; }
+/* The open tile at full size: a graph of the minute beside its figures. */
+.resource-details {
+    flex: 1 0 100%;
+    display: flex;
+    gap: 20px;
+    min-width: 0;
+    padding-block: 8px 2px;
+    border-block-start: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-primary);
 }
+.resource-chart {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    margin: 0;
+}
+.resource-chart-legend { display: flex; flex-wrap: wrap; gap: 2px 20px; }
+/* Each key keeps room for its longest reading, so the next one holds still as figures change. */
+.resource-chart-key { display: inline-flex; align-items: center; gap: 6px; min-inline-size: 168px; white-space: nowrap; }
+.resource-chart-swatch { flex-shrink: 0; inline-size: 10px; block-size: 10px; background: var(--tone); }
+.resource-chart-key.is-second .resource-chart-swatch { background: var(--accent-blue); }
+.resource-chart-reading { font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.resource-chart-plot {
+    position: relative;
+    block-size: 96px;
+    border: 1px solid var(--tone);
+    background: var(--bg-input);
+    overflow: hidden;
+}
+/* The lines take the tile's colour; they are not text. */
+.resource-details svg { color: var(--tone); }
+.resource-chart-plot svg { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; }
+.resource-chart-plot .resource-spark-line { stroke-width: 1.5; }
+.resource-chart-axis {
+    position: absolute;
+    inset-inline-start: 4px;
+    padding-inline: 2px;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+    background: var(--bg-input);
+}
+.resource-chart-axis.is-top { inset-block-start: 2px; }
+.resource-chart-axis.is-bottom { inset-block-end: 2px; }
+.resource-chart-time { display: flex; justify-content: space-between; font-size: 10px; color: var(--text-muted); }
 
-/* Too narrow for one row: two even columns rather than unreadable slivers. */
-@container (max-width: 520px) {
-    .resource-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+.resource-details-side { flex: 0 0 300px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.resource-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 0; }
+.resource-row { display: flex; justify-content: space-between; gap: 12px; min-width: 0; }
+.resource-row dt { flex-shrink: 0; color: var(--text-secondary); }
+.resource-row dd {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+}
+/* A state worth a second look; the word itself says how serious. */
+.resource-row.is-warning dd,
+.resource-row.is-critical dd { color: var(--accent-yellow); font-weight: 600; }
+
+/* Cores run left to right in every language, like the graph's time axis. */
+.resource-cores { display: flex; gap: 12px; direction: ltr; }
+.resource-core-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.resource-core-bars { display: flex; align-items: flex-end; gap: 2px; block-size: 28px; }
+.resource-core {
+    display: flex;
+    align-items: flex-end;
+    inline-size: 7px;
+    block-size: 100%;
+    background: var(--bg-input);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 35%, transparent);
+}
+.resource-core > span { inline-size: 100%; background: var(--tone); }
+.resource-core-kind { font-size: 10px; color: var(--text-muted); white-space: nowrap; }
+
+.resource-processes { inline-size: 100%; border-collapse: collapse; }
+.resource-processes th,
+.resource-processes td { padding: 1px 0; font-weight: 400; text-align: start; white-space: nowrap; }
+.resource-processes thead th { color: var(--text-muted); }
+.resource-processes tbody th { color: var(--text-secondary); }
+.resource-processes :is(th, td):not(:first-child) { padding-inline-start: 12px; text-align: end; font-variant-numeric: tabular-nums; }
+.resource-process-count { margin-inline-start: 4px; color: var(--text-muted); }
+
+@container (max-width: 640px) {
+    .resource-details { flex-direction: column; gap: 8px; }
+    .resource-details-side { flex-basis: auto; }
 }

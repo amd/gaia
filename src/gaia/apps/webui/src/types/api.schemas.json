@@ -1264,8 +1264,43 @@
     "title": "ContextRequest",
     "type": "object"
   },
+  "CoreGroup": {
+    "properties": {
+      "count": {
+        "title": "Count",
+        "type": "integer"
+      },
+      "name": {
+        "description": "The kind as the OS names it, such as \"Performance\".",
+        "title": "Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "count"
+    ],
+    "title": "CoreGroup",
+    "type": "object"
+  },
   "CpuUsage": {
     "properties": {
+      "core_groups": {
+        "description": "Kinds of core in the order of `cores`; empty when all are alike.",
+        "items": {
+          "$ref": "#/components/schemas/CoreGroup"
+        },
+        "title": "Core Groups",
+        "type": "array"
+      },
+      "cores": {
+        "description": "Percent per logical core, in the OS's order.",
+        "items": {
+          "type": "number"
+        },
+        "title": "Cores",
+        "type": "array"
+      },
       "ghz": {
         "anyOf": [
           {
@@ -1481,6 +1516,12 @@
         "title": "Kind",
         "type": "string"
       },
+      "memory_shared": {
+        "default": false,
+        "description": "The memory in use is part of system memory (Apple silicon).",
+        "title": "Memory Shared",
+        "type": "boolean"
+      },
       "memory_used_bytes": {
         "anyOf": [
           {
@@ -1641,6 +1682,44 @@
       "content"
     ],
     "title": "DiscoveryCommitItem",
+    "type": "object"
+  },
+  "DiskUsage": {
+    "properties": {
+      "read_bytes_per_s": {
+        "description": "Bytes per second read, all physical disks.",
+        "title": "Read Bytes Per S",
+        "type": "integer"
+      },
+      "read_history": {
+        "description": "Bytes per second, oldest first.",
+        "items": {
+          "type": "integer"
+        },
+        "title": "Read History",
+        "type": "array"
+      },
+      "write_bytes_per_s": {
+        "description": "Bytes per second written, all physical disks.",
+        "title": "Write Bytes Per S",
+        "type": "integer"
+      },
+      "write_history": {
+        "description": "Bytes per second, oldest first.",
+        "items": {
+          "type": "integer"
+        },
+        "title": "Write History",
+        "type": "array"
+      }
+    },
+    "required": [
+      "read_bytes_per_s",
+      "write_bytes_per_s",
+      "read_history",
+      "write_history"
+    ],
+    "title": "DiskUsage",
     "type": "object"
   },
   "DismissDownloadRequest": {
@@ -2383,6 +2462,47 @@
       "refresh_token"
     ],
     "title": "ForwardConnectionRequest",
+    "type": "object"
+  },
+  "GaiaUsage": {
+    "properties": {
+      "cpu_history": {
+        "description": "Percent per sample that could be read, oldest first.",
+        "items": {
+          "type": "number"
+        },
+        "title": "Cpu History",
+        "type": "array"
+      },
+      "cpu_percent": {
+        "title": "Cpu Percent",
+        "type": "number"
+      },
+      "groups": {
+        "items": {
+          "$ref": "#/components/schemas/ProcessGroup"
+        },
+        "title": "Groups",
+        "type": "array"
+      },
+      "memory_bytes": {
+        "title": "Memory Bytes",
+        "type": "integer"
+      },
+      "unreadable": {
+        "default": 0,
+        "description": "GAIA processes this account may not measure, left out of the totals.",
+        "title": "Unreadable",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "cpu_percent",
+      "memory_bytes",
+      "cpu_history",
+      "groups"
+    ],
+    "title": "GaiaUsage",
     "type": "object"
   },
   "GoalCreate": {
@@ -3604,6 +3724,46 @@
         "title": "Percent",
         "type": "number"
       },
+      "pressure": {
+        "anyOf": [
+          {
+            "enum": [
+              "normal",
+              "warning",
+              "critical"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "macOS's memory pressure; null on other systems.",
+        "title": "Pressure"
+      },
+      "swap_total_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "0 when the PC has no swap or page file.",
+        "title": "Swap Total Bytes"
+      },
+      "swap_used_bytes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Swap Used Bytes"
+      },
       "total_bytes": {
         "title": "Total Bytes",
         "type": "integer"
@@ -4569,6 +4729,53 @@
     "title": "PreflightReport",
     "type": "object"
   },
+  "ProcessGroup": {
+    "properties": {
+      "count": {
+        "title": "Count",
+        "type": "integer"
+      },
+      "cpu_percent": {
+        "description": "Share of the whole CPU.",
+        "title": "Cpu Percent",
+        "type": "number"
+      },
+      "memory_bytes": {
+        "description": "Resident memory, added up; memory held on a GPU or NPU may not be in it.",
+        "title": "Memory Bytes",
+        "type": "integer"
+      },
+      "names": {
+        "description": "The process names in the group.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Names",
+        "type": "array"
+      },
+      "role": {
+        "enum": [
+          "app",
+          "backend",
+          "agent",
+          "tools",
+          "model_server",
+          "model_runtime"
+        ],
+        "title": "Role",
+        "type": "string"
+      }
+    },
+    "required": [
+      "role",
+      "names",
+      "count",
+      "cpu_percent",
+      "memory_bytes"
+    ],
+    "title": "ProcessGroup",
+    "type": "object"
+  },
   "PullRequestRequest": {
     "properties": {
       "body": {
@@ -4647,6 +4854,14 @@
           }
         ]
       },
+      "detail_errors": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "Why a detail can't be read, keyed by cores, core_groups, swap, pressure, thermal or gaia.",
+        "title": "Detail Errors",
+        "type": "object"
+      },
       "devices": {
         "items": {
           "$ref": "#/components/schemas/DeviceUsage"
@@ -4665,6 +4880,39 @@
         ],
         "description": "Why GPUs and NPUs can't be read, when CPU and memory still can.",
         "title": "Devices Error"
+      },
+      "disk": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DiskUsage"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "disk_error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why disk activity can't be read, when CPU and memory still can.",
+        "title": "Disk Error"
+      },
+      "gaia": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GaiaUsage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "GAIA's own processes, grouped by what they do."
       },
       "interval_ms": {
         "title": "Interval Ms",
@@ -4715,6 +4963,24 @@
         "description": "False until the first sample is in.",
         "title": "Ready",
         "type": "boolean"
+      },
+      "thermal": {
+        "anyOf": [
+          {
+            "enum": [
+              "nominal",
+              "fair",
+              "serious",
+              "critical"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "macOS's thermal state; null on other systems.",
+        "title": "Thermal"
       }
     },
     "required": [

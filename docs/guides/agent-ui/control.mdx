@@ -172,26 +172,72 @@ this PC, or a cloud model with no known price, nothing is shown.
 
 ## Watch your PC's resources
 
-A strip under the chat's title can show this PC's CPU, memory, GPU, NPU and
-network use, each with a graph of the last minute, so you can see the model
-working while it answers. The numbers match Windows Task Manager: CPU with its
+A strip under the chat's title can show this PC's CPU, memory, GPU, NPU, disk and
+network use, and what GAIA itself is using, each with a graph of the last
+minute, so you can see the model working while it answers. The numbers match Windows Task Manager: CPU with its
 clock speed, memory in use out of the total, for a GPU or NPU the load of its
 busiest engine and the memory it holds, and for each connected network adapter
-what it sends (S, the dashed line) and receives (R). A PC with several GPUs
-numbers them from 0. Virtual adapters, such as Hyper-V, WSL and VPN ones, are
-left out, as Task Manager leaves them out.
+what it sends (S, the dashed line) and receives (R). Disk is every drive added
+together: what is read (R) and written (W, the dashed line). A PC with several
+GPUs numbers them from 0. Virtual adapters, such as Hyper-V, WSL and VPN ones, are left out,
+as Task Manager leaves them out.
+
+The **GAIA** tile adds up GAIA's own processes: their share of the CPU and the
+memory they hold in this PC's memory. A model held on a GPU or NPU with its
+own memory may not be counted there; the GPU tile shows that.
+
+Tiles keep their place and width as the numbers change, and a network adapter
+that has carried traffic stays on the strip after it goes quiet.
+
+### See one in detail
+
+Click a tile to open it at full size under the strip, and click it again to
+close it. The larger graph has a legend, a labelled scale and the last 60
+seconds from left to right. Percentages are drawn out of 100%. Disk and
+network rates are drawn against the minute's peak rounded up, so the scale
+doesn't jump with every reading. Beside it:
+
+| Tile | What the details add |
+|---|---|
+| **CPU** | A bar per core, the clock speed where the PC reports it, and on a Mac the core kinds (such as Performance and Super) and the thermal state. |
+| **Memory** | Available memory and swap in use. On a Mac, **Memory pressure** too: macOS fills spare memory on purpose, so pressure says more about a shortage than the amount in use. |
+| **GPU**, **NPU** | The device's name and the memory it holds. An Apple silicon GPU is marked as sharing the system's memory. |
+| **Disk** | Read and write as two lines, and the minute's peak. |
+| **Network** | Receive and send as two lines in their own colours, the adapter's name, and the minute's peak. |
+| **GAIA** | Its processes by job: the desktop app that started this chat's backend, the backend and GAIA's daemon, the agent, tools it started, the model server, and the model runtime that holds the model. |
+
+Memory pressure and the thermal state are macOS readings; Windows and Linux
+have no equivalent, so those rows don't appear there. How much power the PC
+draws isn't shown: macOS gives that only to an administrator.
+
+After this PC's tiles come the chat's model tiles:
+
+| Tile | What it shows |
+|---|---|
+| **Model** | The model that answers this chat and where it runs: GPU, NPU, CPU or Cloud. **Not loaded** when it isn't in memory. |
+| **Tokens/s** | How fast the last answer was written, and how long its first word took. |
+| **Tokens in/out** | The tokens the last answer read and wrote. Point at the tile for the exact counts, how many were reused from the cache, and the chat's totals. |
+| **Context** | How full the model's context window is. |
+
+These update when an answer finishes, not every second, and their graphs hold
+one point per answer in this chat. A new chat says **No answer yet**. The full
+breakdown is in the session panel under **Context & performance**.
 
 The strip is off until you turn it on, with the pulse button in the chat's
 header or **Settings › General › Show resource usage in chats**. It then shows
 in every chat. Close it with **✕** or the same pulse button. GAIA remembers the
 choice. While the strip is off or the window is hidden, GAIA doesn't measure
-(it stops about 15 seconds after the strip closes).
+(it stops about 15 seconds after the strip closes). In a narrow window the
+tiles' graphs give way to the figures; the detail view keeps its graph.
 
-On Linux the GPU tile appears for AMD GPUs, and macOS shows CPU, memory and
-network only. When usage can't be read, the strip says so and dims the last readings
-until it can read them again. If only the GPU or network can't be read, as in
-a virtual machine or over Remote Desktop, CPU and memory keep showing and that
-tile says **Unavailable**, with the reason when you point at it.
+A Mac shows its GPU the way Activity Monitor does. On Apple silicon the GPU
+shares the Mac's memory, so the GPU's memory is part of the Memory figure, not
+on top of it. On Linux the GPU tile reads AMD GPUs. When usage can't be read,
+the strip says so and dims the last readings until it can read them again. If
+only one part can't be read, such as the GPU in a virtual machine, over Remote
+Desktop or on a Linux PC with another maker's GPU, the rest keeps showing and
+that tile says **Unavailable**, with the reason when you point at it. A model
+figure the model server didn't report says **Unavailable** too, never zero.
 
 ## Permissions
 

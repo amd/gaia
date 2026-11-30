@@ -36,6 +36,7 @@ export interface ApiSchemas {
   ConfigureRequest: ConfigureRequest;
   ConnectRequest: ConnectRequest;
   ContextRequest: ContextRequest;
+  CoreGroup: CoreGroup;
   CpuUsage: CpuUsage;
   CreateScheduleRequest: CreateScheduleRequest;
   CreateSessionRequest: CreateSessionRequest;
@@ -45,6 +46,7 @@ export interface ApiSchemas {
   DiscordStartRequest: DiscordStartRequest;
   DiscoveryCommit: DiscoveryCommit;
   DiscoveryCommitItem: DiscoveryCommitItem;
+  DiskUsage: DiskUsage;
   DismissDownloadRequest: DismissDownloadRequest;
   DocumentListResponse: DocumentListResponse;
   DocumentResponse: DocumentResponse;
@@ -66,6 +68,7 @@ export interface ApiSchemas {
   FolderRequest: FolderRequest;
   FollowUpRequest: FollowUpRequest;
   ForwardConnectionRequest: ForwardConnectionRequest;
+  GaiaUsage: GaiaUsage;
   GoalCreate: GoalCreate;
   GoalStatusUpdate: GoalStatusUpdate;
   GpuMemoryApplyRequest: GpuMemoryApplyRequest;
@@ -112,6 +115,7 @@ export interface ApiSchemas {
   PickedRect: PickedRect;
   PolicyNotice: PolicyNotice;
   PreflightReport: PreflightReport;
+  ProcessGroup: ProcessGroup;
   PullRequestRequest: PullRequestRequest;
   QuickLink: QuickLink;
   RemoveModelRequest: RemoveModelRequest;
@@ -526,7 +530,22 @@ export interface ContextRequest {
   ctx_size?: number | null;
   model: string;
 }
+export interface CoreGroup {
+  count: number;
+  /**
+   * The kind as the OS names it, such as "Performance".
+   */
+  name: string;
+}
 export interface CpuUsage {
+  /**
+   * Kinds of core in the order of `cores`; empty when all are alike.
+   */
+  core_groups?: CoreGroup[];
+  /**
+   * Percent per logical core, in the OS's order.
+   */
+  cores?: number[];
   /**
    * Current clock speed, when the OS reports it.
    */
@@ -587,6 +606,10 @@ export interface DeviceUsage {
   id: string;
   kind: "gpu" | "npu";
   /**
+   * The memory in use is part of system memory (Apple silicon).
+   */
+  memory_shared?: boolean;
+  /**
    * Dedicated plus shared memory in use, when the OS reports it.
    */
   memory_used_bytes: number | null;
@@ -619,6 +642,24 @@ export interface DiscoveryCommitItem {
   due_at?: string | null;
   entity?: string | null;
   sensitive?: boolean;
+}
+export interface DiskUsage {
+  /**
+   * Bytes per second read, all physical disks.
+   */
+  read_bytes_per_s: number;
+  /**
+   * Bytes per second, oldest first.
+   */
+  read_history: number[];
+  /**
+   * Bytes per second written, all physical disks.
+   */
+  write_bytes_per_s: number;
+  /**
+   * Bytes per second, oldest first.
+   */
+  write_history: number[];
 }
 export interface DismissDownloadRequest {
   model_name: string;
@@ -816,6 +857,35 @@ export interface ForwardConnectionRequest {
   grant_agents?: string[];
   refresh_token: string;
   scopes?: string[];
+}
+export interface GaiaUsage {
+  /**
+   * Percent per sample that could be read, oldest first.
+   */
+  cpu_history: number[];
+  cpu_percent: number;
+  groups: ProcessGroup[];
+  memory_bytes: number;
+  /**
+   * GAIA processes this account may not measure, left out of the totals.
+   */
+  unreadable?: number;
+}
+export interface ProcessGroup {
+  count: number;
+  /**
+   * Share of the whole CPU.
+   */
+  cpu_percent: number;
+  /**
+   * Resident memory, added up; memory held on a GPU or NPU may not be in it.
+   */
+  memory_bytes: number;
+  /**
+   * The process names in the group.
+   */
+  names: string[];
+  role: "app" | "backend" | "agent" | "tools" | "model_server" | "model_runtime";
 }
 export interface GoalCreate {
   description: string;
@@ -1072,6 +1142,15 @@ export interface MemoryUsage {
    */
   history: number[];
   percent: number;
+  /**
+   * macOS's memory pressure; null on other systems.
+   */
+  pressure?: ("normal" | "warning" | "critical") | null;
+  /**
+   * 0 when the PC has no swap or page file.
+   */
+  swap_total_bytes?: number | null;
+  swap_used_bytes?: number | null;
   total_bytes: number;
   used_bytes: number;
 }
@@ -1361,11 +1440,26 @@ export interface RemoveModelRequest {
 }
 export interface ResourceUsage {
   cpu?: CpuUsage | null;
+  /**
+   * Why a detail can't be read, keyed by cores, core_groups, swap, pressure, thermal or gaia.
+   */
+  detail_errors?: {
+    [k: string]: string | undefined;
+  };
   devices?: DeviceUsage[];
   /**
    * Why GPUs and NPUs can't be read, when CPU and memory still can.
    */
   devices_error?: string | null;
+  disk?: DiskUsage | null;
+  /**
+   * Why disk activity can't be read, when CPU and memory still can.
+   */
+  disk_error?: string | null;
+  /**
+   * GAIA's own processes, grouped by what they do.
+   */
+  gaia?: GaiaUsage | null;
   interval_ms: number;
   memory?: MemoryUsage | null;
   networks?: NetworkUsage[];
@@ -1381,6 +1475,10 @@ export interface ResourceUsage {
    * False until the first sample is in.
    */
   ready: boolean;
+  /**
+   * macOS's thermal state; null on other systems.
+   */
+  thermal?: ("nominal" | "fair" | "serious" | "critical") | null;
 }
 /**
  * ``confirm`` is required to reload a model on a server GAIA does not run.

@@ -12,7 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CONTEXT_USAGE, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, PERFORMANCE, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -2247,18 +2247,62 @@ async function expectClearOfPanel(page: Page): Promise<void> {
     }
 }
 
+/** The chat's context window is measured, so the strip shows its Context tile. */
+/** The strip turned on, with the open chat's context measured. */
+async function withContextUsage(page: Page): Promise<void> {
+    await withResourceStrip(page);
+    await page.route(`**/api/chat/context/${ANSWER_SESSION}`, (route) => route.fulfill({ json: CONTEXT_USAGE }));
+}
+
+/** Rows of tiles are filled evenly: the last is at most one tile short, never "eight and a stray one". */
+async function expectEvenRows(page: Page): Promise<void> {
+    const tops = await page.locator('.resource-strip li').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+    const perRow = [...new Set(tops)].map((top) => tops.filter((t) => t === top).length);
+    expect(Math.max(...perRow) - Math.min(...perRow), `tiles per row: ${perRow.join(', ')}`).toBeLessThanOrEqual(1);
+}
+
+/** Each tile's graph and its text keep a gap, however long the figures get. */
+async function expectGraphsClearOfText(page: Page): Promise<void> {
+    const gaps = await page.locator('.resource-strip li').evaluateAll((tiles) =>
+        tiles.flatMap((li) => {
+            const graph = li.querySelector('.resource-graph')?.getBoundingClientRect();
+            const text = li.querySelector('.resource-text')!.getBoundingClientRect();
+            if (!graph || graph.width === 0) return [];
+            return [Math.round(Math.max(text.left - graph.right, graph.left - text.right))];
+        }));
+    expect(Math.min(...gaps), `gaps between graphs and text: ${gaps.join(', ')}`).toBeGreaterThanOrEqual(6);
+}
+
+/** Every figure beside a label is whole: a narrow tile cuts the label's English, never the number. */
+async function expectWholeFigures(page: Page): Promise<void> {
+    const cut = await page.locator('.resource-strip .resource-value').evaluateAll((els) =>
+        els.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent));
+    expect(cut).toEqual([]);
+}
+
 test('resource usage strip', async ({ page }) => {
     await withPanelOpen(page);
-    await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);
+    await open(page, `#${ANSWER_SESSION}`, 'ar', withContextUsage);
     const strip = page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' });
-    await expect(strip.locator('li')).toHaveCount(5);
+    // CPU, memory, GPU, NPU, disk, network and GAIA's own processes, then the model, its speed, tokens and context.
+    await expect(strip.locator('li')).toHaveCount(11);
     await expect(strip.getByText('45.0/63.6 GB')).toBeVisible();
-    // The unit follows the Arabic figures, not only the English in brackets, which a narrow tile cuts.
-    await expect(strip.locator('li').last()).toContainText(/↑[^(]*0[^(]*↓[^(]*8\.0[^(]*Kbps/);
+    // The unit sits beside the label and the figures under it, so a narrow tile cuts neither.
+    const network = strip.locator('li.tone-network');
+    await expect(network.locator('.resource-value')).toHaveText('Kbps');
+    await expect(network).toContainText(/↑[^(]*0[^(]*↓[^(]*8\.0/);
+    await expect(strip.locator('li.tone-disk .resource-value')).toHaveText('MB/s');
+    await expect(strip.locator('li.tone-disk')).toContainText(/قراءة[^(]*1\.4[^(]*كتابة[^(]*0\.2/);
+    await expect(strip.getByText('18K → 412')).toBeVisible();
+    await expect(strip.getByText('12K/64K')).toBeVisible();
     // The close button sits at the row's end, which is the left in rtl.
-    const closeBox = (await strip.getByRole('button').boundingBox())!;
+    const closeBox = (await strip.locator('.resource-close').boundingBox())!;
     const firstTile = (await strip.locator('li').first().boundingBox())!;
     expect(closeBox.x).toBeLessThan(firstTile.x);
+    // With the session panel docked the graphs still show.
+    await expect(strip.locator('.resource-spark').first()).toBeVisible();
+    await expectEvenRows(page);
+    await expectWholeFigures(page);
     await expectClearOfPanel(page);
     expect(await audit(page)).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar.png' });
@@ -2267,7 +2311,7 @@ test('resource usage strip', async ({ page }) => {
 test('closing the resource usage strip says how to bring it back', async ({ page }) => {
     await withPanelOpen(page);
     await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);
-    await page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' }).getByRole('button').click();
+    await page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' }).locator('.resource-close').click();
     const note = page.locator('.resource-hidden-note');
     await expect(note).toContainText('أيقونة النبض');
     await expect(note.getByRole('button')).toBeVisible();
@@ -2282,13 +2326,14 @@ test('resource usage strip with no GPU counters keeps CPU and memory', async ({ 
         await withResourceStrip(p);
         await p.route('**/api/system/resources', (route) =>
             route.fulfill({
-                json: { ...RESOURCES, devices: [], networks: [], devices_error: "function 'D3DKMTEnumAdapters3' not found", networks_error: null },
+                json: { ...RESOURCES, devices: [], networks: [], disk: null, devices_error: "function 'D3DKMTEnumAdapters3' not found", networks_error: null },
             }));
     });
     const strip = page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' });
-    await expect(strip.locator('li')).toHaveCount(3);
+    // CPU, memory, the GPU that can't be read and GAIA, then the model, its speed and tokens.
+    await expect(strip.locator('li')).toHaveCount(7);
     await expect(strip.getByText('45.0/63.6 GB')).toBeVisible();
-    await expect(strip.locator('li').last()).toContainText('غير متاح');
+    await expect(strip.locator('li.tone-gpu')).toContainText('غير متاح');
     await expectClearOfPanel(page);
     expect(await audit(page)).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar-no-gpu.png' });
@@ -2296,15 +2341,171 @@ test('resource usage strip with no GPU counters keeps CPU and memory', async ({ 
 
 test('resource usage strip at phone width', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);
+    await open(page, `#${ANSWER_SESSION}`, 'ar', withContextUsage);
     const strip = page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' });
-    await expect(strip.locator('li')).toHaveCount(5);
+    await expect(strip.locator('li')).toHaveCount(11);
     await expect(strip.locator('.resource-spark').first()).toBeHidden();
+    await expectEvenRows(page);
+    await expectWholeFigures(page);
     // The closed sidebar drawer waits off screen at this width; judge the strip.
     const problems = (await audit(page)).filter((p) => p.includes('resource') || p.includes('scrolls sideways'));
     expect(problems).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar-phone.png' });
 });
+
+/** The same PC a second later, with every figure as wide as it gets and every rate in a larger unit. */
+const BUSY_RESOURCES = {
+    ...RESOURCES,
+    cpu: { ...RESOURCES.cpu, percent: 100, ghz: 5.12 },
+    memory: { ...RESOURCES.memory, used_bytes: 63.5 * 1024 ** 3, percent: 99.8 },
+    devices: RESOURCES.devices.map((d) => ({ ...d, percent: 100, memory_used_bytes: d.memory_used_bytes == null ? null : 127.9 * 1024 ** 3 })),
+    networks: RESOURCES.networks.map((n) => ({ ...n, send_bps: 172_900_000, recv_bps: 954_000_000 })),
+    disk: { ...RESOURCES.disk, read_bytes_per_s: 1.2 * 1024 ** 3, write_bytes_per_s: 987 * 1024 ** 2 },
+};
+
+/** Where every tile and its label sit, so two readings can be compared. */
+const tilePlaces = (page: Page) =>
+    page.locator('.resource-strip').evaluate((strip) => ({
+        strip: Math.round(strip.getBoundingClientRect().height),
+        tiles: [...strip.querySelectorAll('li')].map((li) => {
+            const box = li.getBoundingClientRect();
+            const label = li.querySelector('.resource-label')!.getBoundingClientRect();
+            return [box.x, box.y, box.width, box.height, label.y].map(Math.round).join(' ');
+        }),
+    }));
+
+for (const [locale, width] of [['ar', 1400], ['en', 1400], ['ar', 1920], ['en', 1920]] as const) {
+    // A person saw the tiles and their text jump about as the numbers changed; a wide window showed it most.
+    test(`resource usage strip holds still while its numbers change (${locale}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 900 });
+        let busy = false;
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withResourceStrip(p);
+            await p.route('**/api/system/resources', (route) => route.fulfill({ json: busy ? BUSY_RESOURCES : RESOURCES }));
+        });
+        const strip = page.locator('.resource-strip');
+        await expect(strip.getByText('45.0/63.6 GB')).toBeVisible();
+        const quiet = await tilePlaces(page);
+        busy = true;
+        await expect(strip.getByText('63.5/63.6 GB')).toBeVisible();
+        expect(await tilePlaces(page)).toEqual(quiet);
+        await expectGraphsClearOfText(page);
+        expect(await audit(page)).toEqual([]);
+        await page.screenshot({ path: `visual/test-results/resource-strip-${locale}-busy-${width}.png` });
+    });
+}
+
+/** Each tile that opens details, by its colour class, and a figure its detail view must show. */
+const DETAIL_VIEWS = [
+    { tone: 'cpu', shows: '4.70 GHz' },
+    { tone: 'memory', shows: '614 MB / 2.0 GB' },
+    { tone: 'gpu', shows: 'AMD Radeon(TM) 8060S Graphics' },
+    { tone: 'disk', shows: '1.4 MB/s' },
+    { tone: 'network', shows: '8.0 Kbps' },
+    { tone: 'gaia', shows: '25.0 GB' },
+] as const;
+
+/** Where the detail view's parts sit, so two readings can be compared. */
+const detailPlaces = (page: Page) =>
+    page.locator('.resource-details').evaluate((el) =>
+        [el, ...el.querySelectorAll('.resource-chart-plot, .resource-chart-key, .resource-row dt, .resource-row dd, .resource-details-side')].map((part) => {
+            const box = part.getBoundingClientRect();
+            // A part may grow as its figure does; the edge it starts from must not move.
+            const start = getComputedStyle(el).direction === 'rtl' ? box.right : box.left;
+            const anchored = part.matches('dd') ? [box.y, box.height] : [start, box.y, box.height];
+            return anchored.map(Math.round).join(' ');
+        }));
+
+for (const locale of ['ar', 'en'] as const) {
+    for (const view of DETAIL_VIEWS) {
+        test(`resource usage details: ${view.tone} (${locale})`, async ({ page }) => {
+            let busy = false;
+            await withPanelOpen(page);
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await withContextUsage(p);
+                await p.route('**/api/system/resources', (route) => route.fulfill({ json: busy ? BUSY_RESOURCES : RESOURCES }));
+            });
+            const strip = page.locator('.resource-strip');
+            const button = strip.locator(`li.tone-${view.tone} button`).first();
+            await button.click();
+            await expect(button).toHaveAttribute('aria-expanded', 'true');
+            const details = strip.locator('.resource-details');
+            await expect(details).toContainText(view.shows);
+            // The graph keeps its own height and is never squeezed out by the figures beside it.
+            const plot = (await details.locator('.resource-chart-plot').boundingBox())!;
+            expect(plot.height).toBeGreaterThan(80);
+            expect(plot.width).toBeGreaterThan(300);
+            await expectClearOfPanel(page);
+            expect(await audit(page)).toEqual([]);
+            await page.screenshot({ path: `visual/test-results/resource-details-${locale}-${view.tone}.png` });
+
+            // The whole view holds still when every figure changes at once.
+            const tiles = await tilePlaces(page);
+            const quiet = await detailPlaces(page);
+            busy = true;
+            await expect(strip.getByText('63.5/63.6 GB').first()).toBeVisible();
+            expect(await tilePlaces(page)).toEqual(tiles);
+            expect(await detailPlaces(page)).toEqual(quiet);
+            expect(await audit(page)).toEqual([]);
+        });
+    }
+
+    test(`resource usage details at phone width stack under the tiles (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await open(page, `#${ANSWER_SESSION}`, locale, withContextUsage);
+        const strip = page.locator('.resource-strip');
+        await strip.locator('li.tone-network button').first().click();
+        const plot = (await strip.locator('.resource-chart-plot').boundingBox())!;
+        const side = (await strip.locator('.resource-details-side').boundingBox())!;
+        expect(side.y).toBeGreaterThanOrEqual(plot.y + plot.height);
+        const problems = (await audit(page)).filter((p) => p.includes('resource') || p.includes('scrolls sideways'));
+        expect(problems).toEqual([]);
+        await page.screenshot({ path: `visual/test-results/resource-details-${locale}-phone.png` });
+    });
+}
+
+/** The model tiles' other states: a chat with no answer, and figures the model server never reported. */
+const MODEL_TILE_STATES = [
+    {
+        name: 'no-answer',
+        performance: { ...PERFORMANCE, latest_message_id: null, turns: [], now: { ...PERFORMANCE.now, loaded: false, device: null, backend: null } },
+        expectText: { ar: 'لا إجابة بعد', en: 'No answer yet' },
+    },
+    {
+        name: 'unreported',
+        performance: {
+            ...PERFORMANCE,
+            turns: [{
+                ...PERFORMANCE.turns[0], generation_tokens_per_second: null, tokens_in: null, tokens_out: null,
+                unknown: { generation_tokens_per_second: 'the answer was stopped', tokens: 'usage never came back' },
+            }],
+            now: { ...PERFORMANCE.now, model: 'fireworks.glm-5p3-flash', provider: 'fireworks', loaded: null, device: null, backend: null },
+        },
+        expectText: { ar: 'غير متاح', en: 'Unavailable' },
+    },
+] as const;
+
+for (const locale of ['ar', 'en'] as const) {
+    for (const state of MODEL_TILE_STATES) {
+        test(`resource usage strip model tiles: ${state.name} (${locale})`, async ({ page }) => {
+            await withPanelOpen(page);
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await withContextUsage(p);
+                await p.route(`**/api/chat/performance/${ANSWER_SESSION}`, (route) => route.fulfill({ json: state.performance }));
+            });
+            const model = page.locator('.resource-strip li.tone-model');
+            await expect(model.filter({ hasText: state.expectText[locale] }).first()).toBeVisible();
+            // Never a made-up zero where a figure is missing.
+            await expect(model.nth(1).locator('.resource-value')).toHaveCount(0);
+            await expectEvenRows(page);
+            await expectWholeFigures(page);
+            await expectClearOfPanel(page);
+            expect(await audit(page)).toEqual([]);
+            await page.screenshot({ path: `visual/test-results/resource-strip-${locale}-model-${state.name}.png` });
+        });
+    }
+}
 
 for (const locale of ['ar', 'en'] as const) {
     for (const status of TOOL_STATUS) {
@@ -3335,13 +3536,18 @@ test.describe('English', () => {
 
     test('resource usage strip', async ({ page }) => {
         await withPanelOpen(page);
-        await open(page, `#${ANSWER_SESSION}`, 'en', withResourceStrip);
+        await open(page, `#${ANSWER_SESSION}`, 'en', withContextUsage);
         const strip = page.getByRole('region', { name: 'Resource usage on this PC' });
-        await expect(strip.getByText('S: 0 R: 8.0 Kbps')).toBeVisible();
-        await expect(strip.locator('li')).toHaveCount(5);
+        await expect(strip.getByText('S: 0 R: 8.0')).toBeVisible();
+        await expect(strip.getByText('R: 1.4 W: 0.2')).toBeVisible();
+        await expect(strip.locator('li')).toHaveCount(11);
+        await expect(strip.locator('li.tone-model')).toHaveText([/Model.*GPU/, /Tokens\/s.*41.*first word 0\.9 s/, /Tokens in\/out.*18K → 412/, /Context.*19%.*12K\/64K/]);
         const closeBox = (await strip.getByRole('button', { name: 'Hide resource usage' }).boundingBox())!;
         const firstTile = (await strip.locator('li').first().boundingBox())!;
         expect(closeBox.x).toBeGreaterThan(firstTile.x);
+        await expect(strip.locator('.resource-spark').first()).toBeVisible();
+        await expectEvenRows(page);
+        await expectWholeFigures(page);
         await expectClearOfPanel(page);
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: 'visual/test-results/resource-strip-en.png' });
@@ -3360,22 +3566,34 @@ test.describe('English', () => {
         await expect(page.getByRole('region', { name: 'Resource usage on this PC' })).toBeVisible();
     });
 
-    test('resource usage strip on a wide window is one row', async ({ page }) => {
+    test('resource usage strip on a wide window fills its rows evenly', async ({ page }) => {
         await page.setViewportSize({ width: 1920, height: 1000 });
         await withPanelOpen(page);
-        await open(page, `#${ANSWER_SESSION}`, 'en', withResourceStrip);
+        await open(page, `#${ANSWER_SESSION}`, 'en', withContextUsage);
         const tiles = page.getByRole('region', { name: 'Resource usage on this PC' }).locator('li');
-        await expect(tiles).toHaveCount(5);
+        await expect(tiles).toHaveCount(11);
+        // Eight tiles fit a row here; six and five, not eight and a stray three.
         const tops = await tiles.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
-        expect(new Set(tops).size).toBe(1);
+        expect(tops.filter((top) => top === tops[0])).toHaveLength(6);
+        expect(new Set(tops).size).toBe(2);
         await expectClearOfPanel(page);
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: 'visual/test-results/resource-strip-en-wide.png' });
     });
 
+    test('resource usage strip is one row once every tile fits', async ({ page }) => {
+        await page.setViewportSize({ width: 2560, height: 1000 });
+        await open(page, `#${ANSWER_SESSION}`, 'en', withContextUsage);
+        const tiles = page.getByRole('region', { name: 'Resource usage on this PC' }).locator('li');
+        await expect(tiles).toHaveCount(11);
+        const tops = await tiles.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+        expect(new Set(tops).size).toBe(1);
+        expect(await audit(page)).toEqual([]);
+    });
+
     test('resource usage strip in the dark theme', async ({ page }) => {
-        await open(page, `#${ANSWER_SESSION}`, 'en', withResourceStrip, 'dark');
-        await expect(page.getByRole('region', { name: 'Resource usage on this PC' }).locator('li')).toHaveCount(5);
+        await open(page, `#${ANSWER_SESSION}`, 'en', withContextUsage, 'dark');
+        await expect(page.getByRole('region', { name: 'Resource usage on this PC' }).locator('li')).toHaveCount(11);
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: 'visual/test-results/resource-strip-en-dark.png' });
     });

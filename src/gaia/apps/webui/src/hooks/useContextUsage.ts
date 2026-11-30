@@ -5,20 +5,29 @@ import { useCallback, useEffect, useState } from 'react';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import type { ContextUsage } from '../types';
+import type { ContextUnavailable } from '../utils/contextReason';
 
 /** How full the chat's context window is, for the composer's meter; null when it can't be measured. */
 export function useContextUsage(sessionId: string, isStale: () => boolean) {
     const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
+    const [contextUnavailable, setContextUnavailable] = useState<ContextUnavailable | null>(null);
 
     useEffect(() => {
         setContextUsage(null);
+        setContextUnavailable(null);
     }, [sessionId]);
 
     const refreshContext = useCallback(() => {
         api.getContextUsage(sessionId)
             .then((r) => {
                 if (isStale()) return;
-                setContextUsage(r.available ? r : null);
+                if (r.available) {
+                    setContextUsage(r);
+                    setContextUnavailable(null);
+                } else {
+                    setContextUsage(null);
+                    setContextUnavailable({ reason: r.reason, code: r.reason_code });
+                }
             })
             .catch((err) => log.chat.error(`Could not measure the context for session=${sessionId}`, err));
     }, [sessionId, isStale]);
@@ -27,7 +36,8 @@ export function useContextUsage(sessionId: string, isStale: () => boolean) {
     /** A measurement the running turn streamed. */
     const showContextUsage = useCallback((usage: ContextUsage) => {
         setContextUsage(usage);
+        setContextUnavailable(null);
     }, []);
 
-    return { contextUsage, refreshContext, showContextUsage };
+    return { contextUsage, contextUnavailable, refreshContext, showContextUsage };
 }
