@@ -142,6 +142,12 @@ public:
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
 
+    /// Body a refused POST /api/v1/load answers with.
+    void setLoadError(const std::string& body) {
+        std::lock_guard<std::mutex> lk(mu_);
+        loadError_ = body;
+    }
+
     /// All captured request bodies posted to /api/v1/chat/completions, in order.
     std::vector<std::string> receivedBodies() const {
         std::lock_guard<std::mutex> lk(mu_);
@@ -171,7 +177,8 @@ private:
         server_->Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
             ++loadCount_;
             res.status = loadStatus_.load();
-            res.set_content(res.status == 200 ? kLoadOk : R"({"error":"load refused"})", "application/json");
+            std::lock_guard<std::mutex> lk(mu_);
+            res.set_content(res.status == 200 ? kLoadOk : loadError_, "application/json");
         });
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
@@ -352,6 +359,7 @@ private:
     std::atomic<int> loadStatus_{200};
     std::string modelsList_ = kModelsList;
     std::string health_;
+    std::string loadError_ = R"({"error":"load refused"})";
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;
