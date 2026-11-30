@@ -180,14 +180,15 @@ jobs:
           test -f dist/index.html
 
       # Every extra a listed command needs (FREEZE_EXTRAS in freeze.py): the
-      # frozen app has no pip to add one later.
+      # frozen app has no pip to add one later. numpy>=2.5.5: older Linux wheels
+      # vendor libgfortran/libquadmath, which check_bundle_licenses.py forbids.
       - name: Install the core + PyInstaller (frozen-build env)
         if: steps.want.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
           uv venv .venv-freeze --python 3.12
-          uv pip install --python .venv-freeze -e ".[ui,mcp,talk,notify,slack]" pyinstaller
+          uv pip install --python .venv-freeze -e ".[ui,mcp,talk,notify,slack]" "numpy>=2.5.5" pyinstaller
 
       - name: Freeze
         if: steps.want.outputs.build == 'true'

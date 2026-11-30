@@ -317,7 +317,7 @@ class CodeIndexToolsMixin:
             """Index a code repository for semantic search.
 
             Scans the repository, parses source files (Python, JS, TS, Go,
-            Rust, Java, C/C++), and stores embeddings in a local vector index
+            Rust, Java, C/C++), and stores embeddings in a local FAISS index
             for fast semantic search.
 
             Args:
@@ -406,7 +406,7 @@ class CodeIndexToolsMixin:
             """Semantic search over the codebase.
 
             Embeds the query and returns the most relevant code chunks from
-            the vector index. With no index yet, the first search builds one;
+            the FAISS index. With no index yet, the first search builds one;
             on a large repository the build continues in the background and
             the search returns an error saying so — use search_file_content
             until a later search succeeds.

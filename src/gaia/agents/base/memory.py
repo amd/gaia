@@ -2601,7 +2601,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             results = embedder.embed([text], model=model)
             vec = np.array(results[0], dtype=np.float32)
 
-            # L2-normalize for cosine similarity via IndexFlatIP
+            # L2-normalize so the inner-product index scores cosine similarity
             norm = np.linalg.norm(vec)
             if norm > 0:
                 vec = vec / norm

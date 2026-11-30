@@ -273,8 +273,19 @@ def test_reviewed_lgpl_list_never_shadows_a_forbidden_library():
 def test_the_fortran_runtime_fails_the_build(name):
     found = check.forbidden_entries([name])
     assert [n for n, _ in found] == [name]
-    assert "numpy" in found[0][1]
+    assert "numpy>=2.5.5" in found[0][1]  # names the pin that keeps it out
     assert check.reviewed_lgpl_entries([name]) == []
+
+
+@pytest.mark.parametrize("workflow", ["build_gaiapy.yml", "build_core.yml"])
+def test_every_freeze_lane_pins_a_numpy_without_the_fortran_runtime(workflow):
+    """numpy 2.5.4 and older vendor libgfortran/libquadmath on Linux."""
+    text = (WORKFLOW.parent / workflow).read_text(encoding="utf-8")
+    installs = text.split("uv pip install --python .venv-freeze")[1:]
+    assert installs, f"{workflow} has no freeze install"
+    for block in installs:
+        command = block.split("\n\n", 1)[0]  # the install, up to the next step
+        assert '"numpy>=2.5.5"' in command, f"{workflow} freeze install lacks the pin"
 
 
 def test_a_bundled_fortran_runtime_fails_main(monkeypatch, capsys, tmp_path):

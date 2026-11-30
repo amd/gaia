@@ -49,8 +49,10 @@ FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "GCC Fortran runtime: libgfortran (GPL-3.0-or-later WITH GCC-exception-3.1) "
-        "or libquadmath (LGPL-2.1-or-later), vendored by faiss-cpu and numpy < 2.5.5 "
-        "Linux wheels; GAIA's vector search is plain numpy and needs neither",
+        "or libquadmath (LGPL-2.1-or-later). The freeze lanes pin numpy>=2.5.5 "
+        "because older numpy Linux wheels vendor both; check that pin in "
+        "build_gaiapy.yml / build_core.yml held, and that faiss-cpu (which also "
+        "vendors them) did not come back",
         re.compile(r"(?:^|[/\\])lib(?:gfortran|quadmath)[^/\\]*$"),
     ),
     (

@@ -170,9 +170,13 @@ jobs:
           #
           # tiktoken is named rather than left to arrive through tavily-python:
           # freeze.py bundles its cl100k_base data and fails the build without it.
+          #
+          # numpy>=2.5.5: older Linux wheels vendor libgfortran and libquadmath,
+          # which check_bundle_licenses.py fails the build on.
           uv pip install --python .venv-freeze \
             -e ".[api,rag,diarize,browser]" \
             -e hub/agents/gaia/python \
+            "numpy>=2.5.5" \
             anthropic \
             pandas \
             matplotlib \

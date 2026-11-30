@@ -130,6 +130,10 @@ An `index.faiss` written by an earlier GAIA is converted to `index.npy`
 the first time it loads: the vectors are copied as they are, nothing is
 re-embedded, and the old file is removed. If it fails its checksum or cannot be
 read, the load raises and the file is left in place; re-index to rebuild it.
+When an older GAIA re-indexes the same cache, its new `index.faiss` matches the
+metadata and the stale `index.npy` does not, so the `index.faiss` is converted
+again. If the cache can't be written, the loaded index is still searched and the
+next save converts it.
 
 Both files are written atomically (temp file + rename), and the metadata records a SHA-256 of the index file it was written with. If the two ever stop matching (an interrupted write, or a file copied from another index), `search()` raises `CodeIndexCacheError` and `get_status()` reports `indexed: False` with the reason. Re-index to rebuild. The cache is keyed by the resolved repo path. If you switch embedding models the metadata mismatch is detected and `search()` raises a `ValueError` naming both models until you re-index (call `index_repository()`, or `clear_index()` first).
 

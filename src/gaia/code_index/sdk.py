@@ -172,6 +172,10 @@ class CodeIndexCacheError(RuntimeError):
     """The on-disk index and its metadata do not belong together."""
 
 
+class _LegacyIndexConverted(RuntimeError):
+    """index.faiss vanished mid-read because another process converted it."""
+
+
 # ---------------------------------------------------------------------------
 # CodeIndexSDK
 # ---------------------------------------------------------------------------
@@ -1099,31 +1103,16 @@ class CodeIndexSDK:
         if self._vector_index is not None and self._metadata is not None:
             return True
 
-        meta = self._load_metadata()
-        if not meta:
+        try:
+            loaded = self._load_metadata_and_index()
+        except _LegacyIndexConverted:
+            # Its metadata changed too, so start over from the new pair; a
+            # second vanishing raises (it is a RuntimeError naming the path).
+            loaded = self._load_metadata_and_index()
+        if loaded is None:
             self.log.warning("No index found. Run index_repository() first.")
             return False
-
-        legacy = not self._index_path.exists()
-        path = self._legacy_index_path if legacy else self._index_path
-        stored_sha = meta.get("index_sha256")
-        try:
-            actual_sha = _file_sha256(path) if stored_sha else None
-            if legacy:
-                index = read_faiss_flat_index(path)
-            else:
-                index = FlatIndex.load(path, METRIC_L2)
-        except (ValueError, OSError) as e:
-            # Unreadable means unusable; reporting "no results" would hide it.
-            raise RuntimeError(
-                f"Failed to load the code index at {path}: {e}. "
-                "The cache may be corrupt; run `clear_index()` and re-index."
-            ) from e
-
-        if stored_sha and actual_sha != stored_sha:
-            raise CodeIndexCacheError(
-                self._cache_error("the index file does not match its metadata")
-            )
+        meta, index, path, legacy = loaded
         if index.metric != METRIC_L2:
             raise CodeIndexCacheError(self._cache_error(f"{path} is not an L2 index"))
         expected = len(meta.get("chunks", []))
@@ -1135,14 +1124,88 @@ class CodeIndexSDK:
                 )
             )
         if legacy:
-            self._save_atomic(index, meta)
-            self.log.info(
-                f"Converted the code index at {self._cache_dir} from "
-                f"{LEGACY_FAISS_INDEX_FILE} to {INDEX_FILE} (no re-embedding)"
-            )
+            meta = self._convert_legacy_index(index, meta, path)
         self._vector_index = index
         self._metadata = meta
         return True
+
+    def _load_metadata_and_index(self):
+        """``(meta, index, path, legacy)`` read from disk, or None with no index."""
+        meta = self._load_metadata()
+        if not meta:
+            return None
+        return (meta, *self._read_verified_index(meta.get("index_sha256")))
+
+    def _read_index_file(self, path: Path, legacy: bool, stored_sha):
+        """``(index, sha)`` read from *path*; RuntimeError when unreadable."""
+        try:
+            actual_sha = _file_sha256(path) if stored_sha else None
+            if legacy:
+                return read_faiss_flat_index(path), actual_sha
+            return FlatIndex.load(path, METRIC_L2), actual_sha
+        except (ValueError, OSError) as e:
+            # Unreadable means unusable; reporting "no results" would hide it.
+            raise RuntimeError(
+                f"Failed to load the code index at {path}: {e}. "
+                "The cache may be corrupt; run `clear_index()` and re-index."
+            ) from e
+
+    def _read_verified_index(self, stored_sha) -> Tuple[FlatIndex, Path, bool]:
+        """The index file that matches the metadata: ``(index, path, legacy)``.
+
+        index.npy is preferred. When it fails the checksum but an index.faiss
+        passes it, an older GAIA sharing this cache rewrote the index after us,
+        so the index.faiss is the current one.
+        """
+        if self._index_path.exists():
+            index, sha = self._read_index_file(self._index_path, False, stored_sha)
+            if not stored_sha or sha == stored_sha:
+                return index, self._index_path, False
+            if self._legacy_index_path.exists():
+                legacy, legacy_sha = self._read_index_file(
+                    self._legacy_index_path, True, stored_sha
+                )
+                if legacy_sha == stored_sha:
+                    return legacy, self._legacy_index_path, True
+        else:
+            try:
+                index, sha = self._read_index_file(
+                    self._legacy_index_path, True, stored_sha
+                )
+            except RuntimeError as e:
+                if not (
+                    isinstance(e.__cause__, FileNotFoundError)
+                    and self._index_path.exists()
+                ):
+                    raise
+                raise _LegacyIndexConverted(str(e)) from e
+            if not stored_sha or sha == stored_sha:
+                return index, self._legacy_index_path, True
+        raise CodeIndexCacheError(
+            self._cache_error("the index file does not match its metadata")
+        )
+
+    def _convert_legacy_index(self, index: FlatIndex, meta: dict, path: Path) -> dict:
+        """Write *index* as index.npy; the metadata to keep in memory.
+
+        A cache that cannot be written (read-only, a locked file) keeps
+        serving the verified index from memory; the next save converts it.
+        """
+        converted = dict(meta)
+        try:
+            self._save_atomic(index, converted)
+        except OSError as e:
+            self.log.warning(
+                f"Loaded {path} but could not convert it to "
+                f"{self._index_path}: {e}. Searching the verified index from "
+                "memory; the next index save converts it."
+            )
+            return meta
+        self.log.info(
+            f"Converted the code index at {self._cache_dir} from "
+            f"{LEGACY_FAISS_INDEX_FILE} to {INDEX_FILE} (no re-embedding)"
+        )
+        return converted
 
     def _cache_error(self, detail: str) -> str:
         return (

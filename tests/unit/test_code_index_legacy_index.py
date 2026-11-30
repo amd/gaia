@@ -212,3 +212,125 @@ def test_an_undeletable_legacy_file_does_not_fail_the_conversion(
     np.testing.assert_array_equal(sdk._vector_index.vectors, vectors)
     assert (sdk._cache_dir / INDEX_FILE).exists()
     assert "could not delete" in caplog.text
+
+
+def _write_meta_sha(sdk, path):
+    meta = json.loads(sdk._meta_path.read_text(encoding="utf-8"))
+    meta["index_sha256"] = sha256_file(path)
+    sdk._meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+
+def test_an_older_gaia_rewriting_index_faiss_is_picked_up_not_re_embedded(
+    legacy_cache,
+):
+    """Two GAIA versions sharing one cache must not re-embed each other forever."""
+    sdk, _vectors, legacy = legacy_cache
+    sdk._ensure_index_loaded()  # we convert: index.npy, legacy removed
+    newer = np.random.default_rng(9).standard_normal((3, DIM)).astype(np.float32)
+    legacy.write_bytes(_faiss_bytes(newer))  # the older GAIA re-indexes
+    _write_meta_sha(sdk, legacy)
+
+    again = _fresh(sdk)
+    assert again._ensure_index_loaded() is True
+
+    np.testing.assert_array_equal(again._vector_index.vectors, newer)
+    converted = sdk._cache_dir / INDEX_FILE
+    assert not legacy.exists()
+    meta = json.loads(sdk._meta_path.read_text(encoding="utf-8"))
+    assert meta["index_sha256"] == sha256_file(converted)
+
+
+def test_when_neither_file_matches_the_metadata_both_are_kept(legacy_cache):
+    sdk, vectors, legacy = legacy_cache
+    sdk._ensure_index_loaded()
+    legacy.write_bytes(_faiss_bytes(vectors + 1))
+    meta = json.loads(sdk._meta_path.read_text(encoding="utf-8"))
+    meta["index_sha256"] = "0" * 64
+    sdk._meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    with pytest.raises(CodeIndexCacheError, match="does not match its metadata"):
+        _fresh(sdk)._ensure_index_loaded()
+    assert legacy.exists() and (sdk._cache_dir / INDEX_FILE).exists()
+
+
+def test_a_cache_that_cannot_be_written_still_serves_the_verified_index(
+    legacy_cache, monkeypatch, caplog
+):
+    sdk, vectors, legacy = legacy_cache
+    meta_before = sdk._meta_path.read_bytes()
+
+    def read_only(*_args, **_kwargs):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(sdk, "_save_atomic", read_only)
+
+    assert sdk._ensure_index_loaded() is True
+    np.testing.assert_array_equal(sdk._vector_index.vectors, vectors)
+    assert str(legacy) in caplog.text and "read-only file system" in caplog.text
+    assert legacy.exists()
+    assert sdk._meta_path.read_bytes() == meta_before
+    assert sdk._metadata["index_sha256"] == sha256_file(legacy)
+
+
+def test_a_conversion_failure_that_is_not_an_os_error_propagates(
+    legacy_cache, monkeypatch
+):
+    sdk, _vectors, _legacy = legacy_cache
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("bug in the writer")
+
+    monkeypatch.setattr(sdk, "_save_atomic", broken)
+
+    with pytest.raises(ValueError, match="bug in the writer"):
+        sdk._ensure_index_loaded()
+
+
+def test_another_process_converting_first_is_followed(legacy_cache, monkeypatch):
+    """index.faiss vanishes between our existence check and our read."""
+    import gaia.code_index.sdk as sdk_mod
+
+    sdk, vectors, legacy = legacy_cache
+    real_sha = sdk_mod._file_sha256
+    raced = []
+
+    def sha_after_a_rival_converts(path):
+        if path == legacy and not raced:
+            raced.append(True)
+            _fresh(sdk)._ensure_index_loaded()  # the rival converts and deletes
+        return real_sha(path)
+
+    monkeypatch.setattr(sdk_mod, "_file_sha256", sha_after_a_rival_converts)
+
+    assert sdk._ensure_index_loaded() is True
+    assert raced and not legacy.exists()
+    np.testing.assert_array_equal(sdk._vector_index.vectors, vectors)
+
+
+def test_a_rival_converting_during_our_conversion_is_harmless(
+    legacy_cache, monkeypatch
+):
+    """We read index.faiss, then a rival converts and deletes it before we write."""
+    import gaia.code_index.sdk as sdk_mod
+
+    sdk, vectors, legacy = legacy_cache
+    real_read = sdk_mod.read_faiss_flat_index
+
+    raced = []
+
+    def read_then_rival_converts(path):
+        index = real_read(path)
+        if not raced:
+            raced.append(True)
+            _fresh(sdk)._ensure_index_loaded()
+        return index
+
+    monkeypatch.setattr(sdk_mod, "read_faiss_flat_index", read_then_rival_converts)
+
+    assert sdk._ensure_index_loaded() is True
+    assert raced
+    np.testing.assert_array_equal(sdk._vector_index.vectors, vectors)
+    assert not legacy.exists()
+    again = _fresh(sdk)
+    assert again._ensure_index_loaded() is True
+    np.testing.assert_array_equal(again._vector_index.vectors, vectors)
