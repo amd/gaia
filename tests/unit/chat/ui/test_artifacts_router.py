@@ -393,10 +393,11 @@ def test_a_save_during_an_undo_is_not_overwritten(
     import httpx
 
     plan = home / "plan.md"
-    plan.write_text("# Before\n", encoding="utf-8")
+    # Keep both writes LF so Windows text mode cannot make Undo refuse early.
+    plan.write_text("# Before\n", encoding="utf-8", newline="")
     rec = fs.TurnRecorder(session_id, "t-race", fs.snapshots_root())
     rec.capture(plan, "edit_file")
-    plan.write_text("# After\n", encoding="utf-8")
+    plan.write_text("# After\n", encoding="utf-8", newline="")
     rec.finish()
     _wrote(client, session_id, plan, text="# After\n")
     base = _read(client, session_id, plan).json()["version"]
@@ -436,7 +437,13 @@ def test_a_save_during_an_undo_is_not_overwritten(
             undo = asyncio.create_task(
                 api.post(f"/api/sessions/{session_id}/changes/t-race/undo", json={})
             )
-            assert await asyncio.to_thread(entered.wait, 5)
+            if not await asyncio.to_thread(entered.wait, 5):
+                try:
+                    undone = await asyncio.wait_for(undo, 1)
+                    detail = f"undo {undone.status_code}: {undone.text}"
+                except Exception as e:
+                    detail = f"undo exception {e!r}"
+                raise AssertionError(f"restore never started; {detail}")
             save = asyncio.create_task(
                 api.put(
                     _url(session_id, "/content"),
@@ -447,7 +454,13 @@ def test_a_save_during_an_undo_is_not_overwritten(
                     },
                 )
             )
-            assert await asyncio.to_thread(save_attempted.wait, 5)
+            if not await asyncio.to_thread(save_attempted.wait, 5):
+                try:
+                    saved = await asyncio.wait_for(save, 1)
+                    detail = f"save {saved.status_code}: {saved.text}"
+                except Exception as e:
+                    detail = f"save exception {e!r}"
+                raise AssertionError(f"save never reached the document lock; {detail}")
             assert not save.done(), "save should be waiting for the document lock"
             release.set()
             return await asyncio.gather(save, undo)
