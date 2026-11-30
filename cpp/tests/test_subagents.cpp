@@ -882,6 +882,40 @@ TEST(GaiacppCodeHelper, ALongFailingRunStillCountsAgainstTheClaim) {
     WorkIn in(w.path);
     const json r = agent.processQuery("Change x.py and make sure the tests pass.");
     EXPECT_TRUE(has(r.value("result", ""), "couldn't confirm")) << r.value("result", "");
+    // The same, when the record is too long to keep whole and the command names no test runner:
+    // colour codes take six characters each once recorded, so the runner's summary is clipped away.
+    for (const char* script : {"exit 1", "exit 0"}) {  // a failure hidden behind exit 0 counts too
+        Folder v;
+        std::ofstream(v.path / "run_all.sh", std::ios::binary)
+            << "#!/bin/sh\nhead -c 6000 /dev/zero | tr '\\0' '\\033'\necho\necho '400 failed in 1.00s'\n" << script << "\n";
+        fs::permissions(v.path / "run_all.sh", fs::perms::owner_all, fs::perm_options::add);
+        fakePytest(v.path, "1 passed in 0.01s");
+        RoutedServer second([&](const json& req) {
+            const std::string t = text(req);
+            if (isCoder(req)) {
+                if (!has(t, "call_file_write")) {
+                    return RoutedServer::Reply{call("file_write", {{"path", v.str("x.py")}, {"content", "x = 1\n"}})};
+                }
+                if (!has(t, "run_all.sh\\\"")) return RoutedServer::Reply{call("run_checks", {{"command", "sh run_all.sh"}})};
+                if (!has(t, "1 passed")) return RoutedServer::Reply{call("run_checks", {{"command", "./pytest tests/test_one.py"}})};
+                return RoutedServer::Reply{answer("Changed x.py. tests/test_one.py: 1 passed.")};
+            }
+            if (!has(t, "call_delegate_task")) {
+                return RoutedServer::Reply{
+                    call("delegate_task", tasks({task("Change x.py and run the tests.", "code")}))};
+            }
+            return RoutedServer::Reply{answer("I changed x.py and all the tests pass.")};
+        });
+        GaiaAgent other(cfgFor(second.lemonadeUrl()), gaiaOptions(v));
+        other.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+        other.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        WorkIn there(v.path);
+        const json clipped = other.processQuery("Change x.py and make sure the tests pass.");
+        EXPECT_TRUE(has(clipped.value("result", ""), "couldn't confirm")) << script << ": " << clipped.value("result", "");
+        const json whole = code::runChecksTool(BashTools::newSession(v.path.u8string()), v.workspace())
+                               .callback({{"command", "sh run_all.sh"}});
+        EXPECT_GT(whole.dump().size(), 20000u) << "the record must be long enough to be clipped, or this proves nothing";
+    }
     // And run_checks names only so many failures, with a count of the rest.
     const json out = code::runChecksTool(BashTools::newSession(w.path.u8string()), w.workspace())
                          .callback({{"command", "./pytest"}});

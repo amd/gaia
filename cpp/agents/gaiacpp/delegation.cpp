@@ -118,13 +118,33 @@ void GaiaAgent::addHelperCalls(std::vector<CallSeen>& seen) const {
                 std::smatch m;
                 if (std::regex_search(c.output, m, ran)) command = std::regex_replace(m[1].str(), escaped, "$1");
             }
-            // A record clipped past its end may have lost the folder it ran in. A run that failed
-            // still counts, since it can only speak against a claim; a clipped pass backs nothing.
-            static const std::regex failedRun(R"rx("exit_code":-?[1-9]|"timed_out":true)rx");
-            const bool keep = json::parse(c.output, nullptr, false).is_object() ||
-                              std::regex_search(c.output, failedRun);
-            merged.push_back({"bash_execute", json{{"command", command}},
-                              keep ? c.output : std::string(R"({"executed":false})"), c.succeeded && keep});
+            if (json::parse(c.output, nullptr, false).is_object()) {
+                merged.push_back({"bash_execute", json{{"command", command}}, c.output, c.succeeded});
+                continue;
+            }
+            // The record was clipped past its end, and the runner's summary went with it. Its
+            // start still holds the folder, the exit code and the failure count (the keys are
+            // sorted, and a quote inside a string is escaped, so these match only the real keys).
+            // A run that failed is rebuilt small and whole, since it can only speak against a
+            // claim; a clipped pass backs nothing.
+            static const std::regex exitCode(R"rx("exit_code":(-?\d+))rx");
+            static const std::regex failedCount(R"rx("failed":(\d+))rx");
+            static const std::regex cwdText(R"rx("cwd":("(?:[^"\\]|\\.)*"))rx");
+            std::smatch m;
+            long long code = 0, failures = 0;
+            if (std::regex_search(c.output, m, exitCode) && m[1].length() < 12) code = std::stoll(m[1].str());
+            if (std::regex_search(c.output, m, failedCount) && m[1].length() < 12) failures = std::stoll(m[1].str());
+            if (code == 0 && failures == 0) {
+                merged.push_back({"bash_execute", json{{"command", command}}, R"({"executed":false})", false});
+                continue;
+            }
+            json rebuilt = {{"exit_code", code != 0 ? code : 1},
+                            {"output", std::to_string(failures > 0 ? failures : 1) + " failed in 0.00s"}};
+            if (std::regex_search(c.output, m, cwdText)) {
+                const json folder = json::parse(m[1].str(), nullptr, false);
+                if (folder.is_string()) rebuilt["cwd"] = folder;
+            }
+            merged.push_back({"bash_execute", json{{"command", command}}, rebuilt.dump(), c.succeeded});
         }
     };
     for (size_t i = 0; i < seen.size(); ++i) {
