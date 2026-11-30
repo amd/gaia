@@ -46,6 +46,9 @@ const REFUSALS: Record<string, MessageKey> = {
     symlink: 'docPane.error.symlink',
     outside: 'docPane.error.outside',
     locked: 'docPane.error.locked',
+    unreadable: 'docPane.error.unreadable',
+    bad_path: 'docPane.error.badPath',
+    save_failed: 'docPane.error.saveFailed',
     read_only_encoding: 'docPane.readOnly.encoding',
     read_only_hard_link: 'docPane.readOnly.hard_link',
 };

@@ -36,9 +36,10 @@ describe('locale registry', () => {
     it('registers each code once, with metadata Settings can list', () => {
         const codes = LOCALES.map((l) => l.meta.code);
         expect(new Set(codes).size).toBe(codes.length);
-        expect(LOCALES.map((l) => stripIsolates(localeOptionLabel(l.meta)))).toEqual(['English', 'العربية (Arabic)', 'Português do Brasil']);
+        expect(LOCALES.map((l) => stripIsolates(localeOptionLabel(l.meta)))).toEqual(['English', 'العربية (Arabic)', 'Português do Brasil', 'Español Latino Americano']);
         expect(getLocale('ar').meta.dir).toBe('rtl');
         expect(getLocale('pt-BR').meta.dir).toBe('ltr');
+        expect(getLocale('es-419').meta.dir).toBe('ltr');
     });
 
     it('refuses an unregistered code instead of guessing', () => {
@@ -68,6 +69,12 @@ describe('translate', () => {
         expect(translate('pt-BR', 'sidebar.newChat')).toBe('Nova conversa');
         expect(translate('pt-BR', 'composer.remove', { name: 'a.pdf' })).toBe('Remover a.pdf');
         expect(translator('pt-BR').plural('docs.count', 3)).toBe('3 documentos');
+    });
+
+    it('renders Latin American Spanish without English brackets', () => {
+        expect(translate('es-419', 'sidebar.newChat')).toBe('Nuevo chat');
+        expect(translate('es-419', 'composer.remove', { name: 'a.pdf' })).toBe('Quitar a.pdf');
+        expect(translator('es-419').plural('docs.count', 3)).toBe('3 documentos');
     });
 
     it('counts zero by each language\'s own rule', () => {
@@ -150,6 +157,10 @@ describe('useT and the language setting', () => {
             expect(readLocale()).toBe('pt-BR');
             languages.mockReturnValue(['pt-PT', 'en-US']);
             expect(readLocale()).toBe('pt-BR');
+            languages.mockReturnValue(['es-419']);
+            expect(readLocale()).toBe('es-419');
+            languages.mockReturnValue(['es-MX', 'en-US']);
+            expect(readLocale()).toBe('es-419');
             // A saved choice always wins over the PC's.
             localStorage.setItem('gaia-chat-locale', 'en');
             languages.mockReturnValue(['ar-SA']);
@@ -167,7 +178,7 @@ describe('useT and the language setting', () => {
     it('is a Settings > General option listing every registered locale', async () => {
         render(<GeneralSettings />);
         const select = screen.getByLabelText('Language') as HTMLSelectElement;
-        expect([...select.options].map((o) => stripIsolates(o.textContent ?? ''))).toEqual(['English', 'العربية (Arabic)', 'Português do Brasil']);
+        expect([...select.options].map((o) => stripIsolates(o.textContent ?? ''))).toEqual(['English', 'العربية (Arabic)', 'Português do Brasil', 'Español Latino Americano']);
         await userEvent.selectOptions(select, 'ar');
         expect(useChatStore.getState().locale).toBe('ar');
         expect(screen.getByLabelText(readsAs('اللغة (Language)'))).toHaveValue('ar');
