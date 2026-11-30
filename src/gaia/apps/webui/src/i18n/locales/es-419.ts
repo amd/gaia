@@ -335,6 +335,7 @@ const messages: Messages = {
     'composer.research': 'Investigar',
     'composer.researchOnTitle': 'Investigar está activado: GAIA busca en la web, lee las fuentes y escribe un informe que cita cada una. Haz clic para desactivarlo.',
     'composer.researchOffTitle': 'Investiga un tema: GAIA busca en la web, lee las fuentes y escribe un informe que cita cada una. También puedes empezar un mensaje con /research.',
+    'composer.researchLocalOnlyTitle': 'La investigación web está bloqueada mientras Solo local está activado. Desactiva Solo local en Configuración → Privacidad para usar Investigar.',
     'composer.researchPlaceholder': '¿Qué debería investigar GAIA?',
     'composer.researchSkillsUnavailable': 'No enviado: con Investigar activado, GAIA tiene que comprobar si tu mensaje ejecuta una skill y no pudo leer tus skills ({error}). Envíalo de nuevo o desactiva Investigar.',
     'composer.memoryOn': 'Memoria: activada',
