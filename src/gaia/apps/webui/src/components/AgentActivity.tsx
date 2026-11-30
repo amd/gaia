@@ -1370,12 +1370,13 @@ function CommandOutputView({ output }: { output: CommandOutput }) {
                     )}
                 </div>
             </div>
-            <div className="cmd-line">
+            {/* A terminal reads left to right even inside an Arabic answer. */}
+            <div className="cmd-line" dir="ltr">
                 <span className="cmd-prompt">$</span>
                 <span className="cmd-text">{markStrayDirection(output.command)}</span>
             </div>
-            {output.stdout && <pre className="cmd-stdout">{markStrayDirection(output.stdout)}</pre>}
-            {output.stderr && <pre className="cmd-stderr">{markStrayDirection(output.stderr)}</pre>}
+            {output.stdout && <pre className="cmd-stdout" dir="ltr">{markStrayDirection(output.stdout)}</pre>}
+            {output.stderr && <pre className="cmd-stderr" dir="ltr">{markStrayDirection(output.stderr)}</pre>}
             {output.truncated && (
                 <div className="cmd-truncated">{t('activity.truncated')}</div>
             )}
@@ -1404,31 +1405,44 @@ export function readableListValue(value: string): string {
 /** `key: value`, where the colon is followed by a space — so `C:\x` is never read as key `C`. */
 const ARG_ROW_RE = /^([A-Za-z_][\w.-]{0,29}):(?:\s+([\s\S]*))?$/;
 
+/** Newline-joined `key: value` lines as rows; a line that starts no new key continues the value above, indentation kept. */
+function argRows(detail: string): { key?: string; value: string }[] {
+    const rows: { key?: string; lines: string[] }[] = [];
+    for (const line of detail.split('\n')) {
+        const row = ARG_ROW_RE.exec(line);
+        const last = rows[rows.length - 1];
+        if (row) rows.push({ key: row[1], lines: [row[2] ?? ''] });
+        else if (last?.key) last.lines.push(line.replace(/^ {2}/, '').trimEnd());
+        else if (line.trim()) rows.push({ lines: [line.trim()] });
+    }
+    return rows.map((r) => ({ key: r.key, value: r.lines.join('\n').trim() }));
+}
+
 export function formatArgsDisplay(detail: string): React.ReactNode {
     // Split on ", " only where a new `key: ` starts, so a list value stays on one row.
     const parts = detail.includes('\n')
-        ? detail.split('\n').filter(Boolean)
-        : detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean);
+        ? argRows(detail)
+        : detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean).map((part) => {
+            const row = ARG_ROW_RE.exec(part.trim());
+            return row ? { key: row[1], value: (row[2] ?? '').trim() } : { value: part };
+        });
 
-    if (parts.length <= 1) {
+    if (parts.length <= 1 && !(detail.includes('\n') && parts[0]?.key)) {
         return <span className="arg-value">{markStrayDirection(detail)}</span>;
     }
 
     return (
         <div className="args-grid">
             {parts.map((part, i) => {
-                const row = ARG_ROW_RE.exec(part.trim());
-                if (row) {
-                    const key = row[1];
-                    const val = readableListValue((row[2] ?? '').trim());
+                if (part.key) {
                     return (
                         <div key={i} className="arg-row">
-                            <span className="arg-key">{key}</span>
-                            <span className="arg-value">{markStrayDirection(val)}</span>
+                            <span className="arg-key">{part.key}</span>
+                            <span className="arg-value">{markStrayDirection(readableListValue(part.value))}</span>
                         </div>
                     );
                 }
-                return <div key={i} className="arg-row"><span className="arg-value">{markStrayDirection(part)}</span></div>;
+                return <div key={i} className="arg-row"><span className="arg-value">{markStrayDirection(part.value)}</span></div>;
             })}
         </div>
     );
