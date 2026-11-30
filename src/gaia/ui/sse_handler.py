@@ -3037,9 +3037,9 @@ def _format_tool_args(  # pylint: disable=unused-argument
         elif isinstance(value, (list, tuple)):
             parts.append(f"{key}: {', '.join(str(v) for v in value)}")
         elif isinstance(value, str) and len(value) > 150:
-            parts.append(f"{key}: {value[:150]}...")
+            parts.append(f"{key}: {value[:150]}...".replace("\n", "\n  "))
         else:
-            parts.append(f"{key}: {value}")
+            parts.append(f"{key}: {value}".replace("\n", "\n  "))
 
     # A value that itself holds ", " would be split into fake rows by the UI.
     one_line = len(parts) <= 2 and not any(", " in p or "\n" in p for p in parts)

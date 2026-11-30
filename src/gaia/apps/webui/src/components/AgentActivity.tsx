@@ -1341,7 +1341,7 @@ function argRows(detail: string): { key?: string; value: string }[] {
         const row = ARG_ROW_RE.exec(line);
         const last = rows[rows.length - 1];
         if (row) rows.push({ key: row[1], lines: [row[2] ?? ''] });
-        else if (last?.key) last.lines.push(line.trimEnd());
+        else if (last?.key) last.lines.push(line.replace(/^ {2}/, '').trimEnd());
         else if (line.trim()) rows.push({ lines: [line.trim()] });
     }
     return rows.map((r) => ({ key: r.key, value: r.lines.join('\n').trim() }));
