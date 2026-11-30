@@ -1,8 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// GaiaAgent (C++): the general-purpose desktop agent — files, documents, data,
-// code, shell and web — built on gaia_core. The native counterpart of the
+// AssistantAgent (C++): the general-purpose desktop agent — files, documents, data,
+// shell and web — built on gaia_core. The native counterpart of the
 // Python flagship, packaged for embedding (e.g. `lemonade agents`).
 
 #pragma once
@@ -24,25 +24,19 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
+#include "../../apps/gaia_agent.h"
+
 #include <atomic>
 #include <filesystem>
 #include <functional>
 
 namespace gaia {
 
-class GaiaAgent : public Agent {
+class AssistantAgent : public GaiaAgent {
 public:
-    struct Options {
+    /// The folders, shell and per-chat switches come from GaiaAgent::Options.
+    struct Options : GaiaAgent::Options {
         bool webTools = true;  // web_search and web_fetch
-        bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
-        bool skills = true;    // SKILL.md catalog, list_skills, load_skill
-        // Folders the tools may touch; empty = the working directory. Ignored
-        // with fullAccess, which lets the tools reach anywhere the user can.
-        std::vector<std::string> workspaceRoots;
-        bool fullAccess = false;
-        // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
-        // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
-        bool unattended = false;
         bool documents = true;       // index_document / query_documents
         std::string embeddingModel;  // empty = keyword-only retrieval
         bool memory = true;          // remember / recall across sessions
@@ -55,12 +49,6 @@ public:
         std::string audioBaseUrl;    // empty = the agent's endpoint
         std::string imageModel;      // empty = no generate_image
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
-        // The shell this agent's commands run in; unset = one per process.
-        std::shared_ptr<ShellSession> shell;
-        // Read on every call, so a chat can flip them mid-turn. Unset = on.
-        std::shared_ptr<std::atomic<bool>> internetOff;    // nothing that goes online runs
-        std::shared_ptr<std::atomic<bool>> memoryOff;      // memory neither read nor written
-        std::shared_ptr<std::atomic<bool>> memoryPrivate;  // memory read, nothing saved
         // delegate_task: -1 = as many helpers at once as the model serves, 0 = no such tool,
         // N = that many at once (and the tool is offered to a compact model too).
         int maxHelpers = -1;
@@ -68,14 +56,8 @@ public:
         int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
     };
 
-    /// Have a host ask the user before a tool is refused a path outside the
-    /// folders: `ask` returns true to let that path in for the agent's lifetime.
-    /// Never set, such a call is refused with the terminal's --allow-dir advice.
-    void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
-
-    /// What the approval card for a shell command must say besides the command: that GAIA can't
-    /// check where it reads or writes, and why. "" when the command was checked.
-    std::string shellApprovalNote(const std::string& command) const;
+    const char* program() const override { return "gaiacpp"; }
+    std::vector<std::string> capabilities() const override;
 
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
@@ -83,11 +65,11 @@ public:
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
 
-    DocumentIndex* documents() { return docs_.get(); }
+    DocumentIndex* documents() override { return docs_.get(); }
 
-    explicit GaiaAgent(const AgentConfig& config);
-    GaiaAgent(const AgentConfig& config, Options options);
-    ~GaiaAgent() override;
+    explicit AssistantAgent(const AgentConfig& config);
+    AssistantAgent(const AgentConfig& config, Options options);
+    ~AssistantAgent() override;
 
 protected:
     void registerTools() override;
@@ -107,6 +89,10 @@ protected:
 
     UsageStats sideUsage() const override;
 
+    std::optional<json> switchRefusal(const ToolInfo& tool, const json& args) const override;
+    std::string shellAdvice(const ToolInfo& tool, const std::string& advised) override;
+    std::string fileAdvice(const ToolInfo& tool, const json& args) override;
+
 public:
     /// Split a `/research` or `/research-report` turn into `{notes, topic}`,
     /// where `notes` are leading bracketed app notes (e.g. working folder).
@@ -120,22 +106,6 @@ public:
 
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
-
-    /// What a chat user can do about a reply cut off at the limit: the app and the terminal UI
-    /// set the limit themselves, so "--max-tokens" names nothing they can reach.
-    static constexpr const char* kChatReplyLimitRemedy = "Break the request into smaller steps";
-
-    /// What an Agent UI user can do about a reasoning-only reply: the sidecar picks the tool
-    /// protocol per turn, so "--native-tools" names nothing they can reach.
-    static constexpr const char* kChatNativeToolsRemedy = "choose a model that supports tool calling.";
-
-    /// A tool call of the turn, as the answer checks below see it.
-    struct CallSeen {
-        std::string name;
-        json args;
-        std::string output;  // what the tool returned, clipped
-        bool succeeded = true;
-    };
 
     /// The files a turn changed and the commands it ran, for the user, or "" when it did neither.
     static std::string describeWork(const std::vector<CallSeen>& calls);
@@ -196,16 +166,9 @@ public:
     /// previous shell commands) sets that variable.
     static std::string keepScriptDollars(const std::string& command, const std::string& earlier = "");
 
-    /// Why command must not run: the last three shell commands began the same way and printed
-    /// the same output. "" otherwise.
-    static std::string repeatedCommandRefusal(const std::string& command, const std::vector<CallSeen>& calls);
-
     /// How much text `dir` holds, for the prompt: "about 86,000 tokens of text in 16 files". Counts
     /// text and source files two levels deep; "" when there are fewer than two.
     static std::string textSizeOf(const std::filesystem::path& dir);
-
-    /// text with every path-like token (one holding a slash) blanked out.
-    static std::string withoutPaths(const std::string& text);
 
     /// The answer says something is absent while files under roots that could
     /// hold it were never opened: names them.
@@ -265,15 +228,6 @@ private:
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
 
-    /// The chat's switches, checked before a tool can ask for approval.
-    std::optional<json> switchRefusal(const ToolInfo& tool, const json& args) const;
-
-    /// The command judged as this chat's shell will run it: its folder, its exported variables.
-    ShellJudgement judgeShell(const std::string& command) const;
-
-    /// Moves a shell standing outside the folders back to where it started. Returns the
-    /// folder it had drifted to, "" when it was inside.
-    static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
@@ -283,26 +237,15 @@ private:
     std::string turnTextSize_;                // how much text the working folder holds, in words for the prompt
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
-    std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
-    std::unique_ptr<SkillLibrary> skills_;
-    bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;
     std::unique_ptr<DocumentIndex> docs_;
-    std::unique_ptr<DocumentIndex> code_;
-
-    void registerCodeTools(std::shared_ptr<const Workspace> ws);
     std::unique_ptr<MemoryStore> memory_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
 
     json delegateTasks(const json& args);
-    std::shared_ptr<Workspace> workspace_;  // null with full access
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
-    std::function<bool(const std::string& path)> askPathAccess_;
-    std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
-    /// The folders the agent started with, then those the user opened since.
-    std::vector<std::string> foldersInUse() const;
     struct HelperTotals {
         int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
         UsageStats usage;
