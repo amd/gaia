@@ -4,6 +4,7 @@
 #include "gaia_agent.h"
 
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -410,6 +411,14 @@ std::vector<std::string> GaiaAgent::foldersInUse() const {
 }
 
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
+    if (ask) {
+        ask = [this, ask = std::move(ask)](const std::string& path) {
+            const auto asked = std::chrono::steady_clock::now();
+            const bool granted = ask(path);
+            addApprovalWait(std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+            return granted;
+        };
+    }
     askPathAccess_ = std::move(ask);
     if (workspace_ && askPathAccess_) {
         workspace_->setRemedy("That location can't be opened from this chat: if the user needs it, tell them so.");
