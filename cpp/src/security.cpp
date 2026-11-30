@@ -403,7 +403,7 @@ std::string trimmed(const std::string& s) {
 }
 }  // namespace
 
-std::string shellCommandScope(const std::string& command) {
+std::string shellCommandScope(const std::string& command, bool posixShell) {
     const std::string cmd = trimmed(command);
     if (cmd.empty()) return "exact:";
     // A second line is a second command; checked before the words below are rejoined with spaces.
@@ -433,9 +433,9 @@ std::string shellCommandScope(const std::string& command) {
             parts.back() += c;
         }
     }
-    // A line grants every program in it, like Full-featured: cd and a read filter
-    // (| head) do not change what it does, and a delete in a line is never granted.
-    static const std::set<std::string> filters = {"head", "tail", "grep", "wc", "cat", "echo"};
+    // A line grants every program in it, like Full-featured, and a delete in a line is never granted.
+    // cd and a read filter (| head) are left out only where that part would run without asking on its own.
+    static const std::set<std::string> filters = {"cd", "head", "tail", "grep", "wc", "cat", "echo"};
     static const std::set<std::string> deletes = {"rm",          "del",           "rmdir",     "git clean",
                                                   "git reset",   "git restore",   "git push",  "git branch",
                                                   "git stash",   "git checkout"};
@@ -445,8 +445,9 @@ std::string shellCommandScope(const std::string& command) {
         if (scope.rfind("cmd:", 0) != 0) return exact;
         const std::string family = scope.substr(4);
         if (parts.size() > 1 && deletes.count(family)) return exact;
-        if (family == "cd") continue;
-        auto& list = filters.count(family) ? readers : families;
+        const bool quiet = filters.count(family) && isReadOnlyShellCommand(part, posixShell);
+        if (quiet && family == "cd") continue;
+        auto& list = quiet ? readers : families;
         if (std::find(list.begin(), list.end(), family) == list.end()) list.push_back(family);
     }
     // A line that only reads (`cat a | head`) is granted as its first program.

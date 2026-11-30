@@ -282,6 +282,53 @@ TEST(ShellCommandScopeTest, ALineBreakIsApprovedOnlyAsWritten) {
     }
 }
 
+// cd and a read filter leave the label only where that part would run without a card on its own.
+TEST(ShellCommandScopeTest, AFilterThatWouldAskStaysInTheLabel) {
+    // A key-file read asks on its own, so the line names the program.
+    EXPECT_EQ(shellCommandScope("mkdir a && cat .env"), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("git log | grep -f id_rsa"), "cmd:git log, grep");
+    EXPECT_NE(shellCommandScope("mkdir a && cat .env"), shellCommandScope("mkdir a && cat notes.txt"))
+        << "a grant for the plain read does not cover the key-file read";
+    // A network share asks on its own too.
+    EXPECT_EQ(shellCommandScope("mkdir a && cat //host/share/x"), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("cd //host/share && make tests"), "cmd:cd, make tests");
+
+    // cmd.exe trusts only its built-ins: cmd runs a head.bat in the current folder before the real head.
+    EXPECT_EQ(shellCommandScope("git log | head -20", false), "cmd:git log, head");
+    EXPECT_EQ(shellCommandScope("mkdir a && cat x", false), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("make tests | grep FAIL", false), "cmd:make tests, grep");
+    EXPECT_EQ(shellCommandScope("cd work && make tests", false), "cmd:make tests") << "cd is a cmd built-in";
+    EXPECT_EQ(shellCommandScope("mkdir a && echo done", false), "cmd:mkdir") << "echo is a cmd built-in";
+    // The same lines under bash leave the filter out.
+    EXPECT_EQ(shellCommandScope("git log | head -20", true), "cmd:git log");
+    EXPECT_EQ(shellCommandScope("make tests | grep FAIL", true), "cmd:make tests");
+}
+
+TEST(ShellCommandScopeTest, AKeyFileReadIsNotCoveredByTheLinesGrant) {
+    const std::string dir = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia-grant-filter-test")).string();
+    std::filesystem::remove_all(dir);
+    ToolRegistry reg;
+    reg.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(dir));
+    ToolInfo sh;
+    sh.name = "sh";
+    sh.policy = ToolPolicy::CONFIRM;
+    sh.parameters = {{"command", ToolParamType::STRING, true, ""}};
+    sh.callback = [](const json&) { return json{{"status", "success"}}; };
+    sh.grantScope = [](const json& a) { return shellCommandScope(a.value("command", "")); };
+    reg.registerTool(sh);
+
+    int asked = 0;
+    reg.setConfirmCallback([&asked](const std::string&, const json&) {
+        return ++asked == 1 ? ToolConfirmResult::ALWAYS_ALLOW : ToolConfirmResult::DENY;
+    });
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | tail -5"}})["status"], "success");
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | grep FAIL"}})["status"], "success");
+    EXPECT_EQ(asked, 1) << "a read filter that would run unasked rides on the grant";
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | cat .env"}})["status"], "denied");
+    EXPECT_EQ(asked, 2) << "a key-file read asks on its own, so the make grant does not cover it";
+    std::filesystem::remove_all(dir);
+}
+
 TEST(ShellCommandScopeTest, AlwaysAllowCoversOnlyThatCommand) {
     const std::string dir = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia-grant-scope-test")).string();
     std::filesystem::remove_all(dir);

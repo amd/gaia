@@ -674,7 +674,7 @@ private:
         // "Always" only where the grant is narrower than the tool: one file write must not approve every later one.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
         // A line of several commands gets "always" only as the programs it names (`cmd:mkdir, cp`):
-        // the line as written would read as covering less than it does.
+        // the line as written would read as covering less than it does. `chained` is a line kept exact.
         const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
         const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;

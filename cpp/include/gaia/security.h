@@ -39,9 +39,10 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// for tools whose subcommands differ in risk ("git status", "npm test"), and
 /// the exact command for everything else: interpreters, wrappers, unknown
 /// programs, and anything that quotes, substitutes or redirects. A line joined
-/// by && || ; | covers every program in it ("cmd:mkdir, cp"), leaving out cd and
-/// read filters (| head); it is exact when any part is, or when it deletes.
-GAIA_API std::string shellCommandScope(const std::string& command);
+/// by && || ; | covers every program in it ("cmd:mkdir, cp"), leaving out a cd
+/// or read filter (| head) only where isReadOnlyShellCommand() would run that
+/// part unasked under `posixShell`; it is exact when any part is, or when it deletes.
+GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
 
 /// Split a command line into segments at ; | && || and each segment into words
 /// with quotes removed, the way `posixShell` (bash) or cmd.exe would. False
