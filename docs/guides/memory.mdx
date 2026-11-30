@@ -25,7 +25,7 @@ Before using Agent Memory, make sure you have the following in place:
   uv pip install -e ".[dev,rag]"
   ```
 
-- **Extras required:** `[dev,rag]` — `[rag]` provides the FAISS index used for memory recall; `[dev]` adds the developer toolchain
+- **Extras required:** `[dev,rag]` — `[rag]` adds document indexing (memory recall needs only the core install); `[dev]` adds the developer toolchain
 
 - **Model server:** nothing to start — `gaia daemon` resolves and supervises it. If Lemonade isn't installed yet, run `gaia init`
 

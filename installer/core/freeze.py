@@ -85,7 +85,7 @@ COLLECT_SUBMODULES = ["uvicorn", "keyring", "pydantic", "reportlab"]
 #: Collected without the subpackages listed. ``mcp.cli`` exits the import when
 #: its optional typer is missing, which kills a plain --collect-submodules.
 FILTERED_SUBMODULES = {"mcp": ("mcp.cli",)}
-COLLECT_ALL = ["faiss"]
+COLLECT_ALL: list[str] = []
 COPY_METADATA = ["amd-gaia", "keyring"]
 HIDDEN_IMPORTS = [tiktoken_bundle.PLUGIN_MODULE]
 if sys.platform == "win32":

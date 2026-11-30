@@ -334,7 +334,6 @@ def test_a_withheld_folder_still_points_at_environment(tmp_path):
 
 def _index(tmp_path, validator):
     """A real index with fake vectors, checking paths with *validator*."""
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(
             RAGConfig(

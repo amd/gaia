@@ -48,6 +48,12 @@ FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        "GCC Fortran runtime: libgfortran (GPL-3.0-or-later WITH GCC-exception-3.1) "
+        "or libquadmath (LGPL-2.1-or-later), vendored by faiss-cpu and numpy < 2.5.5 "
+        "Linux wheels; GAIA's vector search is plain numpy and needs neither",
+        re.compile(r"(?:^|[/\\])lib(?:gfortran|quadmath)[^/\\]*$"),
+    ),
+    (
         "PyMuPDF / MuPDF (AGPL-3.0)",
         re.compile(
             r"(?:^|[/\\.])(?:pymupdf|fitz)(?:[./\\]|$)|(?:^|[/\\])(?:lib)?_?mupdf",
@@ -61,11 +67,6 @@ FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
 #: (LGPL's terms), pending a maintainer decision to remove them. Reported on every
 #: run so they stay visible. Add an entry only with the decision recorded in REVIEW.md.
 REVIEWED_LGPL: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "libquadmath (LGPL-2.1-or-later): GCC quad-precision runtime vendored by the "
-        "numpy and faiss-cpu Linux wheels",
-        re.compile(r"(?:^|[/\\])libquadmath[^/\\]*$"),
-    ),
     (
         "libasound / ALSA (LGPL-2.1-or-later): vendored by the sherpa-onnx Linux wheel",
         re.compile(r"(?:^|[/\\])libasound[^/\\]*$"),

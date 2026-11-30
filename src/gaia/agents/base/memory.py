@@ -14,7 +14,7 @@ Valid categories: fact, preference, error, skill, note, reminder, system.
 
 v2 additions:
 - Embedding pipeline (Lemonade EmbeddingGemma 300M, 768-dim)
-- FAISS IndexFlatIP for cosine similarity search
+- Exact inner-product vector search for cosine similarity
 - Hybrid search: vector + BM25 + RRF fusion
 - Complexity-aware recall depth (3/5/10 top_k)
 - Mem0-style LLM extraction (ADD/UPDATE/DELETE/NOOP)
@@ -36,7 +36,6 @@ Spec: docs/spec/agent-memory-architecture.md
 
 import ast
 import atexit
-import ctypes
 import difflib
 import json
 import logging
@@ -119,6 +118,7 @@ from gaia.llm.retry import (
     current_retry_listener,
     model_retry_notices,
 )
+from gaia.utils.vector_index import METRIC_INNER_PRODUCT, FlatIndex
 from gaia.version import get_package_version
 
 if TYPE_CHECKING:
@@ -1370,85 +1370,7 @@ def _drain_extraction_at_exit() -> None:
         drain_memory_extraction(agent, max(0.0, deadline - time.monotonic()))
 
 
-#: Opt back in where faiss and torch share one OpenMP runtime and coexist fine
-#: (common on Linux). The guard below cannot tell that host from one that would
-#: abort, so it errs toward staying alive and lets those users say otherwise.
-_OMP_OVERRIDE_ENV = "GAIA_ALLOW_FAISS_TORCH_OMP"
-
-
-def _omp_conflict_override() -> bool:
-    """True when the operator has declared this host safe for both runtimes."""
-    return os.environ.get(_OMP_OVERRIDE_ENV, "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
-
-
-#: Shared-library basenames that are an OpenMP runtime. Two distinct ones in a
-#: process means the second to initialise aborts it ("OMP: Error #15").
-_OMP_RUNTIME_PREFIXES = ("libomp", "libiomp5", "libgomp")
-
-
-def _loaded_omp_runtimes() -> tuple[str, ...]:
-    """Paths of the OpenMP runtimes currently mapped into this process.
-
-    macOS only: the abort is a dyld-level duplicate-runtime check, and on Linux
-    libgomp and libomp coexist routinely, so reporting a "conflict" there would
-    disable recall on healthy hosts. Best-effort — an empty tuple means "could
-    not tell", never "verified safe".
-    """
-    if sys.platform != "darwin":
-        return ()
-    try:
-        libc = ctypes.CDLL(None)
-        libc._dyld_image_count.restype = ctypes.c_uint32
-        libc._dyld_get_image_name.restype = ctypes.c_char_p
-        libc._dyld_get_image_name.argtypes = [ctypes.c_uint32]
-        found = []
-        for i in range(libc._dyld_image_count()):
-            raw = libc._dyld_get_image_name(i)
-            if not raw:
-                continue
-            path = raw.decode("utf-8", "replace")
-            if path.rsplit("/", 1)[-1].startswith(_OMP_RUNTIME_PREFIXES):
-                found.append(path)
-        return tuple(sorted(set(found)))
-    except Exception as e:  # pragma: no cover - platform introspection
-        logger.debug("[MemoryMixin] could not enumerate OpenMP runtimes: %s", e)
-        return ()
-
-
-def assert_faiss_omp_safe(operation: str) -> None:
-    """Refuse a faiss call that would SIGABRT this process.
-
-    faiss-cpu and torch each bundle their own ``libomp.dylib``. GAIA never
-    imports torch, but code sharing the process can (a skill's Python, an
-    embedding host). Both resident means the next faiss search initialises the
-    second copy and macOS kills the process. That abort is native: no
-    ``except`` can catch it, so the only place to stop it is before the call.
-
-    Raises:
-        RuntimeError: when a second OpenMP runtime is already resident.
-    """
-    if _omp_conflict_override():
-        return
-    runtimes = _loaded_omp_runtimes()
-    if len(runtimes) < 2:
-        return
-    raise RuntimeError(
-        f"{operation} would abort this process: {len(runtimes)} OpenMP runtimes "
-        f"are loaded ({', '.join(runtimes)}). faiss-cpu and torch each bundle "
-        "one, and the next faiss search initialises the second — macOS aborts "
-        "the process (OMP: Error #15), which no error handler can catch. "
-        "Keep the two out of one process (GAIA does not import torch; whatever "
-        "loaded it here did — memory recall needs faiss-cpu), or set "
-        f"{_OMP_OVERRIDE_ENV}=1 on a host where the two runtimes coexist. "
-        "See src/gaia/agents/base/memory.py:_loaded_omp_runtimes."
-    )
-
-
-def _validated_faiss_query(
+def _validated_vector_query(
     query_vec: np.ndarray, index, index_label: str
 ) -> np.ndarray:
     """Shape a query vector for ``index.search`` and reject a mismatched one.
@@ -1461,7 +1383,7 @@ def _validated_faiss_query(
     if query.shape[1] != index.d:
         raise RuntimeError(
             f"Query vector has {query.shape[1]} dimensions but the {index_label} "
-            f"FAISS index has {index.d} — the index was built with a different "
+            f"vector index has {index.d} — the index was built with a different "
             "embedding model. Rebuild it (restart the agent, or re-run "
             "`gaia memory` onboarding) so both sides use one embedder."
         )
@@ -1591,9 +1513,8 @@ def reconcile_memories(
         ``{pairs_checked, reinforced, contradicted, weakened, neutral}``.
 
     Raises:
-        ImportError: faiss is not installed.
         ValueError: a candidate memory's metadata cannot be read.
-        RuntimeError: an unsafe FAISS call, or a memory that vanished mid-run.
+        RuntimeError: a memory that vanished mid-run.
     """
     result = empty_reconcile_result()
 
@@ -1638,11 +1559,8 @@ def reconcile_memories(
     if len(vectors) < 2 or expected_dim is None:
         return result
 
-    import faiss
-
-    assert_faiss_omp_safe("Memory reconciliation search")
     mat = np.stack(vectors).astype(np.float32)
-    index = faiss.IndexFlatIP(expected_dim)
+    index = FlatIndex(expected_dim, METRIC_INNER_PRODUCT)
     index.add(mat)
     n_neighbors = min(RECONCILE_NEIGHBORS, len(vectors))
     scores_all, indices_all = index.search(mat, n_neighbors)
@@ -1804,7 +1722,7 @@ class MemoryMixin(ProceduralMemoryMixin):
     - Working context via system prompt (preferences, facts, errors, upcoming)
     - Auto tool call logging with error learning
     - Conversation persistence with Mem0-style LLM extraction
-    - Hybrid search: FAISS vector + BM25 FTS5 + RRF fusion
+    - Hybrid search: exact vector + BM25 FTS5 + RRF fusion
     - Conversation consolidation for old sessions
     - Background memory reconciliation for conflict detection
     - 6 tools for the LLM (remember, recall, update_memory, forget, forget_everything,
@@ -1822,7 +1740,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """Initialize the memory subsystem (v2 startup sequence).
 
         Creates/gets a MemoryStore instance, validates Lemonade embedding
-        connectivity, backfills embeddings, builds FAISS index, applies
+        connectivity, backfills embeddings, builds the vector index, applies
         confidence decay, runs reconciliation, and consolidates old sessions.
 
         Call this BEFORE super().__init__() in your agent's __init__.
@@ -1881,10 +1799,10 @@ class MemoryMixin(ProceduralMemoryMixin):
             self._incognito = True
             self._original_user_input = None
             self._embedder = None
-            self._faiss_index = None
-            self._faiss_id_map = []
-            self._proc_faiss_index = None
-            self._proc_faiss_id_map = []
+            self._vector_index = None
+            self._vector_id_map = []
+            self._proc_vector_index = None
+            self._proc_vector_id_map = []
             self._recalled_skill_prompt = ""
             self._recalled_skills = []
             self._memory_post_init_pending = False
@@ -1911,16 +1829,16 @@ class MemoryMixin(ProceduralMemoryMixin):
         self._embedder = None
         self._memory_write_failures: Dict[str, int] = {}
 
-        # FAISS index state
-        self._faiss_index = None
-        self._faiss_id_map: List[str] = []  # faiss_position -> knowledge_id
+        # Vector index state
+        self._vector_index = None
+        self._vector_id_map: List[str] = []  # index position -> knowledge_id
 
-        # Procedures FAISS index state — a SEPARATE index over
+        # Procedures vector index state — a SEPARATE index over
         # procedures.embedding (the when_to_use trigger vector), distinct from
         # the knowledge index above so goal→procedure recall never pollutes, or
         # is polluted by, knowledge search (procedural memory).
-        self._proc_faiss_index = None
-        self._proc_faiss_id_map: List[str] = []  # faiss_position -> procedure_id
+        self._proc_vector_index = None
+        self._proc_vector_id_map: List[str] = []  # index position -> procedure_id
 
         # Per-turn recalled-skill injection (RECALL). Holds the rendered
         # procedure body(ies) recall_skill matched for the current goal; it rides
@@ -1978,7 +1896,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """Embed one string and return the live embedder's dimension.
 
         Different embedders (e.g. the NPU FLM one) have different dims, so the
-        FAISS index must match the active model, not a constant (#1744).
+        vector index must match the active model, not a constant (#1744).
         """
         self._get_embedder()
         return int(self._embed_text("connectivity test").shape[0])
@@ -2088,7 +2006,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """
         # Step 2: Validate Lemonade embedding service connectivity.
         #
-        # Memory v2 needs an embedding service to function (FAISS index, hybrid
+        # Memory v2 needs an embedding service to function (vector index, hybrid
         # search, reconciliation).  Lemonade is the canonical provider — but
         # if it's unreachable at agent-startup time we degrade to a memory-
         # disabled session rather than crashing the agent.  Real-world
@@ -2188,13 +2106,13 @@ class MemoryMixin(ProceduralMemoryMixin):
         if backfilled > 0:
             logger.info("[MemoryMixin] backfilled %d embeddings", backfilled)
 
-        # Step 4: Rebuild FAISS index from stored embeddings
-        self._rebuild_faiss_index()
+        # Step 4: Rebuild the vector index from stored embeddings
+        self._rebuild_vector_index()
 
-        # Step 4b: Rebuild the SEPARATE procedures FAISS index. Empty
+        # Step 4b: Rebuild the SEPARATE procedures vector index. Empty
         # until skill synthesis stores procedures, so this is a no-op cost for
         # users without procedural memory yet.
-        self._rebuild_proc_faiss_index()
+        self._rebuild_proc_vector_index()
 
         # Step 5: apply_confidence_decay()
         self._memory_store.apply_confidence_decay()
@@ -2219,14 +2137,14 @@ class MemoryMixin(ProceduralMemoryMixin):
                     stamped or "an unrecorded, pre-2026-07 embedder",
                     self._embedding_model,
                 )
-            with self._get_faiss_lock():
-                self._faiss_index = None
-                self._faiss_id_map = []
-            self._proc_faiss_index = None
-            self._proc_faiss_id_map = []
+            with self._get_vector_lock():
+                self._vector_index = None
+                self._vector_id_map = []
+            self._proc_vector_index = None
+            self._proc_vector_id_map = []
             return
-        self._rebuild_faiss_index()
-        self._rebuild_proc_faiss_index()
+        self._rebuild_vector_index()
+        self._rebuild_proc_vector_index()
 
     def _init_system_context_at_startup(self) -> None:
         """Store system context; a failure is logged, never fatal to start-up."""
@@ -2451,7 +2369,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """
         vec = self._embed_text(content)
         self.memory_store.store_embedding(knowledge_id, _embedding_to_blob(vec))
-        self._faiss_add(knowledge_id, vec)
+        self._vector_add(knowledge_id, vec)
 
     # ------------------------------------------------------------------
     # Degraded-state reporting
@@ -2765,7 +2683,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         old_vector_dropped = True
         if replace:
             try:
-                self._faiss_remove(knowledge_id)
+                self._vector_remove(knowledge_id)
             except Exception as e:  # restart rebuilds the index from the DB
                 old_vector_dropped = False
                 self._note_memory_write_failure(
@@ -2796,53 +2714,43 @@ class MemoryMixin(ProceduralMemoryMixin):
             )
             return False
         if old_vector_dropped:
-            self._faiss_add(knowledge_id, vec)
+            self._vector_add(knowledge_id, vec)
         return True
 
     # ==================================================================
-    # FAISS Index Lifecycle
+    # Vector Index Lifecycle
     # ==================================================================
 
-    def _get_faiss_lock(self):
+    def _get_vector_lock(self):
         """Serialize knowledge-index mutation against search.
 
         Background extraction adds and removes vectors while a turn may be
-        searching; a FAISS index rebuilt mid-search hands back stale positions.
-        Reentrant because ``_faiss_remove`` falls back to a full rebuild.
+        searching; an index rebuilt mid-search hands back stale positions.
+        Reentrant so a holder can call the locked helpers.
         """
-        lock = getattr(self, "_faiss_lock", None)
+        lock = getattr(self, "_vector_lock", None)
         if lock is None:
             with _EXTRACTION_STATE_LOCK:
-                lock = getattr(self, "_faiss_lock", None)
+                lock = getattr(self, "_vector_lock", None)
                 if lock is None:
                     lock = threading.RLock()
-                    self._faiss_lock = lock
+                    self._vector_lock = lock
         return lock
 
-    def _rebuild_faiss_index(self) -> None:
-        """Build FAISS IndexFlatIP from stored embedding BLOBs.
+    def _rebuild_vector_index(self) -> None:
+        """Build the inner-product index from stored embedding BLOBs.
 
-        IndexFlatIP on L2-normalized vectors = cosine similarity.
+        Inner product on L2-normalized vectors = cosine similarity.
         """
-        with self._get_faiss_lock():
-            self._rebuild_faiss_index_locked()
+        with self._get_vector_lock():
+            self._rebuild_vector_index_locked()
 
-    def _rebuild_faiss_index_locked(self) -> None:
-        """Body of ``_rebuild_faiss_index``. Must hold the FAISS lock."""
-        try:
-            import faiss
-        except ImportError:
-            logger.warning(
-                "[MemoryMixin] faiss-cpu not installed; vector search disabled"
-            )
-            self._faiss_index = None
-            self._faiss_id_map = []
-            return
-
+    def _rebuild_vector_index_locked(self) -> None:
+        """Body of ``_rebuild_vector_index``. Must hold the index lock."""
         store = self._memory_store
         items = store.iter_items_with_embeddings(include_sensitive=True)
 
-        index = faiss.IndexFlatIP(self._embedding_dim)
+        index = FlatIndex(self._embedding_dim, METRIC_INNER_PRODUCT)
         id_map = []
         skipped = 0
 
@@ -2878,27 +2786,27 @@ class MemoryMixin(ProceduralMemoryMixin):
                 skipped,
             )
 
-        self._faiss_index = index
-        self._faiss_id_map = id_map
-        logger.info("[MemoryMixin] FAISS index rebuilt: %d vectors", index.ntotal)
+        self._vector_index = index
+        self._vector_id_map = id_map
+        logger.info("[MemoryMixin] vector index rebuilt: %d vectors", index.ntotal)
 
-    def _faiss_add(self, knowledge_id: str, vec: np.ndarray) -> None:
-        """Add a single vector to the FAISS index (incremental update on store).
+    def _vector_add(self, knowledge_id: str, vec: np.ndarray) -> None:
+        """Add a single vector to the index (incremental update on store).
 
         Skips if the knowledge_id already exists (dedup safe).
         """
-        with self._get_faiss_lock():
-            if self._faiss_index is None:
+        with self._get_vector_lock():
+            if self._vector_index is None:
                 return
             try:
                 # Avoid duplicate entries (e.g., when store() deduped to existing ID)
-                if knowledge_id in self._faiss_id_map:
+                if knowledge_id in self._vector_id_map:
                     return
                 norm = np.linalg.norm(vec)
                 if norm > 0:
                     vec = vec / norm
-                self._faiss_index.add(vec.reshape(1, -1))
-                self._faiss_id_map.append(knowledge_id)
+                self._vector_index.add(vec.reshape(1, -1))
+                self._vector_id_map.append(knowledge_id)
             except Exception as e:  # vector is stored; restart rebuilds the index
                 self._note_memory_write_failure(
                     WRITE_FAILURE_INDEX,
@@ -2909,46 +2817,17 @@ class MemoryMixin(ProceduralMemoryMixin):
                     e,
                 )
 
-    def _faiss_remove(self, knowledge_id: str) -> None:
-        """Remove a vector from FAISS index by knowledge_id.
-
-        FAISS IndexFlatIP doesn't support direct removal, so we rebuild
-        the index without the removed item. For small indexes (<10k) this
-        is fast enough (<100ms).
-        """
-        with self._get_faiss_lock():
-            if self._faiss_index is None or knowledge_id not in self._faiss_id_map:
+    def _vector_remove(self, knowledge_id: str) -> None:
+        """Remove a vector from the index by knowledge_id."""
+        with self._get_vector_lock():
+            if self._vector_index is None or knowledge_id not in self._vector_id_map:
                 return
-            try:
-                idx = self._faiss_id_map.index(knowledge_id)
+            idx = self._vector_id_map.index(knowledge_id)
+            self._vector_index.remove([idx])
+            del self._vector_id_map[idx]
 
-                import faiss
-
-                # Reconstruct all vectors except the removed one
-                n = self._faiss_index.ntotal
-                if n <= 1:
-                    self._faiss_index = faiss.IndexFlatIP(self._embedding_dim)
-                    self._faiss_id_map = []
-                    return
-
-                all_vecs = np.zeros((n, self._embedding_dim), dtype=np.float32)
-                for i in range(n):
-                    all_vecs[i] = self._faiss_index.reconstruct(i)
-
-                # Remove the target vector
-                keep_vecs = np.delete(all_vecs, idx, axis=0)
-                keep_ids = self._faiss_id_map[:idx] + self._faiss_id_map[idx + 1 :]
-
-                new_index = faiss.IndexFlatIP(self._embedding_dim)
-                new_index.add(keep_vecs)
-                self._faiss_index = new_index
-                self._faiss_id_map = keep_ids
-            except Exception as e:
-                logger.debug("[MemoryMixin] FAISS remove failed, rebuilding: %s", e)
-                self._rebuild_faiss_index_locked()
-
-    def _faiss_search(self, query_vec: np.ndarray, top_k: int) -> List[tuple]:
-        """Search FAISS index for top_k nearest neighbors.
+    def _vector_search(self, query_vec: np.ndarray, top_k: int) -> List[tuple]:
+        """Search the index for the top_k nearest neighbors.
 
         Args:
             query_vec: L2-normalized query vector.
@@ -2958,24 +2837,22 @@ class MemoryMixin(ProceduralMemoryMixin):
             List of (knowledge_id, score) tuples, sorted by score descending.
 
         Raises:
-            RuntimeError: on a dimension mismatch with the index, or when a
-                second OpenMP runtime makes the native search fatal.
+            RuntimeError: on a dimension mismatch with the index.
         """
-        with self._get_faiss_lock():
-            if self._faiss_index is None or self._faiss_index.ntotal == 0:
+        with self._get_vector_lock():
+            if self._vector_index is None or self._vector_index.ntotal == 0:
                 return []
 
-            query = _validated_faiss_query(query_vec, self._faiss_index, "knowledge")
-            k = min(top_k, self._faiss_index.ntotal)
+            query = _validated_vector_query(query_vec, self._vector_index, "knowledge")
+            k = min(top_k, self._vector_index.ntotal)
             if k < 1:
-                raise ValueError(f"top_k must be >= 1 for a FAISS search, got {top_k}")
-            assert_faiss_omp_safe("Knowledge memory search")
+                raise ValueError(f"top_k must be >= 1 for a vector search, got {top_k}")
 
-            scores, indices = self._faiss_index.search(query, k)
+            scores, indices = self._vector_index.search(query, k)
             results = []
             for score, idx in zip(scores[0], indices[0]):
-                if idx >= 0 and idx < len(self._faiss_id_map):
-                    results.append((self._faiss_id_map[idx], float(score)))
+                if idx >= 0 and idx < len(self._vector_id_map):
+                    results.append((self._vector_id_map[idx], float(score)))
             return results
 
     # ==================================================================
@@ -3036,7 +2913,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """Full hybrid search: vector + BM25 fused by RRF.
 
         1. Embed the query via _embed_text()
-        2. FAISS cosine search: top_k × 4 candidates
+        2. Vector cosine search: top_k × 4 candidates
         3. FTS5 BM25 via self._memory_store.search(): top_k × 4 candidates
         4. Deduplicate by ID, apply RRF fusion
         5. Return final top_k
@@ -3066,11 +2943,11 @@ class MemoryMixin(ProceduralMemoryMixin):
         # Step 1: Embed the query (HARD REQUIREMENT — no BM25-only fallback)
         query_vec = self._embed_text(query)
 
-        # Step 2: FAISS cosine search, then resolve exactly the hit IDs with
+        # Step 2: Vector cosine search, then resolve exactly the hit IDs with
         # the filters applied in SQL.
         vector_results = []
-        faiss_hits = self._faiss_search(query_vec, oversample)
-        if faiss_hits:
+        vector_hits = self._vector_search(query_vec, oversample)
+        if vector_hits:
             candidate_pool = store.get_items_with_embeddings(
                 category=category,
                 context=context,
@@ -3078,13 +2955,13 @@ class MemoryMixin(ProceduralMemoryMixin):
                 include_sensitive=include_sensitive,
                 time_from=time_from,
                 time_to=time_to,
-                ids=[kid for kid, _score in faiss_hits],
+                ids=[kid for kid, _score in vector_hits],
             )
             pool_by_id = {item["id"]: item for item in candidate_pool}
 
-            # Preserve FAISS ranking order, only keep items that pass filters.
+            # Preserve vector ranking order, only keep items that pass filters.
             # The embedding BLOB is for the index; results go to the model.
-            for kid, _score in faiss_hits:
+            for kid, _score in vector_hits:
                 item = pool_by_id.get(kid)
                 if item is not None:
                     item.pop("embedding", None)
@@ -3175,7 +3052,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         contexts = None if ctx == "global" else (ctx, "global")
         words = _forget_words(description)
         similarity = dict(
-            self._faiss_search(self._embed_text(description), TURN_RECALL_FIELD_SIZE)
+            self._vector_search(self._embed_text(description), TURN_RECALL_FIELD_SIZE)
         )
         candidates = []
         for item in self._hybrid_search(
@@ -3764,7 +3641,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                     # it from every active query (recall, get_by_category).
                     if new_id != old_id:
                         store.update(old_id, superseded_by=new_id)
-                        self._faiss_remove(old_id)
+                        self._vector_remove(old_id)
                     self._embed_and_index(new_id, op["content"], "updated memory")
 
                 elif op_type == "delete":
@@ -3775,7 +3652,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                             "Extraction cannot delete privileged memory rows"
                         )
                     if store.delete(kid):
-                        self._faiss_remove(kid)
+                        self._vector_remove(kid)
                         applied.deleted += 1
                         # Id only: the row may be sensitive and gaia.log is shared.
                         logger.info(
@@ -4132,7 +4009,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             Dict with {pairs_checked, reinforced, contradicted, weakened, neutral}.
         """
         self._finish_deferred_memory_init()
-        if self._faiss_index is None or self._faiss_index.ntotal < 2:
+        if self._vector_index is None or self._vector_index.ntotal < 2:
             return empty_reconcile_result()
 
         def classify(prompt: str) -> str:
@@ -4152,7 +4029,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             classify,
             max_pairs=max_pairs,
             embedding_dim=self._embedding_dim,
-            on_superseded=self._faiss_remove,
+            on_superseded=self._vector_remove,
         )
 
     # ------------------------------------------------------------------
@@ -4219,7 +4096,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             return
         self._seen_erase_count = erase_count
         logger.info("[MemoryMixin] memory was erased elsewhere; dropping it here")
-        self._rebuild_faiss_index()
+        self._rebuild_vector_index()
         self._refresh_stable_memory_prompt()
 
     def _refresh_if_shown(self, knowledge_id: str) -> None:
@@ -4481,14 +4358,14 @@ class MemoryMixin(ProceduralMemoryMixin):
         peanuts". Skips what the stable prompt already shows, and doesn't count
         as a use (no confidence bump), because the model didn't ask for it.
         """
-        index = getattr(self, "_faiss_index", None)
+        index = getattr(self, "_vector_index", None)
         if not query or not query.strip() or index is None or index.ntotal == 0:
             return []
         shown = getattr(self, "_stable_memory_ids", set())
         ctx = self._memory_context
         # A default (global) session is unscoped and reads every context.
         contexts = None if ctx == "global" else (ctx, "global")
-        hits = self._faiss_search(self._embed_text(query), TURN_RECALL_FIELD_SIZE)
+        hits = self._vector_search(self._embed_text(query), TURN_RECALL_FIELD_SIZE)
         bar = TURN_RECALL_SURE_SIMILARITY
         if len(hits) >= TURN_RECALL_MIN_FIELD:
             scores = [score for _kid, score in hits]
@@ -7017,7 +6894,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                         )
             if erased_ids:
                 for kid in erased_ids:
-                    mixin._faiss_remove(kid)
+                    mixin._vector_remove(kid)
                     mixin._refresh_if_shown(kid)
                 copies = (
                     f" It was saved {len(erased_ids)} times; all "
@@ -7093,7 +6970,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             finally:
                 # The rows may be gone even when the scrub fails; stop using them.
                 mixin._seen_erase_count = mixin._memory_store.erase_count()
-                mixin._rebuild_faiss_index()
+                mixin._rebuild_vector_index()
                 mixin._refresh_stable_memory_prompt()
             return {
                 "status": "cleared",

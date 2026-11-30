@@ -242,8 +242,6 @@ def test_the_release_build_runs_the_check_on_the_frozen_binary():
 @pytest.mark.parametrize(
     "name",
     [
-        "libquadmath-2284e583-a9307bba.so.0.0.0",
-        "numpy.libs/libquadmath-2284e583.so.0.0.0",
         "libasound-fb5348bf.so.2.0.0",
         "libkeyutils.so.1",
     ],
@@ -255,12 +253,38 @@ def test_reviewed_lgpl_libraries_are_reported(name):
 
 
 def test_reviewed_lgpl_list_never_shadows_a_forbidden_library():
-    names = ["libreadline.so.8", "libgdbm.so.6", "libquadmath.so.0"]
+    names = ["libreadline.so.8", "libgdbm.so.6", "libkeyutils.so.1"]
     assert [n for n, _ in check.forbidden_entries(names)] == [
         "libgdbm.so.6",
         "libreadline.so.8",
     ]
-    assert [n for n, _ in check.reviewed_lgpl_entries(names)] == ["libquadmath.so.0"]
+    assert [n for n, _ in check.reviewed_lgpl_entries(names)] == ["libkeyutils.so.1"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "libquadmath-2284e583-a9307bba.so.0.0.0",
+        "numpy.libs/libquadmath-2284e583.so.0.0.0",
+        "faiss_cpu.libs/libgfortran-040039e1.so.5.0.0",
+        "numpy.libs\\libgfortran-040039e1-0352e75f.so.5.0.0",
+    ],
+)
+def test_the_fortran_runtime_fails_the_build(name):
+    found = check.forbidden_entries([name])
+    assert [n for n, _ in found] == [name]
+    assert "numpy" in found[0][1]
+    assert check.reviewed_lgpl_entries([name]) == []
+
+
+def test_a_bundled_fortran_runtime_fails_main(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(
+        check,
+        "bundle_entry_names",
+        lambda _path: ["numpy.libs/libquadmath-2284e583.so.0.0.0"],
+    )
+    assert check.main([str(tmp_path / "gaia-agent")]) == 1
+    assert "libquadmath" in capsys.readouterr().err
 
 
 def test_permissive_libraries_are_neither_forbidden_nor_reported():

@@ -5,13 +5,10 @@ matches the one the model writes."""
 
 import unicodedata
 
-import pytest
 from fastapi.testclient import TestClient
 
-pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
-
-import gaia.ui.server as server  # noqa: E402
-from gaia.ui.server import create_app  # noqa: E402
+import gaia.ui.server as server
+from gaia.ui.server import create_app
 
 
 def test_upload_name_is_stored_composed(tmp_path, monkeypatch):

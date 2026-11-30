@@ -25,12 +25,12 @@ import pytest
 # ChatAgent ships in the flagship gaia-agent-gaia wheel (#6099); skip the
 # whole module when a framework-only env lacks it. Must run BEFORE the optional-
 # dep stubbing below — otherwise a skip would leave MagicMock stand-ins for
-# faiss/sentence_transformers in sys.modules and poison later modules in the run.
+# sentence_transformers et al. in sys.modules and poison later modules in the run.
 pytest.importorskip("gaiapy")
 
 # Stub heavy optional deps only when genuinely absent (mirrors the budget test).
 _stubbed: list[str] = []
-for _mod in ("faiss", "sentence_transformers", "pdfplumber", "pypdf", "pypdfium2"):
+for _mod in ("sentence_transformers", "pdfplumber", "pypdf", "pypdfium2"):
     if _mod in sys.modules or importlib.util.find_spec(_mod) is not None:
         continue
     sys.modules[_mod] = MagicMock()

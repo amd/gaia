@@ -108,7 +108,7 @@ logger = logging.getLogger(__name__)
 def _register_agent_memory_ops(agent) -> None:
     """Register LLM-powered memory operations from a ChatAgent with the memory router.
 
-    Consolidation and reconciliation require a live LLM + FAISS index, so they
+    Consolidation and reconciliation require a live LLM + vector index, so they
     cannot run from the router's standalone MemoryStore.  This function wires
     the agent's methods into module-level callables that the router can invoke.
 

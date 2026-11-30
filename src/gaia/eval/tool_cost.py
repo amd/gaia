@@ -96,7 +96,6 @@ FIXED_SUBSET_DEFAULT: Tuple[str, ...] = (
 # ones that are genuinely missing so a minimal CI env can still build the
 # skeleton, mirroring tests/unit/test_chat_system_prompt_budget.py.
 _OPTIONAL_DEPS = (
-    "faiss",
     "numpy",
     "sentence_transformers",
     "pdfplumber",
@@ -109,7 +108,7 @@ def _ensure_optional_deps_stubbed() -> List[str]:
     """Stub missing heavy optional deps so the chat agent can import.
 
     Returns the names this call newly stubbed, so the caller can remove them
-    again — a leaked ``MagicMock`` makes ``import faiss`` *succeed* for later
+    again — a leaked ``MagicMock`` makes ``import pypdf`` *succeed* for later
     tests that probe for the real dep, turning their graceful-skip into a hard
     failure. Modules already present (real or stubbed by someone else) are left
     untouched and not returned.
@@ -230,8 +229,8 @@ def build_doc_agent_skeleton(
     ``_instance_tools``; the global registry is restored on the way out.
 
     Cleans up after itself: any ``MagicMock`` dep stubs this call adds are
-    removed from ``sys.modules`` on exit. Without that, a leaked ``faiss``/
-    ``pypdf`` mock makes ``import faiss`` *succeed* for later tests that probe
+    removed from ``sys.modules`` on exit. Without that, a leaked ``pypdf``
+    mock makes ``import pypdf`` *succeed* for later tests that probe
     for the real dep — turning their graceful-skip into a hard failure. (Only
     the stubs are removed; gaia modules stay cached, since the consumers that
     matter import these deps lazily, so dropping the stub is enough.)

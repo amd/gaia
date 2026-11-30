@@ -65,7 +65,6 @@ dynamically linked and replaceable, which LGPL permits. Each is reported on ever
 `check_bundle_licenses.py` (`REVIEWED_LGPL`). Flag any LGPL library not on this list:
 
 - **FFmpeg** (LGPL-2.1-or-later) inside Electron, in every desktop installer.
-- **libquadmath** (LGPL-2.1-or-later), vendored by the numpy and faiss-cpu Linux wheels.
 - **libasound / ALSA** (LGPL-2.1-or-later), vendored by the sherpa-onnx Linux wheel.
 - **libkeyutils** (LGPL-2.1-or-later), from the Linux build container's system
   OpenSSL/Kerberos.

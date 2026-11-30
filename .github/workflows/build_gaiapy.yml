@@ -157,7 +157,7 @@ jobs:
           # `rag` is required, not optional, in THIS lane: the agent's own
           # pyproject leaves it out because a wheel gets it from `gaia init`
           # into the active interpreter (#2358), and a frozen binary has no
-          # interpreter to install into. Without it faiss/pypdf are absent, the
+          # interpreter to install into. Without it pypdf/pypdfium2 are absent, the
           # RAG tools still register, and document Q&A fails on every call.
           #
           # `anthropic` backs `--use-claude` and `/model`, which the TUI passes
