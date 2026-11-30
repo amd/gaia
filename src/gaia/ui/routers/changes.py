@@ -28,7 +28,7 @@ from gaia.logger import get_logger
 
 from .. import artifacts, session_git
 from ..database import ChatDatabase
-from ..dependencies import get_db
+from ..dependencies import get_db, get_document_locks
 
 logger = get_logger(__name__)
 
@@ -185,14 +185,13 @@ async def undo_changes(
     body: UndoRequest,
     http_request: Request,
     db: ChatDatabase = Depends(get_db),
+    document_locks: dict = Depends(get_document_locks),
 ):
     """Put every file the turn changed back as it was; all or nothing."""
     _require_session(db, session_id)
     turns = await _list_turns(session_id)
     mine = [t for t in turns if t["turn_id"] == turn_id]
     await asyncio.to_thread(_refuse_if_macos_blocks, mine)
-    if not body.force:
-        await asyncio.to_thread(_refuse_if_user_edited, session_id, mine)
     lock = http_request.app.state.session_locks.setdefault(session_id, asyncio.Lock())
     if lock.locked():
         raise HTTPException(
@@ -200,13 +199,20 @@ async def undo_changes(
             detail="GAIA is still working in this chat. Undo once it finishes.",
         )
     async with lock:
-        try:
-            return await asyncio.to_thread(
-                file_snapshots.restore_turn, session_id, turn_id, body.force
-            )
-        except file_snapshots.SnapshotError as e:
-            logger.warning("Undo of turn %s refused: %s", turn_id, e)
-            raise _snapshot_http_error(e) from e
+        # The document lock covers the user-edit check and the restore. A save
+        # from the pane waits for both instead of landing in the gap and being
+        # silently undone.
+        document_lock = document_locks.setdefault(session_id, asyncio.Lock())
+        async with document_lock:
+            if not body.force:
+                await asyncio.to_thread(_refuse_if_user_edited, session_id, mine)
+            try:
+                return await asyncio.to_thread(
+                    file_snapshots.restore_turn, session_id, turn_id, body.force
+                )
+            except file_snapshots.SnapshotError as e:
+                logger.warning("Undo of turn %s refused: %s", turn_id, e)
+                raise _snapshot_http_error(e) from e
 
 
 @router.get("/api/sessions/{session_id}/changes/total")
@@ -225,13 +231,12 @@ async def undo_session_changes(
     body: UndoRequest,
     http_request: Request,
     db: ChatDatabase = Depends(get_db),
+    document_locks: dict = Depends(get_document_locks),
 ):
     """Put every file the chat changed back as it was; all or nothing."""
     _require_session(db, session_id)
     live = [t for t in await _list_turns(session_id) if not t.get("restored_at")]
     await asyncio.to_thread(_refuse_if_macos_blocks, live)
-    if not body.force:
-        await asyncio.to_thread(_refuse_if_user_edited, session_id, live)
     lock = http_request.app.state.session_locks.setdefault(session_id, asyncio.Lock())
     if lock.locked():
         raise HTTPException(
@@ -239,13 +244,17 @@ async def undo_session_changes(
             detail="GAIA is still working in this chat. Undo once it finishes.",
         )
     async with lock:
-        try:
-            return await asyncio.to_thread(
-                file_snapshots.restore_session, session_id, body.force
-            )
-        except file_snapshots.SnapshotError as e:
-            logger.warning("Undo all in session %s refused: %s", session_id, e)
-            raise _snapshot_http_error(e) from e
+        document_lock = document_locks.setdefault(session_id, asyncio.Lock())
+        async with document_lock:
+            if not body.force:
+                await asyncio.to_thread(_refuse_if_user_edited, session_id, live)
+            try:
+                return await asyncio.to_thread(
+                    file_snapshots.restore_session, session_id, body.force
+                )
+            except file_snapshots.SnapshotError as e:
+                logger.warning("Undo all in session %s refused: %s", session_id, e)
+                raise _snapshot_http_error(e) from e
 
 
 class CommitRequest(BaseModel):
