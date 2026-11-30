@@ -1568,6 +1568,42 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
     }
 }
 
+// The folder card's question names the path as stdio mode does: joiners, direction marks and tabs as codes.
+TEST_F(GaiacppSidecar, HiddenCharactersInAFolderCardPathShowAsCodes) {
+    const std::string path = (root_ / "outside" / "").string() + "in\xE2\x80\x8Dvoice\xE2\x80\xAEtxt.exe\tx";
+    mock().pushResponse(toolReply("file_read", {{"path", path}}));
+    mock().pushResponse(answerReply("I can't read that."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const std::string run = "run-hidden-path";
+    Turn t(port_, queryBody(run, "read it",
+                            {{"session_id", "chat-hidden-path"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitEvent(isFolderCard);
+    ASSERT_TRUE(card) << "no folder card: " << t.describe();
+    const std::string summary = (*card)["summary"].get<std::string>();
+    EXPECT_NE(summary.find("in[U+200D]voice[U+202E]txt.exe[U+0009]x"), std::string::npos) << summary;
+    for (const char* raw : {"\xE2\x80\x8D", "\xE2\x80\xAE", "\t"}) {
+        EXPECT_EQ(summary.find(raw), std::string::npos) << "raw hidden character in: " << card->dump();
+    }
+    EXPECT_EQ((*card)["args"].value("path", ""), path) << "the call itself stays as the model sent it";
+    auto deny = decide(run, "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(deny);
+    ASSERT_EQ(deny->status, 200) << deny->body;
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+}
+
+// A shell card's summary codes joiners and direction marks but keeps the command's tabs and line breaks.
+TEST_F(GaiacppSidecar, HiddenCharactersInAShellCardSummaryShowAsCodes) {
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir a\xE2\x80\x8D" "b\xE2\x80\x8F" "c\td"}}));
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    auto card = runTurn(*this, port_, "run-hidden-sh", "chat-hidden-sh", json::array({work_.string()}), "deny");
+    ASSERT_TRUE(card);
+    EXPECT_EQ((*card)["summary"], "Run: mkdir a[U+200D]b[U+200F]c\td") << card->dump();
+    EXPECT_FALSE(fs::exists(work_ / "a"));
+}
+
 TEST_F(GaiacppSidecar, ApprovingTheFolderCardOpensThatPathForThatChatOnly) {
     const fs::path secret = root_ / "outside" / "secret.txt";
     for (int i = 0; i < 3; ++i) {

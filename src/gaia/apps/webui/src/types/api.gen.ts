@@ -57,6 +57,7 @@ export interface ApiSchemas {
   FileStatusRequest: FileStatusRequest;
   FileStatusResponse: FileStatusResponse;
   FileUploadResponse: FileUploadResponse;
+  FolderFailure: FolderFailure;
   FolderRequest: FolderRequest;
   FollowUpRequest: FollowUpRequest;
   ForwardConnectionRequest: ForwardConnectionRequest;
@@ -726,6 +727,13 @@ export interface FileUploadResponse {
   size: number;
   url: string;
 }
+/**
+ * One file folder indexing couldn't add, with the error kind the UI translates.
+ */
+export interface FolderFailure {
+  file: string;
+  kind?: string | null;
+}
 export interface FolderRequest {
   /**
    * An absolute folder path.
@@ -840,6 +848,7 @@ export interface IndexFolderResponse {
   documents?: DocumentResponse[];
   errors?: string[];
   failed?: number;
+  failures?: FolderFailure[];
   indexed?: number;
   skipped?: number;
   skipped_files?: SkippedFile[];

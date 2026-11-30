@@ -1627,6 +1627,60 @@ test('the Connect card fits a phone', async ({ page }, info) => {
     await shot(page, 'connect-card-phone');
 });
 
+/** What app_help sends when the user asks how memory and the theme work. */
+const APP_HELP_CARD = {
+    kind: 'app_help',
+    items: [{ setting: 'memory' }, { setting: 'appearance' }, { open: 'settings.permissions.full_access' }, { open: 'page.memory' }],
+    success: true, status: 'ok', display_message: 'Found 3 sections',
+};
+
+async function withAppHelpCard(page: Page): Promise<void> {
+    await page.route((url) => url.pathname === '/api/memory/settings', (route) =>
+        route.fulfill({ json: { memory_enabled: true, mcp_memory_enabled: false, system_discovery_consent: false } }));
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'كيف أوقف الذاكرة وأغيّر المظهر؟', created_at: NOW.toISOString(), rag_sources: null },
+                    {
+                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
+                        content: 'يمكنك إيقاف الذاكرة وتغيير المظهر من البطاقة أعلاه.',
+                        agent_steps: [
+                            { id: 1, type: 'tool', tool: 'app_help', active: false, success: true, render: 'app_help', data: APP_HELP_CARD },
+                        ],
+                    },
+                ],
+                total: 2,
+            },
+        }),
+    );
+}
+
+for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light'], ['en', 'dark']] as const) {
+    test(`the app help card draws its controls and ways in (${locale}, ${theme})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withAppHelpCard, theme);
+        const card = page.locator('.render-apphelp');
+        await expect(card.getByRole('switch')).toBeEnabled();
+        await expect(card.getByRole('switch')).toBeChecked();
+        await expect(card.getByRole('radio')).toHaveCount(3);
+        await expect(card.locator('.render-apphelp__open')).toHaveCount(2);
+        await expect(card.locator('.render-apphelp__where')).toHaveCount(2);
+        expect(await audit(page)).toEqual([]);
+        await card.screenshot({ path: info.outputPath(`app-help-card-${locale}-${theme}.png`) });
+        await shot(page, `app-help-${locale}-${theme}`);
+    });
+}
+
+test('the app help card fits a phone', async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, `#${ANSWER_SESSION}`, 'ar', withAppHelpCard);
+    await expect(page.locator('.render-apphelp').getByRole('switch')).toBeEnabled();
+    const problems = (await audit(page)).filter((p) => p.includes('render-apphelp') || p.includes('scrolls sideways'));
+    expect(problems).toEqual([]);
+    await page.locator('.render-apphelp').screenshot({ path: info.outputPath('app-help-card-phone.png') });
+    await shot(page, 'app-help-phone');
+});
+
 async function withLongChat(page: Page): Promise<void> {
     const messages = Array.from({ length: 24 }, (_, i) => ({
         id: i + 1, session_id: ANSWER_SESSION, role: i % 2 ? 'assistant' : 'user', created_at: NOW.toISOString(), rag_sources: null,

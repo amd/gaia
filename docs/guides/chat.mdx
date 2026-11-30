@@ -319,7 +319,8 @@ print(result)
 
 A local model has to read every tool's description before it can answer, which is most
 of the wait on a first reply. With dynamic tool loading a chat starts on the 29 tools people
-use most, in short form (name, one sentence, and parameters). On a Radeon 8060S with
+use most, plus `app_help` for questions about the app, in short form (name, one sentence,
+and parameters). On a Radeon 8060S with
 Qwen3.6-35B-A3B that cut what a cold first turn reads from about 21,300 tokens to about
 9,500, and roughly halved the time to read it.
 

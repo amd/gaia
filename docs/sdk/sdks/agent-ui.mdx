@@ -2006,7 +2006,10 @@ Used to reach the UI from a phone.
   <Accordion title="POST /api/documents/index-folder">
     Index the supported files in a folder (`recursive`, default `true`, also
     takes subfolders). Returns `indexed`, `failed` with one line per file in
-    `errors`, `skipped`: files of a type GAIA doesn't index or that hold
+    `errors` and, in the same order, one `failures` entry per file with its
+    `file` name and its error `kind` (`corrupted`, `encrypted`, `empty`,
+    `empty_file`, `unsupported_workbook`, `model_server_down`,
+    `model_server_busy`, or `null` when only `errors` explains it), `skipped`: files of a type GAIA doesn't index or that hold
     credentials or keys, and
     `skipped_images`: images, which GAIA reads only when each is added on its
     own. `skipped_files` names up to 50 of the skipped files, each with
