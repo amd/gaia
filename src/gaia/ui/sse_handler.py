@@ -31,6 +31,7 @@ from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_fai
 from gaia.agents.base.tools import (
     get_tool_display_label,
     get_tool_metadata,
+    reasoning_progress_message,
     tool_call_progress_message,
 )
 from gaia.agents.base.turn_metrics import turn_log_path
@@ -1841,7 +1842,7 @@ class SSEOutputHandler(OutputHandler):
         if tool is None and held:
             words = len(held.split())
             self.report_phase(
-                "reasoning", f"Reasoning — {words:,} words so far", words=words
+                "reasoning", reasoning_progress_message(words), words=words
             )
             return
         self.report_phase(

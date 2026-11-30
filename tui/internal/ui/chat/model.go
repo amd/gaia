@@ -3204,7 +3204,7 @@ func (m ChatModel) phasePhrase() string {
 		return "Loading more tools"
 	case "reasoning":
 		if m.phase.words > 0 {
-			return "Reasoning · " + commas(m.phase.words) + " words"
+			return "Reasoning · " + commas(m.phase.words) + " " + pluralize("words", m.phase.words)
 		}
 		return "Reasoning"
 	}

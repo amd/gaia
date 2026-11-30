@@ -836,6 +836,21 @@ for (const locale of ['en', 'ar']) {
         const overlap = Math.min(editBox.x + editBox.width, actionsBox.x + actionsBox.width) - Math.max(editBox.x, actionsBox.x);
         expect(overlap, 'pin and delete cover the name being typed').toBeLessThanOrEqual(0);
     });
+
+    test(`the chat search box keeps the interface direction whatever script is typed (${locale})`, async ({ page }) => {
+        await open(page, '', locale);
+        const search = page.getByRole('searchbox');
+        const uiDir = locale === 'ar' ? 'rtl' : 'ltr';
+        await expect(page.locator('html')).toHaveAttribute('dir', uiDir);
+        for (const typed of ['العربية', 'lease']) {
+            await search.fill(typed);
+            // The box's own direction places its clear button; only the typed text may flip.
+            await expect(search, `typing "${typed}" flipped the box`).toHaveCSS('direction', uiDir);
+            await expect(search, 'typed text no longer takes its own direction').toHaveCSS('unicode-bidi', 'plaintext');
+        }
+        await search.fill('العربية');
+        await shot(page, `sidebar-search-arabic-typed-${locale}`);
+    });
 }
 
 for (const locale of ['en', 'ar']) {

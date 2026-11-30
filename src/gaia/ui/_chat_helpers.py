@@ -375,7 +375,8 @@ def writing_tool_registry(handler=None):
                 {
                     "type": "status",
                     "status": "working",
-                    "message": "Waiting for another chat to finish setting up",
+                    "phase": "setup_wait",
+                    "message": "Waiting for GAIA to finish setting up",
                 }
             )
         deadline = _time.monotonic() + _REGISTRY_WAIT_LIMIT_S
@@ -533,7 +534,8 @@ def _take_model_load_lock(sse_handler=None, stopped=None) -> bool:
                 {
                     "type": "status",
                     "status": "working",
-                    "message": "Waiting for another chat to finish loading its model",
+                    "phase": "model_load_wait",
+                    "message": "Waiting for a model to finish loading",
                 }
             )
             shown = True
@@ -3307,8 +3309,6 @@ def _dispatch_sidecar_query(
         session_id
         and record_followup is not None
         and followups_supported(profile, handle.api_version)
-        # gaiacpp returns 409 on /followup, so tell the UI up front.
-        and not (agent_type == FLAGSHIP_AGENT_ID and _native_flagship_chosen())
     ):
 
         def _followup_taken(text: str) -> None:

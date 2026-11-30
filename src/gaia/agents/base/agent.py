@@ -206,6 +206,7 @@ from gaia.agents.base.tools import (
     bare_tool_name,
     describe_registry,
     partial_json_string,
+    reasoning_progress_message,
     tool_build,
     tool_call_progress_message,
 )
@@ -7342,7 +7343,7 @@ Do NOT wrap conversational replies in JSON.
 
     def _report_reasoning_progress(self, words: int) -> None:
         self.console.report_phase(
-            "reasoning", f"Reasoning — {words:,} words so far", words=words
+            "reasoning", reasoning_progress_message(words), words=words
         )
 
     def _tool_call_retry_prompt(self, reason: Exception) -> str:
