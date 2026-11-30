@@ -207,6 +207,9 @@ describe('replyMood', () => {
         expect(replyMood('I fixed the error, and the build passes now.')).toBeNull();
         expect(replyMood('I resolved the import errors in both files.')).toBeNull();
         expect(replyMood('I fixed one error, but the second test still failed.')).toBe('worried');
+        expect(replyMood("I haven't fixed the error yet.")).toBe('worried');
+        expect(replyMood('I have not fixed the error.')).toBe('worried');
+        expect(replyMood('I never fixed the error.')).toBe('worried');
     });
 
     it('does not take quoted words as her own', () => {
@@ -214,6 +217,16 @@ describe('replyMood', () => {
         expect(replyMood('The page says “Hello world” at the top.')).toBeNull();
         expect(replyMood('The log reads:\n\n> Sorry, something went wrong\n\nThat came from the proxy.')).toBeNull();
         expect(replyMood('Sorry, the server replied "access denied".')).toBe('apologetic');
+    });
+
+    it('reads a million-character reply in linear time', () => {
+        const long = (unit: string) => unit.repeat(Math.ceil(1_000_000 / unit.length));
+        for (const text of [long('a.'), long('a-'), long('error.'), long('a.bb'), long('x.com/a '), long('"a'), long('>\n')]) {
+            const start = performance.now();
+            replyMood(text);
+            asksUser(text);
+            expect(performance.now() - start).toBeLessThan(2000);
+        }
     });
 
     it('ignores code blocks and inline code', () => {

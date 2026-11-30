@@ -42,7 +42,7 @@ function prose(answer: string): string {
         .replace(/```[\s\S]*?(```|$)/g, '')
         .replace(/`[^`\n]*`/g, '')
         .replace(/\bhttps?:\/\/\S+/g, '')
-        .replace(/\b(?:www\.|[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:\/|(?=[?#]\S)))(?:\S*[^\s?!.,;:)\]"'”’])?/gi, '')
+        .replace(/(?<![\w.-])(?:www\.|[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:\/|(?=[?#]\S)))(?:\S*[^\s?!.,;:)\]"'”’])?/gi, '')
         .replace(/^\s{0,3}#{1,6}\s.*$/gm, '')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
@@ -201,7 +201,7 @@ const REPLY_RULES: ReadonlyArray<[EyesMood, RegExp]> = REPLY_PHRASES.map(([mood,
 const NOT_HER_MOOD = [
     /"[^"\n]*"|“[^”\n]*”|«[^»\n]*»/g,
     /^\s{0,3}>.*$/gm,
-    /\b(fixed|resolved|solved|corrected|cleared|handled)\s+(?:(?:the|that|this|those|these|your|an?|all)\s+)?(?:[\w-]+\s+){0,2}?(errors?|failures?)\b/gi,
+    /(?<!(?:\bnot|n't|\bnever)\s+(?:\w+\s+)?)\b(fixed|resolved|solved|corrected|cleared|handled)\s+(?:(?:the|that|this|those|these|your|an?|all)\s+)?(?:[\w-]+\s+){0,2}?(errors?|failures?)\b/gi,
 ];
 
 /** GAIA's reaction to her finished reply: an apology or error, a greeting or thanks, a question back; else null. */
