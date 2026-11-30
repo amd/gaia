@@ -2830,3 +2830,26 @@ def test_failed_model_test_does_not_hide_a_failed_component(monkeypatch):
     assert runner._run.failed_by_tests is False
     assert view["components"] == {"server": "failed"}
     assert _models(runner)[VOICE]["state"] == "failed"
+
+
+def test_memory_retry_blocking_on_streaming_chat_names_the_chat(monkeypatch):
+    from gaia.installer import init_command
+
+    runner, _row = _extra_run(monkeypatch, "memory", "Not enough free memory")
+    chat_msg = (
+        f"Could not free enough memory to test {VOICE} without unloading "
+        "Qwen3-0.6B-GGUF, which is in use by chat 'Quarterly Plan'. "
+        "Wait for the reply to finish or stop it, then press Retry."
+    )
+    monkeypatch.setattr(
+        init_command,
+        "retest_model",
+        lambda client, model_id, job=None: (False, chat_msg, "memory"),
+    )
+
+    runner.download_model(_NoPullClient(), VOICE)
+    assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "failed")
+    row = _models(runner)[VOICE]
+    assert row["error_kind"] == "memory"
+    assert "Quarterly Plan" in row["error"]
+    assert "Qwen3-0.6B-GGUF" in row["error"]

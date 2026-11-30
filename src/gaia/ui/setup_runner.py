@@ -844,6 +844,8 @@ def _test_failure(
     """A failed test's row: its ``error_kind`` and what Details says."""
     why = f" ({error})" if error else ""
     if kind == "memory":
+        if error and error.startswith("Could not free enough memory to test "):
+            return kind, error
         return kind, (
             f"{model_id} is downloaded, but this PC didn't have enough free memory "
             "to test it. Close some apps, then press Retry to test it again; "

@@ -229,3 +229,90 @@ def test_a_retest_from_the_app_also_judges_the_model_alone():
     passed, error, kind = init_command.retest_model(server.client, EMBED)
     assert (passed, error, kind) == (True, None, None)
     assert server.unloaded == [CHAT]
+
+
+def test_busy_model_on_health_is_skipped_while_idle_models_unload():
+    """Only idle loaded models are unloaded; an in-flight model stays loaded."""
+    idle = "kokoro-v1"
+    server = _Server(CHAT, idle, fits_beside={CHAT})
+    server.client.health_check.side_effect = lambda *a, **k: {
+        "status": "ok",
+        "all_models_loaded": [
+            {"model_name": m, "is_busy": m == CHAT} for m in server.loaded
+        ],
+    }
+    calls = []
+    ok, error = _cmd()._test_alone_when_short(
+        server.test(calls), server.client, EMBED, active_chats=[]
+    )
+    assert (ok, error) == (True, None)
+    assert server.unloaded == [idle]
+    assert CHAT in server.loaded
+    assert calls == [EMBED, EMBED]
+
+
+def test_shortfall_due_to_streaming_chat_names_the_chat_instead_of_unloading():
+    """Say why and name the chat when memory stays short without its model."""
+    from gaia.installer.init_command import MemoryInUseShortfall, kind_of_test_failure
+
+    server = _Server(CHAT)
+    calls = []
+    ok, error = _cmd()._test_alone_when_short(
+        server.test(calls),
+        server.client,
+        EMBED,
+        active_chats=[("Quarterly Plan", CHAT)],
+    )
+    assert ok is False
+    assert isinstance(error, MemoryInUseShortfall)
+    assert kind_of_test_failure(error) == "memory"
+    assert CHAT in error
+    assert "Quarterly Plan" in error
+    assert server.unloaded == []
+    assert calls == [EMBED]
+
+
+def test_health_is_streaming_without_chat_names_still_protects_model():
+    """Standalone `gaia init` sees `is_streaming` on `/health` and skips that model."""
+    server = _Server(CHAT)
+    server.client.health_check.side_effect = lambda *a, **k: {
+        "status": "ok",
+        "all_models_loaded": [
+            {"model_name": m, "is_streaming": m == CHAT} for m in server.loaded
+        ],
+    }
+    ok, error = _cmd()._test_alone_when_short(
+        server.test([]), server.client, EMBED, active_chats=[]
+    )
+    assert ok is False
+    assert isinstance(error, MemoryShortfall)
+    assert CHAT in error
+    assert "streaming" in error.lower()
+    assert server.unloaded == []
+
+
+def test_retest_model_reads_active_chats_from_run_manager(monkeypatch):
+    from gaia.installer import init_command
+    from gaia.ui import database, run_manager
+
+    server = _Server(CHAT)
+
+    def load_model(model_id, **_kw):
+        if any(m != model_id for m in server.loaded):
+            raise InsufficientMemoryError(f"Not enough free memory to load {model_id}")
+        server.loaded.append(model_id)
+
+    server.client.load_model.side_effect = load_model
+    monkeypatch.setattr(
+        run_manager.run_manager, "active_sessions", lambda: ["sess-1234"]
+    )
+    fake_db = MagicMock()
+    fake_db.get_session.return_value = {"title": "Design Review", "model": CHAT}
+    monkeypatch.setattr(database, "ChatDatabase", lambda: fake_db)
+
+    passed, error, kind = init_command.retest_model(server.client, EMBED)
+    assert passed is False
+    assert kind == "memory"
+    assert CHAT in error
+    assert "Design Review" in error
+    assert server.unloaded == []

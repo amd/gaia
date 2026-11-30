@@ -1167,6 +1167,10 @@ class MemoryShortfall(str):
     """A verification failure from too little free memory, not a broken model."""
 
 
+class MemoryInUseShortfall(MemoryShortfall):
+    """Memory retry skipped a model that an open chat is streaming on."""
+
+
 #: ``--agent-only`` kept the installed agent because the hub couldn't be reached.
 AGENT_KEPT_EXIT = 5
 
@@ -3378,12 +3382,16 @@ class InitCommand:
         )
         return success, error
 
-    def _test_alone_when_short(self, test, client, model_id: str) -> tuple:
-        """Run *test*; when the load is refused for memory, unload the models
+    def _test_alone_when_short(
+        self, test, client, model_id: str, active_chats=None
+    ) -> tuple:
+        """Run *test*; when the load is refused for memory, unload the idle models
         loaded before it and run it once more, so each model is judged alone.
 
-        Only on GAIA's own server: a user's server keeps its models, and a
-        refusal there is reported as it came.
+        A model that an open chat is currently streaming on (via ``active_chats``
+        or Lemonade's ``is_busy``/``is_streaming`` flags) is skipped so Setup never
+        cuts off an in-flight reply. Only on GAIA's own server: a user's server
+        keeps its models, and a refusal there is reported as it came.
         """
         from gaia.llm.lemonade_client import PIN_UNLOAD_SETTLE_DEADLINE_S
 
@@ -3395,21 +3403,26 @@ class InitCommand:
             or self._lemonade_base_url
         ):
             return success, error
-        others = [
-            name
-            for entry in client.health_check().get("all_models_loaded") or []
-            if isinstance(entry, dict)
-            and (name := entry.get("model_name"))
-            and not model_choice.ids_match(name, model_id)
-        ]
-        if not others:
-            return success, error
-        for name in others:
-            client.unload_model(name, ignore_if_not_loaded=True)
-            client._wait_model_state(
-                name, present=False, deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S
-            )
-        return test(client, model_id)
+        chats = (
+            _active_streaming_chats() if active_chats is None else list(active_chats)
+        )
+        unloadable, in_use = _partition_unloadable_models(
+            client.health_check().get("all_models_loaded") or [],
+            model_id,
+            chats,
+        )
+        if unloadable:
+            for name in unloadable:
+                client.unload_model(name, ignore_if_not_loaded=True)
+                client._wait_model_state(
+                    name, present=False, deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S
+                )
+            success, error = test(client, model_id)
+            if success or not isinstance(error, MemoryShortfall):
+                return success, error
+        if in_use:
+            return (False, _format_in_use_shortfall(model_id, in_use))
+        return success, error
 
     def _test_job(self, model_id: str, chat_id: Optional[str]) -> str:
         roles = model_choice.roles_for(model_id, chat_id)
@@ -4336,7 +4349,104 @@ def _load_check_test(client, model_id: str) -> tuple:
     return (False, _KIND_ERRORS.get(load.kind, str)(load.error or ""))
 
 
-def retest_model(client, model_id: str, job: Optional[str] = None) -> tuple:
+def _active_streaming_chats() -> list[tuple]:
+    """Return ``[(chat_title, model_id), ...]`` for in-flight UI chat turns."""
+    try:
+        from gaia.ui.run_manager import run_manager
+
+        sids = run_manager.active_sessions()
+    except Exception:  # pylint: disable=broad-exception-caught
+        return []
+    if not sids:
+        return []
+    db = None
+    try:
+        from gaia.ui.database import ChatDatabase
+
+        db = ChatDatabase()
+    except Exception:  # pylint: disable=broad-exception-caught
+        db = None
+    chats = []
+    for sid in sids:
+        title = None
+        model = None
+        if db is not None:
+            try:
+                session = db.get_session(sid)
+                if session:
+                    title = session.get("title")
+                    model = session.get("model")
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
+        chats.append((title or f"chat {sid[:8]}", model))
+    return chats
+
+
+def _partition_unloadable_models(
+    loaded_entries: list,
+    target_model_id: str,
+    active_chats: list,
+) -> tuple:
+    """Split non-target loaded models into ``(unloadable, in_use)``.
+
+    ``in_use`` is a list of ``(model_name, tuple_of_chat_names)`` for models
+    currently busy/streaming on Lemonade or used by an active chat session.
+    """
+    unloadable = []
+    in_use = []
+    unnamed_busy_chats = tuple(
+        label for label, chat_model in active_chats if not chat_model and label
+    )
+    for entry in loaded_entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("model_name")
+        if not name or model_choice.ids_match(name, target_model_id):
+            continue
+        matched_chats = [
+            label
+            for label, chat_model in active_chats
+            if chat_model and model_choice.ids_match(chat_model, name) and label
+        ]
+        entry_busy = bool(entry.get("is_busy") or entry.get("is_streaming"))
+        if entry_busy or matched_chats:
+            chat_names = tuple(
+                dict.fromkeys(
+                    matched_chats
+                    if matched_chats
+                    else (unnamed_busy_chats if entry_busy else ())
+                )
+            )
+            in_use.append((name, chat_names))
+        else:
+            unloadable.append(name)
+    return unloadable, in_use
+
+
+def _format_in_use_shortfall(model_id: str, in_use: list) -> MemoryInUseShortfall:
+    """Build a clear memory shortfall naming skipped models and active chats."""
+    models_str = ", ".join(name for name, _ in in_use)
+    chat_names = list(
+        dict.fromkeys(chat for _, chats in in_use for chat in chats if chat)
+    )
+    if chat_names:
+        quoted = ", ".join(f"'{name}'" for name in chat_names)
+        noun = "chat" if len(chat_names) == 1 else "chats"
+        return MemoryInUseShortfall(
+            f"Could not free enough memory to test {model_id} without unloading "
+            f"{models_str}, which is in use by {noun} {quoted}. Wait for the "
+            "reply to finish or stop it, then press Retry."
+        )
+    return MemoryInUseShortfall(
+        f"Could not free enough memory to test {model_id} without unloading "
+        f"{models_str}, which is currently streaming a response. Wait for it "
+        "to finish, then press Retry."
+    )
+
+
+def retest_model(
+    client, model_id: str, job: Optional[str] = None, active_chats=None
+) -> tuple:
     """Run one downloaded model's setup test again, as the Test step ran it.
 
     *job* is the Test step's row, so a vision test repeats as a vision test.
@@ -4350,7 +4460,7 @@ def retest_model(client, model_id: str, job: Optional[str] = None) -> tuple:
     else:
         test = cmd._test_model_inference
     passed, error = cmd._within_limit(
-        model_id, cmd._test_alone_when_short, test, client, model_id
+        model_id, cmd._test_alone_when_short, test, client, model_id, active_chats
     )
     return (
         passed,
