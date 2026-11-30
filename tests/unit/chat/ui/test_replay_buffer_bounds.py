@@ -187,3 +187,64 @@ async def test_a_turn_that_cannot_take_followups_still_says_so_after_a_trim(
     assert run._trimmed
     assert {"type": "followup_unavailable"} in events
     assert events[-1]["summary"] == "r49"
+
+
+async def test_a_document_being_written_keeps_one_draft_frame():
+    run = Run("s-draft")
+    run.emit(_frame({"type": "tool_start", "tool": "read_file"}))
+    text = ""
+    for i in range(400):
+        text += f"Line {i} of the plan.\n"
+        run.emit(
+            _frame(
+                {
+                    "type": "draft",
+                    "tool": "write_file",
+                    "text": text,
+                    "target": "/home/me/plan.md",
+                }
+            )
+        )
+        # The tool-call progress tick arrives between drafts.
+        run.emit(
+            _frame(
+                {
+                    "type": "status",
+                    "status": "working",
+                    "phase": "tool_call",
+                    "message": "Writing",
+                    "chars": len(text),
+                }
+            )
+        )
+    run.emit(_frame({"type": "tool_start", "tool": "write_file"}))
+    run.emit(_frame({"type": "draft", "tool": "write_file", "text": "second call"}))
+
+    events = _events(await _replay(run))
+    drafts = [e for e in events if e["type"] == "draft"]
+
+    assert [d["text"] for d in drafts] == [text, "second call"]
+    assert drafts[0]["target"] == "/home/me/plan.md"
+    assert run._buffer_bytes == sum(len(f) for f in run.buffer)
+    assert events[0] == {"type": "tool_start", "tool": "read_file"}
+
+
+async def test_two_documents_written_in_one_step_each_keep_their_draft():
+    run = Run("s-two")
+    # The model writes one call's arguments to the end, then the next call's.
+    for name in ("a.md", "b.md"):
+        for i in range(5):
+            run.emit(
+                _frame(
+                    {
+                        "type": "draft",
+                        "tool": "write_file",
+                        "text": f"{name} {i}",
+                        "target": f"/home/me/{name}",
+                    }
+                )
+            )
+
+    drafts = [e for e in _events(await _replay(run)) if e["type"] == "draft"]
+
+    assert [d["text"] for d in drafts] == ["a.md 4", "b.md 4"]

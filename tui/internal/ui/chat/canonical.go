@@ -396,6 +396,9 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 	case event.CanonicalContextUsageEvent:
 		m.takeContextUsage(e)
 
+	case event.CanonicalDraftEvent:
+		// The Agent UI's file preview; the tool call that follows says what was written.
+
 	case event.CanonicalUnsupportedEvent:
 		// Contract §7: a newer agent's event type is shown, never dropped.
 		m.messages = append(m.messages, Message{
