@@ -4359,6 +4359,8 @@ TEST(GaiaAgentTest, AnUnattendedRunStillRunsWhatALoadedSkillsGrantCovers) {
     EXPECT_NE(run("pytest --version").find(held), std::string::npos) << "nothing is granted before a skill is loaded";
     ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "tester"}})["status"], "success");
     EXPECT_EQ(run("pytest -q").find(held), std::string::npos) << "the grant covers a plain test run";
+    EXPECT_EQ(run("pytest -q 2>&1 | tail -3").find(held), std::string::npos) << "and one that only trims its output";
+    EXPECT_NE(run("pytest -q 2>&1 | tail -3 | sh").find(held), std::string::npos);
     // Only what the grant covers: another program, and a line the grant can't read, are still held.
     EXPECT_NE(run("python3 -c 1").find(held), std::string::npos);
     EXPECT_NE(run("pytest -q; python3 -c 1").find(held), std::string::npos);

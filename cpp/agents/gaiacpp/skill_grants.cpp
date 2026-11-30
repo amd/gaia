@@ -7,6 +7,7 @@
 
 #include <cctype>
 #include <optional>
+#include <regex>
 
 namespace gaia {
 
@@ -144,6 +145,14 @@ bool pytestRunIsCovered(const std::string& command) {
         return false;  // --pdb, -c, -o, --rootdir, --junitxml and anything unknown: ask
     }
     return true;
+}
+
+std::string withoutOutputTrim(const std::string& command) {
+    static const std::regex pipeEnd(R"( *\| *(tail|head) +(-n +)?-?[0-9]{1,6} *$)");
+    static const std::regex redirectEnd(R"( +2>&1 *$)");
+    std::string core = std::regex_replace(command, pipeEnd, "");
+    core = std::regex_replace(core, redirectEnd, "");
+    return core;
 }
 
 std::optional<std::vector<std::string>> grantableWords(const std::string& command) {

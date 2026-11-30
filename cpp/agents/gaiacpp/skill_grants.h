@@ -27,6 +27,12 @@ std::set<std::string> grantedPrograms(const std::vector<std::string>& permission
 /// it can't read with certainty, so the caller asks.
 bool pytestRunIsCovered(const std::string& command);
 
+/// `command` without an ending that only shortens what it prints: ` 2>&1`, then at most one
+/// `| tail -N` or `| head -N` (also `-n N`), in that order and in exactly that form. A line with
+/// no such ending comes back unchanged. Only a granted pytest run is judged this way: the
+/// ending names no path and runs nothing the line didn't already run.
+std::string withoutOutputTrim(const std::string& command);
+
 /// The words of `command` when it is one plain command that a grant other than pytest's may
 /// be asked about: nothing a shell would act on (a second command, a pipe, a redirect, a
 /// substitution, a variable, a glob), plain ASCII, and no word that names a path outside the

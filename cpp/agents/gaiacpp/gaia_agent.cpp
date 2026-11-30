@@ -1568,7 +1568,7 @@ bool GaiaAgent::skillGrantCovers(const std::string& typed, const ShellSession& s
     }
     if (granted.empty()) return false;
     // pytest is judged here; every other granted program by GAIA's own command rules, asked below.
-    const bool pytest = granted.count("pytest") > 0 && pytestRunIsCovered(command);
+    const bool pytest = granted.count("pytest") > 0 && pytestRunIsCovered(withoutOutputTrim(command));
     const std::optional<std::vector<std::string>> words = pytest ? std::nullopt : grantableWords(command);
     if (!pytest && !words) return false;
     // A run the user declined this turn is not run for them under another heading.

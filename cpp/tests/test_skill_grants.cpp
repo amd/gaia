@@ -64,6 +64,25 @@ TEST(SkillGrants, AnythingElseOnTheLineIsAskedAbout) {
     }
 }
 
+TEST(SkillGrants, APytestRunMayEndByShorteningItsOutputAndNothingElse) {
+    const auto covered = [](const std::string& line) { return pytestRunIsCovered(withoutOutputTrim(line)); };
+    EXPECT_TRUE(covered("python3 -m pytest -q tests/ 2>&1"));
+    EXPECT_TRUE(covered("python3 -m pytest -q tests/ 2>&1 | tail -20"));
+    EXPECT_TRUE(covered("pytest -q | tail -5"));
+    EXPECT_TRUE(covered("pytest -q 2>&1 | head -n 40"));
+    EXPECT_EQ(withoutOutputTrim("pytest -q"), "pytest -q");
+    // Anything that names a path, runs a second program or comes in another order still asks.
+    EXPECT_FALSE(covered("pytest -q 2>&1 | tail -20 | sh"));
+    EXPECT_FALSE(covered("pytest -q | tail -f /etc/passwd"));
+    EXPECT_FALSE(covered("pytest -q | tail -c 5"));
+    EXPECT_FALSE(covered("pytest -q > out.txt"));
+    EXPECT_FALSE(covered("pytest -q 2>/tmp/x"));
+    EXPECT_FALSE(covered("pytest -q | tail -20 2>&1"));
+    EXPECT_FALSE(covered("pytest -q; rm -rf x | tail -1"));
+    EXPECT_FALSE(covered("pytest -q $(cat x) | tail -1"));
+    EXPECT_FALSE(covered("pytest -q | tail -1 && python3 -c 1"));
+}
+
 TEST(SkillGrants, FlagsThatChangeWhatRunsOrWriteFilesAreAskedAbout) {
     for (const char* ask : {
              "pytest --pdb",
