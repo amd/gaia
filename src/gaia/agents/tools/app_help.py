@@ -48,6 +48,7 @@ TUI_DOCS = "https://amd-gaia.ai/docs/guides/tui"
 SETTINGS_TABS: Dict[str, str] = {
     "general": "General",
     "setup": "Setup",
+    "mode": "Run mode",
     "model": "Agent & model",
     "images": "Image creation",
     "permissions": "Permissions",
