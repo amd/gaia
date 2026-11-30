@@ -7,6 +7,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "gaia/tool_draft.h"
 
 #include <algorithm>
 #include <cctype>
@@ -267,9 +268,10 @@ Agent::Agent(const AgentConfig& config)
 
     // Auto-install terminal confirm callback for interactive agents
     if (!config_.silentMode) {
-        tools_.setConfirmCallback([this, ask = makeStdinConfirmCallback()](const std::string& tool, const json& args) {
+        tools_.setConfirmCallback([this](const std::string& tool, const json& /*args*/) {
             releaseNpu();
-            return ask(tool, args);
+            const ToolInfo* info = tools_.findTool(tool);
+            return promptStdinConfirm(tool, !info || info->allowAlways);
         });
     }
 
@@ -874,9 +876,24 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             nextReport = now + std::chrono::seconds(2);
             console_->printReasoningProgress(reasonedWords);
         });
+        // A file being written shows as it grows rather than only once it is saved.
+        ToolDraftReporter drafts(
+            [this](const std::string& name) {
+                const ToolInfo* tool = tools_.findTool(name);
+                return tool ? tool : tools_.findTool(tools_.resolveName(name));
+            },
+            [this](const std::string& tool, const ToolCallDraft& draft) {
+                console_->printToolDraft(tool, draft.text, draft.target);
+            });
+        if (nativeTools) {
+            lemonade_.setToolCallCallback([&drafts](const ToolCall& call) { drafts.onToolCall(call); });
+        }
         struct ClearReasoning {
             LemonadeClient& client;
-            ~ClearReasoning() { client.setReasoningCallback({}); }
+            ~ClearReasoning() {
+                client.setReasoningCallback({});
+                client.setToolCallCallback({});
+            }
         } clearReasoning{lemonade_};
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(

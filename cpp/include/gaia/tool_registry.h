@@ -30,7 +30,7 @@ using ToolPreCheck = std::function<std::optional<json>(const ToolInfo& tool, con
 using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
 
 /// The grant an "always" answer to this call records ("bash_execute:cmd:git status"),
-/// or "" when the tool has no scope rule or nothing narrow enough to grant.
+/// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
 
 class GAIA_API ToolRegistry {

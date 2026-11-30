@@ -1610,6 +1610,11 @@ ToolInfo FileIOTools::fileWrite() {
     info.callback = doFileWrite;
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
     info.grantFamily = kFileChangeFamily;
+    info.draftArgument = "content";
+    info.draftTarget = [](const json& written) {
+        const std::string path = written.value("path", "");
+        return path.empty() ? path : absoluteResultPath(path);
+    };
     return info;
 }
 
