@@ -23,7 +23,8 @@
 namespace gaia::code {
 
 /// What a tool call of the turn did, as the test-claim check needs it, in order.
-enum class TurnEvent { Edit, TestsPassed, TestsFailed };
+/// TestsStopped: a run stopped at its deadline before it showed a failure.
+enum class TurnEvent { Edit, TestsPassed, TestsFailed, TestsStopped };
 
 class CodeAgent : public Agent {
 public:

@@ -379,9 +379,11 @@ std::string nativeFolder(const std::string& cwd) {
 }
 
 bool splitForReading(const std::string& command, bool posix, std::vector<std::vector<std::string>>& segments) {
-    // Redirections that write nothing don't change what a command runs.
-    static const std::regex quiet(R"((^|\s)(2>&1|2>/dev/null|>/dev/null|2>nul|>nul)(?=\s|$|\||;|&&))");
-    std::string text = std::regex_replace(command, quiet, "$1");
+    // Redirections that write nothing don't change what a command runs. Each shell has its own
+    // null device; the other shell's name is a real file.
+    static const std::regex posixQuiet(R"((^|\s)(2>&1|2>/dev/null|>/dev/null)(?=\s|$|\||;|&&))");
+    static const std::regex cmdQuiet(R"((^|\s)(2>&1|2>nul|>nul)(?=\s|$|\||;|&&))");
+    std::string text = std::regex_replace(command, posix ? posixQuiet : cmdQuiet, "$1");
     if (posix) {
         // Inside "...", bash keeps a backslash that escapes nothing: "C:\Users\me" is that path.
         std::string out;
@@ -505,7 +507,10 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
         }
         constexpr size_t kCapture = 4 * 1024 * 1024;
         // Twice the limit: CRLF folding can halve a capped capture, which must still read as too long.
-        const ProcessResult p = shell.run(r.command, timeout, 2 * kCapture + 2);
+        // `pytest | tail` exits with tail's code; pipefail keeps a failing runner's.
+        const bool piped = posix && r.command.find('|') != std::string::npos;
+        const std::string run = piped ? "(set -o pipefail 2>/dev/null; " + r.command + "\n)" : r.command;
+        const ProcessResult p = shell.run(run, timeout, 2 * kCapture + 2);
         r.exitCode = p.exitCode;
         r.timedOut = p.timedOut;
         const std::string output = p.stdout_output + (p.stderr_output.empty() ? "" : "\n" + p.stderr_output);

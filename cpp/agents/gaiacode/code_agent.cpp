@@ -409,13 +409,29 @@ bool leavesTreeAlone(const std::vector<std::string>& argv) {
     return false;
 }
 
-// A run stopped at its deadline proves nothing, unless what it printed already shows a failure.
-std::optional<TurnEvent> stoppedRun(int failed) {
-    return failed > 0 ? std::optional(TurnEvent::TestsFailed) : std::nullopt;
+// Whether a run cut off before its summary had already shown a failing test.
+bool showsFailure(const std::string& output, int failed, bool namedFailures) {
+    if (failed > 0 || namedFailures) return true;
+    // pytest's progress ("tests/test_a.py ..F.  [ 40%]") and -v lines ("... FAILED  [ 40%]").
+    static const std::regex progress(R"(^(\S+\s+)?[.sxXFE]*[FE][.sxXFE]*\s*(\[\s*\d+%\])?\s*$)");
+    static const std::regex verbose(R"(\s(FAILED|ERROR)\s*(\[\s*\d+%\])?\s*$)");
+    std::istringstream lines(output);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (std::regex_search(line, progress) || std::regex_search(line, verbose)) return true;
+    }
+    return false;
 }
 
+// A run stopped at its deadline backs nothing, unless what it printed already shows a failure.
+TurnEvent stoppedRun(bool failureShown) { return failureShown ? TurnEvent::TestsFailed : TurnEvent::TestsStopped; }
+
 std::optional<TurnEvent> checksEvent(const json& result) {
-    if (result.value("timed_out", false)) return stoppedRun(result.value("failed", -1));
+    if (result.value("timed_out", false)) {
+        const json failures = result.value("failures", json::array());
+        return stoppedRun(showsFailure(result.value("output", ""), result.value("failed", -1),
+                                       failures.is_array() && !failures.empty()));
+    }
     if (result.value("passed", -1) < 0 && result.value("exit_code", -1) == 0) return std::nullopt;
     return result.value("green", false) ? TurnEvent::TestsPassed : TurnEvent::TestsFailed;
 }
@@ -444,7 +460,7 @@ std::optional<TurnEvent> shellEvent(const std::string& command, const json& resu
         // A clipped capture lost its summary at the end; the run backs nothing either way.
         if (result.value("truncated", false) || out.find("[output truncated at") != std::string::npos) {
             if (changed) return TurnEvent::Edit;
-            if (result.value("timed_out", false)) return std::nullopt;
+            if (result.value("timed_out", false)) return stoppedRun(showsFailure(out, -1, false));
             if (result.value("exit_code", 0) != 0) return TurnEvent::TestsFailed;
             return std::nullopt;
         }
@@ -452,7 +468,7 @@ std::optional<TurnEvent> shellEvent(const std::string& command, const json& resu
         r.exitCode = result.value("exit_code", -1);
         r.timedOut = result.value("timed_out", false);
         parseCheckOutput(out, r);
-        if (r.timedOut) return stoppedRun(r.failed);
+        if (r.timedOut) return stoppedRun(showsFailure(out, r.failed, !r.failures.empty()));
         if (r.passed < 0 && r.exitCode == 0) return std::nullopt;  // no summary to read
         return r.green() ? TurnEvent::TestsPassed : TurnEvent::TestsFailed;
     }
@@ -508,13 +524,14 @@ std::optional<TurnEvent> CodeAgent::testResult(const std::string& tool, const js
     const std::string out = result.value("stdout", "") + "\n" + result.value("stderr", "");
     const bool timedOut = result.value("timed_out", false);
     if (result.value("truncated", false) || out.find("[output truncated at") != std::string::npos) {
-        return !timedOut && result.value("exit_code", 0) != 0 ? std::optional(TurnEvent::TestsFailed) : std::nullopt;
+        if (timedOut) return stoppedRun(showsFailure(out, -1, false));
+        return result.value("exit_code", 0) != 0 ? std::optional(TurnEvent::TestsFailed) : std::nullopt;
     }
     CheckResult r;
     r.exitCode = result.value("exit_code", -1);
     r.timedOut = timedOut;
     parseCheckOutput(out, r);
-    if (r.timedOut) return stoppedRun(r.failed);
+    if (r.timedOut) return stoppedRun(showsFailure(out, r.failed, !r.failures.empty()));
     if (r.passed < 0 && r.exitCode == 0) return std::nullopt;
     return r.green() ? TurnEvent::TestsPassed : TurnEvent::TestsFailed;
 }
@@ -689,15 +706,45 @@ bool CodeAgent::claimsTestsPass(const std::string& answer) {
     return false;
 }
 
-std::optional<std::string> CodeAgent::testClaimNote(const std::string& answer, const std::vector<TurnEvent>& events) {
-    if (!claimsTestsPass(answer)) return std::nullopt;
-    // The last test run after the last edit decides.
+namespace {
+enum class ClaimGap { None, NoPassingRun, UnfinishedRun };
+
+ClaimGap claimGap(const std::string& answer, const std::vector<TurnEvent>& events) {
+    if (!CodeAgent::claimsTestsPass(answer)) return ClaimGap::None;
+    // The last finished test run after the last edit decides; a run stopped at its deadline
+    // neither backs nor undoes it, but the answer must not leave it out.
     std::optional<TurnEvent> lastRun;
+    bool stopped = false;
     for (const TurnEvent e : events) {
-        if (e == TurnEvent::Edit) lastRun.reset();
-        else lastRun = e;
+        if (e == TurnEvent::Edit) {
+            lastRun.reset();
+            stopped = false;
+        } else if (e == TurnEvent::TestsStopped) {
+            stopped = true;
+        } else {
+            lastRun = e;
+        }
     }
-    if (lastRun == TurnEvent::TestsPassed) return std::nullopt;
+    if (lastRun != TurnEvent::TestsPassed) return ClaimGap::NoPassingRun;
+    static const std::regex saysUnfinished(
+        R"(deadline|time (limit|budget)|timed? ?out|(didn't|did not|never|not) (finish|complete)|unfinished|too slow|cut off|stopped|still running)");
+    if (stopped && !std::regex_search(lower(answer), saysUnfinished)) return ClaimGap::UnfinishedRun;
+    return ClaimGap::None;
+}
+}  // namespace
+
+std::optional<std::string> CodeAgent::testClaimNote(const std::string& answer, const std::vector<TurnEvent>& events) {
+    switch (claimGap(answer, events)) {
+    case ClaimGap::None:
+        return std::nullopt;
+    case ClaimGap::UnfinishedRun:
+        return std::string(
+            "Your answer says the tests pass, but a test run after your last change was stopped at its "
+            "deadline before it finished, so the tests it didn't reach are unchecked. Say in your answer "
+            "which run didn't finish, and claim only what the runs that finished show.");
+    case ClaimGap::NoPassingRun:
+        break;
+    }
     return std::string(
         "Your answer says the tests pass, but no test run after your last change in this turn passed. "
         "Run run_checks now and report what it shows, with its counts. If the tests can't be run, say "
@@ -709,7 +756,15 @@ std::optional<std::string> CodeAgent::reviewFinalAnswer(const std::string& answe
 }
 
 std::optional<std::string> CodeAgent::unresolvedClaims(const std::string& answer) {
-    if (!testClaimNote(answer, events())) return std::nullopt;
+    switch (claimGap(answer, events())) {
+    case ClaimGap::None:
+        return std::nullopt;
+    case ClaimGap::UnfinishedRun:
+        return std::string("A test run after the last change was stopped at its deadline, so the tests it "
+                           "didn't reach are unchecked.");
+    case ClaimGap::NoPassingRun:
+        break;
+    }
     return std::string("I couldn't confirm the tests pass: no test run after the last change passed.");
 }
 

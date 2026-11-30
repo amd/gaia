@@ -29,8 +29,9 @@ still does, the reply you get ends with:
 Only a run of a test runner whose summary gaiacode can read counts: pytest, unittest, `go test`,
 `cargo test`, jest, vitest, mocha, rspec, phpunit, Maven and Gradle (JUnit), `dotnet test`,
 `swift test` and ctest. A run whose output has no summary it can read, or was too long to keep,
-backs nothing either way. Neither does a run stopped at its deadline, unless what it printed
-before then already shows a failure: a wider run cut off after a passing one doesn't undo it. Running a test file as a plain script (`python test_stats.py`) runs no
+backs nothing either way. A run stopped at its deadline fails if what it printed before then
+already shows a failing test. Otherwise it doesn't undo an earlier passing run, but the answer
+has to say that a run didn't finish: a run that hangs looks the same as a slow one. Running a test file as a plain script (`python test_stats.py`) runs no
 tests, and `grep passed pytest.log` reads an old result, so neither counts.
 
 Any shell command that isn't a read counts as an edit, so a test run before it doesn't back the

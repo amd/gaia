@@ -414,26 +414,51 @@ TEST(GaiacodeEvents, AClippedRunBacksNothingUnlessItFailed) {
         << "a long failing run still failed";
 }
 
-TEST(GaiacodeEvents, ARunStoppedAtItsDeadlineBacksNothingEitherWay) {
+TEST(GaiacodeEvents, ARunStoppedAtItsDeadlineNeitherBacksNorUndoesAPassingOne) {
+    constexpr TurnEvent kStopped = TurnEvent::TestsStopped;
     const json stopped = {{"stdout", "........"}, {"stderr", ""}, {"exit_code", -1}, {"timed_out", true}};
-    EXPECT_FALSE(CodeAgent::testResult("bash_execute", {{"command", "python -m pytest tests"}}, stopped).has_value());
-    EXPECT_FALSE(CodeAgent::classify("bash_execute", {{"command", "python -m pytest tests"}}, stopped).has_value());
+    EXPECT_EQ(CodeAgent::testResult("bash_execute", {{"command", "python -m pytest tests"}}, stopped), kStopped);
+    EXPECT_EQ(CodeAgent::classify("bash_execute", {{"command", "python -m pytest tests"}}, stopped), kStopped);
     json clipped = stopped;
     clipped["truncated"] = true;
-    EXPECT_FALSE(CodeAgent::testResult("bash_execute", {{"command", "python -m pytest tests"}}, clipped).has_value());
-    EXPECT_FALSE(CodeAgent::classify("bash_execute", {{"command", "python -m pytest tests"}}, clipped).has_value());
+    EXPECT_EQ(CodeAgent::testResult("bash_execute", {{"command", "python -m pytest tests"}}, clipped), kStopped);
+    EXPECT_EQ(CodeAgent::classify("bash_execute", {{"command", "python -m pytest tests"}}, clipped), kStopped);
 
     const json checks = {{"status", "success"}, {"test_run", true}, {"timed_out", true}, {"exit_code", -1},
-                         {"passed", -1},        {"failed", -1},     {"green", false}};
-    EXPECT_FALSE(CodeAgent::classify("run_checks", json::object(), checks).has_value());
-    EXPECT_FALSE(CodeAgent::testResult("run_checks", json::object(), checks).has_value());
+                         {"passed", -1},        {"failed", -1},     {"green", false},     {"output", "......"}};
+    EXPECT_EQ(CodeAgent::classify("run_checks", json::object(), checks), kStopped);
+    EXPECT_EQ(CodeAgent::testResult("run_checks", json::object(), checks), kStopped);
 
-    // The green run after the last edit still backs the claim when a wider run is cut off after it.
-    std::vector<TurnEvent> events = {kEdit, kGreen};
-    if (auto e = CodeAgent::classify("run_checks", json::object(), checks)) events.push_back(*e);
-    EXPECT_FALSE(CodeAgent::testClaimNote("All 12 tests pass.", events).has_value());
-    EXPECT_TRUE(CodeAgent::testClaimNote("All 12 tests pass.", {kEdit}).has_value())
-        << "a cut-off run alone still backs nothing";
+    // A wider run cut off after the passing one doesn't undo it, but the answer has to say so:
+    // a run that hangs looks the same as a slow one.
+    const std::vector<TurnEvent> events = {kEdit, kGreen, kStopped};
+    const auto note = CodeAgent::testClaimNote("All 12 tests pass.", events);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("stopped at its deadline"), std::string::npos) << *note;
+    EXPECT_FALSE(CodeAgent::testClaimNote(
+                     "The 12 tests covering the change pass; the full suite was stopped at its deadline.", events)
+                     .has_value());
+    EXPECT_FALSE(CodeAgent::testClaimNote("The 12 tests pass.", {kEdit, kStopped, kEdit, kGreen}).has_value())
+        << "a run stopped before the last edit is history";
+    const auto none = CodeAgent::testClaimNote("All 12 tests pass.", {kEdit, kStopped});
+    ASSERT_TRUE(none.has_value()) << "a cut-off run alone still backs nothing";
+    EXPECT_NE(none->find("no test run after your last change"), std::string::npos) << *none;
+}
+
+TEST(GaiacodeEvents, AStoppedPytestRunThatShowedAFailureFailed) {
+    const json progress = {{"stdout", "tests/test_a.py ....F..\n"}, {"stderr", ""}, {"exit_code", -1}, {"timed_out", true}};
+    EXPECT_EQ(CodeAgent::testResult("bash_execute", {{"command", "python -m pytest tests"}}, progress), kRed);
+    const json verbose = {{"stdout", "tests/test_a.py::test_one PASSED  [ 10%]\ntests/test_a.py::test_two FAILED  [ 20%]\n"},
+                          {"stderr", ""},
+                          {"exit_code", -1},
+                          {"timed_out", true}};
+    EXPECT_EQ(CodeAgent::testResult("bash_execute", {{"command", "python -m pytest -v tests"}}, verbose), kRed);
+    const json checks = {{"status", "success"}, {"test_run", true}, {"timed_out", true},       {"exit_code", -1},
+                         {"passed", -1},        {"failed", -1},     {"green", false},          {"failures", json::array()},
+                         {"output", "..E....\n"}};
+    EXPECT_EQ(CodeAgent::classify("run_checks", json::object(), checks), kRed);
+    const json goNamed = {{"stdout", "--- FAIL: TestParse (0.00s)\n"}, {"stderr", ""}, {"exit_code", -1}, {"timed_out", true}};
+    EXPECT_EQ(CodeAgent::testResult("bash_execute", {{"command", "go test ./..."}}, goNamed), kRed);
 }
 
 TEST(GaiacodeEvents, ATestRunInAQuotedWindowsFolderWithItsErrorsMergedCounts) {
@@ -452,6 +477,29 @@ TEST(GaiacodeEvents, ATestRunInAQuotedWindowsFolderWithItsErrorsMergedCounts) {
     std::vector<std::vector<std::string>> segments;
     EXPECT_FALSE(splitForReading(R"(python -m pytest -k "a\"b")", true, segments));
     EXPECT_FALSE(splitForReading(R"(python -m pytest "$HOME")", true, segments));
+    EXPECT_FALSE(splitForReading(R"(python -m pytest "a\\b")", true, segments));
+    EXPECT_TRUE(splitForReading(R"(cd 'C:\Users\me\proj' && python -m pytest -q)", true, segments));
+    // Each shell's own null device only: in bash `>nul` writes a file named nul.
+    EXPECT_FALSE(splitForReading("python -m pytest -q >nul", true, segments));
+    EXPECT_TRUE(splitForReading("python -m pytest -q >nul", false, segments));
+    EXPECT_FALSE(splitForReading("python -m pytest -q >/dev/null", false, segments));
+}
+
+TEST(GaiacodeChecks, APipeDoesNotHideAFailingRunnersExitCode) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "pipefail is a POSIX shell's";
+    const fs::path dir = freshDir("gaiacode-run-checks-pipefail");
+    // Every test passed, then the runner failed the run (a coverage floor, say).
+    writeFile(dir / "pytest", "#!/bin/sh\necho '5 passed in 0.01s'\nexit 1\n");
+    fs::permissions(dir / "pytest", fs::perms::owner_all, fs::perm_options::add);
+    auto session = std::make_shared<ShellSession>(dir.u8string(), BashTools::detectShell());
+    const ToolInfo tool = runChecksTool(session, nullptr);
+    const json out = tool.callback({{"command", "./pytest 2>&1 | tail -5"}});
+    EXPECT_NE(out.value("exit_code", 0), 0) << out.dump();
+    EXPECT_FALSE(out.value("green", true)) << out.dump();
+    EXPECT_EQ(out.value("passed", -1), 5);
+    // The shell is left as it was: no pipefail for the model's own commands.
+    EXPECT_EQ(session->run("false | true", 10000).exitCode, 0);
+    fs::remove_all(dir);
 }
 
 TEST(GaiacodeEvents, ARunStoppedAfterItShowedAFailureStillFailed) {
