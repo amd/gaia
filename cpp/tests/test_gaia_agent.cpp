@@ -4683,11 +4683,14 @@ TEST(GaiaAgentTest, AVariableTheShellSetOrADotOnPathWithdrawsTheGrant) {
     o.shell->reset();
     ASSERT_FALSE(shellAsks(agent, "pytest -q"));
 
+#ifndef _WIN32
+    // A POSIX PATH entry of "." would run a pytest file from the folder instead.
     const std::string path = getEnvVar("PATH");
     setenv("PATH", (".:" + path).c_str(), 1);
     EXPECT_TRUE(shellAsks(agent, "pytest -q")) << "a pytest file in the folder would run instead";
     setenv("PATH", path.c_str(), 1);
     EXPECT_FALSE(shellAsks(agent, "pytest -q"));
+#endif
 }
 
 TEST(GaiaAgentTest, ASkillFromAProjectsClaudeFolderGrantsNothing) {

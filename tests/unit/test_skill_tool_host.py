@@ -752,3 +752,12 @@ def test_only_the_app_help_set_takes_a_surface():
     host = ToolSetHost("skill_learning", [])
     reply = _rpc(host, "gaia/surface", {"surface": "agent_ui"})
     assert "error" in reply
+
+
+def test_served_image_tools_follow_the_saved_image_settings(tmp_path):
+    """Settings > Images applies to images Fast and light makes, as to Full-featured's."""
+    from gaia.skills.tool_host import ToolSetHost
+
+    host = ToolSetHost("sd", [str(tmp_path)])
+    assert host.agent.sd_follow_user_settings is True
+    assert "generate_image" in host.tools

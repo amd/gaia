@@ -1923,7 +1923,6 @@ export const enMessages = {
     'settings.developer.coderModelHint': "Only models that passed GAIA's own fix tests are listed.",
     'settings.section.images': "Image creation",
     'images.settings.lede': "When you ask GAIA for a picture, it makes it on this PC with a model from Lemonade. These are the defaults; asking for a size or model in the chat still works.",
-    'images.settings.fastAgentCannot': "Fast and light can't create images, so these settings only apply to Full-featured.",
     'images.settings.chatModelCannot': "{model}, the chat model, is too small to be offered image creation, so these settings won't be used until you switch.",
     'images.settings.chooseChatModel': "Choose a chat model",
     'images.settings.modelGone': "{model} is no longer on this PC's Lemonade. Choose another model.",

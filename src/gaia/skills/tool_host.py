@@ -75,6 +75,12 @@ class _HostAgent:
     def _make_extraction_chat(self) -> Any:
         return _extraction_chat(self)
 
+    def init_sd_like_the_flagship(self) -> None:
+        """The image tools as the Python agent sets them up: following the saved
+        image model, size and steps (Settings > Images), so either agent makes
+        the same image."""
+        self.init_sd(follow_user_settings=True)  # pylint: disable=no-member
+
 
 def _extraction_chat(agent: Any) -> Any:
     """A fresh model client for a tool that asks the model a question itself.
@@ -394,7 +400,7 @@ TOOL_SETS: Dict[str, tuple] = {
     "browser_use": ("register_browser_use_tools", None),
     "dictation": ("register_dictation_tools", None),
     "email": ("register_email_tools", None),
-    "sd": ("init_sd", None),
+    "sd": ("init_sd_like_the_flagship", None),
     "skill_learning": ("register_skill_learning_tools", None),
 }
 #: Sets whose every tool goes online: not served at all with the web off.
