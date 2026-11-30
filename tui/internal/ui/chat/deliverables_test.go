@@ -308,6 +308,9 @@ func TestAFileWrittenAfterCdIsLookedUpWhereTheShellWas(t *testing.T) {
 		{"cmd ampersand", `mkdir out & cd out & python3 make.py > report.xlsx`, ""},
 		{"drive-relative cd", `cd D: && python3 make.py > report.xlsx`, ""},
 		{"quoted &&", `echo "a && cd out" > report.xlsx`, ""},
+		{"cd as a pipe stage", `cd out | true; python3 make.py > report.xlsx`, ""},
+		{"cd after a pipe", `ls | cd out; python3 make.py > report.xlsx`, ""},
+		{"pipe after the cd step", `cd out && python3 make.py | tee report.xlsx`, "out/report.xlsx"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -353,6 +356,27 @@ func TestAFullPathIsFoundAfterAnUnreadableCd(t *testing.T) {
 		got := findDeliverables([]ActivityItem{ran}, "", start)
 		if len(got) != 1 || got[0].Path != made {
 			t.Fatalf("%q: deliverables = %+v, want only %s", cmd, got, made)
+		}
+	}
+}
+
+// A cd that is a pipe stage runs in a subshell, so a later file isn't in its folder.
+func TestACdPipeStageDoesNotMoveTheShell(t *testing.T) {
+	dir := t.TempDir()
+	withPathBase(t, dir)
+	start := time.Now()
+	stale := filepath.Join(dir, "out", "report.xlsx")
+	writeFile(t, stale, "unrelated")
+	writeFile(t, filepath.Join(dir, "report.xlsx"), "new")
+	for _, cmd := range []string{
+		`cd out | true; python3 make.py > report.xlsx`,
+		`ls | cd out; python3 make.py > report.xlsx`,
+	} {
+		ran := ActivityItem{Kind: "tool", Tool: "bash_execute", Done: true, Call: callInfo{Category: catShell, Command: cmd}}
+		for _, d := range findDeliverables([]ActivityItem{ran}, "", start) {
+			if d.Path == stale {
+				t.Fatalf("%q listed %s, the shell never moved there", cmd, stale)
+			}
 		}
 	}
 }

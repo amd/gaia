@@ -205,7 +205,7 @@ func commandPaths(cmd string) []string {
 	for _, part := range splitShell(cmd) {
 		if next, moves := cdInto(part); moves {
 			switch {
-			case next == "" || orElse:
+			case next == "" || orElse || pipeStage(cmd, part):
 				known = false
 			case anchoredPath(next):
 				dir, known = next, true
@@ -237,6 +237,25 @@ func commandPaths(cmd string) []string {
 		}
 	}
 	return out
+}
+
+// pipeStage reports whether part sits next to a single | in cmd: a cd there
+// runs in its own subshell and doesn't move the shell.
+func pipeStage(cmd, part string) bool {
+	for from := 0; ; {
+		i := strings.Index(cmd[from:], part)
+		if i < 0 {
+			return false
+		}
+		i += from
+		before := strings.TrimRight(cmd[:i], " \t")
+		after := strings.TrimLeft(cmd[i+len(part):], " \t")
+		if strings.HasSuffix(before, "|") && !strings.HasSuffix(before, "||") ||
+			strings.HasPrefix(after, "|") && !strings.HasPrefix(after, "||") {
+			return true
+		}
+		from = i + 1
+	}
 }
 
 var mentionsMove = regexp.MustCompile(
