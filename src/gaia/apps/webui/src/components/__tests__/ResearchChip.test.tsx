@@ -15,7 +15,7 @@ const listSkills = vi.mocked(api.listSkills);
 
 beforeEach(() => {
     useActiveAgentStore.setState({ current: null });
-    useChatStore.setState({ research: {} });
+    useChatStore.setState({ research: {}, localOnly: false, locale: 'en' });
     forgetInstalledSkills();
     listSkills.mockReset();
     listSkills.mockResolvedValue({ skills: [{ name: 'docx' }] as Awaited<ReturnType<typeof api.listSkills>>['skills'], invalid: {} });
@@ -143,5 +143,28 @@ describe('ResearchChip on gaiacpp', () => {
         useActiveAgentStore.setState({ current: 'gaiapy' });
         render(<ResearchChip sessionId={null} />);
         expect(screen.getByRole('button', { name: 'Research' })).toBeInTheDocument();
+    });
+
+    it('disables Research with a localized tooltip and clears active mode when Local only turns on', async () => {
+        useChatStore.setState({ research: { [NEW_CHAT_RESEARCH]: true, s1: true } });
+        const { rerender } = render(<ResearchChip sessionId={null} localOnly={false} />);
+        const chip = screen.getByRole('button', { name: 'Research' });
+        expect(chip).toBeEnabled();
+        expect(chip).toHaveAttribute('aria-pressed', 'true');
+
+        rerender(<ResearchChip sessionId={null} localOnly />);
+        expect(chip).toBeDisabled();
+        expect(chip).toHaveAttribute('aria-pressed', 'false');
+        expect(chip).toHaveAttribute('title', expect.stringMatching(/Local only/));
+        expect(researchOn(useChatStore.getState(), null)).toBe(false);
+
+        useChatStore.getState().setLocalOnly(true);
+        expect(researchOn(useChatStore.getState(), 's1')).toBe(false);
+        useChatStore.getState().setResearch(null, true);
+        expect(researchOn(useChatStore.getState(), null)).toBe(false);
+
+        useChatStore.setState({ locale: 'ar' });
+        rerender(<ResearchChip sessionId={null} localOnly />);
+        expect(screen.getByRole('button', { name: /Research/ })).toHaveAttribute('title', expect.stringMatching(/محلي فقط/));
     });
 });

@@ -2896,6 +2896,46 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
     return True
 
 
+def _refuse_cloud_under_local_only(sse_handler: Any, model_id: str | None) -> bool:
+    """End the turn in Local only's words when *model_id* may reach the cloud.
+
+    A relayed agent calls the model itself, so GAIA's own guarded model client
+    never sees the request; the check runs here, once, for every harness. True
+    when the turn was ended. No id means the agent's saved default, which
+    turning on Local only already cleared of cloud models. A model GAIA
+    declares in ``MODELS`` is local without a catalog read, as in
+    :func:`_runs_on_this_pc`, so a stopped server still gets its own message.
+    """
+    from gaia.llm.lemonade_client import MODELS, LemonadeClient
+    from gaia.llm.local_only import (
+        CloudDisabledError,
+        assert_model_permitted,
+        catalog_recipes,
+        cloud_blocked,
+    )
+
+    if not model_id or not cloud_blocked():
+        return False
+    declared = {req.model_id for req in MODELS.values()}
+    client = LemonadeClient(verbose=False)
+    try:
+        for model in candidate_models(model_id):
+            if model not in declared:
+                assert_model_permitted(model, lambda m: catalog_recipes(client, m))
+    except (CloudDisabledError, HybridConfigError) as exc:
+        logger.warning("chat: Local only refused relayed model %s: %s", model_id, exc)
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": _agent_ui_wording(str(exc)),
+                "fatal": True,
+                "failure": MODEL_UNAVAILABLE,
+            }
+        )
+        return True
+    return False
+
+
 def _refuse_internet_off(
     sse_handler: Any, profile: Any, agent_type: str, api_version: Any
 ) -> None:
@@ -3061,6 +3101,9 @@ def _dispatch_sidecar_query(
         )
     # A legacy id (``chat``) relays as the sidecar it resolves to.
     agent_type = profile.agent_id
+
+    if _refuse_cloud_under_local_only(sse_handler, model_id):
+        return
 
     try:
         handle = daemon_client.acquire_handle(agent_type)
