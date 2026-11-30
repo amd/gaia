@@ -77,6 +77,102 @@ PLACEHOLDER_TITLES = {
 }
 
 
+_USAGE_COLUMNS = (
+    "message_id",
+    "created_at",
+    "session_id",
+    "model",
+    "local",
+    "place",
+    "tokens_in",
+    "tokens_cached",
+    "tokens_out",
+    "prompt_tokens",
+    "first_token_seconds",
+    "prefill_tps",
+    "generation_tps",
+    "wall_seconds",
+    "model_seconds",
+    "tool_seconds",
+    "own_seconds",
+    "load_seconds",
+    "usd",
+    "cost_kind",
+)
+_USAGE_INSERT = (
+    f"INSERT OR REPLACE INTO usage_turns ({', '.join(_USAGE_COLUMNS)}) "
+    f"VALUES ({', '.join('?' * len(_USAGE_COLUMNS))})"
+)
+_USAGE_FILLED_KEY = "usage_log_filled_at"
+_SQLITE_INT_MAX = 2**63 - 1
+
+
+def _measured(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
+def usage_row(
+    message_id: int,
+    session_id: str,
+    created_at: Optional[str],
+    inference_stats: Any,
+) -> Optional[tuple]:
+    """An answer's row for the usage log, or None when it has no usable record."""
+    if not isinstance(inference_stats, dict) or not created_at:
+        return None
+    perf = inference_stats.get("performance")
+    if not isinstance(perf, dict) or non_finite_field(perf):
+        return None
+    cost = perf.get("cost") if isinstance(perf.get("cost"), dict) else {}
+    time_split = perf.get("time") if isinstance(perf.get("time"), dict) else {}
+    loads = [
+        _measured(entry.get("seconds"))
+        for entry in perf.get("loads") or []
+        if isinstance(entry, dict)
+    ]
+    load_total = sum(v for v in loads if v is not None)
+
+    def whole(key: str) -> Optional[int]:
+        value = _measured(perf.get(key))
+        if value is None:
+            return None
+        if value > _SQLITE_INT_MAX:
+            # Saving the answer matters more; the panel counts it as unreported.
+            logger.warning(
+                "Usage log: message %s reported %s=%s, past what SQLite stores",
+                message_id,
+                key,
+                value,
+            )
+            return None
+        return int(value)
+
+    return (
+        message_id,
+        created_at,
+        session_id,
+        perf.get("model"),
+        1 if cost.get("kind") == "local" else 0,
+        inference_stats.get("place"),
+        whole("tokens_in"),
+        whole("tokens_cached"),
+        whole("tokens_out"),
+        whole("last_prompt_tokens"),
+        _measured(perf.get("first_token_seconds")),
+        _measured(perf.get("prefill_tokens_per_second")),
+        _measured(perf.get("generation_tokens_per_second")),
+        _measured(time_split.get("wall_seconds")),
+        _measured(time_split.get("model_seconds")),
+        _measured(time_split.get("tool_seconds")),
+        _measured(time_split.get("own_seconds")),
+        load_total if loads else None,
+        _measured(cost.get("usd")),
+        cost.get("kind"),
+    )
+
+
 def non_finite_field(value: Any, path: str = "") -> Optional[str]:
     """The dotted path of the first Infinity or NaN inside *value*, else None."""
     if isinstance(value, float) and not math.isfinite(value):
@@ -241,8 +337,34 @@ CREATE TABLE IF NOT EXISTS cloud_spend (
     usd           REAL
 );
 
+-- One row per measured answer, for the Usage panel. Keyed by the answer, and
+-- kept when its chat is deleted, so the panel's history doesn't shrink.
+CREATE TABLE IF NOT EXISTS usage_turns (
+    message_id          INTEGER PRIMARY KEY,
+    created_at          TEXT NOT NULL,
+    session_id          TEXT NOT NULL,
+    model               TEXT,
+    local               INTEGER NOT NULL,
+    place               TEXT,
+    tokens_in           INTEGER,
+    tokens_cached       INTEGER,
+    tokens_out          INTEGER,
+    prompt_tokens       INTEGER,
+    first_token_seconds REAL,
+    prefill_tps         REAL,
+    generation_tps      REAL,
+    wall_seconds        REAL,
+    model_seconds       REAL,
+    tool_seconds        REAL,
+    own_seconds         REAL,
+    load_seconds        REAL,
+    usd                 REAL,
+    cost_kind           TEXT
+);
+
 -- Indexes
 CREATE INDEX IF NOT EXISTS idx_cloud_spend_month ON cloud_spend(month);
+CREATE INDEX IF NOT EXISTS idx_usage_turns_created ON usage_turns(created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(file_hash);
 CREATE INDEX IF NOT EXISTS idx_session_docs ON session_documents(session_id);
@@ -261,6 +383,7 @@ _CHAT_SCHEMA_OBJECTS = frozenset(
         "idx_schedule_results_task",
         "idx_session_docs",
         "idx_unfinished_turns_owner",
+        "idx_usage_turns_created",
         "messages",
         "messages_search_stale",
         "schedule_results",
@@ -271,6 +394,7 @@ _CHAT_SCHEMA_OBJECTS = frozenset(
         "sessions",
         "settings",
         "unfinished_turns",
+        "usage_turns",
     }
 )
 
@@ -374,6 +498,7 @@ class ChatDatabase:
             self._schema_migration_active = True
             self._migrate()
             self._migrate_autonomous_role()
+            self._backfill_usage()
             self._conn.commit()
         except BaseException:
             self._conn.rollback()
@@ -630,6 +755,88 @@ class ChatDatabase:
             except Exception:
                 self._conn.rollback()
                 raise
+
+    # ── Usage log ───────────────────────────────────────────────────────
+
+    def _record_usage(
+        self, message_id: int, session_id: str, inference_stats: Dict | None
+    ) -> None:
+        """Log a measured answer for the Usage panel, inside the write's transaction.
+
+        A private chat keeps no record, so it is left out. An answer with no
+        performance record (a model call that never reported) is left out too:
+        the panel counts what was measured, never a guess.
+        """
+        private = self._conn.execute(
+            "SELECT private FROM sessions WHERE id = ?", (session_id,)
+        ).fetchone()
+        if private is not None and private[0]:
+            return
+        created = self._conn.execute(
+            "SELECT created_at FROM messages WHERE id = ?", (message_id,)
+        ).fetchone()
+        row = usage_row(
+            message_id, session_id, created[0] if created else None, inference_stats
+        )
+        if row is not None:
+            self._conn.execute(_USAGE_INSERT, row)
+
+    def _backfill_usage(self) -> None:
+        """Fill the usage log once from answers saved before it existed."""
+        # Marked once done, so a cleared history stays cleared after a restart.
+        if self._conn.execute(
+            "SELECT 1 FROM settings WHERE key = ?", (_USAGE_FILLED_KEY,)
+        ).fetchone():
+            return
+        self._conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?)",
+            (_USAGE_FILLED_KEY, self._now()),
+        )
+        if self._conn.execute("SELECT 1 FROM usage_turns LIMIT 1").fetchone():
+            return
+        # A cursor of its own, read in batches, so a large history isn't held in memory.
+        cursor = self._conn.cursor()
+        cursor.execute(
+            "SELECT m.id, m.session_id, m.created_at, m.inference_stats "
+            "FROM messages m JOIN sessions s ON s.id = m.session_id "
+            "WHERE m.role = 'assistant' AND m.inference_stats IS NOT NULL "
+            "AND COALESCE(s.private, 0) = 0"
+        )
+        added = 0
+        rows = (
+            row for batch in iter(lambda: cursor.fetchmany(500), []) for row in batch
+        )
+        for msg_id, session_id, created_at, stats_json in rows:
+            try:
+                stats = json.loads(stats_json)
+            except (TypeError, json.JSONDecodeError):
+                logger.warning(
+                    "Usage log: skipping message %s, whose inference_stats is not JSON",
+                    msg_id,
+                )
+                continue
+            row = usage_row(msg_id, session_id, created_at, stats)
+            if row is not None:
+                self._conn.execute(_USAGE_INSERT, row)
+                added += 1
+        if added:
+            logger.info("Usage log: filled %d answers saved before it existed", added)
+
+    def usage_turns_since(self, since: str) -> List[Dict[str, Any]]:
+        """Logged answers at or after *since* (UTC ISO), oldest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM usage_turns WHERE created_at >= ? "
+                "ORDER BY created_at ASC, message_id ASC",
+                (since,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_usage(self) -> int:
+        """Forget the usage log. Chats and their answers are not touched."""
+        with self._transaction():
+            cursor = self._conn.execute("DELETE FROM usage_turns")
+        return cursor.rowcount
 
     def _now(self) -> str:
         """Current UTC timestamp as ISO string."""
@@ -941,6 +1148,11 @@ class ChatDatabase:
                     f"UPDATE sessions SET {', '.join(updates)} WHERE id = ?",
                     params,
                 )
+            if private:
+                # A chat made private keeps no usage record, as one started private.
+                self._conn.execute(
+                    "DELETE FROM usage_turns WHERE session_id = ?", (session_id,)
+                )
             # Update session-document attachments via the join table.
             # Replace the full set: delete all existing links then re-insert
             # so the final state exactly matches the supplied list.
@@ -1068,6 +1280,7 @@ class ChatDatabase:
                 (self._now(), session_id),
             )
             msg_id = cursor.lastrowid
+            self._record_usage(msg_id, session_id, inference_stats)
             if ends_turn:
                 self._end_own_turn(session_id)
 
@@ -1150,6 +1363,11 @@ class ChatDatabase:
                 (self._now(), session_id),
             )
             new_id = cursor.lastrowid
+            if msg_id is not None:
+                self._conn.execute(
+                    "DELETE FROM usage_turns WHERE message_id = ?", (msg_id,)
+                )
+            self._record_usage(new_id, session_id, inference_stats)
             if ends_turn:
                 self._end_own_turn(session_id)
 
@@ -1420,6 +1638,11 @@ class ChatDatabase:
                 "WHERE session_id = ? AND id = ? AND role = 'assistant'",
                 (content, model_json, stats_json, session_id, message_id),
             )
+            if cursor.rowcount > 0:
+                self._conn.execute(
+                    "DELETE FROM usage_turns WHERE message_id = ?", (message_id,)
+                )
+                self._record_usage(message_id, session_id, inference_stats)
         return cursor.rowcount > 0
 
     def delete_message(self, session_id: str, message_id: int) -> bool:
