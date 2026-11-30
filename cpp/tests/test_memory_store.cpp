@@ -6,6 +6,7 @@
 #include <gaia/memory_store.h>
 #include <gaia/tool_registry.h>
 
+#include <ctime>
 #include <filesystem>
 #include <random>
 
@@ -268,7 +269,20 @@ TEST(MemoryStoreTest, FactsKeptBeforeTheSharedStoreAreCopiedInOnce) {
         MemoryStore m((dir / "memory.db").string());
         const auto hits = m.recall("teal");
         ASSERT_EQ(hits.size(), 1u);
-        EXPECT_EQ(hits[0].createdAt, "2026-11-28T10:00:00Z") << "kept with when it was said";
+        // Kept with when it was said, in local time with an offset like every new row, so they sort together.
+        const std::time_t said = 1795860000;  // 2026-11-28T10:00:00Z
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &said);
+#else
+        localtime_r(&said, &local);
+#endif
+        char when[32];
+        std::strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%S", &local);
+        EXPECT_EQ(hits[0].createdAt.rfind(when, 0), 0u) << hits[0].createdAt;
+        EXPECT_EQ(hits[0].createdAt.size(), std::string("2026-11-28T02:00:00.000000-08:00").size())
+            << hits[0].createdAt;
+        EXPECT_EQ(hits[0].updatedAt, hits[0].createdAt);
         EXPECT_TRUE(m.forget(hits[0].id));
     }
     MemoryStore again((dir / "memory.db").string());
@@ -294,6 +308,34 @@ TEST(MemoryStoreTest, PastChatsAreSearchedByEveryWordThenAnyWord) {
     const json found = reg.executeTool("search_past_conversations", json{{"query", "hiking trip"}});
     EXPECT_EQ(found["status"], "found") << found.dump();
     EXPECT_EQ(reg.executeTool("search_past_conversations", json::object())["status"], "error");
+}
+
+// A date-bounded search must not stop at the newest turns or the top keyword hits.
+TEST(MemoryStoreTest, AnOldTurnInTheAskedRangeIsFoundUnderManyNewerOnes) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    MemoryStore m(db.string());
+    {
+        Database raw(db.string());
+        raw.execute(
+            "INSERT INTO conversations (session_id, role, content, context, timestamp) VALUES "
+            "('march', 'user', 'We booked the lodge near Zion for the spring trip, with the shuttle pass, the "
+            "permits and two dinners at the cafe by the visitor center', 'global', '2026-03-10T09:00:00-08:00')");
+    }
+    for (int i = 0; i < 1100; ++i) m.storeTurn("recent", "user", "Zion trip " + std::to_string(i));
+    const std::string marchEnd = "2026-03-31T23:59:59-07:00";
+
+    const auto byWord = m.searchConversations("Zion trip", 0, 5, "", marchEnd);
+    ASSERT_EQ(byWord.size(), 1u) << "the March turn ranks below many newer keyword hits";
+    EXPECT_EQ(byWord[0].sessionId, "march");
+
+    const auto listed = m.searchConversations("", 0, 5, "2026-03-01T00:00:00-08:00", marchEnd);
+    ASSERT_EQ(listed.size(), 1u) << "more than a thousand newer turns sit in front of it";
+    EXPECT_EQ(listed[0].sessionId, "march");
+
+    EXPECT_EQ(m.searchConversations("Zion trip", 7, 5).size(), 5u) << "a recent window still fills the limit";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }
 
 TEST(MemoryStoreTest, ASecretInATurnIsMaskedBeforeItIsStored) {

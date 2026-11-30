@@ -148,6 +148,25 @@ std::string localIso(std::chrono::system_clock::time_point tp) {
 
 std::string nowIso() { return localIso(std::chrono::system_clock::now()); }
 
+// The old gaiacpp store wrote UTC as "...Z"; rewrite it as local time with an offset so it
+// sorts and filters with every other row. Anything else is already in that shape.
+std::string localFromUtcZ(const std::string& iso) {
+    static const std::regex shape(R"(^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$)");
+    std::smatch m;
+    if (!std::regex_match(iso, m, shape)) return iso;
+    // Days since 1970-01-01 for a proleptic Gregorian date (H. Hinnant's days_from_civil).
+    long y = std::stol(m[1]);
+    const unsigned mon = static_cast<unsigned>(std::stoi(m[2])), day = static_cast<unsigned>(std::stoi(m[3]));
+    y -= mon <= 2;
+    const long era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153 * (mon > 2 ? mon - 3 : mon + 9) + 2) / 5 + day - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const long long days = era * 146097LL + static_cast<long long>(doe) - 719468;
+    const long long secs = days * 86400 + std::stoll(m[4]) * 3600 + std::stoll(m[5]) * 60 + std::stoll(m[6]);
+    return localIso(std::chrono::system_clock::time_point(std::chrono::seconds(secs)));
+}
+
 std::string newId() {
     static thread_local std::mt19937_64 rng(std::random_device{}());
     unsigned char b[16];
@@ -389,7 +408,8 @@ void MemoryStore::importOldStore(const std::string& path) {
                 "SELECT category, content, domain, entity, sensitive, created_at, updated_at FROM knowledge");
             while (s.step()) {
                 rows.push_back({s.columnText(0), s.columnText(1), textOrEmpty(s, 2), textOrEmpty(s, 3),
-                                s.columnText(5), s.columnText(6), s.columnInt(4) != 0});
+                                localFromUtcZ(s.columnText(5)), localFromUtcZ(s.columnText(6)),
+                                s.columnInt(4) != 0});
             }
         }
     }
@@ -566,9 +586,14 @@ std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string
         const auto cutoff = localIso(std::chrono::system_clock::now() - std::chrono::hours(24) * std::min(days, 365));
         if (low.empty() || cutoff > low) low = cutoff;
     }
-    const bool bounded = !low.empty() || !timeTo.empty();
-    auto keep = [&](const ConversationTurn& t) {
-        return (low.empty() || t.timestamp >= low) && (timeTo.empty() || t.timestamp <= timeTo);
+    // The window goes in the WHERE, so older matches are not cut off by the LIMIT.
+    std::string window;
+    if (!low.empty()) window += " AND c.timestamp >= ?";
+    if (!timeTo.empty()) window += " AND c.timestamp <= ?";
+    auto bindWindow = [&](Statement& s, int next) {
+        if (!low.empty()) s.bindText(next++, low);
+        if (!timeTo.empty()) s.bindText(next++, timeTo);
+        return next;
     };
     auto read = [](Statement& s) {
         ConversationTurn t;
@@ -582,26 +607,21 @@ std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<ConversationTurn> out;
     if (ftsQuery(query).empty()) {
-        auto s = db_->prepare(
-            "SELECT id, session_id, role, content, timestamp FROM conversations ORDER BY id DESC LIMIT ?");
-        s.bindInt64(1, bounded ? 1000 : limit);
-        while (s.step() && static_cast<int>(out.size()) < limit) {
-            auto t = read(s);
-            if (keep(t)) out.push_back(std::move(t));
-        }
+        auto s = db_->prepare("SELECT c.id, c.session_id, c.role, c.content, c.timestamp FROM conversations c "
+                              "WHERE 1=1" + window + " ORDER BY c.id DESC LIMIT ?");
+        s.bindInt64(bindWindow(s, 1), limit);
+        while (s.step()) out.push_back(read(s));
         return out;
     }
     // Every word first; any word when that finds nothing, as the Python agent searches.
     for (const char* joiner : {" AND ", " OR "}) {
         auto s = db_->prepare(
             "SELECT c.id, c.session_id, c.role, c.content, c.timestamp FROM conversations c "
-            "JOIN conversations_fts f ON c.id = f.rowid WHERE conversations_fts MATCH ? ORDER BY rank LIMIT ?");
+            "JOIN conversations_fts f ON c.id = f.rowid WHERE conversations_fts MATCH ?" + window +
+            " ORDER BY rank LIMIT ?");
         s.bindText(1, ftsQuery(query, joiner));
-        s.bindInt64(2, bounded ? limit * 2 : limit);
-        while (s.step() && static_cast<int>(out.size()) < limit) {
-            auto t = read(s);
-            if (keep(t)) out.push_back(std::move(t));
-        }
+        s.bindInt64(bindWindow(s, 2), limit);
+        while (s.step()) out.push_back(read(s));
         if (!out.empty()) break;
     }
     return out;
