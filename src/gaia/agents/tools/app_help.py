@@ -162,6 +162,14 @@ PLACES: Dict[str, Place] = {
     ),
     "settings.general": _tab("general", "shortcut", "color", "palette", "tray"),
     "settings.setup": _tab("setup", "setup again", "run setup"),
+    "settings.mode": _tab(
+        "mode",
+        "run mode",
+        "where gaia runs",
+        "switch to cloud",
+        "switch to local",
+        "local or cloud",
+    ),
     "settings.model": _tab(
         "model", "model", "context size", "gaiacpp", "agent program"
     ),
@@ -401,7 +409,8 @@ def _tabs_named(text: str) -> Tuple[str, ...]:
     found = []
     for mention in _SETTINGS_MENTION.findall(text):
         for tab, label in labels:
-            if mention.startswith(label):
+            # A tab with no place yet has no button to offer.
+            if mention.startswith(label) and f"settings.{tab}" in PLACES:
                 found.append(f"settings.{tab}")
                 break
     return tuple(dict.fromkeys(found))
