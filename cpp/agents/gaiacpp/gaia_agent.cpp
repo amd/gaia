@@ -1613,6 +1613,12 @@ void GaiaAgent::grantFromSkill(const std::string& name, bool byCommand) {
 // Only pytest, only as one plain run, only in a POSIX shell, and only where nothing the session
 // changed decides what it runs.
 bool GaiaAgent::skillGrantCovers(const std::string& typed, const ShellSession& session) const {
+#ifdef _WIN32
+    // Not yet on Windows: its PATH, drive paths and quoting aren't judged here, so every run asks.
+    (void)typed;
+    (void)session;
+    return false;
+#else
     // cmd.exe reads quotes and finds programs differently from what the check assumes.
     if (BashTools::detectShell().empty()) return false;
     // `cd <folder> && <command>` is how a model usually writes it: judged as the command, run in
@@ -1668,6 +1674,7 @@ bool GaiaAgent::skillGrantCovers(const std::string& typed, const ShellSession& s
         }
     }
     return pytest || grantRulesAllow(command, *words, granted, cwd);
+#endif
 }
 
 // Asks `gaia skill grant-check` whether the Python agent, with the same skills loaded and the same

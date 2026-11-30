@@ -4482,6 +4482,19 @@ bool shellAsks(GaiaAgent& agent, const std::string& command) {
 }
 }  // namespace
 
+#ifdef _WIN32
+TEST(GaiaAgentTest, OnWindowsASkillsGrantStillAsksForEveryRun) {
+    Workdir w;
+    SkillHome skills;
+    skills.skill("tester", "    permissions:\n      - shell:execute:pytest\n", "Run the tests.");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "tester"}})["status"], "success");
+    EXPECT_TRUE(shellAsks(agent, "pytest -q")) << "the grant is judged on macOS and Linux only for now";
+}
+#else
 TEST(GaiaAgentTest, ALoadedSkillsPytestGrantRunsAPlainTestRunUnasked) {
     Workdir w;
     SkillHome skills;
@@ -4651,6 +4664,7 @@ TEST(GaiaAgentTest, ASkillThatGrantsNothingAndAGuessAfterAQuestionStillAsk) {
     agent.toolRegistry().executeTool("request_user_input", json{{"message", "Run the whole suite?"}});
     EXPECT_TRUE(shellAsks(agent, "pytest -q"));
 }
+#endif  // _WIN32: the grant is judged on macOS and Linux only
 
 TEST(GaiaAgentTest, TypingASkillsNameTakesUpItsGrantToo) {
     Workdir w;
