@@ -22,10 +22,11 @@ from gaia.skills.loader import register_skill_tools, unregister_skill_tools
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO_ROOT / "hub" / "skills" / "ui-design"
-TOOL_NAMES = {"design_brief", "search_design_data", "check_contrast"}
+TOOL_NAMES = {"design_brief", "search_design_data", "check_contrast", "check_page"}
 
 sys.path.insert(0, str(SKILL_DIR))
 import design_data  # noqa: E402  (path set above)
+import page_check  # noqa: E402  (path set above)
 
 sys.path.remove(str(SKILL_DIR))
 
@@ -292,10 +293,10 @@ def test_brief_stays_small_enough_to_sit_in_a_local_models_context(tools):
 @pytest.mark.parametrize(
     "kwargs,needle",
     [
-        ({"product": "zzqx vrrt"}, "No product type matches"),
         ({"product": ""}, "product needs a few plain words"),
         ({"product": "the page"}, "product needs a few plain words"),
         ({"product": "bike shop", "page_type": "poster"}, "is not one of"),
+        ({"product": "bike shop", "direction": "Space Opera"}, "is not a product type"),
     ],
 )
 def test_brief_refuses_with_what_to_send_instead(tools, kwargs, needle):
@@ -306,6 +307,101 @@ def test_brief_refuses_with_what_to_send_instead(tools, kwargs, needle):
     assert result["status"] == "error"
     assert needle in result["error"]
     assert "palette" not in result
+
+
+@pytest.mark.parametrize(
+    "product,page_type,expected",
+    [
+        (
+            "Spoke & Chain, a neighbourhood bike-repair co-op in Portland where "
+            "members share tools and volunteers teach repair classes",
+            "landing",
+            "Hyperlocal Services",
+        ),
+        (
+            "status dashboard for a home solar installation with a 13.5 kWh battery",
+            "dashboard",
+            "Sustainable Energy / Climate Tech",
+        ),
+        (
+            "Loop, a startup that collects kitchen compost from city apartments "
+            "by cargo bike",
+            "slides",
+            "Agriculture/Farm Tech",
+        ),
+        ("vegan bakery and coffee bar in Lisbon", "landing", "Bakery/Cafe"),
+        ("personal budgeting and savings app", "app", "Banking/Traditional Finance"),
+        (
+            "command line tool for database migrations",
+            "landing",
+            "Developer Tool / IDE",
+        ),
+        ("guided hiking trails in the Lake District", "landing", "Road Trip Planner"),
+        ("yoga and meditation studio", "landing", "Yoga & Stretching Guide"),
+        ("family law solicitors in Bristol", "landing", "Legal Services"),
+        (
+            "pitch deck for a seed-stage B2B software startup",
+            "slides",
+            "SaaS (General)",
+        ),
+        ("SaaS (General)", "landing", "SaaS (General)"),
+    ],
+)
+def test_brief_follows_the_subject(product, page_type, expected):
+    brief = design_data.design_brief(product, page_type)
+
+    assert brief["product_type"] == expected
+    assert brief["why"]
+
+
+def test_a_community_page_is_not_the_corporate_blue():
+    """The v1 failure: a bike co-op got the same blue as a software company."""
+    coop = design_data.design_brief("neighbourhood bike repair co-op")
+    saas = design_data.design_brief("B2B software startup")
+
+    assert (
+        coop["palette"]["light"]["--primary"] != saas["palette"]["light"]["--primary"]
+    )
+    assert coop["fonts"]["heading_stack"].rstrip().endswith("serif")
+    assert not coop["fonts"]["heading_stack"].rstrip().endswith("sans-serif")
+
+
+def test_a_dashboard_heading_is_not_monospace():
+    brief = design_data.design_brief("home solar energy monitor", "dashboard")
+
+    assert not brief["fonts"]["heading_stack"].rstrip().endswith("monospace")
+
+
+def test_an_unknown_subject_offers_directions_instead_of_guessing(tools):
+    _skill, fns = tools
+
+    result = fns["design_brief"]("zzqx vrrt")
+
+    assert result["status"] == "choose"
+    assert "Nothing in the design tables matches" in result["message"]
+    assert 2 <= len(result["candidates"]) <= 3
+    assert all(c["direction"] and c["why"] for c in result["candidates"])
+    assert "palette" not in result
+
+
+def test_a_tie_offers_the_tied_directions(tools):
+    _skill, fns = tools
+
+    result = fns["design_brief"]("kids coding club")
+
+    assert result["status"] == "choose"
+    offered = {c["direction"] for c in result["candidates"]}
+    assert {"Kids Learning (ABC & Math)", "Developer Tool / IDE"} <= offered
+
+
+def test_a_chosen_direction_is_used_as_given(tools):
+    _skill, fns = tools
+    chosen = fns["design_brief"]("zzqx vrrt")["candidates"][1]["direction"]
+
+    brief = fns["design_brief"]("zzqx vrrt", direction=chosen)
+
+    assert brief["status"] == "success"
+    assert brief["product_type"] == chosen
 
 
 # ----------------------------------------------------------------------
@@ -415,3 +511,225 @@ def test_contrast_refuses_anything_but_a_hex_colour(tools, bad):
 
     assert result["status"] == "error"
     assert "#RRGGBB" in result["error"]
+
+
+# ----------------------------------------------------------------------
+# check_page
+# ----------------------------------------------------------------------
+
+_GOOD_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spoke &amp; Chain - bike repair co-op</title>
+<style>
+:root { --bg: #FFFFFF; --fg: #1A1A1A; --primary: #174F3E; --on-primary: #FFFFFF;
+  --font-heading: "Iowan Old Style", Georgia, serif; --font-body: system-ui, sans-serif; }
+@media (prefers-color-scheme: dark) { :root { --bg: #101412; --fg: #EEEEEE;
+  --primary: #7FD1AE; --on-primary: #0B0F14; } }
+body { background: var(--bg); color: var(--fg); font: 1rem/1.6 var(--font-body); }
+h1 { font-family: var(--font-heading); font-size: clamp(2.6rem, 7vw, 4.5rem); }
+h2 { font-family: var(--font-heading); font-size: 2rem; }
+small { font-size: .8rem; }
+.btn { background: var(--primary); color: var(--on-primary); font-size: 1.1rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+.scroll { overflow-x: auto; }
+</style></head>
+<body><h1>Fix your own bike.</h1>
+<p>Eight repair stands on Alberta Street, open Tuesday to Sunday.</p>
+<svg role="img" aria-label="A bike wheel" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" stroke="currentColor"/></svg>
+<div class="scroll"><table><tr><td>Day</td><td>Opens</td><td>Closes</td><td>Notes</td></tr></table></div>
+</body></html>"""
+
+
+def _rules_found(html: str) -> set:
+    return {f.rule for f in page_check.check_page(html)}
+
+
+def test_a_well_built_page_has_no_findings():
+    assert page_check.check_page(_GOOD_PAGE) == []
+
+
+_ROOT = ":root { --bg: #FFFFFF;"
+
+
+@pytest.mark.parametrize(
+    "rule,old,new",
+    [
+        ("title", "<title>Spoke &amp; Chain - bike repair co-op</title>", ""),
+        (
+            "viewport",
+            '<meta name="viewport" content="width=device-width, initial-scale=1">',
+            "",
+        ),
+        ("dark-theme", "@media (prefers-color-scheme: dark)", "@media print"),
+        (
+            "stray-colours",
+            "small { font-size: .8rem; }",
+            "small { font-size: .8rem; color: #777777; }",
+        ),
+        ("stray-colours", '<circle cx="5"', '<circle fill="#FF0000" cx="5"'),
+        ("contrast", "--on-primary: #FFFFFF;", "--on-primary: #2A5F4E;"),
+        ("contrast", "--on-primary: #0B0F14; }", "--on-primary: #8FE1BE; }"),
+        ("typefaces", '"Iowan Old Style", Georgia, serif', "system-ui, sans-serif"),
+        (
+            "typefaces",
+            "--font-body: system-ui, sans-serif;",
+            '--font-body: "Iowan Old Style", Georgia, serif;',
+        ),
+        ("type-scale", "clamp(2.6rem, 7vw, 4.5rem)", "1.6rem"),
+        (
+            "type-scale",
+            "h2 { font-family: var(--font-heading); font-size: 2rem; }\nsmall { font-size: .8rem; }",
+            "",
+        ),
+        (
+            "phone-width",
+            ".scroll { overflow-x: auto; }",
+            ".scroll { overflow-x: auto; } main { width: 1200px; }",
+        ),
+        (
+            "phone-width",
+            "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
+            "320px 1fr 200px",
+        ),
+        ("phone-width", '<div class="scroll"><table>', "<div><table>"),
+        ("alt-text", 'role="img" aria-label="A bike wheel" ', ""),
+        ("alt-text", "</body>", '<img src="wheel.png" alt=""></body>'),
+        ("placeholder-copy", "Eight repair stands", "Lorem ipsum stands"),
+        ("emoji-icons", "Fix your own bike.", "\U0001f6b2 Fix your own bike."),
+        ("identical-cards", "</body>", '<div class="card">x</div>' * 11 + "</body>"),
+        (
+            "network",
+            "</body>",
+            '<script src="https://cdn.example.com/x.js"></script></body>',
+        ),
+    ],
+)
+def test_check_page_finds_each_fault_and_says_how_to_fix_it(rule, old, new):
+    assert old in _GOOD_PAGE
+    findings = page_check.check_page(_GOOD_PAGE.replace(old, new, 1))
+
+    matching = [f for f in findings if f.rule == rule]
+    assert matching, f"{rule} not found in {[f.rule for f in findings]}"
+    assert all(f.where and f.problem and f.fix for f in matching)
+    assert {f.rule for f in findings} == {rule}, "one fault should be one finding"
+
+
+def test_a_line_in_the_finding_points_at_the_fault():
+    page = _GOOD_PAGE.replace(
+        "small { font-size: .8rem; }", "small { color: #777777; font-size: .8rem; }"
+    )
+    line = page[: page.index("#777777")].count("\n") + 1
+
+    (finding,) = page_check.check_page(page)
+
+    assert f"line {line} small" in finding.where
+
+
+def test_check_page_allows_what_reads_the_same_in_both_themes():
+    page = _GOOD_PAGE.replace(
+        ".scroll { overflow-x: auto; }",
+        ".scroll { overflow-x: auto; box-shadow: 0 1px 2px rgba(0,0,0,.2); }"
+        " .stage { width: 1280px; transform: scale(var(--k)); }"
+        " @media (min-width: 1300px) { .wide { width: 1280px; } }",
+    )
+
+    assert page_check.check_page(page) == []
+
+
+def test_the_font_shorthand_counts_as_a_typeface():
+    page = _GOOD_PAGE.replace(
+        "h2 { font-family: var(--font-heading); font-size: 2rem; }",
+        "h2 { font: 700 2rem/1.1 var(--font-heading); }",
+    )
+
+    assert "typefaces" not in _rules_found(page)
+
+
+@pytest.fixture
+def skill_call(tmp_path):
+    """A skill call whose agent may read ``tmp_path/site`` only."""
+    from types import SimpleNamespace
+
+    from gaia.security import PathValidator
+    from gaia.skills import context
+
+    site = tmp_path / "site"
+    site.mkdir()
+    validator = PathValidator(allowed_paths=[str(site)])
+    validator.set_access_prompt(lambda path: False)
+    agent = SimpleNamespace(path_validator=validator)
+    with context.bind(agent, parse_skill_file(SKILL_DIR)):
+        yield site
+
+
+def test_check_page_tool_reads_the_file_and_lists_fixes(tools, skill_call):
+    _skill, fns = tools
+    page = skill_call / "index.html"
+    page.write_text(
+        _GOOD_PAGE.replace("<title>Spoke &amp; Chain - bike repair co-op</title>", ""),
+        encoding="utf-8",
+    )
+
+    result = fns["check_page"](str(page))
+
+    assert result["status"] == "success"
+    assert result["passed"] is False
+    assert [f["rule"] for f in result["findings"]] == ["title"]
+    assert "check_page" in result["next"]
+
+
+def test_check_page_tool_passes_a_clean_page(tools, skill_call):
+    _skill, fns = tools
+    page = skill_call / "index.html"
+    page.write_text(_GOOD_PAGE, encoding="utf-8")
+
+    result = fns["check_page"](str(page))
+
+    assert result == {"status": "success", "passed": True, "findings": []}
+
+
+@pytest.mark.parametrize(
+    "name,content,needle",
+    [
+        ("notes.txt", "hello", "is not an .html file"),
+        ("missing.html", None, "No file at"),
+        ("latin.html", b"\xff\xfe<html>", "is not UTF-8"),
+    ],
+)
+def test_check_page_tool_refuses_what_is_not_a_page(
+    tools, skill_call, name, content, needle
+):
+    _skill, fns = tools
+    path = skill_call / name
+    if isinstance(content, str):
+        path.write_text(content, encoding="utf-8")
+    elif content is not None:
+        path.write_bytes(content)
+
+    result = fns["check_page"](str(path))
+
+    assert result["status"] == "error"
+    assert needle in result["error"]
+
+
+def test_check_page_tool_reads_only_inside_the_allowed_folders(tools, skill_call):
+    from gaia.skills.errors import SkillPermissionError
+
+    _skill, fns = tools
+    outside = skill_call.parent / "index.html"
+    outside.write_text(_GOOD_PAGE, encoding="utf-8")
+
+    with pytest.raises(SkillPermissionError):
+        fns["check_page"](str(outside))
+
+
+def test_a_size_set_through_a_token_counts_for_the_type_scale():
+    """The dashboard reference sizes its lead number as var(--t-num)."""
+    page = _GOOD_PAGE.replace(
+        "clamp(2.6rem, 7vw, 4.5rem); }",
+        "1.5rem; }\n:root { --t-num: clamp(2.25rem, 5vw, 3.25rem); }\n"
+        ".num { font: 700 var(--t-num)/1 var(--font-heading); }",
+    )
+
+    assert "type-scale" not in _rules_found(page)

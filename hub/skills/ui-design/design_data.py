@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
@@ -34,6 +34,14 @@ AA_LARGE = 3.0
 
 class DesignDataError(Exception):
     """The request cannot be answered; the message says what to send instead."""
+
+
+class NeedsChoice(DesignDataError):
+    """No direction clearly fits; ``candidates`` are the ones worth choosing from."""
+
+    def __init__(self, message: str, candidates: List[Dict[str, str]]):
+        super().__init__(message)
+        self.candidates = candidates
 
 
 @dataclass(frozen=True)
@@ -153,9 +161,31 @@ _STOPWORDS = frozenset(
 )
 
 
+#: Spellings a request uses for a word the tables spell the other way.
+_SPELLINGS = {
+    "neighbourhood": "neighborhood",
+    "colour": "color",
+    "centre": "center",
+    "theatre": "theater",
+    "jewellery": "jewelry",
+    "programme": "program",
+}
+_COOP = re.compile(r"\bco[- ]?ops?\b|\bcooperatives?\b")
+
+
 def tokens(text: str) -> List[str]:
-    """Lower-case word tokens of *text*, without the words every request has."""
-    return [t for t in _TOKEN.findall(text.lower()) if t not in _STOPWORDS]
+    """Word tokens of *text* for matching: lower case, one spelling, no plural ``s``.
+
+    The words every request has ("page", "website") are dropped.
+    """
+    words = []
+    for word in _TOKEN.findall(_COOP.sub("coop", text.lower())):
+        word = _SPELLINGS.get(word, word)
+        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        if word not in _STOPWORDS:
+            words.append(word)
+    return words
 
 
 @lru_cache(maxsize=None)
@@ -378,6 +408,8 @@ _TEXT_PAIRS = (
     ("--muted-fg", "--bg"),
     ("--on-primary", "--primary"),
     ("--on-accent", "--accent"),
+    ("--on-band", "--band"),
+    ("--band-accent", "--band"),
 )
 
 
@@ -450,14 +482,36 @@ def themes(palette_row: Dict[str, str]) -> Tuple[Dict[str, str], Dict[str, str]]
     """
     table = table_tokens(palette_row)
     if is_dark(table):
-        return derived_theme(table, dark=False), table
-    return table, derived_theme(table, dark=True)
+        light, dark = derived_theme(table, dark=False), table
+    else:
+        light, dark = table, derived_theme(table, dark=True)
+    return _with_band(light, dark=False), _with_band(dark, dark=True)
+
+
+def _with_band(theme: Dict[str, str], dark: bool) -> Dict[str, str]:
+    """*theme* plus a deep brand surface for full-width sections.
+
+    A page built only from page, card and muted surfaces has no section that
+    carries the brand colour. ``--band`` is the primary's hue taken deep
+    enough for light text, ``--on-band`` the text on it, and ``--band-accent``
+    the accent lightened until it reads there.
+    """
+    hue, _, saturation = colorsys.rgb_to_hls(*parse_hex(theme["--primary"]))
+    band = _shade(hue, 0.15 if dark else 0.20, min(saturation, 0.45 if dark else 0.55))
+    return {
+        **theme,
+        "--band": band,
+        "--on-band": _shade(hue, 0.95, min(saturation, 0.25)),
+        "--band-accent": _move(theme["--accent"], band, lighten=True),
+    }
 
 
 def low_contrast_pairs(theme: Dict[str, str]) -> List[str]:
     """Text pairs of *theme* below AA for body text, as ``"--fg on --bg (3.9:1)"``."""
     failing = []
     for foreground, background in _TEXT_PAIRS:
+        if foreground not in theme or background not in theme:
+            continue
         ratio = contrast_ratio(theme[foreground], theme[background])
         if ratio < AA_NORMAL:
             failing.append(f"{foreground} on {background} ({ratio:.1f}:1)")
@@ -499,6 +553,288 @@ def font_stacks(pairing: Dict[str, str]) -> Dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# What the page is about
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Subject:
+    """A kind of page, the words people use for it, and the table row that suits it.
+
+    The product table names software categories ("Hyperlocal Services") and
+    lists a dozen keywords each, so a plain description ("neighbourhood bike
+    co-op") shares at most one incidental word with it. These map everyday
+    subjects onto the row whose palette and style fit, and name the font
+    pairing (a ``typography.csv`` row) that suits the subject.
+    """
+
+    name: str
+    product_type: str
+    why: str
+    pairing: str
+    words: FrozenSet[str]
+
+
+def _subject(
+    name: str, product_type: str, why: str, pairing: str, words: str
+) -> Subject:
+    return Subject(name, product_type, why, pairing, frozenset(tokens(words)))
+
+
+SUBJECTS: Tuple[Subject, ...] = (
+    _subject(
+        "community",
+        "Hyperlocal Services",
+        "a neighbourhood or member-run group: approachable green, one warm orange action",
+        "News Editorial",
+        "neighborhood community coop collective volunteer member membership club "
+        "mutual nonprofit charity grassroots share shared lending donate donation "
+        "resident association society",
+    ),
+    _subject(
+        "growing and low-carbon living",
+        "Agriculture/Farm Tech",
+        "growing, composting, cycling and reuse: earth green with harvest gold",
+        "Wellness Calm",
+        "compost composting garden gardening plant farm farming soil recycle "
+        "recycling reuse waste sustainable sustainability organic bike bicycle "
+        "cycling cargo allotment harvest orchard beekeeping scrap",
+    ),
+    _subject(
+        "energy",
+        "Sustainable Energy / Climate Tech",
+        "solar, batteries and power use: clean green on a light, data-first page",
+        "Tech Startup",
+        "solar battery energy power grid kwh panel photovoltaic inverter "
+        "electricity renewable wind turbine heat pump meter charging charger",
+    ),
+    _subject(
+        "outdoors",
+        "Road Trip Planner",
+        "trails, trips and time outside: adventure orange on warm paper",
+        "Bold Statement",
+        "hiking hike trail camping camp outdoor mountain climbing kayak canoe "
+        "adventure walk walking route surf ski",
+    ),
+    _subject(
+        "food and drink",
+        "Bakery/Cafe",
+        "somewhere people eat or bake: warm brown on cream",
+        "Restaurant Menu",
+        "bakery cafe coffee restaurant bistro menu recipe cooking baking kitchen "
+        "food meal pizza bread pastry brunch tea diner",
+    ),
+    _subject(
+        "money",
+        "Banking/Traditional Finance",
+        "money people must trust you with: navy with a restrained gold",
+        "Financial Trust",
+        "bank banking budget budgeting finance financial money saving invest "
+        "investment accounting tax loan mortgage pension payroll",
+    ),
+    _subject(
+        "health care",
+        "Medical Clinic",
+        "clinical care: calm teal with a health green",
+        "Medical Clean",
+        "health clinic doctor medical patient hospital nurse dentist pharmacy "
+        "physiotherapy therapy surgery",
+    ),
+    _subject(
+        "wellness",
+        "Yoga & Stretching Guide",
+        "slow, calm practice: sage neutrals with a quiet teal",
+        "Wellness Calm",
+        "yoga meditation mindfulness spa massage wellness retreat pilates "
+        "breathing stretching",
+    ),
+    _subject(
+        "developer tools",
+        "Developer Tool / IDE",
+        "something developers read and run: code-dark surfaces, run-green accent",
+        "Developer Mono",
+        "developer cli api sdk code coding programming terminal command library "
+        "framework compiler devops git documentation repository database "
+        "migration backend deploy deployment debugger linter",
+    ),
+    _subject(
+        "teaching",
+        "Online Course/E-learning",
+        "courses and classes: progress teal with an achievement orange",
+        "Academic/Research",
+        "school course student lesson teacher tutor tutoring university college "
+        "training learn learning curriculum academy",
+    ),
+    _subject(
+        "children",
+        "Kids Learning (ABC & Math)",
+        "made for children: bright primary blue with playful pink",
+        "Kids/Education",
+        "kid child children toy toddler baby nursery playground preschool",
+    ),
+    _subject(
+        "creative work",
+        "Portfolio/Personal",
+        "work that should speak for itself: monochrome with one blue accent",
+        "Magazine Style",
+        "portfolio photographer photography artist illustrator designer gallery "
+        "exhibition filmmaker",
+    ),
+    _subject(
+        "professional services",
+        "Legal Services",
+        "advice people pay for: authority navy with a trust gold",
+        "Legal Professional",
+        "law legal lawyer attorney solicitor consulting consultancy accountant "
+        "firm notary advisor",
+    ),
+    _subject(
+        "software business",
+        "SaaS (General)",
+        "a software product or startup: trust blue with an orange call to action",
+        "Tech Startup",
+        "saas b2b software enterprise startup",
+    ),
+    _subject(
+        "travel",
+        "Travel/Tourism Agency",
+        "trips and places to stay: sky blue with an adventure orange",
+        "Bold Statement",
+        "travel trip holiday tour tourism flight vacation destination",
+    ),
+)
+
+#: Words that fit so many rows that one of them alone says nothing about the subject.
+_WEAK_WORDS = frozenset(
+    tokens(
+        "home tool guide studio shop personal service platform management "
+        "tracker online digital local dashboard status monitor system manager "
+        "general center portal builder landing deck pitch slides mockup screen "
+        "installation company business new small free"
+    )
+)
+
+#: Offered when nothing in a description matches, so the choice is still explicit.
+_GENERAL_DIRECTIONS = (
+    (
+        "B2B Service",
+        "a safe default for a business or product page: navy with a blue action",
+    ),
+    (
+        "Hyperlocal Services",
+        "friendly and local: approachable green with a warm orange action",
+    ),
+    ("Portfolio/Personal", "quiet and editorial: monochrome with a single blue accent"),
+)
+
+
+@dataclass(frozen=True)
+class Direction:
+    """A product row that could suit a description, and the evidence for it."""
+
+    row_name: str
+    matched: Tuple[str, ...]
+    names_it: bool
+    why: str
+    pairing: str = ""
+
+    @property
+    def strength(self) -> Tuple[int, bool]:
+        # A curated subject is as strong as a word in the row's own name: the
+        # tables' keyword lists are long enough to share a word by accident.
+        return (len(self.matched), self.names_it or bool(self.pairing))
+
+
+def directions_for(product: str) -> List[Direction]:
+    """Every row with a meaningful word in common with *product*, strongest first.
+
+    Evidence is the number of distinct, non-generic words shared; a word that
+    is in the row's own name breaks a tie. A row reached both ways keeps the
+    stronger evidence and the subject's rationale and font pairing.
+    """
+    named = _find_named("product", "Product Type", product)
+    if named is not None:
+        subject = next(
+            (s for s in SUBJECTS if s.product_type == named["Product Type"]), None
+        )
+        return [
+            Direction(
+                named["Product Type"],
+                (),
+                True,
+                subject.why if subject else "the product type named exactly",
+                subject.pairing if subject else "",
+            )
+        ]
+    asked = set(tokens(product)) - _WEAK_WORDS
+    found: Dict[str, Direction] = {}
+
+    for subject in SUBJECTS:
+        matched = tuple(sorted(asked & subject.words))
+        if matched:
+            found[subject.product_type] = Direction(
+                subject.product_type, matched, False, subject.why, subject.pairing
+            )
+    for _, row in rank("product", product)[:6]:
+        name = row["Product Type"]
+        name_words = set(tokens(name))
+        matched = tuple(sorted(asked & (name_words | set(tokens(row["Keywords"])))))
+        if not matched:
+            continue
+        names_it = bool(set(matched) & name_words)
+        known = found.get(name)
+        if known is not None:
+            if (len(matched), names_it) > known.strength:
+                found[name] = Direction(
+                    name, matched, names_it, known.why, known.pairing
+                )
+            continue
+        palette = _find_named("palette", "Product Type", name)
+        note = palette["Notes"].split("[")[0].strip().lower() if palette else ""
+        found[name] = Direction(
+            name, matched, names_it, f"the design tables' own '{name}' entry: {note}"
+        )
+    return sorted(found.values(), key=lambda d: d.strength, reverse=True)
+
+
+def _candidate(direction: Direction) -> Dict[str, str]:
+    matched = ", ".join(direction.matched)
+    return {
+        "direction": direction.row_name,
+        "why": direction.why + (f" (matched: {matched})" if matched else ""),
+    }
+
+
+def choose_direction(product: str) -> Direction:
+    """The one direction *product* clearly points at.
+
+    Raises:
+        NeedsChoice: nothing matches, or the best matches tie; its
+            ``candidates`` are two or three directions with a reason each.
+    """
+    found = directions_for(product)
+    if found and (len(found) == 1 or found[0].strength > found[1].strength):
+        return found[0]
+    candidates = [_candidate(d) for d in found[:3]]
+    for row_name, why in _GENERAL_DIRECTIONS:
+        if len(candidates) >= (3 if not found else 2):
+            break
+        if row_name not in {c["direction"] for c in candidates}:
+            candidates.append({"direction": row_name, "why": why})
+    reason = (
+        f"{product!r} fits more than one direction equally well"
+        if found
+        else f"Nothing in the design tables matches {product!r}"
+    )
+    raise NeedsChoice(
+        f"{reason}. Pick the candidate that suits the page and call "
+        "ui-design/design_brief again with the same product and "
+        "direction=<its direction>.",
+        candidates,
+    )
+
+
+# ---------------------------------------------------------------------------
 # The brief
 # ---------------------------------------------------------------------------
 
@@ -533,14 +869,32 @@ _PAGE_TYPE_FONT_WORDS = {
 
 
 def _pick_pairing(
-    product_row: Dict[str, str], page_type: str
+    product_row: Dict[str, str], page_type: str, named: str = ""
 ) -> Optional[Dict[str, str]]:
-    """The font pairing whose stated uses best match the product, if any does."""
+    """The font pairing for a page: *named* when given, else the best match.
+
+    Matching is on each pairing's stated uses. A landing page or deck takes a
+    pairing whose heading face is not a plain sans when one matches, since two
+    system sans faces read as no choice at all; script headings are never
+    picked, because their installed fallbacks are hard to read.
+
+    Raises:
+        DesignDataError: *named* is not a row of the typography table.
+    """
+    if named:
+        pairing = _find_named("typography", "Font Pairing Name", named)
+        if pairing is None:
+            raise DesignDataError(
+                f"The typography table has no pairing {named!r}; the skill's data "
+                "files do not match its code. Reinstall: gaia skill install ui-design."
+            )
+        return pairing
     rows = [
         r
         for r in load_rows("typography")
         # The "... Mobile" pairings are tuned for native app text scaling.
-        if page_type == "app" or "mobile" not in r["Font Pairing Name"].lower()
+        if (page_type == "app" or "mobile" not in r["Font Pairing Name"].lower())
+        and _font_kind(r["Category"].split("+")[0]) != "script"
     ]
     documents = [
         tokens(" ".join([r["Best For"]] * 2 + [r["Mood/Style Keywords"]])) for r in rows
@@ -550,8 +904,16 @@ def _pick_pairing(
         f"{_PAGE_TYPE_FONT_WORDS[page_type]}"
     )
     scores = _bm25(documents, query)
-    best = max(range(len(rows)), key=scores.__getitem__)
-    return rows[best] if scores[best] > 0 else None
+    order = sorted(range(len(rows)), key=scores.__getitem__, reverse=True)
+    if scores[order[0]] <= 0:
+        return None
+    if page_type in ("landing", "slides"):
+        for index in order:
+            if scores[index] <= 0:
+                break
+            if _font_kind(rows[index]["Category"].split("+")[0]) != "sans":
+                return rows[index]
+    return rows[order[0]]
 
 
 def _tokens_css(
@@ -575,11 +937,21 @@ def _tokens_css(
     )
 
 
-def design_brief(product: str, page_type: str = "landing") -> Dict[str, Any]:
+def design_brief(
+    product: str, page_type: str = "landing", direction: str = ""
+) -> Dict[str, Any]:
     """One design direction for *product*: style, layout, palette and fonts.
 
+    Args:
+        product: What the page is for, in plain words.
+        page_type: One of :data:`PAGE_TYPES`.
+        direction: A product type to use as is, from a ``NeedsChoice``
+            candidate or the product table; empty to match *product*.
+
     Raises:
-        DesignDataError: *page_type* is unknown, or no product type matches.
+        NeedsChoice: *product* does not point at one direction.
+        DesignDataError: *page_type* or *direction* is unknown, or *product*
+            is empty.
     """
     if page_type not in PAGE_TYPES:
         raise DesignDataError(
@@ -590,19 +962,37 @@ def design_brief(product: str, page_type: str = "landing") -> Dict[str, Any]:
             "product needs a few plain words saying what the page is for, e.g. "
             "'neighbourhood bike repair shop' or 'home solar energy monitor'."
         )
-    hits = rank("product", product)
-    if not hits:
-        raise DesignDataError(
-            f"No product type matches {product!r}. Describe it in two to four "
-            "plainer words (what it sells or shows, and to whom), or call "
-            "ui-design/search_design_data with domain='product' to see the types."
+    if isinstance(direction, str) and direction.strip():
+        row = _find_named("product", "Product Type", direction)
+        if row is None:
+            raise DesignDataError(
+                f"direction {direction!r} is not a product type. Use a 'direction' "
+                "from the candidates exactly as written, or leave it out."
+            )
+        subject = next(
+            (s for s in SUBJECTS if s.product_type == row["Product Type"]), None
         )
-    row = hits[0][1]
+        chosen = Direction(
+            row["Product Type"],
+            (),
+            False,
+            subject.why if subject else "chosen by name",
+            subject.pairing if subject else "",
+        )
+    else:
+        chosen = choose_direction(product)
+        row = _find_named("product", "Product Type", chosen.row_name)
+        if row is None:
+            raise DesignDataError(
+                f"The product table has no row {chosen.row_name!r}; the skill's data "
+                "files do not match its code. Reinstall: gaia skill install ui-design."
+            )
     product_type = row["Product Type"]
 
     brief: Dict[str, Any] = {
         "product_type": product_type,
-        "also_close": [r["Product Type"] for _, r in hits[1:3]],
+        "why": chosen.why,
+        "matched_on": list(chosen.matched),
         "considerations": _clip(row["Key Considerations"]),
     }
 
@@ -655,7 +1045,7 @@ def design_brief(product: str, page_type: str = "landing") -> Dict[str, Any]:
         brief["palette"]["low_contrast"] = failing
 
     fonts = None
-    pairing = _pick_pairing(row, page_type)
+    pairing = _pick_pairing(row, page_type, chosen.pairing)
     if pairing is not None:
         fonts = font_stacks(pairing)
         brief["fonts"] = {
