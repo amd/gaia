@@ -26,7 +26,7 @@ import { StageLogs } from './setup/StageLogs';
 import { SetupFooter, SetupFooterSlot } from './setup/SetupFooter';
 import { LanguagePicker } from './setup/LanguagePicker';
 import { AgentChoice, type AgentPick } from './setup/AgentChoice';
-import { AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
+import { agentName, AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
 import { BackendChoice, applyTestedBackend } from './setup/BackendChoice';
 import { DetectedSummary } from './setup/DetectedSummary';
 import { GoBackOffer } from './setup/GoBackOffer';
@@ -1268,7 +1268,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                         job={agentJob}
                         name={agentPick?.id ?? 'gaiacpp'}
                         onRetry={() => void startAgentDownload()}
-                        failedNote={t('setup.agent.carryOnNote', { name: agentPick?.current ?? 'gaiapy' })}
+                        failedNote={t('setup.agent.carryOnNote', { name: agentName(agentPick?.current ?? 'gaiapy') })}
                         interrupted={agentDownload.interrupted}
                     />
                 </section>
@@ -1281,7 +1281,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             <SetupFooter>
                 {(agentFailed || agentError) && (
                     <button type="button" className="btn-secondary" onClick={carryOn} disabled={agentSaving}>
-                        {t('setup.agent.carryOn', { name: agentPick?.current ?? 'gaiapy' })}
+                        {t('setup.agent.carryOn', { name: agentName(agentPick?.current ?? 'gaiapy') })}
                     </button>
                 )}
                 {agentError && heldRun && (
