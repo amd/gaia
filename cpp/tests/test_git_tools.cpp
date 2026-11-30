@@ -234,6 +234,14 @@ TEST(GitToolsTest, DiffRejectsUnsafeRef) {
 }
 
 TEST(GitToolsTest, ARefIsNeverAnOption) {
+    // Nor does it hold a backslash, which a shell would take out before git saw the word.
+    for (const char* slashed : {"HEAD:.en\\v", "HEAD:conf/secret\\s.json", ":.e\\nv", "ma\\in"}) {
+        const json shown = GitTools::gitShow().callback({{"ref", slashed}});
+        ASSERT_TRUE(shown.contains("error")) << slashed;
+        EXPECT_NE(shown["error"].get<std::string>().find("Invalid ref"), std::string::npos) << shown.dump();
+        const json diffed = GitTools::gitDiff().callback({{"ref", slashed}});
+        ASSERT_TRUE(diffed.contains("error")) << slashed;
+    }
     for (const char* option : {"--ext-diff", "--textconv", "-p", "--no-index"}) {
         const json shown = GitTools::gitShow().callback({{"ref", option}});
         ASSERT_TRUE(shown.contains("error")) << option;

@@ -126,6 +126,21 @@ std::string hideCredentialFileHunks(const std::string& patch) {
     return out;
 }
 
+/// A ref that is safe to hand to git as one word. No ref holds a backslash, and a shell would
+/// take one out of the word, leaving git a different name from the one checked here.
+bool isSafeRef(const std::string& ref) {
+    return gaia::isSafeShellArg(ref) && ref[0] != '-' && ref.find('\\') == std::string::npos;
+}
+
+/// A path that is safe to hand to git as one word: as above, where a backslash is no separator.
+bool isSafePath(const std::string& path) {
+#ifdef _WIN32
+    return gaia::isSafeShellArg(path);
+#else
+    return gaia::isSafeShellArg(path) && path.find('\\') == std::string::npos;
+#endif
+}
+
 /// Whether `ref` leads to a commit: rev-list names that commit, and prints nothing for a file's
 /// stored contents or a folder's listing.
 bool namesCommit(const std::string& ref) {
@@ -244,7 +259,7 @@ json GitTools::doGitDiff(const json& args) {
     if (args.contains("ref") && args["ref"].is_string()) {
         std::string ref = args["ref"].get<std::string>();
         // A leading dash would be read as an option, and one of them turns the external diff back on.
-        if (!isSafeShellArg(ref) || ref[0] == '-') {
+        if (!isSafeRef(ref)) {
             return json{{"error", "Invalid ref argument: contains unsafe characters."}};
         }
         // rev:path names one file's contents, which a diff of two such names prints whole.
@@ -270,7 +285,7 @@ json GitTools::doGitDiff(const json& args) {
     // Optional path
     if (args.contains("path") && args["path"].is_string()) {
         std::string path = args["path"].get<std::string>();
-        if (!isSafeShellArg(path)) {
+        if (!isSafePath(path)) {
             return json{{"error", "Invalid path argument: contains unsafe characters."}};
         }
         // The diff of a key or .env file is its contents, which file_read refuses to show.
@@ -387,7 +402,7 @@ json GitTools::doGitLog(const json& args) {
     // Optional path filter
     if (args.contains("path") && args["path"].is_string()) {
         std::string path = args["path"].get<std::string>();
-        if (!isSafeShellArg(path)) {
+        if (!isSafePath(path)) {
             return json{{"error", "Invalid path argument: contains unsafe characters."}};
         }
         cmd += " -- " + path;
@@ -423,7 +438,7 @@ ToolInfo GitTools::gitShow() {
 json GitTools::doGitShow(const json& args) {
     std::string ref = args.value("ref", std::string("HEAD"));
 
-    if (!isSafeShellArg(ref) || ref[0] == '-') {
+    if (!isSafeRef(ref)) {
         return json{{"error", "Invalid ref argument: contains unsafe characters."}};
     }
     // A file's contents stored under a bare id or a tag have no name to judge them by.
