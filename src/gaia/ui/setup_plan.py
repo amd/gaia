@@ -399,8 +399,9 @@ def _catalog(
     selected: List[str],
     system_info: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Every model setup can pull or use: the plan, GAIA's chat models, and
-    each chat model already downloaded in this Lemonade (FLM included).
+    """Every model setup can pull or use: the plan, GAIA's chat models, each
+    chat model already downloaded in this Lemonade (FLM included), and each
+    image model Settings › Image creation offers that is on this PC.
 
     *system_info* is Lemonade's ``/system-info``: a model whose backend can't
     run on this PC doesn't fit. None when it couldn't be read."""
@@ -412,9 +413,11 @@ def _catalog(
     )
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
+        FLASH_OPTION_MODEL_NAME,
         is_cloud_model_entry,
         runs_on_npu,
     )
+    from gaia.sd.settings import image_model_choices
 
     same = model_choice.ids_match
     lemonade_list = (
@@ -428,8 +431,17 @@ def _catalog(
         return any(same(model_id, m) for m in ids)
 
     order: List[str] = []
-    offered = [*model_choice.VISION_ONLY_MODELS, *model_choice.OPTIONAL_MODELS]
-    known = [*planned, *_known_chat_models(capacity), *offered]
+    offered = [
+        m
+        for m in [*model_choice.VISION_ONLY_MODELS, *model_choice.OPTIONAL_MODELS]
+        # One already downloaded stays listed, so Settings can still remove it.
+        if not model_choice.withheld_reason(m) or (entry_for(m) or {}).get("downloaded")
+    ]
+    # Listed so Settings can remove them; setup never offers to download one.
+    image_models = [
+        c["id"] for c in image_model_choices(lemonade_list) if c["downloaded"]
+    ]
+    known = [*planned, *_known_chat_models(capacity), *offered, *image_models]
     # GAIA's own models: a Lemonade-only model the user made the chat model is
     # planned, but stays in the Lemonade list where they found it.
     gaia_known = [
@@ -437,6 +449,7 @@ def _catalog(
         *(INIT_PROFILES[profile]["models"] or []),
         *_known_chat_models(capacity),
         *offered,
+        *image_models,
     ]
     for model_id in known:
         if not listed(model_id, order):
@@ -477,10 +490,18 @@ def _catalog(
             0.0 if downloaded else remaining_download_gb(full, on_disk.get(model_id))
         )
         is_planned = listed(model_id, planned)
-        roles = model_choice.roles_for(model_id, chat_id)
+        is_image = listed(model_id, image_models)
+        roles = (
+            [model_choice.ROLE_IMAGE_CREATION]
+            if is_image
+            else model_choice.roles_for(model_id, chat_id)
+        )
         # Lemonade lists no FLM model before its backend is in; GAIA knows it anyway.
         recipe = (entry or {}).get("recipe") or (
             "flm" if runs_on_npu(model_id) else None
+        )
+        fit = model_choice.backend_fit(
+            model_choice.memory_fit(model_id, full, capacity), recipe, system_info
         )
         catalog.append(
             {
@@ -514,15 +535,17 @@ def _catalog(
                 and not model_choice.optional_role(model_id)
                 and not model_choice.is_vision_only(model_id)
                 and (entry is None or model_choice.is_chat_catalog_entry(entry)),
-                "support": model_choice.support_label(model_id),
+                "support": None if is_image else model_choice.support_label(model_id),
                 "reads_images": model_choice.reads_images(model_id),
                 "feature_tier": model_choice.feature_tier(model_id),
                 "source": _model_source(entry),
-                **model_choice.backend_fit(
-                    model_choice.memory_fit(model_id, full, capacity),
-                    recipe,
-                    system_info,
+                # Only what runs here, never config-only Flash; the user's own stays.
+                "setup_offer": same(model_id, chat_id)
+                or (
+                    fit["fits"] is not False
+                    and not same(model_id, FLASH_OPTION_MODEL_NAME)
                 ),
+                **fit,
             }
         )
     return catalog
@@ -712,10 +735,19 @@ def _refuse_unrunnable(plan: Dict[str, Any]) -> None:
     )
 
 
+def _refuse_withheld(model_id: str) -> None:
+    """Raise :class:`CantRunHere` for a model GAIA doesn't offer on this PC."""
+    reason = model_choice.withheld_reason(model_id)
+    if reason:
+        raise CantRunHere(f"Setup can't download {_display_name(model_id)}. {reason}")
+
+
 def check_extra_models(model_ids: List[str]) -> List[str]:
     """*model_ids* as the catalog names them; raises for one nobody has."""
     if not model_ids:
         return []
+    for model_id in model_ids:
+        _refuse_withheld(model_id)
     catalog = build_plan()["catalog"]
     out = []
     for model_id in model_ids:
@@ -966,6 +998,8 @@ def set_model_skipped(
     """Skip one of *profile*'s models, or take it back; saved in ``skipped_models``."""
     from gaia.config import GaiaConfigError
 
+    if not skipped:
+        _refuse_withheld(model_id)
     if skipped:
         plan = build_plan(profile, skip_chat_model)
         planned = [e["id"] for e in plan["catalog"] if e["planned"]]
@@ -1017,6 +1051,7 @@ def remove_model(model_id: str) -> float:
 
 
 def _download_entry(model_id: str):
+    _refuse_withheld(model_id)
     plan = build_plan()
     entry = next(
         (e for e in plan["catalog"] if model_choice.ids_match(e["id"], model_id)),

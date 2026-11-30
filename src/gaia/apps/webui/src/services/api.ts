@@ -511,6 +511,11 @@ export async function listSkills(): Promise<{ skills: SkillInfo[]; invalid: Reco
     return apiFetch('GET', '/skills');
 }
 
+/** Remove a skill you added from ~/.gaia/skills; the server refuses bundled and imported ones. */
+export async function removeSkill(name: string): Promise<{ removed: string }> {
+    return apiFetch('DELETE', `/skills/${encodeURIComponent(name)}`);
+}
+
 export async function listFeaturedSkillLibraries(): Promise<{ libraries: FeaturedLibrary[] }> {
     return apiFetch('GET', '/skills/featured');
 }
@@ -955,12 +960,12 @@ async function consumeSSEResponse(
         reader.releaseLock();
     }
 
-    // Only signal completion if no explicit done event was received during the stream
-    if (!doneReceived) {
+    // An error event already closed the turn through onError; a done after it would add a second message.
+    if (!doneReceived && !errorReceived) {
         log.stream.timed(`SSE connection closed without done event: ${chunkCount} chunks, ${agentEventCount} agent events`, t);
         // A send that closes having said nothing would otherwise leave the
         // message sitting there with no answer and no error.
-        if (silentCloseIsError && chunkCount === 0 && agentEventCount === 0 && !errorReceived) {
+        if (silentCloseIsError && chunkCount === 0 && agentEventCount === 0) {
             callbacks.onError(new Error(
                 'GAIA closed the connection before any answer arrived. Send the message again; ' +
                 'if it keeps happening, check the GAIA server log.',

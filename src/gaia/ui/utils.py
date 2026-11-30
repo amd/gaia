@@ -33,7 +33,8 @@ from gaia.config import (
     unsafe_gaia_home_reason,
 )
 from gaia.home import DOCUMENT_COPIES_SUBDIR
-from gaia.llm.lemonade_embedded import gaia_home
+from gaia.llm import lemonade_embedded
+from gaia.utils.hashing import sha256_file
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.user_folders import documents_dir
 
@@ -299,6 +300,8 @@ def message_to_response(msg: dict) -> MessageResponse:
         library_notices=msg.get("library_notices"),
         stopped=bool(msg.get("stopped")),
         failed=bool(msg.get("failed")),
+        agent_program=msg.get("agent_program"),
+        failure=msg.get("failure"),
     )
 
 
@@ -503,7 +506,8 @@ def _ui_gaia_home() -> Path:
             ``uploads_dir()`` is called from ``create_app()``, where one would
             surface as a raw traceback rather than something a user can act on.
     """
-    home = gaia_home()
+    # Looked up on the module each call, so a relocated home is always seen.
+    home = lemonade_embedded.gaia_home()
     resolved = home.resolve()
     user_home = Path.home().resolve()
 
@@ -669,8 +673,8 @@ def document_roots() -> List[Path]:
     """Return the directories documents may be read from.
 
     Always includes the user's home directory, plus GAIA's own documents
-    folder and its document copies when ``GAIA_HOME`` moves them outside
-    every other root.
+    folder, its document copies and chat uploads when ``GAIA_HOME`` moves
+    them outside every other root.
     Each entry of ``GAIA_DOCUMENT_ROOTS`` adds another root; a relative or
     non-existent entry is a server misconfiguration and raises HTTP 500 rather than being
     skipped, so a typo can never silently narrow access back to home.
@@ -706,7 +710,7 @@ def document_roots() -> List[Path]:
             )
         declared.append(candidate)
 
-    for owned in (managed_documents_dir(), document_copies_dir()):
+    for owned in (managed_documents_dir(), document_copies_dir(), uploads_dir()):
         owned = owned.resolve()
         if not any(owned.is_relative_to(root.resolve()) for root in declared):
             declared.append(owned)
@@ -811,11 +815,7 @@ def format_size(size_bytes: int) -> str:
 
 def compute_file_hash(filepath: Path) -> str:
     """Compute SHA-256 hash of file contents."""
-    sha256 = hashlib.sha256()
-    with open(filepath, "rb") as f:
-        for block in iter(lambda: f.read(8192), b""):
-            sha256.update(block)
-    return sha256.hexdigest()
+    return sha256_file(filepath)
 
 
 def compute_file_hash_from_fd(fd: int) -> str:

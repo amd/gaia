@@ -52,6 +52,8 @@ export interface StreamEvent {
     failed?: boolean;
     /** On a failed `done`: a cause the UI offers a fix for. */
     failure?: 'model_server_down' | string;
+    /** On a failed `done`: `gaiacpp` when the turn ran on the native agent. */
+    agent_program?: string;
     /** On `followup_taken`: the message the running turn took. */
     text?: string;
     /** On `followup_returned`: messages the turn ended without taking. */
@@ -61,6 +63,8 @@ export interface StreamEvent {
     message?: string;
     /** Model phase on a status event: reading, loading_tools, loading_model, reasoning, tool_call, … */
     phase?: string;
+    /** On a `reasoning` phase: words of reasoning streamed so far. */
+    words?: number;
     /** On a `model_queue` phase: where the turn stands in line for the model. */
     queue?: { event?: string; scope?: string; position?: number; queue_length?: number; holder?: string | null; waited_s?: number };
     /** On a `recording` phase: which stage, and how it stands. */

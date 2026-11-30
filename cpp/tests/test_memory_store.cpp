@@ -92,6 +92,25 @@ TEST(MemoryStoreTest, SensitiveEntriesStayOutOfDefaultListings) {
     EXPECT_EQ(m.recall("dentist", "", 10, true).size(), 1u);
 }
 
+TEST(MemoryStoreTest, ASearchFindsASensitiveFactButAListingLeavesItOut) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    reg.executeTool("remember", json{{"fact", "My bike lock code is 4471"}, {"sensitive", true}});
+    const json found = reg.executeTool("recall", json{{"query", "bike lock code"}});
+    ASSERT_EQ(found["count"], 1);
+    EXPECT_NE(found["memories"][0]["content"].get<std::string>().find("4471"), std::string::npos);
+    EXPECT_EQ(reg.executeTool("recall", json::object())["count"], 0);
+    EXPECT_EQ(reg.executeTool("recall", json{{"query", " ?! "}})["count"], 0) << "no words is a listing";
+    EXPECT_EQ(reg.executeTool("recall", json{{"include_sensitive", true}})["count"], 1);
+}
+
+TEST(MemoryStoreTest, FactsWithoutPreferencesStillPointAtRecall) {
+    MemoryStore m(":memory:");
+    m.remember("My bike lock code is 4471", "fact", "", "", true);
+    EXPECT_NE(m.promptBlock().find("recall"), std::string::npos);
+}
+
 TEST(MemoryStoreTest, PunctuationIsNotFtsSyntax) {
     MemoryStore m(":memory:");
     m.remember("Deploys go out on Tuesdays");
@@ -148,4 +167,17 @@ TEST(MemoryStoreTest, Tools) {
     json bad = reg.executeTool("remember", json{{"fact", "token: ghp_aaaaaaaaaaaaaaaaaaaaaaaa"}});
     EXPECT_EQ(bad["status"], "error");
     EXPECT_EQ(reg.executeTool("forget", json{{"id", r["id"]}})["status"], "success");
+}
+
+// The Memory page lists up to 1000; the model's own recall tool stays at 100.
+TEST(MemoryStoreTest, AListingReachesPastAHundredButTheModelsRecallDoesNot) {
+    MemoryStore m(":memory:");
+    for (int i = 0; i < 150; ++i) m.remember("Project milestone number " + std::to_string(i) + " is done");
+    EXPECT_EQ(m.recall("", "", 1000, true).size(), 150u);
+    EXPECT_EQ(m.recall("milestone", "", 1000, true).size(), 150u);
+
+    ToolRegistry reg;
+    m.registerTools(reg);
+    const json q = reg.executeTool("recall", json{{"query", "milestone"}, {"limit", 500}});
+    EXPECT_EQ(q["count"], 100) << q.dump().substr(0, 300);
 }

@@ -937,6 +937,58 @@ def test_catalog_leaves_out_cloud_models_lemonade_lists_as_downloaded(
     assert cloud["id"] not in ids
 
 
+def _image_entry(model_id, downloaded, size):
+    return {
+        "id": model_id,
+        "downloaded": downloaded,
+        "size": size,
+        "recipe": "sd-cpp",
+        "labels": ["image"],
+        "image_defaults": {"width": 512, "height": 512, "steps": 4},
+    }
+
+
+@pytest.fixture
+def image_box(flm_box, monkeypatch):
+    """A Lemonade with two image models on disk, one only offered, one an upscaler."""
+    fake = flm_box()
+    listed = fake.list_models
+    images = [
+        _image_entry("SD-Turbo", True, 4.86),
+        _image_entry("SDXL-Base-1.0", True, 6.46),
+        _image_entry("SD-1.5", False, 7.7),
+        {**_image_entry("RealESRGAN", True, 0.1), "labels": ["image", "upscaling"]},
+    ]
+    monkeypatch.setattr(
+        fake, "list_models", lambda show_all=False: {"data": listed()["data"] + images}
+    )
+    return fake
+
+
+def test_catalog_lists_every_downloaded_image_model_for_settings(image_box):
+    """Settings > Image creation offers them, so Manage downloads must list them."""
+    catalog = sp.build_plan()["catalog"]
+    for model_id in ("SD-Turbo", "SDXL-Base-1.0"):
+        row = next(e for e in catalog if e["id"] == model_id)
+        assert row["downloaded"] and row["gaia_model"]
+        assert row["roles"] == ["image_creation"] and row["support"] is None
+        assert not row["chat_choice"] and not row["planned"]
+    ids = [e["id"] for e in catalog]
+    # Not downloaded, or not a picture maker: nothing to free, nothing to list.
+    assert "SD-1.5" not in ids and "RealESRGAN" not in ids
+
+
+def test_a_listed_image_model_is_removed_like_any_other_model(
+    client, image_box, config_file
+):
+    r = client.post(
+        "/api/setup/models/remove", json={"model_id": "SDXL-Base-1.0"}, headers=UI
+    )
+    assert r.status_code == 200 and r.json()["freed_gb"] == 6.5
+    assert image_box.deleted == ["SDXL-Base-1.0"]
+    assert json.loads(config_file.read_text())["skipped_models"] == ["SDXL-Base-1.0"]
+
+
 @pytest.mark.parametrize(
     "entry, kept",
     [
@@ -1521,6 +1573,28 @@ def test_a_model_too_big_for_memory_says_memory(flm_box):
     assert qwen["fits"] is False and qwen["fit_code"] == "memory"
 
 
+def test_setup_offers_only_chat_models_that_fit_and_never_flash(running):
+    from gaia.llm.lemonade_client import FLASH_OPTION_MODEL_NAME
+
+    running(SMALL_GPU)
+    plan = sp.build_plan()
+    assert _entry(plan, LARGE_DEFAULT_MODEL_NAME)["setup_offer"] is False
+    assert _entry(plan, DEFAULT_MODEL_NAME)["setup_offer"] is True
+    running(BIG_GPU)
+    plan = sp.build_plan()
+    assert _entry(plan, LARGE_DEFAULT_MODEL_NAME)["setup_offer"] is True
+    assert _entry(plan, FLASH_OPTION_MODEL_NAME)["setup_offer"] is False
+
+
+def test_setup_keeps_offering_the_users_own_chat_model_even_when_it_does_not_fit(
+    running,
+):
+    running(SMALL_GPU)
+    sp.choose_chat_model(LARGE_DEFAULT_MODEL_NAME, acknowledge_no_fit=True)
+    qwen = _entry(sp.build_plan(), LARGE_DEFAULT_MODEL_NAME)
+    assert qwen["fits"] is False and qwen["setup_offer"] is True
+
+
 def test_choosing_an_npu_model_that_cant_run_here_is_refused_not_confirmed(
     client, running
 ):
@@ -1634,5 +1708,5 @@ def test_every_plan_field_is_declared_in_the_agent_ui_and_tui(running):
     for key in ("left_for_apps_gb", "recommended_model"):
         assert key in plan and key in ts_keys and key in go_keys, key
     entry = plan["catalog"][0]
-    for key in ("tight", "fits", "fit_code", "reads_images"):
+    for key in ("tight", "fits", "fit_code", "reads_images", "setup_offer"):
         assert key in entry and key in ts_keys and key in go_keys, key

@@ -16,10 +16,11 @@ import { log } from '../utils/logger';
 import {
     groupSessionsForList, hiddenAutomatedCount, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
 } from '../utils/sessionGrouping';
-import { ordinal } from '../utils/chatAlerts';
+import { placeInLine } from '../utils/chatAlerts';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
 import { MAX_SESSION_TITLE_CHARS } from '../utils/constants';
+import { shownTitle as shownChatTitle } from '../utils/sessionTitle';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useToday } from '../hooks/useToday';
@@ -149,12 +150,12 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
     const unread = !!session.unread && !active;
     // Done is news only until read; failed stays until the next turn.
     const dot = status === 'done' && !unread ? null : status;
-    const place = queuePlace > 0 ? `${ordinal(queuePlace)} in line` : null;
+    const place = queuePlace > 0 ? placeInLine(t, 'row.queuePlace', queuePlace) : null;
     const label = dot ? [t(STATUS_LABEL[dot]), place].filter(Boolean).join(', ') : undefined;
-    const waiting = failed > 0 ? `${failed} not sent` : unsent > 0 ? `${unsent} to send` : null;
+    const waiting = failed > 0 ? t.plural('row.notSent', failed) : unsent > 0 ? t.plural('row.toSend', unsent) : null;
     const note = [place, waiting].filter(Boolean).join(' · ');
     const snippetText = snippet ? `${snippet.before}${snippet.match}${snippet.after}` : null;
-    const shownTitle = markStrayDirection(session.title);
+    const shownTitle = shownChatTitle(t, session);
     const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
 
     return (
@@ -197,13 +198,19 @@ function SessionRow({ session, active, phone, moved, focusPin, status, queuePlac
                 >
                     {dot && <span className={`sb-dot is-${dot}`} aria-hidden="true" title={label} />}
                     {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
-                    {snippet ? (
+                    {snippet || note ? (
                         <span className="sb-row-text">
                             {title}
-                            <span className="sb-row-snippet"><Highlight parts={snippet} /></span>
+                            {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
+                            {/* Its own line, so the notes never cut a long title short; the second wraps rather than clip. */}
+                            {note && (
+                                <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={note}>
+                                    {place && <span className="sb-row-note">{place}</span>}
+                                    {waiting && <span className="sb-row-note">{waiting}</span>}
+                                </span>
+                            )}
                         </span>
                     ) : title}
-                    {note && <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`}>{note}</span>}
                 </button>
             )}
             {phone && editing && (
@@ -615,7 +622,6 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             aria-label={t.hint(t('sidebar.search'), formatShortcut('Mod+K'))}
                             aria-controls="sb-chat-list"
                             aria-activedescendant={picked ? resultRowId(picked.id) : undefined}
-                            dir="auto"
                         />
                     </label>
                 )}

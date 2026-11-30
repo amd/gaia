@@ -60,6 +60,10 @@ public:
         printInfo(message);
     }
 
+    /// The model is still reasoning and has written `words` words of it so far. Sent every
+    /// few seconds, so a long think is not silence. Default: nothing.
+    virtual void printReasoningProgress(size_t /*words*/) {}
+
     // === Completion Methods ===
     virtual void printFinalAnswer(const std::string& answer,
                                   const UsageStats& usage = {}) = 0;
@@ -83,6 +87,11 @@ public:
     /// Called once after the streaming response completes.
     /// TerminalConsole prints a trailing newline.
     virtual void printStreamEnd() {}
+
+    /// Called when an end-of-turn check sends a draft answer back to be rewritten.
+    /// Wire consoles emit the canonical `answer_check` retraction instead of
+    /// leaking the internal review prompt; terminal consoles print `detail`.
+    virtual void printAnswerRetracted(const std::string& detail) { printWarning(detail); }
 };
 
 /// Terminal console with ANSI color output.

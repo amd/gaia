@@ -31,6 +31,7 @@ from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_fai
 from gaia.agents.base.tools import (
     get_tool_display_label,
     get_tool_metadata,
+    reasoning_progress_message,
     tool_call_progress_message,
 )
 from gaia.agents.base.turn_metrics import turn_log_path
@@ -41,6 +42,7 @@ from gaia.agents.tools.connect_card import (
     connect_card_in,
 )
 from gaia.llm.providers.lemonade import (
+    NATIVE_TOOL_CALLS_PREFIX,
     TOOL_CALL_PROGRESS_INTERVAL_S,
     TOOL_CALL_PROGRESS_MIN_CHARS,
 )
@@ -51,6 +53,9 @@ from gaia.ui.event_narration import (
     derive_narration,
     format_count,
     grant_phrase,
+    is_private_memory_write,
+    sanitize_memory_args,
+    sanitize_memory_result,
     tool_phrase,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
@@ -240,10 +245,15 @@ def _strip_balanced_json_blobs(text: str, needle: "re.Pattern") -> str:
 # The agent's response protocol: {"thought", "goal", "plan", "tool",
 # "tool_args", "answer"}. A streamed reply in this shape is the model talking to
 # the harness, not to the user, and must never reach the transcript raw.
-_ENVELOPE_KEYS = frozenset({"thought", "goal", "plan", "tool", "tool_args", "answer"})
+# The provider's native tool-call envelope ({"__tool_calls__": [...],
+# "finish_reason": ..., "content": ...}) is the same kind of control frame:
+# it carries the call, not the answer, so it is filtered the same way.
+_ENVELOPE_KEYS = frozenset(
+    {"thought", "goal", "plan", "tool", "tool_args", "answer", "__tool_calls__"}
+)
 # Keys only the protocol uses: one of them makes an object an envelope even
 # when the model adds a key of its own.
-_ENVELOPE_MARKER_KEYS = frozenset({"thought", "tool_args", "answer"})
+_ENVELOPE_MARKER_KEYS = frozenset({"thought", "tool_args", "answer", "__tool_calls__"})
 _ENVELOPE_LEAD_RE = re.compile(r'\{\s*"(\w+)"\s*:')
 _ENVELOPE_LEAD_PARTIAL_RE = re.compile(r'\{\s*(?:"\w*(?:"\s*)?)?')
 _FENCE_OPEN_RE = re.compile(r"```[ \t]*(?:json|JSON)?[ \t]*\r?\n")
@@ -452,8 +462,88 @@ _MARKUP_TOOL_NAME_RE = re.compile(r'name\s*=\s*"([\w.-]+)"')
 # The tool an opener that ends in ``name=`` names.
 _MARKUP_INVOKED_NAME_RE = re.compile(r'\s*"([\w.-]+)"')
 _ENVELOPE_TOOL_NAME_RE = re.compile(r'"tool"\s*:\s*"([\w.-]+)"')
+# The tool a native envelope names, nested under ``__tool_calls__``.
+_NATIVE_ENVELOPE_TOOL_NAME_RE = re.compile(
+    r'"function"\s*:\s*\{\s*"name"\s*:\s*"([\w.-]+)"'
+)
+# Opener of a native tool-call envelope, wherever it sits in the buffer.
+_NATIVE_ENVELOPE_OPEN_RE = re.compile(r'\{\s*"__tool_calls__"\s*:')
+# The opener, for recognising one split across chunks. Shared with the
+# provider's sentinel so the two cannot drift if it ever changes.
+_NATIVE_OPENER = NATIVE_TOOL_CALLS_PREFIX
+
+
+def _partial_native_opener_start(text: str) -> Optional[int]:
+    """Start of a trailing partial native-envelope opener, if any.
+
+    A chunk can end mid-opener (``Then {"__to``): the ``{`` is already out
+    of the buffer by the time the rest arrives, so hold the partial opener
+    back instead of showing it as prose. The next chunk decides whether it
+    is an envelope or ordinary text. Only the last ``{`` can start one, and
+    only a strict prefix of the opener counts; a full opener is handled by
+    the regex above, and anything else is prose.
+    """
+    i = text.rfind("{")
+    if i < 0:
+        return None
+    if len(text) - i > len(_NATIVE_OPENER) + 8:
+        # A partial opener is short; a longer tail is ordinary text.
+        return None
+    tail = re.sub(r"\s+", "", text[i:])
+    if len(tail) >= len(_NATIVE_OPENER):
+        return None
+    if _NATIVE_OPENER.startswith(tail):
+        return i
+    return None
+
+
 # Longest opener/closer, so a tag split across two tokens is still recognised.
 _MARKUP_TAIL = 64
+
+
+def _strip_native_envelope(text: str) -> str:
+    """A native tool-call envelope reduced to the text beside the call.
+
+    The provider's ``{"__tool_calls__": [...], "finish_reason": ...,
+    "content": ...}`` envelope is a control frame, never the answer. Its
+    ``content`` is the model's own words alongside the call, so that text is
+    kept; anything else (no content, or not an envelope at all) passes through
+    unchanged. Prose that merely quotes the envelope's first characters is not
+    an envelope and is left alone.
+
+    The envelope is dropped wherever it sits, not only when it is the whole
+    text: prose before it is kept, the same split the streaming path makes,
+    so the final answer and the saved reply agree with what streamed. The
+    opener must sit outside a fence, and the object after it must be a
+    balanced envelope that parses with a ``__tool_calls__`` list; anything
+    else (a quoted prefix, a truncated opener, JSON in a code block) is
+    ordinary text and is left alone.
+    """
+    if not text:
+        return text
+    result = text.strip()
+    while True:
+        native = _NATIVE_ENVELOPE_OPEN_RE.search(result)
+        if native is None:
+            break
+        i = native.start()
+        if _fence_after(result[:i], None, True)[0] is not None:
+            break
+        state, start, end, consumed, _scan = _leading_envelope(result[i:], True)
+        if state != _ENV_COMPLETE:
+            break
+        parsed = _parse_envelope(result[i + start : i + end])
+        if parsed is None:
+            break
+        calls = parsed.get("__tool_calls__")
+        if not isinstance(calls, list):
+            break
+        content = parsed.get("content")
+        kept = content if isinstance(content, str) else ""
+        result = result[:i] + kept + result[i + consumed :]
+    if result == text.strip():
+        return text
+    return result
 
 
 def _partial_markup_start(text: str) -> Optional[int]:
@@ -658,6 +748,7 @@ class SSEOutputHandler(OutputHandler):
         self._confirm_tool = None
         self._confirm_args = None
         self._tool_start_time: Optional[float] = None
+        self._last_tool_sensitive: bool = False
         # The turn's place on the model (``turn_queue.TurnSlot``); given up
         # while a prompt or question waits on the user. None outside a chat run.
         self.turn_slot = None
@@ -912,6 +1003,7 @@ class SSEOutputHandler(OutputHandler):
 
     def print_tool_usage(self, tool_name: str):
         self.record_tool_started(tool_name)
+        self._last_tool_sensitive = False
         self._pending_diff_card = None
         # Prefer an explicit display label from the tool registry; fall back
         # to the legacy description map in this module when none is provided.
@@ -931,6 +1023,7 @@ class SSEOutputHandler(OutputHandler):
 
     def print_tool_complete(self):
         self._tool_start_time = None  # Reset in case tool_result was skipped
+        self._last_tool_sensitive = False
         success, self._last_tool_success = self._last_tool_success, True
         self._emit(
             {
@@ -953,18 +1046,22 @@ class SSEOutputHandler(OutputHandler):
                     data,
                 )
                 data = {}
+            self._last_tool_sensitive = is_private_memory_write(
+                self._last_tool_name, data
+            )
+            safe_args = sanitize_memory_args(self._last_tool_name, data)
             # A call with no arguments keeps the tool_start label, not a blank.
             detail = (
-                _format_tool_args(self._last_tool_name, data)
-                if data
+                _format_tool_args(self._last_tool_name, safe_args)
+                if safe_args
                 else self._last_tool_label
             )
-            self.record_tool_args(data)
+            self.record_tool_args(safe_args)
             self._emit(
                 {
                     "type": "tool_args",
                     "tool": self._last_tool_name,
-                    "args": data,
+                    "args": safe_args,
                     "detail": detail,
                     "narration": derive_narration(self._last_tool_name, data),
                 }
@@ -978,6 +1075,9 @@ class SSEOutputHandler(OutputHandler):
         # depending on the LLM echoing it into the final answer (the former
         # fence-injection hack, #1000, removed here).
         render_card = self._render_card_payload(data)
+
+        if self._last_tool_sensitive:
+            data = sanitize_memory_result(self._last_tool_name, data)
 
         # For tool results, provide a detailed summary
         summary = _summarize_tool_result(data)
@@ -1423,6 +1523,10 @@ class SSEOutputHandler(OutputHandler):
         cached_tokens: Optional[int] = None,
     ):
         if answer:
+            # A native tool-call envelope is a control frame, never the
+            # answer: reduce it to the text beside the call before the other
+            # cleaners run, so it cannot reach the transcript as raw JSON.
+            answer = _strip_native_envelope(answer)
             # Set aside the verification-scope line before the cleaners run: an
             # answer they strip to nothing (a card-echo) must stay empty, not
             # arrive as a message consisting only of the scope line (#3376).
@@ -1621,6 +1725,13 @@ class SSEOutputHandler(OutputHandler):
                 self._broken_envelope_head = self._stream_buffer[:256]
                 return self._take_leading_envelopes(end_of_stream)
             answer = envelope.get("answer")
+            if not (isinstance(answer, str) and answer.strip()):
+                # A native envelope carries the model's own words beside the
+                # call in "content"; dropping them would lose the framing of
+                # why it called a tool, so they are the answer here.
+                if isinstance(envelope.get("__tool_calls__"), list):
+                    content = envelope.get("content")
+                    answer = content if isinstance(content, str) else None
             if isinstance(answer, str) and answer.strip():
                 self._emit({"type": "answer", "content": answer})
             logger.debug("Filtered response envelope: %s", self._stream_buffer[:100])
@@ -1642,7 +1753,7 @@ class SSEOutputHandler(OutputHandler):
         while True:
             nl = buf.find("\n", pos)
             if nl < 0:
-                return False
+                break
             i = _skip_ws(buf, nl + 1)
             pos = nl + 1
             if i >= len(buf) or buf[i] != "{":
@@ -1657,10 +1768,52 @@ class SSEOutputHandler(OutputHandler):
                 self._emit({"type": "chunk", "content": prose})
             self._stream_buffer = buf[i:]
             return True
+        # No envelope on a line of its own. A native envelope needs no line:
+        # its opener is distinctive, so it splits wherever it appears, even
+        # glued to the prose before it. A fence still wins: JSON in a code
+        # block is the answer's own content. Checked only after the lines
+        # above, so a protocol envelope earlier in the buffer still splits
+        # first instead of being emitted as prose.
+        native = _NATIVE_ENVELOPE_OPEN_RE.search(buf)
+        if native is not None:
+            i = native.start()
+            if (
+                self._fence_at(buf[:i])[0] is None
+                and _leading_envelope(buf[i:], end_of_stream)[0] != _ENV_NONE
+            ):
+                prose = buf[:i]
+                if prose.strip():
+                    self._json_filtered = False
+                    self._emit({"type": "chunk", "content": prose})
+                self._stream_buffer = buf[i:]
+                return True
+        # A chunk can end mid-opener ("Then {"__to"): hold the partial
+        # opener back the same way, so the next chunk decides what it is
+        # instead of the fragment leaking as prose. Hold it only when the
+        # head would really be classified as an envelope: a tail that merely
+        # looks like the opener's start ({" followed by a space, or a
+        # truncated key such as {"__tool_ calls) is ordinary text, and
+        # holding it would loop forever, the buffer never shrinking while
+        # _take_leading_envelopes keeps asking for the same head.
+        partial = _partial_native_opener_start(buf)
+        if (
+            partial is not None
+            and self._fence_at(buf[:partial])[0] is None
+            and _leading_envelope(buf[partial:], end_of_stream)[0] != _ENV_NONE
+        ):
+            prose = buf[:partial]
+            if prose.strip():
+                self._json_filtered = False
+                self._emit({"type": "chunk", "content": prose})
+            self._stream_buffer = buf[partial:]
+            return True
+        return False
 
     def _report_envelope_progress(self) -> None:
         if self._call_progress_due(len(self._stream_buffer)):
             named = _ENVELOPE_TOOL_NAME_RE.search(self._stream_buffer)
+            if named is None:
+                named = _NATIVE_ENVELOPE_TOOL_NAME_RE.search(self._stream_buffer)
             self._report_call_progress(
                 len(self._stream_buffer),
                 self._stream_buffer,
@@ -1686,7 +1839,7 @@ class SSEOutputHandler(OutputHandler):
         if tool is None and held:
             words = len(held.split())
             self.report_phase(
-                "reasoning", f"Reasoning — {words:,} words so far", words=words
+                "reasoning", reasoning_progress_message(words), words=words
             )
             return
         self.report_phase(
@@ -2873,6 +3026,7 @@ def _format_tool_args(  # pylint: disable=unused-argument
     """Format tool arguments into a human-readable string."""
     if not args:
         return ""
+    args = sanitize_memory_args(tool_name, args)
 
     parts = []
     for key, value in args.items():
@@ -3008,6 +3162,18 @@ def _listing_summary(data: Dict[str, Any]) -> str:
     return f"{display_msg}\n{listed}" if display_msg else f"Found {found}:\n{listed}"
 
 
+def _truncate_summary(text: str, limit: int = 200) -> str:
+    """Shorten *text* to at most *limit* chars on a word boundary with an ellipsis."""
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    if " " in cut and text[limit - 1] != " ":
+        head = cut.rsplit(" ", 1)[0].rstrip()
+        if head:
+            cut = head
+    return f"{cut}…"
+
+
 def _summarize_tool_result(data: Dict[str, Any]) -> str:
     """Create a detailed human-readable summary of a tool result."""
     if not isinstance(data, dict):
@@ -3111,10 +3277,10 @@ def _summarize_tool_result(data: Dict[str, Any]) -> str:
         status = data["status"]
         # Written for the user; message may be written for the model.
         if data.get("display_message"):
-            return str(data["display_message"])[:200]
+            return _truncate_summary(str(data["display_message"]))
         msg = data.get("message", data.get("error", ""))
         if msg:
-            return f"{status}: {str(msg)[:200]}"
+            return f"{status}: {_truncate_summary(str(msg))}"
         # A bare "success" tells the user nothing. Report what came back
         # instead, when the payload carries a countable collection (#2804).
         return _count_summary(data) or str(status)
@@ -3196,6 +3362,7 @@ def clean_reply_text(text: str) -> str:
     """Strip the LLM output artifacts a reply must not be stored with."""
     if not text:
         return text
+    text = _strip_native_envelope(text)
     text = _TOOL_CALL_JSON_SUB_RE.sub("", text)
     # _clean_answer_json MUST run before _THOUGHT_JSON_SUB_RE, or a leaked
     # {"thought":..., "answer":...} blob is stripped whole, answer included.

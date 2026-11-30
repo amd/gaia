@@ -159,6 +159,15 @@ def _fails_check() -> bool:
     return False
 
 
+def _installed_version(binary) -> Optional[str]:
+    """The version of the gaiacpp on this PC, for the Agent card; ``None`` when it can't be read."""
+    try:
+        return gaiacpp_fetch.installed_version(binary)
+    except (SidecarError, OSError) as e:
+        logger.warning("agent programs: no version for %s: %s", binary, e)
+        return None
+
+
 def _job_view() -> Dict[str, Any]:
     with _lock:
         return dict(_job)
@@ -197,6 +206,8 @@ def _listing() -> Dict[str, Any]:
                 "update_available": False,
                 "unavailable_reason": None,
                 "unavailable_code": None,
+                "version": None,
+                "release_version": None,
             },
             {
                 "id": fetch.NATIVE_FLAGSHIP,
@@ -211,6 +222,11 @@ def _listing() -> Dict[str, Any]:
                 "unavailable_code": (
                     native_code if native_path is None or broken else None
                 ),
+                # Both set and different when the copy is from another release.
+                "version": (
+                    _installed_version(native_path) if native_path is not None else None
+                ),
+                "release_version": gaiacpp_fetch.release_version(),
             },
         ],
         "download": _job_view(),
@@ -265,18 +281,24 @@ def _refuse_while_agent_is_busy() -> None:
     if (setup_runner.status() or {}).get("state") in ("running", "verifying"):
         raise HTTPException(
             status_code=409,
-            detail=(
-                "GAIA is still setting up and testing the agent. Update gaiacpp "
-                "once setup has finished."
-            ),
+            detail={
+                "status": "gaiacpp_update_setup_busy",
+                "message": (
+                    "GAIA is still setting up and testing the agent. Update gaiacpp "
+                    "once setup has finished."
+                ),
+            },
         )
     if run_manager.active_sessions():
         raise HTTPException(
             status_code=409,
-            detail=(
-                "GAIA is answering in a chat, and updating gaiacpp now would cut "
-                "that answer off. Let it finish or stop it, then update."
-            ),
+            detail={
+                "status": "gaiacpp_update_chat_busy",
+                "message": (
+                    "GAIA is answering in a chat, and updating gaiacpp now would cut "
+                    "that answer off. Let it finish or stop it, then update."
+                ),
+            },
         )
 
 
@@ -288,7 +310,11 @@ def _start_download() -> Dict[str, Any]:
         and not _fails_check()
     ):
         raise HTTPException(
-            status_code=409, detail="gaiacpp is already installed on this PC."
+            status_code=409,
+            detail={
+                "status": "gaiacpp_already_installed",
+                "message": "gaiacpp is already installed on this PC.",
+            },
         )
     if installed is not None and fetch.saved_flagship() == fetch.NATIVE_FLAGSHIP:
         _refuse_while_agent_is_busy()

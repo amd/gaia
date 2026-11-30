@@ -375,7 +375,8 @@ def writing_tool_registry(handler=None):
                 {
                     "type": "status",
                     "status": "working",
-                    "message": "Waiting for another chat to finish setting up",
+                    "phase": "setup_wait",
+                    "message": "Waiting for GAIA to finish setting up",
                 }
             )
         deadline = _time.monotonic() + _REGISTRY_WAIT_LIMIT_S
@@ -533,7 +534,8 @@ def _take_model_load_lock(sse_handler=None, stopped=None) -> bool:
                 {
                     "type": "status",
                     "status": "working",
-                    "message": "Waiting for another chat to finish loading its model",
+                    "phase": "model_load_wait",
+                    "message": "Waiting for a model to finish loading",
                 }
             )
             shown = True
@@ -2243,12 +2245,8 @@ def _relayed_documents(rag_file_paths: list, attached: list) -> list:
     return list(rag_file_paths) + extra
 
 
-def _chat_upload_paths(db: ChatDatabase, session_id: str, attached: list) -> list:
-    """Every upload the chat's messages have linked so far, *attached* included.
-
-    A relayed flagship drops a document a turn leaves out, so a file dropped
-    into an earlier message must keep going with every later turn.
-    """
+def _linked_upload_paths(db: ChatDatabase, session_id: str, attached: list) -> list:
+    """Every upload the chat's messages have linked so far, *attached* included."""
     found = set(attached)
     for message in db.get_messages(session_id, limit=-1):
         if message["role"] == "user" and message.get("content"):
@@ -2256,6 +2254,36 @@ def _chat_upload_paths(db: ChatDatabase, session_id: str, attached: list) -> lis
                 attached_upload_paths(resolve_upload_links(message["content"]))
             )
     return sorted(found)
+
+
+def _chat_upload_paths(db: ChatDatabase, session_id: str, attached: list) -> list:
+    """The chat's uploads it may read: every one linked, less those taken off it.
+
+    A relayed flagship drops a document a turn leaves out, so a file dropped
+    into an earlier message must keep going with every later turn.
+    """
+    removed = db.removed_session_uploads(session_id)
+    return [
+        p for p in _linked_upload_paths(db, session_id, attached) if p not in removed
+    ]
+
+
+def _list_chat_uploads(
+    db: ChatDatabase, session_id: str, document_ids: list, attached: list
+) -> Tuple[list, list]:
+    """Put the chat's composer documents in its document list, before its scope is read.
+
+    Returns *document_ids* with the new ones added, and the library rows newly
+    attached, for the turn's ``documents_added``.
+    """
+    from .agent_documents import add_chat_uploads
+
+    added = add_chat_uploads(
+        db, session_id, _linked_upload_paths(db, session_id, attached), attached
+    )
+    ids = list(document_ids)
+    ids += [d["id"] for d in added if d["id"] not in ids]
+    return ids, added
 
 
 def _extend_cached_scope(agent, allowed: list) -> None:
@@ -2363,17 +2391,25 @@ _relayed_contexts_lock = threading.Lock()
 
 
 def record_relayed_context(
-    session_id: str, usage: Optional[dict], reason: Optional[str]
+    session_id: str,
+    usage: Optional[dict],
+    reason: Optional[str],
+    reason_code: Optional[str] = None,
 ) -> None:
     """Keep what a relayed turn measured, or why it has no measurement.
 
-    A turn with neither (an error, a Stop) keeps the previous measurement.
+    ``reason_code`` lets the Agent UI translate ``reason``; without one it
+    shows the English. A turn with neither (an error, a Stop) keeps the
+    previous measurement.
     """
     with _relayed_contexts_lock:
         if usage is not None:
             _relayed_contexts[session_id] = {"usage": usage}
         elif reason:
-            _relayed_contexts[session_id] = {"reason": reason}
+            entry = {"reason": reason}
+            if reason_code:
+                entry["reason_code"] = reason_code
+            _relayed_contexts[session_id] = entry
 
 
 def relayed_context_reason(profile, api_version, handler) -> Optional[str]:
@@ -2381,6 +2417,11 @@ def relayed_context_reason(profile, api_version, handler) -> Optional[str]:
     if not context_supported(profile, api_version):
         return profile.context_upgrade_message
     return getattr(handler, "relay_context_error", None)
+
+
+def relayed_context_reason_code(profile, api_version) -> Optional[str]:
+    """The stable code for :func:`relayed_context_reason`, when GAIA wrote it."""
+    return None if context_supported(profile, api_version) else "agent_too_old"
 
 
 def forget_relayed_context(session_id: str) -> None:
@@ -2757,6 +2798,17 @@ def _probe_misses_only_the_model(init_body: dict | None) -> bool:
     )
 
 
+def _cloud_not_connected_text(model_id: str) -> str:
+    """The sentence for a cloud model whose provider has no working key."""
+    from .routers.providers import cloud_provider_name, display_name
+
+    return (
+        f"{display_name(model_id)} isn't connected, so GAIA can't answer. "
+        f"Reconnect {cloud_provider_name(model_id)} under Settings > Agent & model, "
+        "or pick another model."
+    )
+
+
 def _missing_local_model_text(init_body: dict) -> str:
     """What the chat says when the model a turn needs is not available.
 
@@ -2779,10 +2831,7 @@ def _missing_local_model_text(init_body: dict) -> str:
                 "under Settings > Agent & model, or turn off Local only under Settings > "
                 "Privacy."
             )
-        return (
-            f"{name} isn't connected, so GAIA can't answer. Reconnect {provider} "
-            "under Settings > Agent & model, or pick another model."
-        )
+        return _cloud_not_connected_text(model_id)
     name = friendly_name(model_id)
     if cloud_blocked():
         return (
@@ -2796,15 +2845,16 @@ def _missing_local_model_text(init_body: dict) -> str:
     )
 
 
-def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> None:
+def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
     """Hand Lemonade the remembered key for a cloud model before a relayed turn.
 
     Lemonade keeps a cloud key in memory only, so after it restarts every cloud
     model vanishes until the key is replayed. In-process agents get that from
     the readiness gate; a relayed turn skips it, so it happens here. One
-    ``/system-info`` read when the key is already held. A failed replay is
-    surfaced, never swallowed, but does not stop the turn: the sidecar's own
-    answer names the missing model.
+    ``/system-info`` read when the key is already held. False, with the turn
+    ended in the app's words, when the provider has no working key: the sidecar
+    would otherwise pass Lemonade's raw 404 to the chat. A replay that fails to
+    run is surfaced but does not stop the turn.
     """
     import requests
 
@@ -2814,20 +2864,34 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> None:
     provider, dot, _ = str(model_id or "").partition(".")
     provider = provider.lower()
     if not dot or provider not in PROVIDERS:
-        return
+        return True
     try:
-        reconnect_provider(provider)
+        usable = reconnect_provider(provider)
     except (CloudKeyError, GatewayError, requests.RequestException) as exc:
+        from .routers.providers import cloud_provider_name
+
         logger.warning("chat: could not reconnect the %s provider: %s", provider, exc)
         sse_handler._emit(
             {
                 "type": "status",
                 "message": _agent_ui_wording(
-                    f"Could not reconnect {provider}: {exc}. If the answer says "
+                    f"Could not reconnect {cloud_provider_name(model_id)}: {exc}. If the answer says "
                     "the model is unavailable, reconnect it in Settings > Agent & model."
                 ),
             }
         )
+        return True
+    if not usable:
+        logger.warning("chat: %s has no working key for %s", provider, model_id)
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": _agent_ui_wording(_cloud_not_connected_text(model_id)),
+                "failure": MODEL_UNAVAILABLE,
+            }
+        )
+        return False
+    return True
 
 
 def _refuse_internet_off(
@@ -2843,6 +2907,18 @@ def _refuse_internet_off(
     sse_handler._emit(
         {"type": "agent_error", "content": profile.internet_upgrade_message}
     )
+
+
+#: A failed turn's cause when its model can't be used: a cloud model with no
+#: working key, or a local model that isn't downloaded. Not the agent's fault.
+MODEL_UNAVAILABLE = "model_unavailable"
+
+#: Causes that switching to the other agent would not fix.
+_NOT_THE_AGENTS_FAULT = frozenset({MODEL_SERVER_DOWN, MODEL_UNAVAILABLE})
+
+
+class ModelServerDownError(RuntimeError):
+    """A relayed run failed because the model server did not answer."""
 
 
 def relay_one_prompt(
@@ -2891,7 +2967,10 @@ def relay_one_prompt(
         return None
     content = str(answer.get("content") or "")
     if answer.get("failed"):
-        raise RuntimeError(content or "The GAIA agent's run failed.")
+        message = content or "The GAIA agent's run failed."
+        if answer.get("failure") == MODEL_SERVER_DOWN:
+            raise ModelServerDownError(message)
+        raise RuntimeError(message)
     return content
 
 
@@ -3091,7 +3170,8 @@ def _dispatch_sidecar_query(
     proxy = handle.proxy()
 
     # Before /init: a cloud model whose key Lemonade forgot reads as "not present".
-    _replay_cloud_key_for_relay(sse_handler, model_id)
+    if not _replay_cloud_key_for_relay(sse_handler, model_id):
+        return
 
     # First-turn-per-session readiness check (#2101 lesson): a 503 from
     # /v1/<agent>/init is contract ("not ready yet"), not a transport failure.
@@ -3127,7 +3207,11 @@ def _dispatch_sidecar_query(
         )
     elif status_code != 200 and _probe_misses_only_the_model(init_body):
         sse_handler._emit(
-            {"type": "agent_error", "content": _missing_local_model_text(init_body)}
+            {
+                "type": "agent_error",
+                "content": _missing_local_model_text(init_body),
+                "failure": MODEL_UNAVAILABLE,
+            }
         )
         return
     elif status_code != 200:
@@ -3150,10 +3234,14 @@ def _dispatch_sidecar_query(
             hint or "no hint given",
         )
         if hint:
+            # GAIA is open here, so a "start GAIA" remedy is swapped for the app's.
             sse_handler._emit(
                 {
                     "type": "status",
-                    "message": f"Readiness check reported: {hint} — continuing.",
+                    "message": (
+                        f"Readiness check reported: {_agent_ui_wording(hint)} "
+                        "— continuing."
+                    ),
                 }
             )
 
@@ -3221,6 +3309,8 @@ def _dispatch_sidecar_query(
         session_id
         and record_followup is not None
         and followups_supported(profile, handle.api_version)
+        # gaiacpp returns 409 on /followup, so tell the UI up front.
+        and not (agent_type == FLAGSHIP_AGENT_ID and _native_flagship_chosen())
     ):
 
         def _followup_taken(text: str) -> None:
@@ -3298,6 +3388,7 @@ def _dispatch_sidecar_query(
             session_id,
             getattr(sse_handler, "relay_context", None),
             relayed_context_reason(profile, handle.api_version, sse_handler),
+            relayed_context_reason_code(profile, handle.api_version),
         )
 
 
@@ -3871,6 +3962,36 @@ def _turn_failure_kind(answer_event: Optional[dict], result: Any) -> Optional[st
     return None
 
 
+def _turn_program(agent_type: str) -> Optional[str]:
+    """``gaiapy`` or ``gaiacpp`` for a flagship turn, else None."""
+    from gaia.daemon.sidecars import fetch
+
+    if agent_type != FLAGSHIP_AGENT_ID:
+        return None
+    program = fetch.saved_flagship()
+    return (
+        program if program in (fetch.PYTHON_FLAGSHIP, fetch.NATIVE_FLAGSHIP) else None
+    )
+
+
+def _failed_turn_program(
+    agent_type: str, failure: Optional[str] = None
+) -> Optional[str]:
+    """``gaiacpp`` when a failed turn ran on the native agent, else None.
+
+    The UI then says which agent the chat runs on and how to switch; it never
+    switches by itself. A model-server outage or a model that can't be used is
+    not the agent's fault, so it names no program.
+    """
+    from gaia.daemon.sidecars import fetch
+
+    if agent_type != FLAGSHIP_AGENT_ID or failure in _NOT_THE_AGENTS_FAULT:
+        return None
+    if fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP:
+        return None
+    return fetch.NATIVE_FLAGSHIP
+
+
 def _done_event(
     msg_id: int,
     content: str,
@@ -3881,6 +4002,7 @@ def _done_event(
     failure: Optional[str] = None,
     documents_added: Optional[list] = None,
     library_notices: Optional[list[str]] = None,
+    agent_program: Optional[str] = None,
 ) -> dict:
     """Build the closing ``done`` SSE payload for a persisted turn.
 
@@ -3888,7 +4010,8 @@ def _done_event(
     the UI labels the turn from what happened rather than from the click — a
     Stop that lands after the agent already answered stays an ordinary turn.
     ``failed`` marks a turn a model failure ended; its content explains why,
-    and ``failure`` names a cause the UI offers a fix for.
+    and ``failure`` names a cause the UI offers a fix for. ``agent_program``
+    is ``gaiacpp`` when a failed turn ran on it.
     ``documents_added`` are the library documents the turn attached to the chat.
     """
     event: dict = {"type": "done", "message_id": msg_id, "content": content}
@@ -3898,6 +4021,8 @@ def _done_event(
         event["failed"] = True
         if failure:
             event["failure"] = failure
+        if agent_program:
+            event["agent_program"] = agent_program
     if stats:
         event["stats"] = stats
     if turn_summary:
@@ -3910,23 +4035,39 @@ def _done_event(
 
 
 async def _add_indexed_documents_to_library(
-    db: ChatDatabase, session_id: str, sse_handler
+    db: ChatDatabase,
+    session_id: str,
+    sse_handler,
+    listed_uploads: Optional[list] = None,
 ) -> Tuple[list, list]:
-    """Library rows for the files the agent indexed this turn, and notices.
+    """Library rows the turn attached to the chat or marked failed, and notices.
 
-    Each file is recorded in the Document library and attached to the chat, as
-    if the user had added it there.
+    Each file the agent indexed is recorded in the Document library and
+    attached to the chat, as if the user had added it there. *listed_uploads*
+    are the composer attachments already put there when the turn began; they
+    are read again for what indexing them recorded.
     """
-    indexed = sse_handler.turn_ledger.indexed_documents()
-    if not indexed:
-        return [], []
-    from .agent_documents import add_indexed_documents
+    from .agent_documents import add_indexed_documents, mark_unreadable
     from .utils import doc_to_response
 
-    added = await asyncio.to_thread(add_indexed_documents, db, session_id, indexed)
+    indexed = sse_handler.turn_ledger.indexed_documents()
+    unreadable = sse_handler.turn_ledger.unreadable_documents()
+    # A listed upload the agent couldn't read shows as failed, not ticked.
+    rows = (
+        await asyncio.to_thread(mark_unreadable, db, session_id, unreadable)
+        if unreadable
+        else []
+    )
+    rows += [db.get_document(doc["id"]) for doc in listed_uploads or []]
+    notices: list = []
+    if indexed:
+        added = await asyncio.to_thread(add_indexed_documents, db, session_id, indexed)
+        rows += added.documents
+        notices = added.notices
+    unique = {doc["id"]: doc for doc in rows if doc}
     return (
-        [doc_to_response(doc).model_dump(mode="json") for doc in added.documents],
-        added.notices,
+        [doc_to_response(doc).model_dump(mode="json") for doc in unique.values()],
+        notices,
     )
 
 
@@ -4341,8 +4482,10 @@ async def _get_chat_response(
     activity_box: dict = {}
 
     def _do_chat():
-        # Resolve document IDs to file paths.
-        document_ids = session.get("document_ids", [])
+        attached = attached_upload_paths(request.message)
+        document_ids, _listed = _list_chat_uploads(
+            db, request.session_id, session.get("document_ids", []), attached
+        )
         rag_file_paths, library_paths = _resolve_rag_paths(db, document_ids)
 
         all_doc_paths = rag_file_paths + library_paths
@@ -4353,7 +4496,6 @@ async def _get_chat_response(
                 len(library_paths),
             )
 
-        attached = attached_upload_paths(request.message)
         # Every upload in the chat, not just this turn's: no prompt opens them later.
         allowed = _with_attachments(
             _compute_allowed_paths(all_doc_paths),
@@ -4797,10 +4939,16 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         history_pairs = _build_history_pairs(relay_messages)
         relay_turns = transcript_turns(relay_messages)
 
-        # Resolve document IDs to file paths.
         # Session-specific docs get auto-indexed; library docs are available
         # for on-demand indexing by the agent based on user's query.
-        document_ids = session.get("document_ids", [])
+        attached = attached_upload_paths(request.message)
+        document_ids, listed_uploads = await asyncio.to_thread(
+            _list_chat_uploads,
+            db,
+            request.session_id,
+            session.get("document_ids", []),
+            attached,
+        )
         rag_file_paths, library_paths = _resolve_rag_paths(db, document_ids)
 
         all_doc_paths = rag_file_paths + library_paths
@@ -4811,7 +4959,6 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 len(library_paths),
             )
 
-        attached = attached_upload_paths(request.message)
         # Every upload in the chat, not just this turn's: no prompt opens them later.
         allowed = _with_attachments(
             _compute_allowed_paths(all_doc_paths),
@@ -5238,6 +5385,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         full_response = ""
         answer_event = None
         fatal_error = None
+        # The cause a refusal named before the agent ran (MODEL_UNAVAILABLE).
+        refusal_failure = None
         captured_steps = []  # Collect agent steps for DB persistence
         persisted_policy_block_msg_id = None
         persisted_policy_block_content = None
@@ -5376,6 +5525,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 elif event_type == "agent_error" and event.get("fatal"):
                     # A relayed sidecar's terminal error: the turn ends here.
                     fatal_error = event.get("content") or ""
+                if event_type == "agent_error" and isinstance(
+                    event.get("failure"), str
+                ):
+                    refusal_failure = event["failure"]
 
                 # Capture agent steps for persistence
                 if event_type == "thinking":
@@ -5768,7 +5921,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             full_response = result_holder.get("answer", "") or ""
 
         documents_added, library_notices = await _add_indexed_documents_to_library(
-            db, request.session_id, sse_handler
+            db, request.session_id, sse_handler, listed_uploads
         )
         if library_notices:
             # Live status makes the outcome visible before the turn closes; the
@@ -5875,6 +6028,11 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         failed=unanswered,
                         stats=inference_stats,
                     )
+                    # The footer's answer time leaves out the user's own thinking time.
+                    perf_time = inference_stats["performance"].get("time") or {}
+                    waited = perf_time.get("waiting_seconds") or 0
+                    if waited > 0:
+                        inference_stats["waiting_seconds"] = waited
                 except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
                     # The answer is still saved; the panel shows the turn as unmeasured.
                     logger.warning(
@@ -5924,6 +6082,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         {"role": "user", "content": request.message},
                         {"role": "assistant", "content": stopped_reply},
                     ]
+            failure_kind = (
+                refusal_failure
+                or _turn_failure_kind(answer_event, result_holder.get("result"))
+                if turn_failed
+                else None
+            )
             msg_id = db.upsert_message(
                 request.session_id,
                 persisted_policy_block_msg_id,
@@ -5938,6 +6102,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 stopped=turn_cancelled,
                 # As on `done`: a Stop wins over the failure it cut short.
                 failed=turn_failed and not turn_cancelled,
+                agent_program=_turn_program(agent_type),
+                failure=failure_kind,
             )
             link_warning = (
                 turn_box["recording"].link_message(msg_id)
@@ -5971,13 +6137,14 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 stats=inference_stats,
                 turn_summary=turn_summary,
                 failed=turn_failed,
-                failure=(
-                    _turn_failure_kind(answer_event, result_holder.get("result"))
+                failure=failure_kind,
+                documents_added=documents_added,
+                library_notices=library_notices,
+                agent_program=(
+                    _failed_turn_program(agent_type, failure_kind)
                     if turn_failed
                     else None
                 ),
-                documents_added=documents_added,
-                library_notices=library_notices,
             )
             done_data = json.dumps(done_event)
             yield f"data: {done_data}\n\n"
@@ -6036,7 +6203,22 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 if failed:
                     yield _sse({"type": "answer", "content": content})
                 turn_summary = _turn_summary(
-                    sse_handler, result_holder.get("agent"), request.message, None
+                    sse_handler,
+                    result_holder.get("agent"),
+                    request.message,
+                    None,
+                    relayed_location=(
+                        _turn_location(
+                            _ran_on(
+                                model_id,
+                                result_holder.get("route")
+                                or _turn_route(result_holder.get("result")),
+                                result_holder.get("agent"),
+                            )
+                        )
+                        if model_id
+                        else None
+                    ),
                 )
                 # No reply text: spending leaves this turn out.
                 spending.mark_no_reply(turn_summary)
@@ -6051,6 +6233,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     ends_turn=True,
                     stopped=turn_cancelled,
                     failed=failed,
+                    agent_program=_turn_program(agent_type),
+                    failure=refusal_failure if failed else None,
                 )
                 done_event = _done_event(
                     msg_id,
@@ -6058,8 +6242,14 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     turn_cancelled,
                     turn_summary=turn_summary,
                     failed=failed,
+                    failure=refusal_failure if failed else None,
                     documents_added=documents_added,
                     library_notices=library_notices,
+                    agent_program=(
+                        _failed_turn_program(agent_type, refusal_failure)
+                        if failed
+                        else None
+                    ),
                 )
                 link_warning = (
                     turn_box["recording"].link_message(msg_id)
