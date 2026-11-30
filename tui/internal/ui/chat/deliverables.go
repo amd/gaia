@@ -108,7 +108,7 @@ func findDeliverables(work []ActivityItem, answer string, since time.Time) []del
 					note(onlyRead, at)
 					continue
 				}
-				candidates = append(candidates, candidate{p, false})
+				candidates = append(candidates, candidate{at, false})
 				note(touched, at)
 			}
 		}

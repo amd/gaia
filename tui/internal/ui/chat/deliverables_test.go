@@ -178,6 +178,22 @@ func TestAFileThatWasOnlyReadIsNotADeliverable(t *testing.T) {
 	}
 }
 
+// After `cd dir &&` the file a command writes is the one in dir, not a
+// same-named older file in the folder GAIA started in.
+func TestAFileWrittenAfterCdIsTheOneInThatFolder(t *testing.T) {
+	dir := t.TempDir()
+	withPathBase(t, dir)
+	writeFile(t, filepath.Join(dir, "report.xlsx"), "old")
+	start := time.Now()
+	made := filepath.Join(dir, "out", "report.xlsx")
+	writeFile(t, made, "new")
+	ran := ActivityItem{Kind: "tool", Tool: "bash_execute", Done: true, Call: callInfo{Category: catShell, Command: "cd out && python3 make.py > report.xlsx"}}
+	got := findDeliverables([]ActivityItem{ran}, "", start)
+	if len(got) != 1 || got[0].Path != made {
+		t.Fatalf("deliverables = %+v, want only %s", got, made)
+	}
+}
+
 // The block names the file as an OSC 8 link to it, and the link is zero-width:
 // the row still fits the terminal it is drawn on.
 func TestTheDeliverableIsALinkThatFits(t *testing.T) {
