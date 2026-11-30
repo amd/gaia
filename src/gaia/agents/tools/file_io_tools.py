@@ -1176,7 +1176,11 @@ class FileIOToolsMixin:
             except Exception as e:
                 return {"status": "error", "error": str(e)}
 
-        @tool(preflight=read_first_preflight(self, target_of, "overwriting"))
+        @tool(
+            preflight=read_first_preflight(self, target_of, "overwriting"),
+            draft_argument="content",
+            draft_target=target_of,
+        )
         def write_markdown_file(
             file_path: str, content: str, create_dirs: bool = True
         ) -> Dict[str, Any]:
@@ -1280,6 +1284,8 @@ class FileIOToolsMixin:
         @tool(
             preflight=read_first_preflight(self, target_of, "overwriting"),
             override=True,
+            draft_argument="content",
+            draft_target=target_of,
         )
         def write_file(
             file_path: str,

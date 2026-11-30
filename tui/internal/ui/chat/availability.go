@@ -89,7 +89,7 @@ func (m ChatModel) availableCommandSet() map[string]bool {
 			if supported, known := m.commandSupported(client.CapabilityMemory); known && !supported {
 				continue
 			}
-		case "/setup", "/models", imageCommandPrefix, agentCommand:
+		case "/setup", "/models", imageCommandPrefix, agentCommand, developerCommand:
 			if m.agentID != setupAgentID {
 				continue
 			}
