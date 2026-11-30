@@ -2148,10 +2148,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool lastToolFailed = false;
     bool loopWarned = false;
     bool emptyNudged = false;
+    bool smallStepAsked = false;  // the second ask after a reply spent on reasoning: one small step
+    bool stoppedAtLimit = false;  // the reply that ended the turn was spent that way
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     auto toolSucceeded = [&](const std::string& name, const json& args) {
         emptyNudged = false;
+        smallStepAsked = false;
         if (loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
                 return c.first == name && c.second == args;
             })) {
@@ -2230,7 +2233,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // The answer after a send-back is final; what it still gets wrong is told to the user.
     auto withUnresolved = [&](std::string answer) {
         std::string notes;
-        if (answerSentBack) {
+        // After a send-back, or never reviewed at all (the step limit): what it still gets wrong.
+        if (answerSentBack || !answerReviewed) {
             const std::optional<std::string> still = unresolvedClaims(answer);
             if (still && !still->empty()) notes = *still;
         }
@@ -2566,8 +2570,24 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const bool atLimit = llmResult.finishReason == "length";
             emptyAtLimit = emptyAtLimit || atLimit;
             shortNext = atLimit && cfg.compactFeatures();
+            // A reply spent on reasoning twice running: planning the whole change is too much for
+            // one reply, so ask for a single step before giving up.
+            if (emptyNudged && atLimit && !smallStepAsked) {
+                smallStepAsked = true;
+                console_->printWarning("The model used its whole reply limit of " + std::to_string(lastLimit) +
+                                       " tokens again without answering; asking for one small step.");
+                Message retry;
+                retry.role = MessageRole::USER;
+                retry.content = "[Your reply hit the length limit again before any answer or tool call.] Don't "
+                                "plan the whole task in one reply. Take one small step now: a single tool call "
+                                "with short arguments, such as one edit to one place or one command. Do the "
+                                "rest in later replies.";
+                messages.push_back(retry);
+                continue;
+            }
             if (emptyNudged) {
                 stopReason = "empty";
+                stoppedAtLimit = atLimit;
                 break;
             }
             emptyNudged = true;
@@ -2821,6 +2841,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     reply.content = text;
                     messages.push_back(reply);
                     finalAnswer = withUnresolved(text);
+                    if (stopReason == "empty" && stoppedAtLimit) {
+                        // The reader must not have to guess why the work stopped short.
+                        finalAnswer += "\n\n[Stopped early: the model used its whole reply limit of " +
+                                       std::to_string(lastLimit) + " tokens without acting. " + raiseLimit(cfg) +
+                                       ".]";
+                    }
                     if (!cfg.streaming || cfg.structuredEvents) {
                         console_->printFinalAnswer(finalAnswer, totalUsage);
                     }
