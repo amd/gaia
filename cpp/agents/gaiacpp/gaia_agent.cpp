@@ -85,6 +85,8 @@ void GaiaAgent::registerTools() {
         GitTools::registerAll(toolRegistry());
         toolRegistry().registerTool(BashTools::bashExecute(options_.shell));
         toolRegistry().registerTool(BashTools::envInspect());
+        toolRegistry().registerTool(BashTools::getShellState(options_.shell));
+        toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
     } else {
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
         auto& reg = toolRegistry();
@@ -144,6 +146,8 @@ void GaiaAgent::registerTools() {
         sh.needsConfirm = [proven](const json& args) { return !proven(args); };
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
+        reg.registerTool(BashTools::getShellState(options_.shell));
+        reg.registerTool(BashTools::resetShellSession(options_.shell));
     }
     workspace_ = ws;
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
@@ -1014,6 +1018,46 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         return {{"status", "success"}, {"results", results}};
     };
     toolRegistry().registerTool(std::move(search));
+
+    ToolInfo status;
+    status.name = "get_index_status";
+    status.description =
+        "Return the current status of the code index: whether the codebase is indexed, "
+        "total chunks, files tracked, and retrieval mode.";
+    status.parameters = {};
+    status.policy = ToolPolicy::ALLOW;
+    status.callback = [this](const json& /*a*/) -> json {
+        const auto files = code_->files();
+        size_t totalChunks = 0;
+        for (const auto& [_, count] : files) totalChunks += count;
+        json out = {
+            {"status", "success"},
+            {"indexed", !files.empty()},
+            {"files_tracked", files.size()},
+            {"total_chunks", totalChunks},
+            {"mode", code_->usesEmbeddings() ? "hybrid" : "keyword"},
+        };
+        if (!code_->embeddingModel().empty()) out["embedding_model"] = code_->embeddingModel();
+        return out;
+    };
+    toolRegistry().registerTool(std::move(status));
+
+    ToolInfo clear;
+    clear.name = "clear_code_index";
+    clear.description =
+        "Remove the in-memory code index so the next index_codebase call builds a fresh index.";
+    clear.parameters = {};
+    clear.policy = ToolPolicy::ALLOW;
+    clear.callback = [this](const json& /*a*/) -> json {
+        const size_t clearedFiles = code_->files().size();
+        code_->clear();
+        return {
+            {"status", "success"},
+            {"message", clearedFiles ? "Code index cleared." : "Code index was already empty."},
+            {"files_cleared", clearedFiles},
+        };
+    };
+    toolRegistry().registerTool(std::move(clear));
 }
 
 void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {

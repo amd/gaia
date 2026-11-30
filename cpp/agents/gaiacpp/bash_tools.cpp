@@ -26,6 +26,8 @@ namespace gaia {
 void BashTools::registerAll(ToolRegistry& registry) {
     registry.registerTool(bashExecute());
     registry.registerTool(envInspect());
+    registry.registerTool(getShellState());
+    registry.registerTool(resetShellSession());
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +235,48 @@ ToolInfo BashTools::envInspect() {
         "(shellcheck, bats, jq, yq, curl, git, docker).";
     info.parameters = {};  // no args
     info.callback = doEnvInspect;
+    info.policy = ToolPolicy::ALLOW;
+    return info;
+}
+
+ToolInfo BashTools::getShellState(std::shared_ptr<ShellSession> session) {
+    ToolInfo info;
+    info.name = "get_shell_state";
+    info.description =
+        "Read the shell session's state: its current working directory and starting directory. "
+        "Runs no command and reports no environment variables. Shell commands share one session, "
+        "so a 'cd' from an earlier command stays in effect.";
+    info.parameters = {};
+    info.callback = [session](const json& /*args*/) -> json {
+        ShellSession& s = session ? *session : defaultSession();
+        return {
+            {"status", "success"},
+            {"cwd", s.cwd()},
+            {"start_cwd", s.startCwd()},
+            {"has_errors", false},
+        };
+    };
+    info.policy = ToolPolicy::ALLOW;
+    return info;
+}
+
+ToolInfo BashTools::resetShellSession(std::shared_ptr<ShellSession> session) {
+    ToolInfo info;
+    info.name = "reset_shell_session";
+    info.description =
+        "Return the shell session to the directory it started in and clear exported session variables. "
+        "Use this when the session is in the wrong directory or as a clean slate for a new task.";
+    info.parameters = {};
+    info.callback = [session](const json& /*args*/) -> json {
+        ShellSession& s = session ? *session : defaultSession();
+        s.reset();
+        return {
+            {"status", "success"},
+            {"message", "Shell session reset."},
+            {"cwd", s.cwd()},
+            {"has_errors", false},
+        };
+    };
     info.policy = ToolPolicy::ALLOW;
     return info;
 }

@@ -18,9 +18,11 @@ namespace gaia {
 
 /// Shell tool callbacks for gaiacpp.
 ///
-/// Provides two tools:
+/// Provides four tools:
 ///   - bash_execute: Run a shell command with timeout and output capture
 ///   - env_inspect: Inspect the shell environment, OS, PATH, and installed tools
+///   - get_shell_state: Read the shell session's current and starting working directory
+///   - reset_shell_session: Return the shell session to its starting directory and clear exported variables
 ///
 /// Usage:
 ///   BashTools::registerAll(agent.toolRegistry());
@@ -64,6 +66,18 @@ public:
     /// Policy: ALLOW (read-only inspection)
     /// Returns: {"shell": string, "os": string, "path": [string], "tools": {"name": bool}}
     static ToolInfo envInspect();
+
+    /// get_shell_state: Read the shell session's working directory without running a command.
+    /// Args: {} (no args)
+    /// Policy: ALLOW
+    /// Returns: {"status": "success", "cwd": string, "start_cwd": string, "has_errors": false}
+    static ToolInfo getShellState(std::shared_ptr<ShellSession> session = nullptr);
+
+    /// reset_shell_session: Return the shell session to its starting directory and clear exported vars.
+    /// Args: {} (no args)
+    /// Policy: ALLOW
+    /// Returns: {"status": "success", "message": string, "cwd": string, "has_errors": false}
+    static ToolInfo resetShellSession(std::shared_ptr<ShellSession> session = nullptr);
 
 private:
     // Implementation callbacks

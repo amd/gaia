@@ -147,7 +147,7 @@ bool isCompactModel(const std::string& modelId) {
 const std::vector<std::string>& compactWithheldTools() {
     static const std::vector<std::string> kWithheld = {
         "git_status", "git_diff", "git_log", "git_show",  // bash runs git
-        "index_codebase", "search_code",                  // grep and file_search find code
+        "index_codebase", "search_code", "get_index_status", "clear_code_index",  // grep and file_search find code
         "update_memory", "forget",                        // remember and recall stay
         "env_inspect",                                    // the prompt names the shell and Python
     };
