@@ -1060,6 +1060,33 @@ TEST_F(GaiacppSidecar, TheFinalEventSaysHowLongTheTurnWaitedOnItsUser) {
     EXPECT_LE(waited, tools[0]["seconds"].get<double>()) << perf.dump();
 }
 
+// The Agent UI's "Under the hood" panel reads the first word and the output rate off final.performance.
+TEST_F(GaiacppSidecar, TheFinalEventTimesTheFirstWordOfAStreamedAnswer) {
+    mock().enableSseStreaming(true);
+    auto event = [](const json& e) { return "data: " + e.dump() + "\n\n"; };
+    const auto piece = [](const std::string& text) {
+        return json{{"choices", json::array({{{"index", 0}, {"delta", {{"content", text}}}}})}};
+    };
+    mock().pushSseStream(event(piece("Hello")) + event(piece(" world")) +
+                         event({{"choices", json::array()},
+                                {"usage", {{"prompt_tokens", 900}, {"completion_tokens", 7}, {"total_tokens", 907}}}}) +
+                         "data: [DONE]\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-first-word", "What is the capital of France?", {{"session_id", "chat-first-word"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const json& final = events.back();
+    ASSERT_TRUE(final.contains("performance")) << final.dump();
+    const json& steps = final["performance"]["conversation"];
+    ASSERT_FALSE(steps.empty()) << final.dump();
+    const json& step = steps[0]["content"];
+    ASSERT_TRUE(step.contains("ttft_seconds")) << final.dump();
+    EXPECT_GE(step["ttft_seconds"].get<double>(), 0.0);
+    EXPECT_EQ(step["llm_calls"], 1);
+}
+
 TEST_F(GaiacppSidecar, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
     const fs::path first = work_ / "notes.txt";
     const fs::path second = work_ / "todo.txt";
@@ -2719,7 +2746,7 @@ TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
         EXPECT_EQ(summary.find("registerExtractor"), std::string::npos) << summary;
     }
 
-    // Mix of supported + unsupported -> status: "partial", has_errors: true.
+    // Mix of supported + unsupported -> status: "partial"; the step is not marked failed.
     {
         Turn t(port_, queryBody("run-idx-partial", "check mixed",
                                 {{"session_id", "chat-idx-partial"},
@@ -2733,7 +2760,7 @@ TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
         const json& data = events[idx]["data"];
         ASSERT_TRUE(data.is_object()) << data.dump();
         EXPECT_EQ(data.value("status", ""), "partial") << data.dump();
-        EXPECT_TRUE(data.value("has_errors", false)) << data.dump();
+        EXPECT_FALSE(data.value("has_errors", false)) << data.dump();
         ASSERT_EQ(data["indexed"].size(), 1u) << data.dump();
         ASSERT_EQ(data["failed"].size(), 1u) << data.dump();
         EXPECT_NE(data.value("summary", "").find("memo.txt"), std::string::npos) << data.dump();
@@ -2760,6 +2787,62 @@ TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
         EXPECT_NE(data.value("summary", "").find("memo.txt"), std::string::npos) << data.dump();
     }
 }
+
+TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedFileWithoutPathsOrParserOutput) {
+    fs::create_directories(root_ / "home" / "chat" / "uploads");
+    const fs::path broken = root_ / "home" / "chat" / "uploads" / "broken.docx";
+    const fs::path memo = root_ / "home" / "chat" / "uploads" / "memo.txt";
+    std::ofstream(broken) << "not a real docx";
+    std::ofstream(memo) << "Quarterly budget cap is $48,250.";
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-idx-damaged", "check files",
+                            {{"session_id", "chat-idx-damaged"},
+                             {"documents", json::array({memo.string(), broken.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "partial") << data.dump();
+    const std::string summary = data.value("summary", "");
+    EXPECT_NE(summary.find("broken.docx: it isn't a valid Word file"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("memo.txt"), std::string::npos) << summary;
+    for (const char* leak : {"/", "uploads", "central directory", "zipfile", "unzip", "\\"}) {
+        EXPECT_EQ(summary.find(leak), std::string::npos) << "leaked " << leak << ": " << summary;
+    }
+    EXPECT_EQ(data["failed"][0].value("error", "").find('\n'), std::string::npos) << data.dump();
+}
+
+#ifndef _WIN32
+TEST_F(GaiacppSidecar, IndexDocumentsSaysUnzipIsMissingRatherThanCallingAGoodWordFileDamaged) {
+    fs::create_directories(root_ / "home" / "chat" / "uploads");
+    fs::create_directories(root_ / "emptybin");
+    const fs::path report = root_ / "home" / "chat" / "uploads" / "report.docx";
+    std::ofstream(report) << "PK";
+    const char* oldPath = std::getenv("PATH");
+    const std::string savedPath = oldPath ? oldPath : "";
+    setenv("PATH", (root_ / "emptybin").string().c_str(), 1);
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-idx-nounzip", "check files",
+                            {{"session_id", "chat-idx-nounzip"},
+                             {"documents", json::array({report.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    const bool done = t.waitDone();
+    setenv("PATH", savedPath.c_str(), 1);
+    ASSERT_TRUE(done) << t.describe();
+    auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const std::string summary = events[idx]["data"].value("summary", "");
+    EXPECT_NE(summary.find("report.docx: this PC has no unzip program"), std::string::npos) << summary;
+    EXPECT_EQ(summary.find("looks damaged"), std::string::npos) << summary;
+}
+#endif
 
 TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
     const fs::path docA = root_ / "outside" / "report_a.txt";

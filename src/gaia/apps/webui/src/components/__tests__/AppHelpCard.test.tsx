@@ -204,12 +204,14 @@ describe('device settings', () => {
         act(() => useChatStore.setState({ setLocale }));
         show({ setting: 'language' });
         const radios = screen.getAllByRole('radio');
-        expect(radios).toHaveLength(3);
+        expect(radios).toHaveLength(4);
         expect(radios[0]).toHaveAttribute('aria-checked', 'true');
         fireEvent.click(radios[1]);
         expect(setLocale).toHaveBeenCalledWith('ar');
         fireEvent.click(radios[2]);
         expect(setLocale).toHaveBeenCalledWith('pt-BR');
+        fireEvent.click(radios[3]);
+        expect(setLocale).toHaveBeenCalledWith('es-419');
     });
 
     it('resource usage follows the resource monitor store', () => {
