@@ -2137,3 +2137,40 @@ TEST(ReasoningOnlyReplyTest, AStreamedReasoningOnlyReplyNamesNativeTools) {
     EXPECT_EQ(result["status"], "error") << result.dump();
     EXPECT_NE(text.find("--native-tools always"), std::string::npos) << text;
 }
+
+TEST(ReasoningOnlyReplyTest, StreamedWhitespaceReasoningIsNotReasoning) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const std::string stream =
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\n\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+        "data: [DONE]\n\n";
+    for (int i = 0; i < 4; ++i) mock.pushSseStream(stream);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "some-third-party-model");
+    cfg.streaming = true;
+    cfg.llmRetries = 0;
+    cfg.stepBudgetNotices = false;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    json result = agent.processQuery("Read notes.txt");
+
+    const std::string text = result["result"].get<std::string>();
+    EXPECT_EQ(text.find("--native-tools"), std::string::npos) << text;
+}
+
+TEST(ReasoningOnlyReplyTest, AnAppNamesItsOwnRemedy) {
+    LlamaServer server;
+    for (int i = 0; i < 3; ++i) server.pushReply(kReasoningOnly);
+
+    AgentConfig cfg = makeCfg(server.url(), "gpt-oss-20b");
+    cfg.nativeToolsRemedy = "choose a model that supports tool calling";
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    json result = agent.processQuery("Read notes.txt");
+
+    const std::string text = result["result"].get<std::string>();
+    EXPECT_EQ(result["status"], "error") << result.dump();
+    EXPECT_NE(text.find("choose a model that supports tool calling"), std::string::npos) << text;
+    EXPECT_EQ(text.find("--native-tools"), std::string::npos) << "the app's user can't pass a flag: " << text;
+}

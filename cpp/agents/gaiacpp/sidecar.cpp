@@ -547,6 +547,7 @@ private:
         cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
         cfg.maxTokensFromWindow = true;  // GAIA_MAX_TOKENS still sets it
         cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
+        cfg.nativeToolsRemedy = GaiaAgent::kChatNativeToolsRemedy;
         cfg.temperature = 0.2;
         cfg.cardSampling = true;  // the model's published sampling, as the Python agent sends
         cfg.silentMode = true;

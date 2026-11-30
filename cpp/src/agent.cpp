@@ -575,10 +575,13 @@ std::string raiseLimit(const AgentConfig& cfg) {
                : cfg.replyLimitRemedy;
 }
 
-std::string reasoningOnlyHint() {
+std::string reasoningOnlyHint(const AgentConfig& cfg) {
     return "the model put its whole reply in its reasoning and left the answer empty. This model "
-           "likely needs native tool calls: run gaiacpp again with --native-tools always (or set "
-           "AgentConfig::nativeToolCalls to Always). See https://amd-gaia.ai/docs/cpp/gaia-agent";
+           "likely needs native tool calls: " +
+           (cfg.nativeToolsRemedy.empty()
+                ? std::string("run gaiacpp again with --native-tools always (or set "
+                              "AgentConfig::nativeToolCalls to Always). See https://amd-gaia.ai/docs/cpp/gaia-agent")
+                : cfg.nativeToolsRemedy);
 }
 
 /// A stream that failed after part of the reply was shown. Sending the request
@@ -664,7 +667,9 @@ StreamSummary summarizeStream(const std::string& raw) {
         if (delta == choice.end() || !delta->is_object()) continue;
         for (const char* key : {"reasoning_content", "reasoning"}) {
             const auto text = delta->find(key);
-            if (text != delta->end() && text->is_string() && !text->get_ref<const std::string&>().empty()) {
+            if (text != delta->end() && text->is_string() &&
+                text->get_ref<const std::string&>().find_first_not_of(" 	
+") != std::string::npos) {
                 summary.reasoned = true;
             }
         }
@@ -896,7 +901,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 " or ask for a shorter answer.");
         }
         if (summary.reasoned && !cfg.useNativeToolCalls()) {
-            throw UnreadableLlmReply("Empty reply: " + reasoningOnlyHint());
+            throw UnreadableLlmReply("Empty reply: " + reasoningOnlyHint(cfg));
         }
         throw UnreadableLlmReply(summary.reasoned ? "The model sent reasoning but no answer"
                                                   : "Streaming response contained no tokens");
@@ -2870,7 +2875,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                            " tokens without giving an answer. " + raiseLimit(cfg) +
                                            " or pick a model that reasons less."
                                  : emptyReasoned && !cfg.useNativeToolCalls()
-                                     ? "Task stopped: " + reasoningOnlyHint()
+                                     ? "Task stopped: " + reasoningOnlyHint(cfg)
                                      : std::string("Task stopped: the model returned empty replies."))
                               : "Reached maximum steps limit (" + std::to_string(stepsLimit) + " steps).";
             console_->printWarning(finalAnswer);
