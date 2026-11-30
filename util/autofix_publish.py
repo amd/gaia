@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 MAX_COMMITS = 20
+GIT_TIMEOUT_S = 120
 MAX_TITLE_CHARS = 120
 MAX_BODY_CHARS = 60000
 BUNDLE = "fix.bundle"
@@ -54,6 +55,7 @@ def git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         check=False,
+        timeout=GIT_TIMEOUT_S,
     )
     if result.returncode != 0:
         raise PublishError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
@@ -67,6 +69,7 @@ def is_ancestor(repo: Path, older: str, newer: str) -> bool:
             cwd=repo,
             capture_output=True,
             check=False,
+            timeout=GIT_TIMEOUT_S,
         ).returncode
         == 0
     )
