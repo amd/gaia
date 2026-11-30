@@ -2565,6 +2565,48 @@ for (const locale of ['ar', 'en'] as const) {
     }
 }
 
+test('a long running command in an Arabic step row shows the start of the command', async ({ page }) => {
+    const command = 'cd /var/folders/work/project && python3 build_report.py --input quarterly_numbers.csv --output board_summary.pdf --verbose';
+    await open(page, `#${ANSWER_SESSION}`, 'ar', async (p) => {
+        await p.addInitScript((narration) => {
+            const realFetch = window.fetch.bind(window);
+            window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+                if (!url.includes('/api/chat/send')) return realFetch(input, init);
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'tool_start', tool: 'run_shell_command', detail: '', narration })}\n\n`));
+                    },
+                });
+                return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+            };
+        }, `Running command: ${command}`);
+    });
+    const box = page.getByRole('textbox').first();
+    await box.fill('Build the report');
+    await box.press('Enter');
+    const label = page.locator('.flow-tool.active').last().locator('.flow-tool-label');
+    await expect(label).toContainText('cd /var/folders');
+    const start = await label.evaluate((el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const at = (n.textContent ?? '').indexOf('cd /var');
+            if (at < 0) continue;
+            const range = document.createRange();
+            range.setStart(n, at);
+            range.setEnd(n, at + 7);
+            const r = range.getBoundingClientRect();
+            const box = el.getBoundingClientRect();
+            return { left: r.left, right: r.right, boxLeft: box.left, boxRight: box.right };
+        }
+        return null;
+    });
+    expect(start).not.toBeNull();
+    expect(start!.left).toBeGreaterThanOrEqual(start!.boxLeft - 1);
+    expect(start!.right).toBeLessThanOrEqual(start!.boxRight + 1);
+    await shot(page, 'running-command-ar-long');
+});
+
 test('documents', async ({ page }) => {
     await open(page);
     await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
