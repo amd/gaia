@@ -120,15 +120,11 @@ KNOWN: dict[str, dict[str, tuple[int, str]]] = {
     "src/gaia/ui/routers/memory.py": {
         "pip": (1, "amd/gaia#7338"),
     },
-    "src/gaia/ui/routers/sessions.py": {
-        "removed feature": (1, "amd/gaia#7339"),
-        "terminal command": (1, "amd/gaia#7338"),
-    },
     "src/gaia/ui/setup_runner.py": {
         "terminal command": (3, "amd/gaia#7338"),
     },
     "tui/internal/catalog/catalog.go": {
-        "removed feature": (2, "amd/gaia#7339"),
+        "removed feature": (1, "amd/gaia#7339"),
     },
     "tui/internal/catalog/hub.go": {
         "removed feature": (2, "amd/gaia#7339"),
@@ -141,7 +137,7 @@ KNOWN: dict[str, dict[str, tuple[int, str]]] = {
 #: Matches that are not text for a user, each with why. Counted like KNOWN.
 NOT_USER_TEXT: dict[str, dict[str, tuple[int, str]]] = {
     "hub/agents/gaia/python/gaiapy/server.py": {
-        "removed feature": (2, "API schema text for developers"),
+        "removed feature": (1, "API schema text for developers"),
         "terminal command": (
             6,
             "API schema text for developers: the gaia -p flag each field mirrors",

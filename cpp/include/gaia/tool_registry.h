@@ -29,6 +29,10 @@ using ToolPreCheck = std::function<std::optional<json>(const ToolInfo& tool, con
 /// Runs before the pre-check and may correct the arguments the tool will get.
 using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
 
+/// The grant an "always" answer to this call records ("bash_execute:cmd:git status"),
+/// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
+GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
+
 class GAIA_API ToolRegistry {
 public:
     /// Install (or clear, with {}) the argument correction.
