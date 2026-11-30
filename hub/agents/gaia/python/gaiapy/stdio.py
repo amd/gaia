@@ -151,6 +151,28 @@ CONTROL_KEY = "gaia_control"
 #: it one line on the wire and one question here.
 QUERY_KEY = "gaia_query"
 
+#: Names the front-end this agent serves, so answers about the app fit it. The
+#: terminal app sets nothing; a messaging bridge sets ``messaging``.
+SURFACE_ENV = "GAIA_AGENT_SURFACE"
+STDIO_SURFACES = frozenset({"tui", "agent_ui", "cli", "messaging"})
+
+
+def _surface() -> str:
+    """The front-end named by :data:`SURFACE_ENV`, the terminal app when unset.
+
+    Raises:
+        ValueError: it names a front-end this agent does not know.
+    """
+    surface = os.environ.get(SURFACE_ENV, "").strip() or "tui"
+    if surface not in STDIO_SURFACES:
+        raise ValueError(
+            f"{SURFACE_ENV}={surface!r} is not a front-end this agent serves; "
+            f"set it to one of {sorted(STDIO_SURFACES)}, or unset it for the "
+            "terminal app."
+        )
+    return surface
+
+
 #: Control verbs. ``tool_decision`` answers the confirmation currently on
 #: screen; ``full_access`` turns unattended approval on or off for the session.
 CONTROL_TOOL_DECISION = "tool_decision"
@@ -632,14 +654,17 @@ def _model_state_event(agent: Any) -> Dict[str, Any]:
 def _skill_commands(agent: Any) -> List[Dict[str, str]]:
     """Installed skills, for the TUI's ``/`` list: typing ``/<name>`` runs one.
 
-    Empty for an agent without the skill library: it cannot run them.
+    Empty for an agent without the skill library: it cannot run them. Always-on
+    skills are left out: they are in every turn already, so there is nothing to run.
     """
     if not callable(getattr(agent, "activate_skill", None)):
         return []
     skills = agent.skill_manager.discover()
+    always_on = agent._always_on_skill_names
     return [
         {"name": name, "description": skills[name].description or ""}
         for name in sorted(skills)
+        if name not in always_on
     ]
 
 
@@ -1949,6 +1974,7 @@ def main(argv: Optional[list] = None) -> int:
             "silent_mode": True,
             "streaming": True,
             "developer_mode": args.developer_mode,
+            "surface": _surface(),
         }
         if args.model:
             config_kwargs["model_id"] = args.model

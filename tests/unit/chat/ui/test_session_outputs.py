@@ -269,6 +269,39 @@ def test_generated_audio_is_listed_once_and_can_be_opened(client, session_id, tm
 
 
 class TestGeneratedAudioOutputs:
+    def test_a_document_read_aloud_is_an_output_named_for_its_source(self, tmp_path):
+        mp3 = str(tmp_path / "cache" / "dictation_notes_1.mp3")
+        ledger = _ledger(
+            (
+                "dictate_document",
+                {"file_path": str(tmp_path / "docs" / "notes.md")},
+                {"status": "success", "audio_path": mp3, "file_path": mp3},
+                True,
+            )
+        )
+        (out,) = ledger.summary(location=None)["outputs"]
+        assert out == {
+            "kind": "audio",
+            "name": "dictation_notes_1.mp3",
+            "path": mp3,
+            "detail": "notes.md",
+        }
+
+    def test_a_read_aloud_copy_saved_for_the_user_is_the_output(self, tmp_path):
+        kept = str(tmp_path / "cache" / "dictation_notes_1.mp3")
+        saved = str(tmp_path / "out" / "notes.mp3")
+        ledger = _ledger(
+            (
+                "dictate_document",
+                {"file_path": str(tmp_path / "notes.md"), "output_path": saved},
+                {"status": "success", "audio_path": kept, "file_path": saved},
+                True,
+            )
+        )
+        (out,) = ledger.summary(location=None)["outputs"]
+        assert out["path"] == saved and out["name"] == "notes.mp3"
+        assert out["copy_of"] == kept
+
     def test_a_saved_copy_is_the_output_and_names_gaias_own(self, tmp_path):
         ledger = _ledger(
             (
@@ -346,3 +379,10 @@ def test_a_generated_wav_can_be_opened_from_the_outputs_rail():
 
     assert is_openable("C:/Users/me/music_1.WAV")
     assert not is_openable("C:/Users/me/music_1.wav.exe")
+
+
+def test_a_document_read_aloud_can_be_opened_from_the_outputs_rail():
+    from gaia.ui.turn_summary import is_openable
+
+    assert is_openable("C:/Users/me/dictation_notes_1.mp3")
+    assert not is_openable("C:/Users/me/dictation_notes_1.mp3.bat")

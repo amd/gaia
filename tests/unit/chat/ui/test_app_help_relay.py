@@ -1,0 +1,107 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""The app-help card reaches the chat and its saved step when the agent is relayed."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from gaia.agents.tools import app_help
+from gaia.agents.tools.app_help_tools import AppHelpToolsMixin
+from gaia.ui.sse_handler import SSEOutputHandler
+from gaia.ui.sse_translation import CanonicalTranslator
+
+
+class _Agent(AppHelpToolsMixin):
+    config = SimpleNamespace(surface="agent_ui")
+
+
+def _sidecar_wire(topic: str):
+    """What the sidecar sends on /query for one app_help call and an answer."""
+    handler = SSEOutputHandler()
+    handler.print_tool_usage("app_help")
+    handler.pretty_print_json(_Agent()._app_help(topic), "Tool Result")
+    translator = CanonicalTranslator("r1", agent_id="gaia")
+    wire = []
+    while not handler.event_queue.empty():
+        event = handler.event_queue.get_nowait()
+        if event:
+            wire += translator.translate(event)
+    wire += translator.flush()
+    wire.append({"type": "final", "answer": "It is in Settings › Memory."})
+    return wire
+
+
+def test_a_relayed_card_is_streamed_and_saved_with_its_step(tmp_path, monkeypatch):
+    import gaia.ui._chat_helpers as chat_helpers_module
+    import gaia.ui.sidecar.daemon_client as daemon_client_module
+    import gaia.ui.sidecar.relay as relay_module
+    from gaia.ui._chat_helpers import _stream_chat_impl
+    from gaia.ui.database import ChatDatabase
+    from gaia.ui.models import ChatRequest
+    from gaia.ui.utils import message_to_response
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+
+    wire = _sidecar_wire("turn off memory")
+
+    def _fake_relay_query(handler, proxy, **kw):
+        for event in wire:
+            if relay_module._dispatch_one(handler, dict(event)):
+                break
+
+    class _Handle:
+        api_version = "2.20"
+
+        def proxy(self):
+            return SimpleNamespace(init=lambda: (200, {}))
+
+    async def _noop(**kwargs):
+        return None
+
+    monkeypatch.setattr(
+        daemon_client_module, "acquire_handle", lambda agent_id: _Handle()
+    )
+    monkeypatch.setattr(relay_module, "relay_query", _fake_relay_query)
+    monkeypatch.setattr(
+        chat_helpers_module, "_should_relay_to_sidecar", lambda *_a: True
+    )
+    monkeypatch.setattr(chat_helpers_module, "_agent_type_unknown", lambda *_a: False)
+    monkeypatch.setattr(chat_helpers_module, "_maybe_update_session_title", _noop)
+
+    db = ChatDatabase(":memory:")
+    session = db.create_session(agent_type="gaia")
+    request = ChatRequest(
+        session_id=session["id"],
+        message="how do i turn off memory?",
+        stream=True,
+        agent_type="gaia",
+    )
+    streamed = []
+
+    async def _drive():
+        async for chunk in _stream_chat_impl(
+            SimpleNamespace(handler=None), db, session, request
+        ):
+            for line in chunk.splitlines():
+                if line.startswith("data: "):
+                    streamed.append(json.loads(line[len("data: ") :]))
+
+    asyncio.run(_drive())
+
+    (result,) = [e for e in streamed if e.get("type") == "tool_result"]
+    assert result["render"] == app_help.APP_HELP_CARD_KIND
+    assert result["data"]["items"][0] == {"setting": "memory"}
+
+    persisted = [m for m in db.get_messages(session["id"]) if m["role"] == "assistant"]
+    steps = message_to_response(persisted[0]).agent_steps
+    cards = [(s.render, s.data) for s in steps if s.render]
+    assert cards == [(app_help.APP_HELP_CARD_KIND, result["data"])]
