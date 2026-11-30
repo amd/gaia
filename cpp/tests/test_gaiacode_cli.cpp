@@ -201,3 +201,41 @@ TEST_F(GaiacodeCli, AWindowOrLimitThatIsNotANumberIsRefused) {
     EXPECT_NE(env.stderr_output.find("GAIA_CONTEXT_SIZE must be a whole number above 0"), std::string::npos)
         << env.stderr_output;
 }
+
+// The PC's own Python lacks the project's packages; the project's environment is used when it keeps one.
+TEST_F(GaiacodeCli, TheShellStartsInTheProjectsPythonEnvironment) {
+    if (gaia::BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the stand-in python";
+    fs::create_directories(work_ / ".venv" / "bin");
+    std::ofstream(work_ / ".venv" / "pyvenv.cfg") << "home = /usr/bin\n";
+    for (const char* name : {"bin/python", "Scripts/python.exe"}) {
+        fs::create_directories((work_ / ".venv" / name).parent_path());
+        std::ofstream(work_ / ".venv" / name, std::ios::binary) << "#!/bin/sh\necho project-python\n";
+        fs::permissions(work_ / ".venv" / name, fs::perms::owner_all, fs::perm_options::add);
+    }
+    bench::MockLlmServer mock;
+    mock.pushResponse(reply(callTool("bash_execute", {{"command", "python --version; echo env=$VIRTUAL_ENV"}})));
+    mock.pushResponse(reply(say("Done.")));
+    const gaia::ProcessResult r = run(mock, "mock-model", " --max-minutes 30");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const std::vector<std::string> bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_NE(bodies[1].find("project-python"), std::string::npos) << "python is the project's";
+    EXPECT_NE(bodies[1].find(".venv"), std::string::npos) << "VIRTUAL_ENV names it";
+    EXPECT_NE(bodies[0].find("the project's own environment (.venv) is active"), std::string::npos)
+        << "the prompt says so";
+    EXPECT_NE(bodies[0].find("this run may take 30 minutes"), std::string::npos) << "and names the time limit";
+}
+
+// Without leave to run the project's programs, nothing of the project's goes on PATH.
+TEST_F(GaiacodeCli, AProjectEnvironmentIsNotEnteredWhenToolsMustAsk) {
+    fs::create_directories(work_ / ".venv" / "bin");
+    std::ofstream(work_ / ".venv" / "pyvenv.cfg") << "home = /usr/bin\n";
+    std::ofstream(work_ / ".venv" / "bin" / "python", std::ios::binary) << "#!/bin/sh\necho project-python\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(reply(say("Nothing to do.")));
+    const std::string cmd = bin() + " -p hi -m mock-model --base-url " + mock.baseUrl() + " --native-tools always";
+    const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, work_.u8string());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    ASSERT_FALSE(mock.receivedBodies().empty());
+    EXPECT_EQ(mock.receivedBodies().front().find("project's own environment"), std::string::npos);
+}

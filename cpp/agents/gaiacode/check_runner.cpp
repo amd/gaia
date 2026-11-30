@@ -360,6 +360,22 @@ bool looksLikeTestCommand(const std::string& command) {
     return std::any_of(segments.begin(), segments.end(), runsTests);
 }
 
+fs::path projectPythonBin(const fs::path& dir) {
+    for (const char* name : {".venv", "venv"}) {
+        const fs::path env = dir / name;
+        if (!present(env / "pyvenv.cfg")) continue;
+#ifdef _WIN32
+        const std::vector<const char*> pythons = {"Scripts/python.exe", "bin/python", "bin/python3"};
+#else
+        const std::vector<const char*> pythons = {"bin/python", "bin/python3", "Scripts/python.exe"};
+#endif
+        for (const char* python : pythons) {
+            if (present(env / python)) return (env / python).parent_path();
+        }
+    }
+    return {};
+}
+
 std::string deadlineNote(const std::string& command, int timeoutMs) {
     std::string note = "The command was stopped at its deadline of " + std::to_string(timeoutMs / 1000) +
                        " s before it finished, so it says nothing about whether the tests pass. ";
@@ -444,6 +460,18 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
             }
             restore.armed = true;
         }
+        // Which Python a Python run used: a missing package is often the wrong interpreter.
+        std::string interpreter;
+        static const std::regex usesPython(R"((^|[\s;&|(/\\])(python[0-9.]*|py|pytest)(\.exe)?(\s|$))");
+        if (std::regex_search(r.command, usesPython)) {
+            const ProcessResult which =
+                shell.run(posix ? "command -v python || command -v python3" : "where python", 10000);
+            std::istringstream lines(which.stdout_output);
+            std::getline(lines, interpreter);
+            while (!interpreter.empty() && std::isspace(static_cast<unsigned char>(interpreter.back()))) {
+                interpreter.pop_back();
+            }
+        }
         constexpr size_t kCapture = 4 * 1024 * 1024;
         // Twice the limit: CRLF folding can halve a capped capture, which must still read as too long.
         const ProcessResult p = shell.run(r.command, timeout, 2 * kCapture + 2);
@@ -466,6 +494,7 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
                     {"test_run", r.testRun},
                     {"green", r.testRun && r.green()},
                     {"output", output.size() > kTail ? "…" + output.substr(output.size() - kTail) : output}};
+        if (!interpreter.empty()) out["python"] = interpreter;
         if (r.timedOut) {
             out["note"] = deadlineNote(r.command, timeout);
         } else if (!r.testRun) {

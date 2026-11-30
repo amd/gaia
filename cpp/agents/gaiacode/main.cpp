@@ -28,6 +28,7 @@
 #include <gaia/types.h>
 
 #include "../gaiacpp/bash_tools.h"
+#include "check_runner.h"
 #include "code_agent.h"
 
 #ifndef GAIACODE_VERSION
@@ -58,6 +59,7 @@ struct Cli {
     int maxSteps = 0;
     int ctxSize = 0;
     int maxTokens = 0;
+    int maxMinutes = 0;
 };
 
 const char* kUsage =
@@ -79,6 +81,7 @@ const char* kUsage =
     "  --output-format FMT          text (default) or json\n"
     "  --dangerously-skip-permissions  Run tools that would ask (shell, writes, run_checks)\n"
     "  --max-steps N                Step limit for the run\n"
+    "  --max-minutes N              Time limit for the run: commands are kept inside what is left\n"
     "  --ctx-size N                 Context window in tokens (default: 32768; 131072 for a hosted model)\n"
     "  --max-tokens N               Reply limit in tokens (default: sized from the window)\n"
     "  --repo OWNER/NAME            GitHub repository to work on (default: the upstream, else origin, remote)\n"
@@ -174,6 +177,8 @@ Cli parse(int argc, char** argv) {
                 usageError("--max-steps must be a whole number, got " + v);
             }
             if (cli.maxSteps < 1) usageError("--max-steps must be at least 1");
+        } else if (a == "--max-minutes") {
+            cli.maxMinutes = positiveInt(a, need(i, argc, argv, a));
         } else if (a == "--ctx-size") {
             cli.ctxSize = positiveInt(a, need(i, argc, argv, a));
         } else if (a == "--max-tokens") {
@@ -192,6 +197,30 @@ Cli parse(int argc, char** argv) {
                    "there is no default");
     }
     return cli;
+}
+
+void setProcessEnv(const std::string& name, const std::string& value) {
+#ifdef _WIN32
+    _putenv_s(name.c_str(), value.c_str());
+#else
+    setenv(name.c_str(), value.c_str(), 1);
+#endif
+}
+
+// Start the shell in the Python environment the project keeps, so `python` and `pytest` are the
+// ones that have its packages. Returns the environment's folder, or "" when none was taken.
+std::string enterProjectPython(const fs::path& project) {
+    if (!gaia::getEnvVar("VIRTUAL_ENV").empty()) return "";  // the user already chose one
+    const fs::path bin = gaia::code::projectPythonBin(project);
+    if (bin.empty()) return "";
+#ifdef _WIN32
+    const char* sep = ";";
+#else
+    const char* sep = ":";
+#endif
+    setProcessEnv("PATH", bin.u8string() + sep + gaia::getEnvVar("PATH"));
+    setProcessEnv("VIRTUAL_ENV", bin.parent_path().u8string());
+    return bin.parent_path().filename().u8string();
 }
 
 std::string readAll(std::istream& in) {
@@ -234,6 +263,10 @@ int run(const Cli& cli) {
         if (!fs::is_directory(d, ec)) usageError("--allow-dir " + d + " is not a folder");
         options.workspaceRoots.push_back(fs::absolute(d).u8string());
     }
+    // Only where the run may execute the project's programs anyway: the environment's folder
+    // goes first on PATH, ahead of the system's own commands.
+    if (cli.skipPermissions) options.pythonEnv = enterProjectPython(fs::current_path(ec));
+    options.maxMinutes = cli.maxMinutes;
     options.shell = gaia::BashTools::newSession(fs::current_path(ec).u8string());
     options.github = !cli.noGithub;
     options.repo = cli.repo;

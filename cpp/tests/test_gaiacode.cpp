@@ -714,3 +714,103 @@ TEST(GaiacodeChecks, AShellTestRunStoppedAtItsDeadlineGetsTheNoteToo) {
     EXPECT_TRUE(other.value("timed_out", false)) << other.dump();
     EXPECT_FALSE(other.contains("note")) << other.dump();
 }
+
+TEST(GaiacodeChecks, FindsThePythonEnvironmentAProjectKeeps) {
+    const fs::path dir = freshDir("gaiacode-python-env");
+    EXPECT_TRUE(projectPythonBin(dir).empty()) << "no environment, none found";
+    // A folder that is only named like one is not an environment.
+    fs::create_directories(dir / ".venv" / "bin");
+    writeFile(dir / ".venv" / "bin" / "python", "");
+    EXPECT_TRUE(projectPythonBin(dir).empty()) << "no pyvenv.cfg";
+    writeFile(dir / ".venv" / "pyvenv.cfg", "home = /usr/bin\n");
+    EXPECT_EQ(projectPythonBin(dir), dir / ".venv" / "bin");
+    fs::remove_all(dir);
+
+    const fs::path win = freshDir("gaiacode-python-env-win");
+    writeFile(win / "venv" / "pyvenv.cfg", "home = C:\\Python\n");
+    writeFile(win / "venv" / "Scripts" / "python.exe", "");
+    EXPECT_EQ(projectPythonBin(win), win / "venv" / "Scripts");
+    fs::remove_all(win);
+}
+
+// A missing package is often the wrong interpreter: a Python run says which one it used.
+TEST(GaiacodeChecks, APythonRunNamesItsInterpreter) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the stand-in python";
+    const fs::path dir = freshDir("gaiacode-run-checks-python");
+    writeFile(dir / "bin" / "python", "#!/bin/sh\necho '2 passed in 0.01s'\n");
+    fs::permissions(dir / "bin" / "python", fs::perms::owner_all, fs::perm_options::add);
+    auto session = std::make_shared<ShellSession>(dir.u8string());
+    session->run("export PATH=\"$PWD/bin:$PATH\"", 10000);
+    const ToolInfo tool = runChecksTool(session, nullptr);
+
+    const json out = tool.callback({{"command", "python -m pytest -q"}});
+    EXPECT_TRUE(out.value("green", false)) << out.dump();
+    const std::string python = out.value("python", "");
+    EXPECT_NE(python.find("/bin/python"), std::string::npos) << out.dump();
+    EXPECT_NE(python.find("gaiacode-run-checks-python"), std::string::npos) << "the one first on PATH: " << python;
+
+    fakePytest(dir);
+    EXPECT_FALSE(tool.callback({{"command", "go test ./..."}}).contains("python")) << "not a Python run";
+    fs::remove_all(dir);
+}
+
+TEST(GaiacodeTime, ACommandGetsNoMoreThanTheRunHasLeft) {
+    // Plenty left: the command keeps its own deadline.
+    EXPECT_EQ(CodeAgent::deadlineWithin(600000, 30 * 60000LL), 600000);
+    // Less left than asked: what is left, less a minute for the answer.
+    EXPECT_EQ(CodeAgent::deadlineWithin(900000, 5 * 60000LL), 240000);
+    // Too little to start anything.
+    EXPECT_EQ(CodeAgent::deadlineWithin(30000, 60000), 0);
+    EXPECT_EQ(CodeAgent::deadlineWithin(30000, -5000), 0);
+}
+
+namespace {
+std::unique_ptr<CodeAgent> timedAgent(const fs::path& dir, int minutes) {
+    AgentConfig cfg;
+    cfg.modelId = "mock-model";
+    cfg.baseUrl = "http://127.0.0.1:1/api/v1";
+    CodeAgent::Options o;
+    o.workspaceRoots = {dir.u8string()};
+    o.shell = BashTools::newSession(dir.u8string());
+    o.maxMinutes = minutes;
+    auto agent = std::make_unique<CodeAgent>(cfg, o);
+    agent->setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    return agent;
+}
+}  // namespace
+
+// The fix was written with time to spare, then lost to a test run allowed as long as the run itself.
+TEST(GaiacodeTime, ARunWithATimeLimitShortensACommandThatAsksForMore) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for sleep";
+    const fs::path dir = freshDir("gaiacode-time-limit");
+    // Two minutes in all, one kept for the answer: a command gets under a minute whatever it asks.
+    auto agent = timedAgent(dir, 2);
+    const json out = agent->toolRegistry().executeTool("bash_execute", {{"command", "echo hi"}, {"timeout_ms", 1800000}});
+    EXPECT_NE(out.value("stdout", "").find("hi"), std::string::npos) << out.dump();
+    const std::string note = out.value("note", "");
+    EXPECT_NE(note.find("deadline was shortened"), std::string::npos) << out.dump();
+    EXPECT_NE(note.find("of the run's 2 minutes are left"), std::string::npos) << note;
+    // A command that fits is left alone, and no limit means no note at all.
+    auto roomy = timedAgent(dir, 600);
+    EXPECT_FALSE(roomy->toolRegistry().executeTool("bash_execute", {{"command", "echo hi"}}).contains("note"));
+    auto unlimited = timedAgent(dir, 0);
+    EXPECT_FALSE(
+        unlimited->toolRegistry().executeTool("bash_execute", {{"command", "echo hi"}, {"timeout_ms", 1800000}})
+            .contains("note"));
+    fs::remove_all(dir);
+}
+
+TEST(GaiacodeTime, WithTheTimeUpACommandIsRefusedAndTheAnswerAskedFor) {
+    const fs::path dir = freshDir("gaiacode-time-up");
+    auto agent = timedAgent(dir, 1);  // the one minute is the answer's
+    for (const char* tool : {"bash_execute", "run_checks"}) {
+        const json out = agent->toolRegistry().executeTool(tool, {{"command", "echo hi"}});
+        EXPECT_EQ(out.value("status", ""), "error") << tool << ": " << out.dump();
+        EXPECT_NE(out.value("error", "").find("Give your final answer now"), std::string::npos) << out.dump();
+    }
+    // Reading and editing cost no time worth guarding.
+    writeFile(dir / "a.txt", "one\n");
+    const json read = agent->toolRegistry().executeTool("file_read", {{"path", (dir / "a.txt").u8string()}});
+    EXPECT_FALSE(read.contains("error")) << read.dump();
+    fs::remove_all(dir);
+}

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -40,7 +41,15 @@ public:
         std::set<std::string> githubWrites;
         /// Load SKILL.md skills (bundled beside the binary, and the user's).
         bool skills = true;
+        /// The project's Python environment the shell was started in, for the prompt; empty = none.
+        std::string pythonEnv;
+        /// Minutes the whole run may take; 0 = no limit. Commands are kept inside what is left.
+        int maxMinutes = 0;
     };
+
+    /// What a command asking for `askedMs` may have of a run with `leftMs` to go: its own
+    /// deadline, a shorter one, or 0 when too little is left to start a command.
+    static int deadlineWithin(int askedMs, long long leftMs);
 
     CodeAgent(const AgentConfig& config, Options options);
     ~CodeAgent() override;
@@ -94,6 +103,8 @@ private:
     std::shared_ptr<TurnRecorder> recorder_;
     mutable std::mutex eventsMu_;
     std::vector<TurnEvent> events_;
+    /// When the turn started (the agent, before its first turn), for maxMinutes.
+    std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };
 
 }  // namespace gaia::code
