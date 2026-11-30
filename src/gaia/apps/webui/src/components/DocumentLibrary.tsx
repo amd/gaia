@@ -721,7 +721,8 @@ export function DocumentLibrary() {
                 );
             }
             case 'failed': {
-                const hint = doc.error_kind ? PERMANENT_FAILURE_HINTS[doc.error_kind] : undefined;
+                const hintKey = doc.error_kind ? PERMANENT_FAILURE_HINTS[doc.error_kind] : undefined;
+                const hint = hintKey ? t(hintKey) : undefined;
                 const serverReason = serverFailureText(doc.error_kind, t);
                 const waiting = waitsForServerReturn(doc.error_kind);
                 const lastError = serverReason ?? doc.last_error;
