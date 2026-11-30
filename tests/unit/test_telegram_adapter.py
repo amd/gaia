@@ -474,7 +474,7 @@ async def test_document_ingest_failure_is_visible_in_session_input(
     )
     monkeypatch.setattr(
         "gaia.messaging.telegram.ingest_document_to_rag",
-        lambda path: {"success": False},
+        lambda path, session: False,
     )
     monkeypatch.setattr(
         "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
@@ -483,7 +483,7 @@ async def test_document_ingest_failure_is_visible_in_session_input(
     await adapter._handle_message(update, None)
 
     downloaded_file.download_to_drive.assert_awaited_once_with(
-        str(tmp_path / "gaia_telegram_document-1")
+        str(tmp_path / "gaia_telegram_document-1.pdf")
     )
     assert sent_inputs == ["Summarize this [file uploaded: notes.pdf - index failed]"]
 
@@ -568,7 +568,7 @@ async def test_document_ingest_success_is_included_in_session_input(
     )
     monkeypatch.setattr(
         "gaia.messaging.telegram.ingest_document_to_rag",
-        lambda path: {"success": True},
+        lambda path, session: True,
     )
     monkeypatch.setattr(
         "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
@@ -577,7 +577,7 @@ async def test_document_ingest_success_is_included_in_session_input(
     await adapter._handle_message(update, None)
 
     downloaded_file.download_to_drive.assert_awaited_once_with(
-        str(tmp_path / "gaia_telegram_document-2")
+        str(tmp_path / "gaia_telegram_document-2.pdf")
     )
     assert sent_inputs == ["Review this [file indexed: report.pdf]"]
 
@@ -717,3 +717,139 @@ async def test_a_turn_stopped_before_its_thread_ran_never_sends_later(monkeypatc
 
     assert sent == ["new question"]
     assert telegram_module._USER_SESSIONS[1] is session
+
+
+def _document_update(file_id, file_name, download):
+    downloaded_file = SimpleNamespace(file_id=file_id, download_to_drive=download)
+    document = SimpleNamespace(
+        file_name=file_name, get_file=AsyncMock(return_value=downloaded_file)
+    )
+    return SimpleNamespace(
+        effective_user=SimpleNamespace(id=12345),
+        message=SimpleNamespace(
+            text="",
+            photo=[],
+            document=document,
+            reply_text=AsyncMock(return_value=AsyncMock()),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_document_is_indexed_into_the_users_own_session(monkeypatch, tmp_path):
+    adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
+    download_path = tmp_path / "gaia_telegram_document-3.txt"
+
+    async def download(path):
+        download_path.write_text("quarterly numbers")
+
+    indexed = []
+
+    class StubSession:
+        rag_enabled = False
+
+        def enable_rag(self, documents, **rag_kwargs):
+            indexed.append((self, [open(d).read() for d in documents]))
+            return True
+
+        def send_stream(self, text):
+            return iter([SimpleNamespace(text="ok")])
+
+    session = StubSession()
+    monkeypatch.setattr(
+        "gaia.agents.registry.machine_embedding_model", lambda: "embedder"
+    )
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.tempfile.gettempdir", lambda: str(tmp_path)
+    )
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.get_or_create_session", lambda user_id: session
+    )
+
+    await adapter._handle_message(
+        _document_update("document-3", "q3.txt", download), None
+    )
+
+    assert indexed == [(session, ["quarterly numbers"])]
+    assert not download_path.exists(), "the temp download was left behind"
+
+
+@pytest.mark.asyncio
+async def test_document_index_error_is_reported_and_download_removed(
+    monkeypatch, tmp_path
+):
+    adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
+    download_path = tmp_path / "gaia_telegram_document-4.pdf"
+
+    async def download(path):
+        download_path.write_text("x")
+
+    sent_inputs = []
+
+    class StubSession:
+        def send_stream(self, text):
+            sent_inputs.append(text)
+            return iter([SimpleNamespace(text="ok")])
+
+    def boom(path, session):
+        raise ImportError("RAG dependencies not installed")
+
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.tempfile.gettempdir", lambda: str(tmp_path)
+    )
+    monkeypatch.setattr("gaia.messaging.telegram.ingest_document_to_rag", boom)
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
+    )
+
+    await adapter._handle_message(
+        _document_update("document-4", "bad.pdf", download), None
+    )
+
+    assert sent_inputs == ["[file uploaded: bad.pdf - index failed]"]
+    assert not download_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_indexing_an_upload_runs_off_the_event_loop(monkeypatch, tmp_path):
+    adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
+    index_threads = []
+
+    def record_thread(path, session):
+        index_threads.append(threading.get_ident())
+        return True
+
+    class StubSession:
+        def send_stream(self, text):
+            return iter([SimpleNamespace(text="ok")])
+
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.tempfile.gettempdir", lambda: str(tmp_path)
+    )
+    monkeypatch.setattr("gaia.messaging.telegram.ingest_document_to_rag", record_thread)
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
+    )
+
+    await adapter._handle_message(
+        _document_update("document-5", "big.pdf", AsyncMock()), None
+    )
+
+    # A slow index on the loop thread would stall every other chat.
+    assert index_threads and index_threads[0] != threading.get_ident()
+
+
+@pytest.mark.parametrize(
+    "file_name, suffix",
+    [
+        ("Report.PDF", ".pdf"),
+        ("notes.txt", ".txt"),
+        ("no_extension", ""),
+        ("../../evil.pdf", ".pdf"),
+        ("odd.p/df", ""),
+        ("weird.p df", ""),
+        (None, ""),
+    ],
+)
+def test_a_document_keeps_a_safe_extension_so_rag_can_read_its_type(file_name, suffix):
+    assert telegram_module._upload_suffix(file_name) == suffix
