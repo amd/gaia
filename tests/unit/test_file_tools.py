@@ -1339,6 +1339,31 @@ class TestHeaderlessCsv:
         assert info["csv_row_count"] == 2
         assert info["header_note"] == analyze["header_note"]
 
+    @pytest.mark.parametrize(
+        ("content", "columns", "row_count"),
+        [
+            ("count\r\n3\r\n5\r\n9\r\n", ["count"], 3),
+            ("name,count\r\na,3\r\n\r\nb,5\r\n", ["name", "count"], 2),
+            ('name,count\r\n"multi\r\nline",3\r\nb,5\r\n', ["name", "count"], 2),
+        ],
+    )
+    def test_crlf_csv_sniffer_failure_does_not_break_analysis(
+        self, tmp_path, content, columns, row_count
+    ):
+        path = tmp_path / "windows.csv"
+        path.write_bytes(content.encode("utf-8"))
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert analyze["columns"] == columns
+        assert analyze["row_count"] == row_count
+        assert "header_note" not in analyze
+        assert info["csv_columns"] == columns
+        assert info["csv_row_count"] == row_count
+        assert "header_note" not in info
+
     @pytest.mark.parametrize("text", ["a,b\nc,d\ne,f\n", "alpha,3\n"])
     def test_ambiguous_input_keeps_existing_header_behavior(self, text):
         rows, columns, header_note = _read_delimited_rows(text, ",")
