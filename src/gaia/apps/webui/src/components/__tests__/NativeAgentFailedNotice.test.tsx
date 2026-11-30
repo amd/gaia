@@ -55,8 +55,21 @@ describe('NativeAgentFailedNotice', () => {
         });
         render(<NativeAgentFailedNotice />);
         await userEvent.click(usePython());
-        expect(text(await screen.findByRole('alert'))).toContain('it isn’t installed on this PC, so gaiacpp stays your agent.');
+        expect(text(await screen.findByRole('alert'))).toContain('it isn’t installed on this PC, so Fast and light stays your agent.');
         expect(api.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('names Fast and light in Arabic too when Full-featured is not on this PC', async () => {
+        useChatStore.setState({ locale: 'ar' });
+        vi.mocked(api.getAgentPrograms).mockResolvedValue({
+            ...AGENT_PROGRAMS, current: 'gaiacpp',
+            programs: [{ ...AGENT_PROGRAMS.programs[0], installed: false }, AGENT_PROGRAMS.programs[1]],
+        });
+        render(<NativeAgentFailedNotice />);
+        await userEvent.click(screen.getByRole('button', { name: /كامل الميزات/ }));
+        const alert = text(await screen.findByRole('alert'));
+        expect(alert).toContain('لذا يبقى «سريع وخفيف» وكيلك.');
+        expect(alert).not.toContain('gaiacpp');
     });
 
     it('opens Settings on Agent & model', async () => {

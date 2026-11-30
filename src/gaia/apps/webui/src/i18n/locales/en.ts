@@ -219,7 +219,7 @@ export const enMessages = {
     'newChat.agent.cantDownload': "{name} can't be downloaded here: {reason}",
     'newChat.agent.checkFailed': "Couldn't check whether {name} can be downloaded: {error}",
     'newChat.agent.switchFailed': "Couldn't switch to Full-featured: {error}",
-    'newChat.agent.pythonMissing': 'it isn’t installed on this PC, so {name} stays your agent.',
+    'newChat.agent.pythonMissing': 'it isn’t installed on this PC, so Fast and light stays your agent.',
     'newChat.agent.kept': 'Your message is still in the box. Send it once the agent starts.',
     'newChat.agent.starting': 'Starting the agent…',
     'newChat.docs.forChat': 'Documents for this chat',

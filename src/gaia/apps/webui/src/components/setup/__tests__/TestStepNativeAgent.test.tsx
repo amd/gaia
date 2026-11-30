@@ -75,7 +75,7 @@ describe('Test step, when the chat failed on gaiacpp', () => {
         });
         const { onRetry } = show([passedModel, failedOnNative]);
         await userEvent.click(finish());
-        expect(await screen.findByText(/Couldn't switch to Full-featured: it isn’t installed on this PC, so gaiacpp stays your agent\./)).toBeInTheDocument();
+        expect(await screen.findByText(/Couldn't switch to Full-featured: it isn’t installed on this PC, so Fast and light stays your agent\./)).toBeInTheDocument();
         expect(api.updateSettings).not.toHaveBeenCalled();
         expect(onRetry).not.toHaveBeenCalled();
     });
