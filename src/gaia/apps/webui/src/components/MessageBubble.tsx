@@ -15,7 +15,7 @@ import remarkWindowsPaths from '../utils/remarkWindowsPaths';
 import { remarkSoftBreaks } from '../utils/remarkSoftBreaks';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
-import { AgentActivity } from './AgentActivity';
+import { AgentActivity, timelineShowsFinalGlyph } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
@@ -25,6 +25,8 @@ import { AnswerStats, type TurnEnding } from './AnswerStats';
 import { displayModelName, useInferencePlace, useModelNames } from '../stores/modelStore';
 import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
+import { eyesPhase, finalGlyph, replyMood, type EyesGlyph } from '../utils/gaiaEyes';
+import { LiveEyes, MoodEyes } from './StepGlyph';
 import type { Message, AgentStep, RenderCardData } from '../types';
 import { TurnChanges } from './TurnChanges';
 import { DocumentCards } from './artifact-pane/DocumentCards';
@@ -104,7 +106,7 @@ interface MessageBubbleProps {
  * "Reasoning — 38 words so far"), or "Thinking..." until the first one arrives.
  * One calm line in the UI font; the whole label shows at once.
  */
-function ThinkingIndicator({ active, label, awaitingUser = false }: { active: boolean; label?: string | null; awaitingUser?: boolean }) {
+function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain' }: { active: boolean; label?: string | null; awaitingUser?: boolean; glyph?: EyesGlyph }) {
     const t = useT();
     const text = awaitingUser ? t('activity.waiting') : (label ? localizeLiveStatus(t, label) : t('msg.thinking'));
     const elapsed = useElapsedSeconds(active, text);
@@ -113,16 +115,20 @@ function ThinkingIndicator({ active, label, awaitingUser = false }: { active: bo
     const modelWaitElapsed = useElapsedSeconds(waitingOnModel);
     const place = useInferencePlace();
 
-    if (!active) return null;
+    // Her mood often arrives with the answer's first words: the eyes stay to play it, then fold away.
+    if (!active) return <MoodEyes glyph={glyph} />;
 
     const showModelWaitHint = waitingOnModel && modelWaitElapsed >= MODEL_WAIT_HINT_S;
 
     return (
         <span className={`thinking-indicator${!awaitingUser ? ' is-live' : ''}`}>
-            <span className="thinking-indicator-text">{text}</span>
-            {!awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
-                <span className="thinking-indicator-elapsed"> · <bdi dir="ltr">{elapsed}s</bdi></span>
-            )}
+            <span className="step-glyph is-live" aria-hidden="true"><LiveEyes phase={eyesPhase(label, awaitingUser)} /></span>
+            <span>
+                <span className="thinking-indicator-text">{text}</span>
+                {!awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
+                    <span className="thinking-indicator-elapsed"> · <bdi dir="ltr">{elapsed}s</bdi></span>
+                )}
+            </span>
             {showModelWaitHint && (
                 <span className="thinking-indicator-hint" role="status">{place?.remote === false ? t('live.localModelWaitHint', { n: String(MODEL_WAIT_HINT_S) }) : t('live.modelWaitHint')}</span>
             )}
@@ -653,6 +659,18 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         },
         [message.content, userParts, isStreaming, cutOff, endedBy],
     );
+    // What GAIA's eyes settle on once the reply is done: a strong reaction's icon,
+    // a question mark when it ends on a question, otherwise the brain.
+    const settledMood = useMemo(
+        () => (message.role === 'assistant' && !isStreaming ? replyMood(cleanedContent) : null),
+        [message.role, isStreaming, cleanedContent],
+    );
+    const final = message.role === 'assistant' && !isError
+        ? finalGlyph(settledMood, isStreaming ? '' : cleanedContent)
+        : 'brain';
+    // Where this turn's mood and icon live: on its last thought, or on a line of their own.
+    // Decided once, so nothing appears or moves when the reply finishes.
+    const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
     const summaryFiles = message.turnSummary?.files;
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
@@ -806,9 +824,15 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             toolStatus={isStreaming ? toolStatus : null}
                             answer={isStreaming ? undefined : cleanedContent}
                             liveLine={isStreaming && (
-                                <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} />
+                                <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} glyph={final} />
                             )}
+                            // Only once the live line is gone: while it shows, it has the eyes.
+                            moodHost={finalOnTimeline && (isStreaming ? !agentStepsActive && !!cleanedContent : latest)}
+                            finalGlyph={final}
                         />
+                    )}
+                    {message.role === 'assistant' && !isStreaming && !finalOnTimeline && (
+                        <MoodEyes glyph={final} playMood={latest} />
                     )}
                     {isError && (
                         <div className="error-banner">
