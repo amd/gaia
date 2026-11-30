@@ -1151,8 +1151,8 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                 if r.status_code == 200:
                     base = f"http://localhost:{port}"
                     break
-            except Exception:
-                continue
+            except requests.RequestException as e:
+                logger.debug("No dev server on port %d: %s", port, e)
 
         if not base:
             base = backend_url

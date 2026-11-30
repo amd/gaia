@@ -48,7 +48,6 @@ class Context7Cache:
     # TTL values
     TTL_LIBRARY_ID = timedelta(days=7)
     TTL_DOCUMENTATION = timedelta(hours=24)
-    TTL_FAILED = timedelta(hours=1)
 
     def __init__(self, cache_dir: Optional[Path] = None):
         """Initialize Context7 cache.

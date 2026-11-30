@@ -425,9 +425,7 @@ class TestEntryPointDiscovery:
         )
 
     def _entry_points(self, entry_point):
-        return lambda group: (
-            [entry_point] if group == registry_module.AGENT_ENTRY_POINT_GROUP else []
-        )
+        return lambda group: ([entry_point] if group == "gaia.agents" else [])
 
     def test_discovers_agent_registration_entry_point(self, monkeypatch):
         registration = AgentRegistration(

@@ -94,7 +94,7 @@ class TestOpenSessionInBrowser:
             patch("requests.get") as mock_get,
             patch("requests.post") as mock_post,
         ):
-            mock_get.side_effect = Exception("not running")
+            mock_get.side_effect = requests.exceptions.ConnectionError("not running")
             mock_post.side_effect = [reply({"activated": True}), launch_reply]
 
             mcp = create_agent_ui_mcp("http://localhost:4200")

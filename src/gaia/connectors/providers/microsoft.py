@@ -85,7 +85,6 @@ _MSA_TENANT_ID = "9188040d-6c67-4c5b-b112-36a304b66dad"
 # for a personal vs a work mailbox (e.g. the email agent's skill sets, #2466).
 ACCOUNT_TYPE_PERSONAL = "personal"
 ACCOUNT_TYPE_WORK = "work"
-ACCOUNT_TYPES = (ACCOUNT_TYPE_PERSONAL, ACCOUNT_TYPE_WORK)
 
 # Display labels for known connector ids — used only in the not-configured
 # error's copy. Falls back to a title-cased id for anything unlisted (e.g. a
