@@ -115,7 +115,9 @@ jobs:
         shell: bash
         run: mkdir -p "${VCPKG_DEFAULT_BINARY_CACHE}"
 
+      # Release builds restore no cache: any job that writes main's cache could poison them.
       - name: Restore vcpkg binary cache
+        if: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
         uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/.vcpkg-cache
@@ -126,6 +128,7 @@ jobs:
             vcpkg-${{ matrix.os }}-${{ matrix.triplet }}-
 
       - name: Restore FetchContent cache
+        if: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
         uses: actions/cache@v6
         with:
           path: cpp/build/_deps
