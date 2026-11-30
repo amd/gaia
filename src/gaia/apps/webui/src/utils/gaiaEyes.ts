@@ -36,19 +36,24 @@ const GLYPH_FOR: Partial<Record<EyesMood, EyesGlyph>> = {
 
 const ENDS_ASKING = /[?؟]["'”’)\]*_\s]*$/;
 
-/**
- * True when a reply leaves the user something to answer: its last paragraph
- * asks a question, the one before ends on one (an aside may follow), or it
- * lists questions, one per line. Code, links and headings ask nothing.
- */
-export function asksUser(answer: string): boolean {
-    const text = answer
+/** A reply without its code, links and headings: the prose a reader reacts to. */
+function prose(answer: string): string {
+    return answer
         .replace(/```[\s\S]*?(```|$)/g, '')
         .replace(/`[^`\n]*`/g, '')
         .replace(/\bhttps?:\/\/\S+/g, '')
         .replace(/^\s{0,3}#{1,6}\s.*$/gm, '')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
+}
+
+/**
+ * True when a reply leaves the user something to answer: its last paragraph
+ * asks a question, the one before ends on one (an aside may follow), or it
+ * lists questions, one per line. Code, links and headings ask nothing.
+ */
+export function asksUser(answer: string): boolean {
+    const text = prose(answer);
     const paragraphs = text.split(/\n\s*\n/);
     if (/[?؟]/.test(paragraphs[paragraphs.length - 1] ?? '')) return true;
     if (paragraphs.length > 1 && ENDS_ASKING.test(paragraphs[paragraphs.length - 2].trim())) return true;
@@ -75,7 +80,7 @@ export function finalGlyph(mood: string | null | undefined, answer: string): Eye
     return icon ?? 'brain';
 }
 
-/** Every mood the eyes can draw. GAIA names one of these for her own reply (`MOODS` in agents/base/mood.py). */
+/** Every mood the eyes can draw. */
 export const EYES_MOODS = (Object.keys(EYES_VARIANTS) as EyesState[]).filter(
     (state): state is EyesMood => !NOT_MOODS.includes(state),
 );
@@ -168,3 +173,33 @@ export function messageMood(text: string): EyesMood | null {
 
 /** Every mood the word matching can reach, in rule order. */
 export const MATCHED_MOODS: readonly EyesMood[] = RULES.map(([mood]) => mood);
+
+/**
+ * How GAIA's eyes react to her own finished reply, first rule that fits; no
+ * match leaves them neutral. Each state lists plain phrases, so another language
+ * only adds its words. Phrases match in the reply's opening prose, never in code.
+ */
+const REPLY_PHRASES: ReadonlyArray<[EyesMood, readonly string[]]> = [
+    ['apologetic', ['sorry', 'apologies', 'i apologize', 'my mistake', 'آسف', 'آسفة', 'عذرا', 'عذرًا', 'أعتذر']],
+    ['worried', ['error', 'failed', 'went wrong', 'unable to', "i couldn't", 'i could not', "i can't", 'i cannot', 'خطأ', 'تعذر', 'فشل']],
+    ['happy', ['hello', 'hi', 'hey', 'welcome', 'thank you', 'thanks', 'glad', 'happy to help', 'مرحبا', 'مرحبًا', 'أهلا', 'شكرا', 'شكرًا']],
+];
+/** How much of a reply's prose counts as its opening, where an apology or a greeting sits. */
+const REPLY_OPENING_CHARS = 280;
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Whole phrases in any script: `\b` only knows ASCII letters.
+const REPLY_RULES: ReadonlyArray<[EyesMood, RegExp]> = REPLY_PHRASES.map(([mood, phrases]) => [
+    mood,
+    new RegExp(`(?<![\\p{L}\\p{N}_])(?:${phrases.map(escapeRegExp).join('|')})(?![\\p{L}\\p{N}_])`, 'iu'),
+]);
+
+/** GAIA's reaction to her finished reply: an apology or error, a greeting or thanks, a question back; else null. */
+export function replyMood(answer: string): EyesMood | null {
+    // A code block cut off by the slice reads as code to the end, so it is still skipped.
+    const opening = prose(answer.slice(0, 4 * REPLY_OPENING_CHARS)).slice(0, REPLY_OPENING_CHARS).replace(/’/g, "'");
+    for (const [mood, pattern] of REPLY_RULES) {
+        if (pattern.test(opening)) return mood;
+    }
+    return asksUser(answer) ? 'curious' : null;
+}

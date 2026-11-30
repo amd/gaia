@@ -181,7 +181,7 @@ describe('the eyes in the live status line', () => {
         useChatStore.setState({ messages: [], gaiaMood: null });
     });
 
-    it("play GAIA's own mood when she names one, over the reaction to the message", () => {
+    it("play GAIA's reaction to her reply over the reaction to the message", () => {
         const { container } = renderTurn('thank you so much, that fixed it');
         expect(eyes(container).dataset.eyes).toBe('relieved');
         act(() => { useChatStore.getState().setGaiaMood('proud'); });
@@ -197,14 +197,15 @@ describe('the eyes in the live status line', () => {
         expect(eyes(container).dataset.eyes).toBe('think');
     });
 
-    it('stay beside an answer that is already streaming, just long enough to play her mood', () => {
-        const { container } = renderTurn('my dog died this morning', { answer: 'I am so sorry.' });
-        expect(container.querySelector('.thinking-indicator')).toBeNull();
+    it('play her mood beside the finished answer, then settle on its icon', () => {
+        useChatStore.setState({ messages: [message({ content: 'my dog died this morning' })] });
         act(() => { useChatStore.getState().setGaiaMood('sad'); });
+        const { container } = render(
+            <MessageBubble message={message({ id: 2, role: 'assistant', content: 'I am so sorry.' })} latest />,
+        );
         expect(eyes(container).dataset.eyes).toBe('sad');
-        expect(container.querySelector('.thinking-indicator-text')).toBeNull();
         act(() => { vi.advanceTimersByTime(LONGEST_MOOD_MS + 100); });
-        // A strong reaction leaves its icon: the eyes become a tear that stays, and says why.
+        // An apology leaves its icon: the eyes become a tear that stays, and says why.
         const icon = container.querySelector('.final-glyph')!;
         expect(icon.getAttribute('data-glyph')).toBe('tear');
         expect(icon.getAttribute('aria-label')).toBe('GAIA is sad');
@@ -230,7 +231,7 @@ describe('the eyes in the live status line', () => {
         // The reply is over: the finished message takes the place of the streaming one.
         useChatStore.getState().clearAgentSteps();
         const { container } = render(
-            <MessageBubble message={message({ id: 2, role: 'assistant', content: 'I am so sorry.' })} latest />,
+            <MessageBubble message={message({ id: 2, role: 'assistant', content: 'That is hard news.' })} latest />,
         );
         expect(eyes(container).dataset.eyes).toBe('sad');
         expect(shown(container)).toBe(at(variant(container), (500 * EYES_ANIMATIONS[variant(container)].fps) / 1000));
@@ -268,9 +269,17 @@ describe('the eyes in the live status line', () => {
     it('show no eyes beside an older answer', () => {
         act(() => { useChatStore.getState().setGaiaMood('sad'); });
         const { container } = render(
-            <MessageBubble message={message({ id: 2, role: 'assistant', content: 'I am so sorry.' })} />,
+            <MessageBubble message={message({ id: 2, role: 'assistant', content: 'Here is the summary.' })} />,
         );
         expect(container.querySelector('.gaia-eyes')).toBeNull();
+    });
+
+    it('keep the icon an older answer settled on, from its own text, without playing eyes', () => {
+        const { container } = render(
+            <MessageBubble message={message({ id: 2, role: 'assistant', content: 'Sorry, I could not open that file.' })} />,
+        );
+        expect(container.querySelector('.final-glyph')!.getAttribute('data-glyph')).toBe('tear');
+        expect(container.querySelector('.step-glyph.is-live')).toBeNull();
     });
 
     it("react to the next message once GAIA's last mood has played out", () => {
@@ -314,7 +323,7 @@ describe('the eyes in the live status line', () => {
         useChatStore.setState({ messages: [message({ content: 'my dog died this morning' })] });
         act(() => { useChatStore.getState().setGaiaMood('sad'); });
         const { container } = render(
-            <MessageBubble message={message({ id: 2, role: 'assistant', content: 'I am so sorry.', mood: 'sad' })} agentSteps={[call]} latest />,
+            <MessageBubble message={message({ id: 2, role: 'assistant', content: 'I am so sorry.' })} agentSteps={[call]} latest />,
         );
         expect(visiblePairs(container)).toBe(1);
         expect(container.querySelector('.gaia-eyes[data-offstage]')).toBeNull();

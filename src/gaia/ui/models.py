@@ -849,8 +849,6 @@ class MessageResponse(BaseModel):
     agent_program: Optional[str] = None
     # The named cause of a failed turn (``model_server_down``), when one was named.
     failure: Optional[str] = None
-    # The reaction GAIA named for this reply, which picks its final icon.
-    mood: Optional[str] = None
 
 
 class MessageListResponse(BaseModel):

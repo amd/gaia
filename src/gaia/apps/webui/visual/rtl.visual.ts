@@ -2036,38 +2036,6 @@ for (const locale of ['ar', 'en']) {
 }
 
 for (const locale of ['en', 'ar']) {
-    test(`GAIA's own mood plays on her eyes beside the answer she is writing (${locale})`, async ({ page }) => {
-        await page.addInitScript(() => {
-            const real = window.fetch;
-            window.fetch = (input, init) => {
-                if (!String(input).includes('/chat/send')) return real(input, init);
-                const events = [{ type: 'mood', mood: 'sad' }, { type: 'chunk', content: 'I am so sorry to hear that.' }];
-                // Left open: the answer is still being written.
-                const body = new ReadableStream({
-                    start(controller) {
-                        for (const event of events) controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
-                    },
-                });
-                return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
-            };
-        });
-        await open(page, `#${ANSWER_SESSION}`, locale);
-        const box = page.getByRole('textbox').first();
-        await box.fill('Summarize the minutes');
-        await box.press('Enter');
-        const line = page.locator('.thinking-indicator').last();
-        const eyes = line.locator('.gaia-eyes');
-        await expect(eyes).toHaveAttribute('data-eyes', 'sad');
-        await expect(line.locator('.thinking-indicator-text')).toHaveCount(0);
-        await expect(page.getByText('I am so sorry to hear that.')).toBeVisible();
-        const eyesBox = (await eyes.boundingBox())!;
-        expect([eyesBox.width, eyesBox.height]).toEqual([16, 16]);
-        await shot(page, `gaia-mood-${locale}`);
-        expect(await audit(page)).toEqual([]);
-    });
-}
-
-for (const locale of ['en', 'ar']) {
     test(`GAIA's eyes take each running step's icon spot, then become its blue icon (${locale})`, async ({ page }, testInfo) => {
         const theme = testInfo.project.name === 'dark' ? 'dark' : 'light';
         await page.addInitScript(() => {
@@ -2137,31 +2105,30 @@ for (const locale of ['en', 'ar']) {
 
 for (const locale of ['en', 'ar']) {
     for (const [mood, reply, glyph] of [
-        ['love', 'Right back at you. Talking with you is the best part of my day.', 'heart'],
+        ['apologetic', 'Sorry, I could not find the minutes for that day.', 'tear'],
         ['happy', 'Happy to help!\n\nWhere are you leaving from?', 'question'],
-        ['relieved', 'Phew, all good. The backup finished.', 'check'],
+        ['happy', 'Hello! The backup finished.', 'sun'],
     ] as const) {
         test(`GAIA's eyes settle on the ${glyph} once she answers (${locale})`, async ({ page }, testInfo) => {
             const theme = testInfo.project.name === 'dark' ? 'dark' : 'light';
-            await page.addInitScript(({ mood, reply }) => {
+            await page.addInitScript((reply) => {
                 const real = window.fetch;
                 window.fetch = (input, init) => {
                     if (!String(input).includes('/chat/send')) return real(input, init);
                     const events = [
-                        { type: 'mood', mood },
                         { type: 'chunk', content: reply },
                         { type: 'done', message_id: 77, content: reply },
                     ];
                     const body = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('');
                     return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
                 };
-            }, { mood, reply });
+            }, reply);
             await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
             const saved = {
                 messages: [
                     ...MESSAGES.messages,
                     { id: 76, session_id: ANSWER_SESSION, role: 'user', content: 'Hello', created_at: NOW.toISOString(), rag_sources: null },
-                    { id: 77, session_id: ANSWER_SESSION, role: 'assistant', content: reply, mood, created_at: NOW.toISOString(), rag_sources: null },
+                    { id: 77, session_id: ANSWER_SESSION, role: 'assistant', content: reply, created_at: NOW.toISOString(), rag_sources: null },
                 ],
                 total: MESSAGES.messages.length + 2,
             };
@@ -2169,7 +2136,7 @@ for (const locale of ['en', 'ar']) {
             const box = page.getByRole('textbox').first();
             await box.fill('Hello');
             await box.press('Enter');
-            // GAIA starts her mood while the reply streams; wait for the reply to finish.
+            // GAIA reacts to her reply once it has finished streaming.
             await expect(page.locator(`.gaia-eyes[data-eyes="${mood}"]`)).toHaveCount(1);
             await expect(page.locator('.composer-send.is-stop')).toHaveCount(0);
             // The streamed bubble hands over to the saved reply; one copy stays.
@@ -2183,9 +2150,9 @@ for (const locale of ['en', 'ar']) {
             const b = (await icon.boundingBox())!;
             expect([b.width, b.height]).toEqual([16, 16]);
             await expect(page.locator('.gaia-eyes:not([data-eyes="brain"])')).toHaveCount(1);
-            // In Arabic the question mark flips into the Arabic one; a check mark never flips.
+            // Mirrored in Arabic, so the question mark becomes the Arabic one.
             const flip = await page.locator(`.gaia-eyes[data-eyes="${glyph}"]`).evaluate((el) => getComputedStyle(el).scale);
-            expect(flip).toBe(locale === 'ar' && glyph !== 'check' ? '-1 1' : 'none');
+            expect(flip).toBe(locale === 'ar' ? '-1 1' : 'none');
             await shot(page, `final-glyph-${glyph}-${theme}-${locale}`);
             expect(await audit(page)).toEqual([]);
         });

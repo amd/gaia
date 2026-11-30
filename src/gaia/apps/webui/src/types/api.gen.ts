@@ -1033,7 +1033,6 @@ export interface MessageResponse {
   failure?: string | null;
   id: number;
   library_notices?: string[] | null;
-  mood?: string | null;
   page_elements?: PageElement[] | null;
   rag_sources?: SourceInfo[] | null;
   role: string;

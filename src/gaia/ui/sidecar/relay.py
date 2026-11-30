@@ -546,10 +546,6 @@ def _dispatch_one(
             }
         )
 
-    elif etype == "mood":
-        # Contract 2.33: the mood the model opened its reply with.
-        handler._emit({"type": "mood", "mood": str(event.get("mood") or "")})
-
     elif etype == "context_usage":
         # A live measurement from a sidecar on contract 2.28, streamed before
         # the answer so the composer fills during a long turn. Its shape is the
@@ -775,7 +771,6 @@ def relay_query(
     surface: Optional[str] = None,
     turns: Optional[List[List[Dict[str, Any]]]] = None,
     reasoning: bool = False,
-    mood: bool = False,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
 
@@ -908,9 +903,6 @@ def relay_query(
         body["context"] = []
     if reasoning:
         body["reasoning"] = True
-    if mood:
-        # Only to a contract that takes it (profiles.mood_supported).
-        body["mood"] = True
 
     syncs_mode = full_access is not None and bool(session_id)
     enable_after_start = False

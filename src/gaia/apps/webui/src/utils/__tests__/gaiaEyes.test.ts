@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest';
-import { EYES_GLYPHS, asksUser, eyesPhase, finalGlyph, messageMood } from '../gaiaEyes';
+import { EYES_GLYPHS, EYES_MOODS, asksUser, eyesPhase, finalGlyph, messageMood, replyMood } from '../gaiaEyes';
 
 describe('eyesPhase', () => {
     it('waits on the user before anything else', () => {
@@ -158,5 +158,72 @@ describe('finalGlyph', () => {
     it('draws every icon it can settle on', () => {
         expect(EYES_GLYPHS).toContain('brain');
         expect(new Set(EYES_GLYPHS).size).toBe(EYES_GLYPHS.length);
+    });
+});
+
+describe('replyMood', () => {
+    it.each([
+        // Apologies and errors: concerned.
+        ["Sorry, I couldn't find that file.", 'apologetic'],
+        ['MY APOLOGIES — that was the wrong folder.', 'apologetic'],
+        ['I’m sorry to hear that.', 'apologetic'],
+        ['The download failed: the server refused the connection.', 'worried'],
+        ['I could not reach Lemonade Server.', 'worried'],
+        ['Something went wrong while reading the PDF.', 'worried'],
+        // Greetings and thanks: happy.
+        ['Hello! What would you like to work on?', 'happy'],
+        ['Hi there.', 'happy'],
+        ["You're welcome!", 'happy'],
+        ['Thanks for the details, here is the plan.', 'happy'],
+        // A question back to the user: curious.
+        ['Which folder should I search?', 'curious'],
+        ['I found two files named notes.txt.\n\nWhich one do you mean?', 'curious'],
+        // Nothing to react to: neutral.
+        ['Here is the summary of the report.', null],
+        ['', null],
+    ])('%j -> %s', (reply, mood) => {
+        expect(replyMood(reply)).toBe(mood);
+    });
+
+    it('only names states the eyes can draw', () => {
+        for (const reply of ['Sorry.', 'Error.', 'Hello.', 'Why?']) {
+            expect(EYES_MOODS).toContain(replyMood(reply));
+        }
+    });
+
+    it('matches whole words only', () => {
+        expect(replyMood('This is a highly detailed answer.')).toBeNull();
+        expect(replyMood('The terror of the deep is a great film.')).toBeNull();
+        expect(replyMood('Theyre in the errors.log file.')).toBeNull();
+    });
+
+    it('ignores code blocks and inline code', () => {
+        expect(replyMood('```python\nraise RuntimeError("sorry, failed")\n```\nThat is the function.')).toBeNull();
+        expect(replyMood('Run `say hello` to test it.')).toBeNull();
+        expect(replyMood('```js\nconsole.log("hi?")\n```')).toBeNull();
+    });
+
+    it('reads an apology or greeting only in the opening of a very long reply', () => {
+        const body = 'The report covers revenue, costs and hiring for each quarter. '.repeat(5000);
+        expect(replyMood(body + 'Sorry, that is all.')).toBeNull();
+        expect(replyMood('Sorry, this is long. ' + body)).toBe('apologetic');
+        expect(replyMood(body + '\n\nShall I continue?')).toBe('curious');
+    });
+
+    it('reads Arabic replies', () => {
+        expect(replyMood('عذرًا، لم أجد الملف.')).toBe('apologetic');
+        expect(replyMood('حدث خطأ أثناء قراءة الملف.')).toBe('worried');
+        expect(replyMood('مرحبا! كيف يمكنني مساعدتك اليوم.')).toBe('happy');
+        expect(replyMood('أي مجلد تقصد؟')).toBe('curious');
+        expect(replyMood('هذا ملخص التقرير.')).toBeNull();
+    });
+
+    it('settles on the icon its reaction maps to', () => {
+        const settle = (reply: string) => finalGlyph(replyMood(reply), reply);
+        expect(settle('Sorry, I deleted the wrong file.')).toBe('tear');
+        expect(settle('The build failed again.')).toBe('cloud');
+        expect(settle('Happy to help!')).toBe('sun');
+        expect(settle('Hello! Where are you flying from?')).toBe('question');
+        expect(settle('Here is the summary.')).toBe('brain');
     });
 });

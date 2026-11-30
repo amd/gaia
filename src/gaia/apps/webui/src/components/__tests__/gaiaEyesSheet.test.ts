@@ -102,14 +102,6 @@ describe("GAIA's eye sprite sheet", () => {
         expect([...new Set(MATCHED_MOODS)].sort()).toEqual([...EYES_MOODS].sort());
     });
 
-    it('draws exactly the moods the agent lets GAIA name for her own reply', () => {
-        const source = readFileSync(new URL('../../../../../agents/base/mood.py', import.meta.url), 'utf8');
-        const list = /^MOODS: Tuple\[str, \.\.\.\] = \(([^)]*)\)/m.exec(source);
-        expect(list, 'MOODS in src/gaia/agents/base/mood.py').not.toBeNull();
-        const named = [...list![1].matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
-        expect(named.sort()).toEqual([...EYES_MOODS].sort());
-    });
-
     it('accepts only a mood it can draw', () => {
         expect(asEyesMood('proud')).toBe('proud');
         expect(asEyesMood('think')).toBeNull();

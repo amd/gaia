@@ -249,10 +249,10 @@ interface ChatState {
     /** Counts skill_use events, so the session panel's Skills section re-reads mid-reply. */
     skillUses: number;
     clearAgentSteps: () => void;
-    /** The latest mood GAIA named for a reply, and when it arrived. It outlives the reply so a short one can't cut it off; the eyes play it only while fresh. */
+    /** GAIA's reaction to her latest finished reply, and when it was set. It outlives the reply so a short one can't cut it off; the eyes play it only while fresh. */
     gaiaMood: { mood: EyesMood; at: number } | null;
-    /** Note a mood event; a word the eyes can't draw is ignored. */
-    setGaiaMood: (word: string | undefined) => void;
+    /** Note the reaction to a finished reply; null or a word the eyes can't draw is ignored. */
+    setGaiaMood: (word: string | null | undefined) => void;
     /** What the model is doing right now, from the latest phase status event; null before one arrives. */
     liveStatus: string | null;
     /** The backend's phase for `liveStatus` (`loading_model`, `reasoning`, `tool`…); null when it sent none. */

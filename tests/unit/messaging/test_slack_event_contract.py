@@ -177,8 +177,7 @@ def test_a_real_question_is_shown_and_the_turn_ends(slack):
 
 #: Canonical types the adapter deliberately does not render.
 #: ``draft`` is a tool call's text as it streams, for the Agent UI's live preview.
-#: ``mood`` goes only to an Agent UI caller, which has eyes to play it on.
-IGNORED = frozenset({"draft", "mood"})
+IGNORED = frozenset({"draft"})
 
 
 def test_every_canonical_type_the_translator_emits_is_handled():

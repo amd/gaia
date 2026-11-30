@@ -25,7 +25,7 @@ import { AnswerStats, type TurnEnding } from './AnswerStats';
 import { displayModelName, useInferencePlace, useModelNames } from '../stores/modelStore';
 import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
-import { eyesPhase, finalGlyph, type EyesGlyph } from '../utils/gaiaEyes';
+import { eyesPhase, finalGlyph, replyMood, type EyesGlyph } from '../utils/gaiaEyes';
 import { LiveEyes, MoodEyes } from './StepGlyph';
 import type { Message, AgentStep, RenderCardData } from '../types';
 import { TurnChanges } from './TurnChanges';
@@ -658,11 +658,14 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         },
         [message.content, userParts, isStreaming, cutOff, endedBy],
     );
-    // What GAIA's eyes settle on: a strong reaction's icon, or, once the reply is
-    // done and ends on a question, a question mark; otherwise the brain.
-    const liveMood = useChatStore((s) => (isStreaming ? s.gaiaMood?.mood : undefined));
+    // What GAIA's eyes settle on once the reply is done: a strong reaction's icon,
+    // a question mark when it ends on a question, otherwise the brain.
+    const settledMood = useMemo(
+        () => (message.role === 'assistant' && !isStreaming ? replyMood(cleanedContent) : null),
+        [message.role, isStreaming, cleanedContent],
+    );
     const final = message.role === 'assistant' && !isError
-        ? finalGlyph(isStreaming ? liveMood : message.mood, isStreaming ? '' : cleanedContent)
+        ? finalGlyph(settledMood, isStreaming ? '' : cleanedContent)
         : 'brain';
     // Where this turn's mood and icon live: on its last thought, or on a line of their own.
     // Decided once, so nothing appears or moves when the reply finishes.
