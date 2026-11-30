@@ -713,7 +713,7 @@ bool wildcardStaysInside(const fs::path& folder, const std::string& word, const 
 
 // For a command that follows links as it walks (grep -R, find -L): false when the tree holds a
 // link that leads out, or is too large to tell.
-bool treeStaysInside(const fs::path& root, const Inside& inside) {
+bool treeStaysInside(const fs::path& root, const Inside& inside, bool printsContents = false) {
     std::error_code ec;
     size_t seen = 0;
     for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
@@ -723,7 +723,8 @@ bool treeStaysInside(const fs::path& root, const Inside& inside) {
         const std::string real = normalized(it->path());
         if (!inside(real)) return false;
         // A link with a plain name that leads to a key file is read as that file.
-        if (isLinkPath(it->path().u8string()) && isCredentialFileName(fs::u8path(real).filename().u8string())) {
+        if (printsContents && isLinkPath(it->path().u8string()) &&
+            isCredentialFileName(fs::u8path(real).filename().u8string())) {
             return false;
         }
     }
@@ -767,10 +768,14 @@ WildcardRead wildcardRead(const fs::path& folder, const std::string& word) {
 }
 
 // For a search that prints matches without their file names, which is what hides a key file's lines.
-bool treeHoldsCredentialFile(const fs::path& root) {
+bool treeHoldsCredentialFile(const fs::path& root, bool throughLinks) {
     std::error_code ec;
     size_t seen = 0;
-    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+    // A search that follows folder links reads what is behind them; the count below ends a loop of links.
+    const fs::directory_options how =
+        throughLinks ? fs::directory_options::skip_permission_denied | fs::directory_options::follow_directory_symlink
+                     : fs::directory_options::skip_permission_denied;
+    for (fs::recursive_directory_iterator it(root, how, ec), end;
          !ec && it != end; it.increment(ec)) {
         if (++seen > 20000) return true;
         const std::string name = it->path().filename().u8string();
@@ -819,7 +824,9 @@ bool dropsFileNames(const std::vector<std::string>& words) {
                 abbreviates(w, "--files-without-match") || abbreviates(w, "--quiet") || abbreviates(w, "--silent")) {
                 return false;
             }
-            drops = drops || abbreviates(w, "--no-filename") || abbreviates(w, "--null-data");
+            // --null alone is -Z, which keeps each file's name.
+            drops = drops || abbreviates(w, "--no-filename") ||
+                    (abbreviates(w, "--null-data") && w.substr(0, w.find('=')) != "--null");
             continue;
         }
         // Letters after one that takes a value (-e, -f, -m, -A, -X...) are that value, not more options.
@@ -929,11 +936,14 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                     std::error_code ec;
                     if (!fs::is_directory(dir, ec)) continue;
                     named = true;
-                    if (!treeStaysInside(dir, inside)) return false;
+                    if (!treeStaysInside(dir, inside, printsFileContents(words[0]))) return false;
                 }
             }
             for (const auto& folder : folders) {
-                if (!named && !(folder.inside && treeStaysInside(fs::u8path(folder.path), inside))) return false;
+                if (!named && !(folder.inside && treeStaysInside(fs::u8path(folder.path), inside,
+                                                                 printsFileContents(words[0])))) {
+                    return false;
+                }
             }
         }
         for (size_t i = 1; i < words.size(); ++i) {
@@ -1012,11 +1022,11 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                     std::error_code ec;
                     if (!fs::is_directory(dir, ec)) continue;
                     named = true;
-                    if (treeHoldsCredentialFile(dir)) return false;
+                    if (treeHoldsCredentialFile(dir, followsLinks(words))) return false;
                 }
             }
             for (const auto& folder : folders) {
-                if (!named && treeHoldsCredentialFile(fs::u8path(folder.path))) return false;
+                if (!named && treeHoldsCredentialFile(fs::u8path(folder.path), followsLinks(words))) return false;
             }
         }
         // From an attached file's folder, a lister or recursive search reads every other upload there,

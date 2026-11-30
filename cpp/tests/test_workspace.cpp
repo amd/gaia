@@ -218,7 +218,8 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
     }
     // grep names the file on each line when it reads several, and a key file's lines are hidden;
     // a count or a list of file names shows no line at all.
-    for (const char* ok : {"grep KEY *", "grep -rhc KEY .", "grep -rlh KEY .", "grep -rh --count KEY ."}) {
+    for (const char* ok : {"grep KEY *", "grep -rhc KEY .", "grep -rlh KEY .", "grep -rh --count KEY .",
+                           "grep --null -r KEY ."}) {
         EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
     }
 #ifndef _WIN32
@@ -238,7 +239,20 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
     ASSERT_FALSE(ec) << ec.message();
     EXPECT_FALSE(staysInside(ws, "grep -R KEY docs", cwd));
     EXPECT_TRUE(staysInside(ws, "grep -rn KEY docs", cwd)) << "-r reads no link";
+    for (const char* ok : {"find -L docs -name x", "du -L docs", "ls -RL docs"}) {
+        EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok << " (prints no contents)";
+    }
     fs::remove_all(work / "docs");
+    // A folder link inside the workspace, followed by a search that prints lines without their file.
+    fs::create_directories(work / "lnk2");
+    fs::create_directory_symlink(work / "conf", work / "lnk2" / "cfg", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    for (const char* asks : {"grep -Rh KEY lnk2", "grep --dereference-recursive -h KEY lnk2"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    EXPECT_TRUE(staysInside(ws, "grep -rh KEY lnk2", cwd)) << "-r does not go through the link";
+    fs::remove(work / "lnk2" / "cfg");
+    fs::remove_all(work / "lnk2");
     // A file of patterns written against its option letter is a file the command reads.
     { std::ofstream(d.other / "words.txt") << "k\n"; }
     fs::create_symlink(d.other / "words.txt", work / "lnk", ec);

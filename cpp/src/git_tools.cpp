@@ -37,12 +37,16 @@ std::string runGit(const std::string& command, std::string& failure) {
     // These tools run without asking, and a repo's own config can name a program for git to start:
     // a file-system monitor, an external diff, a textconv filter.
     // Nor may a folder that only looks like a git directory (HEAD, config, objects) supply that config.
-    static const std::string kGuards = " -c core.fsmonitor=false -c safe.bareRepository=explicit ";
+    // A signature check starts the program the config names for it.
+    static const std::string kGuards =
+        " -c core.fsmonitor=false -c safe.bareRepository=explicit -c log.showSignature=false ";
     std::string guarded = git + kGuards + command + close;
     for (const char* sub : {"diff", "show", "log"}) {
         const size_t n = std::strlen(sub);
         if (command.compare(0, n, sub) == 0 && (command.size() == n || command[n] == ' ')) {
-            guarded = git + kGuards + sub + " --no-ext-diff --no-textconv" +
+            // Plain text with git's own a/ and b/ in front of each name, whatever the config says:
+            // the part of a patch for a key file is found by its header.
+            guarded = git + kGuards + sub + " --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/" +
                       command.substr(n) + close;
         }
     }
@@ -89,10 +93,15 @@ std::string hideCredentialFileHunks(const std::string& patch) {
     for (std::string line; std::getline(lines, line);) {
         if (line.rfind("diff --git ", 0) == 0 || line.rfind("diff --cc ", 0) == 0 ||
             line.rfind("diff --combined ", 0) == 0) {
-            // "diff --git a/dir/name b/dir/name": the file is the last name on the line.
-            std::string name = line.substr(line.find_last_of("/ ") + 1);
-            while (!name.empty() && (name.back() == '\r' || name.back() == '"')) name.pop_back();
-            hidden = gaia::isCredentialFileName(name);
+            // "diff --git a/dir/old b/dir/new": either name may be the key file, when it was renamed.
+            std::string name;
+            std::istringstream words(line);
+            for (std::string word; std::getline(words, word, ' ');) {
+                while (!word.empty() && (word.back() == '\r' || word.back() == '"')) word.pop_back();
+                const std::string last = word.substr(word.find_last_of('/') + 1);
+                if (gaia::isCredentialFileName(last)) name = last;
+            }
+            hidden = !name.empty();
             out += line + "\n";
             if (hidden) out += "[not shown: '" + name + "' holds credentials, keys or secrets]\n";
             continue;
@@ -347,6 +356,16 @@ json GitTools::doGitShow(const json& args) {
 
     if (!isSafeShellArg(ref) || ref[0] == '-') {
         return json{{"error", "Invalid ref argument: contains unsafe characters."}};
+    }
+    // A file's contents stored under a bare id or a tag have no name to judge them by.
+    if (ref.find(':') == std::string::npos) {
+        // rev-list names the commit a ref leads to, and prints nothing for a file's contents.
+        std::string notACommit;
+        const std::string commit = runGit("rev-list -n 1 " + ref + " --", notACommit);
+        if (!notACommit.empty() || commit.find_first_not_of(" \r\n") == std::string::npos) {
+            return json{{"error", "'" + ref + "' does not name a commit. Show a commit, branch or tag, or one "
+                                  "file of a commit as <commit>:<path>."}};
+        }
     }
     // HEAD:.env would hand over a committed file that file_read refuses to open.
     const size_t colon = ref.find(':');

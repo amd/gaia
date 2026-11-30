@@ -33,8 +33,8 @@ GAIA_API std::string resolveWriteTarget(const std::string& path);
 /// interpreter: `bin`, or on Windows `Scripts` (any case).
 GAIA_API bool isVenvScriptsFolder(const std::string& name);
 
-/// True when the name `path` (UTF-8) is itself a link: a symbolic link, or on Windows a junction
-/// or any other reparse point. Asked of the system, so every compiler's build answers the same.
+/// True when the name `path` (UTF-8) is itself a link: a symbolic link, or on Windows a junction.
+/// Asked of the system, so every compiler's build answers the same.
 GAIA_API bool isLinkPath(const std::string& path);
 
 /// Where the existing `path` (UTF-8) really is, with every link and junction followed, as the
