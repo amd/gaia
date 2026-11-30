@@ -81,18 +81,13 @@ logger = get_logger(__name__)
 
 
 def _read_delimited_rows(content: str, delimiter: str) -> tuple:
-    """Read CSV/TSV rows, retaining the first row when it looks like data.
-
-    Sniffer is heuristic, so only treat a file as headerless when its first
-    row already contains a numeric value in a column that remains numeric in
-    the next row. Ambiguous text-only files keep their existing header behavior.
-    """
+    """Assume a header, but flag files whose first row may instead be data."""
     lines = content.splitlines()
     first_rows = list(itertools.islice(csv.reader(lines, delimiter=delimiter), 2))
     if not first_rows:
-        return [], [], True
+        return [], [], None
 
-    header_detected = True
+    header_note = None
     if len(first_rows) > 1:
         try:
             sniffer_says_header = csv.Sniffer().has_header(content[:4096])
@@ -110,22 +105,17 @@ def _read_delimited_rows(content: str, delimiter: str) -> tuple:
             numeric(first) and i < len(first_rows[1]) and numeric(first_rows[1][i])
             for i, first in enumerate(first_rows[0])
         )
-        header_detected = sniffer_says_header or not repeated_numeric_column
+        if not sniffer_says_header and repeated_numeric_column:
+            header_note = (
+                "The first row may be data rather than column names. "
+                "This analysis assumes a header, so row counts and totals "
+                "exclude that row. Inspect the file before using these numbers. "
+                f"First row: {first_rows[0]!r}."
+            )
 
-    columns = (
-        first_rows[0]
-        if header_detected
-        else [str(i) for i in range(1, len(first_rows[0]) + 1)]
-    )
-    rows = [
-        dict(row)
-        for row in csv.DictReader(
-            lines,
-            delimiter=delimiter,
-            fieldnames=None if header_detected else columns,
-        )
-    ]
-    return rows, columns, header_detected
+    reader = csv.DictReader(lines, delimiter=delimiter)
+    rows = [dict(row) for row in reader]
+    return rows, reader.fieldnames or [], header_note
 
 
 def _canonical_tool_already_registered(tool_name: str, module_name: str) -> bool:
@@ -1947,10 +1937,10 @@ class FileSearchToolsMixin:
                     except csv.Error:
                         pass  # Use default delimiter
 
-                    rows, columns, header_detected = _read_delimited_rows(
+                    rows, columns, header_note = _read_delimited_rows(
                         content, delimiter
                     )
-                    sheets = {"header_detected": header_detected}
+                    sheets = {"header_note": header_note} if header_note else None
                 except Exception as e:
                     error = f"Error parsing CSV/TSV file: {e}"
 
@@ -2526,12 +2516,13 @@ class FileSearchToolsMixin:
                                     delimiter = dialect.delimiter
                                 except csv.Error:
                                     pass
-                                csv_rows, csv_columns, header_detected = (
+                                csv_rows, csv_columns, header_note = (
                                     _read_delimited_rows(file_content, delimiter)
                                 )
                                 result["csv_columns"] = csv_columns
                                 result["csv_row_count"] = len(csv_rows)
-                                result["header_detected"] = header_detected
+                                if header_note:
+                                    result["header_note"] = header_note
                             except Exception as e:
                                 logger.debug(f"Could not parse CSV structure: {e}")
                 else:
@@ -2686,12 +2677,8 @@ class FileSearchToolsMixin:
                     str(fp), sheet
                 )
                 sheet_fields = {}
-                if sheet_info and "header_detected" in sheet_info:
-                    sheet_fields["header_detected"] = sheet_info["header_detected"]
-                    if not sheet_info["header_detected"]:
-                        sheet_fields["header_note"] = (
-                            "No header row detected; numbered column names were assigned."
-                        )
+                if sheet_info and "header_note" in sheet_info:
+                    sheet_fields["header_note"] = sheet_info["header_note"]
                 if sheet_info and "sheet" in sheet_info:
                     read, names = sheet_info["sheet"], sheet_info["sheets"]
                     sheet_fields = {"sheet": read, "sheets": names}
