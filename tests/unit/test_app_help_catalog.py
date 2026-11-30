@@ -1,0 +1,169 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""The app-help catalog names only what the guides and the Agent UI really have."""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+from pathlib import Path
+
+import pytest
+
+from gaia.agents.tools import app_help
+
+REPO = Path(__file__).resolve().parents[2]
+WEBUI = REPO / "src" / "gaia" / "apps" / "webui" / "src"
+
+
+def _builder():
+    spec = importlib.util.spec_from_file_location(
+        "build_app_help", REPO / "util" / "build_app_help.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _english() -> dict:
+    source = (WEBUI / "i18n" / "locales" / "en.ts").read_text(encoding="utf-8")
+    pairs = re.findall(
+        r"^\s*'([^']+)':\s*(?:'((?:[^'\\]|\\.)*)'|\"([^\"]*)\")", source, re.M
+    )
+    return {
+        key: (single or double).replace("\\'", "'") for key, single, double in pairs
+    }
+
+
+def _app_help_ts() -> str:
+    return (WEBUI / "utils" / "appHelp.ts").read_text(encoding="utf-8")
+
+
+def test_the_catalog_is_what_the_guides_say_today():
+    builder = _builder()
+    built = builder.render(builder.build())
+    assert builder.CATALOG.read_text(encoding="utf-8") == built, (
+        "docs/guides changed without the app-help catalog. "
+        "Run: python util/build_app_help.py"
+    )
+
+
+def test_every_guide_under_agent_ui_is_in_the_catalog():
+    builder = _builder()
+    listed = {path for path, _ in builder.GUIDES}
+    on_disk = {
+        p.relative_to(REPO).as_posix()
+        for p in (REPO / "docs" / "guides" / "agent-ui").glob("*.mdx")
+    }
+    assert on_disk <= listed, f"guides the catalog skips: {sorted(on_disk - listed)}"
+
+
+def test_settings_tabs_are_the_apps_tabs_with_the_apps_labels():
+    store = (WEBUI / "stores" / "chatStore.ts").read_text(encoding="utf-8")
+    union = re.search(r"export type SettingsSection =(.*?);", store, re.S).group(1)
+    assert set(app_help.SETTINGS_TABS) == set(re.findall(r"'([a-z]+)'", union))
+    english = _english()
+    for tab, label in app_help.SETTINGS_TABS.items():
+        assert english[f"settings.section.{tab}"] == label
+
+
+def test_every_place_and_control_is_called_what_the_app_calls_it():
+    english = _english()
+    for name, entry in {**app_help.PLACES, **app_help.CONTROLS}.items():
+        label = english.get(entry.label_key)
+        assert label, f"{name}: the app has no string {entry.label_key!r}"
+        assert entry.name.split(" › ")[-1] == label, name
+
+
+def test_python_and_the_app_agree_on_places_and_controls():
+    source = _app_help_ts()
+    places = set(re.findall(r"^\s*'((?:settings|page)\.[a-z_.]+)':", source, re.M))
+    assert places == set(app_help.PLACES)
+    listed = re.search(r"APP_CONTROL_IDS = \[(.*?)\]", source, re.S).group(1)
+    assert set(re.findall(r"'([a-z_]+)'", listed)) == set(app_help.CONTROLS)
+
+
+def test_a_place_inside_a_tab_is_in_that_tab_in_the_app():
+    for place, section in re.findall(
+        r"'(settings\.[a-z_.]+)': \{ section: '([a-z]+)'", _app_help_ts()
+    ):
+        assert place.split(".")[1] == section
+        assert section in app_help.SETTINGS_TABS
+
+
+def test_every_setting_a_button_lands_on_exists_in_the_app():
+    targets = set(re.findall(r"target: '([^']+)'", _app_help_ts()))
+    assert targets, "no place lands on a setting any more"
+    screens = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in (WEBUI / "components").rglob("*.tsx")
+        if "__tests__" not in p.parts
+    )
+    for target in targets:
+        name = re.fullmatch(r'\[data-settings-target="([a-z-]+)"\]', target)
+        assert name, f"{target} is not a data-settings-target selector"
+        # A SettingsDisclosure sets the attribute from its ``targetId``.
+        declared = (
+            f'data-settings-target="{name.group(1)}"',
+            f'targetId="{name.group(1)}"',
+        )
+        assert any(form in screens for form in declared), target
+
+
+def test_no_security_setting_is_a_control():
+    assert not set(app_help.CONTROLS) & app_help.NEVER_CONTROLS
+    for control in app_help.CONTROLS.values():
+        assert control.place in app_help.PLACES
+
+
+@pytest.mark.parametrize(
+    "topic, title_part",
+    [
+        ("turn on dark mode", "Settings › General"),
+        ("turn off memory", "Settings › Memory"),
+        ("connect Gmail", "Connectors"),
+        ("switch model", "Switching models"),
+        ("what does full access mean", "Permissions"),
+        ("pin a chat", "Your chats"),
+        ("where are the logs", "Logs"),
+        ("export a chat", "Export a chat"),
+    ],
+)
+def test_a_question_finds_its_guide_section(topic, title_part):
+    controls = app_help.controls_for(topic)
+    prefer = [app_help.CONTROLS[c].place for c in controls]
+    found = app_help.search(topic, ("agent_ui",), prefer + app_help.named_places(topic))
+    assert any(title_part in section.title for section in found), [
+        s.title for s in found
+    ]
+
+
+def test_search_keeps_to_the_app_it_is_asked_about():
+    assert {s.app for s in app_help.search("switch model", ("tui",))} == {"tui"}
+    assert app_help.search("zxqv", ("agent_ui", "tui")) == []
+
+
+def test_three_results_are_three_subjects():
+    titles = [s.title for s in app_help.search("undo file changes", ("agent_ui",))]
+    assert len(titles) == len(set(titles)) == app_help.MAX_SECTIONS
+
+
+def test_a_choice_offers_what_the_app_labels_it():
+    english = _english()
+    themes = ("settings.theme.light", "settings.theme.dark", "settings.theme.system")
+    assert app_help.CONTROLS["appearance"].choices == tuple(english[k] for k in themes)
+    card = app_help.app_help_card(["appearance"], [])
+    assert '"Appearance" (Light, Dark, Match system)' in app_help.describe_card(card)
+
+
+def test_every_settings_tab_is_a_place_a_button_can_open():
+    """A tab the guides name but the card can't open made app_help raise."""
+    missing = [
+        t for t in app_help.SETTINGS_TABS if f"settings.{t}" not in app_help.PLACES
+    ]
+    assert not missing, f"add a place in app_help.PLACES for: {missing}"
+
+
+def test_every_place_a_guide_section_names_is_a_place():
+    for section in app_help.load_sections():
+        assert set(section.places) <= set(app_help.PLACES), section.title

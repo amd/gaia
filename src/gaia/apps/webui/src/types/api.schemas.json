@@ -623,6 +623,192 @@
     "title": "AgentStepResponse",
     "type": "object"
   },
+  "ArtifactContent": {
+    "properties": {
+      "content": {
+        "title": "Content",
+        "type": "string"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "modified": {
+        "title": "Modified",
+        "type": "number"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "read_only_reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "'encoding' or 'hard_link' when the pane may not save it.",
+        "title": "Read Only Reason"
+      },
+      "size": {
+        "title": "Size",
+        "type": "integer"
+      },
+      "version": {
+        "description": "Names this content; a save sends it back.",
+        "title": "Version",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "name",
+      "kind",
+      "content",
+      "version",
+      "size",
+      "modified"
+    ],
+    "title": "ArtifactContent",
+    "type": "object"
+  },
+  "ArtifactItem": {
+    "properties": {
+      "change": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Change"
+      },
+      "created_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Created At"
+      },
+      "kind": {
+        "description": "'markdown' or 'text'.",
+        "title": "Kind",
+        "type": "string"
+      },
+      "message_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Message Id"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "name",
+      "kind"
+    ],
+    "title": "ArtifactItem",
+    "type": "object"
+  },
+  "ArtifactList": {
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/ArtifactItem"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "session_id": {
+        "title": "Session Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "items"
+    ],
+    "title": "ArtifactList",
+    "type": "object"
+  },
+  "ArtifactSave": {
+    "properties": {
+      "base_version": {
+        "description": "The version the edit started from; a mismatch is a 409.",
+        "title": "Base Version",
+        "type": "string"
+      },
+      "content": {
+        "title": "Content",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "content",
+      "base_version"
+    ],
+    "title": "ArtifactSave",
+    "type": "object"
+  },
+  "ArtifactSaved": {
+    "properties": {
+      "modified": {
+        "title": "Modified",
+        "type": "number"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "size": {
+        "title": "Size",
+        "type": "integer"
+      },
+      "version": {
+        "title": "Version",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "version",
+      "size",
+      "modified"
+    ],
+    "title": "ArtifactSaved",
+    "type": "object"
+  },
   "AttachDocumentRequest": {
     "description": "Request to attach a document to a session.",
     "properties": {
@@ -2096,6 +2282,31 @@
     "title": "FileUploadResponse",
     "type": "object"
   },
+  "FolderFailure": {
+    "description": "One file folder indexing couldn't add, with the error kind the UI translates.",
+    "properties": {
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Kind"
+      }
+    },
+    "required": [
+      "file"
+    ],
+    "title": "FolderFailure",
+    "type": "object"
+  },
   "FolderRequest": {
     "properties": {
       "path": {
@@ -2504,6 +2715,13 @@
         "default": 0,
         "title": "Failed",
         "type": "integer"
+      },
+      "failures": {
+        "items": {
+          "$ref": "#/components/schemas/FolderFailure"
+        },
+        "title": "Failures",
+        "type": "array"
       },
       "indexed": {
         "default": 0,
@@ -5261,6 +5479,73 @@
         ],
         "title": "Custom Model"
       },
+      "developer_coder": {
+        "default": "gaia",
+        "enum": [
+          "gaia",
+          "claude-code"
+        ],
+        "title": "Developer Coder",
+        "type": "string"
+      },
+      "developer_coder_claude_code_installed": {
+        "default": false,
+        "title": "Developer Coder Claude Code Installed",
+        "type": "boolean"
+      },
+      "developer_coder_model": {
+        "default": "",
+        "title": "Developer Coder Model",
+        "type": "string"
+      },
+      "developer_coder_models": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Developer Coder Models",
+        "type": "array"
+      },
+      "developer_mode": {
+        "default": false,
+        "title": "Developer Mode",
+        "type": "boolean"
+      },
+      "developer_mode_blocked_by": {
+        "default": "",
+        "enum": [
+          "",
+          "model",
+          "harness"
+        ],
+        "title": "Developer Mode Blocked By",
+        "type": "string"
+      },
+      "developer_mode_chat_model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Developer Mode Chat Model"
+      },
+      "developer_mode_locked": {
+        "default": false,
+        "title": "Developer Mode Locked",
+        "type": "boolean"
+      },
+      "developer_mode_recommended_model": {
+        "default": "",
+        "title": "Developer Mode Recommended Model",
+        "type": "string"
+      },
+      "developer_settings_error": {
+        "default": "",
+        "title": "Developer Settings Error",
+        "type": "string"
+      },
       "dynamic_tools": {
         "default": false,
         "title": "Dynamic Tools",
@@ -5269,6 +5554,21 @@
       "dynamic_tools_locked": {
         "default": false,
         "title": "Dynamic Tools Locked",
+        "type": "boolean"
+      },
+      "feature_tier": {
+        "default": "",
+        "enum": [
+          "",
+          "full",
+          "compact"
+        ],
+        "title": "Feature Tier",
+        "type": "string"
+      },
+      "feature_tier_locked": {
+        "default": false,
+        "title": "Feature Tier Locked",
         "type": "boolean"
       },
       "flagship_agent": {
@@ -5359,6 +5659,46 @@
         "description": "HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to empty string or null to clear the override.",
         "title": "Custom Model"
       },
+      "developer_coder": {
+        "anyOf": [
+          {
+            "enum": [
+              "gaia",
+              "claude-code"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Who does a developer-mode fix: gaia (GAIA on DeepSeek) or claude-code (the Claude Code CLI, `claude -p`). Choosing claude-code where the CLI is not installed is refused. Applies to the next fix. Omit the field to leave it unchanged.",
+        "title": "Developer Coder"
+      },
+      "developer_coder_model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The model GAIA fixes on when it is the coder. One of developer_coder_models in the settings response; anything else is refused. Applies to the next fix. Omit to leave it unchanged.",
+        "title": "Developer Coder Model"
+      },
+      "developer_mode": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.",
+        "title": "Developer Mode"
+      },
       "dynamic_tools": {
         "anyOf": [
           {
@@ -5370,6 +5710,23 @@
         ],
         "description": "Dynamic tool loading: send the tool list in short form and full docs only as needed, to cut first-turn TTFT without breaking the prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides this at runtime when set. Omit the field to leave the persisted value unchanged.",
         "title": "Dynamic Tools"
+      },
+      "feature_tier": {
+        "anyOf": [
+          {
+            "enum": [
+              "",
+              "full",
+              "compact"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.",
+        "title": "Feature Tier"
       },
       "flagship_agent": {
         "anyOf": [

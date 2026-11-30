@@ -119,6 +119,7 @@ export function PrivacySettings() {
                             <input
                                 type="checkbox"
                                 role="switch"
+                                data-settings-target="local-only"
                                 checked={localOnly === true}
                                 aria-label={t('settings.privacy.localOnlyTitle')}
                                 aria-describedby="privacy-local-only-hint"
