@@ -34,6 +34,7 @@
 #include "bash_tools.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "stdio_server.h"
 #include "wire_util.h"
 
 #ifndef GAIACPP_VERSION
@@ -257,10 +258,10 @@ std::string grantLabel(const std::string& key) {
     const std::string shell = "bash_execute:";
     if (key.rfind(shell, 0) == 0) {
         const std::string scope = key.substr(shell.size());
-        if (scope.rfind("cmd:", 0) == 0) return "Run " + scope.substr(4) + " commands";
-        if (scope.rfind("exact:", 0) == 0) return "Run `" + scope.substr(6) + "`";
+        if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
+        if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
     }
-    return "Use " + key.substr(0, key.find(':'));
+    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
 }
 
 std::string toolCategory(const ToolInfo& t) {
@@ -281,7 +282,7 @@ std::string toolCategory(const ToolInfo& t) {
 constexpr const char* kPathAccessPrompt = "allow_path_access";
 
 std::string pathAccessQuestion(const json& args) {
-    const std::string path = args.value("path", "");
+    const std::string path = visible(args.value("path", ""), Shown::Name);
     const std::string kind = args.value("kind", "");
     if (kind == "folder") return "Allow GAIA to use the folder " + path + " and everything in it for this session?";
     if (kind == "file") return "Allow GAIA to use the file " + path + " for this session?";
@@ -667,7 +668,7 @@ private:
         json ev = {{"type", "needs_confirmation"},
                    {"run_id", run->id},
                    {"action", tool},
-                   {"summary", shell ? "Run: " + args.value("command", "")
+                   {"summary", shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                      : pathAccess ? pathAccessQuestion(args) : "Use " + tool},
                    {"confirm_id", confirmId},
                    {"args", args}};
@@ -682,7 +683,7 @@ private:
         if (!s.workingDirectory.empty()) ev["prompt_context"] = {{"working_directory", s.workingDirectory}};
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
-        if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = unchecked;
+        if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();
@@ -699,7 +700,7 @@ private:
         if (!answered) {
             run->push({{"type", "status"},
                        {"message", pathAccess ? "No answer to the folder request in 10 minutes, so " +
-                                                    args.value("path", "") + " stays closed."
+                                                    visible(args.value("path", ""), Shown::Name) + " stays closed."
                                               : "No answer to the approval request in 10 minutes, so " + tool +
                                                     " was not run."}});
         }
