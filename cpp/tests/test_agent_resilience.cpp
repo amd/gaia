@@ -687,6 +687,43 @@ TEST(AgentStreaming, AStreamedAnswerReportsItsTokenUsage) {
     EXPECT_EQ(sent["stream_options"]["include_usage"], true);
 }
 
+TEST(AgentStreaming, AStreamedCallTimesItsFirstWord) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(sse({delta({{"content", "Hel"}}), delta({{"content", "lo"}}, "stop"),
+                            {{"choices", json::array()},
+                             {"usage", {{"prompt_tokens", 900}, {"completion_tokens", 7}, {"total_tokens", 907}}}}}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    const json& call = r["telemetry"]["llm_calls"].at(0);
+    ASSERT_TRUE(call.contains("ttft_s")) << call.dump();
+    EXPECT_GE(call["ttft_s"].get<double>(), 0.0);
+    EXPECT_LE(call["ttft_s"].get<double>(), call["wall_s"].get<double>() + 0.001);
+}
+
+TEST(AgentStreaming, AStreamThatOpensWithAToolCallStillTimesItsFirstWord) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const json callDelta = {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                         {"function", {{"name", "add"}, {"arguments", R"({"a":1,"b":2})"}}}}})}};
+    mock.pushSseStream(sse({delta(callDelta, "tool_calls")}));
+    mock.pushSseStream(sse({delta({{"content", "Done"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    const json& call = r["telemetry"]["llm_calls"].at(0);
+    ASSERT_TRUE(call.contains("ttft_s")) << call.dump();
+    EXPECT_LE(call["ttft_s"].get<double>(), call["wall_s"].get<double>() + 0.001);
+}
+
 TEST(AgentStreaming, AReplyCutOffInItsReasoningSaysSoAndIsNotRetried) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
@@ -798,6 +835,7 @@ TEST(AgentTelemetry, ResultCountsCallsCachedTokensAndPeakContext) {
     EXPECT_EQ(llm[1]["cached_tokens"], 900);
     EXPECT_EQ(llm[1]["output_tokens"], 20);
     EXPECT_GE(llm[1]["wall_s"].get<double>(), 0.0);
+    EXPECT_FALSE(llm[1].contains("ttft_s")) << "a call that was not streamed has no first word to time";
 
     const json& tools = r["telemetry"]["tool_calls"];
     ASSERT_EQ(tools.size(), 2u);
