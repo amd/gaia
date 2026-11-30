@@ -1797,6 +1797,13 @@ jobs:
           elif [ "$remote" != "$(git rev-parse "refs/heads/$branch")" ]; then
             echo "::error title=Auto-fix branch exists::$branch is already on origin with other commits and no open PR. Delete it, then re-run this job to publish the fix."
             exit 1
+          else
+            # A maintainer closing this fix's PR is a decision; a re-run must not undo it.
+            closed=$(gh pr list --repo "$REPO" --head "$branch" --state closed --json number --jq '.[].number')
+            if [ -n "$closed" ]; then
+              echo "::error title=Auto-fix PR was closed::#$closed already proposed this exact fix and was closed, so it was not reopened."
+              exit 1
+            fi
           fi
           draft=""
           if [ "$(cat "$FIX_DIR/draft")" = yes ]; then draft="--draft"; fi

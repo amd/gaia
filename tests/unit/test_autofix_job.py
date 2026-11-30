@@ -598,7 +598,11 @@ def test_publish_failure_is_handed_to_a_maintainer(publish):
 FAKE_GH_PUBLISH = """#!/bin/sh
 echo "$*" >> "$GH_LOG"
 case "$1 $2" in
-  "pr list") printf "%s" "$FAKE_PR" ;;
+  "pr list")
+    case "$*" in
+      *"--state closed"*) printf "%s" "$FAKE_CLOSED_PR" ;;
+      *) printf "%s" "$FAKE_PR" ;;
+    esac ;;
   "pr create") echo "https://github.com/amd/gaia/pull/901" ;;
   "issue comment")
     while [ $# -gt 0 ]; do
@@ -641,7 +645,7 @@ def run_publish(publish, tmp_path):
     fix.mkdir()
     log, comment = tmp_path / "gh.log", tmp_path / "comment.md"
 
-    def run(draft="no", open_pr=""):
+    def run(draft="no", open_pr="", closed_pr=""):
         for name, value in (
             ("pr-title.txt", "fix(app): guard a\n"),
             ("pr-body.md", "Fixes it.\n\nCloses #42\n"),
@@ -653,6 +657,7 @@ def run_publish(publish, tmp_path):
             **os.environ,
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "FAKE_PR": open_pr,
+            "FAKE_CLOSED_PR": closed_pr,
             "GH_LOG": str(log),
             "COMMENT_OUT": str(comment),
             "ISSUE_NUMBER": "42",
@@ -744,4 +749,18 @@ def test_publish_names_a_leftover_branch_instead_of_a_bare_push_failure(
     result, _, calls, _ = run_publish()
     assert result.returncode == 1
     assert "already on origin" in result.stdout
+    assert "pr create" not in calls
+
+
+@needs_bash
+def test_publish_rerun_never_reopens_a_closed_fix(run_publish, tmp_path):
+    subprocess.run(
+        ["git", "push", "-q", "origin", "autofix/issue-42"],
+        cwd=tmp_path / "repo",
+        check=True,
+        capture_output=True,
+    )
+    result, _, calls, _ = run_publish(closed_pr="88")
+    assert result.returncode == 1
+    assert "#88" in result.stdout and "not reopened" in result.stdout
     assert "pr create" not in calls
