@@ -8,7 +8,8 @@ Three verified sources, checked in order; there is NO 'use it anyway' path:
    the hub manifest's server-computed SHA-256 and recorded in its ``.installed``
    sentinel (#2086). Re-checked against that sentinel here before every spawn.
 2. **Installer-placed flagship** — the ``gaia-agent`` install.sh/install.ps1
-   verified and recorded beside itself in ``gaia-agent.install.json``.
+   or a terminal package verified and recorded beside itself in
+   ``gaia-agent.install.json``.
    Re-checked against that record before every spawn, like source 1.
 3. **Lock fetch** — resolve the host platform -> look up the artifact in
    binaries.lock.json -> download -> **verify its SHA-256 against the lock and

@@ -1001,22 +1001,12 @@ def _agent_ready_for_check(agent_id: str) -> bool:
         return False
     from gaia.daemon.sidecars import fetch as sidecar_fetch
     from gaia.daemon.sidecars.errors import IntegrityError
-    from gaia.home import gaia_home
 
     try:
-        if sidecar_fetch.installer_verified_binary(agent_id) is not None:
-            return True
+        return sidecar_fetch.installer_verified_binary(agent_id) is not None
     except IntegrityError as e:
         log.warning("Not counting the installed GAIA agent: %s", e)
         return False
-    # The terminal packages (.deb, .rpm, .pkg, Windows setup) write no install
-    # record yet, and the TUI runs their copy directly. GAIA's bin dir is the
-    # install scripts', which always record theirs.
-    placed = sidecar_fetch.installer_placed_flagship()
-    return (
-        placed is not None
-        and placed.parent.resolve() != (gaia_home() / "bin").resolve()
-    )
 
 
 def _agent_build_missing(agent_id: str) -> Tuple[Optional[str], Optional[str]]:

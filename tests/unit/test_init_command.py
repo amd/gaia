@@ -1615,12 +1615,27 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertFalse(status.agent_missing)
         self.assertNotIn(self.AGENT_MISSING, status.reasons)
 
-    def _write_agent(self, directory, mode=0o755):
+    def _write_agent(self, directory, mode=0o755, record=True):
+        """A packaged gaia-agent and, as every package now ships, its install record."""
+        import hashlib
+        import json
+
         name = "gaia-agent.exe" if sys.platform == "win32" else "gaia-agent"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / name
         path.write_bytes(b"\x7fELF")
         path.chmod(mode)
+        if record:
+            (directory / "gaia-agent.install.json").write_text(
+                json.dumps(
+                    {
+                        "id": "gaia",
+                        "version": "0.3.9",
+                        "sha256": hashlib.sha256(b"\x7fELF").hexdigest(),
+                    }
+                ),
+                encoding="utf-8",
+            )
         return path
 
     def _frozen_at(self, directory):
@@ -1649,6 +1664,34 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertTrue(status.ready, status.reasons)
         self.assertFalse(status.agent_missing)
         self.assertEqual(self.hub_fetches, [])
+
+    def test_agent_beside_the_frozen_gaia_without_a_record_is_not_ready(self):
+        """#7849: the daemon refuses a packaged agent with no install record."""
+        import tempfile
+
+        self._remove_flagship()
+        install = tempfile.TemporaryDirectory()
+        self.addCleanup(install.cleanup)
+        self._write_agent(Path(install.name), record=False)
+        self._frozen_at(Path(install.name))
+
+        status, _ = self._check_with_models()
+
+        self.assertEqual(status.reasons, [self.AGENT_MISSING])
+        self.assertTrue(status.agent_missing)
+
+    def test_agent_on_path_without_a_record_is_not_ready(self):
+        import tempfile
+
+        self._remove_flagship()
+        self._write_agent(self.path_dir, record=False)
+        core = tempfile.TemporaryDirectory()
+        self.addCleanup(core.cleanup)
+        self._frozen_at(Path(core.name))
+
+        status, _ = self._check_with_models()
+
+        self.assertEqual(status.reasons, [self.AGENT_MISSING])
 
     def test_agent_on_path_is_ready(self):
         """The .deb, .rpm and .pkg put gaia-agent in /usr/bin or /usr/local/bin
