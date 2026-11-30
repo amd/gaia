@@ -2460,6 +2460,7 @@ export const enMessages = {
     'setup.agent.diff.search': 'Document search matches words, not meaning.',
     'setup.agent.diff.media': "It can't create images, transcribe audio or turn a document into speech.",
     'setup.agent.diff.context': "The context meter doesn't show how full the conversation is.",
+    'setup.agent.diff.research': 'The message box has no Research chip for researching a topic on the web.',
     'setup.agent.notInstalledMore': "It isn't installed on this PC, so it can't be picked.",
     'setup.agent.cantDownload': "It isn't on this PC and can't be downloaded here: {reason}",
     'setup.agent.why.noRelease': 'this GAIA release has no gaiacpp to download. Use Full-featured, or update GAIA.',

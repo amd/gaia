@@ -2459,6 +2459,7 @@ const messages: Messages = {
     'setup.agent.diff.search': 'البحث في المستندات يطابق الكلمات لا المعنى.',
     'setup.agent.diff.media': 'لا يستطيع إنشاء الصور ولا تحويل الصوت إلى نص ولا تحويل مستند إلى كلام.',
     'setup.agent.diff.context': 'مؤشر السياق لا يعرض مدى امتلاء المحادثة.',
+    'setup.agent.diff.research': 'لا يوجد زر «بحث» في مربع الرسالة للبحث في موضوع على الويب.',
     'setup.agent.notInstalledMore': 'غير مثبَّت على هذا الجهاز، لذا لا يمكن اختياره.',
     'setup.agent.cantDownload': 'غير موجود على هذا الجهاز ولا يمكن تنزيله هنا: {reason}',
     'setup.agent.why.noRelease': 'هذا الإصدار من GAIA لا يتضمّن gaiacpp للتنزيل. استخدم «كامل الميزات»، أو حدِّث GAIA.',

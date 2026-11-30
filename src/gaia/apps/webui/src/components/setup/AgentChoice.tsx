@@ -32,6 +32,7 @@ const DIFFERENCES: MessageKey[] = [
     'setup.agent.diff.search',
     'setup.agent.diff.media',
     'setup.agent.diff.context',
+    'setup.agent.diff.research',
 ];
 
 /** Why gaiacpp can't be downloaded, in the UI's words rather than the server's English. */
