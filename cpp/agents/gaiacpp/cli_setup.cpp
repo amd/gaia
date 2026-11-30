@@ -496,6 +496,7 @@ ToolInfo installCliTool(CliSetupHost host) {
                        {"command", ToolParamType::STRING, true, "The exact install_command from check_cli_setup."}};
     info.atomic = true;
     info.policy = ToolPolicy::CONFIRM;
+    info.allowAlways = false;
     info.callback = [host = std::move(host)](const json& args) {
         return installCli(args.value("binary", ""), args.value("command", ""), host);
     };

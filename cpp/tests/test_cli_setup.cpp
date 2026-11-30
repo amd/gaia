@@ -3,11 +3,18 @@
 
 #include <gtest/gtest.h>
 
+#include <gaia/security.h>
+#include <gaia/tool_registry.h>
+
+#include <chrono>
+#include <filesystem>
+
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "support/mock_llm_server.h"
 
 using namespace gaia;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -186,9 +193,34 @@ TEST(CliSetupTest, TokensInInstallerOutputNeverReachTheModel) {
 TEST(CliSetupTest, InstallAlwaysAsksAndGrantsNothingForNext) {
     ToolInfo install = installCliTool();
     EXPECT_EQ(install.policy, ToolPolicy::CONFIRM);
-    EXPECT_FALSE(install.grantScope) << "no \"always allow\": a person approves each install";
+    EXPECT_FALSE(install.allowAlways) << "no \"always allow\": a person approves each install";
     EXPECT_FALSE(install.needsConfirm);
     EXPECT_EQ(checkCliSetupTool().policy, ToolPolicy::ALLOW);
+}
+
+TEST(CliSetupTest, AnAlwaysAnswerToAnInstallSavesNoGrant) {
+    Machine m;
+    m.installed = false;
+    const fs::path dir = fs::temp_directory_path() /
+                         ("gaia_cli_setup_grant_" +
+                          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    auto store = std::make_shared<AllowedToolsStore>(dir.string());
+    ToolRegistry tools;
+    tools.registerTool(installCliTool(m.host()));
+    tools.setAllowedToolsStore(store);
+    int asked = 0;
+    // A surface that offered "always" anyway: the answer must still not stand for the next install.
+    tools.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    tools.executeTool("install_cli", {{"binary", "gh"}, {"command", "brew install gh"}});
+    tools.executeTool("install_cli", {{"binary", "gh"}, {"command", "brew install gh"}});
+    EXPECT_EQ(asked, 2) << "the second install ran without asking";
+    EXPECT_FALSE(store->isAlwaysAllowed("install_cli"));
+    EXPECT_FALSE(AllowedToolsStore(dir.string()).isAlwaysAllowed("install_cli"));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }
 
 TEST(CliSetupTest, AnUnattendedRunRefusesAnInstallAndGivesTheCommand) {

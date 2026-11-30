@@ -52,6 +52,7 @@ public:
     explicit TuiTestAgent(const AgentConfig& config) : Agent(config) { init(); }
 
     std::atomic<int> confirmToolRuns{0};
+    std::atomic<int> confirmEachRuns{0};
 
 protected:
     void registerTools() override {
@@ -66,6 +67,16 @@ protected:
                 return json{{"ran", args.value("message", "")}};
             },
             {}, false, ToolPolicy::CONFIRM);
+        ToolInfo each;
+        each.name = "confirm_each";
+        each.description = "A tool a person approves every time";
+        each.policy = ToolPolicy::CONFIRM;
+        each.allowAlways = false;
+        each.callback = [this](const json&) -> json {
+            ++confirmEachRuns;
+            return json{{"ran", true}};
+        };
+        toolRegistry().registerTool(std::move(each));
     }
 
     std::string getSystemPrompt() const override { return "test agent"; }
@@ -404,6 +415,36 @@ TEST(TuiApp, AlwaysAllowPersistsToTheAllowedToolsStore) {
     // A fresh store over the same directory sees the persisted decision.
     AllowedToolsStore reloaded(dir.str());
     EXPECT_TRUE(reloaded.isAlwaysAllowed("confirm_me"));
+}
+
+TEST(TuiApp, AToolWithNoStandingGrantOffersNoAlwaysAllow) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        R"({"choices":[{"message":{"content":"{\"thought\":\"t\",\"goal\":\"g\",\"tool\":\"confirm_each\",\"tool_args\":{}}"}}]})");
+    mock.pushResponse(kAnswer);
+
+    TempDir dir;
+    TuiTestAgent agent(makeConfig(mock.baseUrl()));
+    auto store = std::make_shared<AllowedToolsStore>(dir.str());
+    agent.toolRegistry().setAllowedToolsStore(store);
+
+    TuiApp app(agent);
+    submitText(app, "run the tool");
+    ASSERT_TRUE(waitFor([&] { return app.modalVisible(); }));
+
+    const std::string frame = app.renderToString(80, 24);
+    EXPECT_TRUE(contains(frame, "confirm_each")) << frame;
+    EXPECT_TRUE(contains(frame, "[y] allow once")) << frame;
+    EXPECT_FALSE(contains(frame, "always")) << frame;
+
+    app.handleEvent(ftxui::Event::Character('a'));
+    EXPECT_TRUE(app.modalVisible()) << "'a' answered a modal that offers no \"always\"";
+    EXPECT_FALSE(contains(app.renderToString(80, 24), "always allowed"));
+
+    app.handleEvent(ftxui::Event::Character('y'));
+    ASSERT_TRUE(app.waitForIdle(10s));
+    EXPECT_EQ(agent.confirmEachRuns.load(), 1);
+    EXPECT_FALSE(store->isAlwaysAllowed("confirm_each"));
 }
 
 TEST(TuiApp, SecondConfirmSkipsTheModalOnceAlwaysAllowed) {
