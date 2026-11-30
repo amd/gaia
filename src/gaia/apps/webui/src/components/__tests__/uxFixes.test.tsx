@@ -5,6 +5,7 @@ import { act, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageBubble, escapeBareNumberLines } from '../MessageBubble';
 import { AgentActivity, formatArgsDisplay, formatToolLatency } from '../AgentActivity';
+import activityCss from '../AgentActivity.css?raw';
 import { isEchoOfFailedTool } from '../../utils/chatStream';
 import { PermissionPrompt } from '../PermissionPrompt';
 import { useChatStore } from '../../stores/chatStore';
@@ -57,6 +58,25 @@ describe('tool arguments', () => {
         expect(screen.getByText('file_path')).toBeInTheDocument();
         expect(screen.getByText('C:\\Users\\x.pdf')).toBeInTheDocument();
         expect(screen.queryByText('C')).toBeNull();
+    });
+
+    it('keeps a multi-line value whole, with its indentation, under its own key', () => {
+        const { container } = render(<>{formatArgsDisplay('file_path: fruit.py\ncontent: for i in range(1, 6):\n    print(i)\nmode: w')}</>);
+        const rows = [...container.querySelectorAll('.arg-row')];
+        expect(rows).toHaveLength(3);
+        expect(rows[1].querySelector('.arg-key')?.textContent).toBe('content');
+        expect(rows[1].querySelector('.arg-value')?.textContent).toBe('for i in range(1, 6):\n    print(i)');
+        expect(rows[2].querySelector('.arg-key')?.textContent).toBe('mode');
+    });
+
+    it('shows a key with a multi-line value as a row, not a loose line', () => {
+        const { container } = render(<>{formatArgsDisplay('content: a\n  b')}</>);
+        expect(container.querySelectorAll('.arg-row')).toHaveLength(1);
+        expect(container.querySelector('.arg-value')?.textContent).toBe('a\n  b');
+    });
+
+    it('draws a value with its line breaks and indentation', () => {
+        expect(activityCss).toMatch(/\.arg-value\s*{[^}]*white-space:\s*pre-wrap/);
     });
 
     it('keeps a bare path as one value', () => {
