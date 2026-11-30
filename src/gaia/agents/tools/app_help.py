@@ -197,6 +197,7 @@ PLACES: Dict[str, Place] = {
     ),
     "settings.voice": _tab("voice", "read aloud", "voice", "speak"),
     "settings.advanced": _tab("advanced", "mcp", "log", "beta", "roll back"),
+    "settings.developer": _tab("developer", "developer mode", "developer screen"),
     "settings.about": _tab("about", "version", "what's new"),
     "page.memory": Place(
         "Memory",
