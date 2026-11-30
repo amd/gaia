@@ -423,17 +423,26 @@ class AgentSidecarManager:
                         f"The copy at {placed} has no install record to "
                         "verify it against, so it is not started.\n"
                     )
+                command = fetch.install_command(self.spec.agent_id)
+                from_source = (
+                    f"from a GAIA source checkout, set {self.spec.mode_env_var}=dev "
+                    "to run the agent from source.\n"
+                )
+                fix = (
+                    "Fix it one of these ways:\n"
+                    f"  * Install '{self.spec.agent_id}' — run `{command}` (or "
+                    "click Install in the Agent UI). It downloads and verifies the "
+                    "binary and records the install this resolver reads.\n"
+                    f"  * Or, {from_source}"
+                    if command
+                    else f"GAIA publishes no '{self.spec.agent_id}' download, so "
+                    f"{from_source}"
+                )
                 raise SidecarSpawnError(
                     f"Cannot start the {self.spec.display_name} agent: no verified "
                     f"sidecar binary is available in user mode. {e}\n"
                     f"{unrecorded}"
-                    "Fix it one of these ways:\n"
-                    f"  * Install '{self.spec.agent_id}' — run "
-                    f"`{fetch.install_command(self.spec.agent_id)}` (or click "
-                    "Install in the Agent UI). It downloads and verifies the binary and "
-                    "records the install this resolver reads.\n"
-                    f"  * Or, from a GAIA source checkout, set "
-                    f"{self.spec.mode_env_var}=dev to run the agent from source.\n"
+                    f"{fix}"
                     f"Sidecar logs: {self.log_dir}.{docs}"
                 ) from e
             self.installed_binary_version = result.version
