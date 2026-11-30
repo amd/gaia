@@ -12,6 +12,7 @@ import {
     PROJECT_TRUST_TOOL,
     permissionPromptText,
     alwaysCommandScopeRef,
+    alwaysScopeRef,
     alwaysScopeText,
     type PermissionDecision,
 } from '../stores/notificationStore';
@@ -222,6 +223,11 @@ function shortCommand(cmd: string): string {
 }
 
 /** A grant's folder by its name alone, for a button; the full path stays in its tooltip. */
+function shortPath(path: string): string {
+    if (!/^(?:[A-Za-z]:)?[\\/]/.test(path)) return path;
+    return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
 export function shortScope(scope: string): string {
     // A command (gaiacpp quotes it in backticks) is never shortened by its paths: `cp /a/x /b/y`
     // would read `cp y`, and `mkdir /a && rm -rf /b` would read `mkdir b`. It is shown as written,
@@ -312,10 +318,15 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     // Shell scopes are already the command itself, so only file and skill grants carry a label.
     // It names a file or skill the model chose, so its hidden characters show as codes.
     const markedScope = notification.alwaysScope && visibleStrict(notification.alwaysScope);
-    const scopeText = alwaysScopeText({ ...notification, alwaysScope: markedScope }, t)
+    const markedNotice = { ...notification, alwaysScope: markedScope };
+    const scopeText = alwaysScopeText(markedNotice, t)
         ?? visibleStrict(notification.alwaysLabel ?? scope ?? '');
-    const alwaysButtonScope = alwaysCommandScopeRef(markedScope, (cmd) => markLtr(shortCommand(cmd))) ?? shortScope(scopeText);
-    const alwaysHintScope = alwaysCommandScopeRef(markedScope, markLtr) ?? scopeText;
+    const alwaysButtonScope = alwaysCommandScopeRef(markedScope, (cmd) => markLtr(shortCommand(cmd)))
+        ?? alwaysScopeRef(markedNotice, shortPath)
+        ?? shortScope(scopeText);
+    const alwaysHintScope = alwaysCommandScopeRef(markedScope, markLtr)
+        ?? alwaysScopeRef(markedNotice)
+        ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
     const field = summarize(notification);
