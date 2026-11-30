@@ -38,7 +38,9 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// run another program or write a file (rg --pre, sort -o), program + subcommand
 /// for tools whose subcommands differ in risk ("git status", "npm test"), and
 /// the exact command for everything else: interpreters, wrappers, unknown
-/// programs, and anything that chains, pipes, quotes, substitutes or redirects.
+/// programs, and anything that quotes, substitutes or redirects. A line joined
+/// by && || ; | covers every program in it ("cmd:mkdir, cp"), leaving out cd and
+/// read filters (| head); it is exact when any part is, or when it deletes.
 GAIA_API std::string shellCommandScope(const std::string& command);
 
 /// Split a command line into segments at ; | && || and each segment into words

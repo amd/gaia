@@ -409,18 +409,41 @@ std::string shellCommandScope(const std::string& command) {
         }
         if (!merged) plain = cmd;  // spacing as written
     }
-    // `cd folder && one command`: cd alone needs no approval, so the grant is the command's.
-    std::string scope;
-    const size_t join = plain.find("&&");
-    if (plain.rfind("cd ", 0) == 0 && join != std::string::npos) {
-        if (oneCommandScope(trimmed(plain.substr(0, join))) == "cmd:cd") {
-            scope = oneCommandScope(trimmed(plain.substr(join + 2)));
-        }
-    } else {
-        scope = oneCommandScope(plain);
-    }
     // Approved only as written: as the user saw it, `2>&1` and all.
-    return scope.rfind("cmd:", 0) == 0 ? scope : "exact:" + cmd;
+    const std::string exact = "exact:" + cmd;
+    // Split at && || ; |. A quote, & or anything else oneCommandScope refuses leaves a part it rejects.
+    std::vector<std::string> parts(1);
+    for (size_t i = 0; i < plain.size(); ++i) {
+        const char c = plain[i];
+        const bool dbl = i + 1 < plain.size() && plain[i + 1] == c;
+        if (c == ';' || c == '|' || (c == '&' && dbl)) {
+            parts.emplace_back();
+            if (dbl && c != ';') ++i;
+        } else {
+            parts.back() += c;
+        }
+    }
+    // A line grants every program in it, like Full-featured: cd and a read filter
+    // (| head) do not change what it does, and a delete in a line is never granted.
+    static const std::set<std::string> filters = {"head", "tail", "grep", "wc", "cat", "echo"};
+    static const std::set<std::string> deletes = {"rm",          "del",           "rmdir",     "git clean",
+                                                  "git reset",   "git restore",   "git push",  "git branch",
+                                                  "git stash",   "git checkout"};
+    std::vector<std::string> families, readers;
+    for (const std::string& part : parts) {
+        const std::string scope = oneCommandScope(trimmed(part));
+        if (scope.rfind("cmd:", 0) != 0) return exact;
+        const std::string family = scope.substr(4);
+        if (parts.size() > 1 && deletes.count(family)) return exact;
+        if (family == "cd") continue;
+        auto& list = filters.count(family) ? readers : families;
+        if (std::find(list.begin(), list.end(), family) == list.end()) list.push_back(family);
+    }
+    // A line that only reads (`cat a | head`) is granted as its first program.
+    if (families.empty()) families.push_back(readers.empty() ? "cd" : readers.front());
+    std::string joined;
+    for (const auto& family : families) joined += (joined.empty() ? "" : ", ") + family;
+    return "cmd:" + joined;
 }
 
 namespace {
