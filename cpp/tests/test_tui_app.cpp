@@ -357,7 +357,8 @@ TEST(TuiApp, ConfirmModalDenyBlocksTheTool) {
     ASSERT_TRUE(app.waitForIdle(10s));
 
     EXPECT_EQ(agent.confirmToolRuns.load(), 0);
-    EXPECT_TRUE(contains(app.renderToString(80, 24), "[!] denied"));
+    // Use a taller frame so the pretty-printed denial hint does not scroll "[!] denied" above row 0.
+    EXPECT_TRUE(contains(app.renderToString(80, 40), "[!] denied"));
 }
 
 TEST(TuiApp, ConfirmModalEscapeDenies) {
