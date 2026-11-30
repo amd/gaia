@@ -9,6 +9,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
 ### Fixed
 
+- **`gaia -p` on an installed GAIA keeps an answer reached after a denied
+  step.** A `surface: "cli"` run nobody can answer used to end at the first
+  gated tool with a failed refusal. Now the call is denied and the agent goes
+  on: if a later tool call succeeds, `final` keeps the answer with a note
+  naming the skipped step; if none does, it is still `failed: true` with the
+  refusal. Other surfaces are unchanged.
+
 - A one-shot run with `no_skills` now tells the model skills are off, as
   `gaia -p --no-skills` does, so it stops searching the disk for skill files.
   With `no_web`, the model is also told to say it can't look an answer up
