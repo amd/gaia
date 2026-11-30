@@ -51,6 +51,11 @@ BUNDLED_MODULES = [
     "gaia.audio.audio_recorder",
     "gaia.audio.kokoro_tts",
     "plyer",
+    # `gaia slack start`: the web client, Socket Mode and its ack.
+    "slack_sdk",
+    "slack_sdk.socket_mode",
+    "slack_sdk.socket_mode.response",
+    "gaia.messaging.slack.adapter",
 ]
 if sys.platform == "win32":
     BUNDLED_MODULES.append("plyer.platforms.win.notification")
