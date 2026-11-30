@@ -409,6 +409,17 @@ bool leavesTreeAlone(const std::vector<std::string>& argv) {
     return false;
 }
 
+// A run stopped at its deadline proves nothing, unless what it printed already shows a failure.
+std::optional<TurnEvent> stoppedRun(int failed) {
+    return failed > 0 ? std::optional(TurnEvent::TestsFailed) : std::nullopt;
+}
+
+std::optional<TurnEvent> checksEvent(const json& result) {
+    if (result.value("timed_out", false)) return stoppedRun(result.value("failed", -1));
+    if (result.value("passed", -1) < 0 && result.value("exit_code", -1) == 0) return std::nullopt;
+    return result.value("green", false) ? TurnEvent::TestsPassed : TurnEvent::TestsFailed;
+}
+
 // What a shell command did to the turn: a test run (passed or not), an edit, or nothing.
 std::optional<TurnEvent> shellEvent(const std::string& command, const json& result) {
     const bool posix = !BashTools::detectShell().empty();
@@ -433,14 +444,16 @@ std::optional<TurnEvent> shellEvent(const std::string& command, const json& resu
         // A clipped capture lost its summary at the end; the run backs nothing either way.
         if (result.value("truncated", false) || out.find("[output truncated at") != std::string::npos) {
             if (changed) return TurnEvent::Edit;
-            if (result.value("exit_code", 0) != 0 || result.value("timed_out", false)) return TurnEvent::TestsFailed;
+            if (result.value("timed_out", false)) return std::nullopt;
+            if (result.value("exit_code", 0) != 0) return TurnEvent::TestsFailed;
             return std::nullopt;
         }
         CheckResult r;
         r.exitCode = result.value("exit_code", -1);
         r.timedOut = result.value("timed_out", false);
         parseCheckOutput(out, r);
-        if (r.passed < 0 && r.exitCode == 0 && !r.timedOut) return std::nullopt;  // no summary to read
+        if (r.timedOut) return stoppedRun(r.failed);
+        if (r.passed < 0 && r.exitCode == 0) return std::nullopt;  // no summary to read
         return r.green() ? TurnEvent::TestsPassed : TurnEvent::TestsFailed;
     }
     return changed ? std::optional(TurnEvent::Edit) : std::nullopt;
@@ -477,8 +490,7 @@ std::optional<TurnEvent> CodeAgent::classify(const std::string& tool, const json
                        ? std::nullopt
                        : std::optional(TurnEvent::Edit);
         }
-        if (result.value("passed", -1) < 0 && result.value("exit_code", -1) == 0) return std::nullopt;
-        return result.value("green", false) ? TurnEvent::TestsPassed : TurnEvent::TestsFailed;
+        return checksEvent(result);
     }
     if (tool == "bash_execute") return shellEvent(args.value("command", ""), result);
     return std::nullopt;
@@ -488,22 +500,22 @@ std::optional<TurnEvent> CodeAgent::testResult(const std::string& tool, const js
     if (failedResult(result)) return std::nullopt;
     if (tool == "run_checks") {
         if (!result.value("test_run", false)) return std::nullopt;
-        if (result.value("passed", -1) < 0 && result.value("exit_code", -1) == 0) return std::nullopt;
-        return result.value("green", false) ? TurnEvent::TestsPassed : TurnEvent::TestsFailed;
+        return checksEvent(result);
     }
     if (tool != "bash_execute") return std::nullopt;
     const std::string command = args.value("command", "");
     if (!looksLikeTestCommand(command)) return std::nullopt;
     const std::string out = result.value("stdout", "") + "\n" + result.value("stderr", "");
-    const bool failedExit = result.value("exit_code", 0) != 0 || result.value("timed_out", false);
+    const bool timedOut = result.value("timed_out", false);
     if (result.value("truncated", false) || out.find("[output truncated at") != std::string::npos) {
-        return failedExit ? std::optional(TurnEvent::TestsFailed) : std::nullopt;
+        return !timedOut && result.value("exit_code", 0) != 0 ? std::optional(TurnEvent::TestsFailed) : std::nullopt;
     }
     CheckResult r;
     r.exitCode = result.value("exit_code", -1);
-    r.timedOut = result.value("timed_out", false);
+    r.timedOut = timedOut;
     parseCheckOutput(out, r);
-    if (r.passed < 0 && !failedExit) return std::nullopt;
+    if (r.timedOut) return stoppedRun(r.failed);
+    if (r.passed < 0 && r.exitCode == 0) return std::nullopt;
     return r.green() ? TurnEvent::TestsPassed : TurnEvent::TestsFailed;
 }
 

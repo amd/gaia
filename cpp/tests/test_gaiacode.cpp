@@ -414,6 +414,39 @@ TEST(GaiacodeEvents, AClippedRunBacksNothingUnlessItFailed) {
         << "a long failing run still failed";
 }
 
+TEST(GaiacodeEvents, ARunStoppedAtItsDeadlineBacksNothingEitherWay) {
+    const json stopped = {{"stdout", "........"}, {"stderr", ""}, {"exit_code", -1}, {"timed_out", true}};
+    EXPECT_FALSE(CodeAgent::testResult("bash_execute", {{"command", "python -m pytest tests"}}, stopped).has_value());
+    EXPECT_FALSE(CodeAgent::classify("bash_execute", {{"command", "python -m pytest tests"}}, stopped).has_value());
+    json clipped = stopped;
+    clipped["truncated"] = true;
+    EXPECT_FALSE(CodeAgent::testResult("bash_execute", {{"command", "python -m pytest tests"}}, clipped).has_value());
+    EXPECT_FALSE(CodeAgent::classify("bash_execute", {{"command", "python -m pytest tests"}}, clipped).has_value());
+
+    const json checks = {{"status", "success"}, {"test_run", true}, {"timed_out", true}, {"exit_code", -1},
+                         {"passed", -1},        {"failed", -1},     {"green", false}};
+    EXPECT_FALSE(CodeAgent::classify("run_checks", json::object(), checks).has_value());
+    EXPECT_FALSE(CodeAgent::testResult("run_checks", json::object(), checks).has_value());
+
+    // The green run after the last edit still backs the claim when a wider run is cut off after it.
+    std::vector<TurnEvent> events = {kEdit, kGreen};
+    if (auto e = CodeAgent::classify("run_checks", json::object(), checks)) events.push_back(*e);
+    EXPECT_FALSE(CodeAgent::testClaimNote("All 12 tests pass.", events).has_value());
+    EXPECT_TRUE(CodeAgent::testClaimNote("All 12 tests pass.", {kEdit}).has_value())
+        << "a cut-off run alone still backs nothing";
+}
+
+TEST(GaiacodeEvents, ARunStoppedAfterItShowedAFailureStillFailed) {
+    const json stopped = {{"stdout", "ok  \tpkg/a\t0.1s\nFAIL\tpkg/b\t0.2s\n"},
+                          {"stderr", ""},
+                          {"exit_code", -1},
+                          {"timed_out", true}};
+    EXPECT_EQ(CodeAgent::testResult("bash_execute", {{"command", "go test ./..."}}, stopped), kRed);
+    const json checks = {{"status", "success"}, {"test_run", true}, {"timed_out", true}, {"exit_code", -1},
+                         {"passed", 4},         {"failed", 1},      {"green", false}};
+    EXPECT_EQ(CodeAgent::classify("run_checks", json::object(), checks), kRed);
+}
+
 namespace {
 // A git repository with a stand-in pytest, and an agent whose shell works in it.
 struct MeasuredRepo {
