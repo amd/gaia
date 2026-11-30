@@ -1334,9 +1334,25 @@ class TestHeaderlessCsv:
         assert analyze["row_count"] == 2
         assert analyze["summary"]["2024"]["sum"] == 40
         assert analyze["summary"]["2025"]["sum"] == 60
-        assert "first row may be data" in analyze["header_note"]
+        assert "header_note" not in analyze
         assert info["csv_columns"] == analyze["columns"]
         assert info["csv_row_count"] == 2
+        assert "header_note" not in info
+
+    def test_ambiguous_wide_csv_bounds_first_row_note(self, tmp_path):
+        first = ["alpha", "3"] + [str(3000 + i) for i in range(300)]
+        second = ["beta", "5"] + ["5"] * 300
+        path = tmp_path / "wide.csv"
+        path.write_text(
+            ",".join(first) + "\n" + ",".join(second) + "\n", encoding="utf-8"
+        )
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert "first row may be data" in analyze["header_note"]
+        assert len(analyze["header_note"]) < 400
         assert info["header_note"] == analyze["header_note"]
 
     @pytest.mark.parametrize(
