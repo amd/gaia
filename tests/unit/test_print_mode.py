@@ -1866,6 +1866,237 @@ def test_skip_permissions_runs_the_gated_tool_and_succeeds(gated_env):
     assert _agent().approved is True
 
 
+# ---------------------------------------------------------------------------
+# An answer reached after a denied step (#9334)
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedToolsAgent(_StubAgent):
+    """Runs a script of tool calls through a real Agent's execution seam.
+
+    Each step is ``("gated", name)`` for a confirmation-gated tool nobody can
+    approve under -p, or ``(name, result)`` for an ungated tool returning
+    *result*. The answer is whatever the test sets on :attr:`answer`.
+    """
+
+    script: list = []
+    answer = "2305843009213693951"
+
+    def __init__(self, config):
+        from gaia.agents.base.agent import Agent
+
+        super().__init__(config)
+
+        class _Real(Agent):
+            def _get_system_prompt(self):
+                return "test"
+
+            def _register_tools(self):
+                pass
+
+        with patch("gaia.agents.base.agent.AgentSDK"):
+            self.real = _Real(silent_mode=True, skip_lemonade=True)
+        self.real.streaming = False
+        self.console = self.real.console
+
+    def _register(self, name, result, gated=False):
+        self.real._tools_registry[name] = {
+            "name": name,
+            "function": lambda **_: result,
+            "description": name,
+            "parameters": {},
+            "requires_confirmation": gated,
+        }
+
+    def process_query(self, text):
+        self.queries.append(text)
+        self.results = []
+        for kind, value in type(self).script:
+            if kind == "gated":
+                self._register(value, {"status": "success"}, gated=True)
+                self.results.append(self.real._execute_tool_timed(value, {}))
+            else:
+                self._register(kind, value)
+                self.results.append(self.real._execute_tool_timed(kind, {}))
+        return {"status": "success", "result": type(self).answer}
+
+
+@pytest.fixture
+def scripted_env(gated_env):
+    sys.modules["gaiapy.agent"].GaiaAgent = _ScriptedToolsAgent
+    _ScriptedToolsAgent.answer = "2305843009213693951"
+    return gated_env
+
+
+def _scripted_run(script, capsys, **kwargs):
+    _ScriptedToolsAgent.script = script
+    code = print_mode.run(
+        "What is 2**61 - 1?", model="m", output_format="json", **kwargs
+    )
+    return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_a_tool_that_succeeds_after_a_denial_keeps_the_answer(scripted_env, capsys):
+    from gaia.agents.base.console import cli_skipped_step_note
+
+    code, record = _scripted_run(
+        [("gated", "run_shell_command"), ("calculate", {"status": "success"})],
+        capsys,
+    )
+    assert _agent().results[0]["status"] == "denied"  # the gate really fired
+    assert code == 0
+    assert record["status"] == "success" and record["is_error"] is False
+    assert record["result"].startswith("2305843009213693951\n\n")
+    assert record["result"].endswith(cli_skipped_step_note("run_shell_command"))
+    assert "--dangerously-skip-permissions" in record["result"]
+    assert "error" not in record
+
+
+def test_a_denial_with_no_tool_after_it_is_still_a_refusal(scripted_env, capsys):
+    from gaia.agents.base.console import cli_refusal_message
+
+    code, record = _scripted_run([("gated", "write_file")], capsys)
+    assert code == 1
+    assert record["status"] == "error"
+    assert record["result"] == cli_refusal_message("write_file")
+    assert "2305843009213693951" not in json.dumps(record)
+
+
+def test_a_success_before_the_denial_does_not_count(scripted_env, capsys):
+    code, record = _scripted_run(
+        [("read_file", {"status": "success"}), ("gated", "write_file")], capsys
+    )
+    assert code == 1 and record["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        {"status": "error", "error": "boom"},
+        {"status": "denied", "error": "no"},
+        {"success": False},
+        {"status": "success", "return_code": 2},
+        {"executed": False, "status": "success"},
+        json.dumps({"status": "error", "error": "boom"}),
+        json.dumps({"status": "denied"}),
+        "Error: file not found",
+    ],
+    ids=[
+        "error",
+        "denied",
+        "success-false",
+        "nonzero-exit",
+        "not-executed",
+        "json-error",
+        "json-denied",
+        "plain-error",
+    ],
+)
+def test_a_failed_or_unrun_tool_after_a_denial_is_still_a_refusal(
+    scripted_env, capsys, after
+):
+    code, record = _scripted_run(
+        [("gated", "write_file"), ("other_tool", after)], capsys
+    )
+    assert code == 1 and record["status"] == "error"
+
+
+def test_the_last_denial_decides_even_after_an_earlier_recovery(scripted_env, capsys):
+    from gaia.agents.base.console import cli_refusal_message
+
+    code, record = _scripted_run(
+        [
+            ("gated", "run_shell_command"),
+            ("calculate", {"status": "success"}),
+            ("gated", "write_file"),
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert record["result"] == cli_refusal_message("write_file")
+
+
+def test_the_note_names_the_last_denied_tool(scripted_env, capsys):
+    code, record = _scripted_run(
+        [
+            ("gated", "run_shell_command"),
+            ("gated", "write_file"),
+            ("calculate", {"status": "success"}),
+        ],
+        capsys,
+    )
+    assert code == 0
+    assert "'write_file'" in record["result"]
+    assert "'run_shell_command'" not in record["result"]
+
+
+def test_an_empty_answer_after_recovery_is_still_a_refusal(scripted_env, capsys):
+    _ScriptedToolsAgent.answer = "   "
+    code, record = _scripted_run(
+        [("gated", "write_file"), ("calculate", {"status": "success"})], capsys
+    )
+    assert code == 1 and record["status"] == "error"
+
+
+def test_a_recovered_answer_prints_answer_then_note_in_text_mode(scripted_env, capsys):
+    from gaia.agents.base.console import cli_skipped_step_note
+
+    _ScriptedToolsAgent.script = [
+        ("gated", "write_file"),
+        ("calculate", {"status": "success"}),
+    ]
+    assert print_mode.run("What is 2**61 - 1?", model="m") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("2305843009213693951\n")
+    assert cli_skipped_step_note("write_file") in out
+
+
+def test_an_approved_tool_leaves_the_answer_untouched(scripted_env, capsys):
+    code, record = _scripted_run(
+        [("gated", "write_file"), ("calculate", {"status": "success"})],
+        capsys,
+        skip_permissions=True,
+    )
+    assert code == 0 and record["result"] == "2305843009213693951"
+
+
+def test_the_attempts_combining_turn_keeps_a_recovered_answer(
+    scripted_env, monkeypatch, tmp_path, capsys
+):
+    from gaia import attempts
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(print_mode, "_start_server", lambda m, b, preload=True: None)
+
+    def fake_attempts(text, count, flags):
+        return text, [{"is_error": False, "status": "success"}] * count, scratch
+
+    monkeypatch.setattr(attempts, "run_attempts", fake_attempts)
+    code, record = _scripted_run(
+        [("gated", "write_file"), ("calculate", {"status": "success"})],
+        capsys,
+        attempts=2,
+    )
+    assert code == 0 and record["status"] == "success"
+    assert record["result"].startswith("2305843009213693951")
+
+
+def test_the_console_forgets_a_recovery_when_a_new_denial_lands():
+    from gaia.agents.base.console import SilentConsole
+
+    console = SilentConsole()
+    console.note_tool_succeeded()
+    assert console.recovered_from_denial() is False  # nothing denied yet
+    console.deny_tool_execution("a", "no", unattended=True)
+    assert console.recovered_from_denial() is False
+    console.note_tool_succeeded()
+    assert console.recovered_from_denial() is True
+    console.deny_tool_execution("b", "no", unattended=True)
+    assert console.recovered_from_denial() is False
+    assert console.unattended_denial().tool == "b"
+
+
 def test_the_cli_refusal_for_a_path_names_full_access():
     from gaia.agents.base.console import cli_refusal_message
     from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL
