@@ -2576,6 +2576,7 @@ export const enMessages = {
     'setup.backend.hintNoNpu': "Chat runs on this PC's graphics (GPU).",
     'setup.backend.hintNpuUnusable': "Chat runs on this PC's graphics (GPU). This PC's Ryzen AI NPU can't run GAIA's models.",
     'setup.agent.title': 'Agent',
+    'setup.agent.chooseTitle': 'Choose your agent',
     'setup.agent.gaiapy': 'Full-featured',
     'setup.agent.gaiacpp': 'Fast and light',
     'setup.agent.beta': 'Beta',

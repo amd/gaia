@@ -2530,6 +2530,7 @@ const messages: Messages = {
     'setup.backend.hintNoNpu': 'A conversa roda nos gráficos (GPU) deste PC.',
     'setup.backend.hintNpuUnusable': 'A conversa roda nos gráficos (GPU) deste PC. A NPU Ryzen AI deste PC não consegue rodar os modelos do GAIA.',
     'setup.agent.title': 'Agente',
+    'setup.agent.chooseTitle': 'Escolha seu agente',
     'setup.agent.gaiapy': 'Completo',
     'setup.agent.gaiacpp': 'Rápido e leve',
     'setup.agent.beta': 'Beta',
