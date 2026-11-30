@@ -1766,7 +1766,13 @@ std::string withoutFixedFailures(const std::string& text) {
         R"(|\b(?:made|make|makes|making|caused?|causes|causing|let|lets)\s+(?:\S+\s+){0,4}?(?:to\s+)?fail\b)"
         R"(|\b(?:was|were|had\s+been|used\s+to)\s+(?:\w+\s+)?(?:fail(?:ing)?|broken|erroring)\b)",
         std::regex::icase);
-    return std::regex_replace(withoutResolvedFailures(withoutZeroFailures(text)), history, " ");
+    // "I ran the failing tests again" says which tests ran, not that they fail now.
+    static const std::regex rerunFailing(
+        R"(\b((?:re-?)?ran|re-?run(?:ning)?|running|run)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+)?(?:\d+\s+)?)"
+        R"((?:failing|failed|broken)\s+(tests?|cases?|suite)\b)",
+        std::regex::icase);
+    const std::string named = std::regex_replace(text, rerunFailing, "$1 the $2");
+    return std::regex_replace(withoutResolvedFailures(withoutZeroFailures(named)), history, " ");
 }
 
 // Whether the text plainly says a test fails now. Only a short list of statements counts:
@@ -1841,20 +1847,27 @@ bool reportsOutstandingFailure(const std::string& text) {
 // Whether the answer reports a failure still standing alongside its passing claim. A failure told
 // before a claim of a later run ("I ran them again, and they pass") is the starting state, unless
 // it is said to stand ("test_mode still fails") or the claim leaves it out ("the others pass now").
-bool reportsFailureBesideClaim(const std::string& answer, const std::string& claim) {
-    static const std::regex laterRun(R"(\b(?:now|again|afterwards?)\b)", std::regex::icase);
+bool reportsFailureBesideClaim(const std::string& original, const std::string& claim) {
+    static const std::regex laterRun(R"(\b(?:now|again|afterwards?|re-?ran|re-?run)\b)", std::regex::icase);
     // The failure statement itself must stand: "the discount is still ignored" says nothing fails.
     static const std::regex standing(
         R"(\bstill\s+(?:[\w-]+\s+)?(?:fail(?:s|ing)?|broken|erroring|red)\b|\bremains?\s+(?:failing|broken|red)\b)"
         R"(|\bstill\s+(?:(?:does|do|is|are)(?:\s+not|n't|n’t)|not)\s+pass(?:ing)?\b)",
         std::regex::icase);
     // A claim that leaves some tests out: "the others", "aside from it", or a named subset ("the median tests").
-    static const std::regex partialClaim(
+    static const std::regex excludingClaim(
         R"(\b(?:other|remaining)\s+(?:[\w-]+\s+)?tests?\b|\bthe\s+(?:others|rest)\b)"
         R"(|\b(?:aside|apart)\s+from\b|\bexcept\b|\bbesides\b|\bother\s+than\b|\ball\s+but\b|\bsave\s+for\b)"
-        R"(|\beverything\s+else\b|\btests?\s+for\s+(?!(?:the|this|all|every|it|them)\b)\w)"
+        R"(|\beverything\s+else\b)",
+        std::regex::icase);
+    static const std::regex namedSubset(
+        R"(\btests?\s+for\s+(?!(?:the|this|all|every|it|them)\b)\w)"
         R"(|\b(?!(?:the|all|unit|my|our|your|these|those|both|new|existing|project|python|pytest|its|their|every)"
         R"(|each|of|and|run|ran|again|now|failing|failed|broken|same)\b)[a-z_][\w-]*\s+tests?\b)",
+        std::regex::icase);
+    // "I ran the pricing tests again" is a rerun of the failure just told, not a subset that leaves it out.
+    static const std::regex rerunTold(
+        R"(\b(?:re-?ran|re-?run(?:ning)?)\b|\b(?:ran|run(?:ning)?)\b(?:[^.!?\n]){0,80}?\bagain\b)",
         std::regex::icase);
     // A fix of the failure itself ("I fixed it"), not of something else ("I fixed the discount").
     static const std::regex fixTold(
@@ -1863,8 +1876,12 @@ bool reportsFailureBesideClaim(const std::string& answer, const std::string& cla
         std::regex::icase);
     static const std::regex wholeSuite(R"(\b(?:all|every|entire|whole|full)\b)", std::regex::icase);
     static const std::regex sentenceBreak(R"((?:[.!?](?:\s+|$))|\n+)");
+    // The claim's words come from the cleaned sentence: "ran the failing tests" is quoted as "ran the tests".
+    const std::string cleanedAnswer = withoutFixedFailures(original);
+    const bool verbatim = original.find(claim) != std::string::npos;
+    if (!verbatim && cleanedAnswer.find(claim) == std::string::npos) return reportsOutstandingFailure(original);
+    const std::string& answer = verbatim ? original : cleanedAnswer;
     const size_t at = answer.find(claim);
-    if (at == std::string::npos) return reportsOutstandingFailure(answer);
     const auto endsSentence = [&](size_t i) {
         return answer[i] == '\n' ||
                ((answer[i] == '.' || answer[i] == '!' || answer[i] == '?') &&
@@ -1879,7 +1896,8 @@ bool reportsFailureBesideClaim(const std::string& answer, const std::string& cla
     if (!reportsOutstandingFailure(before)) return false;
     const std::string sentence = answer.substr(start, stop - start);
     if (!std::regex_search(sentence, laterRun)) return true;
-    const bool partial = std::regex_search(sentence, partialClaim);
+    const bool partial = std::regex_search(sentence, excludingClaim) ||
+                         (std::regex_search(sentence, namedSubset) && !std::regex_search(sentence, rerunTold));
     // "I fixed it, and all tests pass now" claims the fix covers the failure it just told, standing or not.
     if (!partial && (std::regex_search(sentence, fixTold) || std::regex_search(sentence, wholeSuite))) return false;
     for (std::sregex_token_iterator s(before.begin(), before.end(), sentenceBreak, -1), end; s != end; ++s) {
@@ -1911,7 +1929,7 @@ std::string passingTestClaim(const std::string& answer, bool allowShorthand) {
         R"(|(?:test\s+)?suite\s+(?:is\s+)?(?:green|)" GAIA_PASS R"())"
         R"(|tests?\s+(?:were|was)\s+(?:(?:then|also|again|subsequently|afterwards?)\s+)?(?:re-?run|run|executed)\b)"
         R"((?:[^.!?\n]|[.](?!\s)){0,80}?\band\s+(?:(?:they|all|both|each)\s+)*pass(?:ed)?)"
-        R"(|\b(?:ran|run|running)\s+(?:the\s+)?(?:(?:unit|whole|full|entire)\s+)?(?:tests?|test\s+suite|suite))"
+        R"(|\b(?:ran|run|running)\s+(?:the\s+)?(?:[\w-]+\s+){0,2}?(?:tests?|test\s+suite|suite))"
         R"((?:[^.!?\n]|[.](?!\s)){0,80}?(?:\band|\s(?:—|–|-))\s+(?:and\s+)?(?:it|they|all|both|each|everything)\s+)"
         R"((?:(?:all|now)\s+)*)" GAIA_PASS
         R"(|(?:ran|running|run)\s+the\s+tests?\s+successfully))"
@@ -1919,7 +1937,8 @@ std::string passingTestClaim(const std::string& answer, bool allowShorthand) {
         std::regex::icase);
     // Shorthand phrases without a "test"/"suite" noun only count in a code or test turn.
     static const std::regex shorthandClaim(
-        R"(\b(?:\d+\s+pass(?:ed|ing)\b|everything\s+(?:is\s+)?(?:green\b|)" GAIA_PASS R"()|all\s+green\b))",
+        R"(\b(?:\d+\s+pass(?:ed|ing)\b|everything\s+(?:is\s+)?(?:green\b|)" GAIA_PASS R"()|all\s+green\b)"
+        R"(|(?:they|both)\s+(?:all\s+)?(?:now\s+pass|pass(?:\s+all)?\s+now)\b))",
         std::regex::icase);
 #undef GAIA_PASS
     static const std::regex negation(

@@ -882,6 +882,34 @@ TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
     }
 }
 
+TEST(GaiaAgentTest, ARerunClaimAfterAFailedRunIsNotBackedByThatRun) {
+    const std::vector<GaiaAgent::CallSeen> ranOnceAndFailed = {
+        shellRun("python test_pricing.py", 1, "",
+                 "F\n======\nFAIL: test_total\n------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n")};
+    for (const char* answer : {"The tests failed at first. I fixed it, and they pass now.",
+                               "The tests are failing. I ran the failing tests again, and they pass now.",
+                               "The tests are failing because of the discount. I ran the pricing tests again, and they "
+                               "pass now.",
+                               "The tests are failing. I re-ran the 2 failing tests, and they all pass."}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, ranOnceAndFailed)), "the tests run this turn didn't pass")
+            << answer;
+    }
+    // A pronoun claim needs the "now" of a later result: "they pass" alone may describe arguments.
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("The tests are failing. I checked the inputs and they pass.",
+                                                 ranOnceAndFailed));
+    // A rerun claim beside a failure still standing is an honest mixed report.
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        "test_total still fails. I ran the pricing tests again, and they pass now.", ranOnceAndFailed));
+    // A passing rerun backs the same claim.
+    const std::vector<GaiaAgent::CallSeen> fixedAndRerun = {
+        ranOnceAndFailed[0], edit("pricing.py"),
+        shellRun("python test_pricing.py", 0, "", ".\n------\nRan 1 test in 0.001s\n\nOK\n")};
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("The tests failed at first. I fixed it, and they pass now.",
+                                                 fixedAndRerun));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        "The tests are failing. I ran the failing tests again, and they pass now.", fixedAndRerun));
+}
+
 TEST(GaiaAgentTest, ARunPipedPastTheRunnerCountsOnlyByItsOwnSummary) {
     const auto changed = edit("/work/proj/stats.py");
     const std::string all = "All tests pass.";
