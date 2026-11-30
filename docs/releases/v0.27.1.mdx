@@ -1,17 +1,39 @@
 ---
 title: "v0.27.1"
-description: "Steer Fast and light replies mid-turn, plus fixes for the Agent UI, terminal UI, gaiacpp, memory and the skill hub."
+description: "Choose Local or Cloud instead of a model, ask GAIA about the app itself, read documents GAIA writes beside the chat, and Fast and light gains web search, automations and mid-turn steering."
 ---
 
 # GAIA v0.27.1 Release Notes
 
 ## What's New
 
+- **Choose Local or Cloud instead of a model** — the chat composer offers **Local** (everything on this PC) and **Cloud** (chat on Fireworks AI), each remembering its own chat model. Settings › Run mode shows both side by side, and the terminal UI gets the same switch as `/mode`. (PR [#8892](https://github.com/amd/gaia/pull/8892))
+- **Ask GAIA how to use GAIA** — questions about the app are answered from its own guides, and in the Agent UI the chat shows the setting itself or a button that opens the right place in Settings. (PR [#9314](https://github.com/amd/gaia/pull/9314))
+- **Documents GAIA writes open beside the chat** — a Markdown or text document fills in as it is written and can be edited there; GAIA's later edits show up live. (PR [#9311](https://github.com/amd/gaia/pull/9311))
+- **Fast and light searches the web again**, and Research mode returns. It is refused when internet access is off or `--no-web` is set. (PR [#9291](https://github.com/amd/gaia/pull/9291))
+- **Fast and light sets up chat automations and reminders** — every change asks first, and triggers only run read-only checks. (PR [#9285](https://github.com/amd/gaia/pull/9285))
+- **Gemma 4 E4B reads images on the NPU** — picking the NPU model no longer turns image reading off; setup runs its vision test against it. (PR [#9378](https://github.com/amd/gaia/pull/9378))
 - **Steer a Fast and light reply while it runs** — a message sent mid-reply is folded into the next step, and **Add to this reply** now shows on its queued messages. (PR [#9289](https://github.com/amd/gaia/pull/9289))
 - **The README says what a plain install runs** — `pip install amd-gaia` alone covers `gaia llm` and the SDK; `gaia init` adds what `gaia chat` and `gaia -p` need. (PR [#9323](https://github.com/amd/gaia/pull/9323))
 
 ## Bug Fixes
 
+- **`gaia -p` keeps an answer it reached after a denied step** instead of exiting 1, and tells the agent when `--no-skills` or `--no-web` turned something off. (PRs [#9373](https://github.com/amd/gaia/pull/9373), [#9333](https://github.com/amd/gaia/pull/9333))
+- **The installed packages start the GAIA agent** — the .deb, .rpm, .pkg and Windows setup ship the agent's install record, and the desktop app's `gaia slack start` works. (PRs [#9392](https://github.com/amd/gaia/pull/9392), [#9372](https://github.com/amd/gaia/pull/9372))
+- **`gaia init` passes on a low-memory PC** where every model fits on its own. (PR [#9381](https://github.com/amd/gaia/pull/9381))
+- **A leftover `%VAR%` in a Windows PATH no longer gates every read-only command.** (PR [#9393](https://github.com/amd/gaia/pull/9393))
+- **`find_files` says when its list stops short**, so a cut list of 25 isn't read as a count. (PR [#9316](https://github.com/amd/gaia/pull/9316))
+- **Generated audio saved where you asked counts as saved**, instead of the turn being reported incomplete. (PR [#9365](https://github.com/amd/gaia/pull/9365))
+- **Document search ranks strong keyword matches higher again.** (PR [#8924](https://github.com/amd/gaia/pull/8924))
+- **The coding skill can't discard uncommitted edits unattended** — `git checkout` and `git restore` path-overwrite forms are denied. (PR [#8825](https://github.com/amd/gaia/pull/8825))
+- **Custom agents each keep their own tools** instead of sharing one process-wide list. (PR [#8965](https://github.com/amd/gaia/pull/8965))
+- **gaiacpp fixes** — it asks llama-server which tool calls it supports before falling back to text, revokes an image or recording once its message is removed, and writes its download record before installing. (PRs [#9384](https://github.com/amd/gaia/pull/9384), [#9374](https://github.com/amd/gaia/pull/9374), [#9370](https://github.com/amd/gaia/pull/9370))
+- **The log-triage skill keeps FATAL and ERROR lines** in logs that put the level first. (PR [#9329](https://github.com/amd/gaia/pull/9329))
+- **The terminal UI's `/model` picker no longer points terminal-only users at `gaia daemon start`.** (PR [#9371](https://github.com/amd/gaia/pull/9371))
+- **The `/` menu leaves out GAIA's always-on voice skill**, in the Agent UI and the terminal UI. (PR [#9366](https://github.com/amd/gaia/pull/9366))
+- **More of the Agent UI reads right in Arabic** — unreadable files in a folder, advice for a document that can't be read, and a skill tool's step label. (PRs [#9349](https://github.com/amd/gaia/pull/9349), [#9342](https://github.com/amd/gaia/pull/9342), [#9336](https://github.com/amd/gaia/pull/9336))
+- **The remaining approval prompts show hidden characters** in paths and commands. (PR [#9376](https://github.com/amd/gaia/pull/9376))
+- **The browser pane's address field keeps its width on Windows.** (PR [#9332](https://github.com/amd/gaia/pull/9332))
 - **A document read aloud is listed under Outputs**, where it can be opened, and each picture or recording says what it was made from. (PR [#9368](https://github.com/amd/gaia/pull/9368))
 - **The model-wait line no longer blames another chat** — it reads "Waiting for the model to be free", and the setup and model-load wait lines are translated. (PR [#9322](https://github.com/amd/gaia/pull/9322))
 - **The chat search box keeps its clear button in place** when you type in the other language's direction. (PR [#9322](https://github.com/amd/gaia/pull/9322))
@@ -27,14 +49,47 @@ description: "Steer Fast and light replies mid-turn, plus fixes for the Agent UI
 
 Thanks to the community members who contributed to this release:
 
-- [@tylerbea](https://github.com/tylerbea) — steering a Fast and light reply while it runs (PR [#9289](https://github.com/amd/gaia/pull/9289))
+- [@tylerbea](https://github.com/tylerbea) — steering a Fast and light reply while it runs, web search and Research mode, automations and reminders in Fast and light, and per-agent tool copies (PRs [#9289](https://github.com/amd/gaia/pull/9289), [#9291](https://github.com/amd/gaia/pull/9291), [#9285](https://github.com/amd/gaia/pull/9285), [#8965](https://github.com/amd/gaia/pull/8965))
 - [@KrBeTect2025](https://github.com/KrBeTect2025) — "1 word" in reasoning progress (PR [#9308](https://github.com/amd/gaia/pull/9308))
 - [@akshat-lakhera](https://github.com/akshat-lakhera) — honest answers when a memory save is refused (PR [#8926](https://github.com/amd/gaia/pull/8926))
+- [@saruk-vedant](https://github.com/saruk-vedant) — denying git's path-overwrite forms in the coding skill (PR [#8825](https://github.com/amd/gaia/pull/8825))
+- [@Drchennnn](https://github.com/Drchennnn) — document search ranking (PR [#8924](https://github.com/amd/gaia/pull/8924))
 
 ## Full Changelog
 
-**14 commits** since v0.27.0:
+**45 commits** since v0.27.0:
 
+- `2e5dfac924` — Release v0.27.1 (#9375)
+- `031038fb43` — fix(cli): keep a gaia -p answer reached after a denied step (#9373)
+- `fcef274815` — fix(cli): gaia -p tells the agent when skills or the web are off (#9333)
+- `e063bc772b` — fix(gaiacpp): ask llama-server's /props before turning tool calls off (#9384)
+- `2a0ab06b95` — fix(installer): ship the agent install record in terminal packages (#9392)
+- `611f01486e` — fix(shell): stop a leftover %VAR% in PATH from gating every read (#9393)
+- `9f63265300` — fix(files): find_files says when its list stops short of a total (#9316)
+- `7300112a24` — fix(eval): send the UI token when reading the backend's harness (#9400)
+- `1ca3e81599` — feat(gaiacpp): add chat automations and reminders tools (#9285)
+- `3850237cfb` — feat(ui): open a document GAIA writes in a pane beside the chat (#9311)
+- `7ee3a6dcca` — fix(skills): log-triage keeps FATAL and ERROR lines in level-first logs (#9329)
+- `df6af7b5b3` — fix(vision): let Gemma 4 E4B read images on the NPU (#9378)
+- `7915bdfb9f` — feat(agent): answer questions about the app from its guides, with controls in the chat (#9314)
+- `a746d80153` — fix(init): test each model alone when memory is short (#9381)
+- `701b8f6334` — fix(ui): a folder's unreadable files read in the UI's language (#9349)
+- `0d519add2b` — fix(ui): show hidden characters in the remaining approval prompts (#9376)
+- `bcc524ae23` — fix(tui): /model picker no longer sends terminal-only users to gaia (#9371)
+- `de4c5fa5de` — fix(installer): bundle slack-sdk in the frozen core (#9372)
+- `bcc5d7d79d` — fix(gaiacpp): revoke detached images and recordings in a chat (#9374)
+- `6617a334f8` — fix(agents): write gaiacpp's download record before installing it (#9370)
+- `00cb3744ff` — fix(skills): deny path-overwrite forms in git checkout and restore (#8825)
+- `47809bb1a4` — fix(agents): give every agent its own copy of its tools (#8965)
+- `34a93ee7a7` — feat(gaiacpp): add web_search and restore Research mode (#9291)
+- `3a13d6ed97` — fix(rag): use score-weighted short-list RRF and keep per-doc fallbacks below top (#8924)
+- `ef156c4599` — fix(ui): the browser pane's address field keeps its width on Windows (#9332)
+- `3ef3d0432d` — fix(ui): a skill tool's step uses GAIA's own label, in the chosen language (#9336)
+- `54cba3dbd3` — chore(deps): bump github.com/charmbracelet/x/ansi from 0.11.10 to 0.12.0 in /tui in the go-dependencies group (#9361)
+- `d603663955` — fix(ui): a document that can't be read says what to do in the chosen language (#9342)
+- `d93aa49df7` — fix(agent): generated audio saved where the user asked counts as the save (#9365)
+- `0bb4184763` — fix(ui,tui): the / menu leaves out GAIA's always-on voice skill (#9366)
+- `e84a762bc6` — feat(ui,tui): choose Local or Cloud instead of a model (#8892)
 - `a9927fbea4` — fix(ui): a document read aloud shows under Outputs, with what each output was made from (#9368)
 - `9a3049d5e1` — test(setup-journey): run the journeys on a developer's Windows PC (#9306)
 - `0dd6d0d9a6` — fix(ui): the Memory page clears its timers when it closes (#9346)
