@@ -839,6 +839,30 @@ void GaiaAgent::onTurnStart() {
     turnIndexedDocsPointedAt_.clear();
 }
 
+std::tm GaiaAgent::turnLocalTime() const {
+    std::time_t now = 0;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        now = turnStartedAt_;
+    }
+    if (now == 0) now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    return local;
+}
+
+std::string GaiaAgent::turnContext() const {
+    // Worded as the Python harness words it (memory.py), fixed for the turn's steps.
+    const std::tm local = turnLocalTime();
+    char current[64];
+    std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
+    return std::string("Current time: ") + current;
+}
+
 std::string GaiaAgent::systemContext() const {
     std::ostringstream out;
     out << "\n\n## Environment\n";
@@ -867,26 +891,15 @@ std::string GaiaAgent::systemContext() const {
         out << "- How much there is to read: " << textSize << ". Your context window holds "
             << config().contextSize << " tokens.\n";
     }
-    // Fixed for the turn, so the prompt prefix stays cacheable across its steps.
-    std::time_t now = 0;
-    {
-        std::lock_guard<std::mutex> lock(turnListingMu_);
-        now = turnStartedAt_;
-    }
-    if (now == 0) now = std::time(nullptr);
-    std::tm local{};
-#ifdef _WIN32
-    localtime_s(&local, &now);
-#else
-    localtime_r(&now, &local);
-#endif
-    char current[64];
+    // Only what holds all day: the time of day goes with each turn (turnContext), so this prompt stays cacheable.
+    const std::tm local = turnLocalTime();
+    char date[32];
     char zone[64];
     char offset[16];
-    std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
+    std::strftime(date, sizeof date, "%Y-%m-%d (%A)", &local);
     std::strftime(zone, sizeof zone, "%Z", &local);
     std::strftime(offset, sizeof offset, "%z", &local);
-    out << "- Current time: " << current << "\n";
+    out << "- Today: " << date << "\n";
     out << "- Timezone: " << zone << " (UTC" << offset << ")\n";
     if (!options_.fullAccess) {
         out << "- Folders you may use:";
