@@ -10,6 +10,7 @@ import { useNotificationStore, PATH_ACCESS_TOOL } from '../../stores/notificatio
 import { useChatStore } from '../../stores/chatStore';
 import type { GaiaNotification } from '../../types/agent';
 import { stripIsolates } from '../../i18n/registry';
+import permCss from '../PermissionPrompt.css?raw';
 
 const CODE = 'p = r"C:\\Users\\you\\notes.txt"\nt = open(p, encoding="utf-8").read()';
 
@@ -49,6 +50,14 @@ describe('permission prompt in Arabic', () => {
         expect(screen.getByTestId('perm-code')).toHaveAttribute('dir', 'ltr');
         fireEvent.click(screen.getByRole('button', { name: /Details/ }));
         for (const pre of document.querySelectorAll('pre')) expect(pre, pre.outerHTML).toHaveAttribute('dir', 'ltr');
+    });
+
+    it('lines a shell command up on the left, like the details under it', () => {
+        prompt({ tool: 'run_shell_command', toolArgs: { command: 'cd /var/folders/56/work; cat notes.txt' } });
+        const command = document.querySelector('.perm-card-command');
+        expect(command).toHaveAttribute('dir', 'ltr');
+        expect(command).toHaveTextContent('cd /var/folders/56/work; cat notes.txt');
+        expect(permCss).toMatch(/\.perm-card-command\s*{[^}]*display:\s*block;[^}]*text-align:\s*start/);
     });
 
     it('asks in Arabic, the tool kept left to right', () => {
