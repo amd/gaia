@@ -1970,11 +1970,11 @@ TEST_F(GaiacppSidecar, FullAccessOpensAnOutsidePathWithoutAsking) {
 }
 
 TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
-    const json fetch = {{"url", "https://example.com/"}};
-    mock().pushResponse(toolReply("web_fetch", fetch));
+    mock().pushResponse(toolReply("web_fetch", {{"url", "https://example.com/"}}));
     mock().pushResponse(answerReply("Offline."));
-    mock().pushResponse(toolReply("web_fetch", fetch));
-    mock().pushResponse(answerReply("Not fetched."));
+    // A loopback address is refused inside the tool, so the second turn never goes online.
+    mock().pushResponse(toolReply("web_fetch", {{"url", "http://127.0.0.1:9/"}}));
+    mock().pushResponse(answerReply("Read it."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
     {
@@ -1990,7 +1990,7 @@ TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
             << events[result].dump();
     }
 
-    // The switch is what refused it: turned back on, the same call asks first.
+    // The switch is what refused it: turned back on, the same call runs with no card, as on Full-featured.
     auto bad = send("POST", "/v1/gaia/sessions/chat-net/internet", bearer(), R"({"internet_off":"no"})");
     ASSERT_TRUE(bad);
     EXPECT_EQ(bad->status, 422);
@@ -2004,16 +2004,14 @@ TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
     EXPECT_EQ(oj["session_id"], "chat-net");
     EXPECT_EQ(oj["internet_off"], false);
 
-    Turn t(port_, queryBody("run-net-2", "fetch example.com again", {{"session_id", "chat-net"}}));
-    auto card = t.waitType("needs_confirmation");
-    ASSERT_TRUE(card) << t.describe();
-    EXPECT_EQ((*card)["action"], "web_fetch");
-    EXPECT_EQ((*card)["risk"], "read");
-    auto deny = decide("run-net-2", "deny", (*card)["confirm_id"].get<std::string>());  // never actually go online
-    ASSERT_TRUE(deny);
-    EXPECT_EQ(deny->status, 200);
+    Turn t(port_, queryBody("run-net-2", "fetch that page again", {{"session_id", "chat-net"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
-    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << "a web page read asked first: " << t.describe();
+    const int result = indexOf(events, "tool_result");
+    ASSERT_GE(result, 0) << t.describe();
+    EXPECT_EQ(events[result]["tool"], "web_fetch");
 }
 
 // ---- 9. model server unreachable ----
