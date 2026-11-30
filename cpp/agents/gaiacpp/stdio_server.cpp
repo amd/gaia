@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <gaia/console.h>
+#include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
@@ -47,11 +48,6 @@ constexpr auto kOrphanedConfirmTimeout = std::chrono::minutes(15);
 constexpr int kStatusProbeSeconds = 3;
 constexpr auto kTokenBatch = std::chrono::milliseconds(30);
 constexpr size_t kMaxEventData = 20000;
-
-std::string lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
 
 std::string clip(const std::string& s, size_t n) {
     if (s.size() <= n) return s;
@@ -426,6 +422,11 @@ std::string grantLabel(const std::string& key) {
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
     }
+    const std::string family = std::string(FileIOTools::kFileChangeFamily) + ":";
+    if (key.rfind(family, 0) == 0 && key.size() >= family.size() + 2) {
+        const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
+        return "changes to files in " + visible(fs::u8path(folder).make_preferred().u8string(), Shown::Name);
+    }
     return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
 }
 
@@ -458,25 +459,6 @@ std::vector<std::string> splitList(const std::string& s, char sep) {
     return out;
 }
 
-#ifdef _WIN32
-constexpr char kPathListSep = ';';
-#else
-constexpr char kPathListSep = ':';
-#endif
-
-// Path as a comparable key: the filesystem's own spelling, case-folded on Windows.
-std::string pathKey(const fs::path& p) {
-    std::error_code ec;
-    fs::path real = fs::weakly_canonical(p, ec);
-    if (ec) real = p.lexically_normal();
-    std::string key = real.generic_u8string();
-    while (key.size() > 1 && key.back() == '/' && key[key.size() - 2] != ':') key.pop_back();
-#ifdef _WIN32
-    key = lower(key);
-#endif
-    return key;
-}
-
 bool isHidden(const std::string& part) { return part.size() > 1 && part[0] == '.' && part != ".."; }
 
 // A home folder or a drive root holds everything the user owns.
@@ -487,33 +469,6 @@ bool tooBroad(const fs::path& root) {
     if (!real.has_relative_path()) return true;
     const std::string home = getEnvVar("USERPROFILE", getEnvVar("HOME"));
     return !home.empty() && pathKey(real) == pathKey(fs::u8path(home));
-}
-
-// Writing here can change what runs with no approval.
-bool landsWhereCodeRuns(const fs::path& resolved) {
-    for (const auto& part : resolved) {
-        if (lower(part.u8string()) == ".git") return true;
-    }
-    const std::string parent = pathKey(resolved.parent_path());
-    const std::vector<std::string> pathDirs = splitList(getEnvVar("PATH"), kPathListSep);
-    for (const auto& dir : pathDirs) {
-        if (pathKey(fs::u8path(dir)) == parent) return true;
-    }
-#ifdef _WIN32
-    // cmd.exe runs a git.bat in the current folder before the real git.
-    const std::string ext = lower(resolved.extension().u8string());
-    const std::vector<std::string> exts = splitList(lower(getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD")), ';');
-    if (!ext.empty() && std::find(exts.begin(), exts.end(), ext) != exts.end()) {
-        const std::string stem = resolved.stem().u8string();
-        for (const auto& dir : pathDirs) {
-            for (const auto& e : exts) {
-                std::error_code ec;
-                if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
-            }
-        }
-    }
-#endif
-    return false;
 }
 
 // Agent activity -> canonical events. Tool args and results arrive through
@@ -955,7 +910,7 @@ bool StdioServer::askForPath(const std::string& path) {
 ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args) {
     const bool pathAccess = tool == kPathAccessPrompt;
     // "Always" is only offered where the grant is narrower than the tool: a
-    // write to one file must not approve every later write.
+    // write's grant covers the one folder it lands in, never every later write.
     const ToolInfo* info = agent_.tools().findTool(tool);
     const bool shell = tool == "bash_execute";
     // A line of several commands gets no "always": a label for it reads as covering less than it does.
@@ -963,7 +918,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
     const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                          judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-    const std::string key = info && info->allowAlways && info->grantScope && !chained ? tool + ":" + scope : "";
+    const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
     // Read off the lock: it looks at the files the command names.
     const std::string unchecked = shell ? agent_.shellApprovalNote(argOf(args, "command")) : "";
     const bool edit = tool == "file_write" || tool == "file_edit";

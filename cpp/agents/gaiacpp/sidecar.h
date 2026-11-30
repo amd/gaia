@@ -17,6 +17,7 @@ struct SidecarOptions {
     int port = 0;
     std::string defaultModel;  // used when a /query names none
     int maxHelpers = -1;       // delegate_task: -1 = sized to the model, 0 = no tool
+    std::string featureTier;   // "", "auto", "full", or "compact"
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing
