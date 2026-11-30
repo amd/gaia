@@ -87,8 +87,32 @@ void add(int& field, int n) {
 
 }  // namespace
 
+fs::path projectPython(const fs::path& dir) {
+    for (const char* name : {".venv", "venv"}) {
+        const fs::path env = dir / name;
+        if (!present(env / "pyvenv.cfg")) continue;
+        // Only this platform's layout: an environment made on another system can't run here.
+#ifdef _WIN32
+        if (present(env / "Scripts" / "python.exe")) return env / "Scripts" / "python.exe";
+#else
+        for (const char* python : {"python", "python3"}) {
+            if (present(env / "bin" / python)) return env / "bin" / python;
+        }
+#endif
+    }
+    return {};
+}
+
 std::string detectCheckCommand(const fs::path& dir) {
-    if (hasPythonTests(dir)) return python() + " -m pytest -q";
+    if (hasPythonTests(dir)) {
+        // The project's own interpreter has its packages; named by path, so nothing goes on PATH.
+        const fs::path own = projectPython(dir);
+        if (own.empty()) return python() + " -m pytest -q";
+        const std::string path = own.generic_u8string();
+        const bool plain = path.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                                                  "/._-:+") == std::string::npos;
+        return (plain ? path : "\"" + path + "\"") + " -m pytest -q";
+    }
     if (present(dir / "go.mod")) return "go test ./...";
     if (present(dir / "Cargo.toml")) return "cargo test";
     if (present(dir / "package.json")) {
@@ -360,22 +384,6 @@ bool looksLikeTestCommand(const std::string& command) {
     return std::any_of(segments.begin(), segments.end(), runsTests);
 }
 
-fs::path projectPythonBin(const fs::path& dir) {
-    for (const char* name : {".venv", "venv"}) {
-        const fs::path env = dir / name;
-        if (!present(env / "pyvenv.cfg")) continue;
-#ifdef _WIN32
-        const std::vector<const char*> pythons = {"Scripts/python.exe", "bin/python", "bin/python3"};
-#else
-        const std::vector<const char*> pythons = {"bin/python", "bin/python3", "Scripts/python.exe"};
-#endif
-        for (const char* python : pythons) {
-            if (present(env / python)) return (env / python).parent_path();
-        }
-    }
-    return {};
-}
-
 std::string deadlineNote(const std::string& command, int timeoutMs) {
     std::string note = "The command was stopped at its deadline of " + std::to_string(timeoutMs / 1000) +
                        " s before it finished, so it says nothing about whether the tests pass. ";
@@ -384,8 +392,8 @@ std::string deadlineNote(const std::string& command, int timeoutMs) {
                                  "changed (a test file or a test name)."
                                : "Don't run it again with a longer deadline: run only the tests that cover "
                                  "what you changed (a test file or a test name).";
-    // The last stage of a pipe holds everything back until the command ends.
-    static const std::regex holdsOutput(R"(\|\s*(tail|head|grep|sort|wc)\b)");
+    // A last stage that prints only at the end holds everything back until the command ends.
+    static const std::regex holdsOutput(R"([^|]\|\s*(tail|sort|wc)\b[^|;&]*$)");
     if (std::regex_search(command, holdsOutput)) {
         note += " The pipe at the end kept back what had been printed; leave it off to see how far a run gets.";
     }
@@ -460,17 +468,16 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
             }
             restore.armed = true;
         }
-        // Which Python a Python run used: a missing package is often the wrong interpreter.
-        std::string interpreter;
-        static const std::regex usesPython(R"((^|[\s;&|(/\\])(python[0-9.]*|py|pytest)(\.exe)?(\s|$))");
-        if (std::regex_search(r.command, usesPython)) {
-            const ProcessResult which =
-                shell.run(posix ? "command -v python || command -v python3" : "where python", 10000);
+        // Which program the command's first word is: a missing package is often the wrong interpreter.
+        std::string program;
+        static const std::regex firstWord(R"(^\s*([A-Za-z0-9_.+-]+)(\s|$))");
+        std::smatch word;
+        if (std::regex_search(r.command, word, firstWord)) {
+            const ProcessResult which = shell.run((posix ? "command -v " : "where ") + word[1].str(), 10000);
             std::istringstream lines(which.stdout_output);
-            std::getline(lines, interpreter);
-            while (!interpreter.empty() && std::isspace(static_cast<unsigned char>(interpreter.back()))) {
-                interpreter.pop_back();
-            }
+            std::getline(lines, program);
+            while (!program.empty() && std::isspace(static_cast<unsigned char>(program.back()))) program.pop_back();
+            if (which.exitCode != 0) program.clear();
         }
         constexpr size_t kCapture = 4 * 1024 * 1024;
         // Twice the limit: CRLF folding can halve a capped capture, which must still read as too long.
@@ -494,7 +501,7 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
                     {"test_run", r.testRun},
                     {"green", r.testRun && r.green()},
                     {"output", output.size() > kTail ? "…" + output.substr(output.size() - kTail) : output}};
-        if (!interpreter.empty()) out["python"] = interpreter;
+        if (!program.empty()) out["program"] = program;
         if (r.timedOut) {
             out["note"] = deadlineNote(r.command, timeout);
         } else if (!r.testRun) {

@@ -44,9 +44,9 @@ void parseCheckOutput(const std::string& output, CheckResult& r);
 /// Whether a shell command runs a test suite, for a test run made through bash_execute.
 bool looksLikeTestCommand(const std::string& command);
 
-/// The folder holding the programs of the Python environment the project in `dir` keeps
-/// (`.venv` or `venv` with a pyvenv.cfg and an interpreter), or empty when it keeps none.
-std::filesystem::path projectPythonBin(const std::filesystem::path& dir);
+/// The interpreter of the Python environment the project in `dir` keeps (`.venv` or `venv`
+/// with a pyvenv.cfg, in this platform's layout), or empty when it keeps none.
+std::filesystem::path projectPython(const std::filesystem::path& dir);
 
 /// What to tell the model when a test command was stopped at its deadline of `timeoutMs`.
 std::string deadlineNote(const std::string& command, int timeoutMs);

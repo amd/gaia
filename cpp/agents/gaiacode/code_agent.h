@@ -41,9 +41,11 @@ public:
         std::set<std::string> githubWrites;
         /// Load SKILL.md skills (bundled beside the binary, and the user's).
         bool skills = true;
-        /// The project's Python environment the shell was started in, for the prompt; empty = none.
+        /// The interpreter of the Python environment the project keeps, relative to the working
+        /// folder, for the prompt; empty = none.
         std::string pythonEnv;
-        /// Minutes the whole run may take; 0 = no limit. Commands are kept inside what is left.
+        /// Minutes the run should take; 0 = no limit. Shell commands and checks are kept inside
+        /// what is left; model calls and file tools are not timed.
         int maxMinutes = 0;
     };
 

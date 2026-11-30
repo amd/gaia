@@ -2148,10 +2148,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool lastToolFailed = false;
     bool loopWarned = false;
     bool emptyNudged = false;
+    bool smallStepAsked = false;  // the second ask after a reply spent on reasoning: one small step
+    bool stoppedAtLimit = false;  // the reply that ended the turn was spent that way
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     auto toolSucceeded = [&](const std::string& name, const json& args) {
         emptyNudged = false;
+        smallStepAsked = false;
         if (loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
                 return c.first == name && c.second == args;
             })) {
@@ -2159,7 +2162,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     };
     bool emptyAtLimit = false;  // an empty reply that had used the whole reply limit
-    bool smallStepAsked = false;  // the second ask after such a reply: one small step
     // After a compact model's runaway reply, the next ask is short so another costs a minute,
     // not four. A reasoning model needs its full limit to think, so it keeps it.
     AgentConfig shortCfg = cfg;
@@ -2585,6 +2587,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             if (emptyNudged) {
                 stopReason = "empty";
+                stoppedAtLimit = atLimit;
                 break;
             }
             emptyNudged = true;
@@ -2838,11 +2841,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     reply.content = text;
                     messages.push_back(reply);
                     finalAnswer = withUnresolved(text);
-                    if (stopReason == "empty" && emptyAtLimit) {
+                    if (stopReason == "empty" && stoppedAtLimit) {
                         // The reader must not have to guess why the work stopped short.
                         finalAnswer += "\n\n[Stopped early: the model used its whole reply limit of " +
                                        std::to_string(lastLimit) + " tokens without acting. " + raiseLimit(cfg) +
-                                       " or ask for a smaller step.]";
+                                       ".]";
                     }
                     if (!cfg.streaming || cfg.structuredEvents) {
                         console_->printFinalAnswer(finalAnswer, totalUsage);

@@ -58,7 +58,7 @@ gaiacode -p "fix the failing test in stats.py" --model Qwen3.6-35B-A3B-GGUF \
 | `--output-format FMT` | `text` (default) or `json`, with the same field names as `gaiacpp -p` |
 | `--dangerously-skip-permissions` | Run tools that would ask: shell commands that change things, file writes, `run_checks` |
 | `--max-steps N` | Step limit for the run (default 200) |
-| `--max-minutes N` | Time limit for the run. The model is told the limit; a command that asks for longer than what is left gets a shorter deadline, and once the time is up commands are refused and the model is asked for its answer |
+| `--max-minutes N` | How long the run should take. The model is told; a shell command or check that asks for longer than what is left gets a shorter deadline, and with under a minute left they are not run and the model is asked for its answer. Model calls and file tools are not timed, so this is not a hard stop |
 | `--ctx-size N` | Context window in tokens (default 32768; 131072 for a hosted model reached through Lemonade). `GAIA_CONTEXT_SIZE` sets it too |
 | `--max-tokens N` | Reply limit in tokens (default: sized from the window, so a reasoning model has room to think and still act). `GAIA_MAX_TOKENS` sets it too |
 | `--repo [HOST/]OWNER/NAME` | GitHub repository to work on (HOST for GitHub Enterprise); default: the `upstream` remote, else `origin` |
@@ -80,13 +80,14 @@ Exit codes: 0 when the run finished, 1 when it failed, 2 for a usage error.
 `run_checks` runs the repository's own code, so in a headless run it needs
 `--dangerously-skip-permissions`. A test run stopped at its deadline is reported as
 proving nothing, with a note telling the model to run only the tests that cover its
-change instead of the whole suite. A Python run also reports which interpreter it
-used, as `python`.
+change instead of the whole suite. When the command starts with a program's name, the
+result gives the path that name resolved to, as `program`: a missing package is often
+the wrong interpreter.
 
-With `--dangerously-skip-permissions`, a project that keeps a Python environment
-(`.venv` or `venv` with a `pyvenv.cfg`) has it put first on the shell's `PATH`, so
-`python` and `pytest` are the ones with the project's packages. An environment you
-activated yourself (`VIRTUAL_ENV`) is left as it is.
+When the project keeps a Python environment (`.venv` or `venv` with a `pyvenv.cfg`),
+`run_checks` runs pytest with that environment's interpreter, and the model is told its
+path so it uses it for other Python commands. `PATH` is not changed, so nothing in the
+project can stand in for a system command.
 
 A cloned repository is someone else's text, so some commands are refused before any approval, with
 the same checks gaiacpp makes. A command that uses a file name holding shell syntax (`x;rm -rf ~`)

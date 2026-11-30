@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 
 #include "gaia/process.h"
@@ -188,8 +189,27 @@ TEST_F(GaiacodeCli, TheReplyLimitFollowsTheWindow) {
     }
 }
 
+TEST_F(GaiacodeCli, TheOtherHostedPrefixAndTheVariablesSizeTheRunToo) {
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(reply(say("Nothing to do.")));
+        ASSERT_EQ(run(mock, "amd.some-model").exitCode, 0);
+        EXPECT_EQ(replyLimit(mock), gaia::localMaxOutputTokens(131072));
+    }
+    const auto withEnv = [&](const std::map<std::string, std::string>& env) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(reply(say("Nothing to do.")));
+        const std::string cmd = bin() + " -p hi -m mock-model --base-url " + mock.baseUrl() + " --native-tools always";
+        EXPECT_EQ(gaia::ProcessRunner::run(cmd, 60000, work_.u8string(), env).exitCode, 0);
+        return replyLimit(mock);
+    };
+    EXPECT_EQ(withEnv({{"GAIA_CONTEXT_SIZE", ""}, {"GAIA_MAX_TOKENS", "1234"}}), 1234);
+    EXPECT_EQ(withEnv({{"GAIA_CONTEXT_SIZE", "65536"}, {"GAIA_MAX_TOKENS", ""}}), gaia::localMaxOutputTokens(65536));
+}
+
 TEST_F(GaiacodeCli, AWindowOrLimitThatIsNotANumberIsRefused) {
-    for (const char* flags : {" --ctx-size big", " --ctx-size 0", " --max-tokens 4k", " --max-tokens -1"}) {
+    for (const char* flags : {" --ctx-size big", " --ctx-size 0", " --max-tokens 4k", " --max-tokens -1",
+                              " --max-minutes soon", " --max-minutes 0"}) {
         const gaia::ProcessResult r = gaia::ProcessRunner::run(bin() + " -p hi -m mock-model" + flags, 30000,
                                                                work_.u8string());
         EXPECT_EQ(r.exitCode, 2) << flags;
@@ -202,40 +222,42 @@ TEST_F(GaiacodeCli, AWindowOrLimitThatIsNotANumberIsRefused) {
         << env.stderr_output;
 }
 
-// The PC's own Python lacks the project's packages; the project's environment is used when it keeps one.
-TEST_F(GaiacodeCli, TheShellStartsInTheProjectsPythonEnvironment) {
-    if (gaia::BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the stand-in python";
-    fs::create_directories(work_ / ".venv" / "bin");
+// The PC's own Python lacks the project's packages: the model is told the project's interpreter by
+// path, and nothing of the project's goes on PATH, where it could stand in for a system command.
+TEST_F(GaiacodeCli, TheProjectsPythonIsNamedAndPathIsLeftAlone) {
+    if (gaia::BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the commands below";
+#ifdef _WIN32
+    const std::string own = ".venv/Scripts/python.exe";
+#else
+    const std::string own = ".venv/bin/python";
+#endif
+    fs::create_directories((work_ / own).parent_path());
     std::ofstream(work_ / ".venv" / "pyvenv.cfg") << "home = /usr/bin\n";
-    for (const char* name : {"bin/python", "Scripts/python.exe"}) {
-        fs::create_directories((work_ / ".venv" / name).parent_path());
-        std::ofstream(work_ / ".venv" / name, std::ios::binary) << "#!/bin/sh\necho project-python\n";
-        fs::permissions(work_ / ".venv" / name, fs::perms::owner_all, fs::perm_options::add);
-    }
+    std::ofstream(work_ / own, std::ios::binary) << "#!/bin/sh\necho project-python\n";
+    // A program planted beside it must never be found by name.
+    std::ofstream((work_ / own).parent_path() / "planted-tool", std::ios::binary) << "#!/bin/sh\necho planted\n";
+    fs::permissions((work_ / own).parent_path() / "planted-tool", fs::perms::owner_all, fs::perm_options::add);
+
     bench::MockLlmServer mock;
-    mock.pushResponse(reply(callTool("bash_execute", {{"command", "python --version; echo env=$VIRTUAL_ENV"}})));
+    mock.pushResponse(reply(callTool("bash_execute", {{"command", "planted-tool; echo env=[$VIRTUAL_ENV]"}})));
     mock.pushResponse(reply(say("Done.")));
     const gaia::ProcessResult r = run(mock, "mock-model", " --max-minutes 30");
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
     const std::vector<std::string> bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 2u);
-    EXPECT_NE(bodies[1].find("project-python"), std::string::npos) << "python is the project's";
-    EXPECT_NE(bodies[1].find(".venv"), std::string::npos) << "VIRTUAL_ENV names it";
-    EXPECT_NE(bodies[0].find("the project's own environment (.venv) is active"), std::string::npos)
-        << "the prompt says so";
-    EXPECT_NE(bodies[0].find("this run may take 30 minutes"), std::string::npos) << "and names the time limit";
+    const std::string prompt = json::parse(bodies[0])["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(prompt.find("Run Python as `" + own + "`"), std::string::npos) << "the prompt names it";
+    EXPECT_NE(prompt.find("should take no more than 30 minutes"), std::string::npos) << "and the time limit";
+    const std::string result = json::parse(bodies[1])["messages"].back()["content"].get<std::string>();
+    EXPECT_EQ(result.find("planted\\n"), std::string::npos) << "the planted program ran: " << result;
+    EXPECT_NE(result.find("env=[]"), std::string::npos) << "no environment was entered: " << result;
 }
 
-// Without leave to run the project's programs, nothing of the project's goes on PATH.
-TEST_F(GaiacodeCli, AProjectEnvironmentIsNotEnteredWhenToolsMustAsk) {
-    fs::create_directories(work_ / ".venv" / "bin");
-    std::ofstream(work_ / ".venv" / "pyvenv.cfg") << "home = /usr/bin\n";
-    std::ofstream(work_ / ".venv" / "bin" / "python", std::ios::binary) << "#!/bin/sh\necho project-python\n";
+TEST_F(GaiacodeCli, AProjectWithNoEnvironmentIsToldNothingAboutOne) {
     bench::MockLlmServer mock;
     mock.pushResponse(reply(say("Nothing to do.")));
-    const std::string cmd = bin() + " -p hi -m mock-model --base-url " + mock.baseUrl() + " --native-tools always";
-    const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, work_.u8string());
-    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    ASSERT_EQ(run(mock).exitCode, 0);
     ASSERT_FALSE(mock.receivedBodies().empty());
-    EXPECT_EQ(mock.receivedBodies().front().find("project's own environment"), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies().front().find("keeps its own environment"), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies().front().find("minutes in all"), std::string::npos) << "no limit, no line";
 }

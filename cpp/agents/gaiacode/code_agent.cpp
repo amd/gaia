@@ -185,6 +185,7 @@ ToolInfo CodeAgent::observed(ToolInfo tool) {
         const bool shellLike = name == "bash_execute" || name == "run_checks";
         json args = given;
         std::string timeNote;
+        bool shortened = false;  // the run's time limit, not the model, set the command's deadline
         if (shellLike && options_.maxMinutes > 0 && args.is_object()) {
             using namespace std::chrono;
             steady_clock::time_point started;
@@ -194,19 +195,26 @@ ToolInfo CodeAgent::observed(ToolInfo tool) {
             }
             const long long leftMs =
                 options_.maxMinutes * 60000LL - duration_cast<milliseconds>(steady_clock::now() - started).count();
-            const int asked = args.value("timeout_ms", 0) > 0 ? args.value("timeout_ms", 0)
-                                                              : (name == "run_checks" ? 600000 : 30000);
+            // The deadline each tool would give the command, as the tool itself reads timeout_ms.
+            const bool named = args.contains("timeout_ms") && args["timeout_ms"].is_number_integer();
+            const int raw = named ? args["timeout_ms"].get<int>() : 0;
+            const int asked = name == "run_checks" ? std::clamp(named ? raw : 600000, 1000, 3600000)
+                                                   : (raw > 0 ? raw : 30000);
             const int allowed = deadlineWithin(asked, leftMs);
-            const std::string left = std::to_string(std::max(0LL, leftMs / 60000)) + " of the run's " +
-                                     std::to_string(options_.maxMinutes) + " minutes are left";
+            const long long shown = std::max(0LL, leftMs);
+            const std::string left =
+                (shown >= 120000 ? std::to_string(shown / 60000) + " minutes" : std::to_string(shown / 1000) + " seconds") +
+                " of the run's " + std::to_string(options_.maxMinutes) + " minutes are left";
             if (allowed == 0) {
-                return json{{"status", "error"},
-                            {"error", "Not run: " + left +
-                                          ". Give your final answer now: what you changed, what you "
-                                          "verified, and what is still open."}};
+                // Not an error to recover from: there is nothing else to try.
+                return json{{"status", "not_run"},
+                            {"note", "Not run: " + left +
+                                         ". Call no more tools. Give your final answer now: what you changed, "
+                                         "what you verified, and what is still open."}};
             }
             if (allowed < asked) {
                 args["timeout_ms"] = allowed;
+                shortened = true;
                 timeNote = "Its deadline was shortened to " + std::to_string(allowed / 1000) + " s: " + left + ".";
             } else if (leftMs < options_.maxMinutes * 15000LL) {  // the last quarter
                 timeNote = "About " + left + ": finish and answer.";
@@ -251,8 +259,11 @@ ToolInfo CodeAgent::observed(ToolInfo tool) {
             if (!ws_ || ws_->checkPath(folder).empty()) before = treeFingerprint(folder);
         }
         json result = inner(args);
-        if (name == "bash_execute" && result.is_object() && result.value("timed_out", false) &&
-            looksLikeTestCommand(command)) {
+        if (shortened && result.is_object() && result.value("timed_out", false)) {
+            // A longer deadline is not on offer, so the usual advice would mislead.
+            result["note"] = "The command was stopped before it finished, so it shows nothing.";
+        } else if (name == "bash_execute" && result.is_object() && result.value("timed_out", false) &&
+                   looksLikeTestCommand(command)) {
             const int asked = args.is_object() ? args.value("timeout_ms", 0) : 0;
             result["note"] = deadlineNote(command, asked > 0 ? asked : 30000);  // bash_execute's default
         }
@@ -324,7 +335,7 @@ std::string CodeAgent::getSystemPrompt() const {
 ## How to work
 1. Look first. Read the files the task names, search for what it touches (file_search, git_status, git_log), and understand the code before changing it.
 2. Make the smallest change that does the job, in the repository's own style. Edit with file_edit; create files with file_write.
-3. Verify with run_checks after every change. It finds the project's test runner and reports how many tests passed and failed. Fix what fails and run it again. In a large project, run the tests that cover what you changed (a test file or a test name) rather than the whole suite: a run that takes minutes is too wide. Once those pass, answer; don't keep widening the run.
+3. Verify with run_checks after every change. It finds the project's test runner and reports how many tests passed and failed. Fix what fails and run it again. In a large project, start with the tests that cover what you changed (a test file or a test name): a run that takes minutes is too wide to repeat. Run the whole suite once at the end only if it is quick, then answer.
 4. A rename or removal is done only when nothing still uses the old name: search for it after the last edit.
 5. Keep going until the task is done or you are truly blocked, then answer.
 
@@ -348,12 +359,13 @@ Lead with the result: what you changed (file names) and the test result you saw,
     out << "- OS: Linux.\n";
 #endif
     if (!options_.pythonEnv.empty()) {
-        out << "- Python: the project's own environment (" << options_.pythonEnv
-            << ") is active in the shell; `python` and `pytest` are its.\n";
+        out << "- Python: the project keeps its own environment. Run Python as `" << options_.pythonEnv
+            << "` (for the tests, `" << options_.pythonEnv
+            << " -m pytest`): the PC's `python` may lack the project's packages.\n";
     }
     if (options_.maxMinutes > 0) {
-        out << "- Time: this run may take " << options_.maxMinutes
-            << " minutes in all. Leave time to answer: a command is stopped when the time is up.\n";
+        out << "- Time: this run should take no more than " << options_.maxMinutes
+            << " minutes in all. Leave time to answer: commands get no longer than what is left.\n";
     }
     if (options_.github) {
         out << "\n## GitHub\nThe gh_* tools read issues, pull requests and CI of the repository the git remotes "

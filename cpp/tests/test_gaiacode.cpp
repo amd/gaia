@@ -716,42 +716,63 @@ TEST(GaiacodeChecks, AShellTestRunStoppedAtItsDeadlineGetsTheNoteToo) {
 }
 
 TEST(GaiacodeChecks, FindsThePythonEnvironmentAProjectKeeps) {
+#ifdef _WIN32
+    const char* own = "Scripts/python.exe";
+    const char* foreign = "bin/python";
+#else
+    const char* own = "bin/python";
+    const char* foreign = "Scripts/python.exe";
+#endif
     const fs::path dir = freshDir("gaiacode-python-env");
-    EXPECT_TRUE(projectPythonBin(dir).empty()) << "no environment, none found";
+    writeFile(dir / "tests" / "test_x.py", "def test_x():\n    pass\n");
+    EXPECT_TRUE(projectPython(dir).empty()) << "no environment, none found";
     // A folder that is only named like one is not an environment.
-    fs::create_directories(dir / ".venv" / "bin");
-    writeFile(dir / ".venv" / "bin" / "python", "");
-    EXPECT_TRUE(projectPythonBin(dir).empty()) << "no pyvenv.cfg";
+    writeFile(dir / ".venv" / own, "");
+    EXPECT_TRUE(projectPython(dir).empty()) << "no pyvenv.cfg";
     writeFile(dir / ".venv" / "pyvenv.cfg", "home = /usr/bin\n");
-    EXPECT_EQ(projectPythonBin(dir), dir / ".venv" / "bin");
+    EXPECT_EQ(projectPython(dir), dir / ".venv" / own);
+    // run_checks' own runner uses it by path: nothing of the project's goes on PATH.
+    const std::string command = detectCheckCommand(dir);
+    EXPECT_NE(command.find((dir / ".venv" / own).generic_u8string()), std::string::npos) << command;
+    EXPECT_NE(command.find("-m pytest"), std::string::npos) << command;
+    EXPECT_TRUE(looksLikeTestCommand(command)) << command;
     fs::remove_all(dir);
 
-    const fs::path win = freshDir("gaiacode-python-env-win");
-    writeFile(win / "venv" / "pyvenv.cfg", "home = C:\\Python\n");
-    writeFile(win / "venv" / "Scripts" / "python.exe", "");
-    EXPECT_EQ(projectPythonBin(win), win / "venv" / "Scripts");
-    fs::remove_all(win);
+    // An environment made on another system can't run here.
+    const fs::path other = freshDir("gaiacode-python-env-foreign");
+    writeFile(other / "venv" / "pyvenv.cfg", "home = elsewhere\n");
+    writeFile(other / "venv" / foreign, "");
+    EXPECT_TRUE(projectPython(other).empty());
+    fs::remove_all(other);
 }
 
-// A missing package is often the wrong interpreter: a Python run says which one it used.
-TEST(GaiacodeChecks, APythonRunNamesItsInterpreter) {
+// A missing package is often the wrong interpreter: a run says which program its command was.
+TEST(GaiacodeChecks, ARunNamesTheProgramItsCommandWas) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the stand-in python";
-    const fs::path dir = freshDir("gaiacode-run-checks-python");
-    writeFile(dir / "bin" / "python", "#!/bin/sh\necho '2 passed in 0.01s'\n");
-    fs::permissions(dir / "bin" / "python", fs::perms::owner_all, fs::perm_options::add);
+    const fs::path dir = freshDir("gaiacode-run-checks-program");
+    writeFile(dir / "bin" / "python3", "#!/bin/sh\necho '2 passed in 0.01s'\n");
+    fs::permissions(dir / "bin" / "python3", fs::perms::owner_all, fs::perm_options::add);
     auto session = std::make_shared<ShellSession>(dir.u8string());
     session->run("export PATH=\"$PWD/bin:$PATH\"", 10000);
     const ToolInfo tool = runChecksTool(session, nullptr);
 
-    const json out = tool.callback({{"command", "python -m pytest -q"}});
+    const json out = tool.callback({{"command", "python3 -m pytest -q"}});
     EXPECT_TRUE(out.value("green", false)) << out.dump();
-    const std::string python = out.value("python", "");
-    EXPECT_NE(python.find("/bin/python"), std::string::npos) << out.dump();
-    EXPECT_NE(python.find("gaiacode-run-checks-python"), std::string::npos) << "the one first on PATH: " << python;
-
-    fakePytest(dir);
-    EXPECT_FALSE(tool.callback({{"command", "go test ./..."}}).contains("python")) << "not a Python run";
+    const std::string program = out.value("program", "");
+    EXPECT_NE(program.find("gaiacode-run-checks-program"), std::string::npos) << "the one first on PATH: " << program;
+    EXPECT_NE(program.find("/bin/python3"), std::string::npos) << program;
+    // A command that starts with a path or a program that isn't there names nothing.
+    EXPECT_FALSE(tool.callback({{"command", "./bin/python3 -m pytest"}}).contains("program"));
+    EXPECT_FALSE(tool.callback({{"command", "no-such-program-here --version"}}).contains("program"));
     fs::remove_all(dir);
+}
+
+TEST(GaiacodeChecks, OnlyALastStageThatPrintsAtTheEndIsBlamedForHiddenOutput) {
+    const std::string blamed = "pipe at the end";
+    EXPECT_NE(deadlineNote("pytest -q 2>&1 | tail -20", 900000).find(blamed), std::string::npos);
+    EXPECT_EQ(deadlineNote("pytest -q || grep x log", 900000).find(blamed), std::string::npos);
+    EXPECT_EQ(deadlineNote("pytest -q | head -5", 900000).find(blamed), std::string::npos) << "head prints as it goes";
+    EXPECT_EQ(deadlineNote("cat list | sort | xargs pytest", 900000).find(blamed), std::string::npos);
 }
 
 TEST(GaiacodeTime, ACommandGetsNoMoreThanTheRunHasLeft) {
@@ -804,10 +825,14 @@ TEST(GaiacodeTime, WithTheTimeUpACommandIsRefusedAndTheAnswerAskedFor) {
     const fs::path dir = freshDir("gaiacode-time-up");
     auto agent = timedAgent(dir, 1);  // the one minute is the answer's
     for (const char* tool : {"bash_execute", "run_checks"}) {
-        const json out = agent->toolRegistry().executeTool(tool, {{"command", "echo hi"}});
-        EXPECT_EQ(out.value("status", ""), "error") << tool << ": " << out.dump();
-        EXPECT_NE(out.value("error", "").find("Give your final answer now"), std::string::npos) << out.dump();
+        const json out = agent->toolRegistry().executeTool(tool, {{"command", "echo hi > ran.txt"}});
+        // Not an error: the loop would ask the model to try another way.
+        EXPECT_EQ(out.value("status", ""), "not_run") << tool << ": " << out.dump();
+        EXPECT_FALSE(out.contains("error")) << out.dump();
+        EXPECT_NE(out.value("note", "").find("Give your final answer now"), std::string::npos) << out.dump();
+        EXPECT_FALSE(fs::exists(dir / "ran.txt")) << tool << " ran the command";
     }
+    EXPECT_TRUE(agent->events().empty()) << "a command that did not run is no edit and no test run";
     // Reading and editing cost no time worth guarding.
     writeFile(dir / "a.txt", "one\n");
     const json read = agent->toolRegistry().executeTool("file_read", {{"path", (dir / "a.txt").u8string()}});
