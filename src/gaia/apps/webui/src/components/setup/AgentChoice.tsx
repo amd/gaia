@@ -23,6 +23,7 @@ interface Option {
 const OPTIONS: Option[] = [
     { id: 'gaiapy', label: 'setup.agent.gaiapy', more: 'setup.agent.gaiapyMore', tag: 'setup.offer.recommended' },
     { id: 'gaiacpp', label: 'setup.agent.gaiacpp', more: 'setup.agent.gaiacppMore', tag: 'setup.agent.beta' },
+    { id: 'gaiacode', label: 'setup.agent.gaiacode', more: 'setup.agent.gaiacodeMore', tag: 'setup.agent.beta' },
 ];
 
 /** What changes for the user on gaiacpp, each checked against the sidecar (docs/cpp/gaia-agent.mdx). */
@@ -45,6 +46,7 @@ const SAVE_ERRORS: Record<string, MessageKey> = {
     agent_switch_chat_busy: 'setup.agent.error.chatBusy',
     agent_switch_setup_busy: 'setup.agent.error.setupBusy',
     gaiacpp_not_installed: 'setup.agent.error.notInstalled',
+    agent_program_not_installed: 'setup.agent.error.programNotInstalled',
 };
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -83,7 +85,7 @@ interface Props {
     headingId?: string;
 }
 
-/** Which program runs the GAIA agent: the Python one or the native C++ one. */
+/** Which program runs the GAIA agent: the Python one, the native assistant, or the native coding agent. */
 export function AgentChoice({ inSettings = false, disabled = false, pending = null, onPending, headingId }: Props) {
     const t = useT();
     const ids = useId();
@@ -177,6 +179,8 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
         : cpp.can_download ? t(inSettings ? 'setup.agent.downloadsOnButton' : 'setup.agent.downloadsLater')
             : why ? t('setup.agent.cantDownload', { reason: why })
                 : t('setup.agent.notInstalledMore');
+    // gaiacode has no download yet, so a copy that isn't here can't be had from this screen.
+    const noteFor = (id: FlagshipAgent) => (id === 'gaiacode' ? t('setup.agent.codeNotHere') : cppNote);
 
     return (
         <section className={`agent-choice${inSettings ? ' settings-card' : ''}`} aria-labelledby={titleId} aria-busy={saving || downloading || (!listing && !loadError)}>
@@ -202,7 +206,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                     role="radio"
                                     aria-checked={selected === o.id}
                                     aria-disabled={unavailable || getIt || disabled || undefined}
-                                    aria-describedby={unavailable || getIt ? offId : old ? oldId : undefined}
+                                    aria-describedby={unavailable ? `${offId}-${o.id}` : getIt ? offId : old ? oldId : undefined}
                                     className={`setup-choice agent-choice-row${selected === o.id ? ' is-active' : ''}${unavailable ? ' is-disabled' : ''}${getIt ? ' is-pending' : ''}`}
                                     onClick={() => choose(o.id)}
                                 >
@@ -224,7 +228,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                 return (
                                     <div key={o.id} className="agent-choice-blocked">
                                         {row}
-                                        <p id={offId} className="agent-choice-why" dir="auto">{cppNote}</p>
+                                        <p id={`${offId}-${o.id}`} className="agent-choice-why" dir="auto">{noteFor(o.id)}</p>
                                     </div>
                                 );
                             }
@@ -284,12 +288,12 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                     </button>
                     {/* Kept mounted while hidden: the row waiting on Download is described by its note here. */}
                     <div id={moreId} className="agent-choice-detail" hidden={!open}>
-                        {OPTIONS.map((o) => (
-                            <p key={o.id}>{t(o.more, { name: o.id })}</p>
-                        ))}
+                        <p>{t('setup.agent.gaiapyMore', { name: 'gaiapy' })}</p>
+                        <p>{t('setup.agent.gaiacppMore', { name: 'gaiacpp' })}</p>
                         <ul className="agent-choice-diffs">
                             {DIFFERENCES.map((key) => <li key={key}>{t(key, { name: 'gaiacpp', other: 'gaiapy' })}</li>)}
                         </ul>
+                        <p>{t('setup.agent.gaiacodeMore', { name: 'gaiacode' })}</p>
                         {cppNote && !off(cpp) && <p id={offId}>{cppNote}</p>}
                         <p>{t(inSettings ? 'settings.agent.nextMessage' : 'setup.agent.hint')}</p>
                     </div>

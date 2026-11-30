@@ -417,7 +417,7 @@ class SettingsUpdateRequest(BaseModel):
             "implemented yet and is rejected (#2005)."
         ),
     )
-    flagship_agent: Optional[Literal["gaiapy", "gaiacpp"]] = Field(
+    flagship_agent: Optional[Literal["gaiapy", "gaiacpp", "gaiacode"]] = Field(
         None,
         description=(
             "Which program is the GAIA agent: gaiapy (the Python agent) or "

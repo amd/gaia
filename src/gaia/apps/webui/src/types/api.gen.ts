@@ -1593,7 +1593,7 @@ export interface SettingsUpdateRequest {
   /**
    * Which program is the GAIA agent: gaiapy (the Python agent) or gaiacpp (the native C++ agent, beta). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
    */
-  flagship_agent?: ("gaiapy" | "gaiacpp") | null;
+  flagship_agent?: ("gaiapy" | "gaiacpp" | "gaiacode") | null;
   /**
    * Whether GAIA may use cloud AI models. Setting local_ai_only blocks cloud models, clears saved cloud model choices, and removes cloud keys from GAIA's running Lemonade server. Omit to leave the policy unchanged.
    */

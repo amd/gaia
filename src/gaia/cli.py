@@ -5134,7 +5134,20 @@ def main():
             _launch_interactive_cli(log=log)
             return
 
-        # No flags: launch Agent UI (default experience)
+        # No flags, in a terminal: the terminal UI on the native assistant.
+        from gaia import tui_launch
+
+        if tui_launch.terminal_attached():
+            tui = tui_launch.terminal_ui_path()
+            if tui is not None:
+                sys.exit(tui_launch.run(tui_launch.bare_launch_command(tui)))
+            print(
+                "GAIA's terminal UI (gaia-cli) is not installed on this PC, so the "
+                "Agent UI is starting instead. `gaia --ui` opens it directly.",
+                file=sys.stderr,
+            )
+
+        # No terminal, or no terminal UI: launch the Agent UI.
         _launch_agent_ui(
             port=getattr(args, "ui_port", AGENT_UI_PORT),
             base_url=getattr(args, "base_url", None),

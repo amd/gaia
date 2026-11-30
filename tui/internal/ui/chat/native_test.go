@@ -13,6 +13,11 @@ type nativeTransport struct{ nullClient }
 
 func (*nativeTransport) Native() bool { return true }
 
+// codingTransport is the client of a gaiacode child.
+type codingTransport struct{ nativeTransport }
+
+func (*codingTransport) NativeHarness() string { return "gaiacode" }
+
 func nativeChat(t *testing.T) ChatModel {
 	t.Helper()
 	m := NewChatModelForCatalogAgent(&nativeTransport{}, setupAgentID, "GAIA")
@@ -80,6 +85,13 @@ func TestTheHeaderNamesTheNativeAgent(t *testing.T) {
 	}
 	if !strings.Contains(m.renderHeader(), "(Fast and light · Beta)") {
 		t.Errorf("the header does not name the native agent: %q", m.renderHeader())
+	}
+
+	// gaiacode is a native agent too, and is not gaiacpp.
+	coding := NewChatModelForCatalogAgent(&codingTransport{}, setupAgentID, "GAIA")
+	coding.agentVersion = "0.25.4"
+	if got := coding.agentIdentity(); got != "agent gaia v0.25.4 (Coding · Beta)" {
+		t.Errorf("gaiacode's identity = %q", got)
 	}
 
 	python, _ := newTestModel(t)

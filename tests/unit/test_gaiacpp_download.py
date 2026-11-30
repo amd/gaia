@@ -474,7 +474,9 @@ def test_a_failed_update_leaves_the_working_copy_and_its_record_alone(
     assert "in use" in str(e.value)
     assert target.read_bytes() == b"the copy in use"
     assert json.loads(record.read_text(encoding="utf-8")) == old
-    monkeypatch.setattr(fetch, "native_flagship_candidates", lambda: [target])
+    monkeypatch.setattr(
+        fetch, "native_flagship_candidates", lambda name="gaiacpp": [target]
+    )
     assert (
         fetch.verified_native_flagship() == target
     ), "the old copy still passes its check"
@@ -662,12 +664,12 @@ def _older_copy_on_path(tmp_path, monkeypatch, printed="0.26.0-rc.8"):
     monkeypatch.setattr(
         fetch,
         "native_flagship_candidates",
-        lambda: [_target(tmp_path), old],
+        lambda name="gaiacpp": [_target(tmp_path), old],
     )
     monkeypatch.setattr(
         fetch,
         "native_flagship_stamp",
-        lambda path: printed if path == old else "0.26.1",
+        lambda path, name="gaiacpp": printed if path == old else "0.26.1",
     )
     return old
 

@@ -44,7 +44,7 @@ describe('AgentChoice', () => {
         expect(cpp.querySelector('.agent-choice-what')?.firstElementChild).toHaveTextContent('Fast and light');
         expect(cpp.querySelector('.agent-choice-name')).toHaveTextContent('gaiacpp');
 
-        const more = screen.getByRole('button', { name: 'Compare the two' });
+        const more = screen.getByRole('button', { name: 'Compare them' });
         expect(more).toHaveAttribute('aria-expanded', 'false');
         expect(screen.queryByText(/most tested/)).not.toBeVisible();
         expect(screen.queryByText('You can switch later in Settings › Agent & model.')).not.toBeVisible();
@@ -56,10 +56,54 @@ describe('AgentChoice', () => {
         expect(screen.getByText('You can switch later in Settings › Agent & model.')).toBeVisible();
     });
 
+    const withGaiacode = (installed: boolean) => ({
+        ...AGENT_PROGRAMS,
+        programs: [...AGENT_PROGRAMS.programs, {
+            id: 'gaiacode' as const,
+            installed,
+            size_bytes: installed ? 19_000_000 : null,
+            can_download: false,
+            update_available: false,
+            unavailable_reason: installed ? null : 'this GAIA release has no gaiacode to download yet.',
+            unavailable_code: installed ? null : 'no_release' as const,
+            version: installed ? '0.1.0' : null,
+            release_version: null,
+        }],
+    });
+
+    it('offers gaiacode as a beta program and saves it when it is on this PC', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue(withGaiacode(true));
+        render(<AgentChoice inSettings />);
+        const code = await radio(/gaiacode/);
+        expect(code).toHaveTextContent(/^Codinggaiacode19 MBBeta$/);
+        expect(code).not.toHaveAttribute('aria-disabled');
+        fireEvent.click(code);
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacode' }));
+        // gaiapy stays the recommended one and the one selected until the user picks.
+        expect(await radio(/gaiapy/)).toHaveTextContent(/Recommended$/);
+        fireEvent.click(screen.getByRole('button', { name: 'Compare them' }));
+        expect(screen.getByText(/Coding \(gaiacode\) is built for work on a code project/)).toBeVisible();
+    });
+
+    it("can't pick a gaiacode that isn't on this PC, and says why under its own row", async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue(withGaiacode(false));
+        render(<AgentChoice inSettings />);
+        const code = await radio(/gaiacode/);
+        expect(code).toHaveAttribute('aria-disabled', 'true');
+        const why = "It isn't on this PC, and this GAIA release has none to download yet.";
+        expect(code).toHaveAccessibleDescription(why);
+        expect(code.nextElementSibling).toBe(screen.getByText(why));
+        fireEvent.click(code);
+        expect(mockedApi.updateSettings).not.toHaveBeenCalled();
+        expect(screen.queryByRole('button', { name: /Download gaiacode/ })).toBeNull();
+        // gaiacpp's row is still its own: selectable, with nothing borrowed from gaiacode's note.
+        expect(await radio(/gaiacpp/)).not.toHaveAttribute('aria-disabled');
+    });
+
     it('lists what changes on gaiacpp, not just "fewer features"', async () => {
         render(<AgentChoice />);
         await radio(/gaiacpp/);
-        fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Compare them' }));
         const differences = within(screen.getByRole('list')).getAllByRole('listitem').map((li) => stripIsolates(li.textContent ?? ''));
         expect(differences).toEqual([
             "Memory is separate: what GAIA remembered with Full-featured isn't seen by Fast and light, and the other way round.",
@@ -115,7 +159,7 @@ describe('AgentChoice', () => {
         const why = "It isn't on this PC and can't be downloaded here: This is a development build; gaiacpp comes with releases.";
         expect(cpp).toHaveAccessibleDescription(why);
         // Read without opening anything: the comparison stays shut, and the reason is said once.
-        expect(screen.getByRole('button', { name: 'Compare the two' })).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.getByRole('button', { name: 'Compare them' })).toHaveAttribute('aria-expanded', 'false');
         expect(screen.getAllByText(why)).toHaveLength(1);
         expect(screen.getByText(why)).toBeVisible();
         expect(screen.getByText(why).closest('[hidden]')).toBeNull();
@@ -126,7 +170,7 @@ describe('AgentChoice', () => {
         fireEvent.keyDown(py, { key: 'ArrowDown' });
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
         expect(mockedApi.startAgentDownload).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Compare them' }));
         expect(screen.getAllByText(why)).toHaveLength(1);
     });
 
@@ -159,7 +203,7 @@ describe('AgentChoice', () => {
         fireEvent.click(await radio(/gaiacpp/));
         expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't switch the agent: gaiacpp is not installed on this PC.");
         await waitFor(() => expect(screen.getByRole('radio', { name: /gaiapy/ })).toHaveAttribute('aria-checked', 'true'));
-        expect(screen.getByRole('button', { name: 'Compare the two' })).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.getByRole('button', { name: 'Compare them' })).toHaveAttribute('aria-expanded', 'false');
     });
 
     it('after a failure that may have saved, shows what the server holds', async () => {
@@ -344,7 +388,7 @@ describe('AgentChoice in Settings: downloading gaiacpp', () => {
     it('says, behind the toggle, what Download does', async () => {
         render(<AgentChoice inSettings />);
         await radio(/gaiacpp/);
-        fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Compare them' }));
         expect(screen.getByText("Download gets it first; GAIA switches to it once it's in.")).toBeVisible();
         expect(screen.getByText('A switch applies from the next message in every chat.')).toBeVisible();
     });
@@ -364,7 +408,7 @@ describe('AgentChoice in setup: a pick is held for Continue', () => {
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
         rerender(<AgentChoice pending="gaiacpp" onPending={onPending} />);
         expect(screen.getByRole('radio', { name: /gaiacpp/ })).toHaveAttribute('aria-checked', 'true');
-        fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Compare them' }));
         expect(screen.getByText('If you pick it, it downloads first in the Download step; the models follow.')).toBeVisible();
     });
 

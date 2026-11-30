@@ -3857,7 +3857,7 @@ for (const locale of ['ar', 'en']) {
                 test(`the agent choice (${state})`, async ({ page }) => {
                     await openModelPage(page, locale, noGaiacpp ? { agent: { gaiacpp: 'unavailable' } } : {});
                     const agent = page.locator('.agent-choice');
-                    await expect(agent.locator('[role="radio"]')).toHaveCount(2);
+                    await expect(agent.locator('[role="radio"]')).toHaveCount(3);
                     await expect(agent.locator('.agent-choice-off')).toHaveCount(noGaiacpp ? 1 : 0);
                     // Why it can't be picked is read under its row, without opening anything.
                     const why = agent.locator('.agent-choice-why');
@@ -3866,7 +3866,7 @@ for (const locale of ['ar', 'en']) {
                         await expect(why).toBeVisible();
                         expect((await why.boundingBox())!.height, 'the reason takes no room on the screen').toBeGreaterThan(10);
                     }
-                    await expect(agent.locator('.agent-choice-size')).toHaveCount(noGaiacpp ? 1 : 2);
+                    await expect(agent.locator('.agent-choice-size')).toHaveCount(noGaiacpp ? 2 : 3);
                     const more = agent.locator('.agent-choice-more');
                     if (expanded) await more.click();
                     await expect(more).toHaveAttribute('aria-expanded', String(expanded));

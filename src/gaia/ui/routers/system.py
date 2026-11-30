@@ -1253,6 +1253,21 @@ def _set_flagship_agent(choice: str) -> None:
                 ),
             },
         )
+    if (
+        choice in fetch.NATIVE_HARNESS_PATH_ENV
+        and choice != fetch.NATIVE_FLAGSHIP
+        and fetch.native_flagship(choice) is None
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "status": "agent_program_not_installed",
+                "message": (
+                    f"{choice} is not on this PC, so it cannot be the agent yet, and "
+                    "this GAIA release has none to download."
+                ),
+            },
+        )
     if saved is None and choice == fetch.PYTHON_FLAGSHIP:
         # Already what runs here; saving it makes the terminal UI use it too.
         GaiaConfig.save_key("flagship_agent", choice)

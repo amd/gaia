@@ -3,6 +3,6 @@
   "harnesses": [
     {"name": "gaiapy", "native": false, "label": "Full-featured", "status": "recommended", "runnable": true},
     {"name": "gaiacpp", "native": true, "label": "Fast and light", "status": "beta", "runnable": true},
-    {"name": "gaiacode", "native": true, "label": "Coding", "status": "beta", "runnable": false}
+    {"name": "gaiacode", "native": true, "label": "Coding", "status": "beta", "runnable": true}
   ]
 }

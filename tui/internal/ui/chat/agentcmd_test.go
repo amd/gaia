@@ -108,21 +108,22 @@ func TestPaletteOffersAgentAheadOfAgents(t *testing.T) {
 	}
 }
 
-// The space after /agent turns the palette into the two-program picker.
-func TestPaletteAgentPickerListsBothProgramsAndMarksBeta(t *testing.T) {
+// The space after /agent turns the palette into the program picker.
+func TestPaletteAgentPickerListsEveryProgramAndMarksBeta(t *testing.T) {
 	m := typeInto(t, hostedGaiaModel(t), "/agent ")
 	rows := m.paletteFiltered()
 	names := paletteNames(rows)
-	if len(names) != 3 || !containsAll(names, "/agent", "/agent gaiapy", "/agent gaiacpp") {
-		t.Fatalf("\"/agent \" should offer the listing and both programs, got %v", names)
+	if len(names) != 4 || !containsAll(names, "/agent", "/agent gaiapy", "/agent gaiacpp", "/agent gaiacode") {
+		t.Fatalf("\"/agent \" should offer the listing and every program, got %v", names)
 	}
 	wantDesc := map[string]string{
 		"/agent gaiapy":  "Full-featured",
-		"/agent gaiacpp": "Fast and light (Beta)",
+		"/agent gaiacpp":  "Fast and light (Beta)",
+		"/agent gaiacode": "Coding (Beta)",
 	}
 	for _, row := range rows {
 		beta := strings.Contains(row.Desc, "Beta")
-		if (row.Name == "/agent gaiacpp") != beta {
+		if (row.Name == "/agent gaiacpp" || row.Name == "/agent gaiacode") != beta {
 			t.Errorf("%s: Beta marking is wrong in %q", row.Name, row.Desc)
 		}
 		if want, ok := wantDesc[row.Name]; ok && !strings.Contains(row.Desc, want) {

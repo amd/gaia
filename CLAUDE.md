@@ -649,23 +649,30 @@ gaia/
 └── .github/workflows/  # CI/CD pipelines
 ```
 
-### Two harnesses: gaiapy and gaiacpp
+### Three harnesses: gaiapy, gaiacpp and gaiacode
 
-The flagship GAIA agent is one agent with two interchangeable programs
-("harnesses") behind it. Both speak the same sidecar/stdio contract, so the
-Agent UI and the TUI drive either one.
+The flagship GAIA agent is one agent with three interchangeable programs
+("harnesses") behind it. All speak the same sidecar/stdio contract, so the
+Agent UI and the TUI drive any of them.
 
 | Harness | What it is | Source | Binary |
 |---------|------------|--------|--------|
 | `gaiapy` | The Python harness: every tool and feature, the default | `hub/agents/gaia/python/gaiapy/` on the framework in `src/gaia/` | `gaia-agent` (also `gaiapy` from a pip install) |
 | `gaiacpp` | The native C++ harness: fast and light, fewer features, beta | `cpp/agents/gaiacpp/` on the framework in `cpp/` | `gaiacpp` |
+| `gaiacode` | The native coding harness: edits a code project, runs its tests, works with GitHub; no default model, beta | `cpp/agents/gaiacode/` on the framework in `cpp/` | `gaiacode` |
 
-`flagship_agent` in `~/.gaia/config.json` (`gaiapy` or `gaiacpp`) picks one;
-unset, the Python harness runs. The list lives in one table,
+The native harnesses share one base class, `GaiaAgent` in `cpp/apps/` (folders,
+confined file and shell tools, call checks, skills, per-chat switches), next to
+the sidecar and stdio servers that drive any harness through it. `AssistantAgent`
+(gaiacpp) and `CodeAgent` (gaiacode) add only their own tools on top: put a
+shared behaviour in the base, never a copy in each.
+
+`flagship_agent` in `~/.gaia/config.json` (`gaiapy`, `gaiacpp` or `gaiacode`) picks
+one; unset, the Python harness runs, and it stays the recommended one. The list lives in one table,
 [`src/gaia/harnesses.py`](src/gaia/harnesses.py), mirrored for the TUI in
-`tui/internal/catalog/harnesses.json` under a drift test. It also names
-`gaiacode`, a native coding harness in development: known but not yet runnable,
-so it can't be chosen. A name this version can't run still loads from
+`tui/internal/catalog/harnesses.json` under a drift test. A bare `gaia`
+in a terminal opens the TUI on gaiacpp for that launch, and a bare `gaiacode` opens
+it on gaiacode; neither rewrites the saved choice. A name this version can't run still loads from
 `config.json` (a newer GAIA may have written it) and fails only when the agent
 is launched, never at config load and never by quietly running another harness.
 

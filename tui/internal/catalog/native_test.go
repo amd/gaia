@@ -26,6 +26,8 @@ func isolateNative(t *testing.T) nativeFixture {
 	t.Setenv("GAIA_HOME", "")
 	t.Setenv("GAIA_CONFIG_DIR", "")
 	t.Setenv(NativePathEnv, "")
+	t.Setenv("GAIA_GAIACODE_PATH", "")
+	t.Setenv(UnprovenHarnessEnv, "")
 	t.Chdir(f.cwd)
 	orig := selfExecutable
 	selfExecutable = func() (string, error) { return filepath.Join(f.beside, "gaia-cli"), nil }
@@ -521,5 +523,82 @@ func TestAMissingGaiapyIsReportedUnderTheNameTyped(t *testing.T) {
 	err := selectAgent(NewCatalog(), PythonAgentBinary)
 	if err == nil || !strings.Contains(err.Error(), ": "+PythonAgentBinary+" was asked for") {
 		t.Errorf("gaia-agent is no longer reported under its own name: %v", err)
+	}
+}
+
+// gaiacode isn't offered yet: naming it is refused, never answered by another program.
+func TestGaiacodeThatIsNotInstalledIsMissingNotRefused(t *testing.T) {
+	isolateNative(t)
+	_, _, err := ForFlagship("gaiacode")
+	var missing *MissingProgramError
+	if !errors.As(err, &missing) || missing.Binary != "gaiacode" {
+		t.Fatalf("a gaiacode that isn't installed should be reported missing, got: %v", err)
+	}
+}
+
+// It runs from its own build, as a native stdio child, with no override.
+func TestGaiacodeRunsFromItsOwnBuild(t *testing.T) {
+	f := isolateNative(t)
+	build := writeProgram(t, filepath.Join(f.cwd, "build"), "gaiacode")
+	t.Setenv("GAIA_GAIACODE_PATH", build)
+	writeProgram(t, f.path, NativeAgentBinary) // a gaiacpp on PATH must not answer for it
+	cat, _, err := ForFlagship("gaiacode")
+	if err != nil {
+		t.Fatalf("ForFlagship(gaiacode): %v", err)
+	}
+	a := cat.Get(FlagshipID)
+	if !a.Native || a.Harness != "gaiacode" || a.BinaryPath != absOr(build) {
+		t.Fatalf("flagship = native %v harness %q at %q, want gaiacode at %q", a.Native, a.Harness, a.BinaryPath, build)
+	}
+	if len(a.BinaryArgs) != 1 || a.BinaryArgs[0] != NativeStdioFlag {
+		t.Fatalf("args = %v, want [%s]", a.BinaryArgs, NativeStdioFlag)
+	}
+}
+
+func TestNativeHarnessOfNamesTheBuild(t *testing.T) {
+	for path, want := range map[string]string{
+		"/x/gaiacpp":                   "gaiacpp",
+		"/x/gaiacode":                  "gaiacode",
+		"/x/gaiacode-linux-x64":        "gaiacode",
+		"C:/x/GAIACPP-windows-x64.exe": "gaiacpp",
+		"/x/gaia-agent":                "",
+	} {
+		if got := NativeHarnessOf(path); got != want {
+			t.Errorf("NativeHarnessOf(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// A path to a gaiacode build is no way around it not being offered yet.
+func TestAPathToGaiacodeRunsItAsGaiacode(t *testing.T) {
+	f := isolateNative(t)
+	build := writeProgram(t, filepath.Join(f.cwd, "build"), "gaiacode")
+	cat, _, err := ForFlagship(build)
+	if err != nil {
+		t.Fatalf("a path to gaiacode was refused: %v", err)
+	}
+	if a := cat.Get(FlagshipID); !a.Native || a.Harness != "gaiacode" {
+		t.Fatalf("a path to gaiacode ran as native %v harness %q", a.Native, a.Harness)
+	}
+}
+
+// GAIA_GAIACPP_PATH pointing at a gaiacode build doesn't run gaiacode as gaiacpp.
+func TestOneHarnessPathVariableNeverRunsAnother(t *testing.T) {
+	f := isolateNative(t)
+	other := writeProgram(t, filepath.Join(f.cwd, "build"), "gaiacode")
+	t.Setenv(NativePathEnv, other)
+	if l := FindNativeHarness(NativeAgentBinary, false); l.Found() {
+		t.Fatalf("gaiacpp's lookup returned the gaiacode build %s", l.Path)
+	}
+}
+
+// Every native harness the TUI can launch has a path variable the daemon shares.
+func TestEveryNativeHarnessHasAPathVariable(t *testing.T) {
+	for _, h := range Harnesses() {
+		if h.Native {
+			if _, ok := NativePathEnvs[h.Name]; !ok {
+				t.Errorf("native harness %s has no entry in NativePathEnvs", h.Name)
+			}
+		}
 	}
 }

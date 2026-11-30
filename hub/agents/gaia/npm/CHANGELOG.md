@@ -7,6 +7,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
+
+### Added
+
+- **Another app can see whether the sidecar is mid-answer (contract 2.33).**
+  `GET /v1/gaia/activity` returns `{ "active_runs": n }`, counting every
+  caller's runs, so an app switching the agent program waits for answers in
+  progress instead of cutting them off by restarting the sidecar.
+
 ### Fixed
 
 - A one-shot run with `no_skills` now tells the model skills are off, as

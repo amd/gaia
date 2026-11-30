@@ -48,7 +48,7 @@ func isQuitCommand(query string) bool {
 }
 
 // nativeLacks is what gaiacpp does not do yet, by the command that needs it.
-// Each entry is checked against cpp/agents/gaiacpp/stdio_server.cpp.
+// Each entry is checked against cpp/apps/stdio_server.cpp.
 var nativeLacks = map[string]string{
 	"/sessions":         "keep sessions",
 	"/context":          "report what fills the model's context",
