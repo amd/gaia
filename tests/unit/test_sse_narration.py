@@ -142,6 +142,8 @@ class TestDeriveNarration:
             ),
             # No arguments -> the verb phrase alone still reads as an action.
             ("fetch_page", {}, "Fetching page"),
+            ("check_cli_setup", {}, "Checking tool setup"),
+            ("install_cli", {}, "Installing tool"),
         ],
     )
     def test_known_shapes(self, tool, args, expected):
