@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <vector>
@@ -599,6 +600,8 @@ private:
     std::map<std::string, bool> serverToolCalling_;  // base URL + model id -> label seen
     int turnStep_ = 0;
     double toolApprovalWait_ = 0.0;
+    // The latest streamed request: when it went out and when its first piece arrived.
+    std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
     std::vector<Message> conversationHistory_;
 
     // Full text of recent tool outputs, by id, for read_tool_output.

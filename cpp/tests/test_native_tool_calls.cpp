@@ -1812,6 +1812,25 @@ TEST(ModelLoadTest, AFailedLoadIsAnErrorNotAWarning) {
     EXPECT_EQ(mock.requestCount(), 0);  // no chat request against a model that isn't loaded
 }
 
+TEST(ModelLoadTest, AModelTheServerDoesNotListIsSaidInFullFeaturedWords) {
+    bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+    mock.setLoadStatus(404);
+    mock.setLoadError(
+        R"({"error":{"code":"model_not_found","message":"Model 'Typo-7B-GGUF' was not found.",)"
+        R"("param":"model","requested_model":"Typo-7B-GGUF","type":"model_not_found"}})");
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "Typo-7B-GGUF");
+    cfg.llmRetries = 0;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("hello");
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    // The TUI hint is Python's TUI_MODEL_SWITCH_HINT; the Agent UI swaps it for its own.
+    EXPECT_EQ(r.value("result", ""),
+              "There is no model called `Typo-7B-GGUF` to download: the model server doesn't list it. "
+              "Check the name for a typo. Pick another model with /model in the TUI.");
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);
