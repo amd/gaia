@@ -3228,6 +3228,7 @@ TEST_F(GaiacppSidecar, CancelClearsPendingFollowupsAndRejectsNewFollowups) {
     auto fu1 = send("POST", "/v1/gaia/query/run-fu-cancel/followup", bearer(), R"({"text":"steered before cancel"})");
     ASSERT_TRUE(fu1);
     EXPECT_EQ(fu1->status, 200) << fu1->body;
+    EXPECT_TRUE(json::parse(fu1->body).value("tracks_taken", false)) << fu1->body;
 
     auto cancel = send("POST", "/v1/gaia/query/run-fu-cancel/cancel", bearer(), "{}");
     ASSERT_TRUE(cancel);
@@ -3242,6 +3243,46 @@ TEST_F(GaiacppSidecar, CancelClearsPendingFollowupsAndRejectsNewFollowups) {
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
     EXPECT_EQ(t.events().back()["answer"], "");
     EXPECT_EQ(mock().requestCount(), 1) << "cancelled turn must not drain pending follow-up into a second LLM call";
+
+    bool sawTaken = false;
+    std::vector<std::string> returned;
+    for (const auto& ev : t.events()) {
+        if (ev.value("type", "") == "followup_taken") sawTaken = true;
+        if (ev.value("type", "") == "followup_returned") {
+            for (const auto& item : ev.value("texts", json::array())) {
+                returned.push_back(item.get<std::string>());
+            }
+        }
+    }
+    EXPECT_FALSE(sawTaken) << t.describe();
+    EXPECT_EQ(returned, (std::vector<std::string>{"steered before cancel"})) << t.describe();
+}
+
+TEST_F(GaiacppSidecar, DrainedFollowupEmitsTakenEventWithoutReturned) {
+    Hold& held = hold();
+    mock().pushResponse(answerReply("Combined answer with CFS."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-fu-taken", "write overview", {{"session_id", "chat-fu-taken"}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << t.describe();
+
+    auto fu = send("POST", "/v1/gaia/query/run-fu-taken/followup", bearer(), R"({"text":"focus on CFS"})");
+    ASSERT_TRUE(fu);
+    ASSERT_EQ(fu->status, 200) << fu->body;
+    EXPECT_TRUE(json::parse(fu->body).value("tracks_taken", false)) << fu->body;
+
+    held.release();
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+
+    std::vector<std::string> taken;
+    bool sawReturned = false;
+    for (const auto& ev : t.events()) {
+        if (ev.value("type", "") == "followup_taken") taken.push_back(ev.value("text", ""));
+        if (ev.value("type", "") == "followup_returned") sawReturned = true;
+    }
+    EXPECT_EQ(taken, (std::vector<std::string>{"focus on CFS"})) << t.describe();
+    EXPECT_FALSE(sawReturned) << t.describe();
 }
 
 TEST_F(GaiacppSidecar, FeatureTierFlagWithholdsCompactTools) {
