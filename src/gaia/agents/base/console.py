@@ -548,8 +548,11 @@ class OutputHandler(ABC):
         the same thing in words for clients that only show text. Optional.
         """
 
-    def report_draft(self, tool: str, text: str) -> None:
-        """The text a tool call is being written with, so far. Optional."""
+    def report_draft(self, tool: str, text: str, target: str = "") -> None:
+        """The text a tool call is being written with, so far. Optional.
+
+        ``target`` is the file the text is for, when the tool names one.
+        """
 
     def restart_answer(self, message: str) -> None:
         """The reply streamed so far was cut off and the step starts over.
