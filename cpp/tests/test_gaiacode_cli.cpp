@@ -61,11 +61,21 @@ protected:
         fs::remove_all(work_, ec);
     }
 
-    gaia::ProcessResult run(const bench::MockLlmServer& mock) {
-        const std::string cmd = bin() + " -p \"fix it and run the tests\" -m mock-model --base-url " +
+    gaia::ProcessResult run(const bench::MockLlmServer& mock, const std::string& model = "mock-model",
+                            const std::string& more = "") {
+        const std::string cmd = bin() + " -p \"fix it and run the tests\" -m " + model + " --base-url " +
                                 mock.baseUrl() +
-                                " --native-tools always --output-format json --dangerously-skip-permissions";
-        return gaia::ProcessRunner::run(cmd, 60000, work_.u8string());
+                                " --native-tools always --output-format json --dangerously-skip-permissions" + more;
+        // The window and reply limit a developer exported must not decide what these runs send.
+        return gaia::ProcessRunner::run(cmd, 60000, work_.u8string(),
+                                        {{"GAIA_CONTEXT_SIZE", ""}, {"GAIA_MAX_TOKENS", ""}});
+    }
+
+    // max_tokens of the first request a run sent.
+    static int replyLimit(const bench::MockLlmServer& mock) {
+        const std::vector<std::string> bodies = mock.receivedBodies();
+        if (bodies.empty()) return -1;
+        return json::parse(bodies.front()).value("max_tokens", -1);
     }
 
     std::string stats() const {
@@ -147,4 +157,47 @@ TEST_F(GaiacodeCli, OffersItsSkillsAndGitHubTools) {
                              "gh_pr_create", "gh_pr_review", "gh_issue_create", "gh_run_rerun", "run_checks"}) {
         EXPECT_NE(request.find(tool), std::string::npos) << tool << " is not offered";
     }
+}
+
+// A reasoning model spent a 4096-token reply limit thinking, twice, and the run gave up before its
+// first edit. The reply limit now follows the window, as it does in the other harness.
+TEST_F(GaiacodeCli, TheReplyLimitFollowsTheWindow) {
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(reply(say("Nothing to do.")));
+        ASSERT_EQ(run(mock).exitCode, 0);
+        EXPECT_EQ(replyLimit(mock), gaia::localMaxOutputTokens(32768)) << "a local model: a 32K window";
+    }
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(reply(say("Nothing to do.")));
+        ASSERT_EQ(run(mock, "fireworks.some-model").exitCode, 0);
+        EXPECT_EQ(replyLimit(mock), gaia::localMaxOutputTokens(131072)) << "a hosted model: the provider's window";
+    }
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(reply(say("Nothing to do.")));
+        ASSERT_EQ(run(mock, "mock-model", " --ctx-size 65536").exitCode, 0);
+        EXPECT_EQ(replyLimit(mock), gaia::localMaxOutputTokens(65536));
+    }
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(reply(say("Nothing to do.")));
+        ASSERT_EQ(run(mock, "fireworks.some-model", " --max-tokens 2048").exitCode, 0);
+        EXPECT_EQ(replyLimit(mock), 2048) << "a limit the user gave is the limit";
+    }
+}
+
+TEST_F(GaiacodeCli, AWindowOrLimitThatIsNotANumberIsRefused) {
+    for (const char* flags : {" --ctx-size big", " --ctx-size 0", " --max-tokens 4k", " --max-tokens -1"}) {
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(bin() + " -p hi -m mock-model" + flags, 30000,
+                                                               work_.u8string());
+        EXPECT_EQ(r.exitCode, 2) << flags;
+        EXPECT_NE(r.stderr_output.find("must be a whole number above 0"), std::string::npos) << r.stderr_output;
+    }
+    const gaia::ProcessResult env = gaia::ProcessRunner::run(bin() + " -p hi -m mock-model", 30000, work_.u8string(),
+                                                             {{"GAIA_CONTEXT_SIZE", "lots"}});
+    EXPECT_EQ(env.exitCode, 2) << "a bad variable is refused, not ignored";
+    EXPECT_NE(env.stderr_output.find("GAIA_CONTEXT_SIZE must be a whole number above 0"), std::string::npos)
+        << env.stderr_output;
 }

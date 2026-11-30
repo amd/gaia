@@ -56,6 +56,8 @@ struct Cli {
     bool skipPermissions = false;
     bool fullAccess = false;
     int maxSteps = 0;
+    int ctxSize = 0;
+    int maxTokens = 0;
 };
 
 const char* kUsage =
@@ -77,6 +79,8 @@ const char* kUsage =
     "  --output-format FMT          text (default) or json\n"
     "  --dangerously-skip-permissions  Run tools that would ask (shell, writes, run_checks)\n"
     "  --max-steps N                Step limit for the run\n"
+    "  --ctx-size N                 Context window in tokens (default: 32768; 131072 for a hosted model)\n"
+    "  --max-tokens N               Reply limit in tokens (default: sized from the window)\n"
     "  --repo OWNER/NAME            GitHub repository to work on (default: the upstream, else origin, remote)\n"
     "  --allow-github-writes KINDS  GitHub writes this run may make: comment, pr, review, issue, rerun\n"
     "                               (comma-separated)\n"
@@ -92,6 +96,25 @@ const char* kUsage =
 std::string need(int& i, int argc, char** argv, const std::string& flag) {
     if (i + 1 >= argc) usageError(flag + " needs a value");
     return argv[++i];
+}
+
+int positiveInt(const std::string& name, const std::string& v) {
+    size_t used = 0;
+    int n = 0;
+    try {
+        n = std::stoi(v, &used);
+    } catch (const std::exception&) {
+        used = 0;
+    }
+    if (used != v.size() || n < 1) usageError(name + " must be a whole number above 0, got " + v);
+    return n;
+}
+
+// A flag, else its GAIA_* variable, else 0 (not given).
+int flagOrEnv(int flag, const char* var) {
+    if (flag > 0) return flag;
+    const std::string v = gaia::getEnvVar(var);
+    return v.empty() ? 0 : positiveInt(var, v);
 }
 
 Cli parse(int argc, char** argv) {
@@ -151,6 +174,10 @@ Cli parse(int argc, char** argv) {
                 usageError("--max-steps must be a whole number, got " + v);
             }
             if (cli.maxSteps < 1) usageError("--max-steps must be at least 1");
+        } else if (a == "--ctx-size") {
+            cli.ctxSize = positiveInt(a, need(i, argc, argv, a));
+        } else if (a == "--max-tokens") {
+            cli.maxTokens = positiveInt(a, need(i, argc, argv, a));
         } else {
             usageError("unknown option " + a);
         }
@@ -225,6 +252,14 @@ int run(const Cli& cli) {
         }
     }
     cfg.maxSteps = cli.maxSteps > 0 ? cli.maxSteps : 200;
+    // Sized as the other harness sizes a run: a hosted model reached through Lemonade has the
+    // provider's window, and the reply limit follows the window unless one was given.
+    const bool hosted = cli.model.rfind("fireworks.", 0) == 0 || cli.model.rfind("amd.", 0) == 0;
+    const int ctxSize = flagOrEnv(cli.ctxSize, "GAIA_CONTEXT_SIZE");
+    cfg.contextSize = ctxSize > 0 ? ctxSize : (hosted ? 131072 : 32768);
+    const int maxTokens = flagOrEnv(cli.maxTokens, "GAIA_MAX_TOKENS");
+    cfg.maxTokensFromWindow = maxTokens == 0;
+    cfg.maxTokens = maxTokens > 0 ? maxTokens : gaia::localMaxOutputTokens(cfg.contextSize);
     cfg.silentMode = true;  // stdout carries only the answer
 
     gaia::code::CodeAgent agent(cfg, options);

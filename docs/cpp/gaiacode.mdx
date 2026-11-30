@@ -58,6 +58,8 @@ gaiacode -p "fix the failing test in stats.py" --model Qwen3.6-35B-A3B-GGUF \
 | `--output-format FMT` | `text` (default) or `json`, with the same field names as `gaiacpp -p` |
 | `--dangerously-skip-permissions` | Run tools that would ask: shell commands that change things, file writes, `run_checks` |
 | `--max-steps N` | Step limit for the run (default 200) |
+| `--ctx-size N` | Context window in tokens (default 32768; 131072 for a hosted model reached through Lemonade). `GAIA_CONTEXT_SIZE` sets it too |
+| `--max-tokens N` | Reply limit in tokens (default: sized from the window, so a reasoning model has room to think and still act). `GAIA_MAX_TOKENS` sets it too |
 | `--repo [HOST/]OWNER/NAME` | GitHub repository to work on (HOST for GitHub Enterprise); default: the `upstream` remote, else `origin` |
 | `--allow-github-writes KINDS` | GitHub writes this run may make: `comment`, `pr`, `review`, `issue`, `rerun` (comma-separated) |
 | `--no-github` | No GitHub tools |
