@@ -577,6 +577,14 @@ bundled `guides` and `calculators` skills and register as `<skill>/<tool>` when
 the skill loads. A failed call carries no `render`, so a client never draws an
 invalid card ahead of the model's retry.
 
+The `app_help` tool answers a question about the GAIA app from its guides. On
+`/query` with `surface: "agent_ui"` its `tool_result` carries
+`render: "app_help"` and `data` of `{ kind: "app_help", items }`, where each
+item is `{ setting: <name> }` or `{ open: <name> }`: names of controls and
+places the Agent UI draws itself. The card carries no value and no label, and
+the agent has no tool that changes an app setting. Any other `surface` gets the
+guide text and no card.
+
 `/query` streams the answer as `token` events before its terminal `final`. A
 run cancelled mid-answer (`/cancel`, or a dropped connection) ends with an
 empty `final` and sends no `token` after the cancel, so a host keeps the text

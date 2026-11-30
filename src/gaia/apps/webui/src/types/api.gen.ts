@@ -57,6 +57,7 @@ export interface ApiSchemas {
   FileStatusRequest: FileStatusRequest;
   FileStatusResponse: FileStatusResponse;
   FileUploadResponse: FileUploadResponse;
+  FolderFailure: FolderFailure;
   FolderRequest: FolderRequest;
   FollowUpRequest: FollowUpRequest;
   ForwardConnectionRequest: ForwardConnectionRequest;
@@ -93,6 +94,7 @@ export interface ApiSchemas {
   MemoryUsage: MemoryUsage;
   MessageListResponse: MessageListResponse;
   MessageResponse: MessageResponse;
+  ModeUpdate: ModeUpdate;
   ModelServerBackendRequest: ModelServerBackendRequest;
   ModelServerInfo: ModelServerInfo;
   ModelStatus: ModelStatus;
@@ -120,6 +122,7 @@ export interface ApiSchemas {
   ScheduleResultsResponse: ScheduleResultsResponse;
   ScriptedUserRequest: ScriptedUserRequest;
   SearchSnippet: SearchSnippet;
+  SelectModeRequest: SelectModeRequest;
   SelectModelRequest: SelectModelRequest;
   SessionListResponse: SessionListResponse;
   SessionPinRequest: SessionPinRequest;
@@ -724,6 +727,13 @@ export interface FileUploadResponse {
   size: number;
   url: string;
 }
+/**
+ * One file folder indexing couldn't add, with the error kind the UI translates.
+ */
+export interface FolderFailure {
+  file: string;
+  kind?: string | null;
+}
 export interface FolderRequest {
   /**
    * An absolute folder path.
@@ -838,6 +848,7 @@ export interface IndexFolderResponse {
   documents?: DocumentResponse[];
   errors?: string[];
   failed?: number;
+  failures?: FolderFailure[];
   indexed?: number;
   skipped?: number;
   skipped_files?: SkippedFile[];
@@ -1125,6 +1136,9 @@ export interface TurnSummaryPage {
   title?: string | null;
   url: string;
 }
+export interface ModeUpdate {
+  chat: string;
+}
 /**
  * Choose the llama.cpp backend for chat models: ``auto`` or a backend name.
  */
@@ -1397,6 +1411,10 @@ export interface SearchSnippet {
   after: string;
   before: string;
   match: string;
+}
+export interface SelectModeRequest {
+  chat?: string | null;
+  mode: string;
 }
 export interface SelectModelRequest {
   model: string;

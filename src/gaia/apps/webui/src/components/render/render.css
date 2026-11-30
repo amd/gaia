@@ -600,6 +600,12 @@
     border-color: var(--border-light);
 }
 
+/* Named outright, not inherited: Chromium can leave an inherited gloss on the ink
+   label's colour when the button turns quiet, light text on a light fill. */
+.render-connect .render-connect__button.render-connect__button--quiet .i18n-gloss.i18n-gloss {
+    color: var(--text-primary);
+}
+
 .render-connect__button:focus-visible,
 .render-connect__settings:focus-visible {
     outline: 2px solid var(--accent);
@@ -649,4 +655,107 @@
 
 .render-connect__settings:hover {
     color: var(--text-primary);
+}
+
+/* ── app_help (controls and ways into the app) ──────────────────────── */
+
+.render-apphelp {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    border-inline-start: 3px solid var(--accent);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 13px;
+    color: var(--text-primary);
+}
+
+.render-apphelp__control {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+}
+
+.render-apphelp__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 16px;
+    inline-size: 100%;
+}
+
+.render-apphelp__label {
+    flex: 1 1 12ch;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.render-apphelp__choice {
+    flex-wrap: wrap;
+    align-self: auto;
+}
+
+.render-apphelp__error {
+    margin: 0;
+    max-inline-size: 44ch;
+    color: var(--danger);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.render-apphelp__where {
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 12px;
+    text-align: start;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.render-apphelp__where:hover {
+    color: var(--text-primary);
+}
+
+.render-apphelp__opens {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.render-apphelp__open {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-inline-size: 100%;
+    padding: 6px 12px;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-light);
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color var(--duration-fast) var(--ease);
+}
+
+.render-apphelp__open:hover {
+    background: var(--bg-hover);
+}
+
+.render-apphelp__open svg {
+    flex-shrink: 0;
+}
+
+.render-apphelp__open:focus-visible,
+.render-apphelp__where:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }

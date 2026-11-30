@@ -224,3 +224,33 @@ def test_a_turn_without_the_link_cannot_read_it(chat):
     request = ChatRequest(session_id=session["id"], message="hi", stream=False)
     asyncio.run(helpers._get_chat_response(db, session, request))
     assert agent.can_read is False
+
+
+# --- removing the message that linked an image or recording (#9276) ----------
+
+
+@pytest.mark.parametrize("name", ["shot.png", "Receipt.JPG", "call.MP3", "memo.wav"])
+def test_deleting_the_message_takes_an_image_or_recording_out_of_scope(home, name):
+    (home / name).write_bytes(b"x")
+    db = ChatDatabase(":memory:")
+    try:
+        sid = db.create_session(model="M-GGUF", agent_type="gaia")["id"]
+        msg_id = db.add_message(
+            sid, "user", resolve_upload_links(f"look ![a](/api/files/uploads/{name})")
+        )
+        db.add_message(
+            sid, "user", resolve_upload_links("and [d](/api/files/uploads/abc.pdf)")
+        )
+        target = str(home / name)
+        uploads = helpers._chat_upload_paths(db, sid, [])
+        assert target in _with_attachments([], uploads)
+        # Sent only as an allowed path, so the sidecar must follow that list.
+        assert target not in _relayed_documents([], uploads)
+
+        db.delete_message(sid, msg_id)
+        uploads = helpers._chat_upload_paths(db, sid, [])
+        assert target not in _with_attachments(_compute_allowed_paths([]), uploads)
+        assert target not in _relayed_documents([], uploads)
+        assert str(home / "abc.pdf") in uploads
+    finally:
+        db.close()
