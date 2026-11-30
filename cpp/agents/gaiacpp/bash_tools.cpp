@@ -78,7 +78,9 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         return doBashExecute(session ? *session : defaultSession(), args);
     };
     info.policy = ToolPolicy::CONFIRM;
-    info.grantScope = [](const json& args) { return shellCommandScope(args.value("command", "")); };
+    info.grantScope = [](const json& args) {
+        return shellCommandScope(args.value("command", ""), !detectShell().empty());
+    };
     info.needsConfirm = [](const json& args) {
         return !isReadOnlyShellCommand(args.value("command", ""), !detectShell().empty());
     };

@@ -81,6 +81,10 @@ logger = get_logger(__name__)
 #: stream ends with no terminal event (``gaia.daemon.relay``).
 _DAEMON_RELAY_SOURCE = "daemon_relay"
 
+#: A turn's cause (``done.failure``) when the agent itself stopped: it
+#: couldn't start, crashed, or its stream ended. Switching agents may help.
+AGENT_FAILED = "agent_failed"
+
 #: GAIA's own model server failing to start, in the outage bar's words. The
 #: daemon starts it again on the next message, so that comes first.
 ENGINE_START_FAILED_MESSAGE = (
@@ -280,6 +284,7 @@ def _dispatch_one(
     offers_always: bool = False,
     session_id: Optional[str] = None,
     approved_before: Optional[List[str]] = None,
+    on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> bool:
     """Emit one canonical event as a UI event. Returns True if terminal.
 
@@ -618,6 +623,7 @@ def _dispatch_one(
         return True
 
     elif etype == "error":
+        failure = None
         if event.get("source") == _DAEMON_RELAY_SOURCE:
             # The daemon's crash frame is worded for API callers, not chat users.
             logger.warning(
@@ -626,21 +632,33 @@ def _dispatch_one(
                 event.get("detail"),
             )
             content = profile.stream_ended_text()
+            failure = AGENT_FAILED
         else:
             detail = (
                 event.get("detail")
                 or f"Unknown error from the {profile.display_name} agent."
             )
             content = _augment_error_detail(str(detail), profile)
-        handler._emit(
-            {
-                "type": "agent_error",
-                "content": content,
-                # Ends the turn, unlike an in-process tool's agent_error.
-                "fatal": True,
-            }
-        )
+        error = {
+            "type": "agent_error",
+            "content": content,
+            # Ends the turn, unlike an in-process tool's agent_error.
+            "fatal": True,
+        }
+        if failure:
+            error["failure"] = failure
+        handler._emit(error)
         return True
+
+    elif etype == "followup_taken":
+        text = event.get("text")
+        if isinstance(text, str) and text and on_followup_taken is not None:
+            on_followup_taken(text)
+
+    elif etype == "followup_returned":
+        # Untaken messages are returned uniformly by close_relay_inbox() when
+        # the turn closes so normal end and Stop cancel behave identically.
+        pass
 
     else:
         handler._emit(
@@ -775,6 +793,7 @@ def relay_query(
     surface: Optional[str] = None,
     turns: Optional[List[List[Dict[str, Any]]]] = None,
     reasoning: bool = False,
+    on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
 
@@ -1006,6 +1025,7 @@ def relay_query(
                 offers_always,
                 session_id,
                 approved_before,
+                on_followup_taken=on_followup_taken,
             ):
                 terminated = True
                 break
@@ -1099,7 +1119,14 @@ def relay_query(
         # No terminal event arrived — the sidecar generation is still decoding
         # on the single GPU slot; stop it or later queries death-spiral.
         _best_effort_cancel(proxy, rid)
-        handler._emit({"type": "agent_error", "content": crash_message, "fatal": True})
+        handler._emit(
+            {
+                "type": "agent_error",
+                "content": crash_message,
+                "fatal": True,
+                "failure": AGENT_FAILED,
+            }
+        )
 
 
 __all__ = [

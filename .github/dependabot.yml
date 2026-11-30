@@ -30,24 +30,6 @@ updates:
       - dependency-name: "cryptography"
         versions: [">=49"]
 
-  # JavaScript dependencies - main package.json (if exists)
-  - package-ecosystem: "npm"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    labels:
-      - "dependencies"
-      - "javascript"
-    open-pull-requests-limit: 5
-    # Group all root-workspace dependency updates into one PR per cycle to reduce noise.
-    # Without this stanza, removing the prior `ignore:` block would open one PR per outdated
-    # dependency and hit `open-pull-requests-limit` immediately. See #1157.
-    groups:
-      root-npm-dependencies:
-        patterns:
-          - "*"
-
   # JavaScript - Agent UI (flagship Electron + React + Vite app, published as @amd-gaia/agent-ui).
   - package-ecosystem: "npm"
     directory: "/src/gaia/apps/webui"

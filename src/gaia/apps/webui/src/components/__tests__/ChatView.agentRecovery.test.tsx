@@ -138,8 +138,8 @@ describe('an open chat whose agent could not start', () => {
         expect(document.querySelector('.native-agent-notice')).toBeNull();
     });
 
-    it('says the turn ran on Fast and light when gaiacpp started but the turn failed', async () => {
-        server = [question, { ...agentDown, agentProgram: 'gaiacpp' }];
+    it('says the turn ran on Fast and light when gaiacpp started but the agent itself stopped', async () => {
+        server = [question, { ...agentDown, agentProgram: 'gaiacpp', failure: 'agent_failed' }];
         useChatStore.setState({ messages: [...server] });
         mockedApi.getStartScreen.mockResolvedValue({ ...MISSING, skills_error: null, agent_problem: null });
         render(<ChatView sessionId={SESSION.id} />);
@@ -147,6 +147,17 @@ describe('an open chat whose agent could not start', () => {
         expect(await screen.findByText(/This chat is running on Fast and light \(Beta\)\./)).toBeInTheDocument();
         expect(document.querySelectorAll('.native-agent-notice')).toHaveLength(1);
         expect(document.querySelector('.agent-recovery')).toBeNull();
+    });
+
+    it('does not suggest Full-featured for a failure the agent did not cause, such as a model load error', async () => {
+        server = [question, { ...agentDown, agentProgram: 'gaiacpp', content: 'Unable to complete task due to LLM error: Could not load model X' }];
+        useChatStore.setState({ messages: [...server] });
+        mockedApi.getStartScreen.mockResolvedValue({ ...MISSING, skills_error: null, agent_problem: null });
+        render(<ChatView sessionId={SESSION.id} />);
+
+        expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument();
+        await act(async () => {});
+        expect(document.querySelector('.native-agent-notice')).toBeNull();
     });
 
     it('does not suggest Full-featured when the model, not the agent, is why the turn failed', async () => {
@@ -177,6 +188,7 @@ describe('an open chat whose agent could not start', () => {
                     message_id: 42,
                     content: 'The model call failed at step 1.',
                     failed: true,
+                    failure: 'agent_failed',
                     agent_program: 'gaiacpp',
                 } as any);
             }
