@@ -16,6 +16,8 @@ const GITHUB_BUG_REPORT_URL = `${GITHUB_NEW_ISSUE_URL}?template=bug_report.md`;
 // ── Unsupported file type categories ─────────────────────────────────────
 
 interface FileTypeCategory {
+    /** Names its translated title and message: docs.upload.category.<id>.title / .message. */
+    id: 'image' | 'video' | 'audio' | 'archive' | 'executable' | 'database' | 'office';
     label: string;
     extensions: Set<string>;
     message: string;
@@ -25,6 +27,7 @@ interface FileTypeCategory {
 
 const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
     {
+        id: 'image',
         label: 'Image',
         extensions: new Set(['.ico', '.heic', '.heif']),
         message: 'This image format cannot be indexed.',
@@ -34,6 +37,7 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support HEIC and ICO image indexing',
     },
     {
+        id: 'video',
         label: 'Video',
         extensions: VIDEO_EXTENSIONS,
         message: 'Video files can\'t go in the document library.',
@@ -43,6 +47,7 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support video files in the document library',
     },
     {
+        id: 'audio',
         label: 'Audio',
         extensions: AUDIO_EXTENSIONS,
         message: 'Audio files can\'t go in the document library.',
@@ -52,6 +57,7 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support audio files in the document library',
     },
     {
+        id: 'archive',
         label: 'Archive',
         extensions: new Set(['.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.tgz']),
         message: 'Archive files must be extracted before indexing.',
@@ -62,6 +68,7 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support automatic archive extraction for indexing',
     },
     {
+        id: 'executable',
         label: 'Executable',
         extensions: new Set(['.exe', '.msi', '.dll', '.so', '.app', '.dmg', '.bin', '.com']),
         message: 'Executable and binary files cannot be indexed.',
@@ -72,6 +79,7 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support binary file analysis',
     },
     {
+        id: 'database',
         label: 'Database',
         extensions: new Set(['.sqlite', '.db', '.mdb', '.accdb', '.dbf']),
         message: 'Database files are not supported for direct indexing.',
@@ -82,6 +90,7 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         featureTitle: 'Support database file indexing',
     },
     {
+        id: 'office',
         label: 'Microsoft Office',
         extensions: new Set(['.doc', '.ppt', '.xls']),
         message:
@@ -306,33 +315,33 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (status === 403) {
-        title = `GAIA can't read files in that location`;
-        detail = `${error} Or drop the file here instead (up to 20 MB) and GAIA keeps its own copy.`;
+        title = t('docs.upload.locationTitle');
+        detail = t('docs.upload.locationDetail', { error });
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (isFileTypeError && category) {
-        title = `${category.label} files not supported`;
-        detail = category.message;
+        title = t(`docs.upload.category.${category.id}.title`);
+        detail = t(`docs.upload.category.${category.id}.message`);
         issueUrl = featureRequestUrl(category.featureTitle);
         Icon = AlertTriangle;
     } else if (isFileTypeError && !ext) {
-        title = `"${filename}" has no file extension`;
+        title = t('docs.upload.noExtension', { name: filename });
         detail = stripPrefix(error, 'File type not allowed:');
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (isFileTypeError) {
-        title = `File type not supported: ${ext}`;
-        detail = 'This file format cannot be indexed. Supported: PDF, DOCX, PPTX, XLSX, EPUB, images (PNG, JPG, WEBP, ...), TXT, MD, CSV, JSON, HTML, XML, YAML, and 30+ code file formats.';
+        title = t('docs.upload.typeNotSupported', { ext });
+        detail = t('docs.upload.typeNotSupportedDetail');
         issueUrl = featureRequestUrl(`Support ${ext} file indexing`);
         Icon = AlertTriangle;
     } else if (isConnectionError) {
-        title = 'Connection error';
-        detail = 'Could not reach the GAIA server. Make sure the backend is running.';
+        title = t('docs.upload.connectionTitle');
+        detail = t('docs.upload.connectionDetail');
         issueUrl = bugReportUrl(`Upload connection error for ${filename}`);
         Icon = AlertCircle;
     } else {
-        title = `Failed to index "${filename}"`;
-        detail = error || 'An unexpected error occurred during indexing.';
+        title = t('docs.upload.failedTitle', { name: filename });
+        detail = error || t('docs.upload.failedDetail');
         issueUrl = bugReportUrl(`Indexing error: ${error.slice(0, 80)}`);
         Icon = Bug;
     }
@@ -347,16 +356,16 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
                     {issueUrl && ' '}
                     {issueUrl === null ? null : isFileTypeError ? (
                         <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            Request this feature →
+                            {t('docs.upload.requestFeature')}
                         </a>
                     ) : (
                         <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            Report this issue →
+                            {t('docs.upload.reportIssue')}
                         </a>
                     )}
                 </div>
             </div>
-            <button className="upload-error-dismiss" onClick={onDismiss} aria-label="Dismiss">
+            <button className="upload-error-dismiss" onClick={onDismiss} aria-label={t('banner.dismiss')}>
                 <X size={14} />
             </button>
         </div>

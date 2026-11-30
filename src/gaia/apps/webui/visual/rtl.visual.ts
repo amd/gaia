@@ -2410,6 +2410,22 @@ for (const locale of ['en', 'ar']) {
         expect(await audit(page)).toEqual([]);
     });
 
+    // The upload toast built its titles and links in English code, so Arabic showed English.
+    test(`a file type GAIA can't add says so in the interface language (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/documents/upload-path', (route) =>
+                route.fulfill({ status: 400, json: { detail: 'Unsupported file type: .zip' } }));
+        });
+        await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
+        await page.locator('input[placeholder*="manual.pdf"]').fill('C:\\Users\\you\\Downloads\\photos.zip');
+        await page.locator('input[placeholder*="manual.pdf"]').press('Enter');
+        const toast = page.locator('.upload-error-toast');
+        await expect(toast).toContainText(locale === 'ar' ? 'الملفات المضغوطة غير مدعومة' : 'Archive files not supported');
+        if (locale === 'ar') expect(await untranslated(page, '.upload-error-toast', 'bdi')).toEqual([]);
+        await shot(page, `documents-${locale}-archive-toast`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     // A busy-server file showed Failed with Retry, was counted as waiting, and was retried behind the user's back.
     test(`a document the model server was too busy to add (${locale})`, async ({ page }) => {
         let retried = 0;
