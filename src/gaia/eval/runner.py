@@ -3207,13 +3207,13 @@ def backend_harness(backend_url: str) -> str:
     import urllib.error
     import urllib.request
 
-    req = urllib.request.Request(
-        f"{backend_url}/api/settings", headers={"X-Gaia-UI": "1"}
-    )
     try:
+        req = urllib.request.Request(
+            f"{backend_url}/api/settings", headers=auth_headers()
+        )
         with urllib.request.urlopen(req, timeout=5) as r:
             value = json.loads(r.read().decode("utf-8")).get("flagship_agent")
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (UITokenError, urllib.error.URLError, OSError, ValueError) as e:
         logger.warning(
             "Could not read which harness %s runs (%s); the scorecard records "
             "it as %r and won't compare with any baseline.",

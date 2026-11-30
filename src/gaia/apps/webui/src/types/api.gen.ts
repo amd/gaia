@@ -15,6 +15,11 @@ export interface ApiSchemas {
   AgentInfo: AgentInfo;
   AgentListResponse: AgentListResponse;
   AgentStepResponse: AgentStepResponse;
+  ArtifactContent: ArtifactContent;
+  ArtifactItem: ArtifactItem;
+  ArtifactList: ArtifactList;
+  ArtifactSave: ArtifactSave;
+  ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
   AuthorizeRequest: AuthorizeRequest;
   BackendOption: BackendOption;
@@ -57,6 +62,7 @@ export interface ApiSchemas {
   FileStatusRequest: FileStatusRequest;
   FileStatusResponse: FileStatusResponse;
   FileUploadResponse: FileUploadResponse;
+  FolderFailure: FolderFailure;
   FolderRequest: FolderRequest;
   FollowUpRequest: FollowUpRequest;
   ForwardConnectionRequest: ForwardConnectionRequest;
@@ -93,6 +99,7 @@ export interface ApiSchemas {
   MemoryUsage: MemoryUsage;
   MessageListResponse: MessageListResponse;
   MessageResponse: MessageResponse;
+  ModeUpdate: ModeUpdate;
   ModelServerBackendRequest: ModelServerBackendRequest;
   ModelServerInfo: ModelServerInfo;
   ModelStatus: ModelStatus;
@@ -120,6 +127,7 @@ export interface ApiSchemas {
   ScheduleResultsResponse: ScheduleResultsResponse;
   ScriptedUserRequest: ScriptedUserRequest;
   SearchSnippet: SearchSnippet;
+  SelectModeRequest: SelectModeRequest;
   SelectModelRequest: SelectModelRequest;
   SessionListResponse: SessionListResponse;
   SessionPinRequest: SessionPinRequest;
@@ -317,6 +325,51 @@ export interface FileListResponse {
 export interface McpOutputResponse {
   text?: string;
   truncated?: boolean;
+}
+export interface ArtifactContent {
+  content: string;
+  kind: string;
+  modified: number;
+  name: string;
+  path: string;
+  /**
+   * 'encoding' or 'hard_link' when the pane may not save it.
+   */
+  read_only_reason?: string | null;
+  size: number;
+  /**
+   * Names this content; a save sends it back.
+   */
+  version: string;
+}
+export interface ArtifactItem {
+  change?: string | null;
+  created_at?: string | null;
+  /**
+   * 'markdown' or 'text'.
+   */
+  kind: string;
+  message_id?: number | null;
+  name: string;
+  path: string;
+}
+export interface ArtifactList {
+  items: ArtifactItem[];
+  session_id: string;
+}
+export interface ArtifactSave {
+  /**
+   * The version the edit started from; a mismatch is a 409.
+   */
+  base_version: string;
+  content: string;
+  path: string;
+}
+export interface ArtifactSaved {
+  modified: number;
+  path: string;
+  size: number;
+  version: string;
 }
 /**
  * Request to attach a document to a session.
@@ -724,6 +777,13 @@ export interface FileUploadResponse {
   size: number;
   url: string;
 }
+/**
+ * One file folder indexing couldn't add, with the error kind the UI translates.
+ */
+export interface FolderFailure {
+  file: string;
+  kind?: string | null;
+}
 export interface FolderRequest {
   /**
    * An absolute folder path.
@@ -838,6 +898,7 @@ export interface IndexFolderResponse {
   documents?: DocumentResponse[];
   errors?: string[];
   failed?: number;
+  failures?: FolderFailure[];
   indexed?: number;
   skipped?: number;
   skipped_files?: SkippedFile[];
@@ -1125,6 +1186,9 @@ export interface TurnSummaryPage {
   title?: string | null;
   url: string;
 }
+export interface ModeUpdate {
+  chat: string;
+}
 /**
  * Choose the llama.cpp backend for chat models: ``auto`` or a backend name.
  */
@@ -1397,6 +1461,10 @@ export interface SearchSnippet {
   after: string;
   before: string;
   match: string;
+}
+export interface SelectModeRequest {
+  chat?: string | null;
+  mode: string;
 }
 export interface SelectModelRequest {
   model: string;

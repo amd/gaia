@@ -125,7 +125,7 @@ Around the message box:
 
 - **+** attaches files, or drag them in.
 - The shield picks the [permission mode](/guides/agent-ui/control#permissions): **Ask** or **Full access**.
-- The model chip shows which model answers and where it runs. Click it to [choose another](/guides/agent-ui/control#choose-a-model).
+- The run-mode chip says where chat runs, **Local** or **Cloud**; hover it for the model. Click it to [switch](/guides/agent-ui/control#choose-where-gaia-runs).
 - The sidebar on the left holds **Memory**, **Scheduled tasks**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
 
 ## Setup in detail
@@ -184,7 +184,7 @@ a chat model updates the jobs that depend on it:
 | Job | What you choose |
 |---|---|
 | Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. A model too big for this PC isn't listed, unless it is already your chat model |
-| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. Off when chat runs on the NPU: the NPU model doesn't read images, so setup says so and downloads nothing for it, and a chat with an image says the image won't be read |
+| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read |
 | Documents and memory | The embedding model |
 | Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |
 

@@ -56,6 +56,17 @@ describe('Composer "/" skill commands', () => {
         expect(box()).toHaveAttribute('aria-activedescendant', options[0].id);
     });
 
+    it('leaves out a skill that is always on, since there is nothing to run', async () => {
+        const voice = { ...skill('gaia-voice', 'How GAIA talks and what it must never claim.'), always_on: true };
+        mockedApi.listSkills.mockResolvedValue({ skills: [voice, ...SKILLS], invalid: {} });
+        render(<Harness />);
+        type('/');
+
+        const options = await screen.findAllByRole('option');
+        expect(options.map((o) => o.textContent)).not.toContain('/gaia-voiceHow GAIA talks and what it must never claim.');
+        expect(options).toHaveLength(SKILLS.length);
+    });
+
     it('fills in the chosen name with arrows and Enter, without sending', async () => {
         const onSubmit = vi.fn();
         render(<Harness onSubmit={onSubmit} />);

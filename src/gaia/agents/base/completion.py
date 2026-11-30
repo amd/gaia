@@ -1080,6 +1080,8 @@ class CompletionEvidence:
                 for k in ("file_path", "output_path")
                 if isinstance(data.get(k), str)
             )
+        # The copy a tool made where the user asked (save_to) is that save, not a side effect.
+        user_copy = data.get("saved_to") if tool in SIDE_EFFECT_PATHS else None
         for path in paths:
             if "\x00" in path:
                 continue
@@ -1090,7 +1092,7 @@ class CompletionEvidence:
             self.files[key] = FileEvidence(
                 key,
                 self.sequence if successful else 0,
-                tool in WRITE_TOOLS or tool in _EXEC_TOOLS,
+                tool in WRITE_TOOLS or tool in _EXEC_TOOLS or path == user_copy,
                 edited=tool in WRITE_TOOLS,
                 by_script=tool in _EXEC_TOOLS,
                 known=(

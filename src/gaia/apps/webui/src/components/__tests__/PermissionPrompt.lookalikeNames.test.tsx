@@ -175,3 +175,36 @@ describe('the expanded view finds name-like args by their key shape', () => {
         expect(shown).toContain('"recursive": true');
     });
 });
+
+describe("a card's risk line shows characters that reorder or hide its text", () => {
+    function riskLine(note: string): string {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'write_file', toolLabel: 'writing file',
+            toolArgs: { file_path: '/home/u/a.txt', content: 'hi', _risk_note: note },
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        return document.querySelector('.perm-card-risk')?.textContent ?? '';
+    }
+
+    it.each([
+        ['RLO', '\u202e', '[U+202E]'],
+        ['LRO', '\u202d', '[U+202D]'],
+        ['RLI', '\u2067', '[U+2067]'],
+        ['PDF', '\u202c', '[U+202C]'],
+        ['zero-width space', '\u200b', '[U+200B]'],
+    ])('codes %s', (_name, char, code) => {
+        const shown = riskLine(`/home/u/a${char}b.txt is outside this chat's folders.`);
+        expect(shown).toBe(`/home/u/a${code}b.txt is outside this chat's folders.`);
+        expect(shown).not.toContain(char);
+    });
+
+    it('keeps a plain note, including a Windows path, as written', () => {
+        const note = String.raw`C:\Users\u\Q3 report (final).txt is outside this chat's folders.`;
+        expect(riskLine(note)).toBe(note);
+    });
+
+    it("keeps prose joiners as written, as the rest of the card's prose does", () => {
+        const family = '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}';
+        expect(riskLine(`A note about ${family}.`)).toBe(`A note about ${family}.`);
+    });
+});

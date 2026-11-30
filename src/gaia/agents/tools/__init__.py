@@ -6,6 +6,7 @@ Shared tools for GAIA agents.
 This package contains tool mixins that can be used across multiple agents.
 """
 
+from .app_help_tools import AppHelpToolsMixin
 from .audio_generation_tools import AudioGenerationToolsMixin
 from .audio_tools import AudioToolsMixin
 from .browser_tools import BrowserToolsMixin
@@ -26,6 +27,7 @@ from .user_input_tools import UserInputToolsMixin
 from .wait_tools import WaitToolsMixin
 
 __all__ = [
+    "AppHelpToolsMixin",
     "AudioGenerationToolsMixin",
     "AudioToolsMixin",
     "BrowserToolsMixin",
