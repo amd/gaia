@@ -3378,6 +3378,39 @@ class InitCommand:
         )
         return success, error
 
+    def _test_alone_when_short(self, test, client, model_id: str) -> tuple:
+        """Run *test*; when the load is refused for memory, unload the models
+        loaded before it and run it once more, so each model is judged alone.
+
+        Only on GAIA's own server: a user's server keeps its models, and a
+        refusal there is reported as it came.
+        """
+        from gaia.llm.lemonade_client import PIN_UNLOAD_SETTLE_DEADLINE_S
+
+        success, error = test(client, model_id)
+        if (
+            success
+            or not isinstance(error, MemoryShortfall)
+            or self._uses_saved_server()
+            or self._lemonade_base_url
+        ):
+            return success, error
+        others = [
+            name
+            for entry in client.health_check().get("all_models_loaded") or []
+            if isinstance(entry, dict)
+            and (name := entry.get("model_name"))
+            and not model_choice.ids_match(name, model_id)
+        ]
+        if not others:
+            return success, error
+        for name in others:
+            client.unload_model(name, ignore_if_not_loaded=True)
+            client._wait_model_state(
+                name, present=False, deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S
+            )
+        return test(client, model_id)
+
     def _test_job(self, model_id: str, chat_id: Optional[str]) -> str:
         roles = model_choice.roles_for(model_id, chat_id)
         return roles[0]
@@ -3551,7 +3584,12 @@ class InitCommand:
 
                     # Test the model
                     success, error = self._run_test(
-                        job, model_id, self._test_model_inference, client, model_id
+                        job,
+                        model_id,
+                        self._test_alone_when_short,
+                        self._test_model_inference,
+                        client,
+                        model_id,
                     )
                     if success:
                         # Show context only when verification was attempted
@@ -3596,6 +3634,7 @@ class InitCommand:
                     success, error = self._run_test(
                         model_choice.ROLE_VISION,
                         vision,
+                        self._test_alone_when_short,
                         self._test_vision,
                         client,
                         vision,
@@ -4310,7 +4349,9 @@ def retest_model(client, model_id: str, job: Optional[str] = None) -> tuple:
         test = cmd._test_vision
     else:
         test = cmd._test_model_inference
-    passed, error = cmd._within_limit(model_id, test, client, model_id)
+    passed, error = cmd._within_limit(
+        model_id, cmd._test_alone_when_short, test, client, model_id
+    )
     return (
         passed,
         None if error is None else str(error),
