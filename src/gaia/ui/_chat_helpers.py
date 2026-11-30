@@ -2904,7 +2904,6 @@ def _refuse_cloud_under_local_only(sse_handler: Any, model_id: str | None) -> bo
     declares in ``MODELS`` is local without a catalog read, as in
     :func:`_runs_on_this_pc`, so a stopped server still gets its own message.
     """
-    from gaia.llm.hybrid import HybridConfigError, candidate_models
     from gaia.llm.lemonade_client import MODELS, LemonadeClient
     from gaia.llm.local_only import (
         CloudDisabledError,
