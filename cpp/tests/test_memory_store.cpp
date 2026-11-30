@@ -296,6 +296,17 @@ TEST(MemoryStoreTest, PastChatsAreSearchedByEveryWordThenAnyWord) {
     EXPECT_EQ(reg.executeTool("search_past_conversations", json::object())["status"], "error");
 }
 
+TEST(MemoryStoreTest, ASecretInATurnIsMaskedBeforeItIsStored) {
+    MemoryStore m(":memory:");
+    m.storeTurn("chat-1", "user", "My key is sk-test-1234567890abcdef, keep the trip notes");
+    m.storeTurn("chat-1", "assistant", "Saved. The key sk-test-1234567890abcdef stays private.");
+    const auto turns = m.searchConversations("", 0, 10);
+    ASSERT_EQ(turns.size(), 2u);
+    for (const auto& t : turns) {
+        EXPECT_EQ(t.content.find("sk-test-1234567890abcdef"), std::string::npos) << t.content;
+    }
+}
+
 TEST(MemoryStoreTest, ADeletedChatKeepsNoTurns) {
     const fs::path dir = freshDir();
     const fs::path db = dir / "memory.db";

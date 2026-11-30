@@ -547,11 +547,13 @@ size_t MemoryStore::count() {
 
 void MemoryStore::storeTurn(const std::string& sessionId, const std::string& role, const std::string& content) {
     if (content.find_first_not_of(" \t\r\n") == std::string::npos) return;
+    // Python masks turns at write time; its readers don't mask again.
+    const std::string masked = redactCredentials(content);
     std::lock_guard<std::mutex> lock(mutex_);
     db_->prepare(
            "INSERT INTO conversations (session_id, role, content, context, timestamp) "
            "SELECT ?, ?, ?, 'global', ? WHERE NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id = ?)")
-        .bindAll(sessionId, role, firstChars(content, kMaxTurn), nowIso(), sessionId)
+        .bindAll(sessionId, role, firstChars(masked, kMaxTurn), nowIso(), sessionId)
         .execute();
 }
 

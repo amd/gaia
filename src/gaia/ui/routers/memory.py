@@ -486,10 +486,7 @@ def _embed_row(store, knowledge_id: str) -> Dict[str, Any]:
 
 @router.post("/api/memory/knowledge")
 def create_knowledge(body: KnowledgeCreate) -> Dict:
-    """Create a knowledge entry from the dashboard and embed it.
-
-    gaiacpp's store has no embeddings, so its reply carries no ``embedded``.
-    """
+    """Create a knowledge entry from the dashboard and embed it."""
     store = _get_store()
     try:
         knowledge_id = store.store(
@@ -540,7 +537,6 @@ def delete_knowledge(knowledge_id: str) -> Dict:
 
     Forgotten, it is not learned again from old chats. A tool lesson or
     session summary is the agent's own record, so deleting it forgets nothing.
-    gaiacpp's store keeps no forgotten record: the one entry is deleted.
     """
     store = _get_store()
     item = store.get_item(knowledge_id)

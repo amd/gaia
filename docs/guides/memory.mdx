@@ -431,15 +431,9 @@ The Agent UI has a **Memory** page for seeing and correcting what GAIA knows abo
 gaia chat --ui
 ```
 
-The page shows the memory of the agent chosen under **Settings › Agent & model**. Full-featured (`gaiapy`) and Fast and light (`gaiacpp`, beta) each keep their own, so what one remembered the other doesn't see. A line under the tabs says whose memory you are looking at and links to that setting; with gaiapy it appears once gaiacpp has a memory too. Change the agent and the page reloads with the other memory.
+Full-featured (`gaiapy`) and Fast and light (`gaiacpp`, beta) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Agent & model**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
 
-gaiacpp keeps the text of each memory and little else. While it is the agent:
-
-- **About you** still lets you add, edit, forget, undo a forget, and show a sensitive item.
-- Reminders can't be added and no due date is shown, because gaiacpp doesn't keep due dates.
-- Items don't say where they came from, because gaiacpp doesn't record it.
-- **Goals**, **Profile setup** and **Advanced** each show one line saying they work on Full-featured's memory. **Advanced** keeps the switch that turns memory on or off.
-- If gaiacpp can't be reached, the page shows that error. It never shows the Python agent's memory in its place.
+**Goals** run on Full-featured. While Fast and light is the agent, the **Goals** tab says so; the rest of the page works as usual.
 
 ### About you
 
