@@ -25,6 +25,7 @@
 #include <gaia/automation_store.h>
 #include <gaia/console.h>
 #include <gaia/document_index.h>
+#include <gaia/file_tools.h>
 #include <gaia/ignore.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
@@ -322,6 +323,13 @@ struct Session {
     std::chrono::steady_clock::time_point lastUsed = std::chrono::steady_clock::now();
 };
 
+// The folder a file-change grant covers, as the user's system writes it; "" for any other grant.
+std::string changedFolder(const std::string& key) {
+    const std::string family = std::string(FileIOTools::kFileChangeFamily) + ":";
+    if (key.rfind(family, 0) != 0 || key.size() < family.size() + 2) return "";
+    return fs::u8path(key.substr(family.size(), key.size() - family.size() - 2)).make_preferred().u8string();
+}
+
 std::string grantLabel(const std::string& key) {
     const std::string shell = "bash_execute:";
     if (key.rfind(shell, 0) == 0) {
@@ -329,6 +337,8 @@ std::string grantLabel(const std::string& key) {
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
     }
+    const std::string folder = changedFolder(key);
+    if (!folder.empty()) return "changes to files in " + visible(folder, Shown::Name);
     return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
 }
 
@@ -449,6 +459,11 @@ public:
         if (!loopbackName(opts_.host)) {
             throw std::runtime_error("gaiacpp sidecar only listens on this PC: --host must be 127.0.0.1, localhost "
                                      "or ::1, not " + opts_.host + ".");
+        }
+        if (!opts_.featureTier.empty() && opts_.featureTier != "auto" && opts_.featureTier != "full" &&
+            opts_.featureTier != "compact") {
+            throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
+                                        opts_.featureTier + "\"");
         }
         token_ = loadToken();
         dropKeychainSecret();
@@ -653,6 +668,7 @@ private:
         cfg.maxHistoryMessages = 0;  // the UI fits history to the window
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
+        if (!opts_.featureTier.empty()) cfg.featureTier = opts_.featureTier;
         GaiaAgent::Options o;
         o.maxHelpers = opts_.maxHelpers;
         if (roots.empty() && s.scoped) {
@@ -755,15 +771,14 @@ private:
         }
         const bool shell = tool == "bash_execute";
         const bool pathAccess = tool == kPathAccessPrompt;
-        // "Always" only where the grant is narrower than the tool: one file write must not approve every later one.
+        // "Always" only where the grant is narrower than the tool: a write's grant covers the one folder it lands in.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
         // A line of several commands gets no "always": a label for it reads as covering less than it does.
         // One program's grant (`cmd:`) is the exception: `cd folder && one command`, where cd never asks.
         const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
         const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;
-        const std::string key =
-            info && info->allowAlways && info->grantScope && !chained ? tool + ":" + scope : "";
+        const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
         const std::string autoSummary = AutomationStore::confirmSummary(tool, args);
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                           : pathAccess ? pathAccessQuestion(args)
@@ -779,8 +794,10 @@ private:
             ev["tool_label"] = tool;
         }
         if (!key.empty()) {
-            ev["always_scope"] = key;
-            ev["always_label"] = grantLabel(key);
+            const std::string folder = changedFolder(key);
+            // The desktop app words a folder grant from the Python agent's phrase.
+            ev["always_scope"] = folder.empty() ? key : grantLabel(key);
+            ev["always_label"] = folder.empty() ? grantLabel(key) : "changing files in " + folder;
         }
         if (!s.workingDirectory.empty()) ev["prompt_context"] = {{"working_directory", s.workingDirectory}};
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
