@@ -367,8 +367,7 @@
                 "group": "Evaluation Framework",
                 "pages": [
                   "reference/eval",
-                  "reference/eval-scorecard",
-                  "eval"
+                  "reference/eval-scorecard"
                 ]
               },
               "reference/session-analytics",
@@ -651,6 +650,10 @@
     {
       "source": "/guides/mcp/client",
       "destination": "/sdk/sdks/mcp"
+    },
+    {
+      "source": "/eval",
+      "destination": "/reference/eval"
     }
   ]
 }

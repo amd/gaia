@@ -886,6 +886,9 @@ def create_app(
     # Per-session locks prevent the same session from having multiple
     # concurrent requests, which would corrupt conversation state.
     app.state.session_locks: dict = {}  # session_id -> asyncio.Lock
+    # Serialises document saves with Undo of the same chat. Separate from
+    # session_locks so an autosave need not wait for the whole reply.
+    app.state.document_locks: dict = {}  # session_id -> asyncio.Lock
     app.state.upload_locks: dict = {}  # resolved filepath -> asyncio.Lock
 
     # ── Global Exception Handler ────────────────────────────────────────
