@@ -300,27 +300,39 @@ func TestAFileWrittenAfterCdIsLookedUpWhereTheShellWas(t *testing.T) {
 		{"cd with an option", `cd /d out && python3 make.py > report.xlsx`, ""},
 		{"popd", `popd && python3 make.py > report.xlsx`, ""},
 		{"subshell", `(cd out && python3 make.py > report.xlsx)`, ""},
+		{"redirect after a subshell", `(cd out && python3 make.py) > report.xlsx`, "report.xlsx"},
 		{"unquoted spaces", `cd my out && python3 make.py > report.xlsx`, ""},
-		{"cd on a later line", "mkdir out\ncd out\npython3 make.py > report.xlsx", ""},
-		{"cd then a newline", "cd out\npython3 make.py > report.xlsx", ""},
+		{"cd on a later line", "mkdir out\ncd out\npython3 make.py > report.xlsx", "out/report.xlsx"},
+		{"cd then a newline", "cd out\npython3 make.py > report.xlsx", "out/report.xlsx"},
 		{"cd that only runs on failure", `cd out || python3 make.py > report.xlsx`, ""},
-		{"cd inside bash -c", `bash -c 'cd out && python3 make.py > report.xlsx'`, ""},
-		{"cmd ampersand", `mkdir out & cd out & python3 make.py > report.xlsx`, ""},
+		{"cd that exits on failure", `cd out || exit 1; python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"cd inside bash -c", `bash -c 'cd out && python3 make.py > report.xlsx'`, "out/report.xlsx"},
+		{"bash -c cannot move the shell", `bash -c 'cd out'; python3 make.py > report.xlsx`, "report.xlsx"},
+		{"bare ampersand backgrounds the cd", `mkdir out & cd out & python3 make.py > report.xlsx`, ""},
+		{"cmd ampersand", `cmd /c "mkdir out & cd out & python3 make.py > report.xlsx"`, "out/report.xlsx"},
+		{"cd with a double dash", `cd -- out && python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"powershell path option", `Set-Location -Path out; python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"builtin cd", `builtin cd out && python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"command cd", `command cd out && python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"cd named in quotes", `echo "a && cd out" > report.xlsx`, "report.xlsx"},
+		{"cd in a command substitution", `echo "$(cd out && pwd)" > report.xlsx`, "report.xlsx"},
+		{"cd in an uncalled function", "f() { cd out; }\npython3 make.py > report.xlsx", "report.xlsx"},
 		{"drive-relative cd", `cd D: && python3 make.py > report.xlsx`, ""},
-		{"quoted &&", `echo "a && cd out" > report.xlsx`, ""},
 		{"cd as a pipe stage", `cd out | true; python3 make.py > report.xlsx`, ""},
 		{"cd after a pipe", `ls | cd out; python3 make.py > report.xlsx`, ""},
 		{"pipe after the cd step", `cd out && python3 make.py | tee report.xlsx`, "out/report.xlsx"},
+		{"pipe ampersand under cmd", `cmd /c "cd out |& tee log.txt; python3 make.py > report.xlsx"`, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			withPathBase(t, dir)
 			start := time.Now()
-			// A same-named file in the start folder that changed during the turn.
+			// Same-named files outside the target folder that changed during the turn.
 			if tc.at != "report.xlsx" {
 				writeFile(t, filepath.Join(dir, "report.xlsx"), "unrelated")
 			}
+			writeFile(t, filepath.Join(dir, "out", "report.xlsx"), "unrelated")
 			var want string
 			if tc.at != "" {
 				want = filepath.Join(dir, filepath.FromSlash(tc.at))
@@ -338,6 +350,22 @@ func TestAFileWrittenAfterCdIsLookedUpWhereTheShellWas(t *testing.T) {
 				t.Fatalf("deliverables = %+v, want only %s", got, want)
 			}
 		})
+	}
+}
+
+// A later absolute cd is followed even when an earlier || made a folder unknown.
+func TestAnAbsoluteCdAfterAnOrListIsFollowed(t *testing.T) {
+	dir := t.TempDir()
+	withPathBase(t, dir)
+	start := time.Now()
+	writeFile(t, filepath.Join(dir, "first", "report.xlsx"), "unrelated")
+	made := filepath.Join(dir, "final", "report.xlsx")
+	writeFile(t, made, "new")
+	cmd := "cd first || true; cd " + filepath.Join(dir, "final") + " && python3 make.py > report.xlsx"
+	ran := ActivityItem{Kind: "tool", Tool: "bash_execute", Done: true, Call: callInfo{Category: catShell, Command: cmd}}
+	got := findDeliverables([]ActivityItem{ran}, "", start)
+	if len(got) != 1 || got[0].Path != made {
+		t.Fatalf("deliverables = %+v, want only %s", got, made)
 	}
 }
 
@@ -377,6 +405,75 @@ func TestACdPipeStageDoesNotMoveTheShell(t *testing.T) {
 			if d.Path == stale {
 				t.Fatalf("%q listed %s, the shell never moved there", cmd, stale)
 			}
+		}
+	}
+}
+
+// A background cd runs in a subshell on POSIX. A file written in the current
+// shell must not be claimed from the folder the background cd only saw.
+func TestABackgroundCdDoesNotMoveTheShell(t *testing.T) {
+	dir := t.TempDir()
+	withPathBase(t, dir)
+	start := time.Now()
+	writeFile(t, filepath.Join(dir, "out", "report.xlsx"), "unrelated")
+	fresh := filepath.Join(dir, "report.xlsx")
+	writeFile(t, fresh, "new")
+	cmd := `mkdir out & cd out & python3 make.py > report.xlsx`
+	ran := ActivityItem{Kind: "tool", Tool: "bash_execute", Done: true, Call: callInfo{Category: catShell, Command: cmd}}
+	got := findDeliverables([]ActivityItem{ran}, "", start)
+	if len(got) != 0 {
+		t.Fatalf("deliverables = %+v, want none: a background cd cannot move the shell", got)
+	}
+}
+
+// A heredoc body is script text, not commands in the shell that writes it.
+func TestAHeredocBodyIsNotShell(t *testing.T) {
+	cases := []struct {
+		name, cmd string
+	}{
+		{"unquoted delimiter", `cat > s.sh <<EOF
+cd build
+python3 make.py > report.xlsx
+EOF
+python3 make.py > report.xlsx`},
+		{"quoted delimiter", `cat > s.sh <<'EOF'
+cd build
+python3 make.py > report.xlsx
+EOF
+python3 make.py > report.xlsx`},
+		{"indented delimiter", "cat > s.sh <<-EOF\n\tcd build\n\tpython3 make.py > report.xlsx\n\tEOF\npython3 make.py > report.xlsx"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			withPathBase(t, dir)
+			start := time.Now()
+			writeFile(t, filepath.Join(dir, "build", "report.xlsx"), "unrelated")
+			want := filepath.Join(dir, "report.xlsx")
+			writeFile(t, want, "new")
+			ran := ActivityItem{Kind: "tool", Tool: "bash_execute", Done: true, Call: callInfo{Category: catShell, Command: tc.cmd}}
+			got := findDeliverables([]ActivityItem{ran}, "", start)
+			if len(got) != 1 || got[0].Path != want {
+				t.Fatalf("deliverables = %+v, want only %s", got, want)
+			}
+		})
+	}
+}
+
+// |& is one pipe separator even when the surrounding command runs under cmd.
+func TestPipeAmpersandIsOnePipeSeparator(t *testing.T) {
+	parts := splitCommandParts(`cd out |& tee log.txt; python3 make.py > report.xlsx`)
+	want := []commandPart{
+		{text: "cd out", after: "|"},
+		{text: "tee log.txt", before: "|", after: ";"},
+		{text: "python3 make.py > report.xlsx", before: ";"},
+	}
+	if len(parts) != len(want) {
+		t.Fatalf("parts = %+v, want %d parts", parts, len(want))
+	}
+	for i := range want {
+		if parts[i] != want[i] {
+			t.Errorf("part %d = %+v, want %+v", i, parts[i], want[i])
 		}
 	}
 }

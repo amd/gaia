@@ -453,8 +453,9 @@ icon: "bug"
     ```
 
     You don't need to set a context size. GAIA picks the window for each model
-    when it loads it — 32,768 for NPU (FLM) models, 65,536 or more for GPU
-    models — so a mismatch means something else loaded the model. Run the
+    when it loads it, sized to this machine's memory (65,536 or more for GPU
+    models, up to 128K for the NPU model), so a mismatch means something else
+    loaded the model. Run the
     command again and GAIA reloads it at the right size.
   </Accordion>
 

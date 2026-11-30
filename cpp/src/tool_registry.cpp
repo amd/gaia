@@ -11,6 +11,13 @@
 
 namespace gaia {
 
+std::string grantKeyOf(const ToolInfo& tool, const json& args) {
+    if (!tool.allowAlways || !tool.grantScope) return "";
+    const std::string scope = tool.grantScope(args);
+    if (scope.empty()) return "";
+    return (tool.grantFamily.empty() ? tool.name : tool.grantFamily) + ":" + scope;
+}
+
 void ToolRegistry::registerTool(ToolInfo info) {
     if (tools_.count(info.name)) {
         throw std::runtime_error("Tool already registered: " + info.name);
@@ -263,9 +270,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // 3. CONFIRM check
     if (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs))) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
-        const std::string grantKey =
-            tool->grantScope ? resolvedName + ":" + tool->grantScope(effectiveArgs) : resolvedName;
-        if (tool->allowAlways && allowedStore_ && allowedStore_->isAlwaysAllowed(grantKey)) {
+        const std::string grantKey = tool->grantScope ? grantKeyOf(*tool, effectiveArgs) : resolvedName;
+        if (tool->allowAlways && allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey)) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -280,7 +286,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 noteApproved(resolvedName, effectiveArgs);
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
-                if (tool->allowAlways && allowedStore_) {
+                if (tool->allowAlways && allowedStore_ && !grantKey.empty()) {
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {

@@ -124,6 +124,13 @@ void Agent::clearPendingFollowups() {
     pendingFollowups_.clear();
 }
 
+std::vector<std::string> Agent::takePendingFollowups() {
+    std::lock_guard<std::mutex> lock(followupMutex_);
+    std::vector<std::string> left(pendingFollowups_.begin(), pendingFollowups_.end());
+    pendingFollowups_.clear();
+    return left;
+}
+
 size_t Agent::pendingFollowupCount() const {
     std::lock_guard<std::mutex> lock(followupMutex_);
     return pendingFollowups_.size();
@@ -143,6 +150,7 @@ void Agent::applyFollowups(const std::deque<std::string>& batch, std::vector<Mes
                 "this addition: it replaces your previous draft above, which the user will not see.";
         }
         messages.push_back(std::move(m));
+        if (followupTakenCallback_) followupTakenCallback_(text);
         console_->printInfo("Picked up your follow-up: " + text);
     }
 }
@@ -344,7 +352,16 @@ void Agent::setDebug(bool debug) {
 }
 
 void Agent::setToolConfirmCallback(ToolConfirmCallback cb) {
-    tools_.setConfirmCallback(std::move(cb));
+    if (!cb) {
+        tools_.setConfirmCallback(nullptr);
+        return;
+    }
+    tools_.setConfirmCallback([this, cb = std::move(cb)](const std::string& tool, const json& args) {
+        const auto asked = std::chrono::steady_clock::now();
+        const ToolConfirmResult decision = cb(tool, args);
+        addApprovalWait(std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+        return decision;
+    });
 }
 
 void Agent::setDefaultPolicy(ToolPolicy policy) {
@@ -642,6 +659,11 @@ struct ReplyLimitReached : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// The model server lists no model by this name, so no load or download can start.
+struct ModelNotListed : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 std::string raiseLimit(const AgentConfig& cfg) {
     return cfg.replyLimitRemedy.empty()
                ? "Raise the limit (--max-tokens; at most half the context window, --ctx-size)"
@@ -810,9 +832,18 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         try {
             lemonade_.ensureModelLoaded();
         } catch (const HttpError& e) {
+            if (e.status() == 404 && e.body().find("\"model_not_found\"") != std::string::npos) {
+                // Full-featured's words (LemonadeUnknownModelError); the Agent UI swaps the TUI hint.
+                throw ModelNotListed("There is no model called `" + cfg.modelId +
+                                     "` to download: the model server doesn't list it. Check the name for a "
+                                     "typo. Pick another model with /model in the TUI.");
+            }
             throw HttpError("Could not load model " + cfg.modelId + ": " + e.what(), e.url(), e.status(), e.body());
         }
     }
+
+    requestSentAt_.reset();
+    firstPieceAt_.reset();
 
     // Build OpenAI-compatible request.
     // NOTE: n_ctx is intentionally omitted — context size is set at model load
@@ -876,6 +907,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         bool inWord = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
         lemonade_.setReasoningCallback([&](const std::string& piece) {
+            if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+            console_->printReasoningDelta(piece);
             for (const unsigned char ch : piece) {
                 const bool space = std::isspace(ch) != 0;
                 if (!space && !inWord) ++reasonedWords;
@@ -895,9 +928,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             [this](const std::string& tool, const ToolCallDraft& draft) {
                 console_->printToolDraft(tool, draft.text, draft.target);
             });
-        if (nativeTools) {
-            lemonade_.setToolCallCallback([&drafts](const ToolCall& call) { drafts.onToolCall(call); });
-        }
+        lemonade_.setToolCallCallback([this, &drafts, nativeTools](const ToolCall& call) {
+            if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+            if (nativeTools) drafts.onToolCall(call);
+        });
         struct ClearReasoning {
             LemonadeClient& client;
             ~ClearReasoning() {
@@ -905,10 +939,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 client.setToolCallCallback({});
             }
         } clearReasoning{lemonade_};
+        firstPieceAt_.reset();
+        requestSentAt_ = std::chrono::steady_clock::now();
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
                 [this, &accumulated](const std::string& token) {
+                    if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
                     accumulated += token;
                     console_->printStreamToken(token);
                 },
@@ -1471,6 +1508,7 @@ std::string clippedArgs(const json& args) {
 json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     const auto started = std::chrono::steady_clock::now();
     const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
+    toolApprovalWait_ = 0.0;
     json result;
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
@@ -1489,7 +1527,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
     turnToolCalls_.push_back({resolved.empty() ? toolName : resolved, toolArgs,
                               !toolFailure(result).has_value(), turnStep_, wall, startedOnDisk,
-                              std::move(output)});
+                              std::move(output), std::min(toolApprovalWait_, wall)});
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
         stepLogger_({{"kind", "tool"},
@@ -2207,18 +2245,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::mutex& mu;
         std::deque<std::string>& queue;
         bool& accepting;
-        FollowupScope(std::mutex& m, std::deque<std::string>& q, bool& acc, bool open)
-            : mu(m), queue(q), accepting(acc) {
+        std::function<void(const std::vector<std::string>&)>& onReturned;
+        FollowupScope(std::mutex& m, std::deque<std::string>& q, bool& acc,
+                      std::function<void(const std::vector<std::string>&)>& ret, bool open)
+            : mu(m), queue(q), accepting(acc), onReturned(ret) {
             std::lock_guard<std::mutex> lock(mu);
             queue.clear();
             accepting = open;
         }
         ~FollowupScope() {
-            std::lock_guard<std::mutex> lock(mu);
-            accepting = false;
-            queue.clear();
+            std::vector<std::string> left;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                accepting = false;
+                if (!queue.empty()) {
+                    left.assign(queue.begin(), queue.end());
+                    queue.clear();
+                }
+            }
+            if (!left.empty() && onReturned) onReturned(left);
         }
-    } followupScope{followupMutex_, pendingFollowups_, acceptingFollowups_, stepsLimit > 0 && !cancelRequested()};
+    } followupScope{followupMutex_, pendingFollowups_, acceptingFollowups_, followupReturnedCallback_,
+                    stepsLimit > 0 && !cancelRequested()};
 
     // Reset state
     executionState_ = AgentState::PLANNING;
@@ -2267,13 +2315,20 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json llmCallLog = json::array();
     auto logLlmCall = [&llmCallLog, this](int step, std::chrono::steady_clock::time_point started,
                                           const UsageStats& u) {
-        const double wall =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        // A streamed call is timed from its last attempt, as ttft_s is, so retries and backoff
+        // don't count as decode time.
+        const auto from = requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_ ? *requestSentAt_ : started;
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
         llmCallLog.push_back({{"step", step},
                               {"wall_s", std::round(wall * 1000) / 1000},
                               {"input_tokens", u.promptTokens},
                               {"cached_tokens", u.cachedTokens},
                               {"output_tokens", u.completionTokens}});
+        // Only a streamed call has a first piece to time; any other stays unmeasured.
+        if (requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_) {
+            llmCallLog.back()["ttft_s"] =
+                std::round(std::chrono::duration<double>(*firstPieceAt_ - *requestSentAt_).count() * 1000) / 1000;
+        }
         if (stepLogger_) {
             json line = llmCallLog.back();
             line["kind"] = "llm";
@@ -2310,9 +2365,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int lastLimit = cfg.replyTokenLimit();
     std::string llmError;       // the model call failure that ended the loop
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
+    // The server has no model by that name.
+    bool modelNotListed = false;
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
-        return atReplyLimit ? llmError : "Unable to complete task due to LLM error: " + llmError;
+        return atReplyLimit || modelNotListed ? llmError : "Unable to complete task due to LLM error: " + llmError;
     };
     constexpr size_t kMaxToolCallsPerReply = 24;
     int malformedStreak = 0;
@@ -2473,6 +2530,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->printError(std::string("LLM error: ") + e.what());
             llmError = e.what();
             atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
+            modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
             if (stepLogger_) {
                 stepLogger_({{"kind", "llm_error"}, {"step", stepsTaken}, {"error", llmError.substr(0, 600)}});
             }
@@ -2481,7 +2539,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const bool gathered = std::any_of(messages.begin(), messages.end(), [](const Message& m) {
                 return m.role == MessageRole::TOOL;
             });
-            if (gathered && !dynamic_cast<const HttpError*>(&e) &&
+            if (gathered && !modelNotListed && !dynamic_cast<const HttpError*>(&e) &&
                 !dynamic_cast<const PartialStreamError*>(&e) &&
                 llmError.find("no longer fits the model's context window") == std::string::npos) {
                 stopReason = "error";
@@ -3140,6 +3198,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                {"args", std::move(args)},
                                {"wall_s", std::round(call.wallSeconds * 1000) / 1000},
                                {"ok", call.succeeded}});
+        if (call.approvalWaitSeconds > 0) {
+            toolCallLog.back()["wait_s"] = std::round(call.approvalWaitSeconds * 1000) / 1000;
+        }
     }
     result["telemetry"] = {{"llm_calls", std::move(llmCallLog)},
                            {"tool_calls", std::move(toolCallLog)}};

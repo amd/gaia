@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <vector>
@@ -205,6 +206,21 @@ public:
 
     /// Discard any queued mid-turn follow-ups. Safe to call from any thread.
     void clearPendingFollowups();
+
+    /// Drain and return any queued mid-turn follow-ups that were never read.
+    /// Safe to call from any thread.
+    std::vector<std::string> takePendingFollowups();
+
+    /// Called with each follow-up text when the agent drains it into the
+    /// conversation (at a step boundary or before sealing a final answer).
+    void setFollowupTakenCallback(std::function<void(const std::string&)> cb) {
+        followupTakenCallback_ = std::move(cb);
+    }
+
+    /// Called when a turn ends with queued follow-ups that were never read.
+    void setFollowupReturnedCallback(std::function<void(const std::vector<std::string>&)> cb) {
+        followupReturnedCallback_ = std::move(cb);
+    }
 
     /// Number of queued mid-turn follow-ups waiting to be drained.
     size_t pendingFollowupCount() const;
@@ -418,7 +434,12 @@ protected:
         std::filesystem::file_time_type started{};
         /// The start of what the tool returned (for answer review), at most 20000 characters.
         std::string output;
+        /// Part of wallSeconds spent waiting on a person to answer an approval or folder prompt.
+        double approvalWaitSeconds = 0.0;
     };
+
+    /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
+    void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }
 
     /// Every tool call of the query in progress, in order (for answer review).
     const std::vector<ToolCallRecord>& turnToolCalls() const { return turnToolCalls_; }
@@ -551,6 +572,8 @@ private:
     mutable std::mutex followupMutex_;
     std::deque<std::string> pendingFollowups_;
     bool acceptingFollowups_ = false;
+    std::function<void(const std::string&)> followupTakenCallback_;
+    std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
 
     AgentState executionState_ = AgentState::PLANNING;
     json currentPlan_;
@@ -563,6 +586,9 @@ private:
     std::string turnRequest_;
     std::map<std::string, bool> serverToolCalling_;  // base URL + model id -> label seen
     int turnStep_ = 0;
+    double toolApprovalWait_ = 0.0;
+    // The latest streamed request: when it went out and when its first piece arrived.
+    std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
     std::vector<Message> conversationHistory_;
 
     // Full text of recent tool outputs, by id, for read_tool_output.

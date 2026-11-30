@@ -51,11 +51,11 @@ selection and tool-wrapper layers — not the mechanism.
   Scores **every** registry entry by cosine similarity of the query against
   `"{name}: {description}"` (`tool_loader.py:271-278`), so MCP tools are *already
   scoreable* once the loader runs.
-- Wiring lives only in ChatAgent (chat wheel,
-  `hub/agents/chat/python/gaia_agent_chat/agent.py`): `_maybe_build_tool_loader`
-  (`gaia_agent_chat/agent.py:455`) gates it to the **`doc` profile** with the
-  toggle on, and `_dynamic_tools_active` (`gaia_agent_chat/agent.py:520`)
-  additionally requires an active memory store.
+- Wiring lives only in ChatAgent (now in the flagship package,
+  `hub/agents/gaia/python/gaiapy/chat_agent.py`): `_maybe_build_tool_loader`
+  gates it to the **`doc` profile** with the toggle on, and `_dynamic_tools_active`
+  additionally requires an active memory store. (Written when ChatAgent lived in
+  `hub/agents/chat/`; re-check the gating against the current code.)
 - Rendering is gated in the base agent: `_format_tools_for_prompt(filter_to=)`
   (`agent.py:737`) and `_openai_tools`/`_build_openai_tool_schemas` read
   `_active_tool_filter`. Execution always uses the full registry.

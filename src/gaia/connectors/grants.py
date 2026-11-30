@@ -50,12 +50,6 @@ from gaia.connectors.errors import (
 logger = logging.getLogger(__name__)
 
 
-# Read at import time. Tests monkeypatch ``Path.home`` BEFORE this module is
-# imported (or after — see test conftest); the runtime helper ``_grants_path``
-# evaluates ``Path.home()`` on every call so it sees the latest patched value.
-GRANTS_FILE = Path.home() / ".gaia" / "connectors" / "grants.json"
-
-
 # Per-process write lock. Both an asyncio.Lock and a threading.Lock are
 # needed because grant_agent is sync but may be invoked from multiple
 # threads (CLI worker thread + UI server thread + test driver). The

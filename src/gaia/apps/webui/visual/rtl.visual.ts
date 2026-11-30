@@ -2565,6 +2565,48 @@ for (const locale of ['ar', 'en'] as const) {
     }
 }
 
+test('a long running command in an Arabic step row shows the start of the command', async ({ page }) => {
+    const command = 'cd /var/folders/work/project && python3 build_report.py --input quarterly_numbers.csv --output board_summary.pdf --verbose';
+    await open(page, `#${ANSWER_SESSION}`, 'ar', async (p) => {
+        await p.addInitScript((narration) => {
+            const realFetch = window.fetch.bind(window);
+            window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+                if (!url.includes('/api/chat/send')) return realFetch(input, init);
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'tool_start', tool: 'run_shell_command', detail: '', narration })}\n\n`));
+                    },
+                });
+                return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+            };
+        }, `Running command: ${command}`);
+    });
+    const box = page.getByRole('textbox').first();
+    await box.fill('Build the report');
+    await box.press('Enter');
+    const label = page.locator('.flow-tool.active').last().locator('.flow-tool-label');
+    await expect(label).toContainText('cd /var/folders');
+    const start = await label.evaluate((el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const at = (n.textContent ?? '').indexOf('cd /var');
+            if (at < 0) continue;
+            const range = document.createRange();
+            range.setStart(n, at);
+            range.setEnd(n, at + 7);
+            const r = range.getBoundingClientRect();
+            const box = el.getBoundingClientRect();
+            return { left: r.left, right: r.right, boxLeft: box.left, boxRight: box.right };
+        }
+        return null;
+    });
+    expect(start).not.toBeNull();
+    expect(start!.left).toBeGreaterThanOrEqual(start!.boxLeft - 1);
+    expect(start!.right).toBeLessThanOrEqual(start!.boxRight + 1);
+    await shot(page, 'running-command-ar-long');
+});
+
 test('documents', async ({ page }) => {
     await open(page);
     await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
@@ -2953,6 +2995,34 @@ for (const locale of ['ar', 'en']) {
         for (let i = 0; i < 10; i++) await page.mouse.wheel(0, 200);
         await expect(ask).toBeInViewport({ ratio: 1 });
         await shot(page, `files-${locale}-zoomed`);
+    });
+
+    // A folder's damaged file showed the indexer's English reason under a "1 file(s)" title.
+    test(`a folder added from the file browser names its damaged file in the interface language (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await withOldFile(p);
+            await p.route('**/api/files/browse**', (route) => route.fulfill({
+                json: {
+                    current_path: 'C:\\Users\\me\\Documents', parent_path: 'C:\\Users\\me', quick_links: [],
+                    entries: [{ name: 'Reports', path: 'C:\\Users\\me\\Documents\\Reports', type: 'folder', size: 0, extension: '', modified: OLD_FILE.at }],
+                },
+            }));
+            await p.route('**/api/documents/index-folder', (route) => route.fulfill({ json: {
+                indexed: 0, failed: 1, skipped: 0, documents: [],
+                errors: ['broken.pdf: Could not read PDF: broken.pdf'],
+                failures: [{ file: 'broken.pdf', kind: 'corrupted' }],
+            } }));
+        });
+        await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
+        await page.getByRole('button', { name: /Browse files/ }).click();
+        await page.locator('.fb-entry').getByRole('checkbox').click();
+        await page.getByRole('button', { name: /Add to library|إضافة إلى المكتبة/ }).click();
+        const toast = page.locator('.upload-error-toast');
+        await expect(toast).toContainText(locale === 'ar' ? 'يبدو أن الملف تالف' : 'The file looks damaged');
+        await expect(toast).toContainText('broken.pdf');
+        await expect(toast).not.toContainText(/file\(s\)|Could not read PDF/);
+        if (locale === 'ar') expect(await untranslated(page, '.upload-error-toast', 'bdi')).toEqual([]);
+        await shot(page, `files-${locale}-folder-damaged`);
     });
 
     // A long path scrolls inside the path bar; the open folder and Go up stayed out of reach.
@@ -8785,3 +8855,88 @@ for (const [tabs, width] of [[1, undefined], [6, 360]] as const) test(`the brows
     expect((await address.boundingBox())?.width ?? 0).toBeGreaterThan(width ? 50 : 200);
     await page.locator('.bp-toolbar').screenshot({ path: test.info().outputPath(`browser-pane-toolbar-${tabs}-tabs-en.png`) });
 });
+
+const SHELL_ANSWER = {
+    messages: [MESSAGES.messages[0], {
+        ...MESSAGES.messages[1],
+        agent_steps: [{
+            id: 1, type: 'tool', label: 'Using tool', tool: 'run_shell', detail: 'git status --short', result: 'Ran command', active: false, success: true, latencyMs: 210,
+            commandOutput: { command: 'git status --short', stdout: ' M src/app.ts\n?? notes.md', stderr: '', returnCode: 0, cwd: 'C:\\Users\\me\\gaia', durationSeconds: 0.2 },
+        }],
+    }],
+    total: 2,
+};
+
+for (const locale of ['en', 'ar']) {
+    // The command and its output once mirrored in an Arabic window.
+    test(`a terminal box reads left to right, its labels in the UI language (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({ json: SHELL_ANSWER })));
+        const answer = page.locator('.msg-assistant').last();
+        await answer.locator('.flow-tool-header').click();
+        const box = answer.locator('.cmd-output');
+        for (const part of ['.cmd-line', '.cmd-stdout']) await expect(box.locator(part)).toHaveCSS('direction', 'ltr');
+        await expect(box.locator('.cmd-header')).toHaveCSS('direction', locale === 'ar' ? 'rtl' : 'ltr');
+        await shot(page, `terminal-box-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page, '.cmd-output')).toEqual([]);
+    });
+
+    // The session panel's switch once stuck on "Starting…" after a failed start.
+    test(`Phone access falls back to Off when mobile access fails to start (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route('**/api/tunnel/start', (route) => route.fulfill({
+            json: { active: false, url: null, token: null, startedAt: null, publicIp: null, error: 'ngrok could not start: authentication failed (ERR_NGROK_4018).' },
+        })));
+        const phone = page.getByRole('switch', { name: locale === 'ar' ? 'الوصول من الهاتف' : 'Phone access' });
+        await phone.click();
+        await expect(page.locator('.mobile-modal .tunnel-error')).toBeVisible();
+        await shot(page, `phone-access-failed-dialog-${locale}`);
+        await page.locator('.mobile-modal .btn-icon').click();
+        await expect(phone).toBeEnabled();
+        await expect(phone).not.toBeChecked();
+        await expect(page.locator('.session-panel')).not.toContainText(locale === 'ar' ? 'جارٍ التشغيل' : 'Starting');
+        await shot(page, `phone-access-failed-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    // The library's refusal names what to do instead, not only that it can't.
+    for (const [file, mime] of [['IMG_2041.heic', 'image/heic'], ['Team call 2026-09-14.mp4', 'video/mp4']] as const) {
+        const ext = file.split('.').pop();
+        test(`the document library refuses .${ext} and says what to do (${locale})`, async ({ page }) => {
+            await open(page, '', locale);
+            await page.locator('.sb').getByRole('button', { name: /Documents|المستندات/ }).click();
+            await page.locator('.doc-modal input[type="file"]').setInputFiles({ name: file, mimeType: mime, buffer: Buffer.from('x') });
+            const toast = page.locator('.upload-error-toast');
+            await expect(toast).toBeVisible();
+            await expect(toast).toContainText(mime === 'video/mp4' ? (locale === 'ar' ? 'أرفق الفيديو' : 'Attach the video to a chat') : 'PNG');
+            // Attaching a video already works, so there is nothing to request.
+            await expect(toast.getByRole('link')).toHaveCount(mime === 'video/mp4' ? 0 : 1);
+            await shot(page, `documents-refused-${ext}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.upload-error-toast', 'bdi')).toEqual([]);
+        });
+    }
+
+    // A dismissed warning once came back on the next five-second recheck.
+    test(`a dismissed restore warning stays dismissed through a recheck (${locale})`, async ({ page }) => {
+        let reads = 0;
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) => {
+            reads += 1;
+            return route.fulfill({ json: {
+                provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma-4-E4B-it-GGUF · local', remote: false, is_default: true,
+                restore: { status: 'failed', retry: true, message: "Couldn't restore your last model, Qwen3.6-35B-A3B-GGUF: the model server is still starting." },
+            } });
+        }));
+        const notice = page.locator('.app-notice.is-warning');
+        await expect(notice).toBeVisible();
+        await shot(page, `restore-warning-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await notice.locator('.app-notice-close').click();
+        await expect(notice).toHaveCount(0);
+        const seen = reads;
+        await expect.poll(() => reads, { timeout: 8_000 }).toBeGreaterThan(seen);
+        await page.waitForTimeout(300);
+        await expect(notice).toHaveCount(0);
+        await shot(page, `restore-warning-dismissed-${locale}`);
+    });
+}
