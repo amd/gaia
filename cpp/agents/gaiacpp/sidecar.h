@@ -17,6 +17,7 @@ struct SidecarOptions {
     int port = 0;
     std::string defaultModel;  // used when a /query names none
     int maxHelpers = -1;       // delegate_task: -1 = sized to the model, 0 = no tool
+    bool codeHelper = false;   // offer the "code" helper (gaiacode's coding agent)
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

@@ -67,6 +67,7 @@
                 "group": "User Guides",
                 "pages": [
                   "cpp/gaia-agent",
+                  "cpp/gaiacode",
                   "cpp/health-agent",
                   "cpp/wifi-agent",
                   "cpp/process-agent",
@@ -284,6 +285,7 @@
             "group": "Core Framework",
             "pages": [
               "spec/agent-base",
+              "spec/sub-agents",
               "spec/tool-decorator",
               "spec/console",
               "spec/file-change-handler"

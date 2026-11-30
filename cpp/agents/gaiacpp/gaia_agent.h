@@ -20,6 +20,7 @@
 #include <gaia/process.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/subagents.h>
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
@@ -61,8 +62,11 @@ public:
         // delegate_task: -1 = as many helpers at once as the model serves, 0 = no such tool,
         // N = that many at once (and the tool is offered to a compact model too).
         int maxHelpers = -1;
-        int helperMaxSteps = 30;         // one helper's step budget
-        int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
+        int helperMaxSteps = kHelperMaxSteps;              // one helper's step budget
+        int helperTimeoutSeconds = kHelperTimeoutSeconds;  // one helper's wall-clock limit
+        // Offer the "code" helper: gaiacode's coding agent, for a coding part of a larger task.
+        // Off unless asked for: no model is proven for gaiacode yet.
+        bool codeHelper = false;
     };
 
     /// Have a host ask the user before a tool is refused a path outside the
@@ -74,11 +78,14 @@ public:
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
 
-    /// delegate_task for this agent: runs read-only helpers on stated tasks.
+    /// delegate_task for this agent: runs helpers on stated tasks.
     ToolInfo delegateTaskTool();
 
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
+
+    /// Whether GAIA_CODE_HELPER asks for the "code" helper ("1" or "true").
+    static bool codeHelperFromEnv();
 
     DocumentIndex* documents() { return docs_.get(); }
 
@@ -278,20 +285,18 @@ private:
     std::unique_ptr<MemoryStore> memory_;
     std::unique_ptr<LemonadeClient> visionClient_;
 
-    json delegateTasks(const json& args);
+    /// The kinds of helper this agent offers and their limits.
+    SubAgents::Options helperOptions();
+    /// Adds this turn's tool calls by a code helper to `seen`, a test run as the shell run it was.
+    void addHelperCalls(std::vector<CallSeen>& seen) const;
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
-    struct HelperTotals {
-        int runs = 0, ok = 0, partial = 0, failed = 0, width = 0;
-        UsageStats usage;
-        double wallSeconds = 0.0;
-    };
-    mutable std::mutex helperMu_;  // the totals, and the step log and console while helpers run
-    HelperTotals helperTotals_;
+    std::unique_ptr<SubAgents> helpers_;  // unset until delegate_task is built
+    std::atomic<bool> helperCall_{false};  // the tool check is judging a helper's call
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
 };

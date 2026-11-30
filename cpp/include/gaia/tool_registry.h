@@ -37,6 +37,9 @@ public:
     /// Install (or clear, with {}) the pre-confirmation check.
     void setPreCheck(ToolPreCheck check) { preCheck_ = std::move(check); }
 
+    /// The pre-confirmation check in use; empty when none is set.
+    ToolPreCheck preCheck() const { return preCheck_; }
+
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
     /// @throws std::runtime_error if a tool with the same name is already registered.
@@ -123,6 +126,9 @@ public:
     /// Set the confirmation callback used when a tool's policy is CONFIRM.
     /// If no callback is set and policy is CONFIRM, the tool is denied (fail-closed).
     void setConfirmCallback(ToolConfirmCallback cb);
+
+    /// The confirmation callback in use; empty when none is set.
+    ToolConfirmCallback confirmCallback() const { return confirmCallback_; }
 
     /// Set the default policy for tools registered without an explicit policy.
     void setDefaultPolicy(ToolPolicy policy);

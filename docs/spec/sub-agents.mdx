@@ -1,0 +1,172 @@
+---
+title: "Sub-agents"
+description: "The one contract every GAIA harness follows when an agent hands part of a job to a helper"
+icon: "users"
+---
+
+<Note>
+**You are viewing:** the behaviour contract for `delegate_task`. It is the same for the two native
+harnesses, [gaiacpp](/cpp/gaia-agent#helpers) and [gaiacode](/cpp/gaiacode#helpers), which share one
+C++ implementation (`gaia::SubAgents` in `cpp/include/gaia/subagents.h`), and for the Python
+harness, gaiapy, which implements it in Python (`gaia.agents.tools.delegate_tools`).
+</Note>
+
+An agent that reads a lot fills its context window. A helper is a second agent that does one stated
+piece of the work in its own context and hands back only its conclusion. Every harness offers
+helpers through one tool with one shape, so a model, a user and the apps meet the same thing
+whichever harness is running.
+
+## The tool
+
+The model sees one tool, `delegate_task`:
+
+```json
+{
+  "tasks": [
+    {
+      "task": "<complete brief and answer format>",
+      "agent": "<kind>",
+      "paths": ["<file or folder>"]
+    }
+  ]
+}
+```
+
+- `tasks` holds 1 to 16 items. A list sent as JSON text is read; a bare string is a task.
+- `task` is required. A helper sees only this brief and its paths, never the conversation.
+- `agent` picks the kind of helper. It is in the schema only when a harness offers more than one
+  kind. A task that names none, or sends an empty string, gets the default kind. A kind the harness
+  does not offer is refused; it is never swapped for another.
+- `paths` must lie inside the folders the agent may use. When one reading task names many files,
+  the tool shares them among helpers of that kind, each given the same brief and a group of the
+  files. A task of a kind that writes is never shared out, and nothing is shared out in a call
+  that holds a task of a kind that runs alone.
+
+A call that breaks a rule (too many tasks, an empty brief, a path outside the folders, an unknown
+kind) is refused before any helper starts, with `"executed": false`.
+
+## Kinds of helper
+
+| Harness | Kinds, default first |
+|---|---|
+| gaiacpp | `explore`, and `code` when it is turned on (`--code-helper`) |
+| gaiacode | `explore`, `review`, `test` |
+| gaiapy | `explore` |
+
+| Kind | May | Runs | Approvals |
+|---|---|---|---|
+| `explore` | Read and search files in the agent's folders (in gaiacode, also read git state and history) | Side by side | Never asks; a call that needs approval is refused |
+| `review` | The same reads, to find defects in a change | Side by side | Never asks |
+| `test` | Run the project's tests and read code; it has no edit tool, and the command it runs is the user's to approve | Alone | Each one is put to the user |
+| `code` | Read, write and edit files and run commands: gaiacode's coding agent | Alone | Each one is put to the user |
+
+A kind is defined in code by the harness that offers it. There are no user-written helper files.
+
+## What a helper inherits, and what it never gets
+
+A helper inherits the agent's model and endpoint, the agent's folders and nothing wider, and the
+agent's Stop. A helper that runs commands or writes also works in the agent's shell, and every one
+of its calls passes the agent's own checks first, so a chat's switches (the internet turned off) and
+the agent's rules on commands still hold.
+
+A helper never gets:
+
+- `delegate_task`: helpers go one level deep
+- the agent's conversation
+- the user's saved "always allow" answers. A kind that asks goes through the agent's own approval
+  prompt, so a mode the user chose for the agent (skip permissions, accept edits) answers a
+  helper's request as it would the agent's own; a kind that does not ask is refused in every mode
+- tools outside its kind: a tool it may not use is not registered, never just forbidden by its
+  instructions
+
+## What comes back
+
+One record per helper: `id`, `task` (the brief, shortened), `status`, and for a helper that answered
+its `conclusion`. With several kinds on offer the record names its `agent`.
+
+- A conclusion is at most 2,000 characters, less when many helpers report at once, so that every
+  record fits the one tool result the agent reads. A longer answer is clipped, and `detail` names
+  the id that returns the rest through `read_tool_output`. Each helper is told its limit.
+- Nothing a helper's own tools returned reaches the agent.
+- The result carries `summary`, one line for a person ("3 of 4 helpers finished, 1 failed."),
+  `advice` for the model, `width` and `width_source`, and the helpers' token `usage`.
+
+| Helper `status` | Meaning |
+|---|---|
+| `ok` | It answered |
+| `partial` | It stopped short and gave what it had; `reason` says why |
+| `failed` | Nothing usable came back; `reason` says why |
+
+`reason` is one of `step_limit`, `loop`, `reply_limit`, `empty`, `error`, `timeout`, `cancelled`.
+gaiapy does not tell a helper stopped for repeating itself, or cut off at its reply limit, apart
+yet, and reports both as `error`. A helper that
+fails, times out or returns no text is reported as failed, never as an empty success. The result's
+own `status` is `success` only when every helper is `ok`, `partial` when some are not, and `error`
+when none returned anything.
+
+## How many run at once
+
+| The model is served by | Helpers at once |
+|---|---|
+| The NPU | 1, whatever is asked |
+| A cloud model | 64 |
+| A local model | Its server's slot count, at most 8 |
+| A local server that does not report its slots | 1, and the result says why |
+| Any call with a task of a kind that runs alone | 1 |
+
+`GAIA_MAX_HELPERS` (and each harness's `--max-helpers`) sets the number, from 0 to 64; `0` removes
+the tool. It does not change the NPU's one, or a kind that runs alone. gaiapy sends one request at a
+time to a local model, so it runs local helpers one at a time and reports `width_source`
+`local_serial`.
+
+A harness may withhold the tool from a model it has not proven with helpers, until the user asks
+for helpers by number.
+
+## Limits
+
+A helper has 30 steps and 600 seconds unless its kind sets its own (`test`: 900 seconds; `code`: 60
+steps and 1,800 seconds). A model request still running at the deadline is cut off there. Time the
+user takes to answer a helper's approval is not counted. Stopping the agent stops every helper.
+
+## What the apps show
+
+A delegation is one step in the work log like any other tool call. While helpers run, the agent
+sends progress ("2 of 4 helpers done, 1 failed") as a status with the phase `helpers`. The apps
+recognise a finished delegation by its result (a `summary` and a `helpers` list) and can list each
+helper's status and conclusion under the step. The same events travel over the sidecar and stdio
+protocols for every harness.
+
+## Contract values
+
+The values every implementation must agree on. A test compares this block with the C++ and Python
+sources, so none of the three can drift from the others.
+
+```json contract
+{
+  "tool": "delegate_task",
+  "task_fields": ["task", "agent", "paths"],
+  "default_kind": "explore",
+  "kinds": {
+    "gaiacpp": ["explore"],
+    "gaiacode": ["explore", "review", "test"],
+    "gaiapy": ["explore"]
+  },
+  "opt_in_kinds": {"gaiacpp": ["code"]},
+  "max_tasks": 16,
+  "max_shared_helpers": 64,
+  "cloud_width": 64,
+  "local_width_cap": 8,
+  "helper_steps": 30,
+  "helper_timeout_s": 600,
+  "conclusion_chars": 2000,
+  "task_echo_chars": 200,
+  "error_chars": 600,
+  "share_bytes": 32768,
+  "worth_spreading_bytes": 40000,
+  "statuses": ["ok", "partial", "failed"],
+  "reasons": ["step_limit", "loop", "reply_limit", "empty", "error", "timeout", "cancelled"],
+  "reasons_gaiapy_lacks": ["loop", "reply_limit"],
+  "progress_phase": "helpers",
+  "max_helpers_env": "GAIA_MAX_HELPERS"
+}
+```

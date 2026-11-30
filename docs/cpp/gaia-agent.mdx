@@ -197,24 +197,36 @@ Installing from the hub, or from a folder that has a `SIGNATURE.json`, needs a b
 
 `delegate_task` lets the agent hand parts of a job to helpers: it gives each a task, they work side by side, each in its own context, and only their conclusions come back. That keeps the agent's own context small on jobs with a lot of reading, and finishes them sooner. The agent decides whether to split. Its instructions say to use helpers for independent reading or judgement, such as one question per file, and to do the work itself when one command or script covers it, when the job is small, or when it writes.
 
+Helpers follow the [sub-agent contract](/spec/sub-agents) every GAIA harness shares. `gaiacpp` has two kinds:
+
+| Kind | What it does | Runs |
+|---|---|---|
+| `explore` (the default) | Reads and searches files | Side by side |
+| `code` (off unless you pass `--code-helper`) | Writes and tests code: it is [gaiacode](/cpp/gaiacode)'s coding agent, for a coding job inside a larger task, such as a script or a small program with its tests | Alone |
+
+`--code-helper` (or `GAIA_CODE_HELPER=1`; any value but `1`, `true`, `0` or `false` is an error) turns the `code` kind on. It is off by default because no model is proven for gaiacode yet. With it on, a task picks its kind with `"agent"`; a task that names none gets `explore`, and a kind that does not exist is refused.
+
 A call takes up to 16 tasks the agent writes itself, each `{"task": "<the brief>", "paths": ["<file or folder>"]}`; a list sent as JSON text is read too. More than 16, an empty brief, or a path outside the agent's folders is refused before any helper starts.
 
-**Sizing the job.** The agent's instructions say how much text the working folder holds and how large its context window is, and tell it to size a job first: split when the work is independent pieces of reading or judgement, and above all when reading everything itself would take more than about half its window. When one brief fits many files, the agent sends one task that lists them all and the tool shares them out: the files are grouped by size, about one long file (roughly 8,000 tokens of reading) per helper, each helper gets the same brief and its own group, and a sizeable task is spread across every helper available. A shared-out task may run up to 64 helpers, eight at a time on a cloud model; past that the groups grow. Each helper is told how long its answer may be, so every conclusion reaches the agent whole. The result tells the agent to answer from those conclusions and not read the material again; a helper quotes the words that prove its answer and says which files it read in full. A helper may take a longer file in one read than the agent itself does, since reading is its whole job. The result of a delegation may take up to a quarter of the agent's context window, so that many conclusions still arrive whole. With `GAIA_STEP_LOG` set, each helper's line also holds its task and the start of its conclusion.
+**Sizing the job.** The agent's instructions say how much text the working folder holds and how large its context window is, and tell it to size a job first: split when the work is independent pieces of reading or judgement, and above all when reading everything itself would take more than about half its window. When one brief fits many files, the agent sends one task that lists them all and the tool shares them out: the files are grouped by size, about one long file (roughly 8,000 tokens of reading) per helper, each helper gets the same brief and its own group, and a sizeable task is spread across every helper available. A shared-out task may run up to 64 helpers, 64 at a time on a cloud model; past that the groups grow. Each helper is told how long its answer may be, so every conclusion reaches the agent whole. The result tells the agent to answer from those conclusions and not read the material again; a helper quotes the words that prove its answer and says which files it read in full. A helper may take a longer file in one read than the agent itself does, since reading is its whole job: up to about half its context window, and at most 60,000 characters. The result of a delegation may take up to a quarter of the agent's context window, so that many conclusions still arrive whole. With `GAIA_STEP_LOG` set, each helper's line also holds its task and the start of its conclusion.
 
-**A helper can only read.** It is built with `file_read`, `file_search` and `read_tool_output` and nothing else: no shell, no writes, no web, no memory and no `delegate_task` of its own, so helpers go one level deep. It reads inside the folders the agent itself is confined to. It never asks for approval and inherits none: `--dangerously-skip-permissions` and saved "always allow" answers apply to the agent, not to its helpers. Its instructions are a few hundred tokens, not the agent's full prompt.
+**An `explore` helper can only read.** It is built with `file_read`, `file_search` and `read_tool_output` and nothing else: no shell, no writes, no web, no memory and no `delegate_task` of its own, so helpers go one level deep. It reads inside the folders the agent itself is confined to. It never asks for approval and inherits none: `--dangerously-skip-permissions` and saved "always allow" answers apply to the agent, not to its helpers. Its instructions are a few hundred tokens, not the agent's full prompt.
+
+**The `code` helper writes, under the agent's own rules.** It has gaiacode's file, git, shell and `run_checks` tools, and none of its GitHub tools, skills or helpers. It works in the agent's folders and shell, and every one of its calls passes the agent's own check first, so a chat with the internet off, the folders the agent may use, and the rule that a headless run starts no command GAIA cannot check all still hold. A call that needs approval is put to you, as the agent's own would be, and a test run is shown as the shell line it runs, with its folder when it names one; a saved "always allow" does not cover it, and with nobody to ask it is refused. `--dangerously-skip-permissions` answers its requests as it answers the agent's own. A helper's call never asks you to open another folder: a place outside the agent's folders is refused. It runs alone: a call that holds a `code` task runs its helpers one at a time. It has 60 steps and 30 minutes, and time you take to answer an approval is not counted. gaiacode's own rule applies inside it: it cannot report that tests pass unless a test run after its last edit passed. The tests it ran count for the agent's answer too, so the agent can say they pass on the strength of the helper's run, and cannot when no run backs it. `gaiacpp` keeps no undo record of file changes, the helper's included.
 
 **How many run at once** follows the model:
 
 | Model | Helpers at once |
 |---|---|
-| A cloud model (through Lemonade, or `--provider fireworks`) | 8 |
-| A local llama.cpp model | Its slot count (`--parallel`), at most 4 |
+| A cloud model (through Lemonade, or `--provider fireworks`) | 64 |
+| A local llama.cpp model | Its slot count (`--parallel`), at most 8 |
 | A model on the NPU | 1, whatever `--max-helpers` says |
 | The server does not report a slot count | 1, and the result says why |
+| Any call with a `code` task | 1 |
 
 Tasks beyond that number wait their turn. `--max-helpers N` (or `maxHelpers` in the settings file, or `GAIA_MAX_HELPERS`), from 0 to 64, sets the number yourself, and `0` removes the tool. The flag and the variable also apply when `gaiacpp` runs as the Agent UI's agent. `gaiacpp` reads the slot count the model was loaded with; it does not reload a model to get more.
 
-**Limits and failures.** A helper has 30 steps and 10 minutes; a model request still running when the 10 minutes end is cut off there. The result lists every helper with a status:
+**Limits and failures.** An `explore` helper has 30 steps and 10 minutes; a model request still running when the 10 minutes end is cut off there. The result lists every helper with a status:
 
 | Helper `status` | Meaning |
 |---|---|
@@ -222,7 +234,7 @@ Tasks beyond that number wait their turn. `--max-helpers N` (or `maxHelpers` in 
 | `partial` | It stopped short and gave a closing answer from what it had. `reason` says why it stopped. |
 | `failed` | Nothing usable came back. `reason` says why. |
 
-`reason` is `step_limit` (out of steps), `loop` (stopped for repeating a tool call), `empty` (the model returned no text), `error` (the model server failed, or the helper could not start), `timeout` or `cancelled`.
+`reason` is `step_limit` (out of steps), `loop` (stopped for repeating a tool call), `reply_limit` (cut off at the reply limit), `empty` (the model returned no text), `error` (the model server failed, or the helper could not start), `timeout` or `cancelled`.
 
 The result's own `status` is `success` only when every helper is `ok`, `partial` when some are not, and `error` when none returned anything. Its `summary` counts them in one line a person can read ("3 of 4 helpers finished, 1 failed."), and `advice` tells the agent to redo failed parts itself or say they are missing. While helpers run, the agent reports progress ("2 of 4 helpers done") as a `status` with the `helpers` phase, which the terminal UI shows on its status line next to the running step. The Agent UI shows each update as its own status line for now. Stopping the agent stops its helpers: each ends when the model request it has in flight returns.
 
