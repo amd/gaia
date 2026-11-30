@@ -3,9 +3,10 @@
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
 import type { Components } from 'react-markdown';
-import { Copy, Check, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings } from 'lucide-react';
+import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
-import { SAFE_DISALLOWED_ELEMENTS, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
+import { SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
+import { AttachmentLink } from './AttachmentLink';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import temml from 'temml';
@@ -26,6 +27,7 @@ import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
 import type { Message, AgentStep, RenderCardData } from '../types';
 import { TurnChanges } from './TurnChanges';
+import { ranChangingTool } from '../hooks/useSessionProgram';
 import { ReadAloudButton, ReadAloudError, ReadAloudNote } from './ReadAloudButton';
 import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from './TroubleshootingReport';
 import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
@@ -35,6 +37,7 @@ import type { MessageKey } from '../i18n/registry';
 import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
+import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { describeFailedTurn, failedTurnDetails } from '../utils/failedTurn';
 import { splitUploadedImages } from '../utils/messageImages';
@@ -614,7 +617,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         const steps = dropAnswerDrafts(agentSteps, message.content);
         return isStreaming ? { steps, echoed: false, endedBy: null } : dropErrorsEchoedInAnswer(steps, message.content);
     }, [agentSteps, message.content, message.role, isStreaming]);
-    const isError = message.role === 'assistant' && (echo.echoed || message.failed === true || isErrorContent(message.content));
+    const isError = message.role === 'assistant'
+        && (echo.echoed || message.failed === true || message.stalled === true || isErrorContent(message.content));
     const place = useInferencePlace();
     const showServerLog = useLogsStore((s) => s.show);
     const openSettings = useChatStore((s) => s.openSettings);
@@ -652,7 +656,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const summaryFiles = message.turnSummary?.files;
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
     const readAloudId = `${message.session_id}:${message.id}`;
-    const [copied, setCopied] = useState(false);
+    const [copyState, copy] = useCopyFeedback();
     const [confirmDelete, setConfirmDelete] = useState(false);
     const collapsibleUser = message.role === 'user' && isLongUserMessage(message.content);
     const excerpt = useMemo(() => (collapsibleUser ? messageExcerpt(message.content) : null), [collapsibleUser, message.content]);
@@ -670,36 +674,18 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         scrollAfterCollapseRef.current = false;
         userBodyRef.current?.scrollIntoView?.({ block: 'nearest' });
     }, [userExpanded]);
-    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const deleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // Clean up timers on unmount to avoid setState on unmounted component
     useEffect(() => {
         return () => {
-            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
             if (deleteTimerRef.current) clearTimeout(deleteTimerRef.current);
         };
     }, []);
 
     const handleCopy = useCallback(() => {
-        const text = message.role === 'assistant' ? plainAnswerText(cleanedContent) : message.content;
-        if (navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(text).catch(() => {});
-        } else {
-            // Fallback for non-HTTPS contexts (common for localhost)
-            const textarea = document.createElement('textarea');
-            textarea.value = text;
-            textarea.style.position = 'fixed';
-            textarea.style.opacity = '0';
-            document.body.appendChild(textarea);
-            textarea.select();
-            document.execCommand('copy');
-            document.body.removeChild(textarea);
-        }
-        setCopied(true);
-        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
-    }, [cleanedContent, message.content, message.role]);
+        copy(message.role === 'assistant' ? plainAnswerText(cleanedContent) : message.content);
+    }, [copy, cleanedContent, message.content, message.role]);
 
     const handleDelete = useCallback(() => {
         if (!confirmDelete) {
@@ -786,12 +772,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             )}
                             {hasAnswerText && (
                                 <button
-                                    className={`msg-copy ${copied ? 'copied' : ''}`}
+                                    className={`msg-copy ${copyState === 'idle' ? '' : copyState}`}
                                     onClick={handleCopy}
-                                    title={copied ? t('msg.copied') : t('msg.copy')}
-                                    aria-label={copied ? t('msg.copiedAria') : t('msg.copy')}
+                                    title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('msg.copy')}
+                                    aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('msg.copy')}
                                 >
-                                    {copied ? <Check size={12} /> : <Copy size={12} />}
+                                    {copyState === 'copied' ? <Check size={12} /> : copyState === 'failed' ? <AlertCircle size={12} /> : <Copy size={12} />}
                                 </button>
                             )}
                             {/* Delete button */}
@@ -955,8 +941,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.agentLog')}
                         </button>
-                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && !isStreaming && place?.remote === false && (
-                        /* A local model failed: what Lemonade and its backend wrote says why. */
+                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && !isStreaming && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                        /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.serverLog')}
@@ -992,7 +978,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         <div className="msg-route-notice" role="status">{message.stats.route.notice}</div>
                     )}
                     {message.role === 'assistant' && !isStreaming && message.id > 0 && message.session_id && (
-                        <TurnChanges sessionId={message.session_id} messageId={message.id} />
+                        <TurnChanges
+                            sessionId={message.session_id}
+                            messageId={message.id}
+                            ranChangingTool={ranChangingTool(agentSteps)}
+                            agentProgram={message.agentProgram}
+                        />
                     )}
                     {message.role === 'assistant' && <ReadAloudNote messageId={readAloudId} />}
                     {message.role === 'assistant' && <ReadAloudError messageId={readAloudId} />}
@@ -1008,7 +999,7 @@ const StreamingContext = createContext(false);
 /** Custom code block with copy button; a long one opens collapsed to a preview. */
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
     const t = useT();
-    const [copied, setCopied] = useState(false);
+    const [copyState, copy] = useCopyFeedback();
     const [expanded, setExpanded] = useState(false);
     const streaming = useContext(StreamingContext);
     const bodyId = useId();
@@ -1016,32 +1007,6 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     // While streaming, cap as soon as the preview fills so the block never grows and then shrinks.
     const collapsible = lines > (streaming ? CODE_PREVIEW_LINES : CODE_COLLAPSE_LINES);
     const collapsed = collapsible && !expanded;
-    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    useEffect(() => {
-        return () => {
-            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        };
-    }, []);
-
-    const handleCopy = useCallback(() => {
-        if (navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(code).catch(() => {});
-        } else {
-            // Fallback for non-HTTPS contexts (common for localhost)
-            const textarea = document.createElement('textarea');
-            textarea.value = code;
-            textarea.style.position = 'fixed';
-            textarea.style.opacity = '0';
-            document.body.appendChild(textarea);
-            textarea.select();
-            document.execCommand('copy');
-            document.body.removeChild(textarea);
-        }
-        setCopied(true);
-        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
-    }, [code]);
 
     return (
         // Code reads left to right even inside an Arabic answer.
@@ -1049,13 +1014,13 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
             <div className="code-header">
                 <span className="code-lang">{lang || 'code'}</span>
                 <button
-                    className={`code-copy ${copied ? 'copied' : ''}`}
-                    onClick={handleCopy}
-                    title={copied ? t('msg.copied') : t('code.copy')}
-                    aria-label={copied ? t('msg.copiedAria') : t('code.copyAria')}
+                    className={`code-copy ${copyState === 'idle' ? '' : copyState}`}
+                    onClick={() => copy(code)}
+                    title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}
+                    aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copyAria')}
                 >
-                    {copied ? <Check size={13} /> : <Copy size={13} />}
-                    <span>{copied ? t('code.copied') : t('code.copy')}</span>
+                    {copyState === 'copied' ? <Check size={13} /> : copyState === 'failed' ? <AlertCircle size={13} /> : <Copy size={13} />}
+                    <span>{copyState === 'copied' ? t('code.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}</span>
                 </button>
             </div>
             <pre id={bodyId}><code>{code}</code></pre>
@@ -1388,6 +1353,7 @@ const MARKDOWN_COMPONENTS: Components = {
     },
     // Links open in new tab
     a({ href, children }) {
+        if (isUploadUrl(href)) return <AttachmentLink href={href}>{children}</AttachmentLink>;
         return (
             <a
                 href={href}

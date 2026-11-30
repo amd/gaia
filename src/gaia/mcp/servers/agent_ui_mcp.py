@@ -19,7 +19,8 @@ import os
 import sys
 import tempfile
 import webbrowser
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from urllib.parse import quote, urlsplit
 
 import requests
 
@@ -34,6 +35,7 @@ from gaia.mcp.servers.agent_ui_control import (
     remote_token,
     transport_security_settings,
 )
+from gaia.ports import AGENT_UI_PORT
 from gaia.ui.api_token import UITokenError, auth_headers
 from gaia.ui.sse_handler import (
     _RAG_RESULT_JSON_SUB_RE,
@@ -49,7 +51,21 @@ if TYPE_CHECKING:  # import only for type checking; runtime import is lazy (#175
 logger = logging.getLogger(__name__)
 
 # Default GAIA Agent UI backend URL
-DEFAULT_BACKEND = "http://localhost:4200"
+DEFAULT_BACKEND = f"http://localhost:{AGENT_UI_PORT}"
+
+
+def _screenshot_window_titles(backend_url: str) -> List[str]:
+    """Fallback browser window title substrings matching *backend_url*."""
+    parsed = urlsplit(backend_url)
+    host_port = parsed.netloc or f"localhost:{AGENT_UI_PORT}"
+    titles = ["GAIA", host_port]
+    if parsed.port is not None:
+        local_port = f"localhost:{parsed.port}"
+        if local_port not in titles:
+            titles.append(local_port)
+    titles.extend(["Chrome", "Edge", "Firefox"])
+    return titles
+
 
 # Every /api request carries the X-Gaia-UI CSRF header and the Agent UI API
 # token (see gaia/ui/security.py and gaia/ui/api_token.py). ``auth_headers``
@@ -91,6 +107,14 @@ def _normalize_error(
 
     msg = str(e)[:200].replace(base_url, "")
     return {"status": "error", "detail": msg}
+
+
+def _seg(value: str) -> str:
+    """Escape *value* as one URL path segment so it cannot reach another route."""
+    # The server unquotes %2F before routing, so a slash can't be escaped away.
+    if value in (".", "..") or "/" in value:
+        raise ValueError(f"{value!r} is not a valid id")
+    return quote(value, safe="")
 
 
 def _api(
@@ -432,14 +456,15 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     @mcp.tool()
     def get_session(session_id: str) -> Dict[str, Any]:
         """Get details of a specific chat session."""
-        return _api(backend_url, "get", f"/sessions/{session_id}")
+        return _api(backend_url, "get", f"/sessions/{_seg(session_id)}")
 
     @mcp.tool()
     def delete_session(session_id: str) -> Dict[str, Any]:
         """Delete a chat session and all its messages."""
+        url = f"{backend_url}/api/sessions/{_seg(session_id)}"
         try:
             r = requests.delete(
-                f"{backend_url}/api/sessions/{session_id}",
+                url,
                 timeout=30,
                 headers=auth_headers(),
             )
@@ -465,7 +490,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
             data = _api(
                 backend_url,
                 "get",
-                f"/sessions/{session_id}/messages",
+                f"/sessions/{_seg(session_id)}/messages",
                 params={"limit": limit, "offset": offset},
             )
             if data.get("status") == "error":
@@ -670,9 +695,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     @mcp.tool()
     def list_models(provider: str = "local") -> Dict[str, Any]:
         """Chat models a provider offers ("local", "fireworks" or "amd")."""
-        from urllib.parse import quote
-
-        return _api(backend_url, "get", f"/providers/{quote(provider, safe='')}/models")
+        return _api(backend_url, "get", f"/providers/{_seg(provider)}/models")
 
     @mcp.tool()
     def set_model(model: str) -> Dict[str, Any]:
@@ -735,7 +758,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                 attach_result = _api(
                     backend_url,
                     "post",
-                    f"/sessions/{session_id}/documents",
+                    f"/sessions/{_seg(session_id)}/documents",
                     json={"document_id": doc_id},
                 )
                 if attach_result.get("status") != "error":
@@ -847,13 +870,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                 hwnd = _find_browser_window("GAIA Agent UI")
                 if not hwnd:
                     # Fallback: try common browser titles
-                    for title in [
-                        "GAIA",
-                        "localhost:4200",
-                        "Chrome",
-                        "Edge",
-                        "Firefox",
-                    ]:
+                    for title in _screenshot_window_titles(backend_url):
                         hwnd = _find_browser_window(title)
                         if hwnd:
                             break
@@ -1013,7 +1030,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
             Returns the full knowledge dict, or ``{"error": "..."}`` on 404.
             """
-            return _api(backend_url, "get", f"/memory/knowledge/{knowledge_id}")
+            return _api(backend_url, "get", f"/memory/knowledge/{_seg(knowledge_id)}")
 
         @mcp.tool()
         def memory_get_by_entity(entity: str, limit: int = 20) -> Dict[str, Any]:
@@ -1031,7 +1048,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
             return _api(
                 backend_url,
                 "get",
-                f"/memory/entities/{entity}?limit={limit}",
+                f"/memory/entities/{_seg(entity)}?limit={limit}",
             )
 
         @mcp.tool()
@@ -1054,7 +1071,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
             return _api(
                 backend_url,
                 "get",
-                f"/memory/conversations/{session_id}?limit={limit}",
+                f"/memory/conversations/{_seg(session_id)}?limit={limit}",
             )
 
     if _admin_enabled:
@@ -1155,7 +1172,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         # Signal the frontend to switch to this session via the activate endpoint
         # (emits a set_active_session SSE event App.tsx consumes). Surface an
         # activate failure rather than swallowing it.
-        activate = _api(backend_url, "post", f"/sessions/{session_id}/activate")
+        activate = _api(backend_url, "post", f"/sessions/{_seg(session_id)}/activate")
         if isinstance(activate, dict) and activate.get("status") == "error":
             return {
                 "opened": False,

@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -32,6 +32,7 @@ import {
     Captions,
     Image as ImageIcon,
     Ban,
+    Calculator,
     type LucideIcon,
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -41,10 +42,11 @@ import type { AgentStep, CommandOutput, RetrievalChunk } from '../types';
 import * as api from '../services/api';
 import { CodeBlock } from './PermissionPrompt';
 import { log } from '../utils/logger';
+import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { StepResult } from './LongContent';
 import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
-import { localizeLiveStatus } from '../utils/liveStatus';
+import { localizeLiveStatus, localizeNarration } from '../utils/liveStatus';
 import { ensureModel } from '../stores/modelNeededStore';
 import './AgentActivity.css';
 import { visibleName, markStrayDirection } from './CalendarApproval';
@@ -125,6 +127,14 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     capture_skill: Sparkles,
     remove_skill: Sparkles,
     skill_status: Sparkles,
+    // Cards from the bundled guides and calculators skills
+    show_recipe: BookOpen,
+    show_workout: ListChecks,
+    show_how_to: BookOpen,
+    show_checklist: ListChecks,
+    show_itinerary: BookOpen,
+    show_tip_calculator: Calculator,
+    show_loan_calculator: Calculator,
 };
 
 // A tool added here without its labels would show a raw key; say so at load instead.
@@ -137,8 +147,8 @@ for (const name of Object.keys(TOOL_ICON)) {
 /** Rows that mark the agent picking up a skill; use_skill is one GAIA adds itself. */
 const SKILL_USE_TOOLS = new Set(['load_skill', 'use_skill']);
 
-// Memory works in the background: its steps show only when they fail.
-const BACKGROUND_TOOLS = new Set(['remember', 'recall', 'update_memory', 'forget']);
+// Silent memory reads stay in the background unless they fail; memory writes always show.
+const BACKGROUND_TOOLS = new Set(['recall']);
 
 function isBackgroundStep(step: AgentStep): boolean {
     return step.type === 'tool' && step.success !== false && BACKGROUND_TOOLS.has(step.tool ?? '');
@@ -165,17 +175,22 @@ function getToolMeta(toolName?: string, mcp?: McpIdentity): ToolMeta {
         // Saved turns from before the server named the connector.
         return { label: ref('tool.mcp.done'), activeLabel: ref('tool.mcp.active'), icon: Globe };
     }
-    if (isMessageKey(`tool.${toolName}.done`) && isMessageKey(`tool.${toolName}.active`)) {
+    // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
+    const bare = toolName.slice(toolName.lastIndexOf('/') + 1);
+    if (isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         return {
-            label: ref(`tool.${toolName}.done` as MessageKey),
-            activeLabel: ref(`tool.${toolName}.active` as MessageKey),
-            icon: Object.prototype.hasOwnProperty.call(TOOL_ICON, toolName) ? TOOL_ICON[toolName] : Wrench,
+            label: ref(`tool.${bare}.done` as MessageKey),
+            activeLabel: ref(`tool.${bare}.active` as MessageKey),
+            icon: Object.prototype.hasOwnProperty.call(TOOL_ICON, bare) ? TOOL_ICON[bare] : Wrench,
         };
     }
     // A tool with no entry still says what it was, not a bare "Used tool".
-    const words = toolName.replace(/[_-]+/g, ' ').trim();
+    const words = bare.replace(/[_-]+/g, ' ').trim();
     return words ? named(words, Wrench) : DEFAULT_TOOL_META;
 }
+
+/** Steps GAIA takes itself, not the model: their own label is in the UI's language, unlike a narration. */
+const GAIA_WRITTEN_TOOLS = new Set(['index_documents']);
 
 /** The fallback line for a tool row that arrived without a narration (older saved turns). */
 function toolFallbackLabel(step: AgentStep, t: Translate): string {
@@ -198,9 +213,10 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if (step.mcpServerLabel) return toolFallbackLabel(step, t);
     // GAIA writes this row itself, so it can say it in the UI's language.
     if (step.tool === 'use_skill' && step.detail) return t('activity.usingSkill', { name: visibleName(step.detail) });
+    if (GAIA_WRITTEN_TOOLS.has(step.tool ?? '')) return toolFallbackLabel(step, t);
     // A present-tense narration would read as if a call that never ran had run.
     if ((step.declined || step.timedOut || step.refused || step.autoDeclined) && !step.active) return toolFallbackLabel(step, t);
-    return step.narration ? compactNarration(markStrayDirection(step.narration)) : toolFallbackLabel(step, t);
+    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
 }
 
 const COMPACT_DETAIL_CHARS = 48;
@@ -211,14 +227,13 @@ const MCP_OUTPUT_PREVIEW_LINES = 5;
 /** Below this many call rows the list is short enough to scan without a filter. */
 const FILTER_MIN_TOOL_ROWS = 6;
 
-const FETCH_ERROR = /^Error fetching page:\s*(\d{3})?/;
+const FETCH_HTTP_STATUS = /(?:^Error fetching page:\s*|\bHTTP\s+)(\d{3})\b/;
 
-/** What a failed page fetch shows on its row; the library's own error stays in the opened step. */
+/** What a failed page fetch shows on its row; the tool's own error stays in the opened step. */
 export function failureText(step: AgentStep, t: Translate): string {
     const result = step.result ?? '';
-    const match = step.tool === 'fetch_page' ? FETCH_ERROR.exec(result) : null;
-    if (!match) return result;
-    const code = match[1];
+    if (step.tool !== 'fetch_page') return result;
+    const code = FETCH_HTTP_STATUS.exec(result)?.[1];
     if (code && ['401', '403', '429'].includes(code)) return t('activity.fetchBlocked', { code });
     return t('activity.fetchFailed');
 }
@@ -977,7 +992,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                     ) : (
                         <Icon size={13} className="flow-tool-icon" />
                     )}
-                    {/* The model's narration is English in every UI language; it truncates at its own end. */}
+                    {/* A narration GAIA has no label for stays English; it truncates at its own end. */}
                     <span className="flow-tool-label" dir="auto">{line}</span>
                     {count > 1 && (
                         <span className="flow-tool-count" aria-label={t('activity.identicalCalls', { n: count })}>{'×'}{count}</span>
@@ -1123,7 +1138,7 @@ function FlowError({ step }: { step: AgentStep }) {
     return (
         <div className="flow-error">
             <AlertCircle size={13} />
-            <span>{step.detail || step.label || t('activity.errorOccurred')}</span>
+            <span dir="auto">{step.detail || step.label || t('activity.errorOccurred')}</span>
         </div>
     );
 }
@@ -1228,22 +1243,7 @@ function ChunksView({ chunks }: { chunks: RetrievalChunk[] }) {
 
 function CommandOutputView({ output }: { output: CommandOutput }) {
     const t = useT();
-    const [copied, setCopied] = useState(false);
-    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    useEffect(() => {
-        return () => {
-            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        };
-    }, []);
-
-    const handleCopy = useCallback(() => {
-        const text = output.stdout || output.stderr || '';
-        navigator.clipboard.writeText(text).catch(() => {});
-        setCopied(true);
-        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
-    }, [output]);
+    const [copyState, copy] = useCopyFeedback();
 
     const hasOutput = !!(output.stdout || output.stderr);
     const isError = output.returnCode !== 0 && !output.expectedExit;
@@ -1270,12 +1270,12 @@ function CommandOutputView({ output }: { output: CommandOutput }) {
                     )}
                     {hasOutput && (
                         <button
-                            className={`cmd-copy ${copied ? 'copied' : ''}`}
-                            onClick={handleCopy}
-                            title={copied ? t('msg.copied') : t('activity.copyOutput')}
-                            aria-label={copied ? t('msg.copiedAria') : t('activity.copyOutputAria')}
+                            className={`cmd-copy ${copyState === 'idle' ? '' : copyState}`}
+                            onClick={() => copy(output.stdout || output.stderr || '')}
+                            title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutput')}
+                            aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutputAria')}
                         >
-                            {copied ? <Check size={11} /> : <Copy size={11} />}
+                            {copyState === 'copied' ? <Check size={11} /> : copyState === 'failed' ? <AlertCircle size={11} /> : <Copy size={11} />}
                         </button>
                     )}
                 </div>

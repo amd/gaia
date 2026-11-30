@@ -344,6 +344,11 @@
     animation-timeline: scroll(self inline);
 }
 
+/* Compact status chips omit the bracketed English gloss so RTL overflow never slices its opening words. */
+:is(.composer-chip-agent, .composer-chip-memory) .composer-chip-label .i18n-gloss.i18n-gloss {
+    display: none;
+}
+
 /* Gives up its label's width before the model name does, but never fades to a speck. */
 .composer-chip-agent {
     flex-shrink: 100;
@@ -357,6 +362,11 @@
 /* A long memory-switch label is cut before it squeezes the model name; its eye icon carries the state. */
 .composer-chip-memory .composer-chip-label {
     max-width: 14rem;
+}
+
+/* In a narrow row the label goes before the model name is cut; the eye icon and the button's aria-label still carry the state. */
+@container composer-row (max-width: 560px) {
+    .composer-chip-memory .composer-chip-label { display: none; }
 }
 
 /* Beside the Research chip it gives up that chip's width, so the model name keeps its room. */
