@@ -2079,6 +2079,23 @@ def _managed_documents_dir() -> Path:
     return folder.resolve()
 
 
+def _unsafe_directory_grant_detail(
+    directory: Path,
+) -> Optional[Tuple[str, Optional[str]]]:
+    """Structured ``(code, protected_path)`` for why *directory* is too broad, else ``None``."""
+    if directory == Path(directory.anchor):
+        return ("filesystem_root", None)
+    if directory == Path.home().resolve():
+        return ("home_directory", None)
+    for blocked in BLOCKED_DIRECTORIES:
+        blocked_path = Path(blocked).resolve()
+        if directory == blocked_path or blocked_path.is_relative_to(directory):
+            return ("contains_protected", blocked)
+        if directory.is_relative_to(blocked_path):
+            return ("inside_protected", blocked)
+    return None
+
+
 def _unsafe_directory_grant_reason(directory: Path) -> str:
     """Why *directory* is too broad to hand a session, or ``""`` if it is fine.
 
@@ -2088,17 +2105,17 @@ def _unsafe_directory_grant_reason(directory: Path) -> str:
     Returns:
         A reason naming what the grant would expose, empty when it is safe.
     """
-    if directory == Path(directory.anchor):
+    detail = _unsafe_directory_grant_detail(directory)
+    if detail is None:
+        return ""
+    code, blocked = detail
+    if code == "filesystem_root":
         return "it is a filesystem root"
-    if directory == Path.home().resolve():
+    if code == "home_directory":
         return "it is your home directory"
-    for blocked in BLOCKED_DIRECTORIES:
-        blocked_path = Path(blocked).resolve()
-        if directory == blocked_path or blocked_path.is_relative_to(directory):
-            return f"it contains the protected directory '{blocked}'"
-        if directory.is_relative_to(blocked_path):
-            return f"it is inside the protected directory '{blocked}'"
-    return ""
+    if code == "contains_protected":
+        return f"it contains the protected directory '{blocked}'"
+    return f"it is inside the protected directory '{blocked}'"
 
 
 def _session_working_directory(folders: Optional[list] = None) -> str:
