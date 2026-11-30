@@ -115,6 +115,10 @@ def test_a_path_of_only_relative_entries_is_left_as_it_is(monkeypatch):
         ([["where", "git"]], True),
         ([["ls"], ["python", "-c", "1"]], False),
         ([["npm", "test"]], False),
+        ([["git", "-C", "repo", "log"]], True),
+        ([["git", "push"]], False),
+        ([["git", "commit", "-m", "x"]], False),
+        ([["git"]], False),
         ([], False),
     ],
 )
@@ -154,6 +158,13 @@ def test_every_launch_of_a_listed_read_drops_relative_entries(
 
 def test_an_approved_program_keeps_the_users_path(leftover_path, monkeypatch, tmp_path):
     paths = _launch_env(monkeypatch, tmp_path, "npm test")
+    assert paths and all(p.split(os.pathsep)[0] == LEFTOVER for p in paths)
+
+
+def test_an_approved_git_write_keeps_the_users_path(
+    leftover_path, monkeypatch, tmp_path
+):
+    paths = _launch_env(monkeypatch, tmp_path, "git commit -m x")
     assert paths and all(p.split(os.pathsep)[0] == LEFTOVER for p in paths)
 
 

@@ -5696,12 +5696,18 @@ def _absolute_path_entries(path: str) -> List[str]:
 
 def _listed_reads_only(segments: list) -> bool:
     """Whether every program in *segments* is one an unasked read may run."""
-    return bool(segments) and all(
-        segment
-        and os.path.basename(segment[0]).lower().removesuffix(".exe")
-        in _UNASKED_COMMANDS | {"where"}
-        for segment in segments
-    )
+
+    def listed(segment: list) -> bool:
+        if not segment:
+            return False
+        name = os.path.basename(segment[0]).lower().removesuffix(".exe")
+        if name == "git":
+            # Only git's own reads; an approved commit or push keeps PATH as is.
+            argv, _ = _git_policy_argv(segment)
+            return bool(argv) and len(argv) > 1 and argv[1] in _GIT_UNASKED_SUBCOMMANDS
+        return name in _UNASKED_COMMANDS | {"where"}
+
+    return bool(segments) and all(listed(segment) for segment in segments)
 
 
 #: A program spelled with a folder or a drive (``.\gh``, ``C:gh``), not a bare name.
