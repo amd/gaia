@@ -373,7 +373,35 @@ TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIs
     EXPECT_EQ(key(write, bin / "tool"), "");
     setenv("PATH", saved.c_str(), 1);
     EXPECT_EQ(key(write, bin / "tool"), "file_change:" + bin.lexically_normal().generic_string() + "/*");
+#else
+    // A script cmd.exe runs in place of a program on PATH, and any program file.
+    const fs::path bin = tempDir_ / "bin";
+    writeFile("bin/gaiatool.exe", "");
+    writeFile("work/notes.txt", "n");
+    const std::string savedPath = getEnvVar("PATH"), savedExt = getEnvVar("PATHEXT");
+    _putenv_s("PATH", (bin.string() + ";" + savedPath).c_str());
+    _putenv_s("PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS");
+    EXPECT_EQ(key(write, tempDir_ / "work" / "gaiatool.vbs"), "");
+    EXPECT_EQ(key(edit, tempDir_ / "work" / "gaiatool.vbs"), "");
+    EXPECT_EQ(key(write, tempDir_ / "work" / "setup.exe"), "");
+    EXPECT_EQ(key(write, tempDir_ / "work" / "notes.txt"),
+              "file_change:" + (tempDir_ / "work").lexically_normal().generic_string() + "/*");
+    _putenv_s("PATH", savedPath.c_str());
+    _putenv_s("PATHEXT", savedExt.c_str());
 #endif
+}
+
+// The check that rule runs on Windows, testable anywhere: every PATHEXT extension counts.
+TEST_F(FileToolsTest, AScriptNamedAfterAProgramOnPathShadowsIt) {
+    const fs::path bin = fs::path(writeFile("bin/gaiatool.exe", "")).parent_path();
+    const std::string pathext = ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.PS1";
+    const fs::path work = tempDir_ / "work";
+    for (const char* name : {"gaiatool.bat", "gaiatool.cmd", "gaiatool.vbs", "gaiatool.JS", "gaiatool.wsf", "gaiatool.ps1"}) {
+        EXPECT_TRUE(shadowsAProgram(work / name, bin.string(), pathext)) << name;
+    }
+    EXPECT_FALSE(shadowsAProgram(work / "gaiatool.txt", bin.string(), pathext)) << "not a program extension";
+    EXPECT_FALSE(shadowsAProgram(work / "other.vbs", bin.string(), pathext)) << "no program of that name";
+    EXPECT_FALSE(shadowsAProgram(work / "gaiatool.vbs", bin.string(), ".COM;.EXE;.BAT;.CMD")) << "PATHEXT leaves it out";
 }
 
 // ---------------------------------------------------------------------------

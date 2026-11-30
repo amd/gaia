@@ -669,7 +669,7 @@ private:
         }
         const bool shell = tool == "bash_execute";
         const bool pathAccess = tool == kPathAccessPrompt;
-        // "Always" only where the grant is narrower than the tool: a write's covers the one folder it lands in.
+        // "Always" only where the grant is narrower than the tool: a write's grant covers the one folder it lands in.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
         // A line of several commands gets no "always": a label for it reads as covering less than it does.
         // One program's grant (`cmd:`) is the exception: `cd folder && one command`, where cd never asks.
