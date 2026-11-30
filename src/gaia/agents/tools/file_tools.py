@@ -91,7 +91,7 @@ def _read_delimited_rows(content: str, delimiter: str) -> tuple:
     if len(first_rows) > 1:
         try:
             sniffer_says_header = csv.Sniffer().has_header(content[:4096])
-        except csv.Error:
+        except (csv.Error, ValueError):
             sniffer_says_header = True
 
         def numeric(value: str) -> bool:
