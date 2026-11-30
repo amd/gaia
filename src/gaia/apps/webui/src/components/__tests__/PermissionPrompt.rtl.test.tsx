@@ -57,7 +57,7 @@ describe('permission prompt in Arabic', () => {
         const command = document.querySelector('.perm-card-command');
         expect(command).toHaveAttribute('dir', 'ltr');
         expect(command).toHaveTextContent('cd /var/folders/56/work; cat notes.txt');
-        expect(permCss).toMatch(/\.perm-card-command\s*{[^}]*display:\s*block;[^}]*text-align:\s*left/);
+        expect(permCss).toMatch(/\.perm-card-command\s*{[^}]*display:\s*block;[^}]*text-align:\s*start/);
     });
 
     it('asks in Arabic, the tool kept left to right', () => {
