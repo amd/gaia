@@ -107,7 +107,8 @@ The tools need a model that can plan across sessions. They are a `sessions` feat
 `model_features.py`, on for both tiers. A model that fails the side-chat eval
 (`select_side_chats`) lists the feature in its `withheld_features`: Qwen3.5 2B, which
 failed it twice (first doing both jobs itself, then, once the start result said not to,
-counting files outside the folder it was given), and Gemma 4 E2B on the NPU, which
+counting files outside the folder it was given; a hint to pass the job's folder made it
+skip side chats altogether), and Gemma 4 E2B on the NPU, which
 hasn't run it. Gemma 4 E4B passed it 3 of 3 and Qwen3.5 4B 2 of 2.
 
 ## 5. How a result gets back
