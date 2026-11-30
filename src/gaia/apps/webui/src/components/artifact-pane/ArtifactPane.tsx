@@ -307,7 +307,7 @@ function Body({ kind, text: latest, streaming }: { kind: 'markdown' | 'text'; te
     const deferred = useDeferredValue(latest);
     const text = streaming ? deferred : latest;
     if (kind === 'text') return <pre className="dp-plain" dir="auto">{text}{streaming && <span className="cursor" />}</pre>;
-    return <RenderedContent content={text} showCursor={streaming} isStreaming={streaming} />;
+    return <RenderedContent content={text} showCursor={streaming} isStreaming={streaming} file />;
 }
 
 function OpenDocument({ chat, path, overlay }: { chat: string; path: string; overlay: boolean }) {
