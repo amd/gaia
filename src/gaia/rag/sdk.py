@@ -822,7 +822,7 @@ class RAGConfig:
         False  # Enable LLM-based intelligent chunking (requires LLM client)
     )
     # VLM settings (enabled if available, errors out if model can't be loaded)
-    # None while chat runs on the NPU: images are then not read.
+    # None while chat runs on an NPU model that reads no images: images are then not read.
     vlm_model: Optional[str] = field(default_factory=resolve_default_vision_model)
     # False skips image text extraction even when the VLM is installed
     use_vlm: bool = True
@@ -1130,7 +1130,7 @@ class RAGSDK:
         return self._images_readable_now(metadata)
 
     def _note_images_skipped(self) -> None:
-        """Say once per file that its images aren't read while chat is on the NPU."""
+        """Say once per file that its images aren't read, because no model reads them."""
         reason = self._vision_off()
         self.log.info(f"Images in this file are not read: {reason}")
         if self.config.show_stats:

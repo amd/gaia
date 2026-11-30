@@ -21,7 +21,11 @@ from pathlib import Path
 import pytest
 
 from gaia.agents.base.tools import _TOOL_REGISTRY
-from gaia.agents.tools.file_tools import FileSearchToolsMixin, _relative_time
+from gaia.agents.tools.file_tools import (
+    FileSearchToolsMixin,
+    _read_delimited_rows,
+    _relative_time,
+)
 from gaia.utils.sizes import format_size
 from gaia.utils.text_decoding import decode_text
 
@@ -1271,6 +1275,128 @@ def _analyze_csv(tmp_path, text, **kwargs):
     f.write_text(text, encoding="utf-8")
     _StubMixin().register_file_search_tools()
     return _TOOL_REGISTRY["analyze_data_file"]["function"](str(f), **kwargs)
+
+
+class TestHeaderlessCsv:
+    def test_headerless_csv_flags_ambiguous_first_row_in_both_tools(self, tmp_path):
+        path = tmp_path / "counts.csv"
+        path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert "If it is actually data" in analyze["header_note"]
+        assert "['alpha', '3']" in analyze["header_note"]
+        assert analyze["columns"] == ["alpha", "3"]
+        assert analyze["row_count"] == 2
+        assert analyze["summary"]["3"]["sum"] == 14
+        assert info["header_note"] == analyze["header_note"]
+        assert info["csv_columns"] == ["alpha", "3"]
+        assert info["csv_row_count"] == 2
+
+    def test_named_header_is_still_a_header(self, tmp_path):
+        path = tmp_path / "counts.csv"
+        path.write_text("name,count\nalpha,3\nbeta,5\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert "header_note" not in analyze
+        assert analyze["columns"] == ["name", "count"]
+        assert analyze["row_count"] == 2
+        assert analyze["summary"]["count"]["sum"] == 8
+        assert info["csv_row_count"] == 2
+
+    def test_headerless_tsv_uses_the_same_warning(self, tmp_path):
+        path = tmp_path / "counts.tsv"
+        path.write_text("alpha\t3\nbeta\t5\ngamma\t9\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert "If it is actually data" in analyze["header_note"]
+        assert analyze["summary"]["3"]["sum"] == 14
+        assert info["csv_row_count"] == 2
+        assert info["header_note"] == analyze["header_note"]
+
+    def test_numeric_years_in_pivot_header_are_not_treated_as_data(self, tmp_path):
+        path = tmp_path / "pivot.csv"
+        path.write_text("Region,2024,2025\nWest,10,20\nEast,30,40\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert analyze["columns"] == ["Region", "2024", "2025"]
+        assert analyze["row_count"] == 2
+        assert analyze["summary"]["2024"]["sum"] == 40
+        assert analyze["summary"]["2025"]["sum"] == 60
+        assert "The first row was read as column names" in analyze["header_note"]
+        assert "If it is actually data" in analyze["header_note"]
+        assert (
+            "Inspect the file before using these numbers" not in analyze["header_note"]
+        )
+        assert info["csv_columns"] == analyze["columns"]
+        assert info["csv_row_count"] == 2
+        assert info["header_note"] == analyze["header_note"]
+
+    def test_ambiguous_wide_csv_bounds_first_row_note(self, tmp_path):
+        first = ["alpha", "3"] + [str(3000 + i) for i in range(300)]
+        second = ["beta", "5"] + ["5"] * 300
+        path = tmp_path / "wide.csv"
+        path.write_text(
+            ",".join(first) + "\n" + ",".join(second) + "\n", encoding="utf-8"
+        )
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert "If it is actually data" in analyze["header_note"]
+        assert len(analyze["header_note"]) < 400
+        assert info["header_note"] == analyze["header_note"]
+
+    def test_year_like_values_in_headerless_file_keep_the_note(self, tmp_path):
+        analyze = _analyze_csv(
+            tmp_path, "alpha,2024,2025\nbeta,2023,2024\ngamma,2022,2023\n"
+        )
+        assert analyze["columns"] == ["alpha", "2024", "2025"]
+        assert "If it is actually data" in analyze["header_note"]
+
+    @pytest.mark.parametrize(
+        ("content", "columns", "row_count"),
+        [
+            ("count\r\n3\r\n5\r\n9\r\n", ["count"], 3),
+            ("name,count\r\na,3\r\n\r\nb,5\r\n", ["name", "count"], 2),
+            ('name,count\r\n"multi\r\nline",3\r\nb,5\r\n', ["name", "count"], 2),
+        ],
+    )
+    def test_crlf_csv_sniffer_failure_does_not_break_analysis(
+        self, tmp_path, content, columns, row_count
+    ):
+        path = tmp_path / "windows.csv"
+        path.write_bytes(content.encode("utf-8"))
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert analyze["columns"] == columns
+        assert analyze["row_count"] == row_count
+        assert "header_note" not in analyze
+        assert info["csv_columns"] == columns
+        assert info["csv_row_count"] == row_count
+        assert "header_note" not in info
+
+    @pytest.mark.parametrize("text", ["a,b\nc,d\ne,f\n", "alpha,3\n"])
+    def test_ambiguous_input_keeps_existing_header_behavior(self, text):
+        rows, columns, header_note = _read_delimited_rows(text, ",")
+        assert header_note is None
+        assert columns == text.splitlines()[0].split(",")
+        assert len(rows) == len(text.splitlines()) - 1
 
 
 def _quarterly_sales(quarter_of):
