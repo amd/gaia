@@ -26,6 +26,7 @@ const (
 	CanonicalTypeFinal             = "final"
 	CanonicalTypeError             = "error"
 	CanonicalTypeContextUsage      = "context_usage"
+	CanonicalTypeDraft             = "draft"
 )
 
 // CanonicalStatusEvent — progress narration (spinner label / status line).
@@ -135,6 +136,16 @@ type CanonicalContextUsageEvent struct {
 	AtRisk          []string `json:"at_risk"`
 	AtRiskTokens    int      `json:"at_risk_tokens"`
 	Used            int      `json:"used"`
+}
+
+// CanonicalDraftEvent is the text a tool call is being written with so far,
+// such as a file write_file is about to save, resent whole as it grows.
+// Target is the file it is for, when the tool names one. Not terminal.
+type CanonicalDraftEvent struct {
+	Type   string `json:"type"`
+	Tool   string `json:"tool"`
+	Text   string `json:"text"`
+	Target string `json:"target,omitempty"`
 }
 
 // HistoryCut sizes the turns no longer replayed to the model.
