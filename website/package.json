@@ -21,7 +21,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@types/node": "^25.9.9",
+    "@types/node": "^25.9.12",
     "autoprefixer": "^10.7.0",
     "postcss": "^8.5.33",
     "vitest": "^2.1.8"
