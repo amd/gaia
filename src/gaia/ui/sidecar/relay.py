@@ -57,6 +57,7 @@ from gaia.ui.event_narration import (
     sanitize_memory_result,
 )
 from gaia.ui.sidecar.native_tools import (
+    NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
     as_flagship_call,
     native_prompt_summary,
@@ -406,13 +407,16 @@ def _dispatch_one(
         handler._emit(status)
 
     elif etype == "draft":
-        handler._emit(
-            {
-                "type": "draft",
-                "tool": str(event.get("tool", "")),
-                "text": str(event.get("text", "")),
-            }
-        )
+        # gaiacpp drafts under its own tool name; the UI knows the flagship's.
+        shown_tool, _ = as_flagship_call(str(event.get("tool", "")), None)
+        draft = {
+            "type": "draft",
+            "tool": shown_tool,
+            "text": str(event.get("text", "")),
+        }
+        if event.get("target"):
+            draft["target"] = str(event["target"])
+        handler._emit(draft)
 
     elif etype == "token":
         delta = event.get("delta", "")
@@ -482,7 +486,7 @@ def _dispatch_one(
                 "narration": narration,
             }
         )
-        if tool in profile.mutating_tools:
+        if tool in profile.mutating_tools or sent_tool in NATIVE_MUTATING_TOOLS:
             handler._emit(
                 {
                     "type": "status",

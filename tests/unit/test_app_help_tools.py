@@ -371,3 +371,16 @@ def test_the_terminal_app_is_answered_from_its_own_guide():
         sections = _ask(topic, surface="tui")["sections"]
         assert sections, topic
         assert {s["app"] for s in sections} == {"GAIA terminal app"}
+
+
+@pytest.mark.parametrize("label", sorted(app_help.SETTINGS_TABS.values()))
+def test_asking_about_any_settings_tab_answers(label):
+    result = _ask(label)
+    assert result["status"] == "success"
+    assert result["sections"], label
+
+
+def test_run_mode_opens_its_tab():
+    assert {"open": "settings.mode"} in _items(
+        _ask("how do I switch to cloud run mode")
+    )

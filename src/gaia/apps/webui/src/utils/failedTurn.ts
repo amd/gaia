@@ -36,9 +36,9 @@ const CONTEXT_RE = /context (?:window|size|length|limit)|exceeds the available c
 const SECTION_LABELS: Record<string, SettingsSection> = {
     general: 'general', setup: 'setup', 'agent & model': 'model', model: 'model', permissions: 'permissions', skills: 'skills',
     connectors: 'connectors', messaging: 'messaging', automations: 'automations', memory: 'memory',
-    privacy: 'privacy', notifications: 'notifications', 'read aloud': 'voice', advanced: 'advanced', about: 'about',
+    privacy: 'privacy', notifications: 'notifications', 'read aloud': 'voice', advanced: 'advanced', developer: 'developer', about: 'about',
 };
-const SECTION_RE = /Settings\s*(?:>|›|→)\s*(General|Setup|Agent & model|Model|Permissions|Skills|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|About)\b/g;
+const SECTION_RE = /Settings\s*(?:>|›|→)\s*(General|Setup|Agent & model|Model|Permissions|Skills|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
 
 function kindOf(text: string): FailedTurnKind {
     if (MODEL_UNAVAILABLE_RE.test(text)) return 'modelUnavailable';
