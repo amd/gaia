@@ -233,12 +233,20 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
     // A later step that keeps part of a line takes the file name off what a search printed.
     for (const char* asks : {"grep -r KEY . | tail -c 12", "grep -r KEY . | grep -oE 'K.+'", "grep KEY * | tail -c 9",
                              "grep -rn KEY conf | tail --bytes=20", "grep -r KEY . | head -n 3 | tail -c 5",
-                             "grep -r KEY . | grep --only-matching Y", "grep -r KEY . | tail -n1 | tail -qc 9"}) {
+                             "grep -r KEY . | grep --only-matching Y", "grep -r KEY . | tail -n1 | tail -qc 9",
+                             // or puts something in front of it, or writes its separator another way
+                             "grep -r KEY . | cat -n", "grep -rZ KEY . | cat -v", "grep -rZ KEY . | tail -zn1",
+                             "grep -r KEY . | tail -1b", "grep -r KEY . | grep -nT KEY",
+                             "grep -r KEY . | grep -H --label=x KEY", "grep -r --color=always KEY . | cat -A",
+                             "grep -r KEY . | grep --color=always KEY", "grep -r KEY . | head -c 40"}) {
         EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
     }
     for (const char* ok : {"grep -rn KEY . | head -20", "grep -rn KEY . | tail -n 5", "grep -r KEY . | grep -v x",
                            "grep -rn KEY . | wc -l", "grep -rn KEY src | tail -c 12", "grep -rc KEY . | tail -c 12",
-                           "cat notes.txt | grep -o x", "grep -ro KEY ."}) {
+                           "cat notes.txt | grep -o x", "grep -ro KEY .", "grep -r KEY . | cat",
+                           "grep -r KEY . | grep -in key", "grep -r KEY . | tail -3", "grep -r KEY . | head -n 5",
+                           "grep -r KEY . | head --lines=5", "grep -r KEY . | grep -e KEY -m 2",
+                           "grep -r KEY . | grep -c KEY", "grep -r KEY . | tail -n +2", "grep -rn KEY src | cat -n"}) {
         EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
     }
     // cd with nothing but an option goes home.

@@ -878,28 +878,60 @@ bool dropsFileNames(const std::vector<std::string>& words, bool cutLater = false
         if (flags.find_first_of("clLq") != std::string::npos) return false;
         drops = drops || flags.find_first_of("hz") != std::string::npos;
     }
-    // A later step of the command that keeps only part of each line takes the file name off too.
+    // A later step of the command that may not hand each line on whole takes the file name off too.
     return drops || cutLater;
 }
 
-// A step that keeps part of a line and not the whole of it: tail -c, grep -o. What it is given
-// by an earlier search no longer starts with the file each line came from.
-bool cutsLines(const std::vector<std::string>& words) {
-    const bool tail = words[0] == "tail", grep = words[0] == "grep";
-    if (!tail && !grep) return false;
+// A later step of a command that hands on each line it is given whole and unchanged, or prints
+// nothing of it: what a search printed still starts with the file each line came from. Only forms
+// known to do that count; any other option (tail -c, grep -o, cat -n, -z, --color, --label) may
+// cut the name off or put something in front of it.
+bool keepsLinesWhole(const std::vector<std::string>& words) {
+    const std::string& program = words[0];
+    static const std::set<std::string> readsItsInput = {"cat", "head", "tail", "grep"};
+    if (!readsItsInput.count(program)) return true;  // wc counts; the rest print their own text
+    const auto wholeNumber = [](const std::string& text) {
+        return !text.empty() && std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); });
+    };
+    static const char* const grepKeeps[] = {"--ignore-case",     "--invert-match",  "--word-regexp", "--line-regexp",
+                                            "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp",
+                                            "--count",           "--quiet",         "--silent",       "--no-messages",
+                                            "--line-number"};
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
-        if (w == "--") break;
-        if (w.size() < 2 || w[0] != '-') continue;
-        if (w[1] == '-') {
-            if (abbreviates(w, tail ? "--bytes" : "--only-matching")) return true;
+        if (w.size() < 2 || w[0] != '-') continue;  // a pattern, a count, a file, or - for the input
+        if (program == "cat") return false;
+        if (program == "grep") {
+            if (w[1] == '-') {
+                // --regexp=... gives a pattern; nothing else long is taken on trust.
+                if (abbreviates(w, "--regexp") && !abbreviates(w, "--recursive")) {
+                    if (w.find('=') == std::string::npos) ++i;
+                    continue;
+                }
+                if (std::none_of(std::begin(grepKeeps), std::end(grepKeeps),
+                                 [&](const char* option) { return abbreviates(w, option); })) {
+                    return false;
+                }
+                continue;
+            }
+            // -i -v -w -x -E -F -G -P -c -q -s -n, then -e PATTERN or -m NUM ending the cluster.
+            const size_t valued = w.find_first_of("em", 1);
+            if (w.substr(1, valued - 1).find_first_not_of("ivwxEFGPcqsn") != std::string::npos) return false;
+            if (valued == w.size() - 1) ++i;
             continue;
         }
-        // Up to the first letter that takes a value; for tail that letter may be the one looked for.
-        const std::string flags = w.substr(1, w.find_first_of(tail ? "ns" : "efmABCdDX", 1) - 1);
-        if (flags.find(tail ? 'c' : 'o') != std::string::npos) return true;
+        // head and tail: a number of lines, in any of its spellings.
+        if (w == "-n") {
+            ++i;
+            continue;
+        }
+        const size_t digits = w.find_first_not_of("+-", 2);
+        const bool lines = (w[1] == 'n' && digits != std::string::npos && wholeNumber(w.substr(digits))) ||
+                           wholeNumber(w.substr(1)) ||
+                           (abbreviates(w, "--lines") && w.find('=') != std::string::npos);
+        if (!lines) return false;
     }
-    return false;
+    return true;
 }
 
 // Programs that read the folder they run in when given no path, as the read-only check allows them.
@@ -986,7 +1018,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
         if (words.empty()) return false;
         const bool cutLater = std::any_of(&words + 1, segments.data() + segments.size(),
                                           [](const std::vector<std::string>& later) {
-                                              return !later.empty() && cutsLines(later);
+                                              return !later.empty() && !keepsLinesWhole(later);
                                           });
         const bool cd = words[0] == "cd";
         // Home, or the previous folder: `cd`, `cd -`, and `cd` with only an option (`cd --`, `cd -P`).
