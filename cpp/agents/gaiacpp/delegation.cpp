@@ -14,7 +14,7 @@
 #include <gaia/file_tools.h>
 #include <gaia/security.h>
 
-#include "gaia_agent.h"
+#include "assistant_agent.h"
 
 namespace gaia {
 
@@ -43,10 +43,6 @@ std::string trimmed(const std::string& text) {
     const size_t first = text.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return "";
     return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
-}
-
-json refusal(const std::string& why) {
-    return json{{"status", "error"}, {"error", why}, {"executed", false}};
 }
 
 double rounded(double seconds) { return std::round(seconds * 10) / 10; }
@@ -129,14 +125,14 @@ std::string HelperAgent::getSystemPrompt() const {
 }
 
 std::optional<std::string> HelperAgent::announcedStepNote(const std::string& answer) {
-    std::vector<GaiaAgent::CallSeen> seen;
+    std::vector<AssistantAgent::CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output});
-    return GaiaAgent::announcedStepNote(answer, seen);
+    return AssistantAgent::announcedStepNote(answer, seen);
 }
 
 // ---- delegate_task ----
 
-ToolInfo GaiaAgent::delegateTaskTool() {
+ToolInfo AssistantAgent::delegateTaskTool() {
     ToolInfo info;
     info.name = "delegate_task";
     info.description =
@@ -170,7 +166,7 @@ ToolInfo GaiaAgent::delegateTaskTool() {
     return info;
 }
 
-json GaiaAgent::helperStats() const {
+json AssistantAgent::helperStats() const {
     std::lock_guard<std::mutex> lock(helperMu_);
     return json{{"runs", helperTotals_.runs},
                 {"ok", helperTotals_.ok},
@@ -183,7 +179,7 @@ json GaiaAgent::helperStats() const {
                 {"wall_s", rounded(helperTotals_.wallSeconds)}};
 }
 
-json GaiaAgent::delegateTasks(const json& args) {
+json AssistantAgent::delegateTasks(const json& args) {
     struct Task {
         std::string text;
         std::vector<std::string> paths;
@@ -229,8 +225,8 @@ json GaiaAgent::delegateTasks(const json& args) {
                     std::error_code ec;
                     const fs::path full = fs::absolute(fs::u8path(p.get<std::string>()), ec).lexically_normal();
                     if (ec) return refusal(where + ": " + p.get<std::string>() + " is not a usable path.");
-                    if (workspace_) {
-                        const std::string why = workspace_->checkPath(full.u8string());
+                    if (workspace()) {
+                        const std::string why = workspace()->checkPath(full.u8string());
                         if (!why.empty()) return refusal(where + ": " + why);
                     }
                     t.paths.push_back(full.u8string());
@@ -365,7 +361,7 @@ json GaiaAgent::delegateTasks(const json& args) {
             if (isCancelled()) {
                 fail("cancelled", "");
             } else {
-                HelperAgent helper(cfg, workspace_);
+                HelperAgent helper(cfg, workspace());
                 const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
                 std::atomic<bool> timedOut{false};
                 helper.setCancelCheck([this, deadline, &timedOut] {
@@ -568,7 +564,7 @@ json GaiaAgent::delegateTasks(const json& args) {
     return out;
 }
 
-UsageStats GaiaAgent::sideUsage() const {
+UsageStats AssistantAgent::sideUsage() const {
     std::lock_guard<std::mutex> lock(helperMu_);
     return helperTotals_.usage;
 }

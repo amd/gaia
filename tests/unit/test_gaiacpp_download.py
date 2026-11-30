@@ -27,6 +27,16 @@ def _own_state(tmp_path, monkeypatch):
         gaiacpp_fetch.plat, "current_platform_key", lambda *a, **k: "win32-x64"
     )
     agent_programs._sizes.update(at=None, values={}, reasons={})
+
+    real = gaiacpp_fetch.program_download_info
+
+    def _no_gaiacode(name, session=None, *, core_version=None):
+        if name == fetch.NATIVE_FLAGSHIP:
+            return real(name, session, core_version=core_version)
+        raise PlatformError("this GAIA release has no gaiacode to download.")
+
+    # These tests are gaiacpp's: gaiacode's own lookup never reaches a network.
+    monkeypatch.setattr(gaiacpp_fetch, "program_download_info", _no_gaiacode)
     agent_programs._job.update(state="idle", bytes_done=0, bytes_total=None, error=None)
 
 
@@ -474,7 +484,9 @@ def test_a_failed_update_leaves_the_working_copy_and_its_record_alone(
     assert "in use" in str(e.value)
     assert target.read_bytes() == b"the copy in use"
     assert json.loads(record.read_text(encoding="utf-8")) == old
-    monkeypatch.setattr(fetch, "native_flagship_candidates", lambda: [target])
+    monkeypatch.setattr(
+        fetch, "native_flagship_candidates", lambda name="gaiacpp": [target]
+    )
     assert (
         fetch.verified_native_flagship() == target
     ), "the old copy still passes its check"
@@ -662,12 +674,12 @@ def _older_copy_on_path(tmp_path, monkeypatch, printed="0.26.0-rc.8"):
     monkeypatch.setattr(
         fetch,
         "native_flagship_candidates",
-        lambda: [_target(tmp_path), old],
+        lambda name="gaiacpp": [_target(tmp_path), old],
     )
     monkeypatch.setattr(
         fetch,
         "native_flagship_stamp",
-        lambda path: printed if path == old else "0.26.1",
+        lambda path, name="gaiacpp": printed if path == old else "0.26.1",
     )
     return old
 

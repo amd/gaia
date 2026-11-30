@@ -1,8 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-// Package gaiaprogram downloads gaiacpp, the native GAIA agent, by asking the
-// `gaia` CLI (`gaia agent-program status|download --json`).
+// Package gaiaprogram downloads a native GAIA agent program (gaiacpp, gaiacode)
+// by asking the `gaia` CLI (`gaia agent-program status|download --json`).
 //
 // It shells out for the reason gaiamodel does: the release lookup, the
 // checksum check and the install live in gaia.daemon.sidecars.gaiacpp_fetch,
@@ -32,7 +32,7 @@ var Binary = func() (string, error) {
 	bin, err := gaiainit.ResolveCLI()
 	if err != nil {
 		return "", errors.New(
-			"GAIA's own tools are not installed beside this program, so gaiacpp can't be downloaded from here. " +
+			"GAIA's own tools are not installed beside this program, so an agent program can't be downloaded from here. " +
 				"Reinstall GAIA from https://amd-gaia.ai/#install")
 	}
 	return bin, nil
@@ -58,17 +58,33 @@ type Progress struct {
 	Total int64
 }
 
-// Check asks whether this release has a gaiacpp for this PC. A release without
+// DefaultProgram is the program the CLI answers about when none is named.
+const DefaultProgram = "gaiacpp"
+
+// args names program only when it is not the default, so a `gaia` from before
+// the option existed still answers about gaiacpp.
+func args(action, program string) []string {
+	out := []string{"agent-program", action, "--json"}
+	if program != DefaultProgram {
+		out = append(out, "--program", program)
+	}
+	return out
+}
+
+// Check is CheckFor gaiacpp.
+func Check(ctx context.Context) (Status, error) { return CheckFor(ctx, DefaultProgram) }
+
+// CheckFor asks whether this release has program for this PC. A release without
 // one is a Status with CanDownload false, not an error; an error means the
 // question could not be asked.
-func Check(ctx context.Context) (Status, error) {
+func CheckFor(ctx context.Context, program string) (Status, error) {
 	bin, err := Binary()
 	if err != nil {
 		return Status{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, CheckTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "agent-program", "status", "--json")
+	cmd := exec.CommandContext(ctx, bin, args("status", program)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
@@ -76,18 +92,18 @@ func Check(ctx context.Context) (Status, error) {
 	var exitErr *exec.ExitError
 	refused := errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1
 	if runErr != nil && !refused {
-		return Status{}, fmt.Errorf("could not ask GAIA about gaiacpp (%w): %s", runErr,
+		return Status{}, fmt.Errorf("could not ask GAIA about %s (%w): %s", program, runErr,
 			textutil.LastLine(stderr.String()+stdout.String()))
 	}
 	raw := stdout.Bytes()
 	i := bytes.IndexByte(raw, '{')
 	if i < 0 {
-		return Status{}, fmt.Errorf("GAIA gave no answer about gaiacpp: %s",
+		return Status{}, fmt.Errorf("GAIA gave no answer about %s: %s", program,
 			textutil.LastLine(stderr.String()+stdout.String()))
 	}
 	var st Status
 	if err := json.Unmarshal(raw[i:], &st); err != nil {
-		return Status{}, fmt.Errorf("GAIA's answer about gaiacpp could not be read (%w): %s", err, textutil.LastLine(stdout.String()))
+		return Status{}, fmt.Errorf("GAIA's answer about %s could not be read (%w): %s", program, err, textutil.LastLine(stdout.String()))
 	}
 	return st, nil
 }
@@ -100,23 +116,28 @@ type event struct {
 	Error string `json:"error"`
 }
 
-// Download downloads, verifies and installs this release's gaiacpp, calling
+// Download is DownloadFor gaiacpp.
+func Download(ctx context.Context, onProgress func(Progress)) (string, error) {
+	return DownloadFor(ctx, DefaultProgram, onProgress)
+}
+
+// DownloadFor downloads, verifies and installs this release's program, calling
 // onProgress as bytes arrive, and returns where it was installed. Cancelling
 // ctx stops it; nothing is installed unless the whole file passed its check.
-func Download(ctx context.Context, onProgress func(Progress)) (string, error) {
+func DownloadFor(ctx context.Context, program string, onProgress func(Progress)) (string, error) {
 	bin, err := Binary()
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, bin, "agent-program", "download", "--json")
+	cmd := exec.CommandContext(ctx, bin, args("download", program)...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return "", fmt.Errorf("could not prepare the gaiacpp download: %w", err)
+		return "", fmt.Errorf("could not prepare the %s download: %w", program, err)
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("could not start the gaiacpp download: %w", err)
+		return "", fmt.Errorf("could not start the %s download: %w", program, err)
 	}
 
 	var last event
@@ -142,7 +163,7 @@ func Download(ctx context.Context, onProgress func(Progress)) (string, error) {
 	}
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
-		return "", fmt.Errorf("the gaiacpp download was cancelled: %w", ctx.Err())
+		return "", fmt.Errorf("the %s download was cancelled: %w", program, ctx.Err())
 	}
 	switch {
 	case last.Event == "failed":
@@ -150,7 +171,7 @@ func Download(ctx context.Context, onProgress func(Progress)) (string, error) {
 	case last.Event == "done" && waitErr == nil:
 		return last.Path, nil
 	}
-	return "", fmt.Errorf("the gaiacpp download ended without a result (%v): %s", waitErr, textutil.LastLine(stderr.String()))
+	return "", fmt.Errorf("the %s download ended without a result (%v): %s", program, waitErr, textutil.LastLine(stderr.String()))
 }
 
 // HumanSize is a byte count for a sentence: "12.3 MB".

@@ -1,11 +1,11 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The two programs that can be the GAIA agent: what each weighs, and getting gaiacpp.
+"""The programs that can be the GAIA agent: what each weighs, and getting gaiacpp.
 
-``GET /api/agent-programs`` lists gaiapy and gaiacpp with whether each is on
-this PC and its download size. ``POST /api/agent-programs/gaiacpp/download``
-starts the verified download in the background; ``GET`` on the same path
-reports its bytes so the UI can draw a progress bar. Choosing the agent itself
+``GET /api/agent-programs`` lists gaiapy, gaiacpp and gaiacode with whether each
+is on this PC and its download size. ``POST /api/agent-programs/{id}/download``
+(gaiacpp or gaiacode) starts the verified download in the background; ``GET`` on
+the same path reports its bytes so the UI can draw a progress bar. Choosing the agent itself
 stays ``PUT /api/settings``.
 """
 
@@ -25,6 +25,7 @@ from gaia.daemon.sidecars.errors import (
     PlatformError,
     SidecarError,
 )
+from gaia.harnesses import HarnessUnavailableError
 from gaia.logger import get_logger
 from gaia.ui.security import FLAGSHIP_AGENT_ID, require_local_pc, require_ui_header
 
@@ -47,11 +48,25 @@ _UNVERIFIABLE = (
     "this GAIA release's gaiacpp can't be verified, so GAIA won't install it. "
     "Use the Python agent, or update GAIA."
 )
+CODING_HARNESS = "gaiacode"
+#: What the coding program's release lookup last said, beside gaiacpp's in ``_sizes``.
+_coding: Dict[str, Any] = {"size": None, "reason": None, "code": None}
 _job: Dict[str, Any] = {
     "state": "idle",
     "bytes_done": 0,
     "bytes_total": None,
     "error": None,
+}
+#: One download at a time per program. gaiacpp's keeps its own name: the listing
+#: has always carried it as ``download``.
+_jobs: Dict[str, Dict[str, Any]] = {
+    fetch.NATIVE_FLAGSHIP: _job,
+    CODING_HARNESS: {
+        "state": "idle",
+        "bytes_done": 0,
+        "bytes_total": None,
+        "error": None,
+    },
 }
 
 
@@ -93,6 +108,33 @@ def _measure() -> None:
         reasons[fetch.NATIVE_FLAGSHIP] = _UNREACHABLE
         code = "unreachable"
         lasting = False
+    coding: Dict[str, Any] = {"size": None, "reason": None, "code": None}
+    try:
+        coding["size"] = gaiacpp_fetch.program_download_info(CODING_HARNESS).size
+    except PlatformError as e:
+        logger.warning("agent programs: gaiacode cannot be downloaded: %s", e)
+        coding.update(
+            reason=str(e), code=KIND_NO_RELEASE if e.kind == KIND_NO_RELEASE else None
+        )
+    except IntegrityError as e:
+        logger.warning("agent programs: gaiacode cannot be verified: %s", e)
+        coding.update(
+            reason=(
+                "this GAIA release's gaiacode can't be verified, so GAIA won't "
+                "install it. Use another agent program, or update GAIA."
+            ),
+            code="unverifiable",
+        )
+    except (SidecarError, RuntimeError) as e:
+        logger.warning("agent programs: gaiacode release not reachable: %s", e)
+        coding.update(
+            reason=(
+                "GAIA couldn't get gaiacode's details from the download server. "
+                "Check your internet connection, or try again later."
+            ),
+            code="unreachable",
+        )
+        lasting = False
     with _lock:
         _sizes.update(
             at=time.monotonic() if lasting else None,
@@ -100,6 +142,7 @@ def _measure() -> None:
             reasons=reasons,
             code=code,
         )
+        _coding.update(coding)
 
 
 def _gaiapy_installed() -> bool:
@@ -123,15 +166,44 @@ def _gaiapy_installed() -> bool:
 #: ``chosen_agent_problem()`` codes: why the chosen gaiacpp can't be started.
 GAIACPP_MISSING = "gaiacpp_missing"
 GAIACPP_INVALID = "gaiacpp_invalid"
+HARNESS_UNAVAILABLE = "harness_unavailable"
 
 
 def chosen_agent_problem() -> Optional[Dict[str, str]]:
     """Why the agent the user chose can't start, as ``{"code", "detail"}``; else ``None``.
 
-    Only gaiacpp has such a reason of its own: it is chosen but not on this
-    PC, or no longer matches what was downloaded.
+    A native agent program has such a reason of its own: it is chosen but not on
+    this PC, or it no longer matches what was downloaded.
     """
-    if fetch.chosen_flagship() != fetch.NATIVE_FLAGSHIP:
+    try:
+        chosen = fetch.chosen_flagship()
+    except HarnessUnavailableError as e:
+        return {"code": HARNESS_UNAVAILABLE, "detail": str(e)}
+    if chosen in fetch.NATIVE_HARNESS_PATH_ENV and chosen != fetch.NATIVE_FLAGSHIP:
+        if fetch.native_flagship(chosen) is not None:
+            try:
+                fetch.verified_native_flagship(chosen)
+            except IntegrityError as e:
+                logger.warning("agent programs: %s failed its check: %s", chosen, e)
+                return {
+                    "code": HARNESS_UNAVAILABLE,
+                    "detail": (
+                        f"the {chosen} on this PC no longer matches what was "
+                        "downloaded, so GAIA won't run it. Download it again, or "
+                        "choose another agent program, in Settings › Agent & model."
+                    ),
+                }
+            return None
+        looked = ", ".join(str(p) for p in fetch.native_flagship_candidates(chosen))
+        logger.warning("agent programs: %s is chosen but not in %s", chosen, looked)
+        return {
+            "code": HARNESS_UNAVAILABLE,
+            "detail": (
+                f"{chosen} is chosen as the agent but it is not on this PC. Download "
+                "it, or choose another agent program, in Settings › Agent & model."
+            ),
+        }
+    if chosen != fetch.NATIVE_FLAGSHIP:
         return None
     try:
         binary = fetch.verified_native_flagship()
@@ -168,9 +240,50 @@ def _installed_version(binary) -> Optional[str]:
         return None
 
 
-def _job_view() -> Dict[str, Any]:
+def _coding_fails_check() -> bool:
+    """True when the gaiacode on this PC no longer matches what was downloaded."""
+    try:
+        fetch.verified_native_flagship(CODING_HARNESS)
+    except IntegrityError as e:
+        logger.warning("agent programs: gaiacode failed its check: %s", e)
+        return True
+    return False
+
+
+def _coding_program() -> Dict[str, Any]:
+    """gaiacode's row: on this PC or not, and what this release offers for it."""
     with _lock:
-        return dict(_job)
+        size, reason, code = _coding["size"], _coding["reason"], _coding["code"]
+    binary = fetch.native_flagship(CODING_HARNESS)
+    update = binary is not None and gaiacpp_fetch.update_available(
+        binary, CODING_HARNESS
+    )
+    broken = binary is not None and _coding_fails_check()
+    version = None
+    if binary is not None:
+        try:
+            version = gaiacpp_fetch.installed_version(binary, CODING_HARNESS)
+        except (SidecarError, OSError) as e:
+            logger.warning("agent programs: no version for %s: %s", binary, e)
+        if size is None:
+            size = binary.stat().st_size
+    missing = binary is None or broken
+    return {
+        "id": CODING_HARNESS,
+        "installed": binary is not None,
+        "size_bytes": size,
+        "can_download": (binary is None or update or broken) and reason is None,
+        "update_available": update and reason is None,
+        "unavailable_reason": reason if missing else None,
+        "unavailable_code": code if missing else None,
+        "version": version,
+        "release_version": gaiacpp_fetch.release_version(),
+    }
+
+
+def _job_view(program_id: str = fetch.NATIVE_FLAGSHIP) -> Dict[str, Any]:
+    with _lock:
+        return dict(_jobs[program_id])
 
 
 def _fresh() -> bool:
@@ -228,8 +341,11 @@ def _listing() -> Dict[str, Any]:
                 ),
                 "release_version": gaiacpp_fetch.release_version(),
             },
+            _coding_program(),
         ],
         "download": _job_view(),
+        # Each downloadable program's own download, by id.
+        "downloads": {name: _job_view(name) for name in _jobs},
     }
 
 
@@ -239,36 +355,40 @@ async def list_agent_programs():
     return await run_in_threadpool(_listing)
 
 
-def _on_progress(done: int, total: Optional[int]) -> None:
-    with _lock:
-        _job.update(bytes_done=done, bytes_total=total)
+def _run_download(program_id: str = fetch.NATIVE_FLAGSHIP) -> None:
+    job = _jobs[program_id]
 
+    def on_progress(done: int, total: Optional[int]) -> None:
+        with _lock:
+            job.update(bytes_done=done, bytes_total=total)
 
-def _run_download() -> None:
     try:
-        if fetch.saved_flagship() == fetch.NATIVE_FLAGSHIP:
+        if fetch.saved_flagship() == program_id:
             # An update replaces the file the running agent was started from.
             from gaia.ui.sidecar import daemon_client
 
             daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
-        gaiacpp_fetch.download(_on_progress)
+        if program_id == fetch.NATIVE_FLAGSHIP:
+            gaiacpp_fetch.download(on_progress)
+        else:
+            gaiacpp_fetch.download(on_progress, name=program_id)
     except Exception as e:  # noqa: BLE001 - reported to the UI through the job
-        logger.warning("agent programs: gaiacpp download failed: %s", e)
+        logger.warning("agent programs: %s download failed: %s", program_id, e)
         with _lock:
-            _job.update(state="failed", error=str(e))
+            job.update(state="failed", error=str(e))
         return
     with _lock:
-        _job.update(state="done", error=None)
+        job.update(state="done", error=None)
         _sizes["at"] = None
 
 
-def _require_gaiacpp(program_id: str) -> None:
-    if program_id != fetch.NATIVE_FLAGSHIP:
+def _require_downloadable(program_id: str) -> None:
+    if program_id not in _jobs:
         raise HTTPException(
             status_code=404,
             detail=(
-                f"'{program_id}' is not downloaded here. Only gaiacpp is; the "
-                "Python agent is installed by GAIA's setup."
+                f"'{program_id}' is not downloaded here. gaiacpp and gaiacode are; "
+                "the Python agent is installed by GAIA's setup."
             ),
         )
 
@@ -284,8 +404,8 @@ def _refuse_while_agent_is_busy() -> None:
             detail={
                 "status": "gaiacpp_update_setup_busy",
                 "message": (
-                    "GAIA is still setting up and testing the agent. Update gaiacpp "
-                    "once setup has finished."
+                    "GAIA is still setting up and testing the agent. Update the agent "
+                    "program once setup has finished."
                 ),
             },
         )
@@ -295,35 +415,45 @@ def _refuse_while_agent_is_busy() -> None:
             detail={
                 "status": "gaiacpp_update_chat_busy",
                 "message": (
-                    "GAIA is answering in a chat, and updating gaiacpp now would cut "
-                    "that answer off. Let it finish or stop it, then update."
+                    "GAIA is answering in a chat, and updating the agent program now "
+                    "would cut that answer off. Let it finish or stop it, then update."
                 ),
             },
         )
 
 
-def _start_download() -> Dict[str, Any]:
-    installed = fetch.native_flagship()
-    if (
-        installed is not None
-        and not gaiacpp_fetch.update_available(installed)
-        and not _fails_check()
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "gaiacpp_already_installed",
-                "message": "gaiacpp is already installed on this PC.",
-            },
+def _start_download(program_id: str = fetch.NATIVE_FLAGSHIP) -> Dict[str, Any]:
+    coding = program_id == CODING_HARNESS
+    installed = fetch.native_flagship(program_id) if coding else fetch.native_flagship()
+    if installed is not None:
+        current = (
+            not gaiacpp_fetch.update_available(installed, program_id)
+            and not _coding_fails_check()
+            if coding
+            else not gaiacpp_fetch.update_available(installed) and not _fails_check()
         )
-    if installed is not None and fetch.saved_flagship() == fetch.NATIVE_FLAGSHIP:
+        if current:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "status": "gaiacpp_already_installed",
+                    "message": f"{program_id} is already installed on this PC.",
+                },
+            )
+    if installed is not None and fetch.saved_flagship() == program_id:
         _refuse_while_agent_is_busy()
+    job = _jobs[program_id]
     with _lock:
-        if _job["state"] == "downloading":
-            return dict(_job)
-        _job.update(state="downloading", bytes_done=0, bytes_total=None, error=None)
-    threading.Thread(target=_run_download, name="gaiacpp-download", daemon=True).start()
-    return _job_view()
+        if job["state"] == "downloading":
+            return dict(job)
+        job.update(state="downloading", bytes_done=0, bytes_total=None, error=None)
+    threading.Thread(
+        target=_run_download,
+        args=(program_id,),
+        name=f"{program_id}-download",
+        daemon=True,
+    ).start()
+    return _job_view(program_id)
 
 
 # Downloads and installs a program on this PC, so only someone at this PC may ask.
@@ -333,13 +463,13 @@ def _start_download() -> Dict[str, Any]:
     dependencies=[Depends(require_ui_header), Depends(require_local_pc)],
 )
 async def start_agent_program_download(program_id: str):
-    """Start downloading gaiacpp in the background; poll the same path with GET."""
-    _require_gaiacpp(program_id)
-    return await run_in_threadpool(_start_download)
+    """Start downloading the program in the background; poll the same path with GET."""
+    _require_downloadable(program_id)
+    return await run_in_threadpool(_start_download, program_id)
 
 
 @router.get("/api/agent-programs/{program_id}/download")
 async def agent_program_download_status(program_id: str):
     """Bytes downloaded so far, the total when known, and how it ended."""
-    _require_gaiacpp(program_id)
-    return _job_view()
+    _require_downloadable(program_id)
+    return _job_view(program_id)

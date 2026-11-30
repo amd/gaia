@@ -26,7 +26,7 @@
 #include <unistd.h>
 #endif
 
-#include "../agents/gaiacpp/gaia_setup.h"
+#include "../apps/gaia_setup.h"
 #include "support/mock_llm_server.h"
 
 using namespace gaia;

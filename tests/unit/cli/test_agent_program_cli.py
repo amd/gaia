@@ -118,3 +118,64 @@ def test_the_command_is_hidden_from_help(capsys):
     with pytest.raises(SystemExit):
         build_parser().parse_args(["-h"])
     assert "agent-program" not in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- --program gaiacode
+
+
+@pytest.fixture
+def coding_release(tmp_path, monkeypatch):
+    import io
+    import zipfile
+
+    exe = fetch.native_flagship_executable_name("gaiacode")
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr(exe, PAYLOAD)
+        z.writestr("skills/fix-ci/SKILL.md", b"---\nname: fix-ci\n---\n")
+    folder = tmp_path / "coding-release"
+    folder.mkdir()
+    spec = gaiacpp_fetch.PROGRAMS["gaiacode"]
+    asset = spec.assets["win32-x64"]
+    (folder / asset).write_bytes(data.getvalue())
+    sha = hashlib.sha256(data.getvalue()).hexdigest()
+    (folder / spec.sums_name).write_text(f"{sha}  {asset}\n", encoding="utf-8")
+    monkeypatch.setenv(spec.assets_url_env, folder.as_uri())
+    monkeypatch.delenv("GAIA_GAIACODE_PATH", raising=False)
+    monkeypatch.setattr(
+        fetch, "native_flagship_stamp", lambda path, name="gaiacpp": "0.26.1"
+    )
+    monkeypatch.setattr("gaia.frozen.is_frozen", lambda: False)
+    return folder
+
+
+def test_status_for_gaiacode_names_its_own_folder(coding_release, tmp_path, capsys):
+    code, lines = _run(["status", "--program", "gaiacode", "--json"], capsys)
+    exe = fetch.native_flagship_executable_name("gaiacode")
+    assert code == 0
+    assert lines[0]["installed"] is False and lines[0]["can_download"] is True
+    assert lines[0]["target"] == str(tmp_path / "home" / "bin" / "gaiacode" / exe)
+    assert lines[0]["version"] == "0.26.1"
+
+
+def test_download_for_gaiacode_unpacks_it_and_leaves_gaiacpp_alone(
+    coding_release, tmp_path, capsys
+):
+    code, lines = _run(["download", "--program", "gaiacode", "--json"], capsys)
+    exe = fetch.native_flagship_executable_name("gaiacode")
+    target = tmp_path / "home" / "bin" / "gaiacode" / exe
+    assert code == 0, lines
+    assert lines[-1] == {"event": "done", "path": str(target)}
+    assert target.read_bytes() == PAYLOAD
+    assert (target.parent / "skills" / "fix-ci" / "SKILL.md").is_file()
+    assert not (
+        tmp_path / "home" / "bin" / fetch.native_flagship_executable_name()
+    ).exists()
+
+    code, lines = _run(["status", "--program", "gaiacode", "--json"], capsys)
+    assert lines[0]["installed"] is True and lines[0]["path"] == str(target)
+
+
+def test_an_unknown_program_is_refused_by_the_parser(capsys):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["agent-program", "status", "--program", "gaiapy"])

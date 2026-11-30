@@ -218,3 +218,55 @@ func TestAGaiacppThatFailedItsCheckIsOfferedAgain(t *testing.T) {
 		t.Errorf("the reason is not given: %s", got)
 	}
 }
+
+// gaiacode is offered and downloaded the same way, by its own name.
+func TestAMissingGaiacodeIsOfferedDownloadedAndSwitchedTo(t *testing.T) {
+	f := installPrograms(t, catalog.PythonAgentBinary)
+	m, _ := programSession(t, f, preflight.FlagshipAgentPython)
+	m.checkProgram = func(context.Context) (gaiaprogram.Status, error) { return offered, nil }
+	updated, cmd := m.agentProgram("gaiacode")
+	m = updated.(FlagshipModel)
+	if cmd == nil {
+		t.Fatalf("a missing gaiacode did not ask the release for one:\n%s", transcript(m))
+	}
+	updated, _ = m.Update(cmd())
+	m = updated.(FlagshipModel)
+	if m.programFetch == nil || m.programFetch.stage != fetchOffered || m.programFetch.program != "gaiacode" {
+		t.Fatalf("no gaiacode offer is pending: %+v", m.programFetch)
+	}
+	got := transcript(m)
+	for _, want := range []string{"gaiacode (Beta) is not on this PC yet", "This GAIA release has gaiacode 0.27.0 (Beta)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the offer does not say %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "gaiacpp") {
+		t.Errorf("the gaiacode offer names gaiacpp:\n%s", got)
+	}
+
+	m.downloadProgram = func(context.Context, func(gaiaprogram.Progress)) (string, error) {
+		if err := os.WriteFile(f.path("gaiacode"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			return "", err
+		}
+		return f.path("gaiacode"), nil
+	}
+	m, cmd = pressKey(t, m, tea.KeyEnter)
+	if cmd == nil || !strings.Contains(lastLine(t, m), "Downloading gaiacode") {
+		t.Fatalf("Enter did not start the gaiacode download: %s", lastLine(t, m))
+	}
+	updated, _ = m.Update(cmd())
+	m = updated.(FlagshipModel)
+	if got := transcript(m); !strings.Contains(got, "Downloaded gaiacode 0.27.0") || strings.Contains(got, "Cannot switch") {
+		t.Fatalf("the download did not lead to a switch:\n%s", got)
+	}
+}
+
+func TestTheListingSaysAMissingGaiacodeCanBeDownloaded(t *testing.T) {
+	f := installPrograms(t, catalog.PythonAgentBinary)
+	m, _ := programSession(t, f, preflight.FlagshipAgentPython)
+	updated, _ := m.agentProgram("")
+	got := transcript(updated.(FlagshipModel))
+	if !strings.Contains(got, "/agent gaiacode offers to download it") || strings.Contains(got, "to download yet") {
+		t.Errorf("the listing does not offer gaiacode's download:\n%s", got)
+	}
+}

@@ -26,7 +26,7 @@ import { StageLogs } from './setup/StageLogs';
 import { SetupFooter, SetupFooterSlot } from './setup/SetupFooter';
 import { LanguagePicker } from './setup/LanguagePicker';
 import { AgentChoice, type AgentPick } from './setup/AgentChoice';
-import { AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
+import { AgentDownloadRow, runningDownload, useAgentDownload } from './setup/AgentDownload';
 import { BackendChoice, applyTestedBackend } from './setup/BackendChoice';
 import { DetectedSummary } from './setup/DetectedSummary';
 import { GoBackOffer } from './setup/GoBackOffer';
@@ -38,7 +38,7 @@ import {
     pendingDownloads, resolveVision, savedVision, shortfall, skipChanges, toggle, tooBig, totals, type Selection, onlyTight, visionOffOnNpu } from './setup/selection';
 import type {
     GpuMemoryStatus, LemonadeFound, LemonadeTarget, PreflightReport, ProviderId, SetupCatalogEntry,
-    SetupConfirm, SetupModelProgress, SetupPlan, SetupProblem, SetupRunStatus, SetupTest, StartCard, FlagshipAgent, AgentPrograms,
+    SetupConfirm, SetupModelProgress, SetupPlan, SetupProblem, SetupRunStatus, SetupTest, StartCard, FlagshipAgent, DownloadableAgent, AgentPrograms,
 } from '../types';
 import './SetupScreen.css';
 import './setup/setup.css';
@@ -734,8 +734,10 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     heldRef.current = heldRun;
     const runAfterRef = useRef(runAfterAgent);
     runAfterRef.current = runAfterAgent;
-    const agentDownload = useAgentDownload(() => {
+    const agentDownload = useAgentDownload((_startedHere, id) => {
         const pick = pickRef.current;
+        // Another program's download ending says nothing about the one picked.
+        if (pick && pick.id !== id) return;
         if (pick) setAgentPick({ ...pick, download: false });
         // Only a run waiting on it goes on; a download left after Cancel just lands.
         if (pick && heldRef.current) void runAfterRef.current(heldRef.current, pick.id);
@@ -766,8 +768,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             await runAfterAgent(held, pick.id, latest);
             return;
         }
-        if (listing.download.state === 'downloading') followAgentDownload(listing.download);
-        else void startAgentDownload();
+        const mine = listing.downloads?.[pick.id as DownloadableAgent] ?? (pick.id === 'gaiacpp' ? listing.download : undefined);
+        if (mine?.state === 'downloading') followAgentDownload(mine, pick.id as DownloadableAgent);
+        else void startAgentDownload(pick.id as DownloadableAgent);
     }, [runAfterAgent, setHeldRun, followAgentDownload, startAgentDownload]);
 
     /** Back to Customize; the download has no cancel and may finish on its own, which is fine. */
@@ -790,8 +793,15 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         resumed.current = true;
         api.getAgentPrograms()
             .then((l) => {
-                const running = l.download.state === 'downloading';
-                followAgentDownload(l.download);
+                // With a pick held, only that program's download is setup's to follow.
+                const held = pickRef.current;
+                const heldId = held && held.id !== 'gaiapy' ? held.id as DownloadableAgent : null;
+                const mine = heldId ? l.downloads?.[heldId] ?? (heldId === 'gaiacpp' ? l.download : undefined) : undefined;
+                const followed = held
+                    ? (heldId && mine?.state === 'downloading' ? { id: heldId, job: mine } : null)
+                    : runningDownload(l);
+                const running = followed !== null;
+                if (followed) followAgentDownload(followed.job, followed.id);
                 if (!heldRef.current) return;
                 if (running) {
                     setPhase('download');
@@ -1266,7 +1276,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                     <h3 className="mc-job-title" id="setup-agent-download-title">{t('setup.agent.title')}</h3>
                     <AgentDownloadRow
                         job={agentJob}
-                        name={agentPick?.id ?? 'gaiacpp'}
+                        name={agentDownload.program}
                         onRetry={() => void startAgentDownload()}
                         failedNote={t('setup.agent.carryOnNote', { name: agentPick?.current ?? 'gaiapy' })}
                         interrupted={agentDownload.interrupted}

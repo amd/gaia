@@ -95,10 +95,10 @@ alone. The switch
 to `gaiacpp` is refused, with nothing saved, in a `--use-claude` session and in
 a reopened one, the two cases a `gaiacpp` launch refuses on the command line.
 
-#### Downloading gaiacpp
+#### Downloading gaiacpp and gaiacode
 
-A `gaiacpp` that is missing (`catalog.MissingProgramError`) or fails its check
-(`catalog.NativeIntegrityError`) is offered as a download rather than refused
+A `gaiacpp` or `gaiacode` that is missing (`catalog.MissingProgramError`) or fails its
+check (`catalog.NativeIntegrityError`) is offered as a download rather than refused
 (`internal/ui/root/programfetch.go`). The terminal UI does not fetch it itself:
 `internal/gaiaprogram` shells out to the hidden `gaia agent-program` command,
 which wraps `gaia.daemon.sidecars.gaiacpp_fetch`, the code behind the Agent UI's
@@ -110,17 +110,23 @@ checksum check, the version check and the install record.
 | `gaia agent-program status --json` | One object: `installed`, `path`, `target`, `can_download`, `size_bytes`, `version`, `reason`, `retry` (`true` when the release could not be reached) | `0` when it can be downloaded, else `1` |
 | `gaia agent-program download --json` | One object per line: `progress` (`bytes_done`, `bytes_total`), then `done` (`path`) or `failed` (`error`) | `0` installed, `1` failed |
 
+Both commands answer about `gaiacpp` unless `--program gaiacode` is given.
+`gaiacode` is unpacked into a folder of its own, `<GAIA home>/bin/gaiacode/`,
+with its skills; `catalog.FindNativeHarness` looks there first.
+
 The offer is answered by Enter or Esc only while the chat is idle
 (`ChatModel.Idle`: no turn running, no panel open, nothing typed), so typing
 over it never answers it. Progress rewrites one status line
 (`ChatModel.ReplaceStatus`). After a download `switchProgram` runs again with
-`programFetched` set, so a `gaiacpp` that is still not found is an error and
+`programFetched` set, so a program that is still not found is an error and
 not a second offer. `FlagshipModel.WithProgramFetch` replaces both calls in
 tests; `TestAgentProgramSwitchEndToEnd` drives the whole path.
 
 To exercise the download without a published release, point
 `GAIA_GAIACPP_ASSETS_URL` at a folder (`file://…` or `https://…`) holding
-`gaiacpp-<platform>` and `gaiacpp-SHA256SUMS.txt`.
+`gaiacpp-<platform>` and `gaiacpp-SHA256SUMS.txt`. For gaiacode it is
+`GAIA_GAIACODE_ASSETS_URL`, and the folder holds `gaiacode-<os>-<arch>.zip`
+(`.tar.gz` off Windows) and `gaiacode-SHA256SUMS.txt`.
 
 At launch, a saved `gaiacpp` that fails the same two ways opens
 `internal/ui/agentrecovery` (`recoverSavedAgent` in `internal/ui/agentrecover.go`)

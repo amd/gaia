@@ -1,13 +1,14 @@
 ---
-title: "The two harnesses: gaiapy and gaiacpp"
-description: "The GAIA agent is one agent with two programs behind it. Where each one lives in the repository, what it is called, and how the apps choose between them."
+title: "The harnesses: gaiapy, gaiacpp and gaiacode"
+description: "The GAIA agent is one agent with three programs behind it. Where each one lives in the repository, what it is called, and how the apps choose between them."
 icon: "code-branch"
 ---
 
-The GAIA agent is one agent with two interchangeable programs behind it. Each
+The GAIA agent is one agent with interchangeable programs behind it: `gaiapy`, `gaiacpp`,
+and `gaiacode`, the native coding agent (**beta**), which has [its own page](/guides/gaiacode). Each
 program is a **harness**: the loop that sends the conversation to the model,
 runs the tools it asks for, and streams the answer back. The Agent UI and the
-terminal UI drive either one through the same contract, so a chat looks the
+terminal UI drive any of them through the same contract, so a chat looks the
 same whichever is answering.
 
 | | `gaiapy` | `gaiacpp` |
@@ -33,7 +34,7 @@ same whichever is answering.
 ## Choosing one
 
 The choice is saved as `flagship_agent` in `~/.gaia/config.json`, with the
-value `gaiapy` or `gaiacpp`. Both apps read the same key. With nothing saved,
+value `gaiapy`, `gaiacpp` or `gaiacode`. Both apps read the same key. With nothing saved,
 the Python harness runs, even when `gaiacpp` is installed. A name this version
 can't run (one a newer GAIA saved) still loads, so the Agent UI and its
 Settings open; starting the agent fails with a message saying to choose
@@ -42,8 +43,11 @@ another, and no other harness runs in its place.
 | Where | How |
 |---|---|
 | Agent UI | Settings › Agent & model, or the Customize screen of first-run setup. See [Settings](/guides/agent-ui/settings) |
-| Terminal UI | `/agent gaiapy` or `/agent gaiacpp`. See [Which agent program answers](/guides/tui#which-agent-program-answers) |
+| Terminal UI | `/agent gaiapy`, `/agent gaiacpp` or `/agent gaiacode`. See [Which agent program answers](/guides/tui#which-agent-program-answers) |
 | Command line | `gaia config set flagship_agent gaiacpp` |
+
+In a terminal, a bare `gaia` opens the terminal UI on `gaiacpp` and a bare `gaiacode` opens it
+on `gaiacode`, for that launch only: neither changes the saved choice.
 
 A saved choice whose program is missing, or no longer matches its recorded
 checksum, is an error that names the file. Neither app runs the other harness

@@ -10,7 +10,7 @@
 #include <set>
 #include <string>
 
-#include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/assistant_agent.h"
 #include <gaia/automation_store.h>
 #include "support/mock_llm_server.h"
 
@@ -319,14 +319,14 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     cfg.silentMode = true;
     cfg.streaming = false;
 
-    GaiaAgent::Options opts;
+    AssistantAgent::Options opts;
     opts.skills = false;
     opts.webTools = false;
     opts.workspaceRoots = {dir.path.u8string()};
     opts.memoryPath = ":memory:";
     opts.automationsPath = (dir.path / "automations" / "automations.json").u8string();
 
-    GaiaAgent agent(cfg, opts);
+    AssistantAgent agent(cfg, opts);
     ASSERT_TRUE(agent.tools().hasTool("list_automations"));
     ASSERT_TRUE(agent.tools().hasTool("create_automation"));
     ASSERT_TRUE(agent.tools().hasTool("edit_automation"));

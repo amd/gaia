@@ -1,0 +1,64 @@
+---
+title: "gaiacode: the coding agent (beta)"
+description: "What gaiacode is for, how to choose it in the Agent UI and the terminal UI, and what to expect while it is in beta."
+icon: "code"
+---
+
+<Warning>
+  **Beta.** gaiacode is new and less tested than the Full-featured agent, which stays
+  the default and the one GAIA recommends. It has no model of its own yet: you choose
+  the model it runs on.
+</Warning>
+
+gaiacode is the GAIA agent built for work on a code project. It reads the code, makes
+the change, runs the project's tests, and tells you the result it saw. When it says the
+tests pass, a test run after its last change really did.
+
+## What it is good at
+
+- **Fixing and changing code** in a project folder, with each edit shown for approval first.
+- **Running the tests** and reporting how many passed and failed, with the failing tests named.
+- **Working with GitHub**: reading issues, pull requests and CI results, and, once you
+  approve each one, posting a comment, a review, an issue or a pull request.
+- **Undo**: every file it edits is copied first, so the Agent UI's Changes view shows what
+  a turn changed and can put the files back.
+
+## What it does not have
+
+It keeps no memory between chats, has no document search, no web search and no image or
+audio tools. For those, use the Full-featured agent. Attached files are read with its file
+tools.
+
+## Choosing it
+
+| Where | How |
+|---|---|
+| Agent UI | Settings › Agent & model, under **Agent**: pick **Coding**. First-run setup has the same choice under Customize |
+| Terminal UI | Type `/agent gaiacode` |
+| A terminal | Type `gaiacode` in the project's folder: the terminal UI opens on it |
+
+A switch applies from the next message.
+
+## Getting it
+
+If gaiacode isn't on this PC yet, choosing it downloads it first. In the Agent UI its row
+has a **Download** button, and first-run setup downloads it in the Download step; in the
+terminal UI, `/agent gaiacode` offers the download and switches once it is in. The download
+comes from this GAIA release, is checked against the release's checksums before anything is
+installed, and brings gaiacode's skills with it.
+
+A GAIA release that carries no gaiacode says so on its row instead of offering the button.
+
+## Choosing its model
+
+gaiacode never picks a model for you, because none is proven for it yet. Choose one in
+the model picker (the Agent UI's composer, or `/model` in the terminal UI). A chat sent
+with no model chosen is not run: it tells you to pick one and send the message again.
+
+## Approvals
+
+The shell, file edits and test runs ask before they run, unless you allow them for the
+chat. Anything it would post to GitHub asks every time, even with approvals turned off.
+
+For the command line, every flag, and how it works inside, see
+[gaiacode in the C++ reference](/cpp/gaiacode).

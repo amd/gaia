@@ -574,9 +574,12 @@ export interface ModelStatus {
 }
 
 /** The Python agent (every tool, the default) or the native C++ one (fast, fewer tools). */
-export type FlagshipAgent = 'gaiapy' | 'gaiacpp';
+export type FlagshipAgent = 'gaiapy' | 'gaiacpp' | 'gaiacode';
 
-/** A download of gaiacpp, polled while `state` is downloading. */
+/** The agent programs GAIA downloads from its release: the native ones. */
+export type DownloadableAgent = Exclude<FlagshipAgent, 'gaiapy'>;
+
+/** A download of a native agent program, polled while `state` is downloading. */
 export interface AgentDownload {
     state: 'idle' | 'downloading' | 'done' | 'failed';
     bytes_done: number;
@@ -589,13 +592,13 @@ export interface AgentProgram {
     installed: boolean;
     /** Null when the size couldn't be read. */
     size_bytes: number | null;
-    /** gaiacpp isn't on this PC and this release offers it. */
+    /** It isn't on this PC (or is out of date) and this release offers it. */
     can_download: boolean;
-    /** Why gaiacpp can't be had here, when it isn't installed and can't be downloaded. */
+    /** Why it can't be had here, when it isn't installed and can't be downloaded. */
     unavailable_reason: string | null;
     /** Set when the reason is one the UI has its own words for; any other reason is shown as it is. */
     unavailable_code?: 'no_release' | 'unreachable' | 'unverifiable' | null;
-    /** The gaiacpp on this PC is from another GAIA release than this one; `can_download` then offers this release's. */
+    /** The copy on this PC is from another GAIA release than this one; `can_download` then offers this release's. */
     update_available?: boolean;
     /** The version of the copy on this PC; null when it couldn't be read. */
     version?: string | null;
@@ -603,12 +606,15 @@ export interface AgentProgram {
     release_version?: string | null;
 }
 
-/** `GET /api/agent-programs`: both agent programs and any running download. */
+/** `GET /api/agent-programs`: the agent programs and any running download. */
 export interface AgentPrograms {
     /** The saved choice as written; may name a harness this version can't run (none of `programs`). */
     current: string;
     programs: AgentProgram[];
+    /** gaiacpp's download. */
     download: AgentDownload;
+    /** Each downloadable program's own download, by id. */
+    downloads?: Partial<Record<DownloadableAgent, AgentDownload>>;
 }
 
 export interface Settings {

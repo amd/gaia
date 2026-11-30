@@ -133,3 +133,30 @@ func TestHumanSize(t *testing.T) {
 		}
 	}
 }
+
+func TestAnotherProgramIsNamedToTheCLI(t *testing.T) {
+	args := stub(t, `{"installed": false, "can_download": true, "size_bytes": 5, "version": "0.27.0"}`, 0)
+	if _, err := CheckFor(context.Background(), "gaiacode"); err != nil {
+		t.Fatal(err)
+	}
+	if got := args(); got != "agent-program status --json --program gaiacode" {
+		t.Errorf("asked with %q", got)
+	}
+
+	args = stub(t, `{"event": "done", "path": "/h/bin/gaiacode/gaiacode"}`+"\n", 0)
+	path, err := DownloadFor(context.Background(), "gaiacode", nil)
+	if err != nil || path != "/h/bin/gaiacode/gaiacode" {
+		t.Fatalf("path %q, err %v", path, err)
+	}
+	if got := args(); got != "agent-program download --json --program gaiacode" {
+		t.Errorf("downloaded with %q", got)
+	}
+}
+
+func TestAFailedQuestionNamesTheProgramAsked(t *testing.T) {
+	stub(t, "no json here", 3)
+	_, err := CheckFor(context.Background(), "gaiacode")
+	if err == nil || !strings.Contains(err.Error(), "gaiacode") || strings.Contains(err.Error(), "gaiacpp") {
+		t.Fatalf("err = %v", err)
+	}
+}

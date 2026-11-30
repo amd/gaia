@@ -56,7 +56,7 @@ func TestFlagshipAgentRoundTripKeepsOtherKeys(t *testing.T) {
 // A well-formed name this build can't run loads, so a config a newer GAIA wrote never
 // stops the TUI starting; launching it is the error.
 func TestFlagshipAgentThisBuildCannotRunLoadsAndSaysWhy(t *testing.T) {
-	for _, name := range []string{"gaiacode", "gaia-agent"} {
+	for _, name := range []string{"gaianext", "gaia-agent"} {
 		useConfig(t, `{"flagship_agent": "`+name+`"}`)
 		got, err := ReadFlagshipAgent()
 		if err != nil {
@@ -69,8 +69,10 @@ func TestFlagshipAgentThisBuildCannotRunLoadsAndSaysWhy(t *testing.T) {
 			t.Errorf("%s: no reason it can't run: %q", name, why)
 		}
 	}
-	if why := FlagshipAgentUnavailable(FlagshipAgentNative); why != "" {
-		t.Errorf("gaiacpp was reported as unavailable: %q", why)
+	for _, offered := range []string{FlagshipAgentNative, "gaiacode"} {
+		if why := FlagshipAgentUnavailable(offered); why != "" {
+			t.Errorf("%s was reported as unavailable: %q", offered, why)
+		}
 	}
 }
 

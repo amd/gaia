@@ -50,7 +50,7 @@ HARNESSES: Tuple[Harness, ...] = (
     Harness(
         "gaiacpp", native=True, label="Fast and light", status="beta", runnable=True
     ),
-    Harness("gaiacode", native=True, label="Coding", status="beta", runnable=False),
+    Harness("gaiacode", native=True, label="Coding", status="beta", runnable=True),
 )
 
 
@@ -79,6 +79,26 @@ def unavailable_reason(name: str) -> str:
         f"The GAIA agent is set to run {name}, which isn't available in this "
         "version of GAIA yet. Choose another agent program in Settings."
     )
+
+
+#: Harnesses with no proven model: they run only on one the user chose.
+NO_DEFAULT_MODEL = frozenset({"gaiacode"})
+
+
+def chosen_model() -> Optional[str]:
+    """The model the user chose for chat: ``GAIA_MODEL_ID``, else ``last_model``.
+
+    Never ``default_model``, which setup fills in from the hardware on its own.
+    """
+    from gaia.config import GaiaConfig
+
+    env = os.environ.get("GAIA_MODEL_ID", "").strip()
+    if env:
+        return env
+    from gaia.llm.hybrid import start_model
+
+    # hybrid starts on its cheap model, as the TUI's ChosenChatModel does.
+    return start_model((GaiaConfig.load().last_model or "").strip() or None)
 
 
 def require_runnable(name: str) -> str:
