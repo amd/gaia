@@ -44,6 +44,19 @@ describe('Composer with an Arabic-named file', () => {
 
         expect(await screen.findByText(name)).toHaveAttribute('dir', 'ltr');
     });
+
+    it('links the Arabic name to its encoded file', async () => {
+        const name = 'ملاحظات الاجتماع.txt';
+        mockedApi.uploadFile.mockResolvedValue({ filename: name, original_name: name, url: `/api/files/uploads/${encodeURIComponent(name)}`, size: 5, content_type: 'text/plain', is_image: false });
+        const { result } = renderHook(() => useAttachments());
+
+        act(() => result.current.addFiles([new File(['x'], name, { type: 'text/plain' })]));
+        await waitFor(() => expect(result.current.hasUploaded).toBe(true));
+
+        expect(result.current.compose('go')).toBe(
+            `go\n\n[${name}](/api/files/uploads/${encodeURIComponent(name)})`,
+        );
+    });
 });
 
 describe('Composer with a recording', () => {
@@ -138,6 +151,16 @@ describe('Composer with a recording', () => {
 });
 
 describe('Composer', () => {
+    it('follows the page direction while empty, so an Arabic placeholder starts at the right, and the text once typed', () => {
+        render(<Harness />);
+        const box = screen.getByRole('textbox', { name: 'Message' });
+        expect(box).not.toHaveAttribute('dir');
+        fireEvent.change(box, { target: { value: 'hello' } });
+        expect(box).toHaveAttribute('dir', 'auto');
+        fireEvent.change(box, { target: { value: '' } });
+        expect(box).not.toHaveAttribute('dir');
+    });
+
     it('sends on Enter', () => {
         const onSubmit = vi.fn();
         render(<Harness initial="hello" onSubmit={onSubmit} />);

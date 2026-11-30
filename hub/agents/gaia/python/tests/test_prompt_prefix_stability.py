@@ -16,16 +16,16 @@ background memory extraction storing a fact between turns.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import time
 
 import numpy as np
 import pytest
-from gaia_agent import stdio
-from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
-from gaia_agent.chat_agent import ChatAgent
+from gaiapy import stdio
+from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+from gaiapy.chat_agent import ChatAgent
+from registry_isolation import isolated_registry
 
 from gaia.agents.base import project_map
 from gaia.agents.base.history import (
@@ -39,8 +39,8 @@ from gaia.agents.base.history import (
 from gaia.agents.base.memory import MemoryMixin
 from gaia.agents.base.skill_synthesis import DistilledProcedure, load_synthesis_config
 from gaia.agents.base.tool_loader import THIN_DESCRIPTION_CHARS, thin_tool_schema
-from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.base.turn_metrics import count_tokens
+from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.config import GaiaConfig, GaiaConfigError
 from gaia.llm.lemonade_client import FULL_TOOLS_SLOT
 from gaia.skills.manager import SkillManager
@@ -59,17 +59,6 @@ def _fake_embedding(text: str) -> np.ndarray:
         vec[int(hashlib.md5(word.encode()).hexdigest(), 16) % _DIM] += 1.0
     norm = np.linalg.norm(vec)
     return vec / norm if norm else vec
-
-
-@contextlib.contextmanager
-def _isolated_registry():
-    saved = dict(_TOOL_REGISTRY)
-    _TOOL_REGISTRY.clear()
-    try:
-        yield
-    finally:
-        _TOOL_REGISTRY.clear()
-        _TOOL_REGISTRY.update(saved)
 
 
 def _dump_json(value) -> str:
@@ -109,7 +98,7 @@ def flagship_config_off(monkeypatch, tmp_path):
     monkeypatch.setattr(MemoryMixin, "_embed_text", lambda self, t: _fake_embedding(t))
     monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
     GaiaConfig.save_key("dynamic_tools", False)
-    with _isolated_registry():
+    with isolated_registry():
         agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
         try:
             yield agent
@@ -304,6 +293,50 @@ def test_the_fixed_prefix_stays_inside_its_budget(flagship, on_core):
     assert prefix < MAX_FIXED_PREFIX_TOKENS, f"fixed prefix is {prefix} tokens"
 
 
+@pytest.fixture
+def flagship_beside_the_pane(monkeypatch, request):
+    """The flagship in a chat open in GAIA desktop's browser pane: the BROWSER
+    PANE prompt line, the browser-pane skill's catalog line and all eight
+    live-browser tools are in the prefix, Playwright or not."""
+    monkeypatch.setattr(
+        BrowserUseToolsMixin, "_pane_at_startup", lambda self: (True, True)
+    )
+    return request.getfixturevalue("flagship")
+
+
+@pytest.mark.parametrize("on_core", [True, False], ids=["core", "full"])
+def test_the_fixed_prefix_stays_inside_its_budget_beside_the_pane(
+    flagship_beside_the_pane, on_core
+):
+    agent, _model, _doc = flagship_beside_the_pane
+    assert agent._browser_pane_attached
+    assert "**BROWSER PANE:**" in agent.system_prompt
+    assert "- browser-pane: " in agent.system_prompt
+    assert {
+        "browser_open",
+        "browser_snapshot",
+        "browser_click",
+        "browser_type",
+        "browser_login",
+        "browser_back",
+        "browser_find",
+        "browser_sessions",
+    } <= set(agent._tools_registry)
+    if on_core:
+        agent._refresh_active_tool_filter("hello")
+    prefix = count_tokens(agent.system_prompt)
+    prefix += count_tokens(json.dumps(agent._openai_tools))
+    assert prefix < MAX_FIXED_PREFIX_TOKENS, f"fixed prefix is {prefix} tokens"
+
+
+def test_a_chat_with_no_pane_neither_lists_nor_loads_the_pane_skill(flagship):
+    agent, _model, _doc = flagship
+    assert not agent._browser_pane_attached
+    assert "browser-pane" not in agent.system_prompt
+    with pytest.raises(Exception, match="browser-pane"):
+        agent.load_skill("browser-pane")
+
+
 def test_a_session_that_needs_nothing_more_keeps_one_list(flagship):
     agent, model, _doc = flagship
     _turn(agent, model, "hello", ["Hi."])
@@ -486,7 +519,7 @@ def test_the_environment_wins_over_the_config_file(monkeypatch, tmp_path):
     GaiaConfig.save_key("dynamic_tools", False)
     assert GaiaAgentConfig().dynamic_tools is False
     monkeypatch.setenv("GAIA_DYNAMIC_TOOLS", "1")
-    with _isolated_registry():
+    with isolated_registry():
         agent = ChatAgent.__new__(ChatAgent)
         agent.config = GaiaAgentConfig()
         assert agent._resolve_dynamic_tools_enabled() is True

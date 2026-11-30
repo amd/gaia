@@ -196,6 +196,7 @@ _USER_DATA_NAMES = (
     "seeder",
     "catalog-cache.json",
     "backend.pid",
+    "backend-pids",
 )
 
 
@@ -227,6 +228,8 @@ def _purge_paths(home: Optional[Path] = None) -> List[Path]:
         gaia / "core",
         gaia / "app-core",
         gaia / "traces",
+        # Data the removed email agent left behind; nothing reads it any more.
+        gaia / "email",
     ]
 
 
@@ -309,7 +312,7 @@ def _credential_deleters() -> List[tuple]:
     # pylint: disable=import-outside-toplevel
     # Registers the providers.
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
-    from gaia.connectors import store
+    from gaia.connectors import accounts, store
     from gaia.connectors.registry import REGISTRY
     from gaia.llm import cloud_keys
     from gaia.llm.lemonade_choice import API_KEY_SECRET_NAME
@@ -321,7 +324,10 @@ def _credential_deleters() -> List[tuple]:
             continue
         provider = spec.id
         deleters.append(
-            (f"{provider} sign-in", lambda p=provider: store.delete_connection(p))
+            (
+                f"{provider} sign-ins",
+                lambda p=provider: accounts.remove_all_accounts(p),
+            )
         )
         deleters.append(
             (
@@ -1053,7 +1059,7 @@ def _should_skip_prompt(yes: bool) -> bool:
 
     NOTE: This applies to Tier 2 (``--venv``) only. ``--purge`` adds an
     extra guardrail in :func:`run` that refuses to proceed on non-TTY stdin
-    without an explicit ``--yes`` — see ``_refuse_silent_purge``.
+    without an explicit ``--yes`` (the inline guard before ``build_plan``).
     """
     if yes:
         return True

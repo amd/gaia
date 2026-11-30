@@ -32,11 +32,10 @@ class DiscordCredentialsError(RuntimeError):
 
 
 def _keyring():
-    """Import keyring through the connectors guard for an actionable error."""
-    from gaia.connectors._keyring import keyring, normalize_keyring_backend_env
+    """The checked keyring access, imported through the connectors guard."""
+    from gaia.connectors import keyring_access
 
-    normalize_keyring_backend_env()
-    return keyring
+    return keyring_access
 
 
 #: Said when this PC has nowhere secure to keep the token.
@@ -49,8 +48,15 @@ NO_STORE_HINT = (
 )
 
 
+def _vault_keyring_override():
+    from gaia.connectors import keyring_access
+
+    kr = _keyring()
+    return None if kr is keyring_access else kr
+
+
 def save(bot_token: str) -> None:
-    """Store the bot token in the OS keyring.
+    """Store the bot token in the encrypted credential vault.
 
     Nothing to store when the environment already supplies this very token:
     that is the way to run where there is no keyring.
@@ -61,11 +67,15 @@ def save(bot_token: str) -> None:
     if os.environ.get(BOT_TOKEN_ENV_VAR) == bot_token:
         log.info("The Discord bot token comes from %s; not stored", BOT_TOKEN_ENV_VAR)
         return
+    from gaia.connectors import vault
+
     try:
-        _keyring().set_password(SERVICE_NAME, BOT_TOKEN_KEY, bot_token)
+        vault.put(BOT_TOKEN_KEY, bot_token, keyring_mod=_vault_keyring_override())
     except Exception as e:  # noqa: BLE001 - re-raised with the remedy below
         raise DiscordCredentialsError(NO_STORE_HINT.format(detail=_short(e))) from e
-    log.info("Stored the Discord bot token in the OS keyring under %s", SERVICE_NAME)
+    log.info(
+        "Stored the Discord bot token in the encrypted vault under %s", SERVICE_NAME
+    )
 
 
 def _short(error: Exception) -> str:
@@ -74,16 +84,24 @@ def _short(error: Exception) -> str:
 
 
 def clear() -> None:
-    """Remove the stored token. A missing entry is not an error."""
-    keyring = _keyring()
+    """Remove the stored token. A missing entry is not an error.
+
+    Raises:
+        DiscordCredentialsError: the keyring could not be reached, with why.
+    """
+    from gaia.connectors import vault
+    from gaia.connectors.errors import ConnectorsError
+
     try:
-        keyring.delete_password(SERVICE_NAME, BOT_TOKEN_KEY)
-    except keyring.errors.PasswordDeleteError:
-        log.debug("No stored Discord bot token to remove")
+        vault.delete(BOT_TOKEN_KEY, keyring_mod=_vault_keyring_override())
+    except ConnectorsError as e:
+        raise DiscordCredentialsError(
+            f"Could not remove the Discord bot token from the OS keyring: {e}"
+        ) from e
 
 
 def load() -> str:
-    """Return the bot token, environment first, then the keyring.
+    """Return the bot token, environment first, then the credential vault.
 
     Raises:
         DiscordCredentialsError: when no token is stored or the keyring fails.
@@ -91,8 +109,13 @@ def load() -> str:
     token = os.environ.get(BOT_TOKEN_ENV_VAR)
     if token:
         return token
+    from gaia.connectors import vault
+    from gaia.connectors.errors import ConnectorsError
+
     try:
-        token = _keyring().get_password(SERVICE_NAME, BOT_TOKEN_KEY)
+        token = vault.get(BOT_TOKEN_KEY, keyring_mod=_vault_keyring_override())
+    except ConnectorsError as e:
+        raise DiscordCredentialsError(str(e)) from e
     except Exception as e:  # noqa: BLE001 - re-raised with the remedy below
         raise DiscordCredentialsError(
             f"Could not read the Discord bot token from the OS keyring: {e}. "
@@ -124,7 +147,7 @@ def connector_token() -> Optional[str]:
     connector could not have saved one either, so the answer is "none".
     """
     try:
-        return _keyring().get_password(SERVICE_NAME, CONNECTOR_TOKEN_KEY)
+        return _keyring().read(SERVICE_NAME, CONNECTOR_TOKEN_KEY)
     except Exception as e:  # noqa: BLE001 - no keyring means no saved connector token
         log.info("No keyring to look up the Discord connector's token in: %s", e)
         return None

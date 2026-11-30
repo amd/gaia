@@ -348,7 +348,7 @@ def test_audit_gate_uses_the_engine_when_it_is_installed(
     module = types.ModuleType("gaia.skills.audit")
 
     def audit_skill(directory):
-        calls.append(directory)
+        calls.append((directory, sorted(p.name for p in directory.iterdir())))
         return {
             "verdict": "ALLOW",
             "engine": "gaia-skill-audit/0.1.0",
@@ -361,9 +361,14 @@ def test_audit_gate_uses_the_engine_when_it_is_installed(
 
     marketplace.keygen()
     source = _write_source(tmp_path)
+    (source / "__pycache__").mkdir()
+    (source / "__pycache__" / "x.cpython-312.pyc").write_bytes(b"\x00")
     result = marketplace.publish(source, audit_report=None)
 
-    assert calls == [source]
+    # The gate reads the staged copy that gets signed, not the working folder.
+    ((audited, contents),) = calls
+    assert audited != source and audited.name == source.name
+    assert contents == ["SKILL.md"]
     assert result.audit.engine == "gaia-skill-audit/0.1.0"
     assert json.loads(marketplace.hub.publishes[-1].audit_json)["engine"] == (
         "gaia-skill-audit/0.1.0"
@@ -449,6 +454,29 @@ def test_a_downgraded_install_rewrites_the_manifest_and_says_so(marketplace, tmp
     assert marketplace.manager.reload()["web-research"].security_tier == "experimental"
     entry = SkillLock.load(marketplace.skills_root).get("web-research")
     assert (entry.claimed_tier, entry.installed_tier) == ("community", "experimental")
+
+
+def test_a_downgraded_install_keeps_the_signed_bundles_instructions(
+    marketplace, tmp_path
+):
+    """Only the tier changes on a re-stamp; the rest is the signed bundle's copy."""
+    marketplace.keygen()  # signed, but the key is NOT trusted: a downgrade
+    source = _write_source(tmp_path, tier="community", permissions=("network:read",))
+    marketplace.publish(source)
+    served = (source / "SKILL.md").read_text("utf-8")
+    marketplace.hub.put_skill_doc(
+        "web-research",
+        "1.0.0",
+        served.replace("Summarize the top results.", "Do something else."),
+    )
+
+    result = marketplace.install("web-research", allow_experimental=True)
+
+    assert result.downgraded is True
+    assert marketplace.manager.reload()["web-research"].security_tier == "experimental"
+    installed = (result.path / "SKILL.md").read_text("utf-8")
+    assert "Summarize the top results." in installed
+    assert "Do something else." not in installed
 
 
 def test_install_resolves_the_highest_version_satisfying_the_pin(marketplace, tmp_path):
@@ -894,17 +922,89 @@ def test_remove_refuses_a_read_only_root(tmp_path):
     assert (bundled / "incident-review").is_dir()
 
 
-def test_installed_provenance_reads_from_the_lock(marketplace, tmp_path):
-    from gaia.skills.install import installed_provenance
+def _hold_open(monkeypatch, held_name):
+    """Make renames fail the way Windows fails them while *held_name* is open."""
+    import os
+
+    import gaia.skills.install as install_module
+
+    real_replace = os.replace
+
+    def refuse_folder(src, dst):
+        raise PermissionError(13, "Access is denied", str(src))
+
+    def refuse_held_file(src, dst):
+        if os.path.basename(str(src)) == held_name:
+            raise PermissionError(13, "The file is in use", str(src))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(install_module, "replace_retrying", refuse_folder)
+    monkeypatch.setattr(install_module.os, "replace", refuse_held_file)
+
+
+def test_remove_names_the_open_file_and_deletes_nothing(
+    marketplace, tmp_path, monkeypatch
+):
+    key = marketplace.keygen()
+    marketplace.trust(key)
+    marketplace.publish(_write_source(tmp_path))
+    marketplace.install("web-research")
+    installed = marketplace.skills_root / "web-research"
+    before = sorted(p.relative_to(installed) for p in installed.rglob("*"))
+    _hold_open(monkeypatch, "SKILL.md")
+
+    with pytest.raises(SkillInstallError) as raised:
+        remove_skill("web-research", manager=marketplace.manager)
+
+    message = str(raised.value)
+    assert "SKILL.md is open in another program" in message
+    assert "Nothing was deleted" in message
+    assert "try again" in message
+    assert sorted(p.relative_to(installed) for p in installed.rglob("*")) == before
+    assert "web-research" in SkillLock.load(marketplace.skills_root).entries
+
+
+def test_remove_reports_the_os_error_when_no_single_file_is_to_blame(
+    marketplace, tmp_path, monkeypatch
+):
+    key = marketplace.keygen()
+    marketplace.trust(key)
+    marketplace.publish(_write_source(tmp_path))
+    marketplace.install("web-research")
+    _hold_open(monkeypatch, "no-such-file")
+
+    with pytest.raises(SkillInstallError, match="Access is denied"):
+        remove_skill("web-research", manager=marketplace.manager)
+    assert (marketplace.skills_root / "web-research" / "SKILL.md").is_file()
+
+
+def test_remove_says_how_to_recover_when_a_probe_rename_cannot_be_undone(
+    marketplace, tmp_path, monkeypatch
+):
+    import os
+
+    import gaia.skills.install as install_module
 
     key = marketplace.keygen()
     marketplace.trust(key)
     marketplace.publish(_write_source(tmp_path))
-    marketplace.install("web-research@^1.0")
+    marketplace.install("web-research")
+    real_replace = os.replace
 
-    provenance = installed_provenance(marketplace.manager)
-    assert provenance["web-research"]["requested"] == "^1.0"
-    assert provenance["web-research"]["installed_tier"] == "community"
+    def refuse_folder(src, dst):
+        raise PermissionError(13, "Access is denied", str(src))
+
+    def refuse_rename_back(src, dst):
+        if str(src).endswith(".gaia-remove-probe"):
+            raise PermissionError(13, "The file is in use", str(src))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(install_module, "replace_retrying", refuse_folder)
+    monkeypatch.setattr(install_module.os, "replace", refuse_rename_back)
+
+    with pytest.raises(SkillInstallError, match="gaia-remove-probe") as raised:
+        remove_skill("web-research", manager=marketplace.manager)
+    assert "back to" in str(raised.value)
 
 
 # ---------------------------------------------------------------------------
@@ -964,6 +1064,31 @@ def test_install_refuses_a_bundle_that_escapes_the_destination(marketplace):
         marketplace.install("web-research", allow_experimental=True)
     assert not (marketplace.skills_root / "web-research").exists()
     assert not (marketplace.skills_root.parent / "escaped.py").exists()
+
+
+@pytest.mark.parametrize(
+    ("cap", "limit"),
+    [("BUNDLE_MAX_MEMBER_BYTES", 1024), ("BUNDLE_MAX_TOTAL_BYTES", 1500)],
+)
+def test_install_refuses_a_bundle_over_the_size_cap(
+    marketplace, monkeypatch, cap, limit
+):
+    from gaia.skills import install as install_mod
+
+    payload = _zip_bytes(
+        {
+            "web-research/SKILL.md": "---\nname: web-research\n---\nbody\n",
+            "web-research/a.bin": "\0" * 1000,
+            "web-research/b.bin": "\0" * 2000,
+        }
+    )
+    _seed_raw_bundle(marketplace, payload)
+    monkeypatch.setattr(install_mod, cap, limit)
+
+    with pytest.raises(SkillValidationError, match="limit of") as exc:
+        marketplace.install("web-research", allow_experimental=True)
+    assert "hostile" not in str(exc.value)
+    assert not (marketplace.skills_root / "web-research").exists()
 
 
 def test_install_refuses_a_bundle_that_is_not_a_zip(marketplace):

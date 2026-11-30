@@ -78,7 +78,8 @@ TEST(AgentTest, Construction) {
     EXPECT_TRUE(agent.tools().hasTool("echo"));
     EXPECT_TRUE(agent.tools().hasTool("add"));
     EXPECT_TRUE(agent.tools().hasTool("fail"));
-    EXPECT_EQ(agent.tools().size(), 3u);
+    EXPECT_TRUE(agent.tools().hasTool("read_tool_output"));
+    EXPECT_EQ(agent.tools().size(), 4u);
 }
 
 TEST(AgentTest, SystemPromptComposition) {
@@ -262,6 +263,16 @@ TEST(AgentTest, SetTemperatureUpdatesConfig) {
 
     agent.setTemperature(0.1);
     EXPECT_DOUBLE_EQ(agent.config().temperature, 0.1);
+}
+
+TEST(AgentTest, SetTemperatureTurnsOffCardSampling) {
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    cfg.cardSampling = true;
+    MockAgent agent(cfg);
+
+    agent.setTemperature(0.7);
+    EXPECT_FALSE(agent.config().cardSampling);
 }
 
 TEST(AgentTest, SetDebugUpdatesConfig) {

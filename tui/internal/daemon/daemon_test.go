@@ -360,7 +360,7 @@ func TestEnsureAgentRejectsMinorBelowAgentsFloor(t *testing.T) {
 		t.Fatalf("Attach on v1.0 should pass the MAJOR gate: %v", err)
 	}
 	// … but every agents route would 404, so EnsureAgent must refuse.
-	_, err := testClient(t, nil).EnsureAgent(context.Background(), "email")
+	_, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia")
 	var ve *VersionError
 	if !asError(err, &ve) {
 		t.Fatalf("expected *VersionError, got %#v (%v)", err, err)
@@ -368,7 +368,7 @@ func TestEnsureAgentRejectsMinorBelowAgentsFloor(t *testing.T) {
 	if !strings.Contains(err.Error(), "v1.1") {
 		t.Errorf("error must name the required floor: %v", err)
 	}
-	if f.sawPath("POST " + APIPrefix + "/agents/email/ensure") {
+	if f.sawPath("POST " + APIPrefix + "/agents/gaia/ensure") {
 		t.Error("the ensure call must not be attempted below the agents floor")
 	}
 }
@@ -487,9 +487,9 @@ func TestDoFailsWhenTokenDidNotRotate(t *testing.T) {
 func TestEnsureAgentNeverReturnsTheSidecarToken(t *testing.T) {
 	f := newFakeDaemon(t)
 	f.writeInstance(nil)
-	t.Setenv("GAIA_EMAIL_AGENT_MODE", "")
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "")
 
-	inst, err := testClient(t, nil).EnsureAgent(context.Background(), "email")
+	inst, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia")
 	if err != nil {
 		t.Fatalf("EnsureAgent: %v", err)
 	}
@@ -499,7 +499,7 @@ func TestEnsureAgentNeverReturnsTheSidecarToken(t *testing.T) {
 	if strings.Contains(inst.String(), sidecarSecret) {
 		t.Error("the sidecar bearer leaked into the instance")
 	}
-	if !f.sawPath("POST " + APIPrefix + "/agents/email/ensure") {
+	if !f.sawPath("POST " + APIPrefix + "/agents/gaia/ensure") {
 		t.Error("ensure was never called")
 	}
 	var body map[string]string
@@ -520,9 +520,9 @@ func TestEnsureAgentNeverReturnsTheSidecarToken(t *testing.T) {
 func TestEnsureAgentOmitsModeWithoutAPreference(t *testing.T) {
 	f := newFakeDaemon(t)
 	f.writeInstance(nil)
-	t.Setenv("GAIA_EMAIL_AGENT_MODE", "")
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "")
 
-	if _, err := testClient(t, nil).EnsureAgent(context.Background(), "email"); err != nil {
+	if _, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia"); err != nil {
 		t.Fatalf("EnsureAgent: %v", err)
 	}
 
@@ -536,9 +536,9 @@ func TestEnsureAgentOmitsModeWithoutAPreference(t *testing.T) {
 func TestEnsureAgentSendsAnExplicitUserMode(t *testing.T) {
 	f := newFakeDaemon(t)
 	f.writeInstance(nil)
-	t.Setenv("GAIA_EMAIL_AGENT_MODE", "user")
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "user")
 
-	if _, err := testClient(t, nil).EnsureAgent(context.Background(), "email"); err != nil {
+	if _, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia"); err != nil {
 		t.Fatalf("EnsureAgent: %v", err)
 	}
 
@@ -555,12 +555,12 @@ func TestEnsureAgentSendsAnExplicitUserMode(t *testing.T) {
 }
 
 func TestCallerModeReportsWhetherThePreferenceIsExplicit(t *testing.T) {
-	t.Setenv("GAIA_EMAIL_AGENT_MODE", "")
-	if mode, explicit := CallerMode("email"); explicit {
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "")
+	if mode, explicit := CallerMode("gaia"); explicit {
 		t.Fatalf("an unset variable is no preference, got %q explicit=%v", mode, explicit)
 	}
-	t.Setenv("GAIA_EMAIL_AGENT_MODE", "dev")
-	if mode, explicit := CallerMode("email"); !explicit || mode != "dev" {
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
+	if mode, explicit := CallerMode("gaia"); !explicit || mode != "dev" {
 		t.Fatalf("CallerMode = %q, %v; want dev, true", mode, explicit)
 	}
 	// An agent with no mode variable at all can never express a preference.
@@ -570,11 +570,11 @@ func TestCallerModeReportsWhetherThePreferenceIsExplicit(t *testing.T) {
 }
 
 func TestEnsureAgentSendsCallerDevCheckout(t *testing.T) {
-	t.Setenv("GAIA_EMAIL_AGENT_MODE", "dev")
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
 	f := newFakeDaemon(t)
 	f.writeInstance(nil)
 
-	if _, err := testClient(t, nil).EnsureAgent(context.Background(), "email"); err != nil {
+	if _, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia"); err != nil {
 		t.Fatalf("EnsureAgent: %v", err)
 	}
 
@@ -591,10 +591,82 @@ func TestEnsureAgentSendsCallerDevCheckout(t *testing.T) {
 	}
 	want := filepath.Join(
 		filepath.Clean(filepath.FromSlash(strings.TrimSpace(string(root)))),
-		"hub", "agents", "email", "python",
+		"hub", "agents", "gaia", "python",
 	)
 	if body["dev_src_dir"] != want {
 		t.Fatalf("ensure request dev_src_dir = %q, want %q", body["dev_src_dir"], want)
+	}
+}
+
+// chooseHarness stands in for the saved flagship_agent and runs the test from
+// a folder outside any git checkout.
+func chooseHarness(t *testing.T, harness string) {
+	t.Helper()
+	prev := SavedFlagshipHarness
+	SavedFlagshipHarness = func() (string, error) { return harness, nil }
+	t.Cleanup(func() { SavedFlagshipHarness = prev })
+	outside := t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(outside))
+	t.Chdir(outside)
+}
+
+func TestEnsureAgentDevModeNeedsNoCheckoutForGaiacpp(t *testing.T) {
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
+	f := newFakeDaemon(t)
+	f.writeInstance(nil)
+	chooseHarness(t, "gaiacpp")
+
+	if _, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia"); err != nil {
+		t.Fatalf("EnsureAgent: %v", err)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(f.lastEnsureBody(), &body); err != nil {
+		t.Fatalf("decode ensure request body: %v", err)
+	}
+	if body["mode"] != "dev" {
+		t.Fatalf("ensure request mode = %q, want dev", body["mode"])
+	}
+	if _, ok := body["dev_src_dir"]; ok {
+		t.Fatal("a gaiacpp ensure request must not carry dev_src_dir")
+	}
+}
+
+func TestEnsureAgentDevModeStillNeedsACheckoutForThePythonAgent(t *testing.T) {
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
+	f := newFakeDaemon(t)
+	f.writeInstance(nil)
+	chooseHarness(t, "gaiapy")
+
+	_, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia")
+	if err == nil || !strings.Contains(err.Error(), "git checkout root") {
+		t.Fatalf("EnsureAgent outside a checkout = %v, want the checkout-root error", err)
+	}
+}
+
+func TestEnsureAgentSurfacesAnUnreadableHarnessChoice(t *testing.T) {
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
+	f := newFakeDaemon(t)
+	f.writeInstance(nil)
+	prev := SavedFlagshipHarness
+	SavedFlagshipHarness = func() (string, error) { return "", fmt.Errorf("config.json is malformed") }
+	t.Cleanup(func() { SavedFlagshipHarness = prev })
+
+	_, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia")
+	if err == nil || !strings.Contains(err.Error(), "config.json is malformed") {
+		t.Fatalf("EnsureAgent = %v, want the config error", err)
+	}
+}
+
+func TestEnsureAgentUserModeNeverReadsTheHarnessChoice(t *testing.T) {
+	t.Setenv("GAIA_GAIA_AGENT_MODE", "user")
+	f := newFakeDaemon(t)
+	f.writeInstance(nil)
+	prev := SavedFlagshipHarness
+	SavedFlagshipHarness = func() (string, error) { return "", fmt.Errorf("config.json is malformed") }
+	t.Cleanup(func() { SavedFlagshipHarness = prev })
+
+	if _, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia"); err != nil {
+		t.Fatalf("EnsureAgent in user mode = %v, want no error: only dev mode reads the choice", err)
 	}
 }
 
@@ -603,14 +675,14 @@ func TestEnsureAgentSurfacesDaemonRefusal(t *testing.T) {
 	f.writeInstance(nil)
 	f.mu.Lock()
 	f.ensureStatus = http.StatusServiceUnavailable
-	f.ensureDetail = "agent 'email' is not installed; run `gaia hub install email`"
+	f.ensureDetail = "agent 'gaia' is not installed; run `gaia hub install gaia`"
 	f.mu.Unlock()
 
-	_, err := testClient(t, nil).EnsureAgent(context.Background(), "email")
+	_, err := testClient(t, nil).EnsureAgent(context.Background(), "gaia")
 	if err == nil {
 		t.Fatal("expected an error when the daemon refuses to ensure")
 	}
-	if !strings.Contains(err.Error(), "gaia hub install email") {
+	if !strings.Contains(err.Error(), "gaia hub install gaia") {
 		t.Errorf("the daemon's actionable detail must be surfaced verbatim: %v", err)
 	}
 }
@@ -1008,7 +1080,7 @@ func TestRelayed401BlamesTheSidecarNotTheDaemon(t *testing.T) {
 	f.mu.Unlock()
 
 	_, _, err = c.Do(context.Background(), inst, Request{
-		Method: http.MethodPost, Path: "/v1/email/query",
+		Method: http.MethodPost, Path: "/v1/gaia/query",
 	})
 	if err == nil {
 		t.Fatal("expected an error")

@@ -41,6 +41,10 @@ class Context:
     indexed_documents: int
     mail_connected: bool
     folder_name: str
+    #: The chat works in GAIA's own documents folder, not a project of the user's.
+    gaia_folder: bool = False
+    #: The active flagship agent can search the web (gaiacpp cannot yet).
+    web_search: bool = True
 
 
 def _documents(ctx: Context) -> Optional[Card]:
@@ -66,7 +70,9 @@ def _inbox(ctx: Context) -> Optional[Card]:
     )
 
 
-def _research(_ctx: Context) -> Card:
+def _research(ctx: Context) -> Optional[Card]:
+    if not ctx.web_search:
+        return None
     return Card(
         "research-report",
         "Research a topic",
@@ -76,7 +82,9 @@ def _research(_ctx: Context) -> Card:
     )
 
 
-def _code(ctx: Context) -> Card:
+def _code(ctx: Context) -> Optional[Card]:
+    if ctx.gaia_folder:
+        return None
     return Card(
         "coding",
         "Work on code",
@@ -152,10 +160,10 @@ def working_folder(choosable: bool) -> Dict[str, Any]:
 
 
 def _mail_connected() -> bool:
+    from gaia.connectors.accounts import list_accounts
     from gaia.connectors.credential_wait import CredentialStoreWaiting, read_within
     from gaia.connectors.errors import ConnectorsError
     from gaia.connectors.registry import REGISTRY
-    from gaia.connectors.store import peek_connection
 
     try:
         for connector_id in MAIL_CONNECTORS:
@@ -163,10 +171,10 @@ def _mail_connected() -> bool:
             ref = spec.oauth_provider_ref or spec.id
             found = read_within(
                 f"connection:{ref}",
-                lambda ref=ref: peek_connection(ref),
+                lambda ref=ref: list_accounts(ref),
                 f"your {spec.display_name} connection",
             )
-            if found is not None:
+            if any(a.status == "ok" for a in found):
                 return True
     except (ConnectorsError, CredentialStoreWaiting) as e:
         # The inbox card is a hint; an unreadable keyring must not blank the screen.
@@ -177,6 +185,7 @@ def _mail_connected() -> bool:
 def start_screen(db, skills: List[Dict[str, Any]], choosable: bool) -> Dict[str, Any]:
     """The cards and working folder for a new chat; *skills* is ``/api/skills``."""
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.daemon.sidecars import fetch
 
     folder = working_folder(choosable)
     ctx = Context(
@@ -186,5 +195,7 @@ def start_screen(db, skills: List[Dict[str, Any]], choosable: bool) -> Dict[str,
         ),
         mail_connected=_mail_connected(),
         folder_name=folder["name"],
+        gaia_folder=folder["gaia_folder"],
+        web_search=fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP,
     )
     return {"cards": pick_cards(ctx), "working_folder": folder}
