@@ -19,7 +19,7 @@ constexpr std::size_t kMaxOutputBytes = 32u * 1024u;
 
 /// Run `git <command>` via ProcessRunner, capturing stdout+stderr. `failure`
 /// receives why git did not succeed, or "" when it exited 0.
-std::string runGit(const std::string& command, std::string& failure) {
+std::string runGit(const std::string& command, std::string& failure, std::size_t maxOutputBytes = kMaxOutputBytes) {
 #ifdef _WIN32
     // By full path: cmd.exe would run a git.bat or git.exe in the repository before the real one.
     const std::string gitPath = gaia::findProgramOnPath("git");
@@ -36,11 +36,22 @@ std::string runGit(const std::string& command, std::string& failure) {
 #endif
     // These tools run without asking, and a repo's own config can name a program for git to start:
     // a file-system monitor, an external diff, a textconv filter.
-    std::string guarded = git + " -c core.fsmonitor=false " + command + close;
+    // Nor may a folder that only looks like a git directory (HEAD, config, objects) supply that config.
+    // A signature check starts the program the config names for it. A rename is looked for however
+    // many files a commit touches: a renamed key file is known by its old name. A diff leaves the
+    // index as it found it: writing it would run the index-change hook.
+    static const std::string kGuards =
+        " -c core.fsmonitor=false -c safe.bareRepository=explicit -c log.showSignature=false"
+        " -c diff.renameLimit=0 -c diff.autoRefreshIndex=false ";
+    std::string guarded = git + kGuards + command + close;
     for (const char* sub : {"diff", "show", "log"}) {
         const size_t n = std::strlen(sub);
         if (command.compare(0, n, sub) == 0 && (command.size() == n || command[n] == ' ')) {
-            guarded = git + " -c core.fsmonitor=false " + sub + " --no-ext-diff --no-textconv" +
+            // One fixed layout whatever the config says: a key file's part of a patch is found by its
+            // header, and no setting may start a program (a submodule's own diff, a signature check).
+            static const std::string kLayout = " --no-ext-diff --no-textconv --no-color --no-relative"
+                                               " --submodule=short --src-prefix=a/ --dst-prefix=b/ -M";
+            guarded = git + kGuards + sub + kLayout + (std::strcmp(sub, "diff") == 0 ? "" : " --pretty=medium") +
                       command.substr(n) + close;
         }
     }
@@ -48,8 +59,10 @@ std::string runGit(const std::string& command, std::string& failure) {
         guarded,
         /*timeoutMs=*/30000,
         /*cwd=*/"",
-        /*env=*/{},
-        /*maxOutputBytes=*/kMaxOutputBytes
+        // Reading never fetches (a clone made without its file contents would start the transport
+        // its config names) and never rewrites the index, which would run the index-change hook.
+        /*env=*/{{"GIT_NO_LAZY_FETCH", "1"}, {"GIT_OPTIONAL_LOCKS", "0"}},
+        /*maxOutputBytes=*/maxOutputBytes
     );
     // Merge stderr into stdout for backwards compatibility
     if (!result.stderr_output.empty()) {
@@ -76,6 +89,65 @@ std::string truncateOutput(const std::string& output) {
         return output;
     }
     return output.substr(0, kMaxOutputBytes) + "\n... [output truncated at 32KB]";
+}
+
+/// A patch with the part for each key or .env file replaced by one line: the change to such a
+/// file is its contents, which file_read refuses to show.
+std::string hideCredentialFileHunks(const std::string& patch) {
+    std::string out;
+    bool hidden = false;
+    std::istringstream lines(patch);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind("diff --git ", 0) == 0 || line.rfind("diff --cc ", 0) == 0 ||
+            line.rfind("diff --combined ", 0) == 0) {
+            // "diff --git a/dir/old b/dir/new": either name may be the key file, when it was renamed.
+            // A name may hold spaces, so every place the second name could start is tried; git puts
+            // a name it has to escape in quotes, which are no part of it.
+            std::string rest = line.substr(line.find(' ', 5) + 1);
+            rest.erase(std::remove_if(rest.begin(), rest.end(), [](char c) { return c == '"' || c == '\r'; }),
+                       rest.end());
+            std::string name;
+            const auto judge = [&name](const std::string& path) {
+                const std::string last = path.substr(path.find_last_of('/') + 1);
+                if (gaia::isCredentialFileName(last)) name = last;
+            };
+            judge(rest);  // "diff --cc name", and the second name of the pair when the first has no space
+            for (size_t at = rest.find(" b/"); at != std::string::npos; at = rest.find(" b/", at + 1)) {
+                judge(rest.substr(0, at));
+                judge(rest.substr(at + 3));
+            }
+            hidden = !name.empty();
+            out += line + "\n";
+            if (hidden) out += "[not shown: '" + name + "' holds credentials, keys or secrets]\n";
+            continue;
+        }
+        if (!hidden) out += line + "\n";
+    }
+    if (!patch.empty() && patch.back() != '\n' && !out.empty()) out.pop_back();
+    return out;
+}
+
+/// A ref that is safe to hand to git as one word. No ref holds a backslash, and a shell would
+/// take one out of the word, leaving git a different name from the one checked here.
+bool isSafeRef(const std::string& ref) {
+    return gaia::isSafeShellArg(ref) && ref[0] != '-' && ref.find('\\') == std::string::npos;
+}
+
+/// A path that is safe to hand to git as one word: as above, where a backslash is no separator.
+bool isSafePath(const std::string& path) {
+#ifdef _WIN32
+    return gaia::isSafeShellArg(path);
+#else
+    return gaia::isSafeShellArg(path) && path.find('\\') == std::string::npos;
+#endif
+}
+
+/// Whether `ref` leads to a commit: rev-list names that commit, and prints nothing for a file's
+/// stored contents or a folder's listing.
+bool namesCommit(const std::string& ref) {
+    std::string failure;
+    const std::string commit = runGit("rev-list -n 1 " + ref + " --", failure);
+    return failure.empty() && commit.find_first_not_of(" \r\n") != std::string::npos;
 }
 
 /// Count non-empty lines in a string.
@@ -187,8 +259,26 @@ json GitTools::doGitDiff(const json& args) {
     // Optional ref
     if (args.contains("ref") && args["ref"].is_string()) {
         std::string ref = args["ref"].get<std::string>();
-        if (!isSafeShellArg(ref)) {
+        // A leading dash would be read as an option, and one of them turns the external diff back on.
+        if (!isSafeRef(ref)) {
             return json{{"error", "Invalid ref argument: contains unsafe characters."}};
+        }
+        // rev:path names one file's contents, which a diff of two such names prints whole.
+        if (ref.find(':') != std::string::npos) {
+            return json{{"error", "ref must be a commit, branch or tag (or a range of them), not rev:path. "
+                                  "Pass the file as path instead."}};
+        }
+        // So does the id of a file's stored contents: each end of a range must lead to a commit.
+        for (size_t from = 0; from <= ref.size();) {
+            const size_t dots = ref.find("..", from);
+            const std::string end = ref.substr(from, dots == std::string::npos ? dots : dots - from);
+            if (!end.empty() && !namesCommit(end)) {
+                return json{{"error", "'" + end + "' does not name a commit. ref must be a commit, branch or tag, "
+                                      "or a range of them."}};
+            }
+            if (dots == std::string::npos) break;
+            from = ref.find_first_not_of('.', dots);
+            if (from == std::string::npos) break;
         }
         cmd += " " + ref;
     }
@@ -196,8 +286,14 @@ json GitTools::doGitDiff(const json& args) {
     // Optional path
     if (args.contains("path") && args["path"].is_string()) {
         std::string path = args["path"].get<std::string>();
-        if (!isSafeShellArg(path)) {
+        if (!isSafePath(path)) {
             return json{{"error", "Invalid path argument: contains unsafe characters."}};
+        }
+        // The diff of a key or .env file is its contents, which file_read refuses to show.
+        const std::string name = path.substr(path.find_last_of("/\\") + 1);
+        if (isCredentialFileName(name)) {
+            return json{{"error", "'" + name + "' holds credentials, keys or secrets, so the agent may not show it. "
+                                  "Open it yourself if you need its contents."}};
         }
         cmd += " -- " + path;
     }
@@ -206,6 +302,41 @@ json GitTools::doGitDiff(const json& args) {
     std::string diffOutput = runGit(cmd, failure);
     if (!failure.empty()) {
         return json{{"error", failure}};
+    }
+    // Limited to a path, git no longer reports the old name of a file renamed into it, and the old
+    // name is what tells a key file's part of the patch apart. So a diff limited to a path is not
+    // given over changes that rename one: the whole diff still is, with that part left out.
+    if (args.contains("path") && args["path"].is_string()) {
+        constexpr std::size_t kNamesLimit = 8u * 1024u * 1024u;
+        std::string names = "diff --name-status -z";
+        if (staged) names += " --staged";
+        if (args.contains("ref") && args["ref"].is_string()) names += " " + args["ref"].get<std::string>();
+        const std::string listed = runGit(names, failure, kNamesLimit);
+        if (!failure.empty()) {
+            return json{{"error", failure}};
+        }
+        // "R100\0old\0new\0M\0name\0": a rename or copy carries two names, anything else one.
+        bool renamesKeyFile = listed.size() >= kNamesLimit;  // too long to read whole: can't tell
+        for (std::size_t at = 0; at < listed.size() && !renamesKeyFile;) {
+            const std::size_t statusEnd = listed.find('\0', at);
+            if (statusEnd == std::string::npos) break;
+            const bool moved = listed[at] == 'R' || listed[at] == 'C';
+            const std::size_t oldEnd = listed.find('\0', statusEnd + 1);
+            if (oldEnd == std::string::npos) break;
+            const std::string old = listed.substr(statusEnd + 1, oldEnd - statusEnd - 1);
+            if (moved && isCredentialFileName(old.substr(old.find_last_of('/') + 1))) renamesKeyFile = true;
+            at = oldEnd + 1;
+            if (moved) {
+                const std::size_t newEnd = listed.find('\0', at);
+                if (newEnd == std::string::npos) break;
+                at = newEnd + 1;
+            }
+        }
+        if (renamesKeyFile) {
+            return json{{"error", "These changes rename a file that holds credentials, keys or secrets, and a diff "
+                                  "limited to a path can't tell its part apart. Call git_diff without path: that "
+                                  "part is left out there."}};
+        }
     }
 
     // Count files changed via --stat
@@ -232,7 +363,7 @@ json GitTools::doGitDiff(const json& args) {
         filesChanged = (totalLines > 1) ? totalLines - 1 : totalLines;
     }
 
-    return json{{"diff", truncateOutput(diffOutput)}, {"files_changed", filesChanged}};
+    return json{{"diff", truncateOutput(hideCredentialFileHunks(diffOutput))}, {"files_changed", filesChanged}};
 }
 
 // ---------------------------------------------------------------------------
@@ -272,7 +403,7 @@ json GitTools::doGitLog(const json& args) {
     // Optional path filter
     if (args.contains("path") && args["path"].is_string()) {
         std::string path = args["path"].get<std::string>();
-        if (!isSafeShellArg(path)) {
+        if (!isSafePath(path)) {
             return json{{"error", "Invalid path argument: contains unsafe characters."}};
         }
         cmd += " -- " + path;
@@ -308,8 +439,15 @@ ToolInfo GitTools::gitShow() {
 json GitTools::doGitShow(const json& args) {
     std::string ref = args.value("ref", std::string("HEAD"));
 
-    if (!isSafeShellArg(ref)) {
+    if (!isSafeRef(ref)) {
         return json{{"error", "Invalid ref argument: contains unsafe characters."}};
+    }
+    // A file's contents stored under a bare id or a tag have no name to judge them by.
+    if (ref.find(':') == std::string::npos) {
+        if (!namesCommit(ref)) {
+            return json{{"error", "'" + ref + "' does not name a commit. Show a commit, branch or tag, or one "
+                                  "file of a commit as <commit>:<path>."}};
+        }
     }
     // HEAD:.env would hand over a committed file that file_read refuses to open.
     const size_t colon = ref.find(':');
@@ -327,7 +465,7 @@ json GitTools::doGitShow(const json& args) {
         return json{{"error", failure}};
     }
 
-    return json{{"content", truncateOutput(output)}, {"ref", ref}};
+    return json{{"content", truncateOutput(hideCredentialFileHunks(output))}, {"ref", ref}};
 }
 
 } // namespace gaia

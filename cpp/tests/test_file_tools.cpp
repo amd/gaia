@@ -971,6 +971,16 @@ TEST_F(FileToolsHardeningTest, FileSearch_PathPatternsAndCharacterClasses) {
         {{"pattern", "test_[0-9].cpp"}, {"path", tempDir_.string()}});
     ASSERT_FALSE(byClass.contains("error"));
     EXPECT_EQ(byClass["total"], 1);
+
+#ifdef _WIN32
+    // The same folder spelled in another case: a path pattern is matched from the folder as it was given.
+    std::string lowered = tempDir_.string();
+    std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    json otherCase = FileIOTools::fileSearch().callback({{"pattern", "src/**/*.h"}, {"path", lowered}});
+    ASSERT_FALSE(otherCase.contains("error")) << otherCase.dump();
+    EXPECT_EQ(otherCase["total"], 1) << otherCase.dump();
+#endif
 }
 
 // --- Regressions found in review --------------------------------------------

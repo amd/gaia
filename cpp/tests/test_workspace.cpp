@@ -195,6 +195,161 @@ bool staysInside(const Workspace& ws, const std::string& command, const std::str
 }
 }  // namespace
 
+TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
+    Dirs d;
+    const fs::path work = d.work;
+    fs::create_directories(work / "conf");
+    fs::create_directories(work / "src");
+    for (const char* name : {"notes.txt", "src/main.py", "conf/app.yaml"}) std::ofstream(work / name) << "x\n";
+    Workspace ws({work.string()});
+    const std::string cwd = work.string();
+    const std::vector<std::string> reads = {"cat *", "head -n 5 conf/*", "grep -rh KEY .", "grep -h KEY *.txt",
+                                            "tail conf/app.y*"};
+    for (const auto& ok : reads) EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok << " (no key file yet)";
+    for (const char* name : {"server.pem", "conf/.env", "conf/secrets.json"}) std::ofstream(work / name) << "k\n";
+    for (const char* asks : {"cat *", "cat serve?.pem", "head -n 5 conf/*", "grep KEY conf/sec*", "grep -rh KEY .",
+                             "grep -rh KEY conf", "grep -r --no-filename KEY .", "cat conf/secrets.jso[[:lower:]]",
+                             "cat *.pe[[:lower:]]", "grep -h KEY *", "grep --rec -h KEY .",
+                             "grep --dir=recurse -h KEY .", "grep -z KEY *", "grep -rz KEY conf",
+                             "grep -rh -ecl .", "grep -rh -- -c .", "grep -rh -e -c .", "grep -rh --regexp -l .",
+                             "grep -rhA 2 -e -q .",
+                             "grep -rh --group-separator -c KEY ."}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    // grep names the file on each line when it reads several, and a key file's lines are hidden;
+    // a count or a list of file names shows no line at all.
+    // Nor is grep's pattern, or an option's value, a folder it reads.
+    for (const char* ok : {"grep KEY *", "grep -rhc KEY .", "grep -rlh KEY .", "grep -rh --count KEY .",
+                           "grep --null -r KEY .", "grep -rh --exclude-dir conf KEY src", "grep -rh conf src",
+                           "grep -rh -e conf src", "grep -rh KEY src/main.py"}) {
+        EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
+    }
+    // A pattern given by an option, wherever it stands, leaves every plain word a place to read;
+    // and the shell, not this check, picks what a wildcard folder is.
+    for (const char* asks : {"grep -rh conf src -e KEY", "grep -rh -e KEY conf src", "grep -rh --regexp=KEY conf",
+                             "grep -rh KEY co*", "cd co* && cat app.yaml", "cd c*f && grep -h KEY app.yaml"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    // A later step that keeps part of a line takes the file name off what a search printed.
+    for (const char* asks : {"grep -r KEY . | tail -c 12", "grep -r KEY . | grep -oE 'K.+'", "grep KEY * | tail -c 9",
+                             "grep -rn KEY conf | tail --bytes=20", "grep -r KEY . | head -n 3 | tail -c 5",
+                             "grep -r KEY . | grep --only-matching Y", "grep -r KEY . | tail -n1 | tail -qc 9",
+                             // or puts something in front of it, or writes its separator another way
+                             "grep -r KEY . | cat -n", "grep -rZ KEY . | cat -v", "grep -rZ KEY . | tail -zn1",
+                             "grep -r KEY . | tail -1b", "grep -r KEY . | grep -nT KEY",
+                             "grep -r KEY . | grep -H --label=x KEY", "grep -r --color=always KEY . | cat -A",
+                             "grep -r KEY . | grep --color=always KEY", "grep -r KEY . | head -c 40",
+                             "grep -r KEY . | tail +4c", "grep -r KEY . | tail +2b", "grep -r KEY . | tail +4cf",
+                             "grep -r KEY . | head -5 | tail +4c -"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    for (const char* ok : {"grep -rn KEY . | head -20", "grep -rn KEY . | tail -n 5", "grep -r KEY . | grep -v x",
+                           "grep -rn KEY . | wc -l", "grep -rn KEY src | tail -c 12", "grep -rc KEY . | tail -c 12",
+                           "cat notes.txt | grep -o x", "grep -ro KEY .", "grep -r KEY . | cat",
+                           "grep -r KEY . | grep -in key", "grep -r KEY . | tail -3", "grep -r KEY . | head -n 5",
+                           "grep -r KEY . | head --lines=5", "grep -r KEY . | grep -e KEY -m 2",
+                           "grep -r KEY . | grep -c KEY", "grep -r KEY . | tail -n +2", "grep -rn KEY src | cat -n",
+                           "grep -r KEY . | tail +4", "grep -r KEY . | head --lines 5", "grep -r KEY . | tail -q -n 3"}) {
+        EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
+    }
+    // cd with nothing but an option goes home.
+    for (const char* asks : {"cd -- && ls", "cd -P && ls", "cd -e && cat notes.txt", "cd -Pe; ls", "cd - && ls"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    for (const char* ok : {"cd conf && cat app.yaml"}) {
+        EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
+    }
+#ifndef _WIN32
+    // A link with a plain name that leads to a key file is read as that file.
+    std::error_code ec;
+    fs::create_symlink(work / "conf" / ".env", work / "settings.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    for (const char* asks : {"cat settings.txt", "head settings.txt", "grep KEY settings.txt", "cat sett*.txt",
+                             "grep KEY *"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    EXPECT_TRUE(staysInside(ws, "ls -l settings.txt", cwd)) << "listing the link shows no contents";
+    fs::remove(work / "settings.txt");
+    // The same link deep in a folder a search walks through links.
+    fs::create_directories(work / "docs" / "deep");
+    fs::create_symlink(work / "conf" / ".env", work / "docs" / "deep" / "notes.lnk.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    EXPECT_FALSE(staysInside(ws, "grep -R KEY docs", cwd));
+    EXPECT_TRUE(staysInside(ws, "grep -rn KEY docs", cwd)) << "-r reads no link";
+    for (const char* ok : {"find -L docs -name x", "du -L docs", "ls -RL docs"}) {
+        EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok << " (prints no contents)";
+    }
+    fs::remove_all(work / "docs");
+    // A folder link inside the workspace, followed by a search that prints lines without their file.
+    fs::create_directories(work / "lnk2");
+    fs::create_directory_symlink(work / "conf", work / "lnk2" / "cfg", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    for (const char* asks : {"grep -Rh KEY lnk2", "grep --dereference-recursive -h KEY lnk2"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    EXPECT_TRUE(staysInside(ws, "grep -rh KEY lnk2", cwd)) << "-r does not go through the link";
+    fs::remove(work / "lnk2" / "cfg");
+    // A folder link that leads back up brings the rest of the workspace into the search.
+    fs::create_directory_symlink(work, work / "lnk2" / "up", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    fs::create_symlink(work / "conf" / ".env", work / "plain.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    EXPECT_FALSE(staysInside(ws, "grep -R KEY lnk2", cwd));
+    fs::remove(work / "plain.txt");
+    fs::remove(work / "lnk2" / "up");
+    fs::remove_all(work / "lnk2");
+    // A link whose name holds what would be a redirection outside quotes is judged under its whole name.
+    fs::create_symlink(d.other / "words.txt", work / "k 2>&1 y", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    {
+        std::vector<std::vector<std::string>> segments;
+        ASSERT_TRUE(splitShellCommand(dropQuietRedirections(" cat \"k 2>&1 y\" ", true), true, segments));
+        EXPECT_FALSE(ws.readsStayInside(segments, cwd));
+    }
+    fs::remove(work / "k 2>&1 y");
+    // A file of patterns written against its option letter is a file the command reads.
+    { std::ofstream(d.other / "words.txt") << "k\n"; }
+    fs::create_symlink(d.other / "words.txt", work / "lnk", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    for (const char* asks : {"grep -flnk notes.txt", "grep -rflnk src", "du -Xlnk src"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    fs::remove(work / "lnk");
+    // ~ in a wildcard is the home folder, as it is in a plain path.
+    const std::string home = getEnvVar("HOME");
+    setenv("HOME", d.base.string().c_str(), 1);
+    EXPECT_FALSE(staysInside(ws, "cat ~/work/conf/*", cwd));
+    EXPECT_TRUE(staysInside(ws, "cat ~/work/src/*", cwd));
+    setenv("HOME", home.c_str(), 1);
+#endif
+    // A long option that takes a value is not the start of a longer one: --file is not --files-with-matches.
+    { std::ofstream(work / "pat") << "k\n"; }
+    for (const char* asks : {"grep --file=pat -rh conf", "grep --file pat -rh conf"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    fs::remove(work / "pat");
+    // A file named like an option becomes one when a wildcard with no folder in front matches it.
+    EXPECT_TRUE(staysInside(ws, "grep -n KEY src/*", cwd));
+    { std::ofstream(work / "-R") << "x\n"; }
+    for (const char* asks : {"grep KEY *.txt -n *", "ls *", "wc -l *", "cat ?R"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    { std::ofstream(work / "src" / "-R") << "x\n"; }
+    EXPECT_TRUE(staysInside(ws, "grep -n KEY src/*", cwd)) << "src/-R is a file name, not an option";
+    fs::remove(work / "-R");
+    fs::remove(work / "src" / "-R");
+#ifdef _WIN32
+    // cmd.exe's type prints a file as cat does.
+    EXPECT_FALSE(ws.readsStayInside({{"type", "conf\\secrets.jso?"}}, cwd));
+    EXPECT_TRUE(ws.readsStayInside({{"type", "notes.txt"}}, cwd));
+#endif
+    // Names only, a prefix that hides the line, a pattern no key file fits, a folder that holds none.
+    for (const char* ok : {"ls *", "ls conf/*", "grep -rn KEY .", "cat *.txt", "tail conf/app.y*", "grep -rh KEY src",
+                           "find . -name '*.pem'", "cat notes.txt"}) {
+        EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
+    }
+}
+
 TEST(WorkspaceTest, ReadsStayInside) {
     Dirs d;
     Workspace ws({d.work.string()});
@@ -534,7 +689,7 @@ TEST(WorkspaceTest, AWriteThroughADanglingLinkInAnyPartOfThePathIsJudgedByItsTar
     Dirs d;
     Workspace ws({d.work.string()});
     makeFolderLink(d.other / "not-yet", d.work / "gone");
-    ASSERT_FALSE(fs::exists(d.work / "gone")) << "the link dangles";
+    ASSERT_TRUE(realPathOf((d.work / "gone").string()).empty()) << "the link dangles";
     EXPECT_NE(ws.checkPath((d.work / "gone" / "new.txt").string()), "");
     EXPECT_NE(ws.checkPath((d.work / "gone" / "a" / "b" / "new.txt").string()), "") << "the folders would be made outside";
     EXPECT_NE(ws.checkPath((d.work / "fresh" / ".." / "gone" / "new.txt").string()), "")
@@ -560,6 +715,25 @@ TEST(WorkspaceTest, AWriteThroughADanglingLinkInAnyPartOfThePathIsJudgedByItsTar
     for (const fs::path& link : {d.work / "gone", d.work / "outer", d.other / "inner" / "next", d.work / "alias"}) {
         fs::remove(link, ec);
     }
+}
+
+TEST(WorkspaceTest, AFolderLinkIsSeenAndFollowedWhateverCompilerBuiltThis) {
+    // A junction on Windows, which some C++ libraries report as a plain folder.
+    Dirs d;
+    { std::ofstream(d.other / "private.txt") << "x"; }
+    makeFolderLink(d.other, d.work / "jump");
+    EXPECT_TRUE(isLinkPath((d.work / "jump").string()));
+    EXPECT_FALSE(isLinkPath((d.work / "sub").string()));
+    EXPECT_FALSE(isLinkPath((d.work / "not-there").string()));
+    EXPECT_TRUE(sameFile(realPathOf((d.work / "jump").string()), d.other));
+    EXPECT_TRUE(sameFile(resolveWriteTarget((d.work / "jump" / "private.txt").string()), d.other / "private.txt"));
+    Workspace ws({d.work.string()});
+    EXPECT_FALSE(ws.contains((d.work / "jump" / "private.txt").string()));
+    EXPECT_NE(ws.checkPath((d.work / "jump" / "new.txt").string()), "");
+    EXPECT_TRUE(Workspace::holdsLinks(d.work.string()));
+    EXPECT_FALSE(ws.linksStayInside(d.work.string()));
+    std::error_code ec;
+    fs::remove(d.work / "jump", ec);
 }
 
 TEST(WorkspaceTest, ResolveWriteTargetAgreesWithWhereTheSystemPutsTheFile) {
@@ -651,7 +825,7 @@ TEST(WorkspaceTest, AWildcardOrLinkFollowingReadAsksWhenALinkLeadsOut) {
     fs::create_directory_symlink(d.other, d.work / "sub" / "deps", ec);
     ASSERT_FALSE(ec) << ec.message();
     for (const char* asks : {"cat *", "grep KEY *", "grep -R x .", "grep -rR x sub", "find -L . -name x", "du -L",
-                             "ls -RL", "cat sub/*", "cat */notes.txt"}) {
+                             "ls -RL", "cat sub/*", "cat */notes.txt", "grep --deref x .", "ls --deref sub"}) {
         EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
     }
     for (const char* ok : {"cat notes.txt", "grep -rn x sub", "find . -name x", "ls -la", "grep -L x notes.txt"}) {

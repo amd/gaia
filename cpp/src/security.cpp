@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "gaia/clean_console.h"
+#include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "lower_ascii.h"
 
@@ -128,7 +129,9 @@ bool isSafeShellArg(const std::string& arg) {
     // and must be accepted for paths like "C:\Users\foo". Callers that target
     // POSIX shells exclusively should add their own backslash check.
     static const std::string kUnsafe = " \t\n\r;|&<>$`\"'!{}()[]~*?#^%=";
-    return arg.find_first_of(kUnsafe) == std::string::npos;
+    if (arg.find_first_of(kUnsafe) != std::string::npos) return false;
+    // A control character, NUL above all: the command line ends at it, and the argument checked is longer.
+    return std::none_of(arg.begin(), arg.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
 }
 
 // ---------------------------------------------------------------------------
@@ -298,6 +301,8 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
     for (size_t i = 0; i < line.size(); ++i) {
         const char c = line[i];
         if (c == '`' || c == '$' || c == '%' || c == '^' || c == '!' || c == '\n' || c == '\r') return false;
+        // A shell drops a NUL byte from the line it reads, so the words it runs are not these words.
+        if (c == '\0') return false;
         // bash removes a backslash everywhere but inside '...'; cmd.exe keeps it.
         if (posixShell && c == '\\' && quote != '\'') return false;
         if (quote) {
@@ -334,17 +339,64 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
     return !segments.back().empty();
 }
 
+std::string dropQuietRedirections(const std::string& command, bool posixShell, bool anyNullDevice) {
+    std::vector<const char*> quiet = {" 2>&1 "};
+    if (posixShell || anyNullDevice) quiet.insert(quiet.end(), {" 2>/dev/null ", " >/dev/null "});
+    if (!posixShell || anyNullDevice) quiet.insert(quiet.end(), {" 2>nul ", " >nul "});
+    std::string out;
+    char quote = 0;
+    for (size_t i = 0; i < command.size();) {
+        const char c = command[i];
+        if (quote) {
+            if (c == quote) quote = 0;
+        } else if (c == '"' || (posixShell && c == '\'')) {
+            quote = c;
+        } else if (c == ' ') {
+            const auto found = std::find_if(quiet.begin(), quiet.end(), [&](const char* q) {
+                return command.compare(i, std::strlen(q), q) == 0;
+            });
+            if (found != quiet.end()) {
+                out += ' ';
+                i += std::strlen(*found) - 1;  // its closing space may open the next one
+                continue;
+            }
+        }
+        out += c;
+        ++i;
+    }
+    return out;
+}
+
+bool shellWildcardMayMatch(const std::string& pattern, const std::string& name) {
+    // [abc], [!a-z] and [[:lower:]] each stand for one character; which one is the shell's to decide.
+    std::string loose;
+    for (size_t i = 0; i < pattern.size(); ++i) {
+        if (pattern[i] != '[') {
+            loose += pattern[i];
+            continue;
+        }
+        size_t j = i + 1;
+        if (j < pattern.size() && (pattern[j] == '!' || pattern[j] == '^')) ++j;
+        if (j < pattern.size() && pattern[j] == ']') ++j;
+        while (j < pattern.size() && pattern[j] != ']') {
+            const char kind = j + 1 < pattern.size() ? pattern[j + 1] : '\0';
+            size_t close = std::string::npos;
+            if (pattern[j] == '[' && (kind == ':' || kind == '.' || kind == '=')) {
+                close = pattern.find(std::string(1, kind) + "]", j + 2);
+            }
+            j = close == std::string::npos ? j + 1 : close + 2;
+        }
+        loose += '?';
+        if (j < pattern.size()) i = j;  // an expression with no end is one character too
+    }
+    return globMatch(loose, name);
+}
+
 bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
     if (command.find_first_not_of(" \t") == std::string::npos) return false;
     // Throwing away output or merging stderr writes nothing. Each shell has its
     // own null device; the other shell's name would be a real file.
-    std::string cmd = " " + command + " ";
-    const std::vector<const char*> quiet = posixShell
-        ? std::vector<const char*>{" 2>/dev/null ", " >/dev/null ", " 2>&1 "}
-        : std::vector<const char*>{" 2>nul ", " >nul ", " 2>&1 "};
-    for (const char* q : quiet) {
-        for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
-    }
+    const std::string cmd = dropQuietRedirections(" " + command + " ", posixShell);
     std::vector<std::vector<std::string>> segments;
     if (!splitShellCommand(cmd, posixShell, segments)) return false;
     // Only programs with no flag that writes, deletes or runs code. Under
@@ -355,6 +407,30 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
         "which", "whoami", "hostname", "uname", "stat", "du", "df", "basename", "dirname", "realpath"};
     static const std::set<std::string> cmdReaders = {"dir", "type", "cd", "echo"};
     const auto& readers = posixShell ? posixReaders : cmdReaders;
+    // Words holding a wildcard outside quotes: the shell replaces them with file names before the program runs.
+    std::set<std::string> expanded;
+    if (posixShell) {
+        std::string word;
+        bool wild = false;
+        char quote = 0;
+        for (const char c : cmd) {
+            if (quote) {
+                if (c == quote) quote = 0;
+                else word += c;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == ' ' || c == '\t' || c == ';' || c == '|' || c == '&') {
+                if (wild) expanded.insert(word);
+                word.clear();
+                wild = false;
+            } else {
+                wild = wild || c == '*' || c == '?' || c == '[';
+                word += c;
+            }
+        }
+    }
+    static const char* const findActions[] = {"-exec",   "-execdir", "-ok",  "-okdir",       "-delete", "-fprint",
+                                              "-fprint0", "-fprintf", "-fls", "-files0-from", "-follow", "-L"};
     for (const auto& argv : segments) {
         // cmd.exe ignores case; bash runs a different program for LS.
         const std::string program = posixShell ? argv[0] : lowerAscii(argv[0]);
@@ -364,6 +440,19 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             if (a.empty()) continue;
             // \\host\share and //host/share read from the network.
             if (a.rfind("//", 0) == 0 || a.rfind("\\\\", 0) == 0) return false;
+            // du, wc and find take the places to read from a list in a file, which names any place.
+            if (a.rfind("--files0-from", 0) == 0) return false;
+            // In any spelling: du and wc take a long option cut short (--files0, --f).
+            const std::string optionName = a.substr(0, a.find('='));
+            if ((program == "du" || program == "wc") && optionName.size() > 2 &&
+                std::string("--files0-from").rfind(optionName, 0) == 0) {
+                return false;
+            }
+            // An option is written out, never matched: a file can be named like one.
+            if (a[0] == '-' && expanded.count(a) &&
+                a.find_first_of("*?[") < (std::min)(a.find('='), a.size())) {
+                return false;
+            }
             // A `..` step can climb out of the chat's folders, which the folder check doesn't follow.
             for (size_t dots = a.find(".."); dots != std::string::npos; dots = a.find("..", dots + 1)) {
                 const size_t next = dots + 2;
@@ -373,11 +462,23 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             }
             // file_read refuses a key or .env file; reading one through the shell at least asks.
             if (a[0] != '-' && isCredentialFileName(a.substr(a.find_last_of("/\\") + 1))) return false;
-            // hostname with a name sets it.
-            if (program == "hostname" && a[0] != '-') return false;
+            // hostname with a name sets it, and so does a name read from a file (-F, --file).
+            static const std::set<std::string> hostnamePrints = {
+                "--short", "--fqdn", "--long", "--ip-address", "--all-ip-addresses", "--domain", "--all-fqdns",
+                "--yp",    "--nis",  "--alias", "--version",   "--help"};
+            const bool printingLetters = a.size() > 1 && a[0] == '-' && a[1] != '-' &&
+                                         a.find_first_not_of("sfiIdAyaVh", 1) == std::string::npos;
+            if (program == "hostname" && !printingLetters && !hostnamePrints.count(a)) return false;
             if (program != "find") continue;
-            for (const char* bad : {"-exec", "-ok", "-delete", "-fprint", "-fls"}) {
+            // -files0-from reads its starting folders from a file, which names any place.
+            for (const char* bad : {"-exec", "-ok", "-delete", "-fprint", "-fls", "-files0-from"}) {
                 if (a.rfind(bad, 0) == 0) return false;
+            }
+            // A file can be named like an action, and a wildcard that matches it becomes that action.
+            if (expanded.count(a)) {
+                for (const char* action : findActions) {
+                    if (shellWildcardMayMatch(a, action)) return false;
+                }
             }
         }
     }

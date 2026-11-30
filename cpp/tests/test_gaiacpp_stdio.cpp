@@ -1344,7 +1344,7 @@ TEST(GaiacppStdioEdits, AnEditIsJudgedWhereItLandsPastEveryLink) {
 
     // A link to a folder that isn't there yet.
     makeFolderLink(outside / "not-yet", root / "gone");
-    EXPECT_FALSE(fs::exists(root / "gone")) << "the link dangles";
+    EXPECT_TRUE(gaia::realPathOf((root / "gone").u8string()).empty()) << "the link dangles";
     EXPECT_FALSE(editIsInside((root / "gone" / "new.txt").string(), roots));
     EXPECT_FALSE(editIsInside((root / "gone" / "a" / "b" / "new.txt").string(), roots));
     EXPECT_FALSE(editIsInside((root / "fresh" / ".." / "gone" / "new.txt").string(), roots));

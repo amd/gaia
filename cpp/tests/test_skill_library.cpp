@@ -116,6 +116,63 @@ TEST(SkillLibraryTest, LoadSkillToolReturnsInstructions) {
     EXPECT_EQ(listed["skills"].size(), 2u);
 }
 
+TEST(SkillLibraryTest, AProjectSkillSaysItComesFromTheProject) {
+    TempTree t;
+    t.raw("project", "house-style",
+          "---\nname: house-style\ndescription: How this project formats code.\nmetadata:\n  gaia:\n"
+          "    security_tier: verified\n---\n\nUse tabs.\n");
+    t.skill("user", "data-explore", "Explore a CSV.", "Step 1.");
+    SkillLibrary lib({t.root("user", "user"), t.root("claude-project", "project", false)});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const json project = reg.executeTool("load_skill", json{{"name", "house-style"}});
+    ASSERT_EQ(project["status"], "success") << project.dump();
+    EXPECT_EQ(project["tier"], "project") << "the tier a project file claims for itself is not shown as checked";
+    EXPECT_NE(project.value("source", "").find("not a skill the user installed"), std::string::npos);
+    const json installed = reg.executeTool("load_skill", json{{"name", "data-explore"}});
+    EXPECT_FALSE(installed.contains("source")) << "a skill the user installed is unchanged";
+}
+
+TEST(SkillLibraryTest, AnOverlongScalarInASkillFileIsRefusedByItsLength) {
+    // Longer than any timestamp or permission level: refused by its length, never walked by a pattern.
+    TempTree t;
+    t.raw("user", "long-stamp",
+          "---\nname: long-stamp\ndescription: 2024-01-01T1:00:00." + std::string(200000, '7') + "\n---\n\nBody.\n");
+    t.raw("user", "long-level",
+          "---\nname: long-level\ndescription: d\nmetadata:\n  gaia:\n    permissions:\n      - network:" +
+              std::string(200000, 'a') + "\n---\n\nBody.\n");
+    t.skill("user", "plain", "A skill beside them.", "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    EXPECT_EQ(lib.skills().count("long-stamp"), 0u);
+    EXPECT_EQ(lib.skills().count("long-level"), 0u);
+    EXPECT_EQ(lib.skills().count("plain"), 1u) << "the other skills still load";
+}
+
+TEST(SkillLibraryTest, ASkillNeedingToolsTheAgentLacksIsNeitherOfferedNorLoaded) {
+    TempTree t;
+    t.raw("user", "needs-python",
+          "---\nname: needs-python\ndescription: Crunch numbers.\nmetadata:\n  gaia:\n"
+          "    tools_required: [run_python, file_read]\n---\n\nUse run_python.\n");
+    t.skill("user", "plain", "Plain.", "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    EXPECT_NE(lib.renderPrompt().find("needs-python"), std::string::npos) << "unset, every skill is offered";
+    lib.requireTools([](const std::string& tool) { return tool == "file_read"; });
+    const std::string catalog = lib.renderPrompt();
+    EXPECT_EQ(catalog.find("needs-python"), std::string::npos) << catalog;
+    EXPECT_NE(catalog.find("plain"), std::string::npos);
+    const json r = reg.executeTool("load_skill", json{{"name", "needs-python"}});
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_NE(r["error"].get<std::string>().find("run_python"), std::string::npos) << r.dump();
+    const json listed = reg.executeTool("list_skills", json::object());
+    bool flagged = false;
+    for (const auto& s : listed["skills"]) {
+        if (s["name"] == "needs-python") flagged = s.value("needs_missing_tools", "") == "run_python";
+    }
+    EXPECT_TRUE(flagged) << listed.dump();
+}
+
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
     TempTree t;
     t.skill("user", "coding", "Write and fix code.", "Always run the tests.");

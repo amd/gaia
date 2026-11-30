@@ -322,6 +322,11 @@ TEST(CredentialFileLinesTest, ALineFromACredentialFileIsHidden) {
         }
     }
     EXPECT_EQ(maskCredentialFileLines("./.env:3:" + kDbPw + "\n"), "./.env:" + kHiddenMark + "\n");
+    // A carriage return inside the line is the file's own text: what follows it is hidden too.
+    EXPECT_EQ(maskCredentialFileLines("certs/k.key:tok1\rhunter2dummy\nnotes.txt:ok\n"),
+              "certs/k.key:" + kHiddenMark + "\nnotes.txt:ok\n");
+    EXPECT_EQ(maskCredentialFileLines("./.env:3:" + kDbPw + "\r\nnotes.txt:ok\r\n"),
+              "./.env:" + kHiddenMark + "\r\nnotes.txt:ok\r\n");
     EXPECT_EQ(maskCredentialFileLines("./config/.env.local-4-" + kApiSecret), "./config/.env.local-" + kHiddenMark);
 }
 

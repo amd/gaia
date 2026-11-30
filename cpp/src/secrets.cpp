@@ -707,10 +707,12 @@ std::string maskCredentialFileLines(const std::string& text) {
     std::size_t copied = 0;
     std::size_t lineStart = 0;
     while (lineStart < text.size()) {
-        std::size_t lineEnd = text.find_first_of("\r\n", lineStart);
-        if (lineEnd == std::string::npos) lineEnd = text.size();
-        std::size_t next = lineEnd;
-        if (next < text.size()) next += (text[next] == '\r' && next + 1 < text.size() && text[next + 1] == '\n') ? 2 : 1;
+        // A line ends at a line feed. A carriage return inside one is part of it: the file's own
+        // text may hold one, and what follows it has no file name in front to be known by.
+        std::size_t next = text.find('\n', lineStart);
+        next = next == std::string::npos ? text.size() : next + 1;
+        std::size_t lineEnd = next;
+        while (lineEnd > lineStart && (text[lineEnd - 1] == '\n' || text[lineEnd - 1] == '\r')) --lineEnd;
         if (lineEnd > lineStart) {
             const std::string line = text.substr(lineStart, lineEnd - lineStart);
             const std::size_t keep = credentialPrefixEnd(line);
@@ -739,8 +741,8 @@ json redactFileContent(json value) {
 }
 
 json redactToolResult(const std::string& tool, json value) {
-    static const std::set<std::string> printsCommandOutput = {"bash_execute", "git_status", "git_diff", "git_log",
-                                                              "git_show"};
+    static const std::set<std::string> printsCommandOutput = {"bash_execute", "run_checks", "git_status",
+                                                              "git_diff", "git_log", "git_show"};
     return printsCommandOutput.count(tool) > 0 ? redactToolOutput(std::move(value))
                                                : redactFileContent(std::move(value));
 }

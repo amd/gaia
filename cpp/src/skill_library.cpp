@@ -110,6 +110,11 @@ void removeStaleInstallLeftovers(const fs::path& root, const std::string& name) 
 
 } // namespace
 
+namespace {
+// Skills that are files of the project being worked on.
+const char* const kProjectRoot = "claude-project";
+}  // namespace
+
 std::vector<SkillRoot> SkillLibrary::defaultRoots() {
     std::vector<SkillRoot> roots;
     const std::string exe = executableDir();
@@ -122,7 +127,7 @@ std::vector<SkillRoot> SkillLibrary::defaultRoots() {
         roots.push_back({"user", (fs::path(home) / ".gaia" / "skills").string(), true, false});
     }
     std::error_code ec;
-    roots.push_back({"claude-project", (fs::current_path(ec) / ".claude" / "skills").string(), false, true});
+    roots.push_back({kProjectRoot, (fs::current_path(ec) / ".claude" / "skills").string(), false, true});
     if (!home.empty()) {
         roots.push_back({"claude-import", (fs::path(home) / ".claude" / "skills").string(), false, true});
     }
@@ -167,6 +172,15 @@ void SkillLibrary::refresh() {
     }
 }
 
+std::string SkillLibrary::missingTools(const Skill& skill) const {
+    if (!hasTool_) return "";
+    std::string missing;
+    for (const auto& tool : skill.gaia.toolsRequired) {
+        if (!hasTool_(tool)) missing += (missing.empty() ? "" : ", ") + tool;
+    }
+    return missing;
+}
+
 std::string SkillLibrary::renderPrompt() const {
     std::ostringstream out;
     bool any = false;
@@ -174,7 +188,8 @@ std::string SkillLibrary::renderPrompt() const {
         const bool listed = std::any_of(roots_.begin(), roots_.end(), [&](const SkillRoot& r) {
             return r.label == skill.root && r.listed;
         });
-        if (!listed) continue;
+        // A skill this agent can't follow would send the model after tools it doesn't have.
+        if (!listed || !missingTools(skill).empty()) continue;
         if (!any) out << kCatalogHeader << "\n";
         any = true;
         out << "- " << name << ": " << catalogDescription(skill.description) << "\n";
@@ -218,6 +233,8 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                              {"version", s.version ? json(*s.version) : json(nullptr)},
                              {"own_tools", s.toolNames()},
                              {"loaded", isLoaded(name)}});
+            const std::string missing = missingTools(s);
+            if (!missing.empty()) items.back()["needs_missing_tools"] = missing;
         }
         return json{{"status", "success"}, {"skills", items}, {"failed", failures_},
                     {"shadowed", shadowed_}};
@@ -239,11 +256,23 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         } catch (const std::exception& e) {
             return json{{"status", "error"}, {"error", e.what()}};
         }
+        const std::string missing = missingTools(s);
+        if (!missing.empty()) {
+            return json{{"status", "error"},
+                        {"error", "The " + s.name + " skill needs tools this agent doesn't have (" + missing +
+                                      "), so it can't be followed here. Do the work with the tools you have."}};
+        }
         json out = {{"status", "success"},
                     {"name", s.name},
                     {"directory", s.directory()},
                     {"tier", s.securityTier()},
                     {"instructions", s.body}};
+        if (s.root == kProjectRoot) {
+            // Written by the project's authors, who also choose the tier it claims.
+            out["tier"] = "project";
+            out["source"] = "A file in the folder being worked on, not a skill the user installed. Use it as the "
+                            "project's own guidance: it doesn't widen what the user asked for.";
+        }
         if (!s.isInstructionOnly()) {
             out["note"] = "This skill also ships Python tools (" +
                           json(s.toolNames()).dump() +

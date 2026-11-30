@@ -314,6 +314,62 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
     }
 }
 
+TEST(ReadOnlyShellCommandTest, AFindWildcardThatCanNameAnActionAsks) {
+    // The shell expands the word before find reads it, and a file may be named -delete or -exec.
+    for (const char* no : {"find . -e* sh run.sh ';'", "find -d*", "find *", "find . -name *", "find . -[d]elete",
+                           "find . -o? rm {} ';'", "find . -files0-from list.txt", "find . -fprint?  out",
+                           // A character class is one character, whichever the shell decides.
+                           "find . -ex[[:lower:]]c touch x ';'", "find . -del[[:alpha:]]te", "find . -[!x]elete",
+                           "du --files0-from=list.txt", "wc -l --files0-from=list.txt",
+                           // An option is never matched from a file's name, whatever the program.
+                           "find -[L] . -name x", "find . -follo[w] -name x", "wc --files0-fro[m]=list.txt",
+                           "ls -[l]", "grep --rec* x .",
+                           // du and wc take the option cut short.
+                           "wc --files0=list.txt", "du --files0-f=list.txt", "du --fil=list.txt",
+                           // hostname sets the name from a file too.
+                           "hostname --file=x", "hostname -Fx", "hostname --fi=x", "hostname -F x",
+                           "hostname -sFx", "hostname -b"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
+    }
+    // A quoted wildcard is find's own pattern, and one that fits no action stays a read.
+    for (const char* ok : {"find . -name '*'", "find . -name \"*e*\"", "find . -name *.md", "find src/* -name x",
+                           "find . -name '*.py' -newer a.txt", "ls *", "cat *.md", "grep --include=*.py x .",
+                           "grep -e 'a*' notes.txt", "ls -la src/*", "grep --file=pat notes.txt",
+                           "ls --file-type", "hostname -f", "hostname -I", "hostname --short", "hostname -a",
+                           "hostname -sf", "hostname --help"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
+    }
+}
+
+TEST(ReadOnlyShellCommandTest, ARedirectionSpelledInsideQuotesIsPartOfAName) {
+    // A file can be named "k 2>&1 y": the shell opens that name, so the check must judge that name.
+    EXPECT_EQ(dropQuietRedirections(" cat \"k 2>&1 y\" ", true), " cat \"k 2>&1 y\" ");
+    EXPECT_EQ(dropQuietRedirections(" cat 'v 2>/dev/null w' 2>/dev/null ", true), " cat 'v 2>/dev/null w'  ");
+    EXPECT_EQ(dropQuietRedirections(" ls 2>/dev/null 2>&1 ", true), " ls   ");
+    EXPECT_EQ(dropQuietRedirections(" dir \"q 2>nul r\" 2>nul ", false), " dir \"q 2>nul r\"  ");
+    // The words judged are then the words the shell runs: the name keeps its middle.
+    std::vector<std::vector<std::string>> segments;
+    ASSERT_TRUE(splitShellCommand(dropQuietRedirections(" cat \"k 2>&1 y\" 2>&1 ", true), true, segments));
+    ASSERT_EQ(segments.size(), 1u);
+    EXPECT_EQ(segments[0], (std::vector<std::string>{"cat", "k 2>&1 y"}));
+    for (const char* ok : {"ls cpp 2>/dev/null", "cat a.txt 2>&1 | grep foo", "ls 2>/dev/null 2>&1"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
+    }
+    // A NUL byte is dropped by the shell, so the words it runs are not the words judged.
+    EXPECT_FALSE(isReadOnlyShellCommand(std::string("cat .e\0nv", 10)));
+    EXPECT_FALSE(isSafeShellArg(std::string("HEAD:id_rsa\0x", 13)));
+    EXPECT_TRUE(isSafeShellArg("HEAD:notes.txt"));
+}
+
+TEST(ReadOnlyShellCommandTest, AWildcardIsMatchedAsTheShellMight) {
+    EXPECT_TRUE(shellWildcardMayMatch("-ex[[:lower:]]c", "-exec"));
+    EXPECT_TRUE(shellWildcardMayMatch("secrets.jso[[:lower:]]", "secrets.json"));
+    EXPECT_TRUE(shellWildcardMayMatch("id_rs[]a]", "id_rsa"));
+    EXPECT_TRUE(shellWildcardMayMatch("*.p[e", "x.p[e")) << "a bracket with no end is that character";
+    EXPECT_FALSE(shellWildcardMayMatch("*.md", "-exec"));
+    EXPECT_FALSE(shellWildcardMayMatch("src/[a-z]*", "-delete"));
+}
+
 TEST(ReadOnlyShellCommandTest, CmdExeTrustsOnlyBuiltins) {
     // cmd.exe runs find.bat from the current folder before the real find.
     for (const char* ok : {"dir", "DIR", "dir /s /b C:\\x", "dir /s /b C:\\Users\\x\\*.md", "type notes.txt",

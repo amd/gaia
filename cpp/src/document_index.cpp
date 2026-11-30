@@ -16,6 +16,7 @@
 
 #include "gaia/ignore.h"
 #include "gaia/process.h"
+#include "gaia/workspace.h"
 #include "lower_ascii.h"
 #include "shell_quote.h"
 
@@ -207,13 +208,11 @@ size_t countIndexableUnder(const fs::path& dir, bool withDocuments) {
 bool walkInto(const fs::directory_entry& entry, const fs::path& rootReal) {
     std::error_code ec;
     const fs::file_status st = entry.symlink_status(ec);
-    if (ec || fs::is_symlink(st)) return false;
-#ifdef _MSC_VER
-    if (st.type() == fs::file_type::junction) return false;
-#endif
+    if (ec || fs::is_symlink(st) || isLinkPath(entry.path().u8string())) return false;
     if (rootReal.empty()) return false;
-    const fs::path real = fs::canonical(entry.path(), ec);
-    if (ec) return false;
+    const std::string resolved = realPathOf(entry.path().u8string());
+    if (resolved.empty()) return false;
+    const fs::path real = fs::u8path(resolved);
     const fs::path rel = real.lexically_relative(rootReal);
     return !rel.empty() && *rel.begin() != fs::path("..");
 }
@@ -228,9 +227,7 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
     const GitignoreMatcher ignore = GitignoreMatcher::forDirectory(root);
     std::error_code ec;
     std::vector<std::string> files;
-    std::error_code rootEc;
-    fs::path rootReal = fs::canonical(root, rootEc);
-    if (rootEc) rootReal.clear();
+    const fs::path rootReal = fs::u8path(realPathOf(root));
     fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
     for (; it != end && !ec; it.increment(ec)) {
         const fs::path& p = it->path();
@@ -251,7 +248,7 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
         }
         if (dir || !it->is_regular_file(ec)) continue;
         // A link can lead out of the folder the user granted.
-        if (it->is_symlink(ec)) continue;
+        if (it->is_symlink(ec) || isLinkPath(p.u8string())) continue;
         bool document = false;
         if (!indexableExtension(p, withDocuments, &document)) continue;
         if (ignore.isIgnored(p.u8string(), false)) {

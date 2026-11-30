@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/workspace.h"
+#include "gaia/ignore.h"
+#include "gaia/secrets.h"
+#include "gaia/security.h"
 #include "lower_ascii.h"
 
 #include <algorithm>
@@ -9,13 +12,67 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <regex>
 #include <set>
 #include <sstream>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winioctl.h>
+#include <cstring>
+#include <vector>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace gaia {
+
+bool isLinkPath(const std::string& path) {
+    const fs::path p = fs::u8path(path);
+    std::error_code ec;
+    if (fs::is_symlink(fs::symlink_status(p, ec))) return true;
+#ifdef _WIN32
+    // Not every C++ library reports a junction, or a link at all, on Windows.
+    const DWORD attributes = GetFileAttributesW(p.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return false;
+    // Only a symbolic link or a junction leads elsewhere: a cloud-synced file is a reparse point too.
+    std::wstring name = p.native();
+    while (name.size() > 1 && (name.back() == L'\\' || name.back() == L'/')) name.pop_back();
+    WIN32_FIND_DATAW found;
+    const HANDLE search = FindFirstFileW(name.c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE) return true;  // a reparse point that can't be told apart
+    FindClose(search);
+    return found.dwReserved0 == IO_REPARSE_TAG_SYMLINK || found.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT;
+#else
+    return false;
+#endif
+}
+
+std::string realPathOf(const std::string& path) {
+#ifdef _WIN32
+    const HANDLE file = CreateFileW(fs::u8path(path).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return "";
+    std::wstring real(32768, L'\0');
+    const DWORD length = GetFinalPathNameByHandleW(file, real.data(), static_cast<DWORD>(real.size()),
+                                                   FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(file);
+    if (length == 0 || length >= real.size()) return "";
+    real.resize(length);
+    // \\?\C:\folder and \\?\UNC\host\share, as the system spells a final path.
+    if (real.rfind(L"\\\\?\\UNC\\", 0) == 0) real = L"\\\\" + real.substr(8);
+    else if (real.rfind(L"\\\\?\\", 0) == 0) real = real.substr(4);
+    return fs::path(real).u8string();
+#else
+    std::error_code ec;
+    const fs::path real = fs::canonical(fs::u8path(path), ec);
+    return ec ? "" : real.u8string();
+#endif
+}
 
 namespace {
 
@@ -46,7 +103,7 @@ bool crossesLink(const fs::path& p) {
         }
         at /= name;
         const fs::file_status st = fs::symlink_status(at, ec);
-        if (!ec && (isLink(st) || st.type() == fs::file_type::unknown)) return true;
+        if (!ec && (isLink(st) || st.type() == fs::file_type::unknown || isLinkPath(at.u8string()))) return true;
     }
     return false;
 }
@@ -187,11 +244,57 @@ std::string venvRootOf(const std::string& path) {
     return program.parent_path().parent_path().u8string();
 }
 
+#ifdef _WIN32
+namespace {
+// Where a junction or symbolic link points, read from the link itself, which the C++ library of
+// some compilers can't do. Empty when `link` is neither or can't be read.
+fs::path linkTargetOf(const fs::path& link) {
+    const HANDLE file = CreateFileW(link.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    std::vector<unsigned char> data(16 * 1024);  // the largest a reparse point holds
+    DWORD got = 0;
+    const BOOL read = DeviceIoControl(file, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.data(),
+                                      static_cast<DWORD>(data.size()), &got, nullptr);
+    CloseHandle(file);
+    if (!read || got < 20) return {};
+    // REPARSE_DATA_BUFFER: tag (4 bytes), length and reserved (2 each), then the 16-bit offset and
+    // length of the substitute and print names; a symbolic link has 4 bytes of flags before the names.
+    DWORD tag = 0;
+    std::memcpy(&tag, data.data(), sizeof tag);
+    const auto word = [&data](size_t at) {
+        unsigned short value = 0;
+        std::memcpy(&value, data.data() + at, sizeof value);
+        return static_cast<size_t>(value);
+    };
+    size_t names = 0;
+    if (tag == IO_REPARSE_TAG_MOUNT_POINT) names = 16;
+    else if (tag == IO_REPARSE_TAG_SYMLINK) names = 20;
+    else return {};
+    const size_t offset = word(8), length = word(10);
+    if (names + offset + length > got) return {};
+    std::wstring target(length / sizeof(wchar_t), L'\0');
+    std::memcpy(target.data(), data.data() + names + offset, target.size() * sizeof(wchar_t));
+    // \??\C:\folder is how the system spells an absolute target; a volume name is no place to judge.
+    if (target.rfind(L"\\??\\", 0) == 0) {
+        target = target.substr(4);
+        if (target.rfind(L"UNC\\", 0) == 0) target = L"\\\\" + target.substr(4);
+        else if (!fs::path(target).is_absolute()) return {};
+    }
+    return fs::path(target);
+}
+}  // namespace
+#endif
+
 std::string resolveWriteTarget(const std::string& path) {
     if (path.empty()) return "";
     std::error_code ec;
-    const fs::path abs = fs::absolute(fs::u8path(path), ec);
+    fs::path abs = fs::absolute(fs::u8path(path), ec);
     if (ec) return "";
+#ifdef _WIN32
+    // Windows takes `..` out of a path before it opens anything, so `link\..` is the link's own folder.
+    abs = abs.lexically_normal();
+#endif
     // Walked one name at a time, so a link anywhere is followed even when what it names isn't there yet.
     const fs::path rel = abs.relative_path();
     std::vector<fs::path> todo(rel.begin(), rel.end());
@@ -214,21 +317,26 @@ std::string resolveWriteTarget(const std::string& path) {
             at = next;
             continue;
         }
-        if (!isLink(st)) {
+        if (!isLink(st) && !isLinkPath(next.u8string())) {
             // Some other reparse point: judged by where it opens, or refused when it opens nowhere.
             if (st.type() == fs::file_type::unknown && !fs::exists(next, ec)) return "";
             at = next;
             continue;
         }
         if (++hops > 40) return "";  // a loop, or a chain too long to trust
-        if (fs::exists(next, ec) && !ec) {
-            // A link to something that exists: the system says where it leads.
-            at = fs::canonical(next, ec);
-            if (ec) return "";
+        // A link to something that exists: the system says where it leads.
+        const std::string real = realPathOf(next.u8string());
+        if (!real.empty()) {
+            at = fs::u8path(real);
             continue;
         }
+#ifdef _WIN32
+        const fs::path target = linkTargetOf(next);
+        if (target.empty()) return "";
+#else
         const fs::path target = fs::read_symlink(next, ec);
         if (ec || target.empty()) return "";
+#endif
         const fs::path targetRel = target.relative_path();
         std::vector<fs::path> parts(targetRel.begin(), targetRel.end());
         for (auto it = parts.rbegin(); it != parts.rend(); ++it) todo.push_back(*it);
@@ -578,7 +686,7 @@ using Inside = std::function<bool(const std::string&)>;
 
 // An entry the shell could read through to somewhere else.
 bool mayLeadOut(const fs::directory_entry& entry, std::error_code& ec) {
-    if (entry.is_symlink(ec)) return true;
+    if (entry.is_symlink(ec) || isLinkPath(entry.path().u8string())) return true;
 #ifdef _WIN32
     // A junction is not a symlink to the standard library, so a folder is judged by where it resolves.
     if (entry.is_directory(ec)) return true;
@@ -589,7 +697,7 @@ bool mayLeadOut(const fs::directory_entry& entry, std::error_code& ec) {
 // The shell expands a wildcard and reads through a link it matches, and the word never names that
 // link. False when the wildcard's folder holds a link that leads out, or can't be told to hold none.
 bool wildcardStaysInside(const fs::path& folder, const std::string& word, const Inside& inside) {
-    const fs::path pattern = fs::u8path(fromShellPath(word));
+    const fs::path pattern = fs::u8path(expandHome(fromShellPath(word)));
     const fs::path parent = pattern.parent_path();
     if (parent.u8string().find_first_of("*?[") != std::string::npos) return false;
     std::error_code ec;
@@ -605,13 +713,229 @@ bool wildcardStaysInside(const fs::path& folder, const std::string& word, const 
 
 // For a command that follows links as it walks (grep -R, find -L): false when the tree holds a
 // link that leads out, or is too large to tell.
-bool treeStaysInside(const fs::path& root, const Inside& inside) {
+bool treeStaysInside(const fs::path& root, const Inside& inside, bool printsContents = false) {
     std::error_code ec;
     size_t seen = 0;
-    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+    // Through folder links, as the command goes: one that leads back up brings the rest of the
+    // tree with it. The count below ends a loop of links, and the answer is then "can't tell".
+    for (fs::recursive_directory_iterator it(root,
+                                             fs::directory_options::skip_permission_denied |
+                                                 fs::directory_options::follow_directory_symlink,
+                                             ec),
+         end;
          !ec && it != end; it.increment(ec)) {
         if (++seen > 20000) return false;
-        if (mayLeadOut(*it, ec) && !inside(normalized(it->path()))) return false;
+        if (!mayLeadOut(*it, ec)) continue;
+        const std::string real = normalized(it->path());
+        if (!inside(real)) return false;
+        // A link with a plain name that leads to a key file is read as that file.
+        if (printsContents && isLinkPath(it->path().u8string()) &&
+            isCredentialFileName(fs::u8path(real).filename().u8string())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// What a wildcard word hands a program that prints file contents: how many names in `folder` the shell
+// can expand it to, and whether one is a key or .env file, by its own name or as a link to one.
+struct WildcardRead {
+    size_t names = 0;
+    bool keyFile = false;
+    bool linkToKeyFile = false;
+    bool option = false;
+};
+
+WildcardRead wildcardRead(const fs::path& folder, const std::string& word) {
+    WildcardRead read;
+    const fs::path pattern = fs::u8path(expandHome(fromShellPath(word)));
+    const std::string leaf = pattern.filename().u8string();
+    if (leaf.find_first_of("*?[") == std::string::npos) return read;
+    std::error_code ec;
+    size_t seen = 0;
+    for (fs::directory_iterator it(pattern.is_absolute() ? pattern.parent_path() : folder / pattern.parent_path(),
+                                   fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (++seen > 5000) return {seen, true, true};  // too many to tell
+        const std::string name = it->path().filename().u8string();
+        // The shell's * and ? pass over a dot file unless the pattern starts with the dot.
+        if (!name.empty() && name[0] == '.' && leaf[0] != '.') continue;
+        if (!shellWildcardMayMatch(leaf, name)) continue;
+        ++read.names;
+        // With no folder in front of it, a name that starts with a dash is read as an option.
+        if (name[0] == '-' && !pattern.has_parent_path()) read.option = true;
+        if (isCredentialFileName(name)) read.keyFile = true;
+        if (isLinkPath(it->path().u8string()) &&
+            isCredentialFileName(fs::u8path(normalized(it->path())).filename().u8string())) {
+            read.linkToKeyFile = true;
+        }
+    }
+    return read;
+}
+
+// For a search that prints matches without their file names, which is what hides a key file's lines.
+bool treeHoldsCredentialFile(const fs::path& root, bool throughLinks) {
+    std::error_code ec;
+    size_t seen = 0;
+    // A search that follows folder links reads what is behind them; the count below ends a loop of links.
+    const fs::directory_options how =
+        throughLinks ? fs::directory_options::skip_permission_denied | fs::directory_options::follow_directory_symlink
+                     : fs::directory_options::skip_permission_denied;
+    for (fs::recursive_directory_iterator it(root, how, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        if (++seen > 20000) return true;
+        const std::string name = it->path().filename().u8string();
+        if (name == ".git" && it->is_directory(ec)) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (isCredentialFileName(name)) return true;
+    }
+    return false;
+}
+
+bool printsFileContents(const std::string& program) {
+    static const std::set<std::string> readers = {"cat", "head", "tail", "grep", "type"};
+    return readers.count(program) > 0;
+}
+
+// GNU programs take any prefix of a long option that names only one: --rec is --recursive.
+bool abbreviates(const std::string& word, const char* option) {
+    const std::string name = word.substr(0, word.find('='));
+    return name.size() > 2 && name.rfind("--", 0) == 0 && std::string(option).rfind(name, 0) == 0;
+}
+
+// The files and folders a grep command is given: its words less the options, their values and
+// the pattern (the first plain word, unless -e or -f gave one).
+std::vector<std::string> grepFileOperands(const std::vector<std::string>& words) {
+    static const char* const takesValue[] = {"--regexp",        "--file",         "--max-count",   "--label",
+                                             "--binary-files",  "--devices",      "--directories", "--context",
+                                             "--after-context", "--before-context", "--include",   "--exclude",
+                                             "--exclude-dir",   "--exclude-from", "--group-separator"};
+    // grep takes options wherever they stand, so an -e after the first plain word still makes
+    // that word a file.
+    std::vector<std::string> plain;
+    bool patternGiven = false, optionsEnded = false;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (!optionsEnded && w == "--") {
+            optionsEnded = true;
+            continue;
+        }
+        if (!optionsEnded && w.size() > 1 && w[0] == '-') {
+            if (w[1] == '-') {
+                const bool valued = std::any_of(std::begin(takesValue), std::end(takesValue),
+                                                [&](const char* option) { return abbreviates(w, option); });
+                if (abbreviates(w, "--regexp") || abbreviates(w, "--file")) patternGiven = true;
+                if (valued && w.find('=') == std::string::npos) ++i;
+                continue;
+            }
+            const size_t valued = w.find_first_of("efmABCdDX", 1);
+            if (valued != std::string::npos && (w[valued] == 'e' || w[valued] == 'f')) patternGiven = true;
+            if (valued == w.size() - 1) ++i;
+            continue;
+        }
+        plain.push_back(w);
+    }
+    if (!patternGiven && !plain.empty()) plain.erase(plain.begin());
+    return plain;
+}
+
+// grep -h / --no-filename, or -z, which names the file once and not on each line: matches come
+// back without the file they are from. A count or a list of names (-c, -l, -L, -q) prints no line at all.
+bool dropsFileNames(const std::vector<std::string>& words, bool cutLater = false) {
+    if (words[0] != "grep") return false;
+    // Long options whose value may be the next word, which is then no option whatever it looks like.
+    static const char* const takesValue[] = {"--regexp",        "--file",         "--max-count",   "--label",
+                                             "--binary-files",  "--devices",      "--directories", "--context",
+                                             "--after-context", "--before-context", "--include",   "--exclude",
+                                             "--exclude-dir",   "--exclude-from", "--group-separator"};
+    bool drops = false;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (w == "--") break;  // the rest are the pattern and the files
+        if (w.size() < 2 || w[0] != '-') continue;
+        if (w[1] == '-') {
+            // First: --file is a whole option, and also the start of --files-with-matches.
+            if (std::any_of(std::begin(takesValue), std::end(takesValue),
+                            [&](const char* option) { return abbreviates(w, option); })) {
+                if (w.find('=') == std::string::npos) ++i;
+                continue;
+            }
+            if (abbreviates(w, "--count") || abbreviates(w, "--files-with-matches") ||
+                abbreviates(w, "--files-without-match") || abbreviates(w, "--quiet") || abbreviates(w, "--silent")) {
+                return false;
+            }
+            // --null alone is -Z, which keeps each file's name.
+            drops = drops || abbreviates(w, "--no-filename") ||
+                    (abbreviates(w, "--null-data") && w.substr(0, w.find('=')) != "--null");
+            continue;
+        }
+        // Letters after one that takes a value (-e, -f, -m, -A, -X...) are that value, not more options.
+        const size_t valued = w.find_first_of("efmABCdDX", 1);
+        const std::string flags = w.substr(1, valued - 1);
+        if (valued == w.size() - 1) ++i;  // its value is the next word
+        if (flags.find_first_of("clLq") != std::string::npos) return false;
+        drops = drops || flags.find_first_of("hz") != std::string::npos;
+    }
+    // A later step of the command that may not hand each line on whole takes the file name off too.
+    return drops || cutLater;
+}
+
+// A later step of a command that hands on each line it is given whole and unchanged, or prints
+// nothing of it: what a search printed still starts with the file each line came from. Only forms
+// known to do that count; any other option (tail -c, grep -o, cat -n, -z, --color, --label) may
+// cut the name off or put something in front of it.
+bool keepsLinesWhole(const std::vector<std::string>& words) {
+    const std::string& program = words[0];
+    static const std::set<std::string> readsItsInput = {"cat", "head", "tail", "grep"};
+    if (!readsItsInput.count(program)) return true;  // wc counts; the rest print their own text
+    const auto wholeNumber = [](const std::string& text) {
+        return !text.empty() && std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); });
+    };
+    static const char* const grepKeeps[] = {"--ignore-case",     "--invert-match",  "--word-regexp", "--line-regexp",
+                                            "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp",
+                                            "--count",           "--quiet",         "--silent",       "--no-messages",
+                                            "--line-number"};
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        // tail's old +N starts at a line, but +Nc and +Nb start at a byte, part-way into one.
+        if (program == "tail" && w.size() > 1 && w[0] == '+' && !wholeNumber(w.substr(1))) return false;
+        if (w.size() < 2 || w[0] != '-') continue;  // a pattern, a count, a file, or - for the input
+        if (program == "cat") return false;
+        if (program == "grep") {
+            if (w[1] == '-') {
+                // --regexp=... gives a pattern; nothing else long is taken on trust.
+                if (abbreviates(w, "--regexp") && !abbreviates(w, "--recursive")) {
+                    if (w.find('=') == std::string::npos) ++i;
+                    continue;
+                }
+                if (std::none_of(std::begin(grepKeeps), std::end(grepKeeps),
+                                 [&](const char* option) { return abbreviates(w, option); })) {
+                    return false;
+                }
+                continue;
+            }
+            // -i -v -w -x -E -F -G -P -c -q -s -n, then -e PATTERN or -m NUM ending the cluster.
+            const size_t valued = w.find_first_of("em", 1);
+            if (w.substr(1, valued - 1).find_first_not_of("ivwxEFGPcqsn") != std::string::npos) return false;
+            if (valued == w.size() - 1) ++i;
+            continue;
+        }
+        // head and tail: a number of lines, in any of its spellings.
+        if (w == "-n" || (abbreviates(w, "--lines") && w.find('=') == std::string::npos)) {
+            ++i;
+            continue;
+        }
+        if (w == "-q" || w == "-v" || abbreviates(w, "--quiet") || abbreviates(w, "--silent") ||
+            abbreviates(w, "--verbose")) {
+            continue;  // whether each file's name is printed above its lines
+        }
+        const size_t digits = w.find_first_not_of("+-", 2);
+        const bool lines = (w[1] == 'n' && digits != std::string::npos && wholeNumber(w.substr(digits))) ||
+                           wholeNumber(w.substr(1)) ||
+                           (abbreviates(w, "--lines") && w.find('=') != std::string::npos);
+        if (!lines) return false;
     }
     return true;
 }
@@ -623,7 +947,8 @@ bool readsItsFolder(const std::vector<std::string>& words) {
     if (words[0] != "grep") return false;
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
-        if (w == "--recursive" || w == "--dereference-recursive" || w == "--directories=recurse" || w == "recurse") {
+        if (abbreviates(w, "--recursive") || abbreviates(w, "--dereference-recursive") ||
+            abbreviates(w, "--directories") || w == "recurse") {
             return true;
         }
         if (w.size() > 1 && w[0] == '-' && w[1] != '-' && w.find_first_of("rR") != std::string::npos) return true;
@@ -636,7 +961,10 @@ bool followsLinks(const std::vector<std::string>& words) {
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
         if (w.size() < 2 || w[0] != '-') continue;
-        if (w == "--dereference" || w == "--dereference-recursive" || w == "--follow" || w == "-follow") return true;
+        if (abbreviates(w, "--dereference") || abbreviates(w, "--dereference-recursive") ||
+            abbreviates(w, "--follow") || w == "-follow") {
+            return true;
+        }
         if (w[1] == '-') continue;
         if (program == "find") {
             if (w == "-L") return true;
@@ -666,13 +994,13 @@ bool Workspace::holdsLinks(const std::string& path) {
     const fs::path p = fs::u8path(path);
     const fs::file_status st = fs::symlink_status(p, ec);
     if (ec || st.type() == fs::file_type::not_found) return false;
-    if (isLink(st)) return true;
+    if (isLink(st) || isLinkPath(path)) return true;
     if (!fs::is_directory(st)) return false;
     size_t seen = 0;
     for (fs::recursive_directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
         if (++seen > 20000) return true;
-        if (it->is_symlink(ec)) return true;
+        if (it->is_symlink(ec) || isLinkPath(it->path().u8string())) return true;
     }
     return false;
 }
@@ -694,8 +1022,15 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
     std::vector<Folder> folders = {{start, inside(start)}};
     for (const auto& words : segments) {
         if (words.empty()) return false;
+        const bool cutLater = std::any_of(&words + 1, segments.data() + segments.size(),
+                                          [](const std::vector<std::string>& later) {
+                                              return !later.empty() && !keepsLinesWhole(later);
+                                          });
         const bool cd = words[0] == "cd";
-        if (cd && (words.size() != 2 || words[1] == "-")) return false;  // home, or the previous folder
+        // Home, or the previous folder: `cd`, `cd -`, and `cd` with only an option (`cd --`, `cd -P`).
+        if (cd && (words.size() != 2 || words[1].empty() || words[1][0] == '-')) return false;
+        // The shell picks the folder a wildcard stands for, and every later word is read from it.
+        if (cd && words[1].find_first_of("*?[") != std::string::npos) return false;
         // With CDPATH set, `cd name` can land in a folder that is not under this one.
         const char* cdPath = std::getenv("CDPATH");
         if (cd && cdPath != nullptr && *cdPath != '\0') return false;
@@ -709,11 +1044,14 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                     std::error_code ec;
                     if (!fs::is_directory(dir, ec)) continue;
                     named = true;
-                    if (!treeStaysInside(dir, inside)) return false;
+                    if (!treeStaysInside(dir, inside, printsFileContents(words[0]))) return false;
                 }
             }
             for (const auto& folder : folders) {
-                if (!named && !(folder.inside && treeStaysInside(fs::u8path(folder.path), inside))) return false;
+                if (!named && !(folder.inside && treeStaysInside(fs::u8path(folder.path), inside,
+                                                                 printsFileContents(words[0])))) {
+                    return false;
+                }
             }
         }
         for (size_t i = 1; i < words.size(); ++i) {
@@ -723,7 +1061,13 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 const size_t eq = w.find('=');
                 if (eq != std::string::npos) w = w.substr(eq + 1);
                 else if (w.find_first_of("/\\") != std::string::npos) return false;  // -f/etc/x
-                else continue;
+                else {
+                    // -fname and -Xname: a file of patterns, written against its option letter.
+                    const char* takesFile = words[0] == "grep" ? "f" : words[0] == "du" ? "X" : "";
+                    const size_t at = w[1] == '-' ? std::string::npos : w.find_first_of(takesFile, 1);
+                    if (at == std::string::npos || at + 1 >= w.size()) continue;
+                    w = w.substr(at + 1);
+                }
                 if (w.empty()) continue;
             }
             if (w[0] == '~' && w != "~" && w.rfind("~/", 0) != 0) return false;  // ~other-user
@@ -740,6 +1084,12 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 for (const auto& folder : folders) {
                     if (relative && !folder.inside) return false;  // it could match any file there
                     if (!wildcardStaysInside(fs::u8path(folder.path), w, inside)) return false;
+                    const WildcardRead read = wildcardRead(fs::u8path(folder.path), w);
+                    if (read.option) return false;
+                    if (!printsFileContents(words[0])) continue;
+                    // Reading several files, grep names the file on each line, and a key file's lines are hidden.
+                    const bool named = words[0] == "grep" && read.names > 1 && !dropsFileNames(words, cutLater);
+                    if (read.linkToKeyFile || (read.keyFile && !named)) return false;
                 }
             }
             const size_t known = folders.size();
@@ -748,6 +1098,11 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 const std::string abs = normalized(at);
                 if (inside(abs)) {
                     if (cd) folders.push_back({abs, true});
+                    // A link named notes.txt that leads to .env is read as .env.
+                    else if (printsFileContents(words[0]) &&
+                             isCredentialFileName(fs::u8path(abs).filename().u8string())) {
+                        return false;
+                    }
                     continue;
                 }
                 // The shell may stand beside an attached file and read it, nothing else there.
@@ -763,6 +1118,25 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                     continue;
                 }
                 return false;
+            }
+        }
+        if (dropsFileNames(words, cutLater) && readsItsFolder(words)) {
+            bool named = false;
+            for (const std::string& operand : grepFileOperands(words)) {
+                // The shell picks the folders a wildcard stands for.
+                if (operand.find_first_of("*?[") != std::string::npos) return false;
+                for (const auto& folder : folders) {
+                    const fs::path p = fs::u8path(expandHome(fromShellPath(operand)));
+                    const fs::path dir = p.is_absolute() ? p : fs::u8path(folder.path) / p;
+                    std::error_code ec;
+                    // A file that is named is judged by its own name, above.
+                    if (fs::exists(dir, ec)) named = true;
+                    if (!fs::is_directory(dir, ec)) continue;
+                    if (treeHoldsCredentialFile(dir, followsLinks(words))) return false;
+                }
+            }
+            for (const auto& folder : folders) {
+                if (!named && treeHoldsCredentialFile(fs::u8path(folder.path), followsLinks(words))) return false;
             }
         }
         // From an attached file's folder, a lister or recursive search reads every other upload there,
