@@ -1536,6 +1536,39 @@ def _load_newly_selected_model(db: ChatDatabase) -> None:
         warmup.request_warm_up("model setting", fresh=True, model=model)
 
 
+def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
+    """Pick the Local model for the user, as if they chose Local in the model menu.
+
+    Only a pick overrides the model a chat was saved on, so without one an open
+    cloud chat would keep its cloud model. A local pick is kept. Returns a
+    notice when the switch can't happen; the message is then refused instead.
+    """
+    from .._chat_helpers import _ui_cloud_provider
+    from . import providers
+
+    custom = (db.get_setting("custom_model") or "").strip()
+    if custom and not (
+        _ui_cloud_provider(custom) or custom.lower().startswith("claude")
+    ):
+        return None
+    db.set_setting("custom_model", None)
+    local = providers._active_view(db)
+    try:
+        if local["model"]:
+            providers.select_model(
+                providers.SelectModelRequest(model=local["model"]), db
+            )
+            return None
+        reason = local["config_error"]
+    except HTTPException as e:
+        reason = e.detail
+    return {
+        "code": "saved_models_not_checked",
+        "severity": "warning",
+        "reason": f"the local model could not be picked: {reason}",
+    }
+
+
 @router.put("/api/settings", response_model=SettingsResponse)
 async def update_settings(
     request: SettingsUpdateRequest,
@@ -1706,16 +1739,10 @@ async def update_settings(
         policy_warnings = result["warnings"]
         policy_notices = result["notices"]
         if result["policy"] is local_only.NetworkPolicy.LOCAL_AI_ONLY:
-            # Preserve a local custom model; only a cloud selection would keep
-            # the UI pointing at a model the shared cleanup has removed.
-            from .._chat_helpers import _ui_cloud_provider
-
-            custom = (db.get_setting("custom_model") or "").strip()
-            if custom and (
-                _ui_cloud_provider(custom) or custom.lower().startswith("claude")
-            ):
-                db.set_setting("custom_model", None)
-                _load_newly_selected_model(db)
+            notice = _pick_local_under_local_only(db)
+            if notice:
+                policy_notices.append(notice)
+                policy_warnings.append(notice["reason"])
         logger.info("Network policy set: %s", result["policy"].value)
 
     from .providers import custom_model_override

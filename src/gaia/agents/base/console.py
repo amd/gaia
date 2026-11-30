@@ -66,12 +66,8 @@ MAX_DISPLAY_LINE_LENGTH = 120
 ANSI_RESET = "\033[0m"
 ANSI_BOLD = "\033[1m"
 ANSI_DIM = "\033[90m"  # Dark Gray
-ANSI_RED = "\033[91m"
 ANSI_GREEN = "\033[92m"
-ANSI_YELLOW = "\033[93m"
 ANSI_BLUE = "\033[94m"
-ANSI_MAGENTA = "\033[95m"
-ANSI_CYAN = "\033[96m"
 
 
 # === Confirmation-gated tools ===

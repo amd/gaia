@@ -1632,6 +1632,18 @@ class TestDynamicToolsSetting:
 class TestNetworkPolicySetting:
     """The Agent UI writes the same Local only policy and cleanup as the CLI."""
 
+    @pytest.fixture(autouse=True)
+    def picks(self, monkeypatch):
+        """Record the model Local only picks; the real pick needs a model server."""
+        picked = []
+
+        def select_model(body, db):
+            picked.append(body.model)
+            db.set_setting("custom_model", body.model)
+
+        monkeypatch.setattr("gaia.ui.routers.providers.select_model", select_model)
+        return picked
+
     def test_get_reports_the_default_policy(self, client, monkeypatch, tmp_path):
         monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
         assert client.get("/api/settings").json()["network_policy"] == "cloud_allowed"
@@ -1646,8 +1658,8 @@ class TestNetworkPolicySetting:
         assert response.status_code == 200
         assert response.json()["network_policy"] == "local_ai_only"
 
-    def test_local_only_clears_a_cloud_ui_choice_but_keeps_a_local_one(
-        self, client, db, monkeypatch, tmp_path
+    def test_local_only_picks_local_over_a_cloud_choice_but_keeps_a_local_one(
+        self, client, db, monkeypatch, tmp_path, picks
     ):
         monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
         monkeypatch.setattr("gaia.llm.cloud_keys.users_lemonade_url", lambda: None)
@@ -1664,7 +1676,8 @@ class TestNetworkPolicySetting:
         assert turned_on.status_code == 200
         assert turned_on.json()["network_policy"] == "local_ai_only"
         assert turned_on.json()["policy_notices"] == []
-        assert db.get_setting("custom_model") is None
+        assert picks and db.get_setting("custom_model") == picks[0]
+        assert not picks[0].startswith("fireworks.")
         db.set_setting("custom_model", "Qwen3.6-35B-A3B-GGUF")
         assert (
             client.put(
@@ -1690,6 +1703,34 @@ class TestNetworkPolicySetting:
         response = client.put("/api/settings", json={"network_policy": "local_ai_only"})
 
         assert response.status_code == 200
+        assert db.get_setting("custom_model") != "opencode.big-model"
+
+    def test_local_only_says_so_when_the_local_model_cant_be_picked(
+        self, client, db, monkeypatch, tmp_path
+    ):
+        """Local only still turns on; the user is told chats stay put, not left guessing."""
+        from fastapi import HTTPException
+
+        monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+        monkeypatch.setattr("gaia.llm.cloud_keys.users_lemonade_url", lambda: None)
+        monkeypatch.setattr("gaia.llm.cloud_keys.drop_runtime_keys", lambda: [])
+        monkeypatch.setattr(
+            "gaia.ui.routers.system.security.require_local_pc", lambda _request: None
+        )
+
+        def refuse(body, db):
+            raise HTTPException(status_code=409, detail="Gemma 4 E4B isn't downloaded.")
+
+        monkeypatch.setattr("gaia.ui.routers.providers.select_model", refuse)
+        db.set_setting("custom_model", "fireworks.glm-5p3-flash")
+
+        response = client.put("/api/settings", json={"network_policy": "local_ai_only"})
+
+        assert response.status_code == 200
+        assert response.json()["network_policy"] == "local_ai_only"
+        [notice] = response.json()["policy_notices"]
+        assert notice["code"] == "saved_models_not_checked"
+        assert "Gemma 4 E4B isn't downloaded." in notice["reason"]
         assert db.get_setting("custom_model") is None
 
     def test_policy_cleanup_warnings_are_returned(self, client, monkeypatch, tmp_path):
