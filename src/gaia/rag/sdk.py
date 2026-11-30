@@ -164,9 +164,9 @@ CODE_EXTENSIONS = frozenset(
     }
 )
 
-#: Formats with a dedicated extractor (PDF, Office, CSV, JSON, EPUB).
+#: Formats with a dedicated extractor (PDF, Office, CSV/TSV, JSON, EPUB).
 STRUCTURED_DOCUMENT_EXTENSIONS = frozenset(
-    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".json", ".epub"}
+    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".tsv", ".json", ".epub"}
 )
 
 #: What a folder walk indexes. Images need the vision model, and *.env files
@@ -2774,8 +2774,9 @@ These positions indicate where to split the text."""
             )
             raise
 
-    def _extract_text_from_csv(self, csv_path: str) -> str:
-        """Extract text from CSV file."""
+    def _extract_text_from_csv(self, csv_path: str, delimiter: str = ",") -> str:
+        """Extract text from a CSV or TSV file."""
+        fmt = "TSV" if delimiter == "\t" else "CSV"
         try:
             import csv
 
@@ -2790,19 +2791,19 @@ These positions indicate where to split the text."""
                 decoded = decode_text(data)[0]
             except UnicodeDecodeError as exc:
                 raise ValueError(
-                    f"Failed to decode CSV file: {csv_path}\n"
+                    f"Failed to decode {fmt} file: {csv_path}\n"
                     f"Tried encodings: {TRIED_ENCODINGS}\n"
                     "Suggestions:\n"
-                    "  1. Save the CSV file with UTF-8 encoding in Excel/LibreOffice\n"
-                    "  2. Check if the file is a valid CSV (not corrupted)\n"
+                    f"  1. Save the {fmt} file with UTF-8 encoding in Excel/LibreOffice\n"
+                    f"  2. Check if the file is a valid {fmt} (not corrupted)\n"
                     "  3. Try opening and re-saving in a text editor"
                 ) from exc
 
-            reader = csv.reader(StringIO(decoded))
+            reader = csv.reader(StringIO(decoded), delimiter=delimiter)
             rows = list(reader)
 
             if not rows:
-                raise ValueError("CSV file is empty")
+                raise ValueError(f"{fmt} file is empty")
 
             # Include header as context
             header = rows[0]
@@ -3298,9 +3299,14 @@ These positions indicate where to split the text."""
         elif file_type in TEXT_DOCUMENT_EXTENSIONS:
             return self._extract_text_from_text_file(file_path), metadata
 
-        # CSV files
-        elif file_type == ".csv":
-            return self._extract_text_from_csv(file_path), metadata
+        # CSV and TSV files
+        elif file_type in (".csv", ".tsv"):
+            return (
+                self._extract_text_from_csv(
+                    file_path, delimiter="\t" if file_type == ".tsv" else ","
+                ),
+                metadata,
+            )
 
         # JSON files
         elif file_type == ".json":
