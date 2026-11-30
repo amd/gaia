@@ -980,14 +980,14 @@ TEST_F(GaiacppStdio, AJoinerInAProgramNameShowsAsACodeInTheCardAndItsAlwaysLabel
     ASSERT_TRUE(waitTerminal(2).is_object());
 }
 
-// "mkdir a && rm -rf b" must never be offered as "Always allow Run `mkdir b`".
-TEST_F(GaiacppStdio, ALineOfSeveralCommandsIsNotOfferedAlways) {
+// "mkdir a && rm -rf b" must never be offered as "Always allow Run `mkdir b`": a line that deletes or hides a step gets no "always".
+TEST_F(GaiacppStdio, ALineThatDeletesOrHidesAStepIsNotOfferedAlways) {
     Start s;
     s.shell = true;
     start(s);
     int query = 0;
-    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "ls nope || mkdir b", "mkdir c | cat",
-                                "(mkdir d)", "mkdir \"$(date +%s)\"", "mkdir e\nrmdir e", "mkdir f &"}) {
+    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "(mkdir d)", "mkdir \"$(date +%s)\"",
+                                "mkdir e\nrmdir e", "mkdir f &"}) {
         mock_.pushResponse(toolCall("bash_execute", {{"command", chained}}));
         mock_.pushResponse(answer("Not run."));
         ask("run it");
@@ -1016,6 +1016,45 @@ TEST_F(GaiacppStdio, ALineOfSeveralCommandsIsNotOfferedAlways) {
     EXPECT_TRUE(single.contains("always_scope")) << single.dump();
     decide("deny", single["confirm_id"]);
     ASSERT_TRUE(waitTerminal(query).is_object());
+}
+
+// "Always" on "mkdir a && cp x a/y" covers lines of those programs, as Full-featured's grant does, and nothing more.
+TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
+    Start s;
+    s.shell = true;
+    start(s);
+    std::ofstream(work_ / "notes.txt") << "milk\n";
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir archive && cp notes.txt archive/notes-backup.txt"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("back it up");
+    const json card = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(card.is_object());
+    EXPECT_EQ(card.value("always_scope", ""), "Run mkdir, cp commands") << card.dump();
+    decide("always", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_TRUE(fs::exists(work_ / "archive" / "notes-backup.txt"));
+
+    // The same programs again, with other folder names and joined another way: no card.
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir second; cp notes.txt second/copy.txt"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("again");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "the granted pair asked again";
+    EXPECT_TRUE(fs::exists(work_ / "second" / "copy.txt"));
+
+    // One of the two alone, or the pair with another program, still asks.
+    size_t cards = 1, query = 2;
+    for (const char* other : {"mkdir third", "mkdir fourth && mv notes.txt fourth/"}) {
+        mock_.pushResponse(toolCall("bash_execute", {{"command", other}}));
+        mock_.pushResponse(answer("Not run."));
+        ask("one more");
+        const json asked = waitFor("needs_confirmation", ++cards);
+        ASSERT_TRUE(asked.is_object()) << other << " ran on the pair's grant";
+        decide("deny", asked["confirm_id"]);
+        ASSERT_TRUE(waitTerminal(++query).is_object());
+    }
+    EXPECT_FALSE(fs::exists(work_ / "third"));
+    EXPECT_FALSE(fs::exists(work_ / "fourth"));
 }
 
 // A command the check can't read says so on its card, and a checked one says nothing more.

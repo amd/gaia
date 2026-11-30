@@ -221,11 +221,9 @@ TEST(ShellCommandScopeTest, ACdIntoAFolderAndMergedOutputKeepTheCommandsOwnGrant
     EXPECT_EQ(shellCommandScope("gcc -c a.c"), "cmd:gcc");
     EXPECT_EQ(shellCommandScope("clang++ -std=c++17 -O2 main.cpp -o app 2>&1"), "cmd:clang++");
 
-    // Anything more than that one shape is still approved only as written.
+    // A part that can't be granted on its own makes the whole line exact.
     for (const char* line : {
-             "cd /work/repo && make clean && make tests",
              "cd /work/repo && gcc -c a.c && ./a.out",
-             "cd /work/repo && git log | head -20",
              "cd /work/repo; rm -rf build",
              "cd /work/repo && ./cJSON_test 2>&1",
              "cd /work/repo && python3 -m pytest tests",
@@ -256,6 +254,81 @@ TEST(ShellCommandScopeTest, ACdIntoAFolderAndMergedOutputKeepTheCommandsOwnGrant
         << "an exact grant is for the line as the user saw it";
 }
 
+// A line of several commands is granted as every program in it, as Full-featured does.
+TEST(ShellCommandScopeTest, AChainIsGrantedAsEveryProgramInIt) {
+    EXPECT_EQ(shellCommandScope("mkdir archive && cp notes.txt archive/notes-backup.txt"), "cmd:mkdir, cp");
+    EXPECT_EQ(shellCommandScope("mkdir a; cp x a/ && mkdir b"), "cmd:mkdir, cp") << "each program once, in order";
+    EXPECT_EQ(shellCommandScope("ls nope || mkdir b"), "cmd:ls, mkdir");
+    EXPECT_EQ(shellCommandScope("cd /work/repo && make clean && make tests"), "cmd:make clean, make tests");
+    // cd and a read filter don't change what the line does.
+    EXPECT_EQ(shellCommandScope("cd /work/repo && git log | head -20"), "cmd:git log");
+    EXPECT_EQ(shellCommandScope("pytest -q 2>&1 | tail -5"), "cmd:pytest");
+    EXPECT_EQ(shellCommandScope("cat a.txt | head"), "cmd:cat") << "a line that only reads is its first program";
+    EXPECT_NE(shellCommandScope("mkdir a && cp x a"), shellCommandScope("mkdir a")) << "one program's grant is not the pair's";
+
+    for (const char* line : {"mkdir a && rm -rf b", "mkdir a; rmdir a", "cd /work/repo && rm x", "touch x && git clean -fd",
+                             "git add . && git push --force", "mkdir a && ./run.sh", "mkdir a & cp x a", "mkdir a |& cat",
+                             "mkdir a ;; cp x a", "mkdir a &&", "|| mkdir a", "echo 'a && b' | cp x y",
+                             "mkdir a && cp x ../out", "mkdir a && cp x a > log", "mkdir a\ncp x a", "cat a | sh"}) {
+        EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
+    }
+}
+
+// A second line is a second command, whatever else the line holds; Full-featured offers no "always".
+TEST(ShellCommandScopeTest, ALineBreakIsApprovedOnlyAsWritten) {
+    for (const char* line : {"ls 2>&1\nrm -rf x", "ls 2>&1\r\nmkdir y", "ls 2>&1\rmkdir y", "mkdir a 2>&1\ncp x a",
+                             "ls\nmkdir y", "ls\rmkdir y"}) {
+        EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
+    }
+}
+
+// cd and a read filter leave the label only where that part would run without a card on its own.
+TEST(ShellCommandScopeTest, AFilterThatWouldAskStaysInTheLabel) {
+    // A key-file read asks on its own, so the line names the program.
+    EXPECT_EQ(shellCommandScope("mkdir a && cat .env"), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("git log | grep -f id_rsa"), "cmd:git log, grep");
+    EXPECT_NE(shellCommandScope("mkdir a && cat .env"), shellCommandScope("mkdir a && cat notes.txt"))
+        << "a grant for the plain read does not cover the key-file read";
+    // A network share asks on its own too.
+    EXPECT_EQ(shellCommandScope("mkdir a && cat //host/share/x"), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("cd //host/share && make tests"), "cmd:cd, make tests");
+
+    // cmd.exe trusts only its built-ins: cmd runs a head.bat in the current folder before the real head.
+    EXPECT_EQ(shellCommandScope("git log | head -20", false), "cmd:git log, head");
+    EXPECT_EQ(shellCommandScope("mkdir a && cat x", false), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("make tests | grep FAIL", false), "cmd:make tests, grep");
+    EXPECT_EQ(shellCommandScope("cd work && make tests", false), "cmd:make tests") << "cd is a cmd built-in";
+    EXPECT_EQ(shellCommandScope("mkdir a && echo done", false), "cmd:mkdir") << "echo is a cmd built-in";
+    // The same lines under bash leave the filter out.
+    EXPECT_EQ(shellCommandScope("git log | head -20", true), "cmd:git log");
+    EXPECT_EQ(shellCommandScope("make tests | grep FAIL", true), "cmd:make tests");
+}
+
+TEST(ShellCommandScopeTest, AKeyFileReadIsNotCoveredByTheLinesGrant) {
+    const std::string dir = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia-grant-filter-test")).string();
+    std::filesystem::remove_all(dir);
+    ToolRegistry reg;
+    reg.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(dir));
+    ToolInfo sh;
+    sh.name = "sh";
+    sh.policy = ToolPolicy::CONFIRM;
+    sh.parameters = {{"command", ToolParamType::STRING, true, ""}};
+    sh.callback = [](const json&) { return json{{"status", "success"}}; };
+    sh.grantScope = [](const json& a) { return shellCommandScope(a.value("command", "")); };
+    reg.registerTool(sh);
+
+    int asked = 0;
+    reg.setConfirmCallback([&asked](const std::string&, const json&) {
+        return ++asked == 1 ? ToolConfirmResult::ALWAYS_ALLOW : ToolConfirmResult::DENY;
+    });
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | tail -5"}})["status"], "success");
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | grep FAIL"}})["status"], "success");
+    EXPECT_EQ(asked, 1) << "a read filter that would run unasked rides on the grant";
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | cat .env"}})["status"], "denied");
+    EXPECT_EQ(asked, 2) << "a key-file read asks on its own, so the make grant does not cover it";
+    std::filesystem::remove_all(dir);
+}
+
 TEST(ShellCommandScopeTest, AlwaysAllowCoversOnlyThatCommand) {
     const std::string dir = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia-grant-scope-test")).string();
     std::filesystem::remove_all(dir);
@@ -280,6 +353,8 @@ TEST(ShellCommandScopeTest, AlwaysAllowCoversOnlyThatCommand) {
     EXPECT_EQ(asked, 1) << "the same program is approved";
     EXPECT_EQ(reg.executeTool("sh", json{{"command", "rm -rf build"}})["status"], "denied");
     EXPECT_EQ(asked, 2) << "a different program is asked about again";
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "pytest -q 2>&1\nmkdir out"}})["status"], "denied");
+    EXPECT_EQ(asked, 3) << "a second line is asked about, not covered by the first line's grant";
     std::filesystem::remove_all(dir);
 }
 
