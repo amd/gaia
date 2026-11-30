@@ -150,6 +150,9 @@ describe('finalGlyph', () => {
         expect(asksUser('Here is the summary.\n\nIt has three parts.\n\nThat is all.')).toBe(false);
         // Code, links and headings ask nothing.
         expect(asksUser('Search it here: https://example.com/find?q=cats')).toBe(false);
+        expect(asksUser('Search it here: example.com/find?q=cats')).toBe(false);
+        expect(asksUser('Results are at www.example.com/find?q=cats and example.org?page=2 now.')).toBe(false);
+        expect(asksUser('Did you mean example.com/docs?')).toBe(true);
         expect(asksUser('Use `a ? b : c` for that.')).toBe(false);
         expect(asksUser('Run this:\n\n```sql\nSELECT * FROM t WHERE id = ?\n```')).toBe(false);
         expect(asksUser('### Why does this happen?\n\nThe cache was cold.')).toBe(false);
@@ -195,6 +198,35 @@ describe('replyMood', () => {
         expect(replyMood('This is a highly detailed answer.')).toBeNull();
         expect(replyMood('The terror of the deep is a great film.')).toBeNull();
         expect(replyMood('Theyre in the errors.log file.')).toBeNull();
+        expect(replyMood('The details are in error.log.')).toBeNull();
+        expect(replyMood('Open logs/error and check the last line.')).toBeNull();
+        expect(replyMood('Error: the file is missing.')).toBe('worried');
+    });
+
+    it('does not worry over an error she fixed', () => {
+        expect(replyMood('I fixed the error, and the build passes now.')).toBeNull();
+        expect(replyMood('I resolved the import errors in both files.')).toBeNull();
+        expect(replyMood('I fixed one error, but the second test still failed.')).toBe('worried');
+        expect(replyMood("I haven't fixed the error yet.")).toBe('worried');
+        expect(replyMood('I have not fixed the error.')).toBe('worried');
+        expect(replyMood('I never fixed the error.')).toBe('worried');
+    });
+
+    it('does not take quoted words as her own', () => {
+        expect(replyMood('The server replied "Sorry, access denied" so I used the cached copy.')).toBeNull();
+        expect(replyMood('The page says “Hello world” at the top.')).toBeNull();
+        expect(replyMood('The log reads:\n\n> Sorry, something went wrong\n\nThat came from the proxy.')).toBeNull();
+        expect(replyMood('Sorry, the server replied "access denied".')).toBe('apologetic');
+    });
+
+    it('reads a million-character reply in linear time', () => {
+        const long = (unit: string) => unit.repeat(Math.ceil(1_000_000 / unit.length));
+        for (const text of [long('a.'), long('a-'), long('error.'), long('a.bb'), long('x.com/a '), long('"a'), long('>\n')]) {
+            const start = performance.now();
+            replyMood(text);
+            asksUser(text);
+            expect(performance.now() - start).toBeLessThan(2000);
+        }
     });
 
     it('ignores code blocks and inline code', () => {
