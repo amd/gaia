@@ -819,10 +819,10 @@ gaia eval coding --evals-dir ~/ai-pc-evals --gaiacode-binary cpp/build/gaiacode
 
 # The long suite, and the cloud baseline to compare with
 gaia eval coding --suite coding --gaiacode-binary cpp/build/gaiacode
-gaia eval coding --suite coding --agent claude-code --model sonnet
+gaia eval coding --suite coding --agent claude-code --model claude-opus-5-5
 ```
 
-- **What a task is.** A project in a git repository, a request, and tests the agent never gets. A task is resolved only when every hidden test passes. The suites cover fixes, features, refactoring, test writing, performance, kernel-style work that verifies without an NPU or GPU, a git workflow, and real GAIA fixes replayed from the commit before each fix, in Python, Go, TypeScript and C++. [The benchmark's design page](https://github.com/amd/ai-pc-evals/blob/main/docs/CODING_BENCHMARK.md) has the rest.
+- **What a task is.** A project in a git repository, a request, and tests the agent never gets. A task is resolved only when every hidden test passes. The suites cover fixes, features, refactoring, test writing, performance, kernel-style work that verifies without an NPU or GPU, a git workflow, and real merged fixes from GAIA, ROCm, FastFlowLM and widely used open-source projects, replayed from the commit before each change, in Python, Go, TypeScript and C++. `docs/CODING_BENCHMARK.md` in the [ai-pc-evals repository](https://github.com/amd/ai-pc-evals) has the rest.
 - **Two suites.** `coding-smoke` is a fixed subset short enough to run after a change to an agent. `coding` is every task: run it before a release and when comparing agents.
 - **What you get.** `results.json` and a one-file `report.html` in `--out`: tasks resolved by kind, language and difficulty; the times the agent ended its reply with `STATUS: DONE` on work whose tests fail; steps, tokens and time. Every figure is the ai-pc-evals grader's. Nothing here scores anything.
 - **Agents.** `gaiacode` (the default), `gaia` (the Python agent) and `claude-code` (the baseline). gaiacode names its model: the default is `fireworks.deepseek-v4p1-flash`, the model its headless runs are made with; pass `--model` for a local one.
