@@ -28,9 +28,9 @@
 #include <thread>
 #include <vector>
 
-#include "../agents/gaiacpp/bash_tools.h"
-#include "../agents/gaiacpp/gaia_agent.h"
-#include "../agents/gaiacpp/stdio_server.h"
+#include "../apps/bash_tools.h"
+#include "../agents/gaiacpp/assistant_agent.h"
+#include "../apps/stdio_server.h"
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
 #include "support/mock_llm_server.h"
@@ -380,7 +380,7 @@ protected:
     std::istream in_{&inBuf_};
     std::ostream out_{&outBuf_};
     std::ostream log_{&logBuf_};
-    std::unique_ptr<GaiaAgent> agent_;
+    std::unique_ptr<AssistantAgent> agent_;
     std::unique_ptr<StdioServer> server_;
     std::thread thread_;
     std::promise<void> returned_;
@@ -403,7 +403,7 @@ protected:
         c.maxSteps = 6;
         c.llmRetries = 0;
         c.nativeToolCalls = NativeToolCalls::Always;
-        GaiaAgent::Options o;
+        AssistantAgent::Options o;
         o.skills = false;
         o.webTools = false;
         o.documents = false;
@@ -412,7 +412,7 @@ protected:
         o.memory = s.memory;
         o.memoryPath = (work_ / "memory.db").string();
         if (s.shell) o.shell = BashTools::newSession(work_.string());
-        agent_ = std::make_unique<GaiaAgent>(c, o);
+        agent_ = std::make_unique<AssistantAgent>(c, o);
         agent_->setConfig(c);  // the constructor lets GAIA_* variables override
         StdioOptions so;
         so.fullAccess = s.fullAccess;
@@ -1844,14 +1844,14 @@ TEST_F(GaiacppStdio, ClearingOneConversationLeavesAnotherSessionsGrants) {
     c.modelId = "mock-model";
     c.silentMode = true;
     c.llmRetries = 0;
-    GaiaAgent::Options o;
+    AssistantAgent::Options o;
     o.skills = false;
     o.webTools = false;
     o.documents = false;
     o.vision = false;
     o.memory = false;
     o.workspaceRoots = {work_.string()};
-    GaiaAgent otherAgent(c, o);
+    AssistantAgent otherAgent(c, o);
     otherAgent.setConfig(c);
     PipeBuf otherIn;
     LineSink otherOut, otherLog;

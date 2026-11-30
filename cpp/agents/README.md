@@ -19,12 +19,21 @@ sources here too.
 | `security-demo` | `examples/security_demo.cpp` | win-x64, linux-x64, darwin-arm64 |
 | `vlm` | `examples/vlm_agent.cpp` | win-x64, linux-x64, darwin-arm64 |
 | `gaia` | `agents/gaiacpp/` (binary `gaiacpp`) | win-x64, linux-x64, darwin-arm64 |
+| `gaiacode` | `agents/gaiacode/` (binary `gaiacode`) | none yet: built and tested, not packaged until it is offered |
 
 `health`, `wifi`, and `process` use Windows-only APIs (`windows.h`, `psapi`,
 `netsh`/PowerShell), so they are built only on the `win-x64` matrix leg.
 `security-demo`, `vlm`, and `gaia` are portable and prove the Linux and
 macOS legs. `gaia` is `gaiacpp`, the general-purpose GAIA agent (multi-file, in
 `agents/`); the others are single-file demos in `examples/`.
+
+`gaiacpp` and `gaiacode` share one base class, `GaiaAgent` in
+[`../apps/`](../apps): the folders the tools may touch, the file and shell tools
+kept to them, the checks a call passes before it runs, skills, and the switches
+an app sets per chat. `AssistantAgent` (gaiacpp) and `CodeAgent` (gaiacode)
+derive from it and add their own tools, prompt and answer checks. The sidecar
+and stdio servers in `../apps/` drive either through `GaiaAgent`, so a tool that
+belongs to one program is never built into the other.
 
 `gaiacpp` is also packaged for Lemonade's agent host, as a release archive with
 a pinned checksum, by [`packaging/package_lemonade.py`](../packaging/package_lemonade.py).
