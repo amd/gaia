@@ -645,4 +645,67 @@ describe('PermissionPrompt heading and question in the UI language', () => {
         expect(screen.getByRole('heading')).toHaveTextContent('Also let GAIA use this location?');
         expect(screen.getByRole('alertdialog')).toHaveTextContent('To do what you just allowed, GAIA also needs C:\\new.txt, which doesn\'t exist yet.');
     });
+
+    it('shows cadence, days, and instructions on create_automation instead of collapsing to args.name', () => {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'create_automation',
+            toolLabel: 'Creating an automation',
+            summary: 'Create summary "Daily Notes" (every 3h)',
+            toolArgs: {
+                name: 'Daily Notes',
+                every: '3h',
+                days: 'mon-fri',
+                quiet: '22:00-07:00',
+                prompt: 'Summarize my notes.',
+            },
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        const items = [...screen.getByTestId('perm-automation').children].map((el) => el.textContent ?? '');
+        const rows = items.reduce<string[][]>((acc, text, i) => (i % 2 === 0 ? [...acc, [text]] : (acc[acc.length - 1].push(text), acc)), []);
+        expect(rows).toEqual([
+            ['Name', 'Daily Notes'],
+            ['Every', '3h'],
+            ['Days', 'mon-fri'],
+            ['Quiet hours', '22:00-07:00'],
+            ['Instructions', 'Summarize my notes.'],
+        ]);
+        expect(screen.getByRole('alertdialog').querySelector('.perm-card-command')).toBeNull();
+    });
+
+    it('shows target, new name, check command, and alert mode on edit_automation, falling back to summary when args are absent', () => {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'edit_automation',
+            toolLabel: 'Editing an automation',
+            summary: 'Edit automation "CI Watch"',
+            toolArgs: {
+                ref: 'CI Watch',
+                name: 'Main CI Watch',
+                every: '15m',
+                alert: true,
+                check: 'gh run list --limit 1',
+            },
+        }));
+        const { unmount } = render(<PermissionPrompt sessionId="chat-1" />);
+        const items = [...screen.getByTestId('perm-automation').children].map((el) => el.textContent ?? '');
+        const rows = items.reduce<string[][]>((acc, text, i) => (i % 2 === 0 ? [...acc, [text]] : (acc[acc.length - 1].push(text), acc)), []);
+        expect(rows).toEqual([
+            ['Automation', 'CI Watch'],
+            ['New name', 'Main CI Watch'],
+            ['Every', '15m'],
+            ['Mode', 'Alert only when needed'],
+            ['Check command', 'gh run list --limit 1'],
+        ]);
+        unmount();
+
+        useNotificationStore.setState({ notifications: [] });
+        useNotificationStore.getState().addNotification(request({
+            tool: 'create_automation',
+            toolLabel: 'Creating an automation',
+            summary: 'Create reminder "Call Sam" (at 5pm): Call Sam',
+            toolArgs: {},
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-automation')).not.toBeInTheDocument();
+        expect(screen.getByRole('alertdialog')).toHaveTextContent('Create reminder "Call Sam" (at 5pm): Call Sam');
+    });
 });
