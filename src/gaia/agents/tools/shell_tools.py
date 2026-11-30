@@ -5700,7 +5700,7 @@ def _listed_reads_only(segments: list) -> bool:
     def listed(segment: list) -> bool:
         if not segment:
             return False
-        name = os.path.basename(segment[0]).lower().removesuffix(".exe")
+        name = re.split(r"[\\/]", segment[0])[-1].lower().removesuffix(".exe")
         if name == "git":
             # Only git's own reads; an approved commit or push keeps PATH as is.
             argv, _ = _git_policy_argv(segment)
