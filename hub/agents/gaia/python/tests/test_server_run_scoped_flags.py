@@ -27,7 +27,7 @@ from gaiapy import server as server_mod  # noqa: E402
 from gaiapy import session_registry as sr  # noqa: E402
 
 from gaia.agents.base.agent import Agent  # noqa: E402
-from gaia.print_mode import NO_WEB_NOTE  # noqa: E402
+from gaia.print_mode import NO_SKILLS_NOTE, NO_WEB_NOTE  # noqa: E402
 
 _BASE_URL = "http://127.0.0.1:8141"
 _TOKEN = "test-caller-token"
@@ -335,6 +335,7 @@ def test_no_skills_turns_skill_discovery_off_and_withholds_the_skill_tools(built
     assert agent.kwargs["skill_suggestions"] is False
     assert agent._learned_skills_enabled is False
     assert "load_skill" not in agent.offered and "list_skills" not in agent.offered
+    assert agent.queries == ["make the file" + NO_SKILLS_NOTE]
 
 
 def test_an_unrestricted_run_offers_every_tool(built):
