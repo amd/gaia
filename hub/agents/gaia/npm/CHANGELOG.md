@@ -6,7 +6,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Requires the `gaia` Python CLI 0.27.0+ on `PATH`.
+## [0.3.7]
+
+Released with GAIA 0.27.0, and requires the `gaia` Python CLI 0.27.0+ on `PATH`.
+`gaia -p` now honours its time-limit, tool and permission flags on an installed
+GAIA; finished work is no longer reported as untested, unsaved or unsourced; a
+conversation can't read another's documents; and the agent can turn a document
+into audio and drive the GAIA desktop browser pane.
 
 - **Developer mode is a saved switch, runs on DeepSeek only, and can start a
   fix.** It is on with `developer_mode: true` in `~/.gaia/config.json` (the

@@ -33,6 +33,15 @@ function splitFailureReason(lastError: string): { summary: string; more: string 
     return { summary: first.trim(), more: rest.join('\n').trim() };
 }
 
+/** A folder's first indexing error as one sentence: "empty.txt: File is empty." */
+function folderErrorSentence(error: string): string {
+    let line = error.split('\n')[0].replace(/RAG indexing failed for [^:]+:\s*/, '').trim();
+    const name = line.split(':')[0];
+    // "broken.pdf: Could not read PDF: broken.pdf" names the file once.
+    if (name !== line && line.endsWith(`: ${name}`)) line = line.slice(0, -(name.length + 2));
+    return /[.!?]$/.test(line) ? line : `${line}.`;
+}
+
 /** One sentence on what folder indexing added, skipped and couldn't read. */
 function describeFolderResult(t: Translate, folderName: string, result: IndexFolderResponse): string {
     const skipped = result.skipped ?? 0;
@@ -53,7 +62,7 @@ function describeFolderResult(t: Translate, folderName: string, result: IndexFol
         }
         if (result.failed > 0) {
             parts.push(say(pluralKey('docs.folder.failed', result.failed), { n: result.failed }));
-            if (result.errors[0]) parts.push(result.errors[0].split('\n')[0]);
+            if (result.errors[0]) parts.push(folderErrorSentence(result.errors[0]));
         }
         parts.push(say('docs.folder.noSubfolders'));
         return parts.join(' ');
@@ -712,7 +721,8 @@ export function DocumentLibrary() {
                 );
             }
             case 'failed': {
-                const hint = doc.error_kind ? PERMANENT_FAILURE_HINTS[doc.error_kind] : undefined;
+                const hintKey = doc.error_kind ? PERMANENT_FAILURE_HINTS[doc.error_kind] : undefined;
+                const hint = hintKey ? t(hintKey) : undefined;
                 const serverReason = serverFailureText(doc.error_kind, t);
                 const waiting = waitsForServerReturn(doc.error_kind);
                 const lastError = serverReason ?? doc.last_error;

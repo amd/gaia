@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <gaia/agent.h>
 #include <httplib.h>
 
 #include <chrono>
@@ -1260,9 +1261,6 @@ TEST_F(GaiacppSidecar, SecondQueryWhileOneIsInFlightGets409) {
         EXPECT_EQ(dupe.status(), 409) << dupe.describe();
         EXPECT_NE(dupe.errorBody().value("detail", "").find("Duplicate run_id"), std::string::npos) << dupe.raw();
     }
-    auto followup = send("POST", "/v1/gaia/query/run-busy-1/followup", bearer(), R"({"text":"also this"})");
-    ASSERT_TRUE(followup);
-    EXPECT_EQ(followup->status, 409) << "a mid-turn message is refused so the UI sends it next: " << followup->body;
     auto followupNoRun = send("POST", "/v1/gaia/query/no-run/followup", bearer(), R"({"text":"x"})");
     ASSERT_TRUE(followupNoRun);
     EXPECT_EQ(followupNoRun->status, 404);
@@ -2357,9 +2355,11 @@ TEST_F(GaiacppSidecar, NoWebLeavesOutWebFetchAndTellsTheModel) {
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
     const auto withheld = events.back()["withheld_tools"].get<std::vector<std::string>>();
     EXPECT_NE(std::find(withheld.begin(), withheld.end(), "web_fetch"), withheld.end()) << t.describe();
+    EXPECT_NE(std::find(withheld.begin(), withheld.end(), "web_search"), withheld.end()) << t.describe();
     const auto bodies = mock().receivedBodies();
     ASSERT_FALSE(bodies.empty());
     EXPECT_EQ(bodies.front().find("- web_fetch("), std::string::npos) << "the model isn't offered it";
+    EXPECT_EQ(bodies.front().find("- web_search("), std::string::npos) << "the model isn't offered web_search";
     EXPECT_NE(bodies.front().find("Web access is off for this run"), std::string::npos);
 }
 
@@ -2710,6 +2710,115 @@ TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
     }
 }
 
+TEST_F(GaiacppSidecar, DetachingAnImageOrRecordingRevokesItButKeepsFolders) {
+    // The Agent UI sends images and recordings only in allowed_paths, never in documents.
+    const fs::path image = root_ / "outside" / "Photo Of Receipt.PNG";
+    const fs::path recording = root_ / "outside" / "memo.M4A";
+    std::ofstream(image) << "image text 6620";
+    std::ofstream(recording) << "recording text 7731";
+    const fs::path granted = root_ / "outside" / "granted";
+    fs::create_directories(granted);
+    std::ofstream(granted / "kept.txt") << "folder text 5154";
+
+    // Turn 1: both attached, plus a folder; all three read without a card.
+    mock().pushResponse(toolReply("file_read", {{"path", image.string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", recording.string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (granted / "kept.txt").string()}}));
+    mock().pushResponse(answerReply("Read all three."));
+    // Turn 2: image detached, folder no longer listed — the image asks again, the folder stays.
+    mock().pushResponse(toolReply("file_read", {{"path", (granted / "kept.txt").string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", recording.string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", image.string()}}));
+    mock().pushResponse(answerReply("Checked the image."));
+    // Turn 3: recording detached too.
+    mock().pushResponse(toolReply("file_read", {{"path", recording.string()}}));
+    mock().pushResponse(answerReply("Checked the recording."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    {
+        Turn t(port_, queryBody("run-att-1", "read them",
+                                {{"session_id", "chat-attach"},
+                                 {"allowed_paths", json::array({work_.string(), granted.string(), image.string(),
+                                                                recording.string()})},
+                                 {"documents", json::array()}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        EXPECT_EQ(countFolderCards(events), 0) << "attached files need no card: " << t.describe();
+        EXPECT_NE(t.raw().find("image text 6620"), std::string::npos) << t.describe();
+        EXPECT_NE(t.raw().find("recording text 7731"), std::string::npos) << t.describe();
+        EXPECT_NE(t.raw().find("folder text 5154"), std::string::npos) << t.describe();
+    }
+
+    {
+        Turn t(port_, queryBody("run-att-2", "read the image again",
+                                {{"session_id", "chat-attach"},
+                                 {"allowed_paths", json::array({work_.string(), recording.string()})},
+                                 {"documents", json::array()}}));
+        auto card = t.waitEvent(isFolderCard);
+        ASSERT_TRUE(card) << "a detached image must ask again: " << t.describe();
+        EXPECT_EQ((*card)["args"].value("path", ""), image.string()) << card->dump();
+        auto deny = decide("run-att-2", "deny", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(deny);
+        ASSERT_EQ(deny->status, 200) << deny->body;
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        EXPECT_EQ(countFolderCards(events), 1) << "only the detached image asks: " << t.describe();
+        EXPECT_EQ(t.raw().find("image text 6620"), std::string::npos) << "detached image must not leak";
+        EXPECT_NE(t.raw().find("recording text 7731"), std::string::npos) << "attached recording stays readable";
+        EXPECT_NE(t.raw().find("folder text 5154"), std::string::npos) << "a granted folder is kept for the chat";
+    }
+
+    {
+        Turn t(port_, queryBody("run-att-3", "read the recording again",
+                                {{"session_id", "chat-attach"},
+                                 {"allowed_paths", json::array({work_.string()})},
+                                 {"documents", json::array()}}));
+        auto card = t.waitEvent(isFolderCard);
+        ASSERT_TRUE(card) << "a detached recording must ask again: " << t.describe();
+        EXPECT_EQ((*card)["args"].value("path", ""), recording.string()) << card->dump();
+        auto deny = decide("run-att-3", "deny", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(deny);
+        ASSERT_EQ(deny->status, 200) << deny->body;
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+        EXPECT_EQ(t.raw().find("recording text 7731"), std::string::npos) << "detached recording must not leak";
+    }
+}
+
+TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedImageDoesNotOpenHome) {
+    const fs::path image = root_ / "outside" / "only.jpg";
+    std::ofstream(image) << "only image 3390";
+    const fs::path homeFile = root_ / "home" / "private.txt";
+    std::ofstream(homeFile) << "home private 8830";
+
+    mock().pushResponse(answerReply("Attached."));
+    mock().pushResponse(toolReply("file_read", {{"path", homeFile.string()}}));
+    mock().pushResponse(answerReply("Checked home after detach."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    {
+        Turn t(port_, queryBody("run-only-img-1", "attach it",
+                                {{"session_id", "chat-only-img"}, {"allowed_paths", json::array({image.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+
+    {
+        Turn t(port_, queryBody("run-only-img-2", "read my home file",
+                                {{"session_id", "chat-only-img"}, {"allowed_paths", json::array()}}));
+        auto card = t.waitEvent(isFolderCard);
+        ASSERT_TRUE(card) << "a chat that lost its only image must not fall back to home: " << t.describe();
+        auto deny = decide("run-only-img-2", "deny", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(deny);
+        ASSERT_EQ(deny->status, 200) << deny->body;
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+        EXPECT_EQ(t.raw().find("8830"), std::string::npos) << "home file must not leak: " << t.describe();
+    }
+}
+
 TEST_F(GaiacppSidecar, AnswerCheckRetractsStreamedDraftWithoutLeakingReviewPrompt) {
     auto sseChunks = [](const std::vector<std::string>& pieces) {
         std::string out;
@@ -2760,6 +2869,134 @@ TEST_F(GaiacppSidecar, AnswerCheckRetractsStreamedDraftWithoutLeakingReviewPromp
     EXPECT_GT(retractIndex, firstDraftToken) << "answer_check retraction must follow the draft tokens: " << t.describe();
     EXPECT_EQ(afterRetract, "I could not save report.md; here is the summary inline.");
     EXPECT_EQ(events.back()["answer"], "I could not save report.md; here is the summary inline.");
+}
+
+TEST_F(GaiacppSidecar, FollowupAcceptedDuringSingleStepAnswerAndInjectedOnNextStep) {
+    Hold& held = hold();
+    mock().pushResponse(answerReply("Answered original request and follow-up."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-fu-1", "summarize the report", {{"session_id", "chat-fu-1"}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << t.describe();
+
+    auto fu = send("POST", "/v1/gaia/query/run-fu-1/followup", bearer(), R"({"text":"  only the Q4 numbers  "})");
+    ASSERT_TRUE(fu);
+    EXPECT_EQ(fu->status, 200) << fu->body;
+    const json fuBody = json::parse(fu->body);
+    EXPECT_EQ(fuBody["run_id"], "run-fu-1");
+    EXPECT_EQ(fuBody["delivered"], true);
+
+    held.release();
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    EXPECT_EQ(t.events().back()["answer"], "Answered original request and follow-up.");
+
+    ASSERT_EQ(mock().requestCount(), 2);
+    const json secondReq = json::parse(mock().receivedBodies()[1]);
+    bool sawFollowup = false;
+    for (const auto& m : secondReq["messages"]) {
+        const std::string c = m.value("content", "");
+        if (m.value("role", "") == "user" &&
+            c.rfind(gaia::Agent::FOLLOWUP_PREAMBLE + "only the Q4 numbers", 0) == 0 &&
+            c.find("replaces your previous draft") != std::string::npos) {
+            sawFollowup = true;
+        }
+    }
+    EXPECT_TRUE(sawFollowup) << secondReq.dump();
+
+    bool sawStatus = false;
+    for (const auto& ev : t.events()) {
+        if (ev.value("type", "") == "status" &&
+            ev.value("message", "").find("Picked up your follow-up: only the Q4 numbers") != std::string::npos) {
+            sawStatus = true;
+        }
+    }
+    EXPECT_TRUE(sawStatus) << t.describe();
+
+    auto afterDone = send("POST", "/v1/gaia/query/run-fu-1/followup", bearer(), R"({"text":"too late"})");
+    ASSERT_TRUE(afterDone);
+    EXPECT_EQ(afterDone->status, 404) << afterDone->body;
+}
+
+TEST_F(GaiacppSidecar, MultipleFollowupsQueuedMidToolTurnArriveInFifoOrder) {
+    mock().pushResponse(toolReply("file_write", {{"path", (work_ / "note.txt").string()}, {"content", "tool-ok"}}));
+    mock().pushResponse(answerReply("Done with all three follow-ups."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-fu-order", "run check",
+                            {{"session_id", "chat-fu-order"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitEvent([](const json& e) { return e.value("type", "") == "needs_confirmation"; });
+    ASSERT_TRUE(card) << t.describe();
+
+    for (const char* text : {"first addition", "second addition", "third addition"}) {
+        auto fu = send("POST", "/v1/gaia/query/run-fu-order/followup", bearer(), json{{"text", text}}.dump());
+        ASSERT_TRUE(fu);
+        EXPECT_EQ(fu->status, 200) << text << ": " << fu->body;
+    }
+
+    auto ok = decide("run-fu-order", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(ok->status, 200) << ok->body;
+
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    EXPECT_EQ(t.events().back()["answer"], "Done with all three follow-ups.");
+
+    ASSERT_EQ(mock().requestCount(), 2);
+    const json secondReq = json::parse(mock().receivedBodies()[1]);
+    std::vector<std::string> seen;
+    for (const auto& m : secondReq["messages"]) {
+        const std::string c = m.value("content", "");
+        if (m.value("role", "") == "user" && c.rfind(gaia::Agent::FOLLOWUP_PREAMBLE, 0) == 0) {
+            seen.push_back(c.substr(gaia::Agent::FOLLOWUP_PREAMBLE.size()));
+        }
+    }
+    EXPECT_EQ(seen, (std::vector<std::string>{"first addition", "second addition", "third addition"}));
+}
+
+TEST_F(GaiacppSidecar, FollowupRejectsEmptyWhitespaceAndInvalidBodiesWith422) {
+    Hold& held = hold();
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-fu-422", "hello", {{"session_id", "chat-fu-422"}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << t.describe();
+
+    for (const char* badBody : {"", "not-json", "[]", "{}", R"({"text":""})", R"({"text":"   \t\n "})", R"({"text":123})"}) {
+        auto r = send("POST", "/v1/gaia/query/run-fu-422/followup", bearer(), badBody);
+        ASSERT_TRUE(r) << badBody;
+        EXPECT_EQ(r->status, 422) << badBody << " -> " << r->body;
+    }
+
+    held.release();
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(mock().requestCount(), 1);
+}
+
+TEST_F(GaiacppSidecar, CancelClearsPendingFollowupsAndRejectsNewFollowups) {
+    Hold& held = hold();
+    mock().pushResponse(answerReply("Should never be called."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-fu-cancel", "long task", {{"session_id", "chat-fu-cancel"}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << t.describe();
+
+    auto fu1 = send("POST", "/v1/gaia/query/run-fu-cancel/followup", bearer(), R"({"text":"steered before cancel"})");
+    ASSERT_TRUE(fu1);
+    EXPECT_EQ(fu1->status, 200) << fu1->body;
+
+    auto cancel = send("POST", "/v1/gaia/query/run-fu-cancel/cancel", bearer(), "{}");
+    ASSERT_TRUE(cancel);
+    EXPECT_EQ(cancel->status, 200) << cancel->body;
+
+    auto fu2 = send("POST", "/v1/gaia/query/run-fu-cancel/followup", bearer(), R"({"text":"after cancel"})");
+    ASSERT_TRUE(fu2);
+    EXPECT_TRUE(fu2->status == 404 || fu2->status == 409) << fu2->status << " " << fu2->body;
+
+    held.release();
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    EXPECT_EQ(t.events().back()["answer"], "");
+    EXPECT_EQ(mock().requestCount(), 1) << "cancelled turn must not drain pending follow-up into a second LLM call";
 }
 
 }  // namespace
