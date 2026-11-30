@@ -188,7 +188,7 @@ def configure_console(console: Any, skip_permissions: bool, full_access: bool) -
     console.approval_surface = "cli"
 
 
-def _with_unattended_refusal(result: Dict[str, Any], console: Any) -> Dict[str, Any]:
+def with_unattended_refusal(result: Dict[str, Any], console: Any) -> Dict[str, Any]:
     """*result* failed at the tool nobody could approve, as the relayed run ends.
 
     A tool that succeeded after the denial means the agent worked around it:
@@ -797,7 +797,7 @@ def _run_turn(
             # Stop MCP servers now: at interpreter exit __del__ can't start the
             # thread that stops them, and logs a traceback instead.
             agent.close()
-    result = _with_unattended_refusal(result, agent.console)
+    result = with_unattended_refusal(result, agent.console)
     record = summarize(
         result, agent.model_id or model, time.time() - started, verbose=verbose
     )

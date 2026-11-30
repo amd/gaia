@@ -435,9 +435,12 @@ server the GAIA host uses (`LEMONADE_BASE_URL`). A failed model request also
 names the `host:port` it went through; on a base URL the user set, a local
 model's failure reads "the model server at `host:port`", not "Lemonade on this
 machine". Pre-2.20 binaries `422` the field and word every such error for the
-TUI. With `"cli"`, a gated tool refused on a run nobody can answer names the
-`gaia -p` flag that allows it (`--dangerously-skip-permissions`, or
-`--full-access` for a path outside the run's scope).
+TUI. With `"cli"`, a gated tool on a run nobody can answer is denied and the
+run goes on. If a tool call succeeds after the last denial, `final` keeps the
+answer and ends it with a note naming the skipped step; otherwise `final` is
+`failed: true` with a refusal. Both name the `gaia -p` flag that allows the step
+(`--dangerously-skip-permissions`, or `--full-access` for a path outside the
+run's scope).
 
 **One-shot run fields** (contract ≥ 2.32) are the `gaia -p` flags, for a
 request with no `session_id`; with one they are a `422`, so none of them can
