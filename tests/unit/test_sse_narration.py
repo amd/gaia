@@ -142,6 +142,7 @@ class TestDeriveNarration:
             ),
             # No arguments -> the verb phrase alone still reads as an action.
             ("fetch_page", {}, "Fetching page"),
+            ("wait_for_condition", {}, "Waiting for condition"),
         ],
     )
     def test_known_shapes(self, tool, args, expected):
