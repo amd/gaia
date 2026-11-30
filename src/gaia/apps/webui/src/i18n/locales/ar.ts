@@ -1278,6 +1278,18 @@ const messages: Messages = {
     'tool.wait_for_condition.action': 'انتظار شرط',
     'tool.write_clipboard.done': 'نسخ إلى الحافظة',
     'tool.write_clipboard.active': 'النسخ إلى الحافظة',
+    'tool.list_automations.done': 'استعرض المهام التلقائية',
+    'tool.list_automations.active': 'سرد المهام التلقائية',
+    'tool.create_automation.done': 'أنشأ مهمة تلقائية',
+    'tool.create_automation.active': 'إنشاء مهمة تلقائية',
+    'tool.edit_automation.done': 'عدّل مهمة تلقائية',
+    'tool.edit_automation.active': 'تعديل مهمة تلقائية',
+    'tool.pause_automation.done': 'أوقف مهمة تلقائية مؤقتًا',
+    'tool.pause_automation.active': 'إيقاف مهمة تلقائية مؤقتًا',
+    'tool.resume_automation.done': 'استأنف مهمة تلقائية',
+    'tool.resume_automation.active': 'استئناف مهمة تلقائية',
+    'tool.remove_automation.done': 'أزال مهمة تلقائية',
+    'tool.remove_automation.active': 'إزالة مهمة تلقائية',
     'tool.write_clipboard.action': 'النسخ إلى الحافظة',
 
     // Document library
