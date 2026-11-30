@@ -41,7 +41,7 @@
     "publish": "vsce publish"
   },
   "devDependencies": {
-    "@types/node": "^25.9.9",
+    "@types/node": "^25.9.12",
     "@types/vscode": "^1.104.0",
     "@vscode/vsce": "^3.2.1",
     "typescript": "^7.0.2"

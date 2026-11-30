@@ -285,7 +285,7 @@ setup(
             # gaia.connectors runtime deps surfaced in [dev] so that
             # `pip install -e ".[dev]"` is sufficient to run the unit suite
             # without pulling in the heavier [ui] extra.
-            "httpx>=0.27.0,<0.29.0",
+            "httpx>=0.27.0,<0.30.0",
             "respx>=0.21.0,<0.24.0",
             "keyring>=24.0.0,<26.0.0",
             # Tokenizer proxy for the tool-prompt cost harness (#1448,
