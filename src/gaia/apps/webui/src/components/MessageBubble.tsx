@@ -19,7 +19,7 @@ import { namesASkill } from '../utils/skillCommand';
 import { SkillMention } from './SkillMention';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
-import { AgentActivity, timelineShowsFinalGlyph } from './AgentActivity';
+import { AgentActivity, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
@@ -40,7 +40,7 @@ import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from '.
 import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
 import { SentElementChips } from './browser-pane/ElementChip';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
-import type { MessageKey } from '../i18n/registry';
+import type { MessageKey, MessageRef } from '../i18n/registry';
 import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
@@ -531,6 +531,18 @@ export function splitCutOff(content: string): CutOff | null {
     return { body: text, notice: hit[1], tools: tools ? tools[1] : null };
 }
 
+/** Map comma-separated internal tool IDs from restart_recovery into localized action labels. */
+function formatCutOffTools(
+    rawTools: string,
+    say: (key: MessageKey, params?: MessageRef['params']) => string,
+): string {
+    const labels = rawTools
+        .split(',')
+        .map((name) => toolActionLabel(name, say))
+        .filter(Boolean);
+    return Array.from(new Set(labels)).join(', ');
+}
+
 /** How an assistant turn ended short of an answer, or undefined when it answered. */
 export function turnEnding(content: string, stopState: Message['stopState'], failed = false): TurnEnding | undefined {
     if (stopState) return 'stopped';
@@ -935,7 +947,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {cutOff && (
                         <p className="msg-cut-off" role="note">
                             {t.compose((say) => (cutOff.tools
-                                ? `${say('msg.cutOff.toolsRan', { tools: cutOff.tools })} ${say(cutOff.notice)}`
+                                ? `${say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) })} ${say(cutOff.notice)}`
                                 : say(cutOff.notice)))}
                         </p>
                     )}

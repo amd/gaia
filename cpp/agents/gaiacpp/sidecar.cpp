@@ -152,15 +152,19 @@ struct Run {
     bool skipPermissions = false;  // gated tools run unasked; a path outside still isn't granted
     int timeLimit = 0;             // seconds, 0 = none
     std::atomic<bool> timedOut{false};
-    std::function<bool(const std::string&)> enqueueFollowup;  // guarded by mu; live only during processQuery
-    std::function<void()> clearFollowups;                     // guarded by mu; clears pending follow-ups on cancel
+    std::function<bool(const std::string&)> enqueueFollowup;    // guarded by mu; live only during processQuery
+    std::function<std::vector<std::string>()> takeFollowups;    // guarded by mu; drains untaken follow-ups on cancel
+    std::vector<std::string> returnedFollowups;                 // guarded by mu; untaken follow-ups from cancel
 
     // Under the lock, so a waiter between its check and its sleep can't miss it.
     void cancel() {
         {
             std::lock_guard<std::mutex> lock(mu);
             cancelled = true;
-            if (clearFollowups) clearFollowups();
+            if (takeFollowups) {
+                auto left = takeFollowups();
+                returnedFollowups.insert(returnedFollowups.end(), left.begin(), left.end());
+            }
         }
         cv.notify_all();
     }
@@ -1059,7 +1063,7 @@ private:
                     res, 409,
                     "Run " + id + " cannot take a follow-up right now; send it as a new query instead.");
             }
-            sendJson(res, 200, {{"run_id", id}, {"delivered", true}});
+            sendJson(res, 200, {{"run_id", id}, {"delivered", true}, {"tracks_taken", true}});
         });
         server_.Post(R"(/v1/gaia/sessions/([^/]+)/bypass)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -1635,21 +1639,37 @@ private:
                     ~StopLimiter() { stop(); }
                 } stopLimiter{limitMu, limitCv, turnOver, limiter};
                 GaiaAgent* liveAgent = s->agent.get();
+                liveAgent->setFollowupTakenCallback([run](const std::string& msg) {
+                    run->push({{"type", "followup_taken"}, {"text", msg}});
+                });
+                liveAgent->setFollowupReturnedCallback([run](const std::vector<std::string>& left) {
+                    if (!left.empty()) run->push({{"type", "followup_returned"}, {"texts", left}});
+                });
                 {
                     std::lock_guard<std::mutex> lock(run->mu);
                     run->enqueueFollowup = [liveAgent](const std::string& msg) {
                         return liveAgent->queueFollowup(msg);
                     };
-                    run->clearFollowups = [liveAgent]() { liveAgent->clearPendingFollowups(); };
+                    run->takeFollowups = [liveAgent]() { return liveAgent->takePendingFollowups(); };
                 }
                 struct ClearFollowupHook {
                     Run& r;
+                    GaiaAgent* agent;
                     ~ClearFollowupHook() {
-                        std::lock_guard<std::mutex> lock(r.mu);
-                        r.enqueueFollowup = nullptr;
-                        r.clearFollowups = nullptr;
+                        agent->setFollowupTakenCallback(nullptr);
+                        agent->setFollowupReturnedCallback(nullptr);
+                        std::vector<std::string> returned;
+                        {
+                            std::lock_guard<std::mutex> lock(r.mu);
+                            r.enqueueFollowup = nullptr;
+                            r.takeFollowups = nullptr;
+                            returned.swap(r.returnedFollowups);
+                        }
+                        if (!returned.empty()) {
+                            r.push({{"type", "followup_returned"}, {"texts", returned}});
+                        }
                     }
-                } clearFollowupHook{*run};
+                } clearFollowupHook{*run, liveAgent};
                 json r = s->agent->processQuery(text, maxSteps);
                 stopLimiter.stop();  // a finished answer is never relabelled as stopped at the limit
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
