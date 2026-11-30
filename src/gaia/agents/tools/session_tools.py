@@ -391,8 +391,9 @@ class SessionToolsMixin:
             "status": "success",
             "session": row,
             "message": (
-                "Started. It works on its own; call wait_for_sessions when "
-                "you need its report."
+                "Started: it is doing this task now, so don't do it yourself. "
+                "Start any other side tasks, then call wait_for_sessions() and "
+                "answer from the reports."
             ),
         }
 

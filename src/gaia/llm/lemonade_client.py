@@ -2195,7 +2195,7 @@ MODELS = {
         # 0.8 GB at 64K. Stays at 64K, like the 4B.
         kv_bytes_per_token=12288,
         feature_tier="compact",
-        # select_side_chats: did both jobs itself and gave the wrong total.
+        # select_side_chats: its side chat counted files outside the folder.
         withheld_features=frozenset({"sessions"}),
     ),
     # --- Qwen3.8-Flash-Next: opt-in on a 128 GB Strix Halo, never a default ---
