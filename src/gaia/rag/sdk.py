@@ -62,6 +62,7 @@ from gaia.llm.lemonade_client import (
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
+from gaia.rag.docx_utils import WordReadError
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
@@ -4845,6 +4846,13 @@ These positions indicate where to split the text."""
             self.log.error(f"PDF extraction failed for {file_path}: {e.status}")
             stats["error"] = str(e)
             stats["pdf_status"] = e.status
+            return stats
+        except WordReadError as e:
+            if self.config.show_stats:
+                print(f"❌ Failed to index {Path(file_path).name}: {e}")
+            self.log.error(f"Word extraction failed for {file_path}: {e.status}")
+            stats["error"] = str(e)
+            stats["docx_status"] = e.status
             return stats
         except SpreadsheetReadError as e:
             if self.config.show_stats:
