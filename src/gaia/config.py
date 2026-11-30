@@ -321,6 +321,18 @@ class GaiaConfig:
             form, and move to every tool at most once, so the first reply reads
             less and the prompt cache survives. Applies to new sessions.
             ``GAIA_DYNAMIC_TOOLS`` overrides it.
+        developer_mode: Let GAIA work on its own source: the flagship loads
+            its engineering skill and tools. Runs only on a DeepSeek model
+            served by Fireworks; see :mod:`gaia.developer_mode`.
+            ``GAIA_DEVELOPER_MODE`` overrides it.
+        developer_coder: Who does a developer-mode fix: ``gaia`` (GAIA on
+            DeepSeek) or ``claude-code`` (the Claude Code CLI).
+        feature_tier: Force one feature tier (``full`` or ``compact``) for every
+            chat model, in place of the model's own. A developer setting: small
+            models have not passed the evals for the tools ``full`` adds.
+            ``GAIA_FEATURE_TIER`` overrides it.
+        developer_coder_model: The model GAIA fixes on when it is the coder;
+            one of ``developer_mode.CODER_MODELS``. Unset, the recommended one.
         hybrid_cheap_model: Model the ``hybrid`` model id runs a turn on when
             the classifier judges it routine. ``None`` uses
             ``amd.DeepSeek-V4.1-Flash``. See :mod:`gaia.llm.hybrid`.
@@ -333,6 +345,10 @@ class GaiaConfig:
         hybrid_policy: How readily ``hybrid`` uses the cheap model:
             ``quality`` (default) or ``balanced``, which also sends
             medium-difficulty code changes to it.
+        run_mode: Where chat last ran, ``local`` or ``cloud`` (see
+            :mod:`gaia.run_modes`). A record: the running chat model decides.
+        run_profiles: The chat model each run mode uses when it differs from
+            that mode's default (mode -> ``{"chat": model id}``).
         reduced_motion: Turn off the terminal UI's animations — the shimmer on
             the live status line, a pending prompt's pulse, and the spinner.
             ``GAIA_TUI_REDUCED_MOTION=1`` does the same for one launch.
@@ -365,12 +381,18 @@ class GaiaConfig:
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
+    developer_mode: bool = False
+    developer_coder: str = "gaia"
+    developer_coder_model: Optional[str] = None
+    feature_tier: Optional[str] = None
     flagship_agent: Optional[str] = None
     hybrid_cheap_model: Optional[str] = None
     hybrid_strong_model: Optional[str] = None
     hybrid_classifier_model: Optional[str] = None
     hybrid_classifier_timeout: int = 15
     hybrid_policy: str = "quality"
+    run_mode: Optional[str] = None
+    run_profiles: Dict[str, Dict[str, str]] = field(default_factory=dict)
     reduced_motion: bool = False
 
     #: Field values as last read from or written to the file (not a field).
@@ -670,6 +692,20 @@ class GaiaConfig:
         return word
 
     @staticmethod
+    def _check_run_modes(data: dict, where: str) -> None:
+        from gaia.run_modes import RunModeError, check_mode, check_profiles
+
+        try:
+            if data.get("run_mode") is not None:
+                check_mode(data["run_mode"])
+            if "run_profiles" in data:
+                check_profiles(data["run_profiles"], where)
+        except RunModeError as e:
+            raise GaiaConfigError(
+                str(e) if str(e).startswith(where) else f"{where}: {e}"
+            ) from e
+
+    @staticmethod
     def _check_context_sizes(value: Any, config_file: Path) -> None:
         if not isinstance(value, dict) or not all(
             isinstance(k, str)
@@ -804,6 +840,7 @@ class GaiaConfig:
                     f"list of model ids, but it is {skipped!r}. Fix it by hand, "
                     "or delete the key to download every model setup needs."
                 )
+        cls._check_run_modes(data, f"GAIA config at {config_file}")
         if "custom_models" in data:
             from gaia.llm.custom_models import validate_entries
 
@@ -972,6 +1009,28 @@ class GaiaConfig:
             )
         return getattr(self, key)
 
+    @staticmethod
+    def _check_developer_choice(key: str, value: Any) -> Optional[str]:
+        """A developer setting's value, or a GaiaConfigError naming the choices.
+
+        An empty value clears ``feature_tier`` and ``developer_coder_model``.
+        """
+        from gaia import developer_mode
+        from gaia.agents.base.model_features import TIERS
+
+        choices = {
+            "feature_tier": sorted(TIERS),
+            "developer_coder": list(developer_mode.CODERS),
+            "developer_coder_model": list(developer_mode.CODER_MODELS),
+        }[key]
+        if value in (None, "") and key != "developer_coder":
+            return None
+        if value not in choices:
+            raise GaiaConfigError(
+                f"gaia config: {key} must be one of {', '.join(choices)}; got {value!r}."
+            )
+        return str(value)
+
     def set(self, key: str, value: str) -> None:
         """Set a config field, raising on an unknown key or an unusable value."""
         if key not in self.field_names():
@@ -999,12 +1058,19 @@ class GaiaConfig:
                 self._check_flagship_agent(value, "gaia config", setting=True),
             )
             return
+        if key in ("feature_tier", "developer_coder", "developer_coder_model"):
+            setattr(self, key, self._check_developer_choice(key, value))
+            return
         if key == "embedding_device":
             setattr(
                 self,
                 key,
                 self._check_embedding_device(value, "gaia config", offering=True),
             )
+            return
+        if key in ("run_mode", "run_profiles"):
+            self._check_run_modes({key: value}, "gaia config")
+            setattr(self, key, value)
             return
         if key == "context_sizes":
             raise GaiaConfigError(

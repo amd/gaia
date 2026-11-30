@@ -32,6 +32,7 @@ describe('localizeLiveStatus', () => {
             'Reading the tool results',
             'Reasoning',
             'Reasoning — 1,234 words so far',
+            'Reasoning — 1 word so far',
             'Loading Gemma-4-E4B-it-GGUF into memory',
             'Downloading Gemma-4-E4B-it-GGUF',
             'Reconnecting to the model server…',
@@ -64,6 +65,7 @@ describe('localizeLiveStatus', () => {
 
     it('keeps counts, attempts and model names in the Arabic line', () => {
         expect(ar('Reasoning — 1,234 words so far')).toContain('الكلمات حتى الآن: 1,234');
+        expect(ar('Reasoning — 1 word so far')).toContain('كلمة واحدة');
         expect(ar('Connection lost. Reconnecting (attempt 2 of 3)…')).toContain('المحاولة 2 من 3');
         expect(ar('Loading Gemma-4-E4B-it-GGUF into memory')).toContain('جارٍ تحميل Gemma-4-E4B-it-GGUF');
     });

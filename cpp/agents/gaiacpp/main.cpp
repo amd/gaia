@@ -205,7 +205,7 @@ void printUsage() {
         "  --disallowed-tools TOOLS  With -p: tools the agent may not see or call, comma- or\n"
         "                            space-separated, with * globs (e.g. 'web_fetch,git_*').\n"
         "                            A name that matches no tool is an error\n"
-        "  --no-web                  No web access: leave out web_fetch and refuse shell fetches\n"
+        "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
         "  --forget-conversations    Erase what earlier chats said (kept for\n"

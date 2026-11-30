@@ -11,9 +11,9 @@ description: "gaiacpp, a native Fast and light agent, plus several mail accounts
 - PCs with 16 GB of RAM or less now default to a small Qwen3.5 model and keep memory free for other apps.
 - Connect more than one Google or Microsoft account, and manage each one separately.
 - GAIA desktop has a browser beside the chat, and `/` plus a skill's name runs that skill.
-- Saved sign-ins and API keys sit in one encrypted vault, so macOS stops asking for the Keychain password per item.
+- Saved sign-ins and API keys sit in one encrypted vault, so macOS stops asking for the Keychain password per item. MCP server secrets still use their own Keychain items, so those can still ask.
 - The standalone email agent is gone; the main GAIA agent handles mail.
-- 22 contributors merged 540 PRs and closed 390 issues since v0.26.0.
+- 22 contributors merged 544 PRs and closed 390 issues since v0.26.0.
 
 ## Breaking Changes
 
@@ -24,7 +24,7 @@ description: "gaiacpp, a native Fast and light agent, plus several mail accounts
 
 ## What's New
 
-- **gaiacpp, "Fast and light" (Beta)** — the flagship's tools in one native binary. Choose it in setup or Settings in the Agent UI, or in the terminal UI; Windows, Linux and macOS installers ship it. (PRs [#7094](https://github.com/amd/gaia/pull/7094), [#8456](https://github.com/amd/gaia/pull/8456), [#8444](https://github.com/amd/gaia/pull/8444), [#8905](https://github.com/amd/gaia/pull/8905))
+- **gaiacpp, "Fast and light" (Beta)** — the flagship's tools in one native binary. Choose it in setup or Settings in the Agent UI, or in the terminal UI; Windows, Linux and Apple-silicon macOS installers ship it. (PRs [#7094](https://github.com/amd/gaia/pull/7094), [#8456](https://github.com/amd/gaia/pull/8456), [#8444](https://github.com/amd/gaia/pull/8444), [#8905](https://github.com/amd/gaia/pull/8905))
 - **Small PCs get small models** — 16 GB or less defaults to Qwen3.5-2B, an 8 GB GPU to Qwen3.5-4B. A PC already on Gemma keeps it if it fits. (PR [#8714](https://github.com/amd/gaia/pull/8714))
 - **Encrypted credential vault** — OAuth tokens, client secrets and cloud API keys share one master key in the OS credential store. (PRs [#9057](https://github.com/amd/gaia/pull/9057), [#9184](https://github.com/amd/gaia/pull/9184))
 - **Several accounts per mail provider** — `gaia connectors connect google --add`; Settings and the terminal UI manage each separately. (PRs [#8331](https://github.com/amd/gaia/pull/8331), [#8332](https://github.com/amd/gaia/pull/8332), [#8333](https://github.com/amd/gaia/pull/8333))
@@ -144,6 +144,6 @@ Thanks to the community members who contributed to this release:
 
 ## Full Changelog
 
-**540 commits** since v0.26.0. The PR links above are the changelog.
+**544 commits** since v0.26.0. The PR links above are the changelog.
 
 Full Changelog: [v0.26.0...v0.27.0](https://github.com/amd/gaia/compare/v0.26.0...v0.27.0)

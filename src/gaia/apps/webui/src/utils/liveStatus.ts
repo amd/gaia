@@ -74,15 +74,15 @@ export function localizeContextReason(t: Translate, reason: string): string {
 export function localizeLiveStatus(t: Translate, label: string): string {
     const key = EXACT[label];
     if (key) return t(key);
-    const skill = /^Skill '([a-z0-9-]+)' was not restored after settings changed: ([^.]+)\. Reload it if needed\.$/.exec(label);
+    const skill = /^Skill '([a-z0-9:-]+)' was not restored after settings changed: ([^.]+)\. Reload it if needed\.$/.exec(label);
     if (skill) {
         const reason = SKILL_RELOAD_REASONS.get(skill[2]);
         if (reason) return t(reason, { skill: skill[1] });
     }
     let m = /^(Full access|Accept edits) is on, so GAIA didn't ask first\. (.+)$/s.exec(label);
     if (m) return t(m[1] === 'Full access' ? 'live.fullAccessAuto' : 'live.acceptEditsAuto', { action: narrationParam(m[2]) });
-    m = /^Reasoning — ([\d,]+) words so far$/.exec(label);
-    if (m) return t('live.reasoningWords', { n: m[1] });
+    m = /^Reasoning — ([\d,]+) words? so far$/.exec(label);
+    if (m) return m[1] === '1' ? t.plural('chat.reasoningWords', 1, { n: m[1] }) : t('live.reasoningWords', { n: m[1] });
     m = /^Connection lost\. Reconnecting \(attempt (\d+) of (\d+)\)…$/.exec(label);
     if (m) return t('live.reconnectingStream', { attempt: m[1], max: m[2] });
     // A model id has no spaces, so "Downloading the embedding model …" is not one of these.

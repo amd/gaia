@@ -25,6 +25,10 @@ not the language GAIA answers in, and this device remembers it. In either langua
 its own direction, so an answer mixing Arabic and English shows each part the
 right way round, and code always reads left to right.
 
+**Appearance** switches the app between **Light** and **Dark**, or **Match
+system** to follow your computer's setting. It is the dark mode switch; the
+palettes below change the colors within it.
+
 **Colors** keeps the warm gray look by default. Pick one of eight palettes
 instead (Stone and ink, Blue marble, Glacier, Forest floor, Sage and mist,
 Basalt and lichen, Graphite and gold, Dusk), or **Custom** to choose your own
@@ -45,7 +49,7 @@ The model in use, context size, the models on this PC, cloud providers and keys,
 
 A gaiacpp from another GAIA release than this one, such as a copy an older installer left on the PC, is tagged **Out of date**, with both versions under its row and an **Update** button that downloads this release's copy into `~/.gaia/bin`. It still runs and can still be picked; updating never switches the agent in use. A development build of GAIA has no release to compare with, so it flags nothing, and a build named by `GAIA_GAIACPP_PATH` is never flagged.
 
-While gaiacpp is the agent, the message box shows a **Fast and light · Beta** chip beside the model chip; click it to come back here. The default agent shows no chip. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)** with a **Beta** tag, the same tag this card shows.
+While gaiacpp is the agent, the message box shows a **Fast and light · Beta** chip beside the run-mode chip; click it to come back here. The default agent shows no chip. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)** with a **Beta** tag, the same tag this card shows.
 
 If gaiacpp is the chosen agent and can't start, because its file is missing or fails its check, the new-chat screen says so and offers two buttons: **Download gaiacpp again**, with the same progress bar, and **Use Full-featured**, which saves gaiapy as your choice. GAIA never switches agents by itself, and a message you had typed stays in the box. In a chat you already have open, the same two buttons appear under the reply that failed, and once either one works GAIA sends that message again, as **Try again** does. Where this release has no gaiacpp to download, the screen gives that reason in place of the download button.
 
@@ -101,7 +105,15 @@ Local only, where your data is kept, **Delete all chats** and undo history. See 
 
 ### Advanced
 
-The model server and llama.cpp backend, custom model ID, beta options, MCP servers, logs and roll back. The model server is covered [below](#the-model-server).
+The model server and llama.cpp backend, custom model ID, logs and roll back. The model server is covered [below](#the-model-server).
+
+### Developer
+
+**Developer mode**, with an info bubble that says what it does: GAIA can investigate a bug or an improvement in its own code. It runs only when the chat model is DeepSeek on Fireworks with the Full-featured agent, and the pane says which of the two is holding it back. It applies from your next message. See [Improve GAIA while using it](/guides/harness-engineering). Dynamic tools and the state of your MCP servers are here too.
+
+**Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.
+
+**Tools for small models** forces one tool set for every chat model: all tools, or the smaller set compact models normally get. It is for comparing the two. Small models have not passed GAIA's tests with the extra tools, so expect mistakes with **All tools**. **Follow the model** puts it back. It can be set, and it applies, only while developer mode is on. `GAIA_FEATURE_TIER` overrides the saved choice. The Fast and light agent (`gaiacpp`) reads only the environment variable, and the pane says so.
 
 ### About
 

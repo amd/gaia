@@ -49,11 +49,11 @@ func gateError(m ChatModel) string {
 var worksOnGaiacpp = map[string]bool{
 	"/help": true, "/clear": true, "/memory": true, "/full-access": true, "/setup": true,
 	"/connectors": true, "/models": true, "/gpu": true, "/slack": true, "/discord": true,
-	"/automations": true, "/model": true, "/provider": true, "/gateway": true, "/cost": true,
+	"/automations": true, "/model": true, "/mode": true, "/provider": true, "/gateway": true, "/cost": true,
 	"/copy": true, "/copy all": true, "/read-aloud": true, "/voice": true, "/agent": true,
-	"/agents": true, "/update": true, "/quit": true, "/context": true, "/skills": true,
-	"/sessions": true, "/sessions all": true,
-	"/research": false, "/image": false,
+	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true,
+	"/context": true, "/skills": true, "/sessions": true, "/sessions all": true,
+	"/image": false,
 }
 
 func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
@@ -110,21 +110,27 @@ func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
 
 func TestTheNativeRefusalNamesTheWayToSwitch(t *testing.T) {
 	m := gaiacppChat(t)
-	if got := m.nativeUnavailable("/research"); got != "/research needs Full-featured (the Python agent): gaiacpp, the Fast and light agent "+
-		"this session runs, doesn't write research reports yet. Start gaia-cli with --agent-program gaiapy to use it." {
+	if got := m.nativeUnavailable("/image open"); got != "/image needs Full-featured (the Python agent): gaiacpp, the Fast and light agent "+
+		"this session runs, doesn't use GAIA's image settings yet. Start gaia-cli with --agent-program gaiapy to use it." {
 		t.Errorf("refusal = %q", got)
 	}
-	if got := m.WithAgentPrograms().nativeUnavailable("/research"); !strings.HasSuffix(got, "Type /agent gaiapy to switch.") {
+	if got := m.WithAgentPrograms().nativeUnavailable("/image open"); !strings.HasSuffix(got, "Type /agent gaiapy to switch.") {
 		t.Errorf("a chat that can switch does not say how: %q", got)
 	}
 	if got := m.nativeUnavailable("/sessions"); got != "" {
 		t.Errorf("/sessions is refused on gaiacpp, which keeps sessions now: %q", got)
 	}
-	for _, line := range []string{"/research tides", "/research-report tides", "/image open"} {
+	for _, line := range []string{"/image open"} {
 		updated, _ := m.submit(line)
 		next := updated.(ChatModel)
 		if next.streaming || !strings.Contains(gateError(next), "(the Python agent)") {
 			t.Errorf("%q on gaiacpp was not refused: streaming=%v, %q", line, next.streaming, gateError(next))
+		}
+	}
+	for _, line := range []string{"/research tides", "/research-report tides"} {
+		updated, _ := m.submit(line)
+		if next := updated.(ChatModel); !sentToModel(next) {
+			t.Errorf("%q was not sent to gaiacpp: %q", line, gateError(next))
 		}
 	}
 }
@@ -266,7 +272,7 @@ func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 	for _, c := range filterPaletteCommands("/", m.availableCommandSet()) {
 		names = append(names, c.Name)
 	}
-	for _, hidden := range []string{"/research", "/image"} {
+	for _, hidden := range []string{"/image"} {
 		if slices.Contains(names, hidden) {
 			t.Errorf("gaiacpp's palette offers %s", hidden)
 		}
@@ -274,7 +280,7 @@ func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 			t.Errorf("gaiacpp's /help lists %s", hidden)
 		}
 	}
-	for _, shown := range []string{"/help", "/model", "/memory", "/quit", "/agent", "/context", "/skills", "/sessions"} {
+	for _, shown := range []string{"/help", "/model", "/memory", "/research", "/quit", "/agent", "/context", "/skills", "/sessions"} {
 		if !slices.Contains(names, shown) {
 			t.Errorf("gaiacpp's palette is missing %s", shown)
 		}

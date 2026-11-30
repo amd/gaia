@@ -676,7 +676,8 @@ class TestFindFiles:
             (tmp_path / f"match_{i:03d}.txt").write_text(f"content {i}")
 
         result = self.find(query="match_", scope=str(tmp_path), max_results=5)
-        assert "Found 5" in result
+        # Cut at the cap, it says so instead of reading as a count of 5.
+        assert result.startswith("Found more than 5 result(s); listed are the first 5.")
 
     def test_find_with_fs_index(self, tmp_path):
         """When _fs_index is available, uses index for name search."""
@@ -1349,7 +1350,7 @@ class TestSearchNamesIndirect:
         for i in range(20):
             (tmp_path / f"item_{i:03d}.txt").write_text(f"item {i}")
         result = self.find(query="item_", scope=str(tmp_path), max_results=5)
-        assert "Found 5" in result
+        assert result.startswith("Found more than 5 result(s); listed are the first 5.")
 
     def test_skips_hidden_and_default_excludes(self, tmp_path):
         """Search skips hidden files and default-excluded directories."""
@@ -1637,6 +1638,66 @@ class TestGetSearchRootsDirect:
             with patch("pathlib.Path.cwd", return_value=Path(td)):
                 result = find(query="smartfile", scope="smart")
             assert "smartfile.txt" in result
+
+    def _smart_find(self, query, here, home, **kwargs):
+        """find_files(scope='smart') with *here* as the chat's folder inside *home*."""
+        agent, tools = _make_mock_agent_and_tools()
+        agent._path_validator = type(
+            "V", (), {"allowed_paths": [str(here), str(home)], "scratch_dir": None}
+        )()
+        walked = []
+        real = os.scandir
+
+        def scandir(path):
+            walked.append(Path(path))
+            return real(path)
+
+        with (
+            patch("pathlib.Path.home", return_value=Path(home)),
+            patch("os.scandir", scandir),
+        ):
+            result = tools["find_files"](query=query, **kwargs)
+        outside = [w for w in walked if Path(here) not in (w, *w.parents)]
+        return result, outside
+
+    def _home_with_a_chat_folder(self, td):
+        home = Path(td).resolve()
+        here = home / "project"
+        here.mkdir()
+        (home / "archive").mkdir()
+        (home / "archive" / "vault.txt").write_text("the other one")
+        (home / "archive" / "old vault notes.txt").write_text("x")
+        return home, here
+
+    def test_an_exact_name_in_the_chat_folder_ends_a_smart_search(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            home, here = self._home_with_a_chat_folder(td)
+            (here / "vault.txt").write_text("the one meant")
+            result, outside = self._smart_find("Vault.TXT", here, home)
+        assert str(here / "vault.txt") in result
+        assert "archive" not in result.split("Found in")[0]
+        assert outside == [], "no folder outside the chat's own was walked"
+        assert "scope='home'" in result
+
+    def test_a_smart_search_still_widens_when_it_must(self):
+        import tempfile
+
+        cases = [
+            ("vault.txt", False, {}),  # not in the chat's folder
+            ("vault", True, {}),  # words, not a full file name
+            ("*.txt", True, {}),  # a glob wants every match
+            ("vault.txt", True, {"scope": "home"}),  # the caller named a scope
+        ]
+        for query, in_chat_folder, kwargs in cases:
+            with tempfile.TemporaryDirectory() as td:
+                home, here = self._home_with_a_chat_folder(td)
+                if in_chat_folder:
+                    (here / "vault.txt").write_text("the one meant")
+                result, _ = self._smart_find(query, here, home, **kwargs)
+            assert str(home / "archive" / "vault.txt") in result, (query, kwargs)
+            assert "so no other folder was searched" not in result, (query, kwargs)
 
 
 # =============================================================================

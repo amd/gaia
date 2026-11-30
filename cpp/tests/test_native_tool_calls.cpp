@@ -15,12 +15,18 @@
 #include <gaia/sse_parser.h>
 #include <gaia/tool_registry.h>
 
+#include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <chrono>
+#include <deque>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "support/mock_llm_server.h"
@@ -1835,4 +1841,399 @@ TEST(NativeToolCallsTest, ACompactModelOnThePromptJsonPathKeepsTheToolList) {
     EXPECT_NE(systemPromptOf(json::parse(mock.receivedBodies().back())).find("==== AVAILABLE TOOLS ===="),
               std::string::npos)
         << "without tool schemas the list is the only description of the tools";
+}
+
+// ---------------------------------------------------------------------------
+// Auto policy on a bare llama.cpp server: /props decides (#9074)
+// ---------------------------------------------------------------------------
+
+TEST(PropsToolCallingTest, TheTemplateCapsAnswerFirst) {
+    EXPECT_EQ(propsToolCalling(json::parse(R"({"chat_template_caps":{"supports_tools":true}})")),
+              std::optional<bool>(true));
+    EXPECT_EQ(propsToolCalling(json::parse(R"({"chat_template_caps":{"supports_tools":false}})")),
+              std::optional<bool>(false));
+    // An explicit "no" wins over a template that mentions tools.
+    EXPECT_EQ(propsToolCalling(json::parse(
+                  R"({"chat_template_caps":{"supports_tools":false},"chat_template":"{% if tools %}x{% endif %}"})")),
+              std::optional<bool>(false));
+}
+
+TEST(PropsToolCallingTest, ACapsValueThatIsNotABooleanFallsBackToTheTemplate) {
+    EXPECT_EQ(propsToolCalling(json::parse(
+                  R"({"chat_template_caps":{"supports_tools":"true"},"chat_template":"{{ messages }}"})")),
+              std::optional<bool>(false));
+    EXPECT_EQ(propsToolCalling(json::parse(
+                  R"({"chat_template_caps":{"supports_tools":1},"chat_template":"{%- if tools -%}"})")),
+              std::optional<bool>(true));
+    EXPECT_EQ(propsToolCalling(json::parse(R"({"chat_template_caps":"yes"})")), std::nullopt);
+}
+
+TEST(PropsToolCallingTest, TheTemplateMustReadToolsAsAWholeName) {
+    const auto withTemplate = [](const std::string& t) { return propsToolCalling(json{{"chat_template", t}}); };
+    EXPECT_EQ(withTemplate("{%- if tools %}{{ tools | tojson }}{% endif %}"), std::optional<bool>(true));
+    EXPECT_EQ(withTemplate("tools"), std::optional<bool>(true));
+    EXPECT_EQ(withTemplate("{{ messages }}\nfor t in tools"), std::optional<bool>(true));
+    // Look-alikes that are not the variable.
+    EXPECT_EQ(withTemplate("{% if tools_in_user_message %}{% endif %}"), std::optional<bool>(false));
+    EXPECT_EQ(withTemplate("{{ toolset }} {{ my_tools }} {{ tools2 }}"), std::optional<bool>(false));
+    EXPECT_EQ(withTemplate("{{ tool }}"), std::optional<bool>(false));
+    EXPECT_EQ(withTemplate("{{ TOOLS }}"), std::optional<bool>(false));  // Jinja names are case-sensitive
+    EXPECT_EQ(withTemplate("{% for message in messages %}{{ message.content }}{% endfor %}"),
+              std::optional<bool>(false));
+}
+
+TEST(PropsToolCallingTest, PropsThatSayNothingLeaveItUnknown) {
+    EXPECT_EQ(propsToolCalling(json()), std::nullopt);
+    EXPECT_EQ(propsToolCalling(json::array({"tools"})), std::nullopt);
+    EXPECT_EQ(propsToolCalling(json("tools")), std::nullopt);
+    EXPECT_EQ(propsToolCalling(json::object()), std::nullopt);
+    EXPECT_EQ(propsToolCalling(json{{"total_slots", 1}}), std::nullopt);
+    EXPECT_EQ(propsToolCalling(json{{"chat_template", ""}}), std::nullopt);
+    EXPECT_EQ(propsToolCalling(json{{"chat_template", " \r\n\t"}}), std::nullopt);
+    EXPECT_EQ(propsToolCalling(json{{"chat_template", 42}}), std::nullopt);
+    EXPECT_EQ(propsToolCalling(json{{"chat_template", nullptr}}), std::nullopt);
+}
+
+namespace {
+
+/// A bare llama.cpp server: /v1 routes, /props at the root, and a catalog with no labels.
+class LlamaServer {
+public:
+    LlamaServer() {
+        server_.Get("/v1/models", [this](const httplib::Request&, httplib::Response& res) {
+            std::lock_guard<std::mutex> lock(mu_);
+            res.set_content(models_, "application/json");
+        });
+        server_.Get("/props", [this](const httplib::Request&, httplib::Response& res) {
+            ++propsHits_;
+            std::lock_guard<std::mutex> lock(mu_);
+            res.status = propsStatus_;
+            res.set_content(props_, "application/json");
+        });
+        // Lemonade-shaped routes, so a Lemonade URL against this server can prove /props is not asked.
+        server_.Get("/api/v1/health", [](const httplib::Request&, httplib::Response& res) {
+            res.set_content(R"({"status":"ok","all_models_loaded":[]})", "application/json");
+        });
+        server_.Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
+            std::lock_guard<std::mutex> lock(mu_);
+            res.set_content(models_, "application/json");
+        });
+        auto chat = [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lock(mu_);
+            bodies_.push_back(req.body);
+            std::string reply = kPlainAnswer;
+            if (!replies_.empty()) {
+                reply = replies_.front();
+                replies_.pop_front();
+            }
+            res.set_content(reply, "application/json");
+        };
+        server_.Post("/v1/chat/completions", chat);
+        server_.Post("/api/v1/chat/completions", chat);
+        port_ = server_.bind_to_any_port("127.0.0.1");
+        thread_ = std::thread([this] { server_.listen_after_bind(); });
+        while (!server_.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ~LlamaServer() {
+        server_.stop();
+        if (thread_.joinable()) thread_.join();
+    }
+
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/v1"; }
+    std::string lemonadeUrl() const { return "http://127.0.0.1:" + std::to_string(port_) + "/api/v1"; }
+    void setProps(const std::string& body, int status = 200) {
+        std::lock_guard<std::mutex> lock(mu_);
+        props_ = body;
+        propsStatus_ = status;
+    }
+    void setModels(const std::string& body) {
+        std::lock_guard<std::mutex> lock(mu_);
+        models_ = body;
+    }
+    void pushReply(const std::string& body) {
+        std::lock_guard<std::mutex> lock(mu_);
+        replies_.push_back(body);
+    }
+    std::vector<std::string> bodies() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return bodies_;
+    }
+    int propsHits() const { return propsHits_.load(); }
+
+private:
+    httplib::Server server_;
+    std::thread thread_;
+    int port_ = 0;
+    mutable std::mutex mu_;
+    std::string models_ = R"({"object":"list","data":[{"id":"gpt-oss-20b","object":"model"}]})";
+    std::string props_ = "{}";
+    int propsStatus_ = 404;
+    std::deque<std::string> replies_;
+    std::vector<std::string> bodies_;
+    std::atomic<int> propsHits_{0};
+};
+
+bool sentTools(const LlamaServer& server) {
+    const auto bodies = server.bodies();
+    return !bodies.empty() && json::parse(bodies.back()).contains("tools");
+}
+
+}  // namespace
+
+TEST(LlamaServerPropsTest, AnAliasWhoseTemplateTakesToolsGetsNativeTools) {
+    LlamaServer server;
+    server.setProps(R"({"total_slots":1,"chat_template_caps":{"supports_tools":true}})");
+    server.pushReply(toolCallsResponse(
+        R"([{"id":"c1","type":"function","function":{"name":"echo","arguments":"{\"message\":\"hi\"}"}}])"));
+
+    ToolAgent agent(makeCfg(server.url(), "gpt-oss-20b"));
+    agent.initForTest();
+    json result = agent.processQuery("say hi");
+
+    EXPECT_EQ(result["result"], "All done.");
+    EXPECT_EQ(agent.executed, (std::vector<std::string>{"echo"}));
+    const json first = json::parse(server.bodies().at(0));
+    ASSERT_TRUE(first.contains("tools"));
+    EXPECT_EQ(first["tool_choice"], "auto");
+}
+
+TEST(LlamaServerPropsTest, AnOlderServerWithOnlyTheTemplateStillCounts) {
+    LlamaServer server;
+    server.setProps(R"({"chat_template":"{%- if tools %}<|tools|>{{ tools | tojson }}{%- endif %}"})");
+
+    ToolAgent agent(makeCfg(server.url(), "gpt-oss-20b"));
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+
+    EXPECT_TRUE(sentTools(server));
+}
+
+TEST(LlamaServerPropsTest, NoPropsKeepsTheTextProtocol) {
+    LlamaServer server;  // /props answers 404
+
+    ToolAgent agent(makeCfg(server.url(), "gpt-oss-20b"));
+    agent.initForTest();
+    json result = agent.processQuery("hello", 1);
+
+    EXPECT_EQ(result["result"], "All done.");
+    EXPECT_FALSE(sentTools(server));
+    EXPECT_NE(systemPromptOf(json::parse(server.bodies().back())).find("RESPONSE FORMAT"), std::string::npos);
+}
+
+TEST(LlamaServerPropsTest, PropsThatAreNotJsonKeepTheTextProtocol) {
+    LlamaServer server;
+    server.setProps("<html>supports_tools true</html>");
+
+    ToolAgent agent(makeCfg(server.url(), "gpt-oss-20b"));
+    agent.initForTest();
+    json result = agent.processQuery("hello", 1);
+
+    EXPECT_EQ(result["result"], "All done.");
+    EXPECT_FALSE(sentTools(server));
+}
+
+TEST(LlamaServerPropsTest, ATemplateWithoutToolsKeepsTheTextProtocol) {
+    LlamaServer server;
+    server.setProps(R"({"chat_template_caps":{"supports_tools":false},"chat_template":"{{ tools }}"})");
+
+    ToolAgent agent(makeCfg(server.url(), "gpt-oss-20b"));
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+
+    EXPECT_FALSE(sentTools(server));
+}
+
+TEST(LlamaServerPropsTest, TheTableStillWinsOverTheTemplate) {
+    LlamaServer server;
+    server.setProps(R"({"chat_template_caps":{"supports_tools":true}})");
+
+    ToolAgent agent(makeCfg(server.url(), kNonToolCallingModel));
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+
+    EXPECT_FALSE(sentTools(server));
+    EXPECT_EQ(server.propsHits(), 0) << "a listed model asks the server nothing";
+}
+
+TEST(LlamaServerPropsTest, NeverStaysOffWhateverTheTemplateSays) {
+    LlamaServer server;
+    server.setProps(R"({"chat_template_caps":{"supports_tools":true}})");
+
+    AgentConfig cfg = makeCfg(server.url(), "gpt-oss-20b");
+    cfg.nativeToolCalls = NativeToolCalls::Never;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+
+    EXPECT_FALSE(sentTools(server));
+    EXPECT_EQ(server.propsHits(), 0);
+}
+
+TEST(LlamaServerPropsTest, ALemonadeUrlIsNotAskedForProps) {
+    LlamaServer server;
+    server.setProps(R"({"chat_template_caps":{"supports_tools":true}})");
+
+    ToolAgent agent(makeCfg(server.lemonadeUrl(), "gpt-oss-20b"));
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+
+    EXPECT_FALSE(sentTools(server)) << "Lemonade's labels decide for its own catalog";
+    EXPECT_EQ(server.propsHits(), 0);
+}
+
+TEST(LlamaServerPropsTest, TheAnswerIsAskedForOncePerAgent) {
+    LlamaServer server;
+    server.setProps(R"({"chat_template_caps":{"supports_tools":true}})");
+
+    ToolAgent agent(makeCfg(server.url(), "gpt-oss-20b"));
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+    agent.processQuery("again", 1);
+
+    EXPECT_TRUE(sentTools(server));
+    EXPECT_EQ(server.propsHits(), 1);
+}
+
+TEST(LlamaServerPropsTest, AServerThatSaidNothingIsAskedAgainNextTurn) {
+    LlamaServer server;  // a catalog that is not JSON, and no /props
+    server.setModels("not json");
+
+    ToolAgent agent(makeCfg(server.url(), "gpt-oss-20b"));
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+    EXPECT_FALSE(sentTools(server));
+
+    server.setProps(R"({"chat_template_caps":{"supports_tools":true}})");
+    agent.processQuery("again", 1);
+    EXPECT_TRUE(sentTools(server)) << "an unknown answer is not cached as no";
+}
+
+// ---------------------------------------------------------------------------
+// A reply whose text all went to reasoning names the fix (#9074)
+// ---------------------------------------------------------------------------
+
+namespace {
+const std::string kReasoningOnly =
+    R"({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"",)"
+    R"("reasoning_content":"The user wants me to read notes.txt, so I will call read_file."}}]})";
+const std::string kNothingAtAll =
+    R"({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":""}}]})";
+}  // namespace
+
+TEST(ReasoningOnlyReplyTest, TextModeFailsLoudlyAndNamesNativeTools) {
+    LlamaServer server;  // no /props: auto settles on text mode, as in the report
+    for (int i = 0; i < 3; ++i) server.pushReply(kReasoningOnly);
+
+    ToolAgent agent(makeCfg(server.url(), "gpt-oss-20b"));
+    agent.initForTest();
+    json result = agent.processQuery("Read notes.txt");
+
+    const std::string text = result["result"].get<std::string>();
+    EXPECT_EQ(result["status"], "error") << result.dump();
+    EXPECT_NE(text.find("--native-tools always"), std::string::npos) << text;
+    EXPECT_EQ(text.find("apologize"), std::string::npos) << "the parser's stock apology is not an answer: " << text;
+    EXPECT_EQ(server.bodies().size(), 3u) << "one ask again, one closing call";
+}
+
+TEST(ReasoningOnlyReplyTest, AnEmptyReplyWithNoReasoningDoesNotBlameTheToolProtocol) {
+    LlamaServer server;
+    for (int i = 0; i < 3; ++i) server.pushReply(kNothingAtAll);
+
+    ToolAgent agent(makeCfg(server.url(), "gpt-oss-20b"));
+    agent.initForTest();
+    json result = agent.processQuery("Read notes.txt");
+
+    const std::string text = result["result"].get<std::string>();
+    EXPECT_EQ(result["status"], "error") << result.dump();
+    EXPECT_NE(text.find("returned empty replies"), std::string::npos) << text;
+    EXPECT_EQ(text.find("--native-tools"), std::string::npos) << text;
+    EXPECT_EQ(text.find("apologize"), std::string::npos) << text;
+}
+
+TEST(ReasoningOnlyReplyTest, NativeModeDoesNotSuggestTurningOnNativeTools) {
+    LlamaServer server;
+    for (int i = 0; i < 3; ++i) server.pushReply(kReasoningOnly);
+
+    AgentConfig cfg = makeCfg(server.url(), "gpt-oss-20b");
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    json result = agent.processQuery("Read notes.txt");
+
+    const std::string text = result["result"].get<std::string>();
+    EXPECT_EQ(result["status"], "error") << result.dump();
+    EXPECT_EQ(text.find("--native-tools"), std::string::npos) << text;
+}
+
+TEST(ReasoningOnlyReplyTest, WhitespaceReasoningIsNotReasoning) {
+    LlamaServer server;
+    const std::string blank =
+        R"({"choices":[{"message":{"role":"assistant","content":null,"reasoning_content":" \n\t "}}]})";
+    for (int i = 0; i < 3; ++i) server.pushReply(blank);
+
+    ToolAgent agent(makeCfg(server.url(), "gpt-oss-20b"));
+    agent.initForTest();
+    json result = agent.processQuery("Read notes.txt");
+
+    const std::string text = result["result"].get<std::string>();
+    EXPECT_EQ(text.find("--native-tools"), std::string::npos) << text;
+}
+
+TEST(ReasoningOnlyReplyTest, AStreamedReasoningOnlyReplyNamesNativeTools) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const std::string stream =
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"I will read the file.\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+        "data: [DONE]\n\n";
+    for (int i = 0; i < 4; ++i) mock.pushSseStream(stream);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "some-third-party-model");
+    cfg.streaming = true;
+    cfg.llmRetries = 0;
+    cfg.stepBudgetNotices = false;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    json result = agent.processQuery("Read notes.txt");
+
+    const std::string text = result["result"].get<std::string>();
+    EXPECT_EQ(result["status"], "error") << result.dump();
+    EXPECT_NE(text.find("--native-tools always"), std::string::npos) << text;
+}
+
+TEST(ReasoningOnlyReplyTest, StreamedWhitespaceReasoningIsNotReasoning) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const std::string stream =
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\\n\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+        "data: [DONE]\n\n";
+    for (int i = 0; i < 4; ++i) mock.pushSseStream(stream);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "some-third-party-model");
+    cfg.streaming = true;
+    cfg.llmRetries = 0;
+    cfg.stepBudgetNotices = false;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    json result = agent.processQuery("Read notes.txt");
+
+    const std::string text = result["result"].get<std::string>();
+    EXPECT_EQ(text.find("--native-tools"), std::string::npos) << text;
+}
+
+TEST(ReasoningOnlyReplyTest, AnAppNamesItsOwnRemedy) {
+    LlamaServer server;
+    for (int i = 0; i < 3; ++i) server.pushReply(kReasoningOnly);
+
+    AgentConfig cfg = makeCfg(server.url(), "gpt-oss-20b");
+    cfg.nativeToolsRemedy = "choose a model that supports tool calling";
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    json result = agent.processQuery("Read notes.txt");
+
+    const std::string text = result["result"].get<std::string>();
+    EXPECT_EQ(result["status"], "error") << result.dump();
+    EXPECT_NE(text.find("choose a model that supports tool calling"), std::string::npos) << text;
+    EXPECT_EQ(text.find("--native-tools"), std::string::npos) << "the app's user can't pass a flag: " << text;
 }

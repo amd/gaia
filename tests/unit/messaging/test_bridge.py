@@ -434,3 +434,25 @@ def test_a_control_turn_is_sent_in_its_place_and_ends_at_once(channel):
     ]
     assert _wait_for(lambda: any(turn is clear for _event, turn in seen))
     assert [event["type"] for event, turn in seen if turn is clear] == ["final"]
+
+
+@pytest.mark.parametrize("given", [None, {"PATH": "/x", "KEEP": "1"}])
+def test_the_agent_is_told_it_serves_a_messaging_app(monkeypatch, given):
+    """Without it the agent answers as the terminal app, with keys a phone lacks."""
+    import gaia.messaging.bridge as bridge_module
+
+    seen = {}
+
+    def _popen(argv, **kwargs):
+        seen.update(kwargs["env"])
+        return FakeProc()
+
+    monkeypatch.setattr(bridge_module.subprocess, "Popen", _popen)
+    monkeypatch.setenv("FROM_PARENT", "yes")
+    channel = AgentChannel(on_event=lambda event, turn: None, argv=["agent"], env=given)
+    channel._default_spawn()
+    assert seen[bridge_module.SURFACE_ENV] == bridge_module.MESSAGING_SURFACE
+    if given is None:
+        assert seen["FROM_PARENT"] == "yes"
+    else:
+        assert seen["KEEP"] == "1" and "FROM_PARENT" not in seen

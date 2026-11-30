@@ -254,6 +254,7 @@ add_library(gaia_core
     src/model_registry.cpp
     src/image.cpp
     src/tool_registry.cpp
+    src/tool_draft.cpp
     src/console.cpp
     src/clean_console.cpp
     src/json_utils.cpp
@@ -288,6 +289,7 @@ add_library(gaia_core
     src/document_index.cpp
     src/memory_store.cpp
     src/conversation_store.cpp
+    src/automation_store.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
@@ -516,6 +518,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
+        tests/test_tool_draft.cpp
         tests/test_json_utils.cpp
         tests/test_agent.cpp
         tests/test_agent_vlm.cpp
@@ -533,6 +536,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
         tests/test_conversation_store.cpp
+        tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
         tests/test_embedded_skills.cpp
         tests/test_python_tool.cpp

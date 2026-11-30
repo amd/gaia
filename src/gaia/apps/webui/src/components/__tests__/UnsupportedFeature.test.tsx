@@ -1,14 +1,15 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
     getUnsupportedCategory,
     isExtensionSupported,
     UploadErrorToast,
 } from '../UnsupportedFeature';
+import { useChatStore } from '../../stores/chatStore';
 
 // ── Pure utility tests ─────────────────────────────────────────────────
 
@@ -209,5 +210,33 @@ describe('UploadErrorToast', () => {
         expect(screen.getByText(`"labs.xlsx" can't be read`)).toBeInTheDocument();
         expect(screen.getByText(/save a copy as \.xlsx without a password/)).toBeInTheDocument();
         expect(screen.queryByRole('link')).toBeNull();
+    });
+});
+
+describe('UploadErrorToast in Arabic', () => {
+    afterEach(() => act(() => useChatStore.getState().setLocale('en')));
+
+    // The 403 detail opens with the server's own sentence, which is English until the backend sends a kind.
+    const cases: Array<{ name: string; filename: string; error: string; status?: number; serverDetail?: boolean }> = [
+        { name: 'outside the readable folders', filename: 'win.ini', error: 'GAIA can only read documents under C:\\Users\\me.', status: 403, serverDetail: true },
+        { name: 'an unsupported image', filename: 'photo.heic', error: 'Unsupported file type' },
+        { name: 'no extension', filename: 'README', error: 'File type not allowed: no extension', status: 400 },
+        { name: 'an unknown type', filename: 'data.xyz', error: 'File type not allowed: .xyz' },
+        { name: 'a connection error', filename: 'doc.pdf', error: 'Failed to fetch' },
+        { name: 'an unexpected error', filename: 'doc.pdf', error: '' },
+    ];
+
+    it.each(cases)('leads with Arabic for $name', ({ filename, error, status, serverDetail }) => {
+        act(() => useChatStore.getState().setLocale('ar'));
+        render(<UploadErrorToast filename={filename} error={error} status={status} onDismiss={() => {}} />);
+
+        // Arabic first, English after it as the gloss.
+        const leadsArabic = /^[\u0600-\u06FF]/;
+        const lead = (el: Element | null) => (el?.textContent ?? '').replace(/[\u2066-\u2069]/g, '').trim();
+        expect(lead(document.querySelector('.upload-error-title'))).toMatch(leadsArabic);
+        const detail = lead(document.querySelector('.upload-error-detail'));
+        expect(detail).toMatch(serverDetail ? /[\u0600-\u06FF]/ : leadsArabic);
+        expect((screen.getByRole('button').getAttribute('aria-label') ?? '').replace(/[\u2066-\u2069]/g, '')).toMatch(leadsArabic);
+        for (const link of screen.queryAllByRole('link')) expect(lead(link)).toMatch(leadsArabic);
     });
 });

@@ -365,6 +365,16 @@
     white-space: nowrap;
 }
 
+.sp-item-detail {
+    font-size: var(--sp-fs-sm);
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    white-space: nowrap;
+}
+
 /* The name stays whole; the path beside it gives way first. */
 .sp-scope-item { flex-wrap: nowrap; }
 .sp-scope-item .sp-item-name { flex-shrink: 0; max-width: 60%; }
