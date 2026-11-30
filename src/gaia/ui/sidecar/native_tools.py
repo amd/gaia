@@ -49,11 +49,11 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "list_mcp_resources": "Listing a connector's resources",
     "read_mcp_resource": "Reading a connector's resource",
     "list_automations": "Listing automations",
-    "create_automation": "Creating an automation",
-    "edit_automation": "Editing an automation",
-    "pause_automation": "Pausing an automation",
-    "resume_automation": "Resuming an automation",
-    "remove_automation": "Removing an automation",
+    "create_automation": "Creating automation",
+    "edit_automation": "Editing automation",
+    "pause_automation": "Pausing automation",
+    "resume_automation": "Resuming automation",
+    "remove_automation": "Removing automation",
 }
 
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).

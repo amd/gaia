@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { AgentActivity } from '../AgentActivity';
 import type { AgentStep } from '../../types';
@@ -223,4 +223,39 @@ it('names a declined call in a folded summary', () => {
     const summary = screen.getByRole('button', { name: /^Read file, you declined a step$/ });
     expect(summary.querySelector('.lucide-ban')).not.toBeNull();
     expect(summary.querySelector('.lucide-circle-check')).toBeNull();
+});
+
+it('summarizes automation tools in past tense and gives completed rows past-tense labels with Clock/Bell icons', () => {
+    const steps: AgentStep[] = [
+        { ...step('list_automations'), id: 1, narration: 'Listing automations' },
+        { ...step('create_automation'), id: 2, narration: 'Creating automation' },
+        { ...step('edit_automation'), id: 3, narration: 'Editing automation' },
+        { ...step('pause_automation'), id: 4, narration: 'Pausing automation' },
+        { ...step('resume_automation'), id: 5, narration: 'Resuming automation' },
+        { ...step('remove_automation'), id: 6, narration: 'Removing automation' },
+    ];
+    const { container } = render(<AgentActivity steps={steps} isActive={false} />);
+
+    const summary = screen.getByRole('button', { name: /^Listed automations, created automation, edited automation and 3 more$/ });
+    fireEvent.click(summary);
+    for (const expected of [
+        'Listed automations',
+        'Created automation',
+        'Edited automation',
+        'Paused automation',
+        'Resumed automation',
+        'Removed automation',
+    ]) {
+        expect(screen.getByText(expected)).toBeInTheDocument();
+    }
+    const icons = [...container.querySelectorAll('.flow-tool-left .step-glyph > svg')].map((svg) => svg.getAttribute('class') ?? '');
+    expect(icons.filter((c) => c.includes('lucide-clock'))).toHaveLength(5);
+    expect(icons.filter((c) => c.includes('lucide-bell'))).toHaveLength(1);
+    expect(container.querySelector('.flow-tool .lucide-wrench')).toBeNull();
+});
+
+it('keeps an in-progress automation row in present tense until it finishes', () => {
+    render(<AgentActivity steps={[{ ...step('edit_automation', true), narration: 'Editing automation' }]} isActive={true} />);
+
+    expect(screen.getByText('Editing automation')).toBeInTheDocument();
 });
