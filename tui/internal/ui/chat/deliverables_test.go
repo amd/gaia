@@ -279,3 +279,54 @@ func TestAReaderGivenAnOutputFileWrites(t *testing.T) {
 		}
 	}
 }
+
+// A command's relative path is looked up in the folder the shell is in when
+// that part runs, and nowhere else: when the folder can't be known, a stale
+// same-named file elsewhere must not be listed.
+func TestAFileWrittenAfterCdIsLookedUpWhereTheShellWas(t *testing.T) {
+	cases := []struct {
+		name, cmd string
+		at        string // where the fresh file is written, relative to the start folder; "" = nothing to list
+	}{
+		{"quoted folder with spaces", `cd "my out" && python3 make.py > report.xlsx`, "my out/report.xlsx"},
+		{"single-quoted folder", `cd 'my out' && python3 make.py > report.xlsx`, "my out/report.xlsx"},
+		{"chained cd", `cd a && cd b && python3 make.py > report.xlsx`, "a/b/report.xlsx"},
+		{"cd after another step", `mkdir -p out && cd out && python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"cd up", `cd sub/.. && python3 make.py > report.xlsx`, "report.xlsx"},
+		{"pushd", `pushd out && python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"semicolon", `cd out; python3 make.py > report.xlsx`, "out/report.xlsx"},
+		{"cd back", `cd -; python3 make.py > report.xlsx`, ""},
+		{"cd to a variable", `cd $OUT && python3 make.py > report.xlsx`, ""},
+		{"cd with an option", `cd /d out && python3 make.py > report.xlsx`, ""},
+		{"popd", `popd && python3 make.py > report.xlsx`, ""},
+		{"subshell", `(cd out && python3 make.py > report.xlsx)`, ""},
+		{"unquoted spaces", `cd my out && python3 make.py > report.xlsx`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			withPathBase(t, dir)
+			start := time.Now()
+			// A same-named file in the start folder that changed during the turn.
+			if tc.at != "report.xlsx" {
+				writeFile(t, filepath.Join(dir, "report.xlsx"), "unrelated")
+			}
+			var want string
+			if tc.at != "" {
+				want = filepath.Join(dir, filepath.FromSlash(tc.at))
+				writeFile(t, want, "new")
+			}
+			ran := ActivityItem{Kind: "tool", Tool: "bash_execute", Done: true, Call: callInfo{Category: catShell, Command: tc.cmd}}
+			got := findDeliverables([]ActivityItem{ran}, "", start)
+			if want == "" {
+				if len(got) != 0 {
+					t.Fatalf("deliverables = %+v, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Path != want {
+				t.Fatalf("deliverables = %+v, want only %s", got, want)
+			}
+		})
+	}
+}
