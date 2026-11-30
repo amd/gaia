@@ -41,6 +41,10 @@ log = get_logger(__name__)
 
 GAIA = "gaia"
 CLAUDE_CODE = "claude-code"
+#: The native C++ agent, run through the event stream the terminal UI reads.
+GAIACPP = "gaiacpp"
+#: Names a gaiacpp binary other than the one on PATH, e.g. a fresh build.
+GAIACPP_ENV = "GAIA_BENCH_GAIACPP"
 
 #: What Claude Code sends as its key to the gateway, which drops it. Not a secret.
 GATEWAY_PLACEHOLDER = "gaia-bench-gateway"
@@ -63,6 +67,8 @@ class Conditions:
     full_access: bool = False
     #: The only Python the agent may run, when the host's must stay out of reach.
     tool_python: Optional[Path] = None
+    #: ``PYTHONPATH`` for the agent's own commands, so ``import gaia`` is the task's.
+    tool_pythonpath: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -116,7 +122,7 @@ def is_anthropic_model(model: str) -> bool:
 def conditions_env(conditions: Conditions, harness: str, model: str) -> Dict[str, str]:
     """The agent's environment. Both harnesses build it here, and only here."""
     extra = dict(conditions.extra_env)
-    if harness == GAIA:
+    if harness in (GAIA, GAIACPP):
         extra["LEMONADE_BASE_URL"] = f"{conditions.gateway_url}/api/v1"
     elif not is_anthropic_model(model):
         extra.update(
@@ -134,6 +140,8 @@ def conditions_env(conditions: Conditions, harness: str, model: str) -> Dict[str
     env = agent_env(path_prefix=conditions.path_prefix, extra=extra)
     if conditions.tool_python is not None:
         isolate_python(env, conditions.tool_python)
+    if conditions.tool_pythonpath:
+        env["PYTHONPATH"] = os.pathsep.join(conditions.tool_pythonpath)
     return env
 
 
@@ -209,6 +217,7 @@ def run_gaia(
                 "tool_python": (
                     str(conditions.tool_python) if conditions.tool_python else None
                 ),
+                "tool_pythonpath": list(conditions.tool_pythonpath),
                 "outcome": str(outcome_path),
                 "progress": str(progress_path),
             }
@@ -217,6 +226,7 @@ def run_gaia(
     )
     env = conditions_env(conditions, GAIA, model)
     env["GAIA_MEMORY_DB"] = str(memory_db)
+    # The child imports the harness's GAIA; it hands its tools tool_pythonpath.
     env["PYTHONPATH"] = os.pathsep.join(
         [*import_roots(), *filter(None, [env.get("PYTHONPATH")])]
     )
@@ -283,6 +293,142 @@ def _progress(path: Path) -> List[Dict[str, Any]]:
 
 def _progress_steps(path: Path) -> int:
     return sum(1 for e in _progress_lines(path) if e.get("event") == "llm_call")
+
+
+# ---------------------------------------------------------------------------
+# gaiacpp
+# ---------------------------------------------------------------------------
+
+
+def gaiacpp_binary() -> str:
+    """The gaiacpp to test: ``GAIA_BENCH_GAIACPP`` when set, else the one on PATH."""
+    named = os.environ.get(GAIACPP_ENV, "").strip()
+    if named:
+        if not Path(named).is_file():
+            raise FileNotFoundError(
+                f"{GAIACPP_ENV} names {named}, which is not a file. Point it at a "
+                "gaiacpp binary, or unset it to use the one on PATH."
+            )
+        return named
+    found = shutil.which("gaiacpp")
+    if not found:
+        raise FileNotFoundError(
+            "The gaiacpp harness needs the gaiacpp binary. Build it from cpp/ "
+            f"and set {GAIACPP_ENV} to it, or put an installed one on PATH."
+        )
+    return found
+
+
+def gaiacpp_command(model: str, max_steps: int, workdir: Path) -> List[str]:
+    """``gaiacpp --stdio``: the one mode that reports each tool call and its result.
+
+    ``--full-access`` there turns approval prompts off and nothing else: the
+    file tools stay inside the working directory, whatever the run's own
+    full-access setting.
+    """
+    return [
+        gaiacpp_binary(),
+        "--stdio",
+        "--full-access",
+        "--model",
+        model,
+        "--cwd",
+        str(workdir),
+        "--max-steps",
+        str(max_steps),
+        "--no-memory",
+    ]
+
+
+def gaiacpp_conversation(events: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """gaiacpp's ``tool_call`` / ``tool_result`` events as GAIA ``tool`` entries."""
+    conversation: List[Dict[str, Any]] = []
+    waiting: List[Dict[str, Any]] = []
+    for event in events:
+        kind = event.get("type")
+        if kind == "tool_call":
+            entry = {
+                "role": "tool",
+                "name": str(event.get("tool") or ""),
+                "tool_args": event.get("args") or {},
+                "content": None,
+            }
+            conversation.append(entry)
+            waiting.append(entry)
+        elif kind == "tool_result":
+            name = str(event.get("tool") or "")
+            match = next((e for e in waiting if e["name"] == name), None)
+            if match is None:
+                continue
+            waiting.remove(match)
+            match["content"] = event.get("data")
+            if match["content"] is None:
+                match["content"] = event.get("preview")
+    return conversation
+
+
+def run_gaiacpp(
+    *,
+    prompt: str,
+    model: str,
+    max_steps: int,
+    workdir: Path,
+    harness_dir: Path,
+    conditions: Conditions,
+) -> AgentRun:
+    """The native agent on one query, read from its event stream."""
+    stdin_path = harness_dir / "gaiacpp-stdin.jsonl"
+    stdout_path = harness_dir / "gaiacpp-stdout.jsonl"
+    stdin_path.write_text(json.dumps({"gaia_query": prompt}) + "\n", encoding="utf-8")
+    cmd = _fenced(gaiacpp_command(model, max_steps, workdir), conditions)
+    env = conditions_env(conditions, GAIACPP, model)
+    started = time.time()
+    code, timed_out = launch(
+        cmd,
+        env=env,
+        cwd=workdir,
+        timeout_s=conditions.time_limit_s,
+        stdout_path=stdout_path,
+        stderr_path=harness_dir / "gaiacpp-stderr.log",
+        stdin_path=stdin_path,
+    )
+    run = AgentRun(wall_seconds=round(time.time() - started, 1), timed_out=timed_out)
+    events = parse_stream(stdout_path.read_text(encoding="utf-8", errors="replace"))
+    final = next((e for e in reversed(events) if e.get("type") == "final"), {})
+    usage = final.get("usage") or {}
+    conversation = gaiacpp_conversation(events)
+    run.answer = str(final.get("answer") or "")
+    run.conversation = conversation
+    run.tool_calls = len(conversation)
+    run.steps = int(usage.get("steps") or 0) or len(conversation)
+    run.input_tokens = int(usage.get("input_tokens") or 0)
+    run.cached_tokens = int(usage.get("cached_tokens") or 0)
+    run.output_tokens = int(usage.get("tokens") or 0)
+    run.transcript = {
+        "prompt": prompt,
+        "answer": run.answer,
+        "conversation": conversation,
+        # What the agent said besides tool calls and tokens (status, notices,
+        # errors), so why a run stopped can be read after its folder is gone.
+        "agent_events": [
+            e
+            for e in events
+            if e.get("type") not in ("token", "tool_call", "tool_result")
+            and e.get("message") != "Thinking"
+        ],
+    }
+    failed = next((e for e in reversed(events) if e.get("type") == "error"), None)
+    if timed_out:
+        run.error = f"timed out after {conditions.time_limit_s}s"
+        run.error_kind = "failed"
+    elif not final:
+        said = str((failed or {}).get("message") or "")[:300]
+        run.error = (
+            f"gaiacpp exited {code} without an answer: "
+            f"{said or _tail(harness_dir / 'gaiacpp-stderr.log')}"
+        )
+        run.error_kind = "failed"
+    return run
 
 
 # ---------------------------------------------------------------------------
