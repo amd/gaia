@@ -274,6 +274,14 @@ TEST(ShellCommandScopeTest, AChainIsGrantedAsEveryProgramInIt) {
     }
 }
 
+// A second line is a second command, whatever else the line holds; Full-featured offers no "always".
+TEST(ShellCommandScopeTest, ALineBreakIsApprovedOnlyAsWritten) {
+    for (const char* line : {"ls 2>&1\nrm -rf x", "ls 2>&1\r\nmkdir y", "ls 2>&1\rmkdir y", "mkdir a 2>&1\ncp x a",
+                             "ls\nmkdir y", "ls\rmkdir y"}) {
+        EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
+    }
+}
+
 TEST(ShellCommandScopeTest, AlwaysAllowCoversOnlyThatCommand) {
     const std::string dir = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia-grant-scope-test")).string();
     std::filesystem::remove_all(dir);
@@ -298,6 +306,8 @@ TEST(ShellCommandScopeTest, AlwaysAllowCoversOnlyThatCommand) {
     EXPECT_EQ(asked, 1) << "the same program is approved";
     EXPECT_EQ(reg.executeTool("sh", json{{"command", "rm -rf build"}})["status"], "denied");
     EXPECT_EQ(asked, 2) << "a different program is asked about again";
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "pytest -q 2>&1\nmkdir out"}})["status"], "denied");
+    EXPECT_EQ(asked, 3) << "a second line is asked about, not covered by the first line's grant";
     std::filesystem::remove_all(dir);
 }
 

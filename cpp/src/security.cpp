@@ -398,6 +398,8 @@ std::string trimmed(const std::string& s) {
 std::string shellCommandScope(const std::string& command) {
     const std::string cmd = trimmed(command);
     if (cmd.empty()) return "exact:";
+    // A second line is a second command; checked before the words below are rejoined with spaces.
+    if (cmd.find_first_of("\r\n") != std::string::npos) return "exact:" + cmd;
     // `2>&1` as a word of its own only joins the two outputs; it writes nothing.
     std::string plain;
     {
