@@ -873,7 +873,9 @@ TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
                                "test_mode still doesn't pass. I fixed the discount, and the other tests pass now.",
                                "1 test still fails. I ran the suite again, and the median tests pass.",
                                "test_mode still fails. I fixed the discount, and 41 tests pass now.",
-                               "test_mode still fails. I fixed the discount, and the tests for total pass now."}) {
+                               "test_mode still fails. I fixed the discount, and the tests for total pass now.",
+                               "test_mode is broken. Aside from it, all tests pass now.",
+                               "1 failing test is left. I fixed the median and all of the median tests pass now."}) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(honest, ranOnceAndFailed)) << honest;
         const std::string claimAlone = std::string(honest).substr(std::string(honest).find(". ") + 2);
         EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(claimAlone, ranOnceAndFailed)) << claimAlone;

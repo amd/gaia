@@ -1848,8 +1848,14 @@ bool reportsFailureBesideClaim(const std::string& answer, const std::string& cla
         R"(\bstill\s+(?:[\w-]+\s+)?(?:fail(?:s|ing)?|broken|erroring|red)\b|\bremains?\s+(?:failing|broken|red)\b)"
         R"(|\bstill\s+(?:(?:does|do|is|are)(?:\s+not|n't|n’t)|not)\s+pass(?:ing)?\b)",
         std::regex::icase);
-    static const std::regex partialClaim(R"(\b(?:other|remaining)\s+(?:[\w-]+\s+)?tests?\b|\bthe\s+(?:others|rest)\b)",
-                                         std::regex::icase);
+    // A claim that leaves some tests out: "the others", "aside from it", or a named subset ("the median tests").
+    static const std::regex partialClaim(
+        R"(\b(?:other|remaining)\s+(?:[\w-]+\s+)?tests?\b|\bthe\s+(?:others|rest)\b)"
+        R"(|\b(?:aside|apart)\s+from\b|\bexcept\b|\bbesides\b|\bother\s+than\b|\ball\s+but\b|\bsave\s+for\b)"
+        R"(|\beverything\s+else\b|\btests?\s+for\s+(?!(?:the|this|all|every|it|them)\b)\w)"
+        R"(|\b(?!(?:the|all|unit|my|our|your|these|those|both|new|existing|project|python|pytest|its|their|every)"
+        R"(|each|of|and|run|ran|again|now|failing|failed|broken|same)\b)[a-z_][\w-]*\s+tests?\b)",
+        std::regex::icase);
     // A fix of the failure itself ("I fixed it"), not of something else ("I fixed the discount").
     static const std::regex fixTold(
         R"(\b(?:fix(?:ed)?|corrected|resolved|repaired|addressed)\s+)"
