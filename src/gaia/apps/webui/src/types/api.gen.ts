@@ -112,6 +112,7 @@ export interface ApiSchemas {
   PermissionModeRequest: PermissionModeRequest;
   PickedRect: PickedRect;
   PolicyNotice: PolicyNotice;
+  PowerUsage: PowerUsage;
   PreflightReport: PreflightReport;
   PullRequestRequest: PullRequestRequest;
   QuickLink: QuickLink;
@@ -152,6 +153,7 @@ export interface ApiSchemas {
   TargetRequest: TargetRequest;
   TaskCreate: TaskCreate;
   TaskStatusUpdate: TaskStatusUpdate;
+  TemperatureUsage: TemperatureUsage;
   ToolConfirmRequest: ToolConfirmRequest;
   TurnRouteResponse: TurnRouteResponse;
   TurnSummaryCost: TurnSummaryCost;
@@ -1335,6 +1337,17 @@ export interface PolicyNotice {
   severity: "info" | "warning";
   url?: string | null;
 }
+export interface PowerUsage {
+  /**
+   * Watts per sample, oldest first; null where there was no reading.
+   */
+  history: (number | null)[];
+  /**
+   * What the figure covers: the processor package's own meter, the AMD graphics driver, a discharging battery, or a Mac's whole-system input.
+   */
+  source: "chip" | "graphics" | "battery" | "system";
+  watts: number;
+}
 /**
  * Result of the first-run hardware scan.
  */
@@ -1388,9 +1401,55 @@ export interface ResourceUsage {
    */
   npus_error?: string | null;
   /**
+   * Null on a PC without a battery.
+   */
+  on_battery?: boolean | null;
+  /**
+   * Null where this PC has no power reading.
+   */
+  power?: PowerUsage | null;
+  /**
+   * Why power stopped reading after failing several times in a row.
+   */
+  power_error?: string | null;
+  /**
    * False until the first sample is in.
    */
   ready: boolean;
+  /**
+   * Null where this PC has no temperature reading.
+   */
+  temperature?: TemperatureUsage | null;
+  /**
+   * Why temperature stopped reading after failing several times.
+   */
+  temperature_error?: string | null;
+}
+export interface TemperatureUsage {
+  /**
+   * Degrees where the OS gives them; null on macOS, which gives a level.
+   */
+  celsius: number | null;
+  /**
+   * Degrees, or the level's index (0 normal … 3 critical), oldest first.
+   */
+  history: (number | null)[];
+  /**
+   * macOS's heat level; null elsewhere.
+   */
+  level: ("normal" | "fair" | "serious" | "critical") | null;
+  /**
+   * A Windows thermal zone, the CPU's own sensor, or macOS's heat level.
+   */
+  source: "board" | "cpu" | "system";
+  /**
+   * The speed it is held to, in percent of full, where reported.
+   */
+  speed_percent: number | null;
+  /**
+   * True while the PC cuts its speed to cool off; null when it can't tell.
+   */
+  throttled: boolean | null;
 }
 /**
  * ``confirm`` is required to reload a model on a server GAIA does not run.

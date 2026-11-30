@@ -39,6 +39,11 @@
     bottom: calc(61px + 16px);
 }
 
+/* Settings shows the same update under General, and the chip would sit over its corner. */
+.app:has(.settings-dialog) .update-chip {
+    display: none;
+}
+
 @keyframes update-chip-fade-in {
     from { opacity: 0; transform: translateY(4px); }
     to { opacity: 1; transform: translateY(0); }
