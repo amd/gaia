@@ -19,12 +19,13 @@
 
 import { ar } from './locales/ar';
 import { en } from './locales/en';
+import { ptBR } from './locales/pt-BR';
 import type { Locale, LocaleMeta, MessageKey, PluralKey } from './types';
 
 export type { Locale, LocaleMeta, MessageKey, PluralKey } from './types';
 
 /** Registered locales, in the order Settings lists them. English is the source and comes first. */
-export const LOCALES: readonly Locale[] = [en, ar];
+export const LOCALES: readonly Locale[] = [en, ar, ptBR];
 
 export const DEFAULT_LOCALE = en.meta.code;
 
@@ -32,6 +33,19 @@ const BY_CODE = new Map(LOCALES.map((l) => [l.meta.code, l]));
 
 export function isLocaleCode(code: unknown): code is string {
     return typeof code === 'string' && BY_CODE.has(code);
+}
+
+/**
+ * The registered code for a system language tag: an exact match ("pt-BR"), else
+ * a locale of the same language ("pt-PT" and "pt" read as "pt-BR"); undefined if none.
+ */
+export function matchLocale(tag: string): string | undefined {
+    const wanted = tag.trim().replace(/_/g, '-').toLowerCase();
+    if (!wanted) return undefined;
+    const exact = LOCALES.find((l) => l.meta.code.toLowerCase() === wanted);
+    if (exact) return exact.meta.code;
+    const language = wanted.split('-')[0];
+    return LOCALES.find((l) => l.meta.code.toLowerCase().split('-')[0] === language)?.meta.code;
 }
 
 export function getLocale(code: string): Locale {

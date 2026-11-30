@@ -12,7 +12,7 @@ import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColor
 import { log } from '../utils/logger';
 import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
-import { DEFAULT_LOCALE, applyLocale, isLocaleCode } from '../i18n/registry';
+import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
 import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQueue';
 
 /** Settings sections, in the order the settings nav shows them. */
@@ -105,8 +105,8 @@ export function readLocale(): string {
     }
     const system = typeof navigator === 'undefined' ? [] : (navigator.languages?.length ? navigator.languages : [navigator.language]);
     for (const tag of system) {
-        const code = (tag ?? '').split('-')[0].toLowerCase();
-        if (isLocaleCode(code)) return code;
+        const code = matchLocale(tag ?? '');
+        if (code) return code;
     }
     return DEFAULT_LOCALE;
 }
