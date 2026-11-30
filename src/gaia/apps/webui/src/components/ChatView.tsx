@@ -11,6 +11,7 @@ import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
 import { TOOL_CALL_JSON_SAFETY_RE, carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
 import { useChatStore } from '../stores/chatStore';
+import { replyMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
 import { useReadAloudStore } from '../stores/readAloudStore';
@@ -75,6 +76,8 @@ import { scrollBehavior } from '../utils/motion';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { useChatDraft } from '../hooks/useSavedDraft';
 import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED } from '../stores/slideDraftStore';
+import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn } from '../stores/artifactStore';
+import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
@@ -410,6 +413,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             dismissPolicyToast();
             streamBufferRef.current = '';
             // Clear this view's live turn now, before the next view's effects re-attach theirs.
+            leaveDocumentTurn(sessionId);
             useChatStore.getState().resetStreaming();
         };
     }, [sessionId]);
@@ -622,6 +626,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         if (!reconnect) reconnectsRef.current = 0;
 
         // Start streaming
+        beginDocumentTurn(sessionId);
         setStreaming(true);
         clearStreamContent();
         clearAgentSteps();
@@ -785,6 +790,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             onAgentEvent: (event) => {
                 // The client's own "waiting to start" notice is not the server taking the message.
                 if (!(event.type === 'status' && event.phase === 'waiting')) accepted();
+                followDocumentEvent(sessionId, event, reattach);
                 // A draft event is only the preview's; nothing else draws it.
                 if (SLIDE_PREVIEW_ENABLED ? followSlideEvent(sessionId, event) : event.type === 'draft') return;
                 // The queue is this chat's, so it stays current even after the view moved on.
@@ -1014,6 +1020,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             onDone: (event) => {
                 accepted();
                 settleSlideDraft(sessionId);
+                settleDocumentTurn(sessionId);
                 useNotificationStore.getState().dismissSessionPrompts(sessionId);
                 useChatStore.getState().closeSessionQuestions(sessionId);
                 if (doneHandled) return;
@@ -1076,6 +1083,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     };
                     if (historyNotice) historyNotices.set(assistantMsg.id, historyNotice);
                     settledIdsRef.current.add(assistantMsg.id);
+                    if (!event.failed) useChatStore.getState().setGaiaMood(replyMood(cleanToolCallContent(content)));
                     addMessage(assistantMsg);
                     const readAloud = useReadAloudStore.getState();
                     if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg)) {
@@ -1140,6 +1148,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 const interrupted = isStreamInterrupted(err);
                 // An interrupted stream may be picked up again; any other error ends the turn.
                 if (!interrupted) settleSlideDraft(sessionId);
+                if (!interrupted) settleDocumentTurn(sessionId);
                 // A queued message the server never took goes back in line, or shows as failed with a retry.
                 // So does a direct send a busy chat refused.
                 const requeued = queuedSettled && !reattach && !interrupted && !!optimisticUser
@@ -1726,6 +1735,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     <button className="btn-icon-sm" onClick={exportChat} title={t('chat.exportTitle')} aria-label={t('chat.exportLabel')}>
                         <Download size={15} />
                     </button>
+                    <DocumentPaneToggle messages={messages} />
                     <SessionPanelToggle messages={messages} busy={isStreaming} />
                 </div>
             </header>

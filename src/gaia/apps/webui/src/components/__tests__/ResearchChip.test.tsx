@@ -8,7 +8,7 @@ import { readSkillsForResearch, researchNeedsSkills, ResearchChip, withResearch 
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { NEW_CHAT_RESEARCH, researchOn, useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
-import { forgetInstalledSkills } from '../../utils/research';
+import { forgetInstalledSkills } from '../../utils/installedSkills';
 
 vi.mock('../../services/api', () => ({ listSkills: vi.fn() }));
 const listSkills = vi.mocked(api.listSkills);

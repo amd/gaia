@@ -413,7 +413,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
                     {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}
-                    {riskNote && <p className="perm-card-risk" role="note"><bdi>{riskNote}</bdi></p>}
+                    {riskNote && <p className="perm-card-risk" role="note"><bdi>{visibleText(riskNote, true)}</bdi></p>}
                     {code && <CodeBlock code={visibleText(code, true)} />}
                     {script?.text != null && !script.text.trim() && (
                         <p className="perm-card-detail" data-testid="perm-script-empty">{t('prompt.scriptEmpty')}</p>

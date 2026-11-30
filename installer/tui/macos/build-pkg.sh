@@ -45,6 +45,7 @@ PAYLOAD_BINARIES=(gaia-cli gaia-agent)
 # when the payload holds it: only Apple silicon has a build. tui_installers.yml
 # stages it wherever one is built, and its smoke test checks both packages.
 readonly NATIVE_AGENT="gaiacpp"
+readonly AGENT_RECORD="gaia-agent.install.json"
 PKG_SCRIPTS=(postinstall)
 
 readonly DISTRIBUTION_TEMPLATE="${SCRIPT_DIR}/distribution.xml"
@@ -79,6 +80,27 @@ die() {
         printf '  %s\n' "$line" >&2
     done
     exit 1
+}
+
+# The record GAIA's daemon verifies gaia-agent against before starting it
+# (gaia.daemon.sidecars.fetch.installer_verified_binary). fetch_gaiapy.py and
+# gaiapy_rc_assets.py write it while staging; a payload without one is a
+# stand-in agent, and its package's daemon refuses that agent.
+check_agent_record() {
+    local record="${PAYLOAD_DIR}/${AGENT_RECORD}" want actual
+    want="$(sed -n 's/.*"sha256": *"\([0-9a-fA-F]\{64\}\)".*/\1/p' "$record" | tr 'A-F' 'a-f')"
+    [ -n "$want" ] || die "${record} names no SHA-256." \
+        "Re-stage gaia-agent with installer/tui/fetch_gaiapy.py, which writes the record."
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "${PAYLOAD_DIR}/gaia-agent" | cut -d' ' -f1)"
+    else
+        actual="$(shasum -a 256 "${PAYLOAD_DIR}/gaia-agent" | cut -d' ' -f1)"
+    fi
+    [ "$actual" = "$want" ] || die \
+        "${PAYLOAD_DIR}/gaia-agent does not match ${record}." \
+        "  recorded ${want}" "  actual   ${actual}" \
+        "GAIA's daemon would refuse to start it. It was changed after staging; re-stage it" \
+        "with installer/tui/fetch_gaiapy.py, which verifies it and writes the record."
 }
 
 # ── Arguments ───────────────────────────────────────────────────────────────
@@ -142,6 +164,14 @@ if [ -f "${PAYLOAD_DIR}/${NATIVE_AGENT}" ]; then
     SHIPPED_BINARIES+=("$NATIVE_AGENT")
 else
     echo "build-pkg.sh: the payload has no ${NATIVE_AGENT}, so the package ships gaia-agent alone" >&2
+fi
+
+if [ -f "${PAYLOAD_DIR}/${AGENT_RECORD}" ]; then
+    check_agent_record
+    SHIPPED_RECORD=1
+else
+    SHIPPED_RECORD=0
+    echo "build-pkg.sh: WARNING - the payload has no ${AGENT_RECORD}, so GAIA's daemon will refuse this package's gaia-agent (fine for a stand-in, never for a release)" >&2
 fi
 
 [ "$WITHOUT_CORE" -eq 1 ] || { [ -f "${PAYLOAD_DIR}/core/gaia" ] && [ -d "${PAYLOAD_DIR}/core/_internal" ]; } || die \
@@ -245,6 +275,12 @@ for binary in "${SHIPPED_BINARIES[@]}"; do
 done
 
 BIN_FILES=("${SHIPPED_BINARIES[@]}")
+# Beside gaia-agent: the daemon reads the record next to the gaia-agent on PATH.
+if [ "$SHIPPED_RECORD" -eq 1 ]; then
+    cp "${PAYLOAD_DIR}/${AGENT_RECORD}" "${BIN_ROOT}/${AGENT_RECORD}"
+    chmod 0644 "${BIN_ROOT}/${AGENT_RECORD}"
+    BIN_FILES+=("$AGENT_RECORD")
+fi
 SIGNED_BINARIES=("${SHIPPED_BINARIES[@]}")
 if [ "$WITHOUT_CORE" -eq 0 ]; then
     cp -a "${PAYLOAD_DIR}/core/." "${CORE_ROOT}/"

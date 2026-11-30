@@ -136,6 +136,10 @@ public:
     /// `total_slots` in /props on a bare llama.cpp server. Mirrors Python slot_count().
     ModelCapacity modelCapacity(const std::string& modelId);
 
+    /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
+    /// @throws HttpError or json::parse_error when the server cannot answer.
+    json serverProps();
+
     /// The `--parallel N` / `-np N` value in a llama.cpp argument list; 0 when absent.
     static int slotsInFlags(const std::vector<std::string>& flags);
 
@@ -277,6 +281,9 @@ public:
     /// Called with each piece of reasoning a streamed reply carries; empty stops that.
     void setReasoningCallback(StreamCallback cb) { reasoningCallback_ = std::move(cb); }
 
+    /// Called as a streamed reply grows a tool call, with the call written so far; empty stops that.
+    void setToolCallCallback(std::function<void(const ToolCall&)> cb) { toolCallCallback_ = std::move(cb); }
+
     /// Polled on every streamed chunk; returning true ends the stream early.
     void setAbortCheck(std::function<bool()> check) {
         abortCheck_ = check;
@@ -311,6 +318,7 @@ private:
     bool hasApiKey_ = false;
     std::function<bool()> abortCheck_;
     StreamCallback reasoningCallback_;
+    std::function<void(const ToolCall&)> toolCallCallback_;
     HttpClient http_;
 };
 

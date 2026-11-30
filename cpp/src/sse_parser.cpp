@@ -177,6 +177,7 @@ void SseParser::accumulateToolCalls(const json& deltaToolCalls) {
         if (fn.contains("arguments") && fn["arguments"].is_string()) {
             tc.arguments += fn["arguments"].get<std::string>();
         }
+        if (toolCallProgress_) toolCallProgress_(tc);
     }
 }
 

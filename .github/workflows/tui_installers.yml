@@ -621,6 +621,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           GAIACPP: ${{ inputs.gaiacpp }}
+          SIDECAR: ${{ inputs.sidecar }}
         run: |
           set -euo pipefail
           # 0 when the release builds gaiacpp for $1, 1 when it builds none.
@@ -662,6 +663,14 @@ jobs:
           for b in gaia-cli gaia-agent gaia; do
             test -x "/usr/local/bin/${b}" || { echo "::error::${b} did not land in /usr/local/bin"; exit 1; }
           done
+          # The daemon starts the packaged gaia-agent only when it matches this record.
+          if [ "${SIDECAR}" != stub ]; then
+            record=/usr/local/bin/gaia-agent.install.json
+            test -f "${record}" || { echo "::error::the package ships no ${record}, so the daemon would refuse its gaia-agent"; exit 1; }
+            recorded="$(grep -o '[0-9a-f]\{64\}' "${record}")"
+            actual="$(shasum -a 256 /usr/local/bin/gaia-agent | cut -d' ' -f1)"
+            [ "${recorded}" = "${actual}" ] || { echo "::error::${record} records ${recorded}, but the installed gaia-agent is ${actual}"; exit 1; }
+          fi
           test ! -e /usr/local/bin/gaia-tui || { echo "::error::the package left the old gaia-tui in /usr/local/bin"; exit 1; }
           # The frozen core: setup and the daemon need it, and no Python.
           got="$(gaia --version 2>&1)"
@@ -720,6 +729,10 @@ jobs:
               test -n "$(find "${x64_tmp}/expanded" -path "*/Payload/${b}" -print -quit)" \
                 || { echo "::error::the x64 package does not carry ${b}"; exit 1; }
             done
+            if [ "${SIDECAR}" != stub ]; then
+              test -n "$(find "${x64_tmp}/expanded" -path '*/Payload/gaia-agent.install.json' -print -quit)" \
+                || { echo "::error::the x64 package does not carry gaia-agent.install.json, so the daemon would refuse its gaia-agent"; exit 1; }
+            fi
             x64_gaiacpp="$(find "${x64_tmp}/expanded" -path '*/Payload/gaiacpp' -print -quit)"
             if gaiacpp_built darwin-x64; then
               test -n "${x64_gaiacpp}" || { echo "::error::the x64 package does not carry gaiacpp"; exit 1; }
@@ -738,6 +751,7 @@ jobs:
           # A .pkg ships no uninstaller by macOS convention, so removal is the
           # documented manual one: delete the files and forget the receipt.
           sudo rm -f /usr/local/bin/gaia-cli /usr/local/bin/gaia-agent /usr/local/bin/gaiacpp /usr/local/bin/gaia
+          sudo rm -f /usr/local/bin/gaia-agent.install.json
           sudo rm -rf /usr/local/share/doc/gaia-cli /usr/local/lib/gaia
           sudo pkgutil --forget ai.amd.gaia.terminal-hub
           sudo pkgutil --forget ai.amd.gaia.terminal-hub.docs
@@ -751,6 +765,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           GAIACPP: ${{ inputs.gaiacpp }}
+          SIDECAR: ${{ inputs.sidecar }}
         run: |
           set -euo pipefail
           rc=0
@@ -779,6 +794,14 @@ jobs:
             expect() { [ "$2" = "$3" ] || fail "$1: expected [$3], got [$2]"; }
             absent() { [ ! -e "$1" ] || fail "$1 exists, expected it gone"; }
             executable() { [ -x "$1" ] || fail "$1 missing or not executable"; }
+            # The daemon starts the packaged gaia-agent only when it matches this record.
+            agent_record() {
+              if [ "${SIDECAR}" = stub ]; then
+                return 0
+              fi
+              [ -f /usr/bin/gaia-agent.install.json ] || fail "the package ships no /usr/bin/gaia-agent.install.json, so the daemon would refuse its gaia-agent"
+              expect "gaia-agent.install.json sha256" "$(grep -o "[0-9a-f]\{64\}" /usr/bin/gaia-agent.install.json)" "$(sha256sum /usr/bin/gaia-agent | cut -d" " -f1)"
+            }
             # gaia-cli runs the first gaiacpp on PATH, so the packaged one must be it.
             native_agent() {
               if [ "${GAIACPP_SHIPPED}" != 1 ]; then
@@ -797,10 +820,10 @@ jobs:
             local image="$1" pkg="$2"
             { printf '%s\n' "${CHECKS}"; cat; } | docker run --rm -i \
               -e PKG="/pkg/${pkg}" -e VERSION -e PKG_VERSION -e BASE -e ORDER -e RPMCMP \
-              -e GAIACPP -e GAIACPP_SHIPPED \
+              -e GAIACPP -e GAIACPP_SHIPPED -e SIDECAR \
               -v "${PWD}/dist:/pkg:ro" "${image}" bash -euo pipefail -s
           }
-          export VERSION PKG_VERSION BASE ORDER RPMCMP GAIACPP GAIACPP_SHIPPED
+          export VERSION PKG_VERSION BASE ORDER RPMCMP GAIACPP GAIACPP_SHIPPED SIDECAR
           echo "===== .deb on debian:bookworm ====="
           run_in debian:bookworm "${DEB}" <<'EOF'
             absent /usr/bin/gaia-cli
@@ -809,6 +832,7 @@ jobs:
             dpkg --compare-versions "${PKG_VERSION}" "${ORDER}" "${BASE}" || fail "dpkg: expected ${PKG_VERSION} ${ORDER} ${BASE}"
             executable /usr/bin/gaia-cli
             executable /usr/bin/gaia-agent
+            agent_record
             native_agent
             executable /usr/lib/gaia/gaia
             gaia --version | tee /tmp/core || fail "the packaged gaia did not start"
@@ -820,6 +844,7 @@ jobs:
             dpkg -r gaia
             absent /usr/bin/gaia-cli
             absent /usr/bin/gaia-agent
+            absent /usr/bin/gaia-agent.install.json
             absent /usr/bin/gaiacpp
             absent /usr/bin/gaia
             absent /usr/lib/gaia
@@ -836,6 +861,7 @@ jobs:
             expect "rpm.vercmp(${PKG_VERSION}, ${BASE})" "$(rpm --eval "%{lua: print(rpm.vercmp(\"${PKG_VERSION}\", \"${BASE}\"))}")" "${RPMCMP}"
             executable /usr/bin/gaia-cli
             executable /usr/bin/gaia-agent
+            agent_record
             native_agent
             executable /usr/lib/gaia/gaia
             gaia --version | tee /tmp/core || fail "the packaged gaia did not start"
@@ -847,6 +873,7 @@ jobs:
             rpm -e gaia
             absent /usr/bin/gaia-cli
             absent /usr/bin/gaia-agent
+            absent /usr/bin/gaia-agent.install.json
             absent /usr/bin/gaiacpp
             absent /usr/bin/gaia
             absent /usr/lib/gaia
