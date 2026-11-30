@@ -424,6 +424,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
     for (const auto& [tokenAt, tokenText] : pathWords) {
         std::string token = tokenText;
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
+        // A size is not the files' contents: a folder df or du names gets a run card, never a grant of it.
+        if (const std::string program = programBefore(tokenAt); program == "df" || program == "du") continue;
         if (token.rfind("//", 0) == 0) {
             // After a colon it is the tail of a URL (https://…).
             const size_t at = tokenAt;

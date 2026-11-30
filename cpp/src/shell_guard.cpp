@@ -2202,6 +2202,8 @@ private:
                 }
             }
         }
+        // A size is not the files' contents: a folder named here gets a run card, never a grant of it.
+        if (name == "df" || name == "du") return;
         operands(fields, first, st, inPlaceWriters().count(name) > 0, skipFirst);
         if (name == "sort" || name == "shuf" || name == "tree" || name == "iconv") {
             // -o FILE is written in place.
