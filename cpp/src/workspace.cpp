@@ -843,7 +843,7 @@ std::vector<std::string> grepFileOperands(const std::vector<std::string>& words)
 
 // grep -h / --no-filename, or -z, which names the file once and not on each line: matches come
 // back without the file they are from. A count or a list of names (-c, -l, -L, -q) prints no line at all.
-bool dropsFileNames(const std::vector<std::string>& words) {
+bool dropsFileNames(const std::vector<std::string>& words, bool cutLater = false) {
     if (words[0] != "grep") return false;
     // Long options whose value may be the next word, which is then no option whatever it looks like.
     static const char* const takesValue[] = {"--regexp",        "--file",         "--max-count",   "--label",
@@ -878,7 +878,28 @@ bool dropsFileNames(const std::vector<std::string>& words) {
         if (flags.find_first_of("clLq") != std::string::npos) return false;
         drops = drops || flags.find_first_of("hz") != std::string::npos;
     }
-    return drops;
+    // A later step of the command that keeps only part of each line takes the file name off too.
+    return drops || cutLater;
+}
+
+// A step that keeps part of a line and not the whole of it: tail -c, grep -o. What it is given
+// by an earlier search no longer starts with the file each line came from.
+bool cutsLines(const std::vector<std::string>& words) {
+    const bool tail = words[0] == "tail", grep = words[0] == "grep";
+    if (!tail && !grep) return false;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (w == "--") break;
+        if (w.size() < 2 || w[0] != '-') continue;
+        if (w[1] == '-') {
+            if (abbreviates(w, tail ? "--bytes" : "--only-matching")) return true;
+            continue;
+        }
+        // Up to the first letter that takes a value; for tail that letter may be the one looked for.
+        const std::string flags = w.substr(1, w.find_first_of(tail ? "ns" : "efmABCdDX", 1) - 1);
+        if (flags.find(tail ? 'c' : 'o') != std::string::npos) return true;
+    }
+    return false;
 }
 
 // Programs that read the folder they run in when given no path, as the read-only check allows them.
@@ -963,6 +984,10 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
     std::vector<Folder> folders = {{start, inside(start)}};
     for (const auto& words : segments) {
         if (words.empty()) return false;
+        const bool cutLater = std::any_of(&words + 1, segments.data() + segments.size(),
+                                          [](const std::vector<std::string>& later) {
+                                              return !later.empty() && cutsLines(later);
+                                          });
         const bool cd = words[0] == "cd";
         // Home, or the previous folder: `cd`, `cd -`, and `cd` with only an option (`cd --`, `cd -P`).
         if (cd && (words.size() != 2 || words[1].empty() || words[1][0] == '-')) return false;
@@ -1025,7 +1050,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                     if (read.option) return false;
                     if (!printsFileContents(words[0])) continue;
                     // Reading several files, grep names the file on each line, and a key file's lines are hidden.
-                    const bool named = words[0] == "grep" && read.names > 1 && !dropsFileNames(words);
+                    const bool named = words[0] == "grep" && read.names > 1 && !dropsFileNames(words, cutLater);
                     if (read.linkToKeyFile || (read.keyFile && !named)) return false;
                 }
             }
@@ -1057,7 +1082,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 return false;
             }
         }
-        if (dropsFileNames(words) && readsItsFolder(words)) {
+        if (dropsFileNames(words, cutLater) && readsItsFolder(words)) {
             bool named = false;
             for (const std::string& operand : grepFileOperands(words)) {
                 // The shell picks the folders a wildcard stands for.

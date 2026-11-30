@@ -230,6 +230,17 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
                              "grep -rh KEY co*", "cd co* && cat app.yaml", "cd c*f && grep -h KEY app.yaml"}) {
         EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
     }
+    // A later step that keeps part of a line takes the file name off what a search printed.
+    for (const char* asks : {"grep -r KEY . | tail -c 12", "grep -r KEY . | grep -oE 'K.+'", "grep KEY * | tail -c 9",
+                             "grep -rn KEY conf | tail --bytes=20", "grep -r KEY . | head -n 3 | tail -c 5",
+                             "grep -r KEY . | grep --only-matching Y", "grep -r KEY . | tail -n1 | tail -qc 9"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    for (const char* ok : {"grep -rn KEY . | head -20", "grep -rn KEY . | tail -n 5", "grep -r KEY . | grep -v x",
+                           "grep -rn KEY . | wc -l", "grep -rn KEY src | tail -c 12", "grep -rc KEY . | tail -c 12",
+                           "cat notes.txt | grep -o x", "grep -ro KEY ."}) {
+        EXPECT_TRUE(staysInside(ws, ok, cwd)) << ok;
+    }
     // cd with nothing but an option goes home.
     for (const char* asks : {"cd -- && ls", "cd -P && ls", "cd -e && cat notes.txt", "cd -Pe; ls", "cd - && ls"}) {
         EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
