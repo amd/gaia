@@ -799,6 +799,16 @@ ToolInfo Workspace::confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
         }
         return inner(args);
     };
+    if (tool.draftTarget) {
+        // A draft is never named after a file the call would be refused.
+        tool.draftTarget = [target = std::move(tool.draftTarget), ws, pathArgs](const json& written) {
+            for (const auto& name : pathArgs) {
+                if (!written.contains(name) || !written[name].is_string()) continue;
+                if (!ws->checkPath(written[name].get<std::string>()).empty()) return std::string();
+            }
+            return target(written);
+        };
+    }
     return tool;
 }
 

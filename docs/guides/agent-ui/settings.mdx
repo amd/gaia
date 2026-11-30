@@ -17,11 +17,12 @@ Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘
 
 Language, appearance (Light, Dark, Match system), colors, **Show resource usage in chats**, shortcuts, and in the desktop app the [tray switches](/guides/agent-ui/desktop#the-tray-icon) and [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version).
 
-**Language** switches the app's labels between **English** and **العربية
-(Arabic)**. In Arabic the whole layout reads right to left, with the sidebar on
-the right, and each label keeps its English in brackets, such as "محادثة جديدة
-(New chat)", set smaller and lighter so the Arabic leads. It changes the app,
-not the language GAIA answers in, and this device remembers it. In either language, each paragraph of an answer runs in
+**Language** switches the app's labels between **English**, **العربية
+(Arabic)** and **Português do Brasil**. In Arabic the whole layout reads right to
+left, with the sidebar on the right, and each label keeps its English in
+brackets, such as "محادثة جديدة (New chat)", set smaller and lighter so the
+Arabic leads. It changes the app, not the language GAIA answers in, and this
+device remembers it. In every language, each paragraph of an answer runs in
 its own direction, so an answer mixing Arabic and English shows each part the
 right way round, and code always reads left to right.
 
@@ -105,7 +106,15 @@ Local only, where your data is kept, **Delete all chats** and undo history. See 
 
 ### Advanced
 
-The model server and llama.cpp backend, custom model ID, beta options, MCP servers, logs and roll back. The model server is covered [below](#the-model-server).
+The model server and llama.cpp backend, custom model ID, logs and roll back. The model server is covered [below](#the-model-server).
+
+### Developer
+
+**Developer mode**, with an info bubble that says what it does: GAIA can investigate a bug or an improvement in its own code. It runs only when the chat model is DeepSeek on Fireworks with the Full-featured agent, and the pane says which of the two is holding it back. It applies from your next message. See [Improve GAIA while using it](/guides/harness-engineering). Dynamic tools and the state of your MCP servers are here too.
+
+**Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.
+
+**Tools for small models** forces one tool set for every chat model: all tools, or the smaller set compact models normally get. It is for comparing the two. Small models have not passed GAIA's tests with the extra tools, so expect mistakes with **All tools**. **Follow the model** puts it back. It can be set, and it applies, only while developer mode is on. `GAIA_FEATURE_TIER` overrides the saved choice. The Fast and light agent (`gaiacpp`) reads only the environment variable, and the pane says so.
 
 ### About
 
