@@ -207,6 +207,21 @@ public:
     /// Discard any queued mid-turn follow-ups. Safe to call from any thread.
     void clearPendingFollowups();
 
+    /// Drain and return any queued mid-turn follow-ups that were never read.
+    /// Safe to call from any thread.
+    std::vector<std::string> takePendingFollowups();
+
+    /// Called with each follow-up text when the agent drains it into the
+    /// conversation (at a step boundary or before sealing a final answer).
+    void setFollowupTakenCallback(std::function<void(const std::string&)> cb) {
+        followupTakenCallback_ = std::move(cb);
+    }
+
+    /// Called when a turn ends with queued follow-ups that were never read.
+    void setFollowupReturnedCallback(std::function<void(const std::vector<std::string>&)> cb) {
+        followupReturnedCallback_ = std::move(cb);
+    }
+
     /// Number of queued mid-turn follow-ups waiting to be drained.
     size_t pendingFollowupCount() const;
 
@@ -396,6 +411,11 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// Facts that change every turn (such as the clock), called once after
+    /// onTurnStart(). They go ahead of the user's message, fenced off from it,
+    /// so the system prompt stays the same from turn to turn. Empty adds nothing.
+    virtual std::string turnContext() const { return ""; }
+
     /// Called before userMessages are appended to conversation history and before
     /// onTurnStart(). Override to rewrite slash commands (such as /research) into
     /// their clean user message and per-turn prompt state.
@@ -557,6 +577,8 @@ private:
     mutable std::mutex followupMutex_;
     std::deque<std::string> pendingFollowups_;
     bool acceptingFollowups_ = false;
+    std::function<void(const std::string&)> followupTakenCallback_;
+    std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
 
     AgentState executionState_ = AgentState::PLANNING;
     json currentPlan_;

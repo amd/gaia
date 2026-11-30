@@ -1,9 +1,10 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { AgentActivity } from '../AgentActivity';
+import { AgentActivity, failureText } from '../AgentActivity';
+import { translator } from '../../i18n/useT';
 import type { AgentStep } from '../../types';
 
 vi.mock('../../services/api');
@@ -223,4 +224,29 @@ it('names a declined call in a folded summary', () => {
     const summary = screen.getByRole('button', { name: /^Read file, you declined a step$/ });
     expect(summary.querySelector('.lucide-ban')).not.toBeNull();
     expect(summary.querySelector('.lucide-circle-check')).toBeNull();
+});
+
+it('shows short "Searching web failed" on a collapsed failed search_web row and full reason when expanded', () => {
+    const reason = "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
+    const failedSearch: AgentStep = {
+        ...step('search_web', false, false),
+        narration: 'Searching web: boiling point of water',
+        result: reason,
+    };
+    render(<AgentActivity steps={[failedSearch]} isActive={false} />);
+
+    const rowBtn = screen.getByRole('button');
+    expect(rowBtn).toHaveTextContent('Searching web: boiling point of water');
+    expect(rowBtn).toHaveTextContent('Searching web failed');
+    expect(rowBtn).not.toHaveTextContent("didn't search the web");
+
+    fireEvent.click(rowBtn);
+    expect(screen.getByText(reason)).toBeInTheDocument();
+});
+
+it('keeps Arabic bracketed glosses unnested on failed search_web rows', () => {
+    const tAr = translator('ar');
+    const text = failureText({ ...step('search_web', false, false), result: 'offline' }, tAr);
+    expect(text).toContain('Searching web failed');
+    expect(text).not.toMatch(/\([^)]*\(/);
 });

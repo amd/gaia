@@ -26,7 +26,7 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
-# Static-binary packaging (Agent Hub, issue #1094)
+# Static-binary packaging (issue #1094)
 # ---------------------------------------------------------------------------
 # When building against a vcpkg *-static triplet (e.g. x64-windows-static), the
 # produced binaries must link the C runtime statically too — otherwise the .exe
@@ -610,8 +610,18 @@ if(GAIA_BUILD_INTEGRATION_TESTS)
         GTest::gtest
     )
 
+    # The version pin is read from the one place GAIA keeps it, so the two can't drift.
+    set(_gaia_version_py "${CMAKE_CURRENT_SOURCE_DIR}/../src/gaia/version.py")
+    file(STRINGS "${_gaia_version_py}" _gaia_lemonade_line REGEX "^LEMONADE_VERSION = \"[^\"]+\"")
+    if(NOT _gaia_lemonade_line MATCHES "\"([^\"]+)\"")
+        message(FATAL_ERROR "LEMONADE_VERSION not found in ${_gaia_version_py}; "
+                            "the integration tests pin the Lemonade version from that line.")
+    endif()
+    set(GAIA_PINNED_LEMONADE_VERSION "${CMAKE_MATCH_1}")
+
     target_compile_definitions(tests_integration PRIVATE
         GAIA_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+        GAIA_PINNED_LEMONADE_VERSION="${GAIA_PINNED_LEMONADE_VERSION}"
     )
 
     include(GoogleTest)
