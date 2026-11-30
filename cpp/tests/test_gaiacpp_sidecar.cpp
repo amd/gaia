@@ -2628,6 +2628,34 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedFileWithoutPathsOrParserOutput
     EXPECT_EQ(data["failed"][0].value("error", "").find('\n'), std::string::npos) << data.dump();
 }
 
+#ifndef _WIN32
+TEST_F(GaiacppSidecar, IndexDocumentsSaysUnzipIsMissingRatherThanCallingAGoodWordFileDamaged) {
+    fs::create_directories(root_ / "home" / "chat" / "uploads");
+    fs::create_directories(root_ / "emptybin");
+    const fs::path report = root_ / "home" / "chat" / "uploads" / "report.docx";
+    std::ofstream(report) << "PK";
+    const char* oldPath = std::getenv("PATH");
+    const std::string savedPath = oldPath ? oldPath : "";
+    setenv("PATH", (root_ / "emptybin").string().c_str(), 1);
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-idx-nounzip", "check files",
+                            {{"session_id", "chat-idx-nounzip"},
+                             {"documents", json::array({report.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    const bool done = t.waitDone();
+    setenv("PATH", savedPath.c_str(), 1);
+    ASSERT_TRUE(done) << t.describe();
+    auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const std::string summary = events[idx]["data"].value("summary", "");
+    EXPECT_NE(summary.find("report.docx: this PC has no unzip program"), std::string::npos) << summary;
+    EXPECT_EQ(summary.find("looks damaged"), std::string::npos) << summary;
+}
+#endif
+
 TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
     const fs::path docA = root_ / "outside" / "report_a.txt";
     const fs::path docB = root_ / "outside" / "report_b.txt";

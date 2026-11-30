@@ -346,7 +346,10 @@ std::string plainIndexFailure(const std::string& name, const std::string& path, 
     const std::string prefix = "Can't index " + name + ": ";
     auto has = [&](const char* part) { return err.find(part) != std::string::npos; };
     std::string reason;
-    if (has("Can't read Word file")) {
+    if (has("is not installed")) {
+        reason = has("unzip") ? "this PC has no unzip program to open Word files; install unzip and add it again"
+                              : "a program needed to read it is not installed on this PC";
+    } else if (has("Can't read Word file")) {
         reason = "it isn't a valid Word file; it looks damaged";
     } else if (has("Can't read PDF")) {
         reason = "it isn't a readable PDF; it looks damaged or password-protected";
@@ -355,8 +358,8 @@ std::string plainIndexFailure(const std::string& name, const std::string& path, 
     } else if (has("MB of text")) {
         reason = "it has too much text; split it into smaller files";
     } else {
-        if (err.rfind(prefix, 0) == 0) return err.substr(0, err.find('\n'));
         for (size_t at; !path.empty() && (at = err.find(path)) != std::string::npos;) err.replace(at, path.size(), name);
+        if (err.rfind(prefix, 0) == 0) return err.substr(0, err.find('\n'));
         err = err.substr(0, err.find('\n'));
         const bool pathLike = err.find('/') != std::string::npos || err.find('\\') != std::string::npos;
         reason = pathLike || err.empty() ? "it couldn't be read" : err;
