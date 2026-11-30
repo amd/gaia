@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <regex>
 #include <set>
 #include <thread>
 
@@ -184,6 +185,24 @@ TEST(GaiaAgentTest, AWriteOutsideTheFoldersIsRefusedWithoutAskingTheUser) {
     EXPECT_NE(ok.value("status", ""), "error") << ok.dump();
     EXPECT_EQ(asked, 1);
     EXPECT_TRUE(fs::exists(w.path / "out" / "kept.txt"));
+}
+
+TEST(GaiaAgentTest, ThePromptStatesTheLocalTimeAndTimeZone) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("ok"));
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("What time is it?");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
+    // "What time is it" and "what time zone am I in" are answered without a command or a file grant.
+    const std::string environment = system.substr(system.find("## Environment"));
+    EXPECT_TRUE(std::regex_search(
+        environment, std::regex(R"(- Current time: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4} \(\w+\)\n)")))
+        << environment;
+    EXPECT_TRUE(std::regex_search(environment, std::regex(R"(- Timezone: \S.* \(UTC[+-]\d{4}\)\n)"))) << environment;
 }
 
 TEST(GaiaAgentTest, AFolderWithANonAsciiNameStillMakesAValidRequest) {
