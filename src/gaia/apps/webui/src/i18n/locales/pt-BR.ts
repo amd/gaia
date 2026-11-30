@@ -4318,7 +4318,7 @@ const messages: Messages = {
 export const ptBR: Locale = {
     meta: {
         code: 'pt-BR',
-        nativeName: 'Português (Brasil)',
+        nativeName: 'Português do Brasil',
         englishName: 'Portuguese (Brazil)',
         dir: 'ltr',
         showEnglishInBrackets: false,
