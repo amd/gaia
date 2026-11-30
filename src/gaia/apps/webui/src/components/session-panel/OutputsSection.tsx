@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
-    Brain, CalendarClock, CornerDownRight, FileOutput, FileText, FolderOpen, Image as ImageIcon, Library, Music,
+    Brain, CalendarClock, CornerDownRight, FileOutput, FileText, FolderOpen, Image as ImageIcon, Library, Music, PanelRight,
 } from 'lucide-react';
 import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
@@ -19,6 +19,7 @@ import type { OutputItem, OutputKind } from '../../types/sessionPanel';
 import { ref, type MessageKey, type Param, type Params } from '../../i18n/registry';
 import { dateLocale, tEn, useT, type Translate } from '../../i18n/useT';
 import { visibleName } from '../CalendarApproval';
+import { isDocumentPath, useArtifactStore } from '../../stores/artifactStore';
 
 /** Rows shown before "Show more". */
 export const OUTPUTS_SHOWN = 5;
@@ -97,12 +98,12 @@ export function OutputsSection({ sessionId, busy, onJumpToMessage }: OutputsSect
         <PanelSection id="outputs" title={t('out.title')} summary={items && items.length > 0 ? String(items.length) : null}>
             {error
                 ? <p className="sp-error">{t('out.listError', { error })}</p>
-                : <OutputsList items={items ?? []} onJumpToMessage={onJumpToMessage} />}
+                : <OutputsList sessionId={sessionId} items={items ?? []} onJumpToMessage={onJumpToMessage} />}
         </PanelSection>
     );
 }
 
-function OutputsList({ items, onJumpToMessage }: { items: OutputItem[]; onJumpToMessage: (messageId: number) => boolean }) {
+function OutputsList({ sessionId, items, onJumpToMessage }: { sessionId: string; items: OutputItem[]; onJumpToMessage: (messageId: number) => boolean }) {
     const t = useT();
     const [actionError, setActionError] = useState<string | null>(null);
     const [all, setAll] = useState(false);
@@ -151,6 +152,11 @@ function OutputsList({ items, onJumpToMessage }: { items: OutputItem[]; onJumpTo
                                             aria-label={t('out.goToAria', { name: visibleName(item.name) })}
                                         >
                                             <CornerDownRight size={11} aria-hidden="true" /> {t('sp.goToTurn')}
+                                        </button>
+                                    )}
+                                    {item.kind === 'file' && item.state === 'present' && isDocumentPath(item.path) && (
+                                        <button type="button" className="sp-action" onClick={() => useArtifactStore.getState().show(sessionId, item.path as string)}>
+                                            <PanelRight size={11} aria-hidden="true" /> {t('docPane.openHere')}
                                         </button>
                                     )}
                                     {item.openable && item.path && (

@@ -613,6 +613,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
 
     SseParser parser(onToken);
     if (reasoningCallback_) parser.setReasoningCallback(reasoningCallback_);
+    if (toolCallCallback_) parser.setToolCallCallback(toolCallCallback_);
     std::string rawBytes;
 
     httpPostStreaming(

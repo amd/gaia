@@ -9,15 +9,18 @@ import { expect, test, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, NOW, mockApi, useLocale, useTheme } from './fixtures';
 import { SETUP_SCENES, withSetup } from './setup-scenes';
+import { withDocument } from './document-scenes';
 
 const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../docs/images/agent-ui');
 
 let unhandled: string[] = [];
 
-async function open(page: Page, hash = ''): Promise<void> {
+async function open(page: Page, hash = '', before?: (page: Page) => Promise<unknown>): Promise<void> {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.clock.setFixedTime(NOW);
     unhandled = await mockApi(page);
+    // After the fixtures, so a scene's own answers win.
+    await before?.(page);
     await useTheme(page, 'light');
     await page.goto(`/${hash}`);
     await page.evaluate(() => document.fonts.ready);
@@ -41,6 +44,13 @@ test('answer', async ({ page }) => {
     await open(page, `#${ANSWER_SESSION}`);
     await expect(page.getByText('Action items from Aug 28')).toBeVisible();
     await shot(page, 'answer');
+});
+
+test('document pane', async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, withDocument);
+    await page.locator('.doc-card').click();
+    await expect(page.locator('.document-pane').getByRole('heading', { name: 'Action items from Aug 28' })).toBeVisible();
+    await shot(page, 'document-pane');
 });
 
 test('documents', async ({ page }) => {

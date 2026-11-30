@@ -123,6 +123,7 @@ from gaia.agents.registry import machine_embedding_model
 from gaia.agents.tools import FileSystemToolsMixin  # Enhanced file system navigation
 from gaia.agents.tools import ScratchpadToolsMixin  # Structured data analysis
 from gaia.agents.tools import (  # Web browsing and search; Shared tools
+    AppHelpToolsMixin,
     AudioGenerationToolsMixin,
     AudioToolsMixin,
     BrowserToolsMixin,
@@ -910,6 +911,7 @@ class ChatAgent(
     AudioToolsMixin,
     AudioGenerationToolsMixin,
     WaitToolsMixin,
+    AppHelpToolsMixin,
     DictationToolsMixin,
     ReasoningEffortToolsMixin,
     MCPClientMixin,
@@ -2193,11 +2195,18 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 **OUTPUT FORMATTING:** Use Markdown — **bold** for emphasis, `inline code` for paths/commands, bullet/numbered lists for enumerations, ### headings for long responses, tables for tabular data, code blocks for snippets. Keep responses scannable.
 """
 
+        app_help_rule = (
+            "- Using GAIA, the app you run in (settings, sessions, models) → "
+            "call `app_help` first; never answer from memory.\n"
+            if "app_help" in spec.tool_groups
+            else ""
+        )
+
         # ── Tool usage rules (always present) ──
-        tool_rules = """
+        tool_rules = f"""
 **TOOL USAGE:**
 - Greetings, general knowledge, conversation → answer directly, no tools.
-- Files / system info questions → use the matching tool. Always show `display_message` fields when present.
+{app_help_rule}- Files / system info questions → use the matching tool. Always show `display_message` fields when present.
 - The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop.
 
 **POST-INDEX QUERY RULE (mandatory):** After `index_document`, your next action MUST be `query_specific_file` or `query_documents`. Never answer from the filename. Never call `list_indexed_documents` and answer — it only returns filenames, not content.
@@ -4173,6 +4182,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
     # - FileSearchToolsMixin (shared): File and directory search across drives
     # - FileIOToolsMixin (file_io_tools.py): read_file, write_file, edit_file (3 generic tools only)
     # - WaitToolsMixin (wait_tools.py): sleep, to wait out a rate limit
+    # - AppHelpToolsMixin (app_help_tools.py): app_help, answers about the GAIA app
     # - DictationToolsMixin (dictation_tools.py): dictate_document
     # - MCPClientMixin (mcp/mixin.py): MCP server tools (loaded from <gaia_home>/mcp_servers.json)
 

@@ -69,6 +69,7 @@ export function PermissionsSettings() {
                     <span className="toggle-switch">
                         <input
                             type="checkbox"
+                            data-settings-target="full-access-default"
                             checked={defaultMode === 'full_access'}
                             onChange={onToggle}
                             disabled={defaultMode === null}

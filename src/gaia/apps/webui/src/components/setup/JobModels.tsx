@@ -8,7 +8,7 @@ import type { SetupCatalogEntry, SetupPlan } from '../../types';
 import { formatSize } from './format';
 import { statusText, tooBigText } from './ModelChecklist';
 import {
-    canCreateImages, cantRunHere, catalogOf, isEmbedding, isNpu, isOptional, isVision, pickChat, pickVision, resolveVision,
+    canCreateImages, cantRunHere, catalogOf, isEmbedding, isNpu, isOptional, isVision, pickChat, pickVision, resolveVision, visionOffOnNpu,
     toggle, VISION_NONE, type Selection,
 } from './selection';
 
@@ -155,14 +155,16 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
 
             <section className="mc-job" aria-labelledby={`${groupId}-vision`}>
                 <h3 className="mc-job-title" id={`${groupId}-vision`}>{t('setup.job.vision')}</h3>
-                {onNpu ? (
+                {visionOffOnNpu(chat) ? (
                     <p className="setup-hint" role="note">{t('setup.job.visionOffNpu', { name: chat?.name ?? '' })}</p>
                 ) : builtIn ? (
                     <div className="setup-card">
                         <p className="mc-job-line"><bdi>{t('setup.job.visionBuiltIn', { name: chat?.name ?? '' })}</bdi><span className="setup-ok">{t('setup.job.nothingMore')}</span></p>
-                        <button type="button" className="link-btn" aria-expanded={showVision} onClick={() => setShowVision((v) => !v)}>
-                            {showVision ? t('setup.job.hideVision') : t('setup.job.otherVision')}
-                        </button>
+                        {!onNpu && (
+                            <button type="button" className="link-btn" aria-expanded={showVision} onClick={() => setShowVision((v) => !v)}>
+                                {showVision ? t('setup.job.hideVision') : t('setup.job.otherVision')}
+                            </button>
+                        )}
                     </div>
                 ) : (
                     <p className="setup-hint">{t('setup.job.visionNeeded', { name: chat?.name ?? '' })}</p>
@@ -250,7 +252,7 @@ export function WhatYouGet({ plan, selection }: { plan: SetupPlan; selection: Se
             <h3 className="mc-job-title">{t('setup.get.title')}</h3>
             <dl className="setup-summary-list">
                 <div><dt>{t('setup.job.chat')}</dt><dd><bdi>{name(selection.defaultChat)}</bdi></dd></div>
-                <div><dt>{t('setup.job.vision')}</dt><dd><bdi>{chat && isNpu(chat) ? t('setup.get.offNpu') : vision ? name(vision) : t('setup.get.off')}</bdi></dd></div>
+                <div><dt>{t('setup.job.vision')}</dt><dd><bdi>{visionOffOnNpu(chat) ? t('setup.get.offNpu') : vision ? name(vision) : t('setup.get.off')}</bdi></dd></div>
                 <div><dt>{t('setup.job.documents')}</dt><dd><bdi>{embedder ? embedder.name : t('setup.get.off')}</bdi></dd></div>
                 <div><dt>{t('setup.get.voice')}</dt><dd>{voice || t('setup.get.off')}</dd></div>
                 <div><dt>{t('setup.job.images')}</dt><dd>{!canCreateImages(chat) ? t('setup.get.notAvailable') : ticked('image_creation') ? t('setup.get.on') : t('setup.get.off')}</dd></div>
