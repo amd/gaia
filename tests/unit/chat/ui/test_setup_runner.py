@@ -2834,22 +2834,36 @@ def test_failed_model_test_does_not_hide_a_failed_component(monkeypatch):
 
 def test_memory_retry_blocking_on_streaming_chat_names_the_chat(monkeypatch):
     from gaia.installer import init_command
+    from gaia.installer.init_command import MemoryInUseShortfall
 
     runner, _row = _extra_run(monkeypatch, "memory", "Not enough free memory")
-    chat_msg = (
+    chat_err = MemoryInUseShortfall(
         f"Could not free enough memory to test {VOICE} without unloading "
         "Qwen3-0.6B-GGUF, which is in use by chat 'Quarterly Plan'. "
-        "Wait for the reply to finish or stop it, then press Retry."
+        "Wait for the reply to finish or stop it, then press Retry.",
+        models=("Qwen3-0.6B-GGUF",),
+        chats=("Quarterly Plan",),
     )
-    monkeypatch.setattr(
-        init_command,
-        "retest_model",
-        lambda client, model_id, job=None: (False, chat_msg, "memory"),
-    )
+    calls = []
+
+    def _fake_retest(client, model_id, job=None):
+        calls.append(model_id)
+        if len(calls) == 1:
+            return (False, chat_err, "memory_in_use")
+        return (True, None, None)
+
+    monkeypatch.setattr(init_command, "retest_model", _fake_retest)
 
     runner.download_model(_NoPullClient(), VOICE)
     assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "failed")
     row = _models(runner)[VOICE]
-    assert row["error_kind"] == "memory"
+    assert row["error_kind"] == "memory_in_use"
+    assert row["in_use_models"] == ["Qwen3-0.6B-GGUF"]
+    assert row["in_use_chats"] == ["Quarterly Plan"]
     assert "Quarterly Plan" in row["error"]
     assert "Qwen3-0.6B-GGUF" in row["error"]
+
+    # Pressing Retry again still re-runs retest_model without deleting the model.
+    runner.download_model(_NoPullClient(), VOICE)
+    assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "ready")
+    assert calls == [VOICE, VOICE]

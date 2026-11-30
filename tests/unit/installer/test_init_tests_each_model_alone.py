@@ -265,7 +265,9 @@ def test_shortfall_due_to_streaming_chat_names_the_chat_instead_of_unloading():
     )
     assert ok is False
     assert isinstance(error, MemoryInUseShortfall)
-    assert kind_of_test_failure(error) == "memory"
+    assert kind_of_test_failure(error) == "memory_in_use"
+    assert error.models == (CHAT,)
+    assert error.chats == ("Quarterly Plan",)
     assert CHAT in error
     assert "Quarterly Plan" in error
     assert server.unloaded == []
@@ -312,7 +314,60 @@ def test_retest_model_reads_active_chats_from_run_manager(monkeypatch):
 
     passed, error, kind = init_command.retest_model(server.client, EMBED)
     assert passed is False
-    assert kind == "memory"
+    assert kind == "memory_in_use"
     assert CHAT in error
     assert "Design Review" in error
     assert server.unloaded == []
+
+
+def test_unmatched_active_chat_model_protects_loaded_non_target_models():
+    """A chat whose stored model differs from Lemonade's loaded model id still blocks unload."""
+    from gaia.installer.init_command import MemoryInUseShortfall, kind_of_test_failure
+
+    server = _Server(CHAT)
+    ok, error = _cmd()._test_alone_when_short(
+        server.test([]),
+        server.client,
+        EMBED,
+        active_chats=[("Aliased Chat", "different-alias-id")],
+    )
+    assert ok is False
+    assert isinstance(error, MemoryInUseShortfall)
+    assert kind_of_test_failure(error) == "memory_in_use"
+    assert "Aliased Chat" in error
+    assert CHAT in error
+    assert server.unloaded == []
+
+
+def test_active_streaming_chats_logs_db_failure_and_keeps_fallback_entry(
+    monkeypatch, caplog
+):
+    """DB read errors are logged (not swallowed) and preserve fallback session protection."""
+    import logging
+    from gaia.installer import init_command
+    from gaia.ui import database, run_manager
+
+    monkeypatch.setattr(
+        run_manager.run_manager, "active_sessions", lambda: ["abcdef12-9999"]
+    )
+
+    def _boom():
+        raise RuntimeError("db locked")
+
+    monkeypatch.setattr(database, "ChatDatabase", _boom)
+    with caplog.at_level(logging.WARNING):
+        chats = init_command._active_streaming_chats()
+
+    assert chats == [("chat abcdef12", None)]
+    assert "Could not open chat database" in caplog.text
+
+
+def test_format_in_use_shortfall_pluralizes_multiple_models():
+    from gaia.installer.init_command import _format_in_use_shortfall
+
+    err = _format_in_use_shortfall(
+        EMBED, [("Model-A", ("Chat One",)), ("Model-B", ("Chat Two",))]
+    )
+    assert "which are in use by chats 'Chat One', 'Chat Two'" in err
+    assert err.models == ("Model-A", "Model-B")
+    assert err.chats == ("Chat One", "Chat Two")

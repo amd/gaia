@@ -1110,6 +1110,8 @@ def _load_failure_reason(m: "ModelLoad") -> str:
             f"Model '{m.id}' is downloaded, but this PC didn't have enough free "
             f"memory to load it: {m.error}"
         )
+    if m.kind == "memory_in_use":
+        return str(m.error)
     if m.kind == "stuck":
         return (
             f"Model '{m.id}' is downloaded, but the model server didn't answer "
@@ -1170,6 +1172,18 @@ class MemoryShortfall(str):
 class MemoryInUseShortfall(MemoryShortfall):
     """Memory retry skipped a model that an open chat is streaming on."""
 
+    def __new__(
+        cls,
+        message: str,
+        *,
+        models: tuple = (),
+        chats: tuple = (),
+    ):
+        instance = super().__new__(cls, message)
+        instance.models = tuple(models)
+        instance.chats = tuple(chats)
+        return instance
+
 
 #: ``--agent-only`` kept the installed agent because the hub couldn't be reached.
 AGENT_KEPT_EXIT = 5
@@ -1190,6 +1204,7 @@ class WindowTooSmall(str):
 #: A failed test's kind, by its error's class. Anything else is "broken": the
 #: file itself didn't load, and only that is worth a fresh download.
 _TEST_FAILURE_KINDS = (
+    (MemoryInUseShortfall, "memory_in_use"),
     (MemoryShortfall, "memory"),
     (CheckTimedOut, "stuck"),
     (WrongAnswer, "answer"),
@@ -1198,7 +1213,7 @@ _TEST_FAILURE_KINDS = (
 
 
 def kind_of_test_failure(error) -> Optional[str]:
-    """``memory``, ``stuck``, ``answer``, ``window`` or ``broken``; None for no error."""
+    """``memory_in_use``, ``memory``, ``stuck``, ``answer``, ``window`` or ``broken``; None for no error."""
     if error is None:
         return None
     return next(
@@ -3359,6 +3374,10 @@ class InitCommand:
     ) -> None:
         """One row of the Test step: ``running``, ``passed``, ``failed`` or ``skipped``."""
         kind = kind_of_test_failure(error)
+        extra = {}
+        if isinstance(error, MemoryInUseShortfall):
+            extra["in_use_models"] = list(error.models)
+            extra["in_use_chats"] = list(error.chats)
         self.events.emit(
             "test",
             job=job,
@@ -3367,6 +3386,7 @@ class InitCommand:
             error=str(error) if error is not None else None,
             kind=kind,
             seconds=round(seconds, 1) if seconds is not None else None,
+            **extra,
         )
 
     def _run_test(self, job: str, model_id: str, test, *args) -> tuple:
@@ -4353,10 +4373,9 @@ def _active_streaming_chats() -> list[tuple]:
     """Return ``[(chat_title, model_id), ...]`` for in-flight UI chat turns."""
     try:
         from gaia.ui.run_manager import run_manager
-
-        sids = run_manager.active_sessions()
-    except Exception:  # pylint: disable=broad-exception-caught
+    except ImportError:  # no [ui] extras: no in-process chats to protect
         return []
+    sids = run_manager.active_sessions()
     if not sids:
         return []
     db = None
@@ -4364,8 +4383,14 @@ def _active_streaming_chats() -> list[tuple]:
         from gaia.ui.database import ChatDatabase
 
         db = ChatDatabase()
-    except Exception:  # pylint: disable=broad-exception-caught
+    except ImportError:
         db = None
+    except Exception:  # pylint: disable=broad-exception-caught
+        log.warning(
+            "Could not open chat database while checking active streaming chats; "
+            "treating loaded non-target models as in use",
+            exc_info=True,
+        )
     chats = []
     for sid in sids:
         title = None
@@ -4377,7 +4402,11 @@ def _active_streaming_chats() -> list[tuple]:
                     title = session.get("title")
                     model = session.get("model")
             except Exception:  # pylint: disable=broad-exception-caught
-                pass
+                log.warning(
+                    "Could not read active chat session %s; keeping fallback protection",
+                    sid[:8],
+                    exc_info=True,
+                )
         chats.append((title or f"chat {sid[:8]}", model))
     return chats
 
@@ -4391,11 +4420,30 @@ def _partition_unloadable_models(
 
     ``in_use`` is a list of ``(model_name, tuple_of_chat_names)`` for models
     currently busy/streaming on Lemonade or used by an active chat session.
+    When an active chat's model cannot be matched to any loaded model, loaded
+    non-target models are treated as in use so a stored vs. served model ID
+    mismatch never unloads the active chat's model.
     """
+    from gaia.daemon.lemonade import activity_from_health
+
     unloadable = []
     in_use = []
-    unnamed_busy_chats = tuple(
-        label for label, chat_model in active_chats if not chat_model and label
+    loaded_names = [
+        entry.get("model_name")
+        for entry in loaded_entries
+        if isinstance(entry, dict) and entry.get("model_name")
+    ]
+    unmatched_active_chats = tuple(
+        label
+        for label, chat_model in active_chats
+        if label
+        and (
+            not chat_model
+            or not any(
+                model_choice.ids_match(chat_model, loaded_name)
+                for loaded_name in loaded_names
+            )
+        )
     )
     for entry in loaded_entries:
         if not isinstance(entry, dict):
@@ -4408,15 +4456,9 @@ def _partition_unloadable_models(
             for label, chat_model in active_chats
             if chat_model and model_choice.ids_match(chat_model, name) and label
         ]
-        entry_busy = bool(entry.get("is_busy") or entry.get("is_streaming"))
-        if entry_busy or matched_chats:
-            chat_names = tuple(
-                dict.fromkeys(
-                    matched_chats
-                    if matched_chats
-                    else (unnamed_busy_chats if entry_busy else ())
-                )
-            )
+        entry_busy = activity_from_health({"all_models_loaded": [entry]}).busy
+        if entry_busy or matched_chats or unmatched_active_chats:
+            chat_names = tuple(dict.fromkeys([*matched_chats, *unmatched_active_chats]))
             in_use.append((name, chat_names))
         else:
             unloadable.append(name)
@@ -4425,22 +4467,27 @@ def _partition_unloadable_models(
 
 def _format_in_use_shortfall(model_id: str, in_use: list) -> MemoryInUseShortfall:
     """Build a clear memory shortfall naming skipped models and active chats."""
-    models_str = ", ".join(name for name, _ in in_use)
-    chat_names = list(
+    models = tuple(name for name, _ in in_use)
+    models_str = ", ".join(models)
+    chat_names = tuple(
         dict.fromkeys(chat for _, chats in in_use for chat in chats if chat)
     )
+    verb = "is" if len(models) == 1 else "are"
     if chat_names:
         quoted = ", ".join(f"'{name}'" for name in chat_names)
         noun = "chat" if len(chat_names) == 1 else "chats"
         return MemoryInUseShortfall(
             f"Could not free enough memory to test {model_id} without unloading "
-            f"{models_str}, which is in use by {noun} {quoted}. Wait for the "
-            "reply to finish or stop it, then press Retry."
+            f"{models_str}, which {verb} in use by {noun} {quoted}. Wait for the "
+            "reply to finish or stop it, then press Retry.",
+            models=models,
+            chats=chat_names,
         )
     return MemoryInUseShortfall(
         f"Could not free enough memory to test {model_id} without unloading "
-        f"{models_str}, which is currently streaming a response. Wait for it "
-        "to finish, then press Retry."
+        f"{models_str}, which {verb} currently streaming a response. Wait for it "
+        "to finish, then press Retry.",
+        models=models,
     )
 
 

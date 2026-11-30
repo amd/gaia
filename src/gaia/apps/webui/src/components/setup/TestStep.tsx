@@ -17,6 +17,7 @@ import { SetupFooter } from './SetupFooter';
 /** A failed test's plain reason, by what went wrong; anything else gets the general one. */
 const WHY: Record<string, Parameters<Translate>[0]> = {
     memory: 'setup.test.why.memory',
+    memory_in_use: 'setup.test.why.memoryInUse',
     broken: 'setup.test.why.broken',
     stuck: 'setup.test.why.stuck',
     missing: 'setup.test.why.missing',
@@ -181,7 +182,8 @@ export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnoth
                     {recovery ? <AgentRecovery problem={recovery} onRetry={onRetry} onBusy={setRecoveryBusy} nested /> : (
                         <p>{run.state === 'cancelled' ? t('setup.test.cancelled')
                             : nativeFailed ? t('setup.test.failedNative', { name: NATIVE })
-                                : required.some((r) => r.kind === 'memory') ? t('setup.test.failedMemory') : t('setup.test.failedHelp')}</p>
+                                : required.some((r) => r.kind === 'memory_in_use') ? t('setup.test.failedMemoryInUse')
+                                    : required.some((r) => r.kind === 'memory') ? t('setup.test.failedMemory') : t('setup.test.failedHelp')}</p>
                     )}
                     {nativeFailed && <p className="setup-failure-hint">{t('setup.agent.hint')}</p>}
                     {switchError && <p className="setup-result-error">{t('newChat.agent.switchFailed', { error: switchError })}</p>}
