@@ -424,7 +424,7 @@ std::optional<TurnEvent> checksEvent(const json& result) {
 std::optional<TurnEvent> shellEvent(const std::string& command, const json& result) {
     const bool posix = !BashTools::detectShell().empty();
     std::vector<std::vector<std::string>> segments;
-    if (!splitShellCommand(command, posix, segments)) return TurnEvent::Edit;
+    if (!splitForReading(command, posix, segments)) return TurnEvent::Edit;
     bool tested = false, changedAfter = false, changed = false;
     for (const auto& seg : segments) {
         std::string text;
@@ -463,7 +463,7 @@ std::optional<TurnEvent> shellEvent(const std::string& command, const json& resu
 bool mutatesAfterTests(const std::string& command) {
     const bool posix = !BashTools::detectShell().empty();
     std::vector<std::vector<std::string>> segments;
-    if (!splitShellCommand(command, posix, segments)) return true;
+    if (!splitForReading(command, posix, segments)) return true;
     bool tested = false;
     for (const auto& seg : segments) {
         std::string text;

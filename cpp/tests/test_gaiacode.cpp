@@ -436,6 +436,24 @@ TEST(GaiacodeEvents, ARunStoppedAtItsDeadlineBacksNothingEitherWay) {
         << "a cut-off run alone still backs nothing";
 }
 
+TEST(GaiacodeEvents, ATestRunInAQuotedWindowsFolderWithItsErrorsMergedCounts) {
+    const std::string command = R"(cd "C:\Users\me\proj" && python -m pytest tests/test_a.py -q 2>&1 | tail -25)";
+    EXPECT_TRUE(looksLikeTestCommand(command));
+    const json green = {{"stdout", "238 passed in 3.10s\n"}, {"stderr", ""}, {"exit_code", 0}, {"timed_out", false}};
+    EXPECT_EQ(CodeAgent::testResult("bash_execute", {{"command", command}}, green), kGreen);
+    EXPECT_EQ(CodeAgent::classify("bash_execute", {{"command", command}}, green), kGreen);
+    EXPECT_TRUE(looksLikeTestCommand("python -m pytest -q 2>/dev/null"));
+
+    // Reading is all it widens: a write is still a write, and an escape is still refused.
+    EXPECT_FALSE(looksLikeTestCommand("python -m pytest -q > out.txt"));
+    EXPECT_EQ(CodeAgent::classify("bash_execute", {{"command", R"(cd "C:\Users\me\proj" && rm -rf src)"}}, green),
+              kEdit);
+    EXPECT_EQ(CodeAgent::classify("bash_execute", {{"command", "python -m pytest -q > out.txt"}}, green), kEdit);
+    std::vector<std::vector<std::string>> segments;
+    EXPECT_FALSE(splitForReading(R"(python -m pytest -k "a\"b")", true, segments));
+    EXPECT_FALSE(splitForReading(R"(python -m pytest "$HOME")", true, segments));
+}
+
 TEST(GaiacodeEvents, ARunStoppedAfterItShowedAFailureStillFailed) {
     const json stopped = {{"stdout", "ok  \tpkg/a\t0.1s\nFAIL\tpkg/b\t0.2s\n"},
                           {"stderr", ""},

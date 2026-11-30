@@ -378,9 +378,33 @@ std::string nativeFolder(const std::string& cwd) {
     return cwd;
 }
 
+bool splitForReading(const std::string& command, bool posix, std::vector<std::vector<std::string>>& segments) {
+    // Redirections that write nothing don't change what a command runs.
+    static const std::regex quiet(R"((^|\s)(2>&1|2>/dev/null|>/dev/null|2>nul|>nul)(?=\s|$|\||;|&&))");
+    std::string text = std::regex_replace(command, quiet, "$1");
+    if (posix) {
+        // Inside "...", bash keeps a backslash that escapes nothing: "C:\Users\me" is that path.
+        std::string out;
+        char quote = 0;
+        for (size_t i = 0; i < text.size(); ++i) {
+            const char c = text[i];
+            if (quote == '"' && c == '\\' && i + 1 < text.size() &&
+                std::string("$`\"\\\n").find(text[i + 1]) == std::string::npos) {
+                out += '/';
+                continue;
+            }
+            if (!quote && (c == '"' || c == '\'')) quote = c;
+            else if (quote && c == quote) quote = 0;
+            out += c;
+        }
+        text = out;
+    }
+    return splitShellCommand(text, posix, segments);
+}
+
 bool looksLikeTestCommand(const std::string& command) {
     std::vector<std::vector<std::string>> segments;
-    if (!splitShellCommand(command, !BashTools::detectShell().empty(), segments)) return false;
+    if (!splitForReading(command, !BashTools::detectShell().empty(), segments)) return false;
     return std::any_of(segments.begin(), segments.end(), runsTests);
 }
 

@@ -44,6 +44,11 @@ void parseCheckOutput(const std::string& output, CheckResult& r);
 /// Whether a shell command runs a test suite, for a test run made through bash_execute.
 bool looksLikeTestCommand(const std::string& command);
 
+/// splitShellCommand for judging what a command did, never for approving it: redirections
+/// that write nothing are dropped, and in bash a backslash inside "..." that escapes nothing
+/// is kept as a path separator ("C:\Users\me").
+bool splitForReading(const std::string& command, bool posix, std::vector<std::vector<std::string>>& segments);
+
 /// The interpreter of the Python environment the project in `dir` keeps (`.venv` or `venv`
 /// with a pyvenv.cfg, in this platform's layout), or empty when it keeps none.
 std::filesystem::path projectPython(const std::filesystem::path& dir);
