@@ -280,6 +280,22 @@ class TestFileUpload:
         )
         assert resp_bat.status_code == 200
 
+    def test_upload_tsv_file_allowed(self, client):
+        """Upload a .tsv tab-separated file succeeds and preserves the extension."""
+        resp = client.post(
+            "/api/files/upload",
+            files={
+                "file": (
+                    "prices.tsv",
+                    io.BytesIO(b"item\tprice\napple\t2.50\n"),
+                    "text/tab-separated-values",
+                )
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["filename"].endswith(".tsv")
+
     def test_upload_oversized_file(self, client):
         """Upload a file >20MB should return 413."""
         # Create content just over the 20MB limit

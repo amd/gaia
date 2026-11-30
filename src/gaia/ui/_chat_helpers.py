@@ -2913,6 +2913,46 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
     return True
 
 
+def _refuse_cloud_under_local_only(sse_handler: Any, model_id: str | None) -> bool:
+    """End the turn in Local only's words when *model_id* may reach the cloud.
+
+    A relayed agent calls the model itself, so GAIA's own guarded model client
+    never sees the request; the check runs here, once, for every harness. True
+    when the turn was ended. No id means the agent's saved default, which
+    turning on Local only already cleared of cloud models. A model GAIA
+    declares in ``MODELS`` is local without a catalog read, as in
+    :func:`_runs_on_this_pc`, so a stopped server still gets its own message.
+    """
+    from gaia.llm.lemonade_client import MODELS, LemonadeClient
+    from gaia.llm.local_only import (
+        CloudDisabledError,
+        assert_model_permitted,
+        catalog_recipes,
+        cloud_blocked,
+    )
+
+    if not model_id or not cloud_blocked():
+        return False
+    declared = {req.model_id for req in MODELS.values()}
+    client = LemonadeClient(verbose=False)
+    try:
+        for model in candidate_models(model_id):
+            if model not in declared:
+                assert_model_permitted(model, lambda m: catalog_recipes(client, m))
+    except (CloudDisabledError, HybridConfigError) as exc:
+        logger.warning("chat: Local only refused relayed model %s: %s", model_id, exc)
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": _agent_ui_wording(str(exc)),
+                "fatal": True,
+                "failure": MODEL_UNAVAILABLE,
+            }
+        )
+        return True
+    return False
+
+
 def _refuse_internet_off(
     sse_handler: Any, profile: Any, agent_type: str, api_version: Any
 ) -> None:
@@ -3079,13 +3119,21 @@ def _dispatch_sidecar_query(
     # A legacy id (``chat``) relays as the sidecar it resolves to.
     agent_type = profile.agent_id
 
+    if _refuse_cloud_under_local_only(sse_handler, model_id):
+        return
+
     try:
         handle = daemon_client.acquire_handle(agent_type)
     except SidecarError as exc:
         # The daemon's text names its internals and can carry a traceback.
         logger.error("chat: could not start the %s agent: %s", agent_type, exc)
         sse_handler._emit(
-            {"type": "agent_error", "content": profile.start_failed_text(exc.kind)}
+            {
+                "type": "agent_error",
+                "content": profile.start_failed_text(exc.kind, str(exc)),
+                # Ends the turn, so the saved reply carries the cause and its buttons.
+                "fatal": True,
+            }
         )
         return
 
@@ -3395,11 +3443,14 @@ def _dispatch_sidecar_query(
             reasoning=reasoning_supported(profile, handle.api_version),
             max_steps=max_steps,
             turns=relayed_turns,
+            on_followup_taken=inbox.mark_taken if inbox is not None else None,
         )
     finally:
         sse_handler.relay_ignores_internet = False
         if inbox is not None:
-            followups.close_relay_inbox(session_id, inbox)
+            untaken = followups.close_relay_inbox(session_id, inbox)
+            if untaken:
+                sse_handler._emit({"type": "followup_returned", "texts": untaken})
     if session_id and profile.min_context_api_version is not None:
         record_relayed_context(
             session_id,

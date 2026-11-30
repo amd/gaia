@@ -473,18 +473,6 @@ def _kr_legacy_get(username: str, *, for_delete: bool = False) -> Optional[str]:
     return value
 
 
-def _kr_legacy_delete(username: str) -> None:
-    """Delete a legacy (possibly chunked) raw OS keyring entry and its chunks."""
-    raw = _kr_raw_get(username, for_delete=True)
-    _kr_raw_delete(username)
-    if raw is not None and raw.startswith(_CHUNK_SENTINELS):
-        parsed = _parse_manifest(raw)
-        count = parsed[0] if parsed else 0
-        for idx in range(count):
-            _kr_raw_delete(_chunk_username(username, idx))
-    _kr_clear_chunks(username, for_delete=True)
-
-
 def _kr_sweep_chunks_from(username: str, start: int) -> None:
     """Delete chunk slots ``start``, ``start+1``, ... until one is absent.
 
