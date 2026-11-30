@@ -191,6 +191,28 @@ function getToolMeta(toolName?: string, mcp?: McpIdentity): ToolMeta {
     return words ? named(words, Wrench) : DEFAULT_TOOL_META;
 }
 
+/** Native gaiacpp tool names mapped to their flagship locale-key counterparts. */
+const NATIVE_TOOL_ALIASES: Record<string, string> = {
+    bash_execute: 'run_shell_command',
+    file_read: 'read_file',
+    file_write: 'write_file',
+    file_edit: 'edit_file',
+    file_search: 'glob_files',
+};
+
+/** Plain-language, localized action phrase for a tool ID (e.g. "run_shell_command" -> "running command"). */
+export function toolActionLabel(
+    toolName: string,
+    sayFn: (key: MessageKey, params?: MessageRef['params']) => string,
+): string {
+    const trimmed = toolName.trim();
+    if (!trimmed) return trimmed;
+    const canonical = NATIVE_TOOL_ALIASES[trimmed] ?? trimmed;
+    const meta = getToolMeta(canonical);
+    const label = sayFn(meta.activeLabel.ref, meta.activeLabel.params);
+    return /^[A-Z][a-z]/.test(label) ? label[0].toLowerCase() + label.slice(1) : label;
+}
+
 /** Steps GAIA takes itself, not the model: their own label is in the UI's language, unlike a narration. */
 const GAIA_WRITTEN_TOOLS = new Set(['index_documents']);
 
