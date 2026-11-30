@@ -651,6 +651,11 @@ struct ReplyLimitReached : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// The model server lists no model by this name, so no load or download can start.
+struct ModelNotListed : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 std::string raiseLimit(const AgentConfig& cfg) {
     return cfg.replyLimitRemedy.empty()
                ? "Raise the limit (--max-tokens; at most half the context window, --ctx-size)"
@@ -819,6 +824,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         try {
             lemonade_.ensureModelLoaded();
         } catch (const HttpError& e) {
+            if (e.status() == 404 && e.body().find("\"model_not_found\"") != std::string::npos) {
+                // Full-featured's words (LemonadeUnknownModelError); the Agent UI swaps the TUI hint.
+                throw ModelNotListed("There is no model called `" + cfg.modelId +
+                                     "` to download: the model server doesn't list it. Check the name for a "
+                                     "typo. Pick another model with /model in the TUI.");
+            }
             throw HttpError("Could not load model " + cfg.modelId + ": " + e.what(), e.url(), e.status(), e.body());
         }
     }
@@ -2336,9 +2347,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int lastLimit = cfg.replyTokenLimit();
     std::string llmError;       // the model call failure that ended the loop
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
+    // The server has no model by that name.
+    bool modelNotListed = false;
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
-        return atReplyLimit ? llmError : "Unable to complete task due to LLM error: " + llmError;
+        return atReplyLimit || modelNotListed ? llmError : "Unable to complete task due to LLM error: " + llmError;
     };
     constexpr size_t kMaxToolCallsPerReply = 24;
     int malformedStreak = 0;
@@ -2499,6 +2512,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->printError(std::string("LLM error: ") + e.what());
             llmError = e.what();
             atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
+            modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
             if (stepLogger_) {
                 stepLogger_({{"kind", "llm_error"}, {"step", stepsTaken}, {"error", llmError.substr(0, 600)}});
             }
@@ -2507,7 +2521,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const bool gathered = std::any_of(messages.begin(), messages.end(), [](const Message& m) {
                 return m.role == MessageRole::TOOL;
             });
-            if (gathered && !dynamic_cast<const HttpError*>(&e) &&
+            if (gathered && !modelNotListed && !dynamic_cast<const HttpError*>(&e) &&
                 !dynamic_cast<const PartialStreamError*>(&e) &&
                 llmError.find("no longer fits the model's context window") == std::string::npos) {
                 stopReason = "error";
