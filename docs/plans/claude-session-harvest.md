@@ -2,7 +2,7 @@
 
 **Status:** Proposed
 **Date:** 2026-08-19
-**Target agent:** `ChatAgent` (`hub/agents/chat/python/gaia_agent_chat/`) — the flagship
+**Target agent:** `ChatAgent` (`hub/agents/gaia/python/gaiapy/chat_agent.py`) — the flagship's base class
 **Milestone:** Agent Factory M2/M3
 
 ---

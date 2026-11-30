@@ -23,7 +23,7 @@ used to document was removed in v0.18.0; git history has it if you need it.
 - [Scenario Authoring](/guides/eval-scenarios) — write custom YAML scenarios
 - [CI/CD Integration](/guides/eval-ci) — regression detection in GitHub Actions
 - [CLI Reference](/reference/cli#agent-eval) — full `gaia eval agent` command reference
-- [Eval Scorecard](/reference/eval-scorecard) — the per-agent release scorecard; the **flagship gaia agent** is scored by `gaia eval agent --agent-type gaia` over the 13-category `eval/scenarios/gaia_*` corpus (aggregate = judged pass rate), published at `hub/agents/gaia/npm/SCORECARD.md` and gated at release
+- [Eval Scorecard](/reference/eval-scorecard) — the per-agent release scorecard; the **flagship gaia agent** is scored by `gaia eval agent --agent-type gaia` over the `eval/scenarios/gaia_*` categories (aggregate = judged pass rate), published at `hub/agents/gaia/npm/SCORECARD.md` and gated at release
 
 ## Session Replay: scoring against real Claude Code sessions
 
@@ -126,6 +126,98 @@ failures are the part worth reading.
 guides linked at the top of this page cover running it, authoring scenarios, and
 wiring it into CI.
 
+### How a scenario runs
+
+The benchmark is two processes connected over MCP: a Python orchestrator
+(`AgentEvalRunner` in `src/gaia/eval/runner.py`) that picks scenarios, enforces
+timeouts and computes scores, and one `claude -p` subprocess per scenario that
+plays the user and judges every turn. The Agent UI backend and its Lemonade
+server are the system under test, treated as a black box.
+
+```mermaid
+%%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#E2A33E', 'primaryTextColor':'#1a1a1a', 'primaryBorderColor':'#A87B2D', 'lineColor':'#A87B2D', 'edgeLabelBackground':'#ffffff', 'fontFamily':'system-ui, -apple-system, sans-serif'}}}%%
+flowchart TD
+    YAML(["eval/scenarios/*/*.yaml"]) --> RUNNER(["AgentEvalRunner\n(Python orchestrator)"])
+    MANIFEST(["eval/corpus/manifest.json"]) --> RUNNER
+    PROMPTS(["eval/prompts/*.md\n(simulator · judge_turn · judge_scenario)"]) --> RUNNER
+
+    RUNNER -->|"claude -p subprocess\n--output-format json\n--json-schema\n--max-budget-usd"| EVAL(["Eval driver\n(Claude, --model)"])
+
+    EVAL -->|"MCP tool calls\n(create_session · send_message\nindex_document · get_messages\ndelete_session)"| MCPS(["gaia-agent-ui\nMCP Server"])
+
+    MCPS --> API(["Agent UI backend · port 4200"])
+    API -->|"chat · embeddings"| LEM(["Lemonade Server"])
+
+    EVAL -->|"structured JSON\nto stdout"| SCORE(["Score recompute\n& status derive"])
+    SCORE --> SC(["scorecard.json"])
+    SCORE --> SM(["summary.md"])
+    SCORE --> TR(["traces/<id>.json"])
+
+    style YAML fill:#f8f9fa,stroke:#dee2e6,stroke-width:2px,color:#495057
+    style MANIFEST fill:#f8f9fa,stroke:#dee2e6,stroke-width:2px,color:#495057
+    style PROMPTS fill:#f8f9fa,stroke:#dee2e6,stroke-width:2px,color:#495057
+    style RUNNER fill:#E2A33E,stroke:#A87B2D,stroke-width:2px,color:#1a1a1a
+    style EVAL fill:#EFC480,stroke:#E2A33E,stroke-width:2px,color:#1a1a1a
+    style MCPS fill:#2d2d2d,stroke:#1a1a1a,stroke-width:2px,color:#fff
+    style API fill:#2d2d2d,stroke:#1a1a1a,stroke-width:2px,color:#fff
+    style LEM fill:#2d2d2d,stroke:#1a1a1a,stroke-width:2px,color:#fff
+    style SCORE fill:#A87B2D,stroke:#A87B2D,stroke-width:2px,color:#fff
+    style SC fill:#28a745,stroke:#1e7e34,stroke-width:2px,color:#fff
+    style SM fill:#28a745,stroke:#1e7e34,stroke-width:2px,color:#fff
+    style TR fill:#28a745,stroke:#1e7e34,stroke-width:2px,color:#fff
+```
+
+The Claude model that drives and judges is `--model`, `claude-opus-5` by default.
+CI does not use that default: each flagship lane reads `eval_model` from its
+baseline's `meta.json`, so a run is always judged by the model its baseline was.
+
+| Decision | Why |
+|----------|-----|
+| One `claude -p` subprocess per scenario | No state leaks between scenarios, and spend is capped per scenario by `--max-budget-usd` |
+| `--output-format json --json-schema` | The driver must return a machine-parseable result; the runner never parses free text |
+| Prompts inlined at runtime | The runner reads `simulator.md`, `judge_turn.md` and `judge_scenario.md` and puts them in the prompt, so the subprocess needs no file access |
+| Scores recomputed by the runner | The runner overwrites the driver's arithmetic with fixed weights, so results don't depend on the judge's math |
+
+Inside each subprocess the driver checks `system_status()`, creates a session,
+indexes the scenario's documents, then for each turn writes a user message from
+the turn's `objective` and `persona` (not a verbatim copy), sends it, waits for
+the full reply and scores it. It never retries a poor reply. After the last turn
+it reads the full transcript, judges the scenario against `expected_outcome`,
+deletes the session, and prints its JSON result.
+
+Some outcomes short-circuit before or during that run:
+
+| Condition | Status | Subprocess started? |
+|-----------|--------|---------------------|
+| Corpus file not on disk | `SKIPPED_NO_DOCUMENT` | No |
+| `requires_asr` / `requires_vlm` model not downloaded (or no ffmpeg for ASR) | `SKIPPED_NO_MODEL` | No |
+| `system_status()` fails | `INFRA_ERROR` | Yes, stops at setup |
+| A document indexes to 0 chunks (outside the `adversarial` category) | `SETUP_ERROR` | Yes, stops at setup |
+| Wall-clock timeout | `TIMEOUT` | Yes, killed by the runner |
+| Claude budget cap hit | `BUDGET_EXCEEDED` | Yes |
+
+The timeout grows with the scenario, capped at two hours:
+
+```
+effective_timeout = min(7200, max(--timeout, 240 + 90 × documents + 200 × turns))
+```
+
+**Scoring.** Each turn gets seven dimension scores, and the runner recomputes the
+turn score as their weighted sum (weights in the [guide](/guides/eval#the-7-scoring-dimensions)),
+logging any turn where the driver's own figure was more than 0.25 off. The
+scenario score is the mean of the turn scores. The runner then re-derives the
+status from the rubric — PASS needs a score of at least 6.0 and no turn with
+correctness below 4 — so a reported PASS can become FAIL and the reverse.
+`BLOCKED_BY_ARCHITECTURE` and the infrastructure statuses are never overridden.
+In the scorecard's averages a FAIL counts as at most 5.99, so a high-scoring
+failure can't inflate the quality signal.
+
+**Fix mode.** With `--fix`, the runner hands the failing scenarios' `root_cause`
+and `recommended_fix` to a `claude -p` fixer (`eval/prompts/fixer.md`), which
+patches `src/gaia/` and writes `fix_log.json`. The runner then re-runs only the
+failed scenarios and compares against the first pass, repeating until
+`--target-pass-rate` is reached or `--max-fix-iterations` runs out.
+
 ### When CI runs it
 
 The evals on the self-hosted AMD runners (`eval_flagship.yml`, `eval_retrieval.yml`,
@@ -138,7 +230,7 @@ issue only when it measured a regression: a scenario in the stable smoke set (ea
 at least 90% of 10+ runs) that passed in the baseline and now fails. The issue lists each
 one with its baseline and current scores and the judge's root cause. A PASS→FAIL outside
 that set is a "watch" line in the job summary, because the baseline is a single run and
-about 18% of scenarios flip between runs (#5493). A run that measured nothing (skipped or
+a sizeable share of scenarios flip between runs (#5493). A run that measured nothing (skipped or
 cancelled lanes, no Claude quota, no baseline for the model under test, a final tag) files
 nothing; its summary says what was not measured and why. A later run that compares every
 category it ran and finds no regression closes the issue. There is one issue for the

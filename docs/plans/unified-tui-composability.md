@@ -40,7 +40,7 @@ Every row checked against source on this branch.
 | TUI screen for components | **Absent** | The hub list is agent-shaped (`catalog.Agent`); components are not a browsable lane |
 | TUI toggle for memory | **Absent** | Grepped `tui/` — nothing. Memory is agent-internal. |
 | Connector / OAuth management in the TUI | **Partial (read-only)** | Preflight *detects* a missing connector and prints the `gaia connectors connect …` remedy (`preflight/check.go:784-820`), then the user leaves the TUI to run it |
-| Skills enabled in the flagship agents | **Off by policy** | Both `hub/agents/gaia/python/gaia-agent.yaml:51-73` and `hub/agents/email/python/gaia-agent.yaml:56-70` comment out `default_skill_set` pending an eval gate (#2848 / #2695) |
+| Skills enabled in the flagship agents | **Off by policy** | Both `hub/agents/gaia/python/gaia-agent.yaml:51-73` and `hub/agents/email/python/gaia-agent.yaml:56-70` (email agent since removed, #4825) comment out `default_skill_set` pending an eval gate (#2848 / #2695) |
 | Hub "front page" to be featured on | **Does not exist as a page** | `workers/agent-hub/` serves `index.json` only; no HTML, and no featured/pinned/curated field in `schemas/index.schema.json`. Ordering is `sort by id` (`catalog.ts:379-429`). |
 
 The live catalog (`hub.amd-gaia.ai/index.json`) was generated 2026-07-16 and lists exactly
