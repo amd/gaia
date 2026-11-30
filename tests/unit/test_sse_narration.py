@@ -141,7 +141,7 @@ class TestDeriveNarration:
                 "Deleting from memory: allergic to shellfish",
             ),
             # No arguments -> the verb phrase alone still reads as an action.
-            ("fetch_page", {}, "Fetching page"),
+            ("fetch_page", {}, "Reading web page"),
         ],
     )
     def test_known_shapes(self, tool, args, expected):

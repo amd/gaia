@@ -179,6 +179,7 @@ _NARRATION_OVERRIDES = {
     "query_documents": "Searching your documents",
     "search_indexed_chunks": "Searching your documents",
     "web_search": "Searching the web",
+    "fetch_page": "Reading web page",
     "get_file_preview": "Previewing file",
     "transcribe_media": "Transcribing recording",
     "refine_transcript": "Preparing transcript",

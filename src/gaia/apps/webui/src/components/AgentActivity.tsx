@@ -216,7 +216,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if (GAIA_WRITTEN_TOOLS.has(step.tool ?? '')) return toolFallbackLabel(step, t);
     // A present-tense narration would read as if a call that never ran had run.
     if ((step.declined || step.timedOut || step.refused || step.autoDeclined) && !step.active) return toolFallbackLabel(step, t);
-    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
+    // Only the page read says it in the past tense; every other row keeps its present-tense line.
+    const finished = !step.active && step.success === true && step.tool === 'fetch_page';
+    return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration)), finished) : toolFallbackLabel(step, t);
 }
 
 const COMPACT_DETAIL_CHARS = 48;
