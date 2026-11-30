@@ -50,22 +50,15 @@ function toQuery(params: Record<string, unknown>): string {
 
 export type MemoryAgent = 'gaiapy' | 'gaiacpp';
 
-/** What the store being shown can do; a false flag hides that control. */
+/** What the selected agent can do with the memory both agents share. */
 export interface MemoryStoreSupports {
-    due_dates: boolean;
-    sources: boolean;
-    sensitive_toggle: boolean;
-    recategorize: boolean;
+    /** Background goals run on Full-featured only. */
     goals: boolean;
-    profile: boolean;
-    advanced: boolean;
 }
 
-/** Whose memory the endpoints below serve: the selected agent's. */
+/** The selected agent; both read and write the one memory the endpoints below serve. */
 export interface MemoryStore {
     agent: MemoryAgent;
-    /** True when the other agent keeps a memory of its own on this PC. */
-    other_available: boolean;
     supports: MemoryStoreSupports;
 }
 
@@ -77,15 +70,10 @@ export class MemoryStoreUnknownError extends Error {
     }
 }
 
-const SUPPORT_FLAGS: (keyof MemoryStoreSupports)[] = [
-    'due_dates', 'sources', 'sensitive_toggle', 'recategorize', 'goals', 'profile', 'advanced',
-];
-
 export async function getMemoryStore(): Promise<MemoryStore> {
     const store = await memFetch<MemoryStore>('GET', '/memory/store');
     const known = store && (store.agent === 'gaiapy' || store.agent === 'gaiacpp')
-        && typeof store.other_available === 'boolean' && store.supports
-        && SUPPORT_FLAGS.every((flag) => typeof store.supports[flag] === 'boolean');
+        && store.supports && typeof store.supports.goals === 'boolean';
     // An older backend has no such endpoint; guessing an agent would show the wrong memory.
     if (!known) throw new MemoryStoreUnknownError();
     return store;

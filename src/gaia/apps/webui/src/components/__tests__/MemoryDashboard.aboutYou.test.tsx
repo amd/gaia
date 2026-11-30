@@ -363,8 +363,6 @@ describe('What GAIA knows about you', () => {
             return { items: all.slice(offset, offset + limit), total: all.length, offset, limit };
         });
         const props = {
-            agent: PYTHON_MEMORY_STORE.agent,
-            supports: PYTHON_MEMORY_STORE.supports,
             memoryEnabled: true,
             onChanged: () => {},
             onOpenAdvanced: () => {},

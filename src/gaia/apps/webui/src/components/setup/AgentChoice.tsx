@@ -27,7 +27,6 @@ const OPTIONS: Option[] = [
 
 /** What changes for the user on gaiacpp, each checked against the sidecar (docs/cpp/gaia-agent.mdx). */
 const DIFFERENCES: MessageKey[] = [
-    'setup.agent.diff.memory',
     'setup.agent.diff.undo',
     'setup.agent.diff.search',
     'setup.agent.diff.media',

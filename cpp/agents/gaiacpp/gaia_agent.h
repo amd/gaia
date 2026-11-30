@@ -82,6 +82,10 @@ public:
 
     DocumentIndex* documents() { return docs_.get(); }
 
+    /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
+    /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
+    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
+
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
     ~GaiaAgent() override;

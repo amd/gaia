@@ -62,7 +62,6 @@ describe('AgentChoice', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
         const differences = within(screen.getByRole('list')).getAllByRole('listitem').map((li) => stripIsolates(li.textContent ?? ''));
         expect(differences).toEqual([
-            "Memory is separate: what GAIA remembered with Full-featured isn't seen by Fast and light, and the other way round.",
             "File changes it makes can't be undone from the chat.",
             'Document search matches words, not meaning.',
             "It can't create images, transcribe audio or turn a document into speech.",

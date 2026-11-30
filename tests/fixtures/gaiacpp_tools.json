@@ -29,6 +29,7 @@
     "recall",
     "remember",
     "search_code",
+    "search_past_conversations",
     "take_screenshot",
     "transcribe_audio",
     "update_memory",
