@@ -21,7 +21,11 @@ from pathlib import Path
 import pytest
 
 from gaia.agents.base.tools import _TOOL_REGISTRY
-from gaia.agents.tools.file_tools import FileSearchToolsMixin, _relative_time
+from gaia.agents.tools.file_tools import (
+    FileSearchToolsMixin,
+    _read_delimited_rows,
+    _relative_time,
+)
 from gaia.utils.sizes import format_size
 from gaia.utils.text_decoding import decode_text
 
@@ -1271,6 +1275,58 @@ def _analyze_csv(tmp_path, text, **kwargs):
     f.write_text(text, encoding="utf-8")
     _StubMixin().register_file_search_tools()
     return _TOOL_REGISTRY["analyze_data_file"]["function"](str(f), **kwargs)
+
+
+class TestHeaderlessCsv:
+    def test_headerless_csv_keeps_the_first_record_in_both_tools(self, tmp_path):
+        path = tmp_path / "counts.csv"
+        path.write_text("alpha,3\nbeta,5\ngamma,9\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert analyze["header_detected"] is False
+        assert "numbered column names" in analyze["header_note"]
+        assert analyze["columns"] == ["1", "2"]
+        assert analyze["row_count"] == 3
+        assert analyze["summary"]["2"]["sum"] == 17
+        assert info["header_detected"] is False
+        assert info["csv_columns"] == ["1", "2"]
+        assert info["csv_row_count"] == 3
+
+    def test_named_header_is_still_a_header(self, tmp_path):
+        path = tmp_path / "counts.csv"
+        path.write_text("name,count\nalpha,3\nbeta,5\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert analyze["header_detected"] is True
+        assert analyze["columns"] == ["name", "count"]
+        assert analyze["row_count"] == 2
+        assert analyze["summary"]["count"]["sum"] == 8
+        assert info["csv_row_count"] == 2
+
+    def test_headerless_tsv_uses_the_same_detection(self, tmp_path):
+        path = tmp_path / "counts.tsv"
+        path.write_text("alpha\t3\nbeta\t5\ngamma\t9\n", encoding="utf-8")
+        _StubMixin().register_file_search_tools()
+
+        analyze = _TOOL_REGISTRY["analyze_data_file"]["function"](str(path))
+        info = _TOOL_REGISTRY["get_file_info"]["function"](str(path))
+
+        assert analyze["header_detected"] is False
+        assert analyze["summary"]["2"]["sum"] == 17
+        assert info["csv_row_count"] == 3
+
+    @pytest.mark.parametrize("text", ["a,b\nc,d\ne,f\n", "alpha,3\n"])
+    def test_ambiguous_input_keeps_existing_header_behavior(self, text):
+        rows, columns, header_detected = _read_delimited_rows(text, ",")
+        assert header_detected is True
+        assert columns == text.splitlines()[0].split(",")
+        assert len(rows) == len(text.splitlines()) - 1
 
 
 def _quarterly_sales(quarter_of):
