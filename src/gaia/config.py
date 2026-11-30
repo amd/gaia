@@ -321,6 +321,18 @@ class GaiaConfig:
             form, and move to every tool at most once, so the first reply reads
             less and the prompt cache survives. Applies to new sessions.
             ``GAIA_DYNAMIC_TOOLS`` overrides it.
+        developer_mode: Let GAIA work on its own source: the flagship loads
+            its engineering skill and tools. Runs only on a DeepSeek model
+            served by Fireworks; see :mod:`gaia.developer_mode`.
+            ``GAIA_DEVELOPER_MODE`` overrides it.
+        developer_coder: Who does a developer-mode fix: ``gaia`` (GAIA on
+            DeepSeek) or ``claude-code`` (the Claude Code CLI).
+        feature_tier: Force one feature tier (``full`` or ``compact``) for every
+            chat model, in place of the model's own. A developer setting: small
+            models have not passed the evals for the tools ``full`` adds.
+            ``GAIA_FEATURE_TIER`` overrides it.
+        developer_coder_model: The model GAIA fixes on when it is the coder;
+            one of ``developer_mode.CODER_MODELS``. Unset, the recommended one.
         hybrid_cheap_model: Model the ``hybrid`` model id runs a turn on when
             the classifier judges it routine. ``None`` uses
             ``amd.DeepSeek-V4.1-Flash``. See :mod:`gaia.llm.hybrid`.
@@ -369,6 +381,10 @@ class GaiaConfig:
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
+    developer_mode: bool = False
+    developer_coder: str = "gaia"
+    developer_coder_model: Optional[str] = None
+    feature_tier: Optional[str] = None
     flagship_agent: Optional[str] = None
     hybrid_cheap_model: Optional[str] = None
     hybrid_strong_model: Optional[str] = None
@@ -993,6 +1009,28 @@ class GaiaConfig:
             )
         return getattr(self, key)
 
+    @staticmethod
+    def _check_developer_choice(key: str, value: Any) -> Optional[str]:
+        """A developer setting's value, or a GaiaConfigError naming the choices.
+
+        An empty value clears ``feature_tier`` and ``developer_coder_model``.
+        """
+        from gaia import developer_mode
+        from gaia.agents.base.model_features import TIERS
+
+        choices = {
+            "feature_tier": sorted(TIERS),
+            "developer_coder": list(developer_mode.CODERS),
+            "developer_coder_model": list(developer_mode.CODER_MODELS),
+        }[key]
+        if value in (None, "") and key != "developer_coder":
+            return None
+        if value not in choices:
+            raise GaiaConfigError(
+                f"gaia config: {key} must be one of {', '.join(choices)}; got {value!r}."
+            )
+        return str(value)
+
     def set(self, key: str, value: str) -> None:
         """Set a config field, raising on an unknown key or an unusable value."""
         if key not in self.field_names():
@@ -1019,6 +1057,9 @@ class GaiaConfig:
                 key,
                 self._check_flagship_agent(value, "gaia config", setting=True),
             )
+            return
+        if key in ("feature_tier", "developer_coder", "developer_coder_model"):
+            setattr(self, key, self._check_developer_choice(key, value))
             return
         if key == "embedding_device":
             setattr(
