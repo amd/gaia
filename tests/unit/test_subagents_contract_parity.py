@@ -21,6 +21,9 @@ _HEADER = _ROOT / "cpp" / "include" / "gaia" / "subagents.h"
 _SOURCE = _ROOT / "cpp" / "src" / "subagents.cpp"
 _GAIACPP_KINDS = _ROOT / "cpp" / "agents" / "gaiacpp" / "delegation.cpp"
 _GAIACODE_KINDS = _ROOT / "cpp" / "agents" / "gaiacode" / "code_helpers.cpp"
+_GAIACPP_OPTIONS = _ROOT / "cpp" / "agents" / "gaiacpp" / "gaia_agent.h"
+_GAIACODE_OPTIONS = _ROOT / "cpp" / "agents" / "gaiacode" / "code_agent.h"
+_AGENT_LOOP = _ROOT / "cpp" / "src" / "agent.cpp"
 _PYTHON = _ROOT / "src" / "gaia" / "agents" / "tools" / "delegate_tools.py"
 
 
@@ -109,12 +112,15 @@ def test_the_native_agents_use_the_contracts_value(key, name):
 
 def test_the_native_agents_offer_the_contracts_kinds():
     contract = _contract()
-    # gaiacpp defines its reader and takes "code" from gaiacode's coderHelper().
-    assert "coderHelper(" in _GAIACPP_KINDS.read_text(encoding="utf-8")
     gaiacode = _kind_names(_GAIACODE_KINDS)
-    assert gaiacode[0] == "code", "coderHelper() is expected first in code_helpers.cpp"
-    assert _kind_names(_GAIACPP_KINDS) + gaiacode[:1] == contract["kinds"]["gaiacpp"]
+    assert _kind_names(_GAIACPP_KINDS) == contract["kinds"]["gaiacpp"]
     assert gaiacode[1:] == contract["kinds"]["gaiacode"]
+    # gaiacpp takes "code" from gaiacode's coderHelper(), and only when asked to.
+    assert gaiacode[:1] == contract["opt_in_kinds"]["gaiacpp"]
+    wiring = _GAIACPP_KINDS.read_text(encoding="utf-8")
+    assert "if (options_.codeHelper &&" in wiring and "coderHelper(" in wiring
+    options = _GAIACPP_OPTIONS.read_text(encoding="utf-8")
+    assert "bool codeHelper = false;" in options, "an opt-in kind is off by default"
     for kinds in contract["kinds"].values():
         assert kinds[0] == contract["default_kind"]
 
@@ -126,9 +132,32 @@ def test_the_native_agents_use_the_contracts_words():
         assert f'"{field}"' in source, field
     for word in contract["statuses"] + contract["reasons"]:
         # step_limit and loop come from the agent loop's stop_reason, not this file.
-        if word in ("step_limit", "loop"):
+        if word in ("step_limit", "loop", "reply_limit"):
             continue
         assert f'"{word}"' in source, word
+
+
+def test_each_native_agent_starts_from_the_contracts_limits():
+    # Each agent's own options overwrite SubAgents' defaults, so they must name the same values.
+    for path in (_GAIACPP_OPTIONS, _GAIACODE_OPTIONS):
+        text = path.read_text(encoding="utf-8")
+        assert "int helperMaxSteps = kHelperMaxSteps;" in text, path
+        assert "int helperTimeoutSeconds = kHelperTimeoutSeconds;" in text, path
+
+
+def test_the_native_agents_report_no_reason_outside_the_contract():
+    reasons = set(_contract()["reasons"])
+    # What SubAgents decides itself, and what it passes through from the helper's own turn.
+    own = set(re.findall(r'fail\("(\w+)"', _SOURCE.read_text(encoding="utf-8")))
+    loop = _AGENT_LOOP.read_text(encoding="utf-8")
+    passed_through = set(re.findall(r'stopReason = "(\w+)";', loop))
+    passed_through |= set(re.findall(r'result\["stop_reason"\] = "(\w+)";', loop))
+    # "cap" is the loop's internal word for the step limit, renamed as it is reported.
+    assert 'stopReason == "cap" ? "step_limit"' in loop
+    passed_through = (passed_through - {"cap"}) | {"step_limit"}
+    assert own, 'no fail("reason") call found: the pattern has gone stale'
+    assert {"loop", "empty", "error"} <= passed_through, "the pattern has gone stale"
+    assert own | passed_through == reasons
 
 
 def _python_or_skip():

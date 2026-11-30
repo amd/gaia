@@ -116,14 +116,18 @@ std::string checkCommandLine(const json& args, const std::string& shellCwd, std:
     for (const char* key : {"command", "path"}) {
         if (args.contains(key) && !args[key].is_null() && !args[key].is_string()) return "";
     }
+    // A null is a field left out.
+    const auto text = [&args](const char* key) {
+        return args.contains(key) && args[key].is_string() ? args[key].get<std::string>() : std::string();
+    };
     fs::path dir = fs::u8path(nativeFolder(shellCwd));
-    const std::string path = args.value("path", "");
+    const std::string path = text("path");
     if (!path.empty()) {
         const fs::path given = fs::u8path(path);
         dir = given.is_absolute() ? given : dir / given;
     }
     if (dirOut) *dirOut = dir.u8string();
-    std::string command = args.value("command", "");
+    std::string command = text("command");
     if (command.empty()) command = detectCheckCommand(dir);
     if (command.empty() || path.empty()) return command;
     std::string quoted = dir.u8string();
@@ -457,6 +461,9 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
         constexpr size_t kCapture = 4 * 1024 * 1024;
         // Twice the limit: CRLF folding can halve a capped capture, which must still read as too long.
         const ProcessResult p = shell.run(r.command, timeout, 2 * kCapture + 2);
+        // Where the command left the shell, as bash_execute reports it: a `cd` inside the command
+        // decides which folder the run was about.
+        const std::string ranIn = shell.cwd();
         r.exitCode = p.exitCode;
         r.timedOut = p.timedOut;
         const std::string output = p.stdout_output + (p.stderr_output.empty() ? "" : "\n" + p.stderr_output);
@@ -467,7 +474,7 @@ ToolInfo runChecksTool(std::shared_ptr<ShellSession> session, std::shared_ptr<co
         constexpr size_t kTail = 8000;  // the summary and failures are at the end
         json out = {{"status", "success"},
                     {"command", r.command},
-                    {"cwd", dir.u8string()},
+                    {"cwd", ranIn},
                     {"exit_code", r.exitCode},
                     {"timed_out", r.timedOut},
                     {"passed", r.passed},

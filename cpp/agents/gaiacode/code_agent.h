@@ -45,8 +45,8 @@ public:
         /// delegate_task: -1 = as many helpers at once as the model serves, 0 = no such tool,
         /// N = that many at once.
         int maxHelpers = -1;
-        int helperMaxSteps = 30;         // one helper's step budget
-        int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
+        int helperMaxSteps = kHelperMaxSteps;              // one helper's step budget
+        int helperTimeoutSeconds = kHelperTimeoutSeconds;  // one helper's wall-clock limit
         /// An owner's check, run before this agent's own on every tool call (for an agent
         /// that runs CodeAgent as its helper: its switches and folders still apply).
         ToolPreCheck preCheck;

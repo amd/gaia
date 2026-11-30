@@ -47,7 +47,7 @@ kind) is refused before any helper starts, with `"executed": false`.
 
 | Harness | Kinds, default first |
 |---|---|
-| gaiacpp | `explore`, `code` |
+| gaiacpp | `explore`, and `code` when it is turned on (`--code-helper`) |
 | gaiacode | `explore`, `review`, `test` |
 | gaiapy | `explore` |
 
@@ -55,7 +55,7 @@ kind) is refused before any helper starts, with `"executed": false`.
 |---|---|---|---|
 | `explore` | Read and search files in the agent's folders (in gaiacode, also read git state and history) | Side by side | Never asks; a call that needs approval is refused |
 | `review` | The same reads, to find defects in a change | Side by side | Never asks |
-| `test` | Run the project's tests and read code; cannot edit | Alone | Each one is put to the user |
+| `test` | Run the project's tests and read code; it has no edit tool, and the command it runs is the user's to approve | Alone | Each one is put to the user |
 | `code` | Read, write and edit files and run commands: gaiacode's coding agent | Alone | Each one is put to the user |
 
 A kind is defined in code by the harness that offers it. There are no user-written helper files.
@@ -71,7 +71,9 @@ A helper never gets:
 
 - `delegate_task`: helpers go one level deep
 - the agent's conversation
-- the user's saved "always allow" answers, or approvals given to the agent
+- the user's saved "always allow" answers. A kind that asks goes through the agent's own approval
+  prompt, so a mode the user chose for the agent (skip permissions, accept edits) answers a
+  helper's request as it would the agent's own; a kind that does not ask is refused in every mode
 - tools outside its kind: a tool it may not use is not registered, never just forbidden by its
   instructions
 
@@ -93,8 +95,9 @@ its `conclusion`. With several kinds on offer the record names its `agent`.
 | `partial` | It stopped short and gave what it had; `reason` says why |
 | `failed` | Nothing usable came back; `reason` says why |
 
-`reason` is one of `step_limit`, `loop`, `empty`, `error`, `timeout`, `cancelled`. gaiapy does not
-tell a helper stopped for repeating itself apart yet, and reports it as `error`. A helper that
+`reason` is one of `step_limit`, `loop`, `reply_limit`, `empty`, `error`, `timeout`, `cancelled`.
+gaiapy does not tell a helper stopped for repeating itself, or cut off at its reply limit, apart
+yet, and reports both as `error`. A helper that
 fails, times out or returns no text is reported as failed, never as an empty success. The result's
 own `status` is `success` only when every helper is `ok`, `partial` when some are not, and `error`
 when none returned anything.
@@ -142,10 +145,11 @@ sources, so none of the three can drift from the others.
   "task_fields": ["task", "agent", "paths"],
   "default_kind": "explore",
   "kinds": {
-    "gaiacpp": ["explore", "code"],
+    "gaiacpp": ["explore"],
     "gaiacode": ["explore", "review", "test"],
     "gaiapy": ["explore"]
   },
+  "opt_in_kinds": {"gaiacpp": ["code"]},
   "max_tasks": 16,
   "max_shared_helpers": 64,
   "cloud_width": 64,
@@ -158,8 +162,8 @@ sources, so none of the three can drift from the others.
   "share_bytes": 32768,
   "worth_spreading_bytes": 40000,
   "statuses": ["ok", "partial", "failed"],
-  "reasons": ["step_limit", "loop", "empty", "error", "timeout", "cancelled"],
-  "reasons_gaiapy_lacks": ["loop"],
+  "reasons": ["step_limit", "loop", "reply_limit", "empty", "error", "timeout", "cancelled"],
+  "reasons_gaiapy_lacks": ["loop", "reply_limit"],
   "progress_phase": "helpers",
   "max_helpers_env": "GAIA_MAX_HELPERS"
 }

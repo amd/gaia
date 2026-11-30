@@ -109,7 +109,7 @@ void HelperAgent::registerTools() {
     }
     if (spec_.moreTools) spec_.moreTools(reg);
     // Whatever a harness adds, a helper never starts another.
-    reg.removeTool("delegate_task");
+    reg.removeTool(kDelegateToolName);
 }
 
 std::string HelperAgent::getSystemPrompt() const {
@@ -336,7 +336,7 @@ json SubAgents::run(const json& args) {
     cfg.structuredEvents = false;
     cfg.maxSteps = options_.maxSteps;
     // A helper's whole job is reading, so one file may take more of its window than the agent's own
-    // cap: up to about half the window (two characters a token), and never past 60,000 characters.
+    // cap: up to about half the window (at four characters a token), and never past 60,000 characters.
     cfg.maxToolResultChars = (std::max)(cfg.maxToolResultChars, (std::min)(60000, cfg.contextSize * 2));
 
     ModelCapacity capacity;
@@ -431,7 +431,7 @@ json SubAgents::run(const json& args) {
     // What one conclusion can be so that all of them reach the parent unclipped; helpers are told it.
     const size_t resultLimit = static_cast<size_t>((std::max)(cfg.toolResultCharLimit(), cfg.contextSize));
     size_t answerChars = 300;
-    for (size_t each : {size_t{2000}, size_t{1500}, size_t{1100}, size_t{800}, size_t{600}, size_t{450}}) {
+    for (size_t each : {kConclusion, size_t{1500}, size_t{1100}, size_t{800}, size_t{600}, size_t{450}}) {
         if (500 + tasks.size() * (each + kTaskEcho + 300) <= resultLimit) {
             answerChars = each;
             break;
@@ -479,7 +479,7 @@ json SubAgents::run(const json& args) {
                 helper->setConfig(helperCfg);
                 helper->setOutputHandler(std::make_unique<SilentConsole>(true));
                 helper->setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
-                helper->toolRegistry().removeTool("delegate_task");
+                helper->toolRegistry().removeTool(kDelegateToolName);
                 if (type.asksUser && askParent) {
                     helper->setToolConfirmCallback([this, &askParent, &waitedMs, &type](const std::string& tool,
                                                                                         const json& a) {
@@ -493,6 +493,11 @@ json SubAgents::run(const json& args) {
                         waitedMs += std::chrono::duration_cast<std::chrono::milliseconds>(
                                         std::chrono::steady_clock::now() - asked)
                                         .count();
+                        // The user saw another call than the helper's registry would remember:
+                        // an "always" there would cover more than the card showed.
+                        if (answer == ToolConfirmResult::ALWAYS_ALLOW && (shownTool != tool || shownArgs != a)) {
+                            return ToolConfirmResult::ALLOW_ONCE;
+                        }
                         return answer;
                     });
                 } else {

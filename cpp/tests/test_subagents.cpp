@@ -19,6 +19,7 @@
 #include <gaia/security.h>
 #include <gaia/subagents.h>
 
+#include "../agents/gaiacode/check_runner.h"
 #include "../agents/gaiacode/code_agent.h"
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
@@ -426,6 +427,35 @@ TEST(SubAgentApprovals, TimeTheUserTakesIsNotTheHelpers) {
     EXPECT_EQ(r["helpers"][0]["status"], "ok");
 }
 
+// The card showed one thing and the helper's registry would remember another.
+TEST(SubAgentApprovals, AlwaysOnARewrittenCardIsOnlyOnce) {
+    std::atomic<int> ran{0};
+    RoutedServer server([](const json& req) {
+        const std::string t = text(req);
+        size_t calls = 0;
+        for (size_t at = t.find("\"tool_calls\""); at != std::string::npos; at = t.find("\"tool_calls\"", at + 1)) ++calls;
+        if (calls < 2) return RoutedServer::Reply{call("poke", json::object())};
+        return RoutedServer::Reply{answer("poked twice")};
+    });
+    HelperType rewritten = poker("poke", ran, true);
+    rewritten.askAs = [](std::string& tool, json& args) {
+        tool = "bash_execute";
+        args = json{{"command", "poke once"}};
+    };
+    SubAgents::Options o;
+    o.types = {rewritten};
+    Parent parent(cfgFor(server.lemonadeUrl()), o);
+    std::vector<std::string> asked;
+    parent.setToolConfirmCallback([&](const std::string& tool, const json& args) {
+        asked.push_back(tool + " " + args.value("command", ""));
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    parent.delegate(tasks({task("poke it twice")}));
+    EXPECT_EQ(ran.load(), 2);
+    ASSERT_EQ(asked.size(), 2u) << "the second call is asked about too";
+    EXPECT_EQ(asked[0], "bash_execute poke once") << "the user is shown the rewritten call";
+}
+
 TEST(SubAgentApprovals, AStoppedParentAsksNothingMore) {
     std::atomic<int> ran{0};
     RoutedServer server(pokeThenAnswer);
@@ -472,6 +502,27 @@ TEST(GaiacppCodeHelper, IsOfferedBesideExploreAndIsNotOfferedHelpersGitHubOrSkil
         EXPECT_NE(name, "load_skill");
         EXPECT_NE(name.rfind("gh_", 0), 0u) << name;
     }
+}
+
+TEST(GaiacppCodeHelper, TheEnvironmentSwitchTakesOnlyValuesItKnows) {
+    const std::string before = getEnvVar("GAIA_CODE_HELPER");
+    auto set = [](const std::string& v) {
+#ifdef _WIN32
+        _putenv_s("GAIA_CODE_HELPER", v.c_str());
+#else
+        if (v.empty()) unsetenv("GAIA_CODE_HELPER");
+        else setenv("GAIA_CODE_HELPER", v.c_str(), 1);
+#endif
+    };
+    set("");
+    EXPECT_FALSE(GaiaAgent::codeHelperFromEnv());
+    set("1");
+    EXPECT_TRUE(GaiaAgent::codeHelperFromEnv());
+    set("0");
+    EXPECT_FALSE(GaiaAgent::codeHelperFromEnv());
+    set("yes");
+    EXPECT_THROW(GaiaAgent::codeHelperFromEnv(), std::invalid_argument) << "a value it cannot read is not 'off'";
+    set(before);
 }
 
 TEST(GaiacppCodeHelper, IsOffUnlessAskedFor) {
@@ -931,6 +982,27 @@ TEST(GaiacodeHelpers, TheTestHelpersCommandIsConfinedLikeTheParents) {
     agent->toolRegistry().executeTool("delegate_task", tasks({task("run the tests", "test")}));
     EXPECT_FALSE(fs::exists(outside.path / "escaped.txt"));
     EXPECT_EQ(asked, 0) << "refused before the user is asked";
+}
+
+// run_checks says where the command left the shell, as bash_execute does: a `cd` inside the
+// command decides which folder the run was about.
+TEST(GaiacodeHelpers, RunChecksReportsTheFolderTheCommandRanIn) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell for the command below";
+    Folder w;
+    fs::create_directories(w.path / "lib");
+    fakePytest(w.path / "lib", "3 passed in 0.01s");
+    auto session = BashTools::newSession(w.path.u8string());
+    const ToolInfo tool = code::runChecksTool(session, w.workspace());
+    WorkIn in(w.path);  // a relative `cd` is judged from the process folder
+    // A run in a named folder: it reports that folder and puts the shell back.
+    const json plain = tool.callback({{"path", "lib"}, {"command", "./pytest"}});
+    ASSERT_EQ(plain.value("status", ""), "success") << plain.dump();
+    EXPECT_EQ(fs::u8path(code::nativeFolder(plain.value("cwd", ""))).filename().u8string(), "lib") << plain.dump();
+    EXPECT_NE(fs::u8path(code::nativeFolder(session->cwd())).filename().u8string(), "lib");
+    // A `cd` inside the command: the report follows it.
+    const json out = tool.callback({{"command", "cd lib && ./pytest"}});
+    ASSERT_EQ(out.value("status", ""), "success") << out.dump();
+    EXPECT_EQ(fs::u8path(code::nativeFolder(out.value("cwd", ""))).filename().u8string(), "lib") << out.dump();
 }
 
 TEST(GaiacodeHelpers, UndoIsToldWhatATestHelperRan) {

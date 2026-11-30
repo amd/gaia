@@ -9,6 +9,7 @@
 #include <atomic>
 #include <filesystem>
 #include <regex>
+#include <stdexcept>
 
 #include "../gaiacode/check_runner.h"
 #include "../gaiacode/code_helpers.h"
@@ -78,7 +79,10 @@ SubAgents::Options GaiaAgent::helperOptions() {
 
 bool GaiaAgent::codeHelperFromEnv() {
     const std::string v = getEnvVar("GAIA_CODE_HELPER");
-    return v == "1" || v == "true";
+    if (v.empty() || v == "0" || v == "false") return false;
+    if (v == "1" || v == "true") return true;
+    throw std::invalid_argument("GAIA_CODE_HELPER=" + v + " is not a setting gaiacpp knows. Set it to 1 to offer "
+                                "the code helper, or to 0 (or unset it) to leave it off.");
 }
 
 ToolInfo GaiaAgent::delegateTaskTool() {
@@ -114,7 +118,10 @@ void GaiaAgent::addHelperCalls(std::vector<CallSeen>& seen) const {
                 std::smatch m;
                 if (std::regex_search(c.output, m, ran)) command = std::regex_replace(m[1].str(), escaped, "$1");
             }
-            merged.push_back({"bash_execute", json{{"command", command}}, c.output, c.succeeded});
+            // A record clipped past its end has lost the folder it ran in: it backs nothing.
+            const bool whole = json::parse(c.output, nullptr, false).is_object();
+            merged.push_back({"bash_execute", json{{"command", command}},
+                              whole ? c.output : std::string(R"({"executed":false})"), c.succeeded && whole});
         }
     };
     for (size_t i = 0; i < seen.size(); ++i) {

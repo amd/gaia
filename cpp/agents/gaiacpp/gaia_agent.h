@@ -62,8 +62,8 @@ public:
         // delegate_task: -1 = as many helpers at once as the model serves, 0 = no such tool,
         // N = that many at once (and the tool is offered to a compact model too).
         int maxHelpers = -1;
-        int helperMaxSteps = 30;         // one helper's step budget
-        int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
+        int helperMaxSteps = kHelperMaxSteps;              // one helper's step budget
+        int helperTimeoutSeconds = kHelperTimeoutSeconds;  // one helper's wall-clock limit
         // Offer the "code" helper: gaiacode's coding agent, for a coding part of a larger task.
         // Off unless asked for: no model is proven for gaiacode yet.
         bool codeHelper = false;
