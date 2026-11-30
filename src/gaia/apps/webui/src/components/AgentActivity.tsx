@@ -271,6 +271,9 @@ const FETCH_HTTP_STATUS = /(?:^Error fetching page:\s*|\bHTTP\s+)(\d{3})\b/;
 /** What a failed page fetch shows on its row; the tool's own error stays in the opened step. */
 export function failureText(step: AgentStep, t: Translate): string {
     const result = step.result ?? '';
+    if (step.tool === 'search_web') {
+        return t('tool.failed', { label: ref('tool.search_web.active') });
+    }
     if (step.tool !== 'fetch_page') return result;
     const code = FETCH_HTTP_STATUS.exec(result)?.[1];
     if (code && ['401', '403', '429'].includes(code)) return t('activity.fetchBlocked', { code });

@@ -331,11 +331,19 @@ TEST(ReadOnlyShellCommandTest, CmdExeTrustsOnlyBuiltins) {
 TEST(InternetRefusalTest, RefusesWhatGoesOnline) {
     ToolInfo web;
     web.name = "web_fetch";
-    EXPECT_NE(internetRefusal(web, {{"url", "https://example.com"}}), "");
+    const std::string fetchWhy = internetRefusal(web, {{"url", "https://example.com"}});
+    EXPECT_NE(fetchWhy, "");
+    EXPECT_EQ(fetchWhy.find("web_fetch"), std::string::npos) << fetchWhy;
     EXPECT_EQ(internetRefusal(web, {{"url", "http://localhost:8000/x"}}), "");
     EXPECT_EQ(internetRefusal(web, {{"url", "http://127.0.0.1:8000/x"}}), "");
     EXPECT_NE(internetRefusal(web, {{"url", "http://127.0.0.1.evil.com/"}}), "");
     EXPECT_NE(internetRefusal(web, {{"url", "http://localhost@evil.com/"}}), "");
+
+    ToolInfo search;
+    search.name = "web_search";
+    const std::string searchWhy = internetRefusal(search, {{"query", "boiling point of water"}});
+    EXPECT_NE(searchWhy, "");
+    EXPECT_EQ(searchWhy.find("web_search"), std::string::npos) << searchWhy;
 
     ToolInfo mcp;
     mcp.name = "search";
