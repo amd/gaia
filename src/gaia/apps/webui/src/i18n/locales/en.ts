@@ -1279,6 +1279,18 @@ export const enMessages = {
     'tool.wait_for_condition.action': 'waiting for condition',
     'tool.write_clipboard.done': 'Copied to clipboard',
     'tool.write_clipboard.active': 'Copying to clipboard',
+    'tool.list_automations.done': 'Listed automations',
+    'tool.list_automations.active': 'Listing automations',
+    'tool.create_automation.done': 'Created automation',
+    'tool.create_automation.active': 'Creating automation',
+    'tool.edit_automation.done': 'Edited automation',
+    'tool.edit_automation.active': 'Editing automation',
+    'tool.pause_automation.done': 'Paused automation',
+    'tool.pause_automation.active': 'Pausing automation',
+    'tool.resume_automation.done': 'Resumed automation',
+    'tool.resume_automation.active': 'Resuming automation',
+    'tool.remove_automation.done': 'Removed automation',
+    'tool.remove_automation.active': 'Removing automation',
     'tool.write_clipboard.action': 'copying to clipboard',
 
     // Document library
