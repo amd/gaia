@@ -6,6 +6,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A one-shot run with `no_skills` now tells the model skills are off, as
+  `gaia -p --no-skills` does, so it stops searching the disk for skill files.
+  With `no_web`, the model is also told to say it can't look an answer up
+  rather than search this PC for it.
 - **Questions about the GAIA app are answered from its guides.** Asked "how do
   I turn on dark mode?" or "what does full access mean?", the agent used to
   answer from the model's memory and describe menus the app doesn't have. A

@@ -2383,6 +2383,26 @@ def test_no_web_tells_the_model_the_shell_is_not_a_way_around(stub_env):
     assert query.startswith("find the answer")
     assert query.endswith(print_mode.NO_WEB_NOTE)
     assert "through the shell" in query
+    assert "can't look it up" in query
+
+
+def test_no_skills_tells_the_model_skills_are_off(stub_env):
+    """Without the note a model hunted the disk for skills until the time ran out."""
+    with patch.object(print_mode, "restrict_tools", lambda *a, **k: []):
+        assert print_mode.run("list your skills", model="m", no_skills=True) == 0
+    (query,) = _agent().queries
+    assert query == "list your skills" + print_mode.NO_SKILLS_NOTE
+    assert "Do not search the disk for skills" in query
+    # A SKILL.md the user names is an ordinary file, not a skill to load.
+    assert "Files the user names are still fine to read" in query
+
+
+def test_no_web_and_no_skills_add_both_notes(stub_env):
+    with patch.object(print_mode, "restrict_tools", lambda *a, **k: []):
+        assert print_mode.run("q", model="m", no_web=True, no_skills=True) == 0
+    assert _agent().queries == [
+        "q" + print_mode.NO_WEB_NOTE + print_mode.NO_SKILLS_NOTE
+    ]
 
 
 def test_without_no_web_the_request_is_the_users_own(stub_env):
