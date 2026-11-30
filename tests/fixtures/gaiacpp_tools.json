@@ -32,6 +32,7 @@
     "take_screenshot",
     "transcribe_audio",
     "update_memory",
+    "wait_for_condition",
     "web_fetch",
     "web_search"
   ],
@@ -42,6 +43,7 @@
     "forget",
     "generate_image",
     "take_screenshot",
+    "wait_for_condition",
     "web_fetch"
   ]
 }
