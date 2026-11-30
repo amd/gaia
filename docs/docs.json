@@ -83,6 +83,7 @@
               "setup",
               "quickstart",
               "guides/tui",
+              "guides/gaiacode",
               "guides/memory",
               {
                 "group": "User Guides",

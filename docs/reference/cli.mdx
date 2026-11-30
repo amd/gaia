@@ -29,7 +29,7 @@ GAIA provides a comprehensive command-line interface (CLI) for interacting with 
 <Tabs>
   <Tab title="Windows">
     1. Follow the [Quickstart](/quickstart) to install GAIA
-    2. Open PowerShell and run `gaia` to launch the Agent UI, or `gaia --cli` for terminal chat
+    2. Open PowerShell and run `gaia` to open the terminal UI, or `gaia --ui` for the Agent UI
 
     GAIA starts Lemonade Server when it needs it, so there is nothing to launch first.
   </Tab>
@@ -52,13 +52,21 @@ GAIA provides a comprehensive command-line interface (CLI) for interacting with 
 
 ## Top-Level Flags
 
-Running `gaia` with no subcommand launches the **Agent UI** by default:
+Running `gaia` with no subcommand in a terminal opens the **terminal UI** on gaiacpp, the
+fast native agent, for that launch. Your saved agent program is not changed. `gaiacode`
+with no arguments does the same on the coding agent.
 
 ```bash
-gaia            # Launches Agent UI on port 4200
-gaia --ui       # Same — explicit flag
-gaia --cli      # Launch interactive CLI chat instead
+gaia            # In a terminal: the terminal UI on gaiacpp
+gaiacode        # In a terminal: the terminal UI on gaiacode
+gaia --ui       # The Agent UI on port 4200
+gaia --cli      # Interactive CLI chat
 ```
+
+A bare `gaia` still launches the Agent UI when no terminal is attached (a shortcut or a
+script), and when the terminal UI isn't installed on this PC, which it says first. If
+gaiacpp isn't on this PC, the terminal UI opens on your saved agent program and says how
+to get gaiacpp there.
 
 | Flag | Description |
 |------|-------------|

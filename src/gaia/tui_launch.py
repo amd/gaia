@@ -40,26 +40,47 @@ def _install_dir() -> Optional[Path]:
     return InitCommand._nsis_install_dir()
 
 
+def _python_script_dirs() -> List[Path]:
+    """Where pip puts console scripts for this interpreter.
+
+    A ``gaia-cli`` there is this very command under its old name, not the
+    terminal UI: running it would start ``gaia`` again with the wrong arguments.
+    """
+    import sysconfig
+
+    dirs = [Path(sys.executable).parent]
+    scripts = sysconfig.get_path("scripts")
+    if scripts:
+        dirs.append(Path(scripts))
+    return [d.resolve() for d in dirs]
+
+
 def terminal_ui_path() -> Optional[Path]:
     """The installed terminal UI by full path, else ``None``.
 
-    Looked for beside this program, in GAIA's bin folder, where the Windows
-    installer puts it, then on PATH.
+    Looked for beside a packaged ``gaia``, in GAIA's bin folder, where the
+    Windows installer puts it, then on PATH. Python's own script folders are
+    never searched (see :func:`_python_script_dirs`).
     """
     from gaia.config import gaia_home
+    from gaia.frozen import is_frozen
 
     suffix = ".exe" if sys.platform == "win32" else ""
-    folders: List[Path] = [Path(sys.executable).parent, gaia_home() / "bin"]
+    folders: List[Path] = []
+    if is_frozen():
+        folders.append(Path(sys.executable).parent)
+    folders.append(gaia_home() / "bin")
     install_dir = _install_dir()
     if install_dir is not None:
         folders.append(install_dir)
+    not_the_tui = [] if is_frozen() else _python_script_dirs()
     for name in TERMINAL_UI_NAMES:
         for folder in folders:
             candidate = folder / f"{name}{suffix}"
             if candidate.is_file():
                 return candidate
         on_path = shutil.which(name)
-        if on_path:
+        if on_path and Path(on_path).resolve().parent not in not_the_tui:
             return Path(on_path).resolve()
     return None
 

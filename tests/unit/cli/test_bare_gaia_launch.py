@@ -106,3 +106,27 @@ def test_the_terminal_ui_is_found_under_the_name_installers_ship(tmp_path, monke
     current = home / "bin" / f"gaia-cli{suffix}"
     current.write_bytes(b"")
     assert tui_launch.terminal_ui_path() == current
+
+
+def test_pythons_own_gaia_cli_script_is_never_taken_for_the_terminal_ui(
+    tmp_path, monkeypatch
+):
+    # A pip install leaves `gaia-cli` beside python: the old name of this command.
+    from gaia import config as config_mod
+
+    suffix = ".exe" if sys.platform == "win32" else ""
+    scripts = tmp_path / "venv" / "Scripts"
+    scripts.mkdir(parents=True)
+    stale = scripts / f"gaia-cli{suffix}"
+    stale.write_bytes(b"")
+    monkeypatch.setattr(sys, "executable", str(scripts / f"python{suffix}"))
+    monkeypatch.setattr(config_mod, "gaia_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(tui_launch, "_install_dir", lambda: None)
+    monkeypatch.setattr(tui_launch.shutil, "which", lambda name: str(stale))
+    assert tui_launch.terminal_ui_path() is None
+
+    real = tmp_path / "installed" / f"gaia-cli{suffix}"
+    real.parent.mkdir()
+    real.write_bytes(b"")
+    monkeypatch.setattr(tui_launch.shutil, "which", lambda name: str(real))
+    assert tui_launch.terminal_ui_path() == real.resolve()

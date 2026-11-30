@@ -1,13 +1,13 @@
 ---
 title: "gaiacode: the native coding agent"
-description: "gaiacode: GAIA's native coding agent, in development. It edits a repository, runs its tests, and won't say they pass unless a run after its last change did."
+description: "gaiacode: GAIA's native coding agent, in beta. It edits a repository, runs its tests, and won't say they pass unless a run after its last change did."
 icon: "code"
 ---
 
 <Warning>
-  **In development.** gaiacode is not offered in the Agent UI or the TUI yet, and no model
-  is proven for it, so it has no default model. It can already run behind both apps, but only
-  in GAIA's own evals, until it is proven there (see [In GAIA's apps](#in-gaias-apps)).
+  **Beta.** gaiacode can be chosen in the Agent UI and the terminal UI (see the
+  [user guide](/guides/gaiacode)), but no model is proven for it yet, so it has no default
+  model, and the Full-featured agent stays the default and the recommended one.
 </Warning>
 
 <Info>
@@ -119,10 +119,16 @@ diff and Undo puts the files back. A shell command it runs is listed too, and th
 marked as possibly incomplete when the working tree shows the command changed something gaiacode
 kept no copy of.
 
-Until it is offered, only an eval run can choose it: the eval lanes set `GAIA_UNPROVEN_HARNESS=gaiacode`
-and point `GAIA_GAIACODE_PATH` at a build (`python util/run_eval_lane.py --harness gaiacode
---harness-binary <path>`). A saved `flagship_agent: gaiacode` without that override is refused at
-launch with a message to choose another agent program, and the Python agent never answers in its place.
+Typed in a terminal with no mode flag, `gaiacode` opens GAIA's terminal UI on itself, in the current
+folder (`--cwd` and `--model` are passed on). It looks for the terminal UI (`gaia-cli`, or `gaia-tui` from
+an older install) beside itself, then in GAIA's `bin` folder, then on `PATH`; when there is none it says
+so and exits with an error rather than starting another mode. With no terminal attached it prints its usage.
+
+No release ships gaiacode yet, so the apps offer no download for it: a copy that isn't on the PC is shown
+as not available, and a build of your own is found through `GAIA_GAIACODE_PATH`. The eval lanes run it the
+same way (`python util/run_eval_lane.py --harness gaiacode --harness-binary <path> --agent-model <id>`).
+A saved `flagship_agent: gaiacode` whose program is missing fails with a message to choose another agent
+program, and the Python agent never answers in its place.
 
 ## GitHub
 
