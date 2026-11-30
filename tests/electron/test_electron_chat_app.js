@@ -1361,11 +1361,20 @@ describe('Chat App Integration', () => {
       expect(dialogContent).toContain('<Suspense');
     });
 
-    it('should keep model-server status, custom model, dynamic tools and MCP in Advanced', () => {
+    it('should keep model-server status and the custom model in Advanced', () => {
       expect(advancedContent).toContain('className="status-grid"');
       expect(advancedContent).toContain('className="model-override-desc"');
-      expect(advancedContent).toContain('settings.advanced.dynamicTitle');
-      expect(advancedContent).toContain('mcp-status-connected');
+      expect(advancedContent).not.toContain('settings.advanced.dynamicTitle');
+    });
+
+    it('should keep developer mode, dynamic tools and MCP status in Developer', () => {
+      const developerContent = fs.readFileSync(path.join(settingsDir, 'DeveloperSettings.tsx'), 'utf8');
+      expect(developerContent).toContain("t('settings.developer.modeTitle')");
+      expect(developerContent).toContain('settings.advanced.dynamicTitle');
+      expect(developerContent).toContain('mcp-status-connected');
+      expect(developerContent).toContain("t('settings.developer.coderTitle')");
+      expect(developerContent).toContain("t('settings.developer.tierTitle')");
+      expect(dialogContent).toContain("lazy(() => import('./DeveloperSettings')");
     });
 
     it('should choose the context size in Model, sized to what fits, not in Advanced', () => {

@@ -51,7 +51,7 @@ var worksOnGaiacpp = map[string]bool{
 	"/connectors": true, "/models": true, "/gpu": true, "/slack": true, "/discord": true,
 	"/automations": true, "/model": true, "/mode": true, "/provider": true, "/gateway": true, "/cost": true,
 	"/copy": true, "/copy all": true, "/read-aloud": true, "/voice": true, "/agent": true,
-	"/agents": true, "/update": true, "/quit": true, "/research": true,
+	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true,
 	"/skills": false, "/context": false, "/image": false,
 	"/sessions": false, "/sessions all": false,
 }
