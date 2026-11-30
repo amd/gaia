@@ -15,6 +15,7 @@ export type AppPlace = { section: SettingsSection; target?: string; provider?: P
 export const APP_PLACES: Record<string, AppPlace> = {
     'settings.general': { section: 'general' },
     'settings.setup': { section: 'setup' },
+    'settings.mode': { section: 'mode' },
     'settings.model': { section: 'model' },
     'settings.images': { section: 'images' },
     'settings.permissions': { section: 'permissions' },

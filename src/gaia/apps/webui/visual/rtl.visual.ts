@@ -663,6 +663,96 @@ for (const locale of ['en', 'ar']) {
     }
 }
 
+async function withSkillList(p: Page): Promise<void> {
+    await p.route((url) => url.pathname === '/api/skills', (route) => route.fulfill({ json: { skills: SKILL_LIST, invalid: {} } }));
+}
+
+/** Whether a tip sits wholly above or below the word it describes. */
+const clearOf = (tip: { y: number; height: number }, word: { y: number; height: number }) =>
+    tip.y + tip.height <= word.y + 1 || tip.y >= word.y + word.height - 1;
+
+/** Everything the marked copy behind the message box must share with it, or its glyphs drift off the caret. */
+async function mirrorDrift(page: Page): Promise<string[]> {
+    return page.locator('.new-chat .composer-field').first().evaluate((field) => {
+        const box = field.querySelector('textarea')!;
+        const copy = field.querySelector<HTMLElement>('.composer-mirror')!;
+        const [a, b] = [getComputedStyle(box), getComputedStyle(copy)];
+        const drift = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingInlineStart', 'paddingInlineEnd', 'whiteSpace', 'overflowWrap', 'direction', 'unicodeBidi']
+            .filter((key) => a[key as never] !== b[key as never])
+            .map((key) => `${key}: ${a[key as never]} vs ${b[key as never]}`);
+        if (box.clientWidth !== copy.clientWidth) drift.push(`width ${box.clientWidth} vs ${copy.clientWidth}`);
+        if (box.scrollHeight !== copy.scrollHeight) drift.push(`height ${box.scrollHeight} vs ${copy.scrollHeight}`);
+        if (box.scrollTop !== copy.scrollTop) drift.push(`scroll ${box.scrollTop} vs ${copy.scrollTop}`);
+        return drift;
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    const sentence = locale === 'ar'
+        ? 'حوّل ملاحظات اجتماع الحديقة المجتمعية إلى تقرير قصير مع /pdf من فضلك، وأضف قائمة بالمهام لكل متطوع في نهايته.'
+        : 'Turn the community garden meeting notes into a short report with /pdf please, and add a task list for each volunteer at the end.';
+    const at = sentence.indexOf('/pdf');
+
+    test(`a skill named mid-sentence is offered, then marked with its description on hover (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSkillList);
+        const box = page.locator('.new-chat textarea').first();
+        await box.fill(sentence.slice(0, at + 3));
+        const menu = page.locator('.skill-menu');
+        await expect(menu.getByRole('option')).toHaveCount(1);
+        await expect(menu.getByRole('option')).toHaveText(/^\/pdf/);
+        await shot(page, `slash-mid-${locale}`);
+
+        await box.press('Tab');
+        await expect(box).toHaveValue(`${sentence.slice(0, at)}/pdf `);
+        await box.pressSequentially(sentence.slice(at + 5));
+        await expect(box).toHaveValue(sentence);
+        await expect(menu).toHaveCount(0);
+
+        // The word that runs is drawn in the accent colour, and the rest as usual, from a copy
+        // laid out exactly as the box; the box itself draws only the caret.
+        const word = page.locator('.new-chat .composer-mirror .skill-word');
+        await expect(word).toHaveText('/pdf');
+        expect(await mirrorDrift(page)).toEqual([]);
+        expect(await box.evaluate((el) => getComputedStyle(el).color)).toBe('rgba(0, 0, 0, 0)');
+        const [wordColor, textColor] = await word.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el.parentElement!).color]);
+        expect(wordColor, 'the skill word looks like the rest of the text').not.toBe(textColor);
+        const [wordBox, fieldBox] = [(await word.boundingBox())!, (await page.locator('.new-chat .composer-field').boundingBox())!];
+        expect(wordBox.x >= fieldBox.x - 1 && wordBox.x + wordBox.width <= fieldBox.x + fieldBox.width + 1, 'the word sits outside the box').toBe(true);
+
+        await page.mouse.move(wordBox.x + wordBox.width / 2, wordBox.y + wordBox.height / 2);
+        const tip = page.getByRole('tooltip');
+        await expect(tip).toContainText('/pdf');
+        await expect(tip).toContainText('Make and edit PDF files.');
+        const tipBox = (await tip.boundingBox())!;
+        expect(clearOf(tipBox, wordBox), 'the description covers the word').toBe(true);
+        expect(tipBox.x, 'the description runs off the window').toBeGreaterThanOrEqual(0);
+        await shot(page, `slash-composer-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        await page.mouse.move(5, 5);
+        await expect(tip).toHaveCount(0);
+    });
+
+    test(`a sent message marks the skill it ran, with its description on hover (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withSkillList(p);
+            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({
+                json: { ...MESSAGES, messages: [{ ...MESSAGES.messages[0], content: sentence }, ...MESSAGES.messages.slice(1)] },
+            }));
+        });
+        const mark = page.locator('.msg-user .skill-mention');
+        await expect(mark).toHaveText('/pdf');
+        await expect(page.locator('.msg-assistant .skill-mention')).toHaveCount(0);
+        await mark.hover();
+        const tip = page.getByRole('tooltip');
+        await expect(tip).toContainText('Make and edit PDF files.');
+        const [tipBox, markBox] = [(await tip.boundingBox())!, (await mark.boundingBox())!];
+        expect(clearOf(tipBox, markBox), 'the description covers the word').toBe(true);
+        await shot(page, `slash-chat-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 const BIG_LIBRARY = Array.from({ length: 600 }, (_, i) => ({
     id: `lib-${i}`, filename: `meeting-notes-${i}.txt`, filepath: `C:/library/meeting-notes-${i}.txt`, file_size: 512,
     chunk_count: 1, indexing_status: 'complete', indexed_at: NOW.toISOString(), last_accessed_at: null, sessions_using: 0,
@@ -2073,6 +2163,21 @@ for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 
         const seconds = line.locator('.thinking-indicator-elapsed bdi');
         await expect(seconds).toHaveText(/^\d+s$/);
         expect(await seconds.evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
+        // GAIA's eyes lead the line: a drawn 16px square on the side the text starts from.
+        const eyes = line.locator('.gaia-eyes');
+        await expect(eyes).toHaveAttribute('data-eyes', 'read');
+        const eyesBox = (await eyes.boundingBox())!;
+        const textBox = (await line.locator('.thinking-indicator-text').boundingBox())!;
+        expect([eyesBox.width, eyesBox.height]).toEqual([16, 16]);
+        expect(await eyes.evaluate((el) => getComputedStyle(el).maskImage)).toContain('url(');
+        if (locale === 'ar') expect(eyesBox.x).toBeGreaterThanOrEqual(textBox.x + textBox.width);
+        else expect(eyesBox.x + eyesBox.width).toBeLessThanOrEqual(textBox.x);
+        // In Arabic the eyes are mirrored, so they scan a line from right to left.
+        expect(await eyes.evaluate((el) => getComputedStyle(el).scale))
+            .toBe(locale === 'ar' ? '-1 1' : 'none');
+        // They sit in a fixed slot, the same as a step's icon, so the text beside them never moves.
+        const slot = (await line.locator('.step-glyph').boundingBox())!;
+        expect([slot.width, slot.height]).toEqual([16, 16]);
         await shot(page, `live-status-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
@@ -2108,6 +2213,130 @@ for (const locale of ['ar', 'en']) {
         await shot(page, `queued-strip-800-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`GAIA's eyes take each running step's icon spot, then become its blue icon (${locale})`, async ({ page }, testInfo) => {
+        const theme = testInfo.project.name === 'dark' ? 'dark' : 'light';
+        await page.addInitScript(() => {
+            const real = window.fetch;
+            window.fetch = (input, init) => {
+                if (!String(input).includes('/chat/send')) return real(input, init);
+                const body = new ReadableStream({
+                    start(controller) {
+                        (window as unknown as { __send: (e: unknown) => void }).__send = (event) =>
+                            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+                    },
+                });
+                return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+            };
+        });
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+        const send = (events: unknown[]) => page.evaluate((list) => {
+            for (const e of list) (window as unknown as { __send: (e: unknown) => void }).__send(e);
+        }, events);
+        const box = page.getByRole('textbox').first();
+        await box.fill('Summarize the minutes');
+        await box.press('Enter');
+        await page.waitForFunction(() => '__send' in window);
+
+        // Measured in one pass: a row can re-render between two separate calls.
+        // Only slots that are rendered count; one inside a folded part of the page has no box.
+        const edges = async () => {
+            const boxes = await page.locator('.agent-activity .step-glyph').evaluateAll((glyphs) =>
+                glyphs.filter((g) => g.checkVisibility()).map((g) => { const b = g.getBoundingClientRect(); return [b.x, b.width, b.height]; }));
+            expect(boxes.length).toBeGreaterThanOrEqual(2);
+            for (const [, width, height] of boxes) expect([width, height]).toEqual([16, 16]);
+            return boxes.map(([x, width]) => (locale === 'ar' ? Math.round(x + width) : Math.round(x)));
+        };
+
+        // 1. A live thought: the eyes, where the spinner used to be.
+        await send([{ type: 'thinking', content: 'The minutes are in notes.txt.' }]);
+        await expect(page.locator('.flow-reasoning.live .step-glyph .gaia-eyes')).toHaveAttribute('data-eyes', 'think');
+        await expect(page.locator('.flow-tool-spinner')).toHaveCount(0);
+        await shot(page, `step-rows-thinking-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        // 2. A running call: the eyes move to its spot.
+        await send([{ type: 'tool_start', tool: 'read_file', narration: 'Reading file: notes.txt' }]);
+        const call = page.locator('.flow-tool').last();
+        await expect(call.locator('.step-glyph .gaia-eyes')).toHaveAttribute('data-eyes', 'read');
+        await expect(page.locator('.flow-tool-spinner')).toHaveCount(0);
+        await shot(page, `step-rows-tool-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        // 3. All done and the answer streams: blue icon for the call, a brain for the thought.
+        await send([
+            { type: 'tool_end', success: true },
+            { type: 'thinking', content: 'Three dates are listed.' },
+            { type: 'chunk', content: 'The minutes list three dates.' },
+        ]);
+        // The page clock is frozen; let the moment the last step waits for GAIA's mood pass.
+        await page.clock.setFixedTime(NOW.getTime() + 10_000);
+        await expect(call.locator('.step-glyph .gaia-eyes')).toHaveCount(0);
+        await expect(call.locator('.step-glyph svg.flow-tool-icon')).toBeVisible();
+        await expect(page.locator('.flow-reasoning').last().locator('.step-glyph .gaia-eyes')).toHaveAttribute('data-eyes', 'brain');
+        // Every label starts at the same edge, eyes or icon.
+        expect(new Set(await edges()).size).toBe(1);
+        await shot(page, `step-rows-done-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    for (const [mood, reply, glyph] of [
+        ['apologetic', 'Sorry, I could not find the minutes for that day.', 'tear'],
+        ['happy', 'Happy to help!\n\nWhere are you leaving from?', 'question'],
+        ['happy', 'Hello! The backup finished.', 'sun'],
+    ] as const) {
+        test(`GAIA's eyes settle on the ${glyph} once she answers (${locale})`, async ({ page }, testInfo) => {
+            const theme = testInfo.project.name === 'dark' ? 'dark' : 'light';
+            await page.addInitScript((reply) => {
+                const real = window.fetch;
+                window.fetch = (input, init) => {
+                    if (!String(input).includes('/chat/send')) return real(input, init);
+                    const events = [
+                        { type: 'chunk', content: reply },
+                        { type: 'done', message_id: 77, content: reply },
+                    ];
+                    const body = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('');
+                    return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+                };
+            }, reply);
+            await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+            const saved = {
+                messages: [
+                    ...MESSAGES.messages,
+                    { id: 76, session_id: ANSWER_SESSION, role: 'user', content: 'Hello', created_at: NOW.toISOString(), rag_sources: null },
+                    { id: 77, session_id: ANSWER_SESSION, role: 'assistant', content: reply, created_at: NOW.toISOString(), rag_sources: null },
+                ],
+                total: MESSAGES.messages.length + 2,
+            };
+            await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({ json: saved }));
+            const box = page.getByRole('textbox').first();
+            await box.fill('Hello');
+            await box.press('Enter');
+            // GAIA reacts to her reply once it has finished streaming.
+            await expect(page.locator(`.gaia-eyes[data-eyes="${mood}"]`)).toHaveCount(1);
+            await expect(page.locator('.composer-send.is-stop')).toHaveCount(0);
+            // The streamed bubble hands over to the saved reply; one copy stays.
+            await expect(page.getByText(reply.split('\n')[0])).toHaveCount(1);
+            // The page clock is frozen; move it past the mood so the icon settles.
+            await page.clock.setFixedTime(NOW.getTime() + 10_000);
+            const icon = page.locator('.msg-assistant').last().locator(`.final-glyph[data-glyph="${glyph}"]`);
+            // The mood's own timer runs on real time, up to the longest mood.
+            await expect(icon).toBeVisible({ timeout: 15_000 });
+            await expect(icon).toHaveAttribute('aria-label', /.+/);
+            const b = (await icon.boundingBox())!;
+            expect([b.width, b.height]).toEqual([16, 16]);
+            await expect(page.locator('.gaia-eyes:not([data-eyes="brain"])')).toHaveCount(1);
+            // Mirrored in Arabic, so the question mark becomes the Arabic one.
+            const flip = await page.locator(`.gaia-eyes[data-eyes="${glyph}"]`).evaluate((el) => getComputedStyle(el).scale);
+            expect(flip).toBe(locale === 'ar' ? '-1 1' : 'none');
+            await shot(page, `final-glyph-${glyph}-${theme}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+        });
+    }
 }
 
 const QUESTION_EVENTS = [
