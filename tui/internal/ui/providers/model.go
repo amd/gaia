@@ -289,6 +289,11 @@ func (m Model) hasDetail() bool { return m.detail != "" && m.note == m.detailNot
 
 // restoreNote is the status line for a saved key that could not be handed back.
 func restoreNote(err error) (note, detail string) {
+	var start *daemon.StartError
+	if errors.As(err, &start) && start.NoCLI {
+		return "Saved keys need GAIA's background service, which this install doesn't include; a pasted key lasts this session.",
+			"No saved key could be restored: " + strings.TrimSuffix(err.Error(), ".") + ". " + keyAlternative + "."
+	}
 	detail = "Could not check for a saved key: " + strings.TrimSuffix(err.Error(), ".") +
 		". Until it is restored, a provider may show \"key needed\" while one is saved."
 	var b daemon.Briefer

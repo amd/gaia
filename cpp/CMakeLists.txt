@@ -254,6 +254,7 @@ add_library(gaia_core
     src/model_registry.cpp
     src/image.cpp
     src/tool_registry.cpp
+    src/tool_draft.cpp
     src/console.cpp
     src/clean_console.cpp
     src/json_utils.cpp
@@ -482,6 +483,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
+        tests/test_tool_draft.cpp
         tests/test_json_utils.cpp
         tests/test_agent.cpp
         tests/test_agent_vlm.cpp

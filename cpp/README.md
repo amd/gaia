@@ -273,6 +273,7 @@ gaia/                           # repo root
     ├── tests/
     │   ├── test_agent.cpp
     │   ├── test_tool_registry.cpp
+    │   ├── test_tool_draft.cpp
     │   ├── test_json_utils.cpp
     │   ├── test_http_client.cpp
     │   ├── test_lemonade_client.cpp
