@@ -6,6 +6,7 @@
 #include <gaia/git_tools.h>
 #include <gaia/process.h>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <gaia/tool_registry.h>
 
@@ -265,6 +266,43 @@ TEST(GitToolsTest, AFolderThatOnlyLooksLikeAGitDirectoryIsNotRead) {
     EXPECT_NE(status["error"].get<std::string>().find("bare repository"), std::string::npos) << status.dump();
 }
 
+TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("gaia-git-keyfile-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir / "conf");
+    { std::ofstream(dir / "conf" / ".env") << "TOKEN=first-value\n"; }
+    { std::ofstream(dir / "notes.txt") << "one\n"; }
+    for (const char* c : {"git init -q", "git -c user.email=t@t -c user.name=t add -A",
+                          "git -c user.email=t@t -c user.name=t commit -qm init"}) {
+        ASSERT_EQ(ProcessRunner::run(c, 30000, dir.u8string()).exitCode, 0) << c;
+    }
+    { std::ofstream(dir / "conf" / ".env") << "TOKEN=second-value\n"; }
+    { std::ofstream(dir / "notes.txt") << "two\n"; }
+    const fs::path before = fs::current_path();
+    fs::current_path(dir);
+    const json diff = GitTools::gitDiff().callback(json::object());
+    const json shown = GitTools::gitShow().callback(json::object());
+    const json byName = GitTools::gitDiff().callback({{"ref", "HEAD:notes.txt..HEAD:conf/.env"}});
+    fs::current_path(before);
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code perm;
+        fs::permissions(it->path(), fs::perms::owner_write, fs::perm_options::add, perm);
+    }
+    fs::remove_all(dir, ec);
+
+    ASSERT_TRUE(diff.contains("diff")) << diff.dump();
+    const std::string patch = diff["diff"];
+    EXPECT_EQ(patch.find("second-value"), std::string::npos) << patch;
+    EXPECT_EQ(patch.find("first-value"), std::string::npos) << patch;
+    EXPECT_NE(patch.find("not shown"), std::string::npos) << patch;
+    EXPECT_NE(patch.find("+two"), std::string::npos) << "the other file's change is still there: " << patch;
+    ASSERT_TRUE(shown.contains("content")) << shown.dump();
+    EXPECT_EQ(shown["content"].get<std::string>().find("first-value"), std::string::npos) << shown.dump();
+    EXPECT_NE(shown["content"].get<std::string>().find("+one"), std::string::npos) << shown.dump();
+    EXPECT_TRUE(byName.contains("error")) << byName.dump();
+}
+
 TEST(GitToolsTest, LogRejectsUnsafePath) {
     ToolInfo info = GitTools::gitLog();
 
@@ -289,10 +327,7 @@ TEST(GitToolsTest, ShowRefusesACommittedCredentialFile) {
 }
 
 #ifdef _WIN32
-#include <gaia/process.h>
 
-#include <filesystem>
-#include <fstream>
 
 // cmd.exe looks in the working folder before PATH, and a cloned repository can carry a git.bat.
 TEST(GitToolsTest, StatusNeverRunsAGitBatchFileInTheRepository) {

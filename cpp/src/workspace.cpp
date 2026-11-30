@@ -697,7 +697,7 @@ bool mayLeadOut(const fs::directory_entry& entry, std::error_code& ec) {
 // The shell expands a wildcard and reads through a link it matches, and the word never names that
 // link. False when the wildcard's folder holds a link that leads out, or can't be told to hold none.
 bool wildcardStaysInside(const fs::path& folder, const std::string& word, const Inside& inside) {
-    const fs::path pattern = fs::u8path(fromShellPath(word));
+    const fs::path pattern = fs::u8path(expandHome(fromShellPath(word)));
     const fs::path parent = pattern.parent_path();
     if (parent.u8string().find_first_of("*?[") != std::string::npos) return false;
     std::error_code ec;
@@ -719,7 +719,13 @@ bool treeStaysInside(const fs::path& root, const Inside& inside) {
     for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
         if (++seen > 20000) return false;
-        if (mayLeadOut(*it, ec) && !inside(normalized(it->path()))) return false;
+        if (!mayLeadOut(*it, ec)) continue;
+        const std::string real = normalized(it->path());
+        if (!inside(real)) return false;
+        // A link with a plain name that leads to a key file is read as that file.
+        if (isLinkPath(it->path().u8string()) && isCredentialFileName(fs::u8path(real).filename().u8string())) {
+            return false;
+        }
     }
     return true;
 }
@@ -730,11 +736,12 @@ struct WildcardRead {
     size_t names = 0;
     bool keyFile = false;
     bool linkToKeyFile = false;
+    bool option = false;
 };
 
 WildcardRead wildcardRead(const fs::path& folder, const std::string& word) {
     WildcardRead read;
-    const fs::path pattern = fs::u8path(fromShellPath(word));
+    const fs::path pattern = fs::u8path(expandHome(fromShellPath(word)));
     const std::string leaf = pattern.filename().u8string();
     if (leaf.find_first_of("*?[") == std::string::npos) return read;
     std::error_code ec;
@@ -748,6 +755,8 @@ WildcardRead wildcardRead(const fs::path& folder, const std::string& word) {
         if (!name.empty() && name[0] == '.' && leaf[0] != '.') continue;
         if (!shellWildcardMayMatch(leaf, name)) continue;
         ++read.names;
+        // With no folder in front of it, a name that starts with a dash is read as an option.
+        if (name[0] == '-' && !pattern.has_parent_path()) read.option = true;
         if (isCredentialFileName(name)) read.keyFile = true;
         if (isLinkPath(it->path().u8string()) &&
             isCredentialFileName(fs::u8path(normalized(it->path())).filename().u8string())) {
@@ -775,7 +784,7 @@ bool treeHoldsCredentialFile(const fs::path& root) {
 }
 
 bool printsFileContents(const std::string& program) {
-    static const std::set<std::string> readers = {"cat", "head", "tail", "grep"};
+    static const std::set<std::string> readers = {"cat", "head", "tail", "grep", "type"};
     return readers.count(program) > 0;
 }
 
@@ -800,10 +809,11 @@ bool dropsFileNames(const std::vector<std::string>& words) {
         if (w == "--") break;  // the rest are the pattern and the files
         if (w.size() < 2 || w[0] != '-') continue;
         if (w[1] == '-') {
-            if (w.find('=') == std::string::npos &&
-                std::any_of(std::begin(takesValue), std::end(takesValue),
+            // First: --file is a whole option, and also the start of --files-with-matches.
+            if (std::any_of(std::begin(takesValue), std::end(takesValue),
                             [&](const char* option) { return abbreviates(w, option); })) {
-                ++i;
+                if (w.find('=') == std::string::npos) ++i;
+                continue;
             }
             if (abbreviates(w, "--count") || abbreviates(w, "--files-with-matches") ||
                 abbreviates(w, "--files-without-match") || abbreviates(w, "--quiet") || abbreviates(w, "--silent")) {
@@ -933,7 +943,13 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 const size_t eq = w.find('=');
                 if (eq != std::string::npos) w = w.substr(eq + 1);
                 else if (w.find_first_of("/\\") != std::string::npos) return false;  // -f/etc/x
-                else continue;
+                else {
+                    // -fname and -Xname: a file of patterns, written against its option letter.
+                    const char* takesFile = words[0] == "grep" ? "f" : words[0] == "du" ? "X" : "";
+                    const size_t at = w[1] == '-' ? std::string::npos : w.find_first_of(takesFile, 1);
+                    if (at == std::string::npos || at + 1 >= w.size()) continue;
+                    w = w.substr(at + 1);
+                }
                 if (w.empty()) continue;
             }
             if (w[0] == '~' && w != "~" && w.rfind("~/", 0) != 0) return false;  // ~other-user
@@ -950,8 +966,9 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
                 for (const auto& folder : folders) {
                     if (relative && !folder.inside) return false;  // it could match any file there
                     if (!wildcardStaysInside(fs::u8path(folder.path), w, inside)) return false;
-                    if (!printsFileContents(words[0])) continue;
                     const WildcardRead read = wildcardRead(fs::u8path(folder.path), w);
+                    if (read.option) return false;
+                    if (!printsFileContents(words[0])) continue;
                     // Reading several files, grep names the file on each line, and a key file's lines are hidden.
                     const bool named = words[0] == "grep" && read.names > 1 && !dropsFileNames(words);
                     if (read.linkToKeyFile || (read.keyFile && !named)) return false;

@@ -232,6 +232,48 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
     }
     EXPECT_TRUE(staysInside(ws, "ls -l settings.txt", cwd)) << "listing the link shows no contents";
     fs::remove(work / "settings.txt");
+    // The same link deep in a folder a search walks through links.
+    fs::create_directories(work / "docs" / "deep");
+    fs::create_symlink(work / "conf" / ".env", work / "docs" / "deep" / "notes.lnk.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    EXPECT_FALSE(staysInside(ws, "grep -R KEY docs", cwd));
+    EXPECT_TRUE(staysInside(ws, "grep -rn KEY docs", cwd)) << "-r reads no link";
+    fs::remove_all(work / "docs");
+    // A file of patterns written against its option letter is a file the command reads.
+    { std::ofstream(d.other / "words.txt") << "k\n"; }
+    fs::create_symlink(d.other / "words.txt", work / "lnk", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    for (const char* asks : {"grep -flnk notes.txt", "grep -rflnk src", "du -Xlnk src"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    fs::remove(work / "lnk");
+    // ~ in a wildcard is the home folder, as it is in a plain path.
+    const std::string home = getEnvVar("HOME");
+    setenv("HOME", d.base.string().c_str(), 1);
+    EXPECT_FALSE(staysInside(ws, "cat ~/work/conf/*", cwd));
+    EXPECT_TRUE(staysInside(ws, "cat ~/work/src/*", cwd));
+    setenv("HOME", home.c_str(), 1);
+#endif
+    // A long option that takes a value is not the start of a longer one: --file is not --files-with-matches.
+    { std::ofstream(work / "pat") << "k\n"; }
+    for (const char* asks : {"grep --file=pat -rh conf", "grep --file pat -rh conf"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    fs::remove(work / "pat");
+    // A file named like an option becomes one when a wildcard with no folder in front matches it.
+    EXPECT_TRUE(staysInside(ws, "grep -n KEY src/*", cwd));
+    { std::ofstream(work / "-R") << "x\n"; }
+    for (const char* asks : {"grep KEY *.txt -n *", "ls *", "wc -l *", "cat ?R"}) {
+        EXPECT_FALSE(staysInside(ws, asks, cwd)) << asks;
+    }
+    { std::ofstream(work / "src" / "-R") << "x\n"; }
+    EXPECT_TRUE(staysInside(ws, "grep -n KEY src/*", cwd)) << "src/-R is a file name, not an option";
+    fs::remove(work / "-R");
+    fs::remove(work / "src" / "-R");
+#ifdef _WIN32
+    // cmd.exe's type prints a file as cat does.
+    EXPECT_FALSE(ws.readsStayInside({{"type", "conf\\secrets.jso?"}}, cwd));
+    EXPECT_TRUE(ws.readsStayInside({{"type", "notes.txt"}}, cwd));
 #endif
     // Names only, a prefix that hides the line, a pattern no key file fits, a folder that holds none.
     for (const char* ok : {"ls *", "ls conf/*", "grep -rn KEY .", "cat *.txt", "tail conf/app.y*", "grep -rh KEY src",

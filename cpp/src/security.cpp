@@ -416,6 +416,12 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             if (a.rfind("//", 0) == 0 || a.rfind("\\\\", 0) == 0) return false;
             // du, wc and find take the places to read from a list in a file, which names any place.
             if (a.rfind("--files0-from", 0) == 0) return false;
+            // In any spelling: du and wc take a long option cut short (--files0, --f).
+            const std::string optionName = a.substr(0, a.find('='));
+            if ((program == "du" || program == "wc") && optionName.size() > 2 &&
+                std::string("--files0-from").rfind(optionName, 0) == 0) {
+                return false;
+            }
             // An option is written out, never matched: a file can be named like one.
             if (a[0] == '-' && expanded.count(a) &&
                 a.find_first_of("*?[") < (std::min)(a.find('='), a.size())) {

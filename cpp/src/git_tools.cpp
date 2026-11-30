@@ -80,6 +80,29 @@ std::string truncateOutput(const std::string& output) {
     return output.substr(0, kMaxOutputBytes) + "\n... [output truncated at 32KB]";
 }
 
+/// A patch with the part for each key or .env file replaced by one line: the change to such a
+/// file is its contents, which file_read refuses to show.
+std::string hideCredentialFileHunks(const std::string& patch) {
+    std::string out;
+    bool hidden = false;
+    std::istringstream lines(patch);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind("diff --git ", 0) == 0 || line.rfind("diff --cc ", 0) == 0 ||
+            line.rfind("diff --combined ", 0) == 0) {
+            // "diff --git a/dir/name b/dir/name": the file is the last name on the line.
+            std::string name = line.substr(line.find_last_of("/ ") + 1);
+            while (!name.empty() && (name.back() == '\r' || name.back() == '"')) name.pop_back();
+            hidden = gaia::isCredentialFileName(name);
+            out += line + "\n";
+            if (hidden) out += "[not shown: '" + name + "' holds credentials, keys or secrets]\n";
+            continue;
+        }
+        if (!hidden) out += line + "\n";
+    }
+    if (!patch.empty() && patch.back() != '\n' && !out.empty()) out.pop_back();
+    return out;
+}
+
 /// Count non-empty lines in a string.
 int countLines(const std::string& text) {
     if (text.empty()) {
@@ -193,6 +216,11 @@ json GitTools::doGitDiff(const json& args) {
         if (!isSafeShellArg(ref) || ref[0] == '-') {
             return json{{"error", "Invalid ref argument: contains unsafe characters."}};
         }
+        // rev:path names one file's contents, which a diff of two such names prints whole.
+        if (ref.find(':') != std::string::npos) {
+            return json{{"error", "ref must be a commit, branch or tag (or a range of them), not rev:path. "
+                                  "Pass the file as path instead."}};
+        }
         cmd += " " + ref;
     }
 
@@ -241,7 +269,7 @@ json GitTools::doGitDiff(const json& args) {
         filesChanged = (totalLines > 1) ? totalLines - 1 : totalLines;
     }
 
-    return json{{"diff", truncateOutput(diffOutput)}, {"files_changed", filesChanged}};
+    return json{{"diff", truncateOutput(hideCredentialFileHunks(diffOutput))}, {"files_changed", filesChanged}};
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +364,7 @@ json GitTools::doGitShow(const json& args) {
         return json{{"error", failure}};
     }
 
-    return json{{"content", truncateOutput(output)}, {"ref", ref}};
+    return json{{"content", truncateOutput(hideCredentialFileHunks(output))}, {"ref", ref}};
 }
 
 } // namespace gaia
