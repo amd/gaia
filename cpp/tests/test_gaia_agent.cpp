@@ -4394,6 +4394,9 @@ TEST(GaiaAgentTest, AnUnattendedRunStillRunsWhatALoadedSkillsGrantCovers) {
     const char* const held = "needs a person's approval";
 
     EXPECT_NE(run("pytest --version").find(held), std::string::npos) << "nothing is granted before a skill is loaded";
+    // The refusal names the skill whose grant would cover a plain test run, and nothing else.
+    EXPECT_NE(run("pytest -q").find("load the 'tester' skill"), std::string::npos);
+    EXPECT_EQ(run("python3 -c 1").find("load the 'tester' skill"), std::string::npos);
     ASSERT_EQ(agent.toolRegistry().executeTool("load_skill", json{{"name", "tester"}})["status"], "success");
     EXPECT_EQ(run("pytest -q").find(held), std::string::npos) << "the grant covers a plain test run";
     EXPECT_EQ(run("pytest -q 2>&1 | tail -3").find(held), std::string::npos) << "and one that only trims its output";

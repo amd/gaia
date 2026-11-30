@@ -703,6 +703,14 @@ void GaiaAgent::registerTools() {
                               "can check (ls, cat, grep, cp, mv, mkdir and the like, on paths inside those "
                               "folders). If that can't be done, tell the user the exact command to run "
                               "themselves, or to start gaiacpp with --full-access.";
+                        // A test run a skill would let through: say which, so it can be loaded first.
+                        if (const std::string skill = skillGrantingTestRuns(); !skill.empty()) {
+                            const auto moved = leadingCd(command);
+                            if (pytestRunIsCovered(withoutOutputTrim(moved ? moved->second : command))) {
+                                why += " This is a plain test run: load the '" + skill + "' skill (load_skill) "
+                                       "first, and its grant lets it run with nobody to approve.";
+                            }
+                        }
                     }
                 }
             }
@@ -1224,6 +1232,19 @@ std::string GaiaAgent::startSkillToolHost(const std::string& name) {
     }
     dropDisallowedArrivals();
     return "";
+}
+
+// An installed, loadable skill whose grant covers pytest runs, when none is loaded yet; "" otherwise.
+std::string GaiaAgent::skillGrantingTestRuns() const {
+    if (!skills_ || !tools().hasTool("load_skill") || !tools().isEnabled("load_skill")) return "";
+    std::string candidate;
+    for (const auto& [name, skill] : skills_->skills()) {
+        if (!grantedPrograms(skill.gaia.permissions).count("pytest")) continue;
+        if (skills_->isLoaded(name)) return "";  // already granted: the refusal is about something else
+        if (!skills_->missingTools(skill).empty()) continue;
+        if (candidate.empty() || name == "coding") candidate = name;
+    }
+    return candidate;
 }
 
 // The served tool sets, when a tool host can serve them.

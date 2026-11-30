@@ -391,6 +391,7 @@ private:
     const std::map<std::string, std::vector<std::string>>& toolSets() const;
     std::string startToolSets(const Skill& skill);
     std::string startToolSet(const std::string& set);
+    std::string skillGrantingTestRuns() const;
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;
 
