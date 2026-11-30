@@ -227,7 +227,6 @@ from gaia.agents.base.verification import (
     VERIFY_AFTER_CHANGE_TAG,
     build_verification_scope,
     check_output,
-    check_was_executed,
     observed_text,
     project_has_tests,
     strip_verification_scope,
@@ -9577,8 +9576,6 @@ Do NOT wrap conversational replies in JSON.
         # past the turn's own total.
         if (recorder is None and step_timer is None) or not outermost:
             result = self._execute_tool(tool_name, tool_args)
-            if outermost:
-                self._note_tool_success(result)
             self._note_verification_signal(tool_name, tool_args, result, before=before)
             result = self._with_computation_note(tool_name, result)
             if scope is not None:
@@ -9598,7 +9595,6 @@ Do NOT wrap conversational replies in JSON.
         try:
             result = self._execute_tool(tool_name, tool_args)
             ok = not self._is_error_result(result)
-            self._note_tool_success(result)
             self._note_verification_signal(tool_name, tool_args, result, before=before)
             result = self._with_computation_note(tool_name, result)
             if scope is not None:
@@ -9628,16 +9624,6 @@ Do NOT wrap conversational replies in JSON.
                     )
                 except Exception as e:  # noqa: BLE001 - never displace a tool error
                     logger.warning("could not record tool timing: %s", e)
-
-    def _note_tool_success(self, result: Any) -> None:
-        """Tell the console a call ran and succeeded (gaia -p keeps a recovered answer)."""
-        if tool_result_failed(result, FAILED_STATUSES) or not check_was_executed(
-            result
-        ):
-            return
-        note = getattr(getattr(self, "console", None), "note_tool_succeeded", None)
-        if note is not None:
-            note()
 
     def _note_edit_removals(self, tool_args: Any, result: Any) -> None:
         """Keep the lines a "change nothing else" edit removed unasked."""
