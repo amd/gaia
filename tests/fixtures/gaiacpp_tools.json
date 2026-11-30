@@ -23,6 +23,7 @@
     "list_mcp_resources",
     "list_skills",
     "load_skill",
+    "open_url",
     "query_documents",
     "read_mcp_resource",
     "read_tool_output",

@@ -1441,7 +1441,7 @@ private:
                 }
                 ensureAgent(*s, server);
                 if (s->temporary) {
-                    if (s->noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search"});
+                    if (s->noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
                     if (s->noSkills && !SkillLibrary().skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
