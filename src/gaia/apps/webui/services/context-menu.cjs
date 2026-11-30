@@ -12,6 +12,7 @@ const MAX_SUGGESTIONS = 5;
 const LABELS = {
   en: { addToDictionary: "Add to dictionary", copyLink: "Copy link address", copyImage: "Copy image" },
   ar: { addToDictionary: "إضافة إلى القاموس", copyLink: "نسخ عنوان الرابط", copyImage: "نسخ الصورة" },
+  es: { addToDictionary: "Agregar al diccionario", copyLink: "Copiar la dirección del enlace", copyImage: "Copiar imagen" },
 };
 
 /** The custom items' labels for an OS locale such as "ar-EG"; English for any language without them. */
