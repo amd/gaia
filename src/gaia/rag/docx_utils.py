@@ -9,6 +9,13 @@ from pathlib import Path
 #: Uncompressed size above which a .docx is refused as a likely zip bomb.
 MAX_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
 
+
+class WordReadError(ValueError):
+    """A .docx that is damaged or not a real Word file; ``status`` is its error kind."""
+
+    status = "corrupted"
+
+
 _CORRUPT_HINT = (
     "The file appears to be corrupted or not a valid .docx file.\n"
     "Suggestions:\n"
@@ -59,7 +66,7 @@ def extract_docx_text(docx_path: str) -> str:
         with zipfile.ZipFile(docx_path, "r") as zf:
             total_uncompressed = sum(info.file_size for info in zf.infolist())
     except zipfile.BadZipFile as e:
-        raise ValueError(
+        raise WordReadError(
             f"Could not read Word file: {file_name}\nReason: {e}\n{_CORRUPT_HINT}"
         ) from e
     except OSError as e:
@@ -85,7 +92,7 @@ def extract_docx_text(docx_path: str) -> str:
         with open(docx_path, "rb") as stream:
             doc = Document(stream)
     except Exception as e:
-        raise ValueError(
+        raise WordReadError(
             f"Could not read Word file: {file_name}\nReason: {e}\n{_CORRUPT_HINT}"
         ) from e
 
