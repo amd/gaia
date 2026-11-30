@@ -284,6 +284,10 @@ func RunOneShot(
 			// A meter for the next message; a one-shot has none.
 			debugf("context_usage: %d of %d tokens", e.Used, e.Window)
 
+		case event.CanonicalDraftEvent:
+			// A preview of what a tool is writing; the call itself is printed.
+			debugf("draft: %s, %d characters", e.Tool, len(e.Text))
+
 		case event.CanonicalUnsupportedEvent:
 			// Contract §7: visible, never dropped.
 			fmt.Fprintf(errW, "  [unsupported event %q]\n", e.EventType)

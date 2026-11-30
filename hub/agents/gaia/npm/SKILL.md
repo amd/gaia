@@ -134,7 +134,7 @@ for the version you have.
 ## 5. Prerequisites — the `gaia` CLI and a local Lemonade server
 
 The terminal UI starts the GAIA daemon from the **Python `gaia` CLI**, which this
-package does not install. It must be on `PATH` and be **0.27.0 or newer**: without
+package does not install. It must be on `PATH` and be **0.27.1 or newer**: without
 it the daemon never comes up, and an older one starts but cannot run this agent
 (see [Gotchas](#gotchas--read-before-debugging)). Install it with
 `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows:
@@ -567,7 +567,13 @@ nine tools unless it says so up front — pass a `session_id` and answer, send
 `skip_permissions: true` (contract ≥ 2.32, a caller token required) to run them
 unasked for that one run, as `gaia -p --dangerously-skip-permissions` does, or
 perform the mutation from your own code and let the agent do the reading and
-reasoning. With `surface: "cli"` the refusal names the `gaia -p` flag instead.
+reasoning.
+
+With `surface: "cli"` (how `gaia -p` calls it) the run is not cut off at the
+prompt: the gated call is denied, the agent goes on, and `final` is judged as an
+in-process `gaia -p` judges it. If a tool call succeeds after the last denial,
+the answer stands and ends with a note naming the skipped step; otherwise the
+`final` carries `failed: true` and a refusal naming the `gaia -p` flag.
 
 ## 9. File-access scope
 
@@ -802,7 +808,7 @@ There is no silent null.
   temp dir) is dropped, and a **shared** bin directory is moved to the end
   instead of removed, so the `python3` / `lemonade-server` / real `gaia` beside
   it stay reachable. If the Python CLI isn't installed anywhere, the daemon never
-  comes up. It must also be **0.27.0+**: an older core's daemon starts fine but
+  comes up. It must also be **0.27.1+**: an older core's daemon starts fine but
   cannot run this agent, which reads as a UI with a dead agent rather than as
   a version problem.
 - **The TUI is installed as `gaia-cli`, never `gaia`** — the terminal-hub artifact
@@ -899,9 +905,13 @@ HTTP query.
 
 ## Developer engineering mode
 
-Available only when GAIA was started with `--developer-mode` (or
-`GAIA_DEVELOPER_MODE=1`). If the engineering tools are missing, say that developer
-mode is off; don't route around it with shell or file tools. When describing a
+Available only when developer mode is on (the Developer mode switch, `--developer-mode`
+or `GAIA_DEVELOPER_MODE=1`) and the chat model is DeepSeek on Fireworks. If the
+engineering tools are missing, say that developer mode is off or the model is not
+one it runs on; don't route around it with shell or file tools. A fix started with
+`start_gaia_fix` goes to the coder the developer chose on the Developer screen
+(leave `coder` empty unless they name one) and runs in the background: say it is done only once `gaia_fix_status`
+reports `finished`, and say that nothing was applied to the running GAIA. When describing a
 handoff, claim only what happened:
 
 - Context was shared only after the user approved that exact snapshot in the prompt.
