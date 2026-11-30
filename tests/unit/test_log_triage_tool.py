@@ -272,7 +272,11 @@ def test_syslog_rfc5424_and_rfc3164(tmp_path):
     assert any("carry no year" in w for w in res.warnings)
 
 
-@pytest.mark.parametrize("case", [str.upper, str.lower])
+@pytest.mark.parametrize(
+    "case",
+    [str.upper, str.lower, str.title, "[{}]".format, "{}:".format],
+    ids=["upper", "lower", "title", "bracketed", "colon"],
+)
 def test_a_level_after_the_timestamp_is_a_level_not_a_host(tmp_path, case):
     lines = [
         f"2025-03-04 10:{i:02d}:00 {case('INFO')} api-svc: request handled"
@@ -286,8 +290,20 @@ def test_a_level_after_the_timestamp_is_a_level_not_a_host(tmp_path, case):
     by_sev = {t.sev: t for t in res.an.tpls.values()}
     assert 4 in by_sev and "keystore checksum mismatch" in by_sev[4].key
     assert 3 in by_sev and "connection reset" in by_sev[3].key
-    hosts = {h.upper() for t in res.an.tpls.values() for h in t.hosts}
+    hosts = {h.strip("[]:").upper() for t in res.an.tpls.values() for h in t.hosts}
     assert not {"FATAL", "ERROR", "INFO"} & hosts
+
+
+def test_a_real_syslog_host_is_still_a_host(tmp_path):
+    lines = [
+        f"2025-03-04T10:{i:02d}:00+00:00 web-{i % 2} app[1]: request handled"
+        for i in range(40)
+    ]
+    lines.append("2025-03-04T10:41:00+00:00 web-9 app[1]: ERROR connection reset")
+    res, f = _formats(tmp_path, "sys.log", lines)
+    hosts = {h for t in res.an.tpls.values() for h in t.hosts}
+    assert {"web-0", "web-1", "web-9"} <= hosts
+    assert any(t.sev == 3 for t in res.an.tpls.values())
 
 
 def test_syslog_year_rolls_over_at_new_year(tmp_path):
