@@ -2534,6 +2534,7 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     o.desktopTools = true;
     o.transcribeModel = "whisper";
     o.imageModel = "sd";
+    o.skillToolSets = {{"app_help", {"app_help"}}};
     GaiaAgent agent(cfgFor(mock), o);
     std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaiacpp_tools.json");
     ASSERT_TRUE(in) << "tests/fixtures/gaiacpp_tools.json";

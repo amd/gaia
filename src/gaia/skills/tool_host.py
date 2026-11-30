@@ -367,10 +367,22 @@ def _web_client(host: Any) -> None:
     host._web_client = WebClient()
 
 
+#: The front-ends app_help can answer for, as ``gaia/surface`` names them.
+APP_SURFACES = frozenset({"agent_ui", "tui", "cli", "messaging"})
+
+
+def _app_surface(host: Any) -> None:
+    # app_help reads ``config.surface``; the caller sets it per call (``gaia/surface``).
+    from types import SimpleNamespace
+
+    host.config = SimpleNamespace(surface=None)
+
+
 #: The Python agent's own tool sets another agent may ask this host to serve,
 #: by their name in ``gaia.agents.registry.KNOWN_TOOLS``: the method that
 #: registers the set's tools on its host, and what must be set up first.
 TOOL_SETS: Dict[str, tuple] = {
+    "app_help": ("register_app_help_tools", _app_surface),
     "audio": ("register_audio_tools", None),
     "audio_generation": ("init_audio_generation", None),
     "browser": ("register_browser_tools", _web_client),
@@ -560,6 +572,19 @@ def handle(host: Any, message: Dict[str, Any]) -> Optional[dict]:
             },
         )
     if method == "ping":
+        return _reply(request_id, {})
+    if method == "gaia/surface" and getattr(host, "name", "") == "app_help":
+        surface = params.get("surface")
+        if surface not in APP_SURFACES and surface not in ("", None):
+            return _reply(
+                request_id,
+                error={
+                    "code": -32602,
+                    "message": f"gaia/surface needs one of {sorted(APP_SURFACES)}, "
+                    f"or an empty string for none; got {surface!r}.",
+                },
+            )
+        host.agent.config.surface = surface or None
         return _reply(request_id, {})
     if method == "gaia/turn":
         # The caller began a new turn: what a tool keeps per turn starts over.

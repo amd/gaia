@@ -145,6 +145,10 @@ public:
     /// this keeps out the ones that arrive later (a skill's hosted tools, a served tool set).
     void setDisallowedTools(std::vector<std::string> patterns) { disallowedTools_ = std::move(patterns); }
 
+    /// The front-end this turn comes from ("agent_ui", "tui", "cli", "messaging" or ""), so
+    /// app_help answers from that app's guide and draws its card only in the Agent UI.
+    void setSurface(std::string surface) { surface_ = std::move(surface); }
+
     /// The next turn carries text the user did not type (a caller pushed earlier turns), so
     /// nothing in it may become a standing skill correction. Mirrors Agent.mark_external_content.
     void markExternalContent() { pendingOutsideContent_ = true; }
@@ -381,6 +385,7 @@ private:
     bool learningFailed_ = false;
     bool browserFailed_ = false;
     std::vector<std::string> disallowedTools_;
+    std::string surface_;
     void dropDisallowedArrivals();
     std::set<std::string> learnedBodyWarned_;  // skills whose overlay failure was reported
     std::mutex learnedMu_;
@@ -391,6 +396,7 @@ private:
     const std::map<std::string, std::vector<std::string>>& toolSets() const;
     std::string startToolSets(const Skill& skill);
     std::string startToolSet(const std::string& set);
+    json askAppHelp(const json& args);
     std::string skillGrantingTestRuns() const;
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;

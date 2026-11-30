@@ -337,6 +337,21 @@ std::string cardToolName(const std::string& skill, const std::string& tool) {
 
 std::string cardFor(const std::string& tool, const json& result, json& payload) {
     payload = nullptr;
+    // app_help names its card's controls and places itself; the Agent UI draws only names it knows.
+    if (tool == "app_help") {
+        if (!result.is_object()) return "";
+        const auto card = result.find("app_card");
+        if (card == result.end() || !card->is_object() || card->value("kind", "") != "app_help") return "";
+        const auto items = card->find("items");
+        if (items == card->end() || !items->is_array() || items->empty() || items->size() > 4) return "";
+        for (const auto& item : *items) {
+            if (!item.is_object() || item.size() != 1) return "";
+            const auto entry = item.begin();
+            if ((entry.key() != "setting" && entry.key() != "open") || !entry.value().is_string()) return "";
+        }
+        payload = {{"kind", "app_help"}, {"items", *items}};
+        return "app_help";
+    }
     const auto found = renders().find(tool);
     if (found == renders().end() || !result.is_object() || !result.value("ok", false)) return "";
     const auto inner = result.find("data");

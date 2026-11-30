@@ -6,6 +6,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Fast and light (`gaiacpp`) answers questions about the GAIA app.** It
+  offers `app_help`, the Python agent's own tool served as the `app_help`
+  tool set, started on the first question about the app. In the Agent UI the
+  answer carries the same `render: "app_help"` card of controls and Open
+  Settings buttons; the terminal app gets its own guide. `gaiacpp` names the
+  app each call comes from with a new tool-host request, `gaia/surface`.
+
 ## [0.3.7]
 
 Released with GAIA 0.27.0, and requires the `gaia` Python CLI 0.27.0+ on `PATH`.

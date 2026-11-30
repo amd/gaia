@@ -1607,6 +1607,7 @@ private:
                 const std::string folderProblem = enterWorkingDirectory(*s, workdir);
                 if (!folderProblem.empty()) throw std::runtime_error(folderProblem);
                 s->agent->setTurnRecorder(recorder);
+                s->agent->setSurface(run->surface);
                 const std::string unreadable = indexDocuments(*s, documents, hasDocuments);
                 if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
                 AgentConfig cfg = s->agent->config();

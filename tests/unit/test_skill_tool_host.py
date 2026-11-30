@@ -703,3 +703,52 @@ def test_hooks_from_every_parent_class_are_asked(monkeypatch):
     from gaia.skills.tool_host import needs_confirmation
 
     assert needs_confirmation(Child(), "from_base", {}) is True
+
+
+def _rpc(host, method, params=None, request_id=1):
+    return handle(
+        host,
+        {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}},
+    )
+
+
+def test_app_help_answers_for_the_app_the_caller_names():
+    """gaiacpp asks app_help through this set, naming its front-end on every call."""
+    from gaia.skills.tool_host import ToolSetHost
+
+    host = ToolSetHost("app_help", [])
+    assert sorted(host.tools) == ["app_help"]
+    assert _rpc(host, "gaia/surface", {"surface": "agent_ui"}) == {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {},
+    }
+    in_app = host.call("app_help", {"topic": "turn off memory"})["structuredContent"]
+    assert in_app["app_card"] == {"kind": "app_help", "items": [{"setting": "memory"}]}
+
+    _rpc(host, "gaia/surface", {"surface": "tui"})
+    in_terminal = host.call("app_help", {"topic": "switch models"})["structuredContent"]
+    assert "app_card" not in in_terminal
+    assert {s["app"] for s in in_terminal["sections"]} == {"GAIA terminal app"}
+
+    _rpc(host, "gaia/surface", {"surface": ""})
+    unnamed = host.call("app_help", {"topic": "turn off memory"})["structuredContent"]
+    assert "app_card" not in unnamed
+
+
+def test_app_help_refuses_a_front_end_it_does_not_know():
+    from gaia.skills.tool_host import ToolSetHost
+
+    host = ToolSetHost("app_help", [])
+    reply = _rpc(host, "gaia/surface", {"surface": "phone"})
+    assert reply["error"]["code"] == -32602
+    assert "'phone'" in reply["error"]["message"]
+    assert host.agent.config.surface is None
+
+
+def test_only_the_app_help_set_takes_a_surface():
+    from gaia.skills.tool_host import ToolSetHost
+
+    host = ToolSetHost("skill_learning", [])
+    reply = _rpc(host, "gaia/surface", {"surface": "agent_ui"})
+    assert "error" in reply

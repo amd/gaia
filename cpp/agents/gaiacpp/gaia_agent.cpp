@@ -49,6 +49,7 @@ namespace {
 // The served tool set that keeps what the user teaches a skill, and its one tool.
 const char* const kLearningSet = "skill_learning";
 const char* const kLessonTool = "remember_skill_lesson";
+const char* const kAppHelpSet = "app_help";
 }  // namespace
 
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
@@ -589,6 +590,23 @@ void GaiaAgent::registerTools() {
         effort.enabled = false;
         toolRegistry().registerTool(std::move(effort));
     }
+    if (toolSets().count(kAppHelpSet)) {
+        // Answered by the Python agent's own app_help, served on the first question so a chat
+        // that never asks about the app never starts it.
+        ToolInfo help;
+        help.name = kAppHelpSet;
+        help.description =
+            "Look up how the GAIA app itself works: its screens, settings, buttons and shortcuts. Call this before "
+            "answering any question about using GAIA: where a setting is, how to turn something on or off, how to "
+            "switch models, connect an account, find a chat, or what a mode or button means. Never answer those "
+            "from memory.";
+        help.parameters = {ToolParameter{"topic", ToolParamType::STRING, true,
+                                         "What the user wants to do or find, in a few words, e.g. \"turn on dark "
+                                         "mode\" or \"connect Gmail\"."}};
+        help.policy = ToolPolicy::ALLOW;
+        help.callback = [this](const json& args) -> json { return askAppHelp(args); };
+        toolRegistry().registerTool(std::move(help));
+    }
     {
         // The live browser carries a real Chromium, so its tools join only when a request needs
         // them, as the Python agent pulls in its browser bundle.
@@ -934,6 +952,10 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
                 : std::string()) +
+           (tools().hasTool(kAppHelpSet)
+                ? std::string("\n\n## The GAIA app\nUsing GAIA, the app you run in (settings, sessions, models) "
+                              "→ call app_help first; never answer from memory.")
+                : std::string()) +
            noSpeechPrompt() +
            systemContext() +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
@@ -1268,6 +1290,26 @@ std::string GaiaAgent::servedToolName(const std::map<std::string, std::vector<st
 // Starts the tool sets that serve the tools `skill` requires and this agent lacks. Returns why
 // one could not start, or "".
 // Starts one served tool set and offers its tools. Returns why it could not start, or "".
+json GaiaAgent::askAppHelp(const json& args) {
+    if (const std::string why = startToolSet(kAppHelpSet); !why.empty()) {
+        return json{{"status", "error"}, {"error", why + " Tell the user you can't look up the app's guide right now."}};
+    }
+    // Only this native tool may ask it: the served copy would answer without the caller's app.
+    toolRegistry().setEnabled(toolSetToolName(kAppHelpSet, kAppHelpSet), false);
+    MCPClient* client = mcpClient(toolSetServer(kAppHelpSet));
+    if (!client) return json{{"status", "error"}, {"error", "GAIA's app guide stopped answering."}};
+    json result;
+    try {
+        client->extensionRequest("gaia/surface", {{"surface", surface_}});
+        result = client->callTool(kAppHelpSet, args);
+    } catch (const std::exception& e) {
+        return json{{"status", "error"}, {"error", std::string("GAIA's app guide did not answer: ") + e.what()}};
+    }
+    const auto found = result.find("structuredContent");
+    if (found != result.end() && found->is_object()) return *found;
+    return json{{"status", "error"}, {"error", "GAIA's app guide gave no answer: " + result.dump()}};
+}
+
 std::string GaiaAgent::startToolSet(const std::string& set) {
     if (toolSetHosts_.count(set)) return "";
     const auto& sets = toolSets();
@@ -1698,7 +1740,8 @@ void GaiaAgent::onTurnStart() {
     // Served tool sets follow the model too, and are told a new turn began: the mail tools count
     // what one turn reads.
     for (const auto& set : toolSetHosts_) {
-        const bool on = !(compact && toolSetWithheldWhenCompact(set));
+        // app_help is asked through the native tool of the same name, never directly.
+        const bool on = set != kAppHelpSet && !(compact && toolSetWithheldWhenCompact(set));
         const std::string prefix = "mcp_" + toolSetServer(set) + "_";
         std::vector<std::string> changed;
         for (const auto& [name, info] : toolRegistry().allTools()) {

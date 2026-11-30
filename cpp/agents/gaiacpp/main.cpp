@@ -895,6 +895,8 @@ int runStdio(const Cli& cli) {
         }
         gaia::GaiaAgent agent(cfg, options);
         pinConfig(agent, cfg);
+        // The stdio wire is the terminal app's, as for the Python agent; another launcher names its own.
+        agent.setSurface(gaia::getEnvVar("GAIA_AGENT_SURFACE", "tui"));
         if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
 
         gaia::StdioOptions so;

@@ -176,3 +176,35 @@ TEST(CardTools, OnlyASuccessfulResultOfACardToolDrawsACard) {
     EXPECT_EQ(cardFor("guides_show_checklist", "text", card), "");
     EXPECT_EQ(cardFor("calculators_show_tip_calculator", good, card), "") << "a guide payload under a calculator tool";
 }
+
+TEST(CardTools, AnAppHelpResultDrawsItsCardFromNamesOnly) {
+    const json result = {{"status", "success"},
+                         {"sections", json::array()},
+                         {"app_card",
+                          {{"kind", "app_help"},
+                           {"items", {{{"setting", "memory"}}, {{"open", "settings.permissions.full_access"}}}},
+                           {"label", "not passed on"}}}};
+    json card;
+    EXPECT_EQ(cardFor("app_help", result, card), "app_help");
+    EXPECT_EQ(card, (json{{"kind", "app_help"},
+                          {"items", {{{"setting", "memory"}}, {{"open", "settings.permissions.full_access"}}}}}));
+}
+
+TEST(CardTools, AnAppHelpCardThatIsNotWellFormedDrawsNothing) {
+    json card;
+    const auto with = [](json items) {
+        return json{{"status", "success"}, {"app_card", {{"kind", "app_help"}, {"items", std::move(items)}}}};
+    };
+    EXPECT_EQ(cardFor("app_help", {{"status", "success"}}, card), "") << "no card in the result";
+    EXPECT_EQ(cardFor("app_help", with(json::array()), card), "") << "nothing to draw";
+    EXPECT_EQ(cardFor("app_help", with({{{"setting", "memory"}, {"value", true}}}), card), "") << "a value";
+    EXPECT_EQ(cardFor("app_help", with({{{"setting", json::array({"memory"})}}}), card), "") << "not a name";
+    EXPECT_EQ(cardFor("app_help", with({{{"url", "https://example.com"}}}), card), "") << "neither kind";
+    EXPECT_EQ(cardFor("app_help", with(json::array({{{"open", "a"}}, {{"open", "b"}}, {{"open", "c"}},
+                                                    {{"open", "d"}}, {{"open", "e"}}})),
+                      card),
+              "")
+        << "more than four";
+    EXPECT_EQ(cardFor("file_read", with({{{"setting", "memory"}}}), card), "") << "another tool's result";
+    EXPECT_TRUE(card.is_null());
+}

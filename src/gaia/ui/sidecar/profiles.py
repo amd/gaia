@@ -303,6 +303,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "sleep": "Waiting",
     "set_reasoning_effort": "Setting reasoning effort",
     "use_live_browser": "Starting the browser",
+    "app_help": "Checking the app guide",
     "get_file_info": "Inspecting file",
     "list_recent_files": "Listing recent files",
     "search_file": "Searching files",
