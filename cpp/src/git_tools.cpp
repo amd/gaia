@@ -100,12 +100,20 @@ std::string hideCredentialFileHunks(const std::string& patch) {
         if (line.rfind("diff --git ", 0) == 0 || line.rfind("diff --cc ", 0) == 0 ||
             line.rfind("diff --combined ", 0) == 0) {
             // "diff --git a/dir/old b/dir/new": either name may be the key file, when it was renamed.
+            // A name may hold spaces, so every place the second name could start is tried; git puts
+            // a name it has to escape in quotes, which are no part of it.
+            std::string rest = line.substr(line.find(' ', 5) + 1);
+            rest.erase(std::remove_if(rest.begin(), rest.end(), [](char c) { return c == '"' || c == '\r'; }),
+                       rest.end());
             std::string name;
-            std::istringstream words(line);
-            for (std::string word; std::getline(words, word, ' ');) {
-                while (!word.empty() && (word.back() == '\r' || word.back() == '"')) word.pop_back();
-                const std::string last = word.substr(word.find_last_of('/') + 1);
+            const auto judge = [&name](const std::string& path) {
+                const std::string last = path.substr(path.find_last_of('/') + 1);
                 if (gaia::isCredentialFileName(last)) name = last;
+            };
+            judge(rest);  // "diff --cc name", and the second name of the pair when the first has no space
+            for (size_t at = rest.find(" b/"); at != std::string::npos; at = rest.find(" b/", at + 1)) {
+                judge(rest.substr(0, at));
+                judge(rest.substr(at + 3));
             }
             hidden = !name.empty();
             out += line + "\n";

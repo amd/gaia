@@ -341,6 +341,26 @@ TEST(ReadOnlyShellCommandTest, AFindWildcardThatCanNameAnActionAsks) {
     }
 }
 
+TEST(ReadOnlyShellCommandTest, ARedirectionSpelledInsideQuotesIsPartOfAName) {
+    // A file can be named "k 2>&1 y": the shell opens that name, so the check must judge that name.
+    EXPECT_EQ(dropQuietRedirections(" cat \"k 2>&1 y\" ", true), " cat \"k 2>&1 y\" ");
+    EXPECT_EQ(dropQuietRedirections(" cat 'v 2>/dev/null w' 2>/dev/null ", true), " cat 'v 2>/dev/null w'  ");
+    EXPECT_EQ(dropQuietRedirections(" ls 2>/dev/null 2>&1 ", true), " ls   ");
+    EXPECT_EQ(dropQuietRedirections(" dir \"q 2>nul r\" 2>nul ", false), " dir \"q 2>nul r\"  ");
+    // The words judged are then the words the shell runs: the name keeps its middle.
+    std::vector<std::vector<std::string>> segments;
+    ASSERT_TRUE(splitShellCommand(dropQuietRedirections(" cat \"k 2>&1 y\" 2>&1 ", true), true, segments));
+    ASSERT_EQ(segments.size(), 1u);
+    EXPECT_EQ(segments[0], (std::vector<std::string>{"cat", "k 2>&1 y"}));
+    for (const char* ok : {"ls cpp 2>/dev/null", "cat a.txt 2>&1 | grep foo", "ls 2>/dev/null 2>&1"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
+    }
+    // A NUL byte is dropped by the shell, so the words it runs are not the words judged.
+    EXPECT_FALSE(isReadOnlyShellCommand(std::string("cat .e\0nv", 10)));
+    EXPECT_FALSE(isSafeShellArg(std::string("HEAD:id_rsa\0x", 13)));
+    EXPECT_TRUE(isSafeShellArg("HEAD:notes.txt"));
+}
+
 TEST(ReadOnlyShellCommandTest, AWildcardIsMatchedAsTheShellMight) {
     EXPECT_TRUE(shellWildcardMayMatch("-ex[[:lower:]]c", "-exec"));
     EXPECT_TRUE(shellWildcardMayMatch("secrets.jso[[:lower:]]", "secrets.json"));

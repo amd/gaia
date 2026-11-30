@@ -129,7 +129,9 @@ bool isSafeShellArg(const std::string& arg) {
     // and must be accepted for paths like "C:\Users\foo". Callers that target
     // POSIX shells exclusively should add their own backslash check.
     static const std::string kUnsafe = " \t\n\r;|&<>$`\"'!{}()[]~*?#^%=";
-    return arg.find_first_of(kUnsafe) == std::string::npos;
+    if (arg.find_first_of(kUnsafe) != std::string::npos) return false;
+    // A control character, NUL above all: the command line ends at it, and the argument checked is longer.
+    return std::none_of(arg.begin(), arg.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
 }
 
 // ---------------------------------------------------------------------------
@@ -299,6 +301,8 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
     for (size_t i = 0; i < line.size(); ++i) {
         const char c = line[i];
         if (c == '`' || c == '$' || c == '%' || c == '^' || c == '!' || c == '\n' || c == '\r') return false;
+        // A shell drops a NUL byte from the line it reads, so the words it runs are not these words.
+        if (c == '\0') return false;
         // bash removes a backslash everywhere but inside '...'; cmd.exe keeps it.
         if (posixShell && c == '\\' && quote != '\'') return false;
         if (quote) {
@@ -335,6 +339,34 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
     return !segments.back().empty();
 }
 
+std::string dropQuietRedirections(const std::string& command, bool posixShell, bool anyNullDevice) {
+    std::vector<const char*> quiet = {" 2>&1 "};
+    if (posixShell || anyNullDevice) quiet.insert(quiet.end(), {" 2>/dev/null ", " >/dev/null "});
+    if (!posixShell || anyNullDevice) quiet.insert(quiet.end(), {" 2>nul ", " >nul "});
+    std::string out;
+    char quote = 0;
+    for (size_t i = 0; i < command.size();) {
+        const char c = command[i];
+        if (quote) {
+            if (c == quote) quote = 0;
+        } else if (c == '"' || (posixShell && c == '\'')) {
+            quote = c;
+        } else if (c == ' ') {
+            const auto found = std::find_if(quiet.begin(), quiet.end(), [&](const char* q) {
+                return command.compare(i, std::strlen(q), q) == 0;
+            });
+            if (found != quiet.end()) {
+                out += ' ';
+                i += std::strlen(*found) - 1;  // its closing space may open the next one
+                continue;
+            }
+        }
+        out += c;
+        ++i;
+    }
+    return out;
+}
+
 bool shellWildcardMayMatch(const std::string& pattern, const std::string& name) {
     // [abc], [!a-z] and [[:lower:]] each stand for one character; which one is the shell's to decide.
     std::string loose;
@@ -364,13 +396,7 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
     if (command.find_first_not_of(" \t") == std::string::npos) return false;
     // Throwing away output or merging stderr writes nothing. Each shell has its
     // own null device; the other shell's name would be a real file.
-    std::string cmd = " " + command + " ";
-    const std::vector<const char*> quiet = posixShell
-        ? std::vector<const char*>{" 2>/dev/null ", " >/dev/null ", " 2>&1 "}
-        : std::vector<const char*>{" 2>nul ", " >nul ", " 2>&1 "};
-    for (const char* q : quiet) {
-        for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
-    }
+    const std::string cmd = dropQuietRedirections(" " + command + " ", posixShell);
     std::vector<std::vector<std::string>> segments;
     if (!splitShellCommand(cmd, posixShell, segments)) return false;
     // Only programs with no flag that writes, deletes or runs code. Under

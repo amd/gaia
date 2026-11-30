@@ -272,6 +272,7 @@ TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
     fs::create_directories(dir / "conf");
     { std::ofstream(dir / "conf" / ".env") << "TOKEN=first-value\nA=1\nB=2\nC=3\nD=4\nE=5\nF=6\nG=7\nH=8\nI=9\nJ=10\n"; }
     { std::ofstream(dir / "notes.txt") << "one\n"; }
+    { std::ofstream(dir / "conf" / "old key .pem") << "PEM-body-first\n"; }
     for (const char* c : {"git init -q", "git -c user.email=t@t -c user.name=t add -A",
                           "git -c user.email=t@t -c user.name=t commit -qm init"}) {
         ASSERT_EQ(ProcessRunner::run(c, 30000, dir.u8string()).exitCode, 0) << c;
@@ -325,6 +326,8 @@ TEST(GitToolsTest, ATrackedKeyFileIsNotShownInADiffOrACommit) {
     ASSERT_TRUE(shown.contains("content")) << shown.dump();
     EXPECT_EQ(shown["content"].get<std::string>().find("first-value"), std::string::npos) << shown.dump();
     EXPECT_NE(shown["content"].get<std::string>().find("+one"), std::string::npos) << shown.dump();
+    EXPECT_EQ(shown["content"].get<std::string>().find("PEM-body-first"), std::string::npos)
+        << "a key file is known by its name, spaces and all: " << shown.dump();
     EXPECT_TRUE(byName.contains("error")) << byName.dump();
     EXPECT_EQ(blob.size(), 40u) << blob;
     EXPECT_TRUE(byId.contains("error")) << byId.dump();

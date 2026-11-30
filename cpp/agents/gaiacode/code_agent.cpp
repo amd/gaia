@@ -80,9 +80,7 @@ void CodeAgent::registerTools() {
                 // The loader's own settings: some load code, others (LD_DEBUG_OUTPUT) write files.
                 if (upper.rfind("LD_", 0) == 0 || upper.rfind("DYLD_", 0) == 0) return true;
             }
-            for (const char* q : {" 2>/dev/null ", " >/dev/null ", " 2>nul ", " >nul ", " 2>&1 "}) {
-                for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
-            }
+            cmd = dropQuietRedirections(cmd, posix, /*anyNullDevice=*/true);
             std::vector<std::vector<std::string>> segments;
             if (!splitShellCommand(cmd, posix, segments)) return true;
             return !ws->readsStayInside(segments, session.cwd());

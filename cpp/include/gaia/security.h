@@ -58,6 +58,12 @@ GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
 /// Workspace::readsStayInside(). Anything uncertain is false.
 GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell = true);
 
+/// `command` without the redirections that only throw output away or join the two streams
+/// (` 2>/dev/null `, ` >/dev/null `, ` 2>&1 `, and cmd.exe's ` 2>nul `, ` >nul `), each as a word of
+/// its own outside quotes. Inside quotes the same text is part of a name and stays.
+/// `anyNullDevice` drops both shells' null devices, for a caller that has not picked a shell.
+GAIA_API std::string dropQuietRedirections(const std::string& command, bool posixShell, bool anyNullDevice = false);
+
 /// Whether the shell could expand the wildcard word `pattern` to the file name `name`. Errs
 /// toward yes: a bracket expression, whatever is in it, is taken to match any one character.
 GAIA_API bool shellWildcardMayMatch(const std::string& pattern, const std::string& name);

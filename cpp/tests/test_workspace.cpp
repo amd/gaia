@@ -272,6 +272,15 @@ TEST(WorkspaceTest, AWildcardOrBareSearchThatWouldPrintAKeyFileAsks) {
     fs::remove(work / "plain.txt");
     fs::remove(work / "lnk2" / "up");
     fs::remove_all(work / "lnk2");
+    // A link whose name holds what would be a redirection outside quotes is judged under its whole name.
+    fs::create_symlink(d.other / "words.txt", work / "k 2>&1 y", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    {
+        std::vector<std::vector<std::string>> segments;
+        ASSERT_TRUE(splitShellCommand(dropQuietRedirections(" cat \"k 2>&1 y\" ", true), true, segments));
+        EXPECT_FALSE(ws.readsStayInside(segments, cwd));
+    }
+    fs::remove(work / "k 2>&1 y");
     // A file of patterns written against its option letter is a file the command reads.
     { std::ofstream(d.other / "words.txt") << "k\n"; }
     fs::create_symlink(d.other / "words.txt", work / "lnk", ec);
