@@ -35,6 +35,15 @@ describe('a step row with a long command', () => {
         expect(container.querySelector('.flow-tool-label')?.textContent).toBe(running.narration);
     });
 
+    it('in Arabic leaves a sentence that merely contains a colon whole', () => {
+        act(() => useChatStore.getState().setLocale('ar'));
+        const sentence = 'مرحبًا بك: هذه جملة عادية وليست إجراءً';
+        const { container } = render(<AgentActivity steps={[{ ...running, narration: sentence }]} isActive={true} />);
+        expect(container.querySelector('.flow-tool-arg')).toBeNull();
+        expect(container.querySelector('.flow-tool-lead')).toBeNull();
+        expect(stripIsolates(container.querySelector('.flow-tool-label')?.textContent ?? '')).toBe(sentence);
+    });
+
     it('cuts only the command, never the verb', () => {
         expect(activityCss).toMatch(/\.flow-tool-arg\s*{[^}]*overflow:\s*hidden/);
         expect(activityCss).toMatch(/\.flow-tool-lead\s*{[^}]*flex-shrink:\s*0/);
