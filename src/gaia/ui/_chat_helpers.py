@@ -2291,10 +2291,19 @@ def _extend_cached_scope(agent, allowed: list) -> None:
 
     Documents attached after the agent was built are only in ``allowed``;
     without this they stay unreadable to it until the cache entry is rebuilt.
+
+    Mirrors the relayed sidecar rule: folders only grow within a chat, while
+    files follow the current list, so removing an attachment revokes access to
+    it on the next turn instead of leaving it readable for the rest of the chat.
+    A new agent is never handed a stale file, so a rebuilt one already behaves
+    this way; only a cached one needs the pruning.
     """
     validator = getattr(agent, "path_validator", None)
     if validator is None:
         return
+    current_files = {Path(p).resolve() for p in allowed if not Path(p).is_dir()}
+    stale_files = {p for p in validator.allowed_paths if not p.is_dir()} - current_files
+    validator.allowed_paths -= stale_files
     for path in allowed:
         validator.add_allowed_path(path)
 
