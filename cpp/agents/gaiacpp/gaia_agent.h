@@ -33,7 +33,7 @@ namespace gaia {
 class GaiaAgent : public Agent {
 public:
     struct Options {
-        bool webTools = true;  // web_search and web_fetch
+        bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Folders the tools may touch; empty = the working directory. Ignored

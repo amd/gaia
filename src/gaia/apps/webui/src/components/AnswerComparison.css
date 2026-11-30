@@ -127,9 +127,7 @@
 .retry-menu-name {
     min-width: 0;
     overflow: hidden;
-    text-overflow: clip;
-    animation: fade-cut-inline both;
-    animation-timeline: scroll(self inline);
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
 
@@ -145,6 +143,14 @@
     padding: 0 8px 6px;
     color: var(--text-muted);
     font-size: 12px;
+}
+
+.retry-menu-item + .retry-menu-note {
+    margin-top: 6px;
+}
+
+.retry-menu-show-all {
+    color: var(--text-secondary);
 }
 
 .retry-menu-item:hover,

@@ -118,10 +118,11 @@ describe('DeveloperSettings', () => {
         expect(await screen.findByText(/haven't passed GAIA's tests/)).toBeInTheDocument();
     });
 
-    it('says the native agent does not read the saved tool set', async () => {
+    it('does not show a native-agent workaround notice when Fast and light is active', async () => {
         mockedApi.getSettings.mockResolvedValue(settings({ flagship_agent: 'gaiacpp' }));
         render(<DeveloperSettings />);
-        expect(await screen.findByText(/Fast and light doesn't read this setting/)).toBeInTheDocument();
+        await screen.findByRole('radiogroup', { name: 'Tools for small models' });
+        expect(screen.queryByText(/Fast and light doesn't read this setting/)).not.toBeInTheDocument();
     });
 
     it('cannot change the tool set while GAIA_FEATURE_TIER decides it', async () => {
