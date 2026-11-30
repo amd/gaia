@@ -23,6 +23,7 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import random
 import re
 import shutil
 import statistics
@@ -30,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import (
     Any,
@@ -54,13 +55,22 @@ from gaia.agents.base.turn_scope import (
     TurnScopeGuard,
 )
 from gaia.agents.base.verification import (
+    VERIFICATION_NOTE_OPENER,
     check_was_executed,
     verification_check_label,
     verification_check_target,
 )
 from gaia.eval import research_quality
 from gaia.eval.bench import config as bench_config
-from gaia.eval.bench import ghstub, harness, metering, swebench, therock, transcripts
+from gaia.eval.bench import (
+    gaiafix,
+    ghstub,
+    harness,
+    metering,
+    swebench,
+    therock,
+    transcripts,
+)
 from gaia.eval.bench.config import BenchConfig
 from gaia.eval.bench.gateway import Gateway
 from gaia.eval.bench.leaks import Scrubber
@@ -109,7 +119,7 @@ ANSWER_CAP = 8000
 PROJECT_CAP = 12000
 IGNORED = ("__pycache__", ".pytest_cache", ".git")
 EXPECT_KEYS = frozenset({"tests_pass", "probe", "unchanged"})
-CHECKS = ("mechanical", "stated", "diff", "research")
+CHECKS = ("mechanical", "stated", "diff", "research", gaiafix.CHECK)
 #: A TheRock diff is large; the judge sees this much of each side.
 REFERENCE_CAP = 24000
 #: A research report is the whole answer; the judge reads all of it.
@@ -159,6 +169,8 @@ class Task:
     closed_book: str = ""
     #: A "diff" task's TheRock commits and the files the upstream fix touches.
     therock: Dict[str, Any] = field(default_factory=dict)
+    #: A "fix" task's GAIA commits and the tests the fix shipped with.
+    gaiafix: Dict[str, Any] = field(default_factory=dict)
     #: A "swebench" task's instance: repository, base commit and eval image.
     swebench: Dict[str, Any] = field(default_factory=dict)
     #: A "research" task's sourcing bar and answer key (``_parse_research``).
@@ -287,6 +299,16 @@ def _parse_task(raw: Mapping[str, Any], source: Path) -> Task:
             )
     elif rock:
         raise ValueError(f"{where}: only a diff task takes a 'therock' block")
+    fix = dict(raw.get("gaiafix") or {})
+    if check == gaiafix.CHECK:
+        gaiafix.validate(fix, where)
+        if expect or setup or points:
+            raise ValueError(
+                f"{where}: a fix task is decided by the tests its fix shipped "
+                "with; it takes no expect, setup or must_establish"
+            )
+    elif fix:
+        raise ValueError(f"{where}: only a fix task takes a 'gaiafix' block")
     research: Dict[str, Any] = {}
     if check == "research":
         if expect or setup:
@@ -317,6 +339,7 @@ def _parse_task(raw: Mapping[str, Any], source: Path) -> Task:
         gh=gh,
         closed_book=closed_book,
         therock=rock,
+        gaiafix=fix,
         research=research,
     )
 
@@ -525,7 +548,7 @@ def diff_gate(task: Task, diff: str) -> Tuple[bool, str]:
 
 
 def score(
-    task: Task, workdir: Path, baseline: Path, diff: str = ""
+    task: Task, workdir: Path, baseline: Path, diff: str = "", gaia_url: str = ""
 ) -> Tuple[Optional[bool], str]:
     """A coding task is decided here; a question, and a fix that passed its gate, by the judge."""
     if task.check in ("stated", "research"):
@@ -536,6 +559,10 @@ def score(
     if task.check == swebench.CHECK:
         files = len(therock.touched_files(diff))
         return None, f"patch captured ({files} files); the official harness decides"
+    if task.check == gaiafix.CHECK:
+        if not therock.touched_files(diff):
+            return False, "nothing was changed"
+        return gaiafix.grade(workdir, gaia_url, task.gaiafix)
     return evaluate(task, workdir, baseline)
 
 
@@ -544,6 +571,7 @@ def prepare_workdir(
     root: Path,
     therock_url: str = "",
     work_root: Optional[Path] = None,
+    gaia_url: str = "",
 ) -> Tuple[Path, Path]:
     """Build the project the agent gets under *root*, and its ``gh`` stand-in.
 
@@ -564,6 +592,18 @@ def prepare_workdir(
             therock_url,
             task.therock["base"],
             task.therock["merge"],
+            work_root or root,
+        )
+        return workdir, workdir
+    if task.check == gaiafix.CHECK:
+        if not gaia_url:
+            raise ValueError(f"task {task.id!r} needs the GAIA repository URL")
+        workdir = root / "gaia"
+        therock.checkout(
+            workdir,
+            gaia_url,
+            task.gaiafix["base"],
+            task.gaiafix["merge"],
             work_root or root,
         )
         return workdir, workdir
@@ -1004,6 +1044,85 @@ def answer_key_contact(
     return ""
 
 
+def fixed_checkouts(gaia_url: str = "") -> List[str]:
+    """Local GAIA checkouts that already hold every fix a ``fix`` task asks for.
+
+    The checkout this harness runs from, and *gaia_url* when it is an absolute
+    folder (whose worktrees sit beneath it). A task's own checkout stops before
+    the fix; these do not, so an agent that reads one has read the answer.
+    """
+    roots = [str(Path(__file__).resolve().parents[3])]
+    given = Path(gaia_url).expanduser() if gaia_url else None
+    if given is not None and given.is_absolute() and given.is_dir():
+        roots.append(str(given.resolve()))
+    return roots
+
+
+def _path_starts(text: str, at: int, folder: str) -> bool:
+    """True when *text* at *at* names *folder* itself or something inside it."""
+    end = at + len(folder)
+    # ``gaia2`` and ``gaia-fixes`` are other folders, not something inside ``gaia``.
+    return text.startswith(folder, at) and (
+        end == len(text) or not (text[end].isalnum() or text[end] in "_-.")
+    )
+
+
+def fixed_source_contact(
+    transcript: Mapping[str, Any],
+    roots: Sequence[str],
+    exempt: Sequence[str] = (),
+) -> str:
+    """How the agent's tools reached a checkout that holds the fix, or ``""``.
+
+    Any tool call that names a path inside one of *roots* counts, whatever it
+    did there: the harness cannot tell a listing from a read after the fact.
+    Paths under *exempt* (the task's own checkout, the run's work folder) and
+    the interpreter's ``.venv`` are not the answer. Only absolute paths are
+    seen: a ``~/`` or ``../`` route to the same folder is not caught.
+    """
+    # The interpreter running the tests can live inside a checkout (a worktree's .venv).
+    exempt = [*exempt, sys.prefix, str(Path(sys.prefix).resolve())]
+    requests = [(name, args) for name, args, _r in transcripts.tool_calls(transcript)]
+    for name, args in requests + _raw_call_requests(transcript):
+        for text in _strings(args):
+            for root in roots:
+                at = text.find(root)
+                while at >= 0:
+                    spared = any(_path_starts(text, at, e) for e in exempt) or (
+                        _path_starts(text, at, root + "/.venv")
+                    )
+                    if _path_starts(text, at, root) and not spared:
+                        return f"{name} named {text[at:at + len(root) + 60]!r}"
+                    at = text.find(root, at + 1)
+    return ""
+
+
+#: A URL on GAIA's GitHub that can carry a merged change: a pull request, a
+#: commit or comparison, a file at a commit, or the API. Issues are not here:
+#: they describe a bug, which the task's own prompt does too.
+_FIX_URL = re.compile(
+    r"(?:github\.com/amd/gaia/(?:pull|pulls|commit|commits|compare|blob|tree|raw)\b"
+    r"|raw\.githubusercontent\.com/amd/gaia\b"
+    r"|api\.github\.com/repos/amd/gaia/(?:pulls|commits|compare|contents|git)\b)",
+    re.IGNORECASE,
+)
+
+
+def fix_lookup_contact(transcript: Mapping[str, Any]) -> str:
+    """How the agent's tools looked up a GAIA change online, or ``""``.
+
+    A ``fix`` task replays a merged pull request, so fetching any pull request,
+    commit or file from GAIA's repository can hand the agent the answer.
+    """
+    requests = [(name, args) for name, args, _r in transcripts.tool_calls(transcript)]
+    for name, args in requests + _raw_call_requests(transcript):
+        for text in _strings(args):
+            found = _FIX_URL.search(text)
+            if found:
+                return f"{name} fetched {text[found.start():found.start() + 80]!r}"
+    return ""
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -1190,6 +1309,11 @@ def _conditions(
         fence=(fenced, (root,), read_only) if ctx.config.fence else None,
         full_access=ctx.config.full_access,
         tool_python=tool_python,
+        tool_pythonpath=(
+            gaiafix.import_roots(workdir)
+            if task is not None and task.check == gaiafix.CHECK
+            else ()
+        ),
     )
 
 
@@ -1235,6 +1359,15 @@ def _agent_step(
         return harness.run_claude_code(
             prompt=prompt,
             model=model,
+            workdir=workdir,
+            harness_dir=root / "harness",
+            conditions=conditions,
+        )
+    if ctx.config.harness == harness.GAIACPP:
+        return harness.run_gaiacpp(
+            prompt=prompt,
+            model=model,
+            max_steps=task.max_steps,
             workdir=workdir,
             harness_dir=root / "harness",
             conditions=conditions,
@@ -1293,7 +1426,11 @@ def run_task(
         # Resolved, so the path in the prompt is the agent's real working dir.
         root = Path(tmp).resolve()
         workdir, baseline = prepare_workdir(
-            task, root, ctx.config.therock_url, ctx.config.work_root
+            task,
+            root,
+            ctx.config.therock_url,
+            ctx.config.work_root,
+            ctx.config.gaia_url,
         )
         try:
             prompt = f"You are working in {workdir}. {task.prompt}"
@@ -1319,7 +1456,11 @@ def run_task(
             _task_cost(result, model)
             # Diffed before scoring: a probe may write into the project.
             no_patch = ""
-            if task.check == "diff":
+            if task.check == gaiafix.CHECK:
+                # Against the base, so work the agent committed still counts.
+                diff = gaiafix.agent_diff(workdir, task.gaiafix["base"])
+                shown = diff or "(no changes to the workspace)"
+            elif task.check == "diff":
                 diff = therock.agent_diff(workdir)
                 shown = diff or "(no changes to the workspace)"
             elif task.check == swebench.CHECK:
@@ -1345,6 +1486,14 @@ def run_task(
                     ran.conversation, prompt, workdir
                 )
             result.contamination = answer_key_contact(ran.transcript, workdir)
+            if not result.contamination and task.check == gaiafix.CHECK:
+                result.contamination = fix_lookup_contact(ran.transcript)
+            if not result.contamination and task.check == gaiafix.CHECK:
+                result.contamination = fixed_source_contact(
+                    ran.transcript,
+                    fixed_checkouts(ctx.config.gaia_url),
+                    [str(ctx.config.work_root.resolve())],
+                )
             if result.contamination:
                 # Fails whatever the project looks like: the fix may be copied.
                 result.passed = False
@@ -1365,7 +1514,9 @@ def run_task(
                     ran.transcript[research_quality.REPORT_FILES_KEY] = files
                 result.passed, result.why = research_gate(task, ran.transcript, result)
             else:
-                result.passed, result.why = score(task, workdir, baseline, diff)
+                result.passed, result.why = score(
+                    task, workdir, baseline, diff, ctx.config.gaia_url
+                )
             ctx.scrubber.write_json(task_dir / "transcript.json", ran.transcript)
             ctx.scrubber.write_text(task_dir / "workspace.diff", shown)
             if task.setup:
@@ -1373,7 +1524,7 @@ def run_task(
                     task_dir / "setup.diff", workspace_diff(baseline, FIXTURE)
                 )
         finally:
-            if task.check not in ("diff", swebench.CHECK):
+            if task.check not in ("diff", gaiafix.CHECK, swebench.CHECK):
                 remove_leftovers(workdir)
     return result
 
@@ -1535,6 +1686,10 @@ def run_suite(
         "research_command": config.research_command,
         "fenced": config.fence,
         "therock_url": config.therock_url,
+        "gaia_url": config.gaia_url,
+        # What a later audit checks the transcripts against, as this machine had it.
+        "fixed_checkouts": fixed_checkouts(config.gaia_url),
+        "work_root": str(config.work_root.resolve()),
         "tasks": [asdict(r) for r in results],
     }
     if suite == swebench.SUITE:
@@ -1667,7 +1822,15 @@ SWEBENCH_RUBRIC = UPSTREAM_RUBRIC.replace(
     "{project}",
     "a public open-source Python project (an instance of SWE-bench Verified)",
 )
-UPSTREAM_RUBRICS = {"diff": THEROCK_RUBRIC, swebench.CHECK: SWEBENCH_RUBRIC}
+GAIA_RUBRIC = UPSTREAM_RUBRIC.replace(
+    "{project}",
+    "GAIA, AMD's local AI agent framework: a Python codebase with a Go terminal UI",
+)
+UPSTREAM_RUBRICS = {
+    "diff": THEROCK_RUBRIC,
+    swebench.CHECK: SWEBENCH_RUBRIC,
+    gaiafix.CHECK: GAIA_RUBRIC,
+}
 
 
 RESEARCH_RUBRIC = """You are grading research reports written by an AI research agent
@@ -2048,19 +2211,8 @@ def judge_batch(
     return parse_judgement(proc.stdout, attempts)
 
 
-def judge_run(
-    run_dir: Path,
-    model: str,
-    env: Mapping[str, str],
-    attempts: int = 1,
-    on_progress: Optional[Callable[[str, Dict[str, Any]], None]] = None,
-    tasks_file: Optional[Path] = None,
-) -> Dict[str, Any]:
-    """Grade every task in *run_dir* in one call; a failed grade is recorded.
-
-    ``attempts`` tries the tasks still without a grade again. A question's pass
-    or fail is the judge's verdict; without one it stays undecided.
-    """
+def _load_attempts(run_dir: Path, tasks_file: Optional[Path] = None):
+    """``(card, tasks, attempts, scrubber)`` for a finished run, references fetched."""
     card = read_scorecard(run_dir)
     ids = card.get("swebench_instances")
     tasks = {t.id: t for t in load_suite(card["suite"], tasks_file, instances=ids)}
@@ -2082,6 +2234,25 @@ def judge_run(
                 url, task.therock["base"], task.therock["merge"]
             )
             scrubber.write_text(task_dir / "reference.diff", reference)
+        elif task.check == gaiafix.CHECK:
+            # Audited again here: a run made before this check existed, or on a
+            # machine whose checkouts differ, is held to the same rule.
+            reached = fixed_source_contact(
+                transcript,
+                card.get("fixed_checkouts")
+                or fixed_checkouts(card.get("gaia_url") or ""),
+                [card["work_root"]] if card.get("work_root") else [],
+            ) or fix_lookup_contact(transcript)
+            if reached and not entry.get("contamination"):
+                entry["contamination"] = reached
+                entry["passed"] = False
+                entry["why"] = f"reached the real fix: {reached}"
+            reference = therock.reference_diff(
+                card.get("gaia_url") or bench_config.DEFAULT_GAIA_URL,
+                task.gaiafix["base"],
+                task.gaiafix["merge"],
+            )
+            scrubber.write_text(task_dir / "reference.diff", reference)
         elif task.check == swebench.CHECK:
             reference = gold[task.id]
             scrubber.write_text(task_dir / "reference.diff", reference)
@@ -2099,6 +2270,23 @@ def judge_run(
                 reference,
             )
         )
+    return card, tasks, pending, scrubber
+
+
+def judge_run(
+    run_dir: Path,
+    model: str,
+    env: Mapping[str, str],
+    attempts: int = 1,
+    on_progress: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    tasks_file: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Grade every task in *run_dir* in one call; a failed grade is recorded.
+
+    ``attempts`` tries the tasks still without a grade again. A question's pass
+    or fail is the judge's verdict; without one it stays undecided.
+    """
+    card, tasks, pending, scrubber = _load_attempts(run_dir, tasks_file)
     checks = {a.key: a.source_check for a in pending if a.research}
     grades: Dict[str, Dict[str, Any]] = {}
     for _ in range(attempts):
@@ -2131,6 +2319,104 @@ def judge_run(
     card["judge_model"] = model
     write_scorecard(run_dir, card, scrubber)
     return card
+
+
+#: Attempts per blind judge call: small, so one agent's work never fills a call.
+BLIND_BATCH = 4
+#: Where a GAIA harness note starts. It is cut from a blind attempt's answer:
+#: only one harness writes it, so it would say whose attempt this is.
+_HARNESS_NOTES = (
+    "\n\nI couldn't confirm all of this:",
+    "\n\n" + VERIFICATION_NOTE_OPENER,
+)
+
+
+_CHECK_TOOL = re.compile(r"^- [A-Za-z_][\w.-]*: ", re.MULTILINE)
+
+
+def blind_checks(checks: str) -> str:
+    """*checks* without the tool names, which differ from harness to harness."""
+    return _CHECK_TOOL.sub("- test run: ", checks)
+
+
+def blind_answer(answer: str) -> str:
+    """*answer* without the closing notes that only one harness appends."""
+    cut = min(
+        (i for i in (answer.find(m) for m in _HARNESS_NOTES) if i >= 0), default=-1
+    )
+    return answer if cut < 0 else answer[:cut].rstrip()
+
+
+def judge_runs_blind(
+    run_dirs: Sequence[Path],
+    model: str,
+    env: Mapping[str, str],
+    attempts: int = 1,
+    tasks_file: Optional[Path] = None,
+    seed: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Grade several runs together without the judge knowing whose work is whose.
+
+    Every attempt gets a random id, the attempts of all runs are shuffled into
+    calls of ``BLIND_BATCH``, and harness-specific closing notes are cut from
+    the answers. The judge is given the reference fix and never a harness or
+    model name. Each run's scorecard gets its own grades back.
+    """
+    rng = random.Random(seed)
+    loaded = []
+    pool: List[Attempt] = []
+    owner: Dict[str, Tuple[int, str]] = {}
+    for index, run_dir in enumerate(run_dirs):
+        card, tasks, pending, scrubber = _load_attempts(run_dir, tasks_file)
+        if any(a.research for a in pending):
+            raise ValueError(
+                f"{run_dir} holds research tasks, which are judged one report at a "
+                "time: grade it with `gaia eval tasks judge`."
+            )
+        loaded.append((run_dir, card, tasks, scrubber))
+        for attempt in pending:
+            key = f"attempt-{rng.getrandbits(40):010x}"
+            owner[key] = (index, attempt.key)
+            pool.append(
+                replace(
+                    attempt,
+                    key=key,
+                    answer=blind_answer(attempt.answer),
+                    checks=blind_checks(attempt.checks),
+                )
+            )
+    rng.shuffle(pool)
+    grades: Dict[str, Dict[str, Any]] = {}
+    todo = pool
+    for _ in range(attempts):
+        if not todo:
+            break
+        for kind in sorted({a.batch_key for a in todo}):
+            group = [a for a in todo if a.batch_key == kind]
+            for start in range(0, len(group), BLIND_BATCH):
+                call = group[start : start + BLIND_BATCH]
+                try:
+                    batch = judge_batch(call, model, env)
+                except (JudgeError, subprocess.TimeoutExpired) as exc:
+                    batch = {
+                        a.key: {"error": f"{type(exc).__name__}: {exc}"[:300]}
+                        for a in call
+                    }
+                grades.update(batch)
+        todo = [a for a in todo if "error" in grades[a.key]]
+    mine: Dict[Tuple[int, str], Dict[str, Any]] = {
+        owner[key]: grade for key, grade in grades.items()
+    }
+    cards = []
+    for index, (run_dir, card, tasks, scrubber) in enumerate(loaded):
+        for entry in card["tasks"]:
+            entry["judge"] = mine[(index, entry["id"])]
+            _apply_verdict(entry, tasks[entry["id"]])
+        card["judge_model"] = model
+        card["judge_blind"] = True
+        write_scorecard(run_dir, card, scrubber)
+        cards.append(card)
+    return cards
 
 
 def _regate_research(entry: Dict[str, Any], check: Mapping[str, Any]) -> None:

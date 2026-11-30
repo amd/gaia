@@ -123,10 +123,36 @@ func TestResearchModeLeavesSkillCommandsAlone(t *testing.T) {
 	if got := m.withResearch("/docx\nthe memo"); got != "/docx\nthe memo" {
 		t.Fatalf("researched a skill command with its request on the next line: %q", got)
 	}
-	for _, line := range []string{"/docs draft a memo", "/docx.txt notes", "/tmp/notes.txt", "plain question", "/docx-pro memo", "/docx/notes", "see /docx memo"} {
+	// Named later in the line, the skill runs on the whole line, as the agent reads it.
+	for _, line := range []string{"see /docx memo", "turn this into a memo with /docx.", "use /docs then /DOCX", "اكتب مذكرة بـ /docx؟"} {
+		want := strings.Replace(line, "/DOCX", "/docx", 1)
+		if got := m.withResearch(line); got != want {
+			t.Fatalf("researched a line naming a skill later on: %q was sent as %q", line, got)
+		}
+	}
+	for _, line := range []string{"/docs draft a memo", "/docx.txt notes", "/tmp/notes.txt", "plain question", "/docx-pro memo", "/docx/notes", "see https://x.test/docx", "and/docx"} {
 		if got := m.withResearch(line); got != "/research "+line {
 			t.Fatalf("%q was sent as %q, want the research prefix", line, got)
 		}
+	}
+}
+
+// A Claude Code plugin's skill is /<plugin>:<skill>; research mode leaves it
+// alone and lowercases it like any other skill command.
+func TestResearchModeLeavesPluginSkillCommandsAlone(t *testing.T) {
+	m := flagshipModel(t)
+	m.researchMode = true
+	m.skillCommands = []event.SkillCommand{{Name: "garden-kit:plant-care", Description: "Plants."}}
+	for line, want := range map[string]string{
+		"/garden-kit:plant-care my fern": "/garden-kit:plant-care my fern",
+		"/Garden-Kit:Plant-Care":         "/garden-kit:plant-care",
+	} {
+		if got := m.withResearch(line); got != want {
+			t.Errorf("%q was sent as %q, want %q", line, got, want)
+		}
+	}
+	if got := m.withResearch("/garden-kit:seed-swap tips"); got != "/research /garden-kit:seed-swap tips" {
+		t.Errorf("an unknown plugin skill was sent as %q, want the research prefix", got)
 	}
 }
 
@@ -153,6 +179,28 @@ func TestSkillCommandInAnyCaseRunsTheSkill(t *testing.T) {
 		if got := m.withResearch(line); got != line {
 			t.Errorf("%q was rewritten to %q", line, got)
 		}
+	}
+}
+
+// A skill name inside code is quoted text: research mode still wraps the line.
+func TestResearchModeWrapsASkillNamedOnlyInCode(t *testing.T) {
+	m := flagshipModel(t)
+	m.researchMode = true
+	m.skillCommands = []event.SkillCommand{{Name: "docx", Description: "Word documents."}}
+	for _, line := range []string{
+		"```\n/docx\n```",
+		"```bash\ncd /docx\n```",
+		"~~~\n/docx go\n~~~",
+		"```\nunclosed /docx",
+		"why does `gaia /docx` fail",
+	} {
+		if got := m.withResearch(line); got != "/research "+line {
+			t.Errorf("%q was sent as %q, want the research prefix", line, got)
+		}
+	}
+	line := "```\n/docx\n```\nredo it with /Docx"
+	if got, want := m.withResearch(line), "```\n/docx\n```\nredo it with /docx"; got != want {
+		t.Errorf("%q was sent as %q, want %q", line, got, want)
 	}
 }
 
