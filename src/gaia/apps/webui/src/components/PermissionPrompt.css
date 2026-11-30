@@ -47,6 +47,12 @@
     font-size: 12.5px;
 }
 
+/* The command lines up on the left like the Details block below it, in any UI language. */
+.perm-card-command {
+    display: block;
+    text-align: start;
+}
+
 /* Paths and commands keep their spaces exactly: "Team Docs  -  AMD" is not "Team Docs - AMD". */
 .perm-card code,
 .perm-card bdi[dir="ltr"] {
