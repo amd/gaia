@@ -126,6 +126,11 @@ def usage_row(
     if not isinstance(perf, dict) or non_finite_field(perf):
         return None
     cost = perf.get("cost") if isinstance(perf.get("cost"), dict) else {}
+    from gaia.ui.spending import NO_REPLY_COST_KIND
+
+    if cost.get("kind") == NO_REPLY_COST_KIND:
+        # No reply came back, so nothing was billed: the monthly total skips it too.
+        return None
     time_split = perf.get("time") if isinstance(perf.get("time"), dict) else {}
     loads = [
         _measured(entry.get("seconds"))

@@ -279,6 +279,18 @@ def test_report_never_adds_a_missing_count_as_zero(db, chat):
     )
 
 
+def test_a_cloud_turn_with_no_reply_is_not_an_answer(db, chat):
+    at(db, chat, 0, perf(local=False, model="m", usd=0.01), "via Fireworks AI")
+    answer(
+        db,
+        chat,
+        {**perf(local=False, model="m"), "cost": {"kind": "no_reply"}},
+        "via Fireworks AI",
+    )
+    cloud = usage.usage_report(db, 7, now=NOW)["totals"]["cloud"]
+    assert cloud["answers"] == 1 and cloud["unpriced"] == 0
+
+
 def test_an_answer_without_a_reuse_count_still_counts_its_tokens(db, chat):
     at(db, chat, 0, perf(tokens_in=1000, cached=600, out=50))
     at(db, chat, 0, {**perf(tokens_in=3000, out=70), "tokens_cached": None})
