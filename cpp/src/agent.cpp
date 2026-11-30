@@ -1877,6 +1877,29 @@ std::string summarizeUserInput(const std::vector<Message>& userMessages) {
     return "";
 }
 
+// The same fence the Python harness puts around its per-turn context (history.py).
+void frameTurnContext(std::vector<Message>& messages, size_t turnStart, const std::string& context) {
+    if (context.empty()) return;
+    for (size_t i = messages.size(); i > turnStart; --i) {
+        Message& m = messages[i - 1];
+        if (m.role != MessageRole::USER) continue;
+        const std::string fence = "[GAIA Memory Context]\n" + context +
+                                  "\n[End GAIA Memory Context \xE2\x80\x94 the rest of this message is from the user]\n\n";
+        if (!m.parts) {
+            m.content = fence + m.content;
+            return;
+        }
+        for (auto& part : *m.parts) {
+            if (part.kind == ContentPart::Kind::TEXT) {
+                part.text = fence + part.text;
+                return;
+            }
+        }
+        m.parts->insert(m.parts->begin(), ContentPart::makeText(fence));
+        return;
+    }
+}
+
 using ToolCallWindow = std::deque<std::pair<std::string, json>>;
 
 // Longest repeating cycle of calls the loop guard recognises (A, B, A, B, ...).
@@ -2299,6 +2322,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
     onTurnStart();
+    frameTurnContext(messages, turnStart, turnContext());
 
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
     // Judge the limit against the window the model is loaded with, as replyTokenLimit() does.
