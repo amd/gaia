@@ -870,6 +870,29 @@ class ChatDatabase:
             row = self._conn.execute("SELECT COUNT(*) as cnt FROM sessions").fetchone()
             return int(row["cnt"])
 
+    def session_models(self) -> List[str]:
+        """Every distinct model a chat is saved on."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT model FROM sessions WHERE model IS NOT NULL"
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def move_sessions_to_model(self, models: List[str], to_model: str) -> int:
+        """Point every chat saved on one of *models* at *to_model*; return how many.
+
+        Chats keep their place in the list: the move is the app's, not the user's.
+        """
+        if not models:
+            return 0
+        marks = ", ".join("?" for _ in models)
+        with self._transaction():
+            cursor = self._conn.execute(
+                f"UPDATE sessions SET model = ? WHERE model IN ({marks})",
+                [to_model, *models],
+            )
+        return cursor.rowcount
+
     def update_session(
         self,
         session_id: str,

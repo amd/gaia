@@ -1536,6 +1536,44 @@ def _load_newly_selected_model(db: ChatDatabase) -> None:
         warmup.request_warm_up("model setting", fresh=True, model=model)
 
 
+def _move_cloud_chats_to_local(db: ChatDatabase) -> None:
+    """Move chats saved on a cloud model to the model a new chat starts on.
+
+    A chat's own model wins once the picked one is cleared, so without this an
+    open cloud chat keeps showing Cloud and every message is refused.
+    """
+    from gaia.config import GaiaConfigError
+    from gaia.llm.hybrid import HybridConfigError
+
+    from .._chat_helpers import _ui_cloud_provider
+    from ..database import resolved_default_model
+
+    def leaves_pc(model: str) -> bool:
+        if model.lower().startswith("claude"):
+            return True
+        try:
+            return _ui_cloud_provider(model) is not None
+        except HybridConfigError:
+            # A hybrid that can't be read can't run under Local only either.
+            return True
+
+    try:
+        local = resolved_default_model()
+    except GaiaConfigError as e:
+        logger.warning("Local only: chats left on their cloud model: %s", e)
+        return
+    if leaves_pc(local):
+        logger.warning(
+            "Local only: chats left on their cloud model; the default %s is cloud too",
+            local,
+        )
+        return
+    cloud = [m for m in db.session_models() if leaves_pc(m)]
+    moved = db.move_sessions_to_model(cloud, local)
+    if moved:
+        logger.info("Local only: moved %d chat(s) from %s to %s", moved, cloud, local)
+
+
 @router.put("/api/settings", response_model=SettingsResponse)
 async def update_settings(
     request: SettingsUpdateRequest,
@@ -1716,6 +1754,7 @@ async def update_settings(
             ):
                 db.set_setting("custom_model", None)
                 _load_newly_selected_model(db)
+            _move_cloud_chats_to_local(db)
         logger.info("Network policy set: %s", result["policy"].value)
 
     from .providers import custom_model_override

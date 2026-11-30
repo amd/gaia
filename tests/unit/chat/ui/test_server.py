@@ -1674,6 +1674,33 @@ class TestNetworkPolicySetting:
         )
         assert db.get_setting("custom_model") == "Qwen3.6-35B-A3B-GGUF"
 
+    def test_local_only_moves_open_cloud_chats_to_the_local_model(
+        self, client, db, monkeypatch, tmp_path
+    ):
+        """A chat begun on a cloud model shows Local and answers locally afterwards."""
+        monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+        monkeypatch.setattr("gaia.llm.cloud_keys.users_lemonade_url", lambda: None)
+        monkeypatch.setattr("gaia.llm.cloud_keys.drop_runtime_keys", lambda: [])
+        monkeypatch.setattr(
+            "gaia.ui.routers.system.security.require_local_pc", lambda _request: None
+        )
+        monkeypatch.setattr(
+            "gaia.ui.database.resolved_default_model", lambda: "Gemma-4-E4B-it-GGUF"
+        )
+        cloud = db.create_session(model="fireworks.deepseek-v4p1-flash")
+        local = db.create_session(model="Qwen3.6-35B-A3B-GGUF")
+        before = client.get(f"/api/sessions/{cloud['id']}").json()
+        assert before["inference_remote"] is True
+
+        response = client.put("/api/settings", json={"network_policy": "local_ai_only"})
+
+        assert response.status_code == 200
+        after = client.get(f"/api/sessions/{cloud['id']}").json()
+        assert after["effective_model"] == "Gemma-4-E4B-it-GGUF"
+        assert after["inference_remote"] is False
+        kept = client.get(f"/api/sessions/{local['id']}").json()
+        assert kept["effective_model"] == "Qwen3.6-35B-A3B-GGUF"
+
     def test_local_only_clears_a_discovered_cloud_custom_model(
         self, client, db, monkeypatch, tmp_path
     ):

@@ -306,7 +306,9 @@ gaia config set network_policy local_ai_only
 
 GAIA then refuses Fireworks AI, the AMD LLM Gateway and Claude models, stops
 handing your saved keys to Lemonade, and says why when you try. `/provider` and
-the Agent UI won't connect a cloud provider or switch to a cloud model. Undo it
+the Agent UI won't connect a cloud provider or switch to a cloud model. Turning it on
+in the Agent UI also moves chats that were on a cloud model to your local model, so
+their next message is answered on this PC. Undo it
 with `gaia config set network_policy cloud_allowed`. Details and limits:
 [Local only](/reference/cli#local-only).
 
