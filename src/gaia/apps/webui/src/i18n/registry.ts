@@ -34,6 +34,19 @@ export function isLocaleCode(code: unknown): code is string {
     return typeof code === 'string' && BY_CODE.has(code);
 }
 
+/**
+ * The registered code for a system language tag: an exact match ("ar"), else
+ * a locale of the same language ("ar-SA" reads as "ar"); undefined if none.
+ */
+export function matchLocale(tag: string): string | undefined {
+    const wanted = tag.trim().replace(/_/g, '-').toLowerCase();
+    if (!wanted) return undefined;
+    const exact = LOCALES.find((l) => l.meta.code.toLowerCase() === wanted);
+    if (exact) return exact.meta.code;
+    const language = wanted.split('-')[0];
+    return LOCALES.find((l) => l.meta.code.toLowerCase().split('-')[0] === language)?.meta.code;
+}
+
 export function getLocale(code: string): Locale {
     const locale = BY_CODE.get(code);
     if (!locale) {
