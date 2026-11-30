@@ -709,6 +709,81 @@ TEST_F(GaiacppSidecar, ReasoningProgressUsesSingularWordForOneWord) {
     EXPECT_TRUE(found) << "no 1-word reasoning status was reported: " << t.describe();
 }
 
+// The Agent UI saves streamed reasoning as the reply's Thought row; a turn that asks for it gets it.
+TEST_F(GaiacppSidecar, StreamedReasoningReachesATurnThatAsksForIt) {
+    mock().enableSseStreaming(true);
+    auto piece = [](const json& delta, const json& finish) {
+        return "data: " +
+               json{{"choices", json::array({{{"index", 0}, {"delta", delta}, {"finish_reason", finish}}})}}.dump() +
+               "\n\n";
+    };
+    const std::string stream = piece({{"reasoning_content", "Three days: "}}, nullptr) +
+                               piece({{"reasoning_content", "Alfama, Belem, Sintra."}}, nullptr) +
+                               piece({{"content", "Day 1: Alfama."}}, "stop") + "data: [DONE]\n\n";
+    mock().pushSseStream(stream);
+    mock().pushSseStream(stream);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    auto reasoningOf = [](const std::vector<json>& events) {
+        std::string text;
+        for (const auto& e : events) {
+            if (e.value("type", "") == "reasoning") text += e.value("delta", "");
+        }
+        return text;
+    };
+
+    Turn asked(port_, queryBody("run-reason", "plan Lisbon", {{"session_id", "chat-reason"}, {"reasoning", true}}));
+    ASSERT_TRUE(asked.waitDone()) << asked.describe();
+    auto events = asked.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << asked.describe();
+    EXPECT_EQ(reasoningOf(events), "Three days: Alfama, Belem, Sintra.") << asked.describe();
+    EXPECT_EQ(events.back().value("answer", ""), "Day 1: Alfama.");
+
+    Turn unasked(port_, queryBody("run-quiet", "plan Lisbon", {{"session_id", "chat-quiet"}}));
+    ASSERT_TRUE(unasked.waitDone()) << unasked.describe();
+    EXPECT_EQ(reasoningOf(unasked.events()), "") << unasked.describe();
+}
+
+// The Agent UI's document pane fills from these while the model is still writing the call.
+TEST_F(GaiacppSidecar, AFileBeingWrittenStreamsAsADraftNamingItsFile) {
+    const fs::path target = work_ / "plan.md";
+    std::string head = json{{"path", target.string()}}.dump();
+    head.pop_back();
+    const auto chunk = [](const json& delta) {
+        return "data: " + json{{"choices", json::array({{{"index", 0}, {"delta", delta}}})}}.dump() + "\n\n";
+    };
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(
+        chunk({{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                            {"function", {{"name", "file_write"}, {"arguments", head}}}}})}}) +
+        chunk({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", R"(,"content":"# Plan\n\nFir)"}}}}})}}) +
+        chunk({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", R"(st stop.\n"})"}}}}})}}) +
+        "data: [DONE]\n\n");
+    mock().pushSseStream(chunk({{"content", "Saved the plan."}}) + "data: [DONE]\n\n");
+    // Gemma is a native tool caller, so its call arrives as tool_calls deltas.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}));
+
+    Turn t(port_, queryBody("run-draft", "write the plan",
+                            {{"session_id", "chat-draft"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << t.describe();
+    const int draftAt = indexOf(t.events(), "draft");
+    ASSERT_GE(draftAt, 0) << "no draft before the approval card: " << t.describe();
+    const json draft = t.events()[static_cast<size_t>(draftAt)];
+    EXPECT_EQ(draft, (json{{"type", "draft"}, {"tool", "file_write"}, {"text", "# Plan\n\nFir"},
+                           {"target", target.string()}}));
+    EXPECT_LT(draftAt, indexOf(t.events(), "tool_call")) << t.describe();
+    EXPECT_FALSE(fs::exists(target)) << "drafted while still unwritten";
+
+    auto r = decideFor("run-draft", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(r && r->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(readFile(target), "# Plan\n\nFirst stop.\n") << t.describe();
+    for (const auto& e : t.events()) {
+        if (e.value("type", "") == "tool_result") EXPECT_EQ(e["data"].value("path", ""), target.string());
+    }
+}
+
 TEST_F(GaiacppSidecar, TheHelperSettingReachesAChatsAgent) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MAX_HELPERS", std::string("0")}}));
     mock().pushResponse(answerReply("hi"));

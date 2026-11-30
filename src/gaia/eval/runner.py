@@ -3207,13 +3207,13 @@ def backend_harness(backend_url: str) -> str:
     import urllib.error
     import urllib.request
 
-    req = urllib.request.Request(
-        f"{backend_url}/api/settings", headers={"X-Gaia-UI": "1"}
-    )
     try:
+        req = urllib.request.Request(
+            f"{backend_url}/api/settings", headers=auth_headers()
+        )
         with urllib.request.urlopen(req, timeout=5) as r:
             value = json.loads(r.read().decode("utf-8")).get("flagship_agent")
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (UITokenError, urllib.error.URLError, OSError, ValueError) as e:
         logger.warning(
             "Could not read which harness %s runs (%s); the scorecard records "
             "it as %r and won't compare with any baseline.",
@@ -3767,6 +3767,18 @@ class AgentEvalRunner:
         (audit-only mode skips it — no model is driven there); see
         :mod:`gaia.eval.eval_lock`.
         """
+
+        from gaia.agents.base.model_features import tier_override
+
+        forced, from_env = tier_override()
+        if forced and not from_env:
+            # The baselines were captured with each model on its own tier.
+            print(
+                f"[WARN] Developer settings force the '{forced}' tool set on every "
+                "model, so this scorecard will not compare with the committed "
+                "baseline. Set Tools for small models back to Follow the model "
+                "(Settings > Developer) to score the shipped behaviour."
+            )
 
         if audit_only:
             from gaia.eval.audit import run_audit

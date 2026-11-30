@@ -300,6 +300,7 @@ const chatHelpText = `  GAIA Chat
               /setup /memory /models /provider /gateway
               /agents /model /gpu /image /read-aloud
               /voice /connectors /sessions /agent /mode
+              /developer
   /cost       Spend · /cost help rates · /context fill
   /update     New GAIA release? · /update now
   /           Browse commands on an empty line: ↑/↓ or
@@ -320,7 +321,6 @@ const chatHelpText = `  GAIA Chat
               past the edge (Shift+click extends),
               click opens links, double-click copies
   /copy       Pick a message · /copy all: whole chat
-  Ctrl+V      Paste — a clipboard screenshot pastes
-              as a file path · Ctrl+Y copy answer ·
-              Ctrl+B code
+  Ctrl+V      Paste — a screenshot pastes as its path
+              Ctrl+Y copy answer · Ctrl+B code
   Drag a file/folder in — pastes as its path`

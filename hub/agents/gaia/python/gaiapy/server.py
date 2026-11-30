@@ -26,7 +26,8 @@ hold the grant AND the caller declared it can answer (``can_confirm`` in
 ``query()``). A one-shot request (no ``session_id``, or
 ``can_answer_questions: false``) still ends such a run with a refusal (the
 stateless D1 stub, same as email) rather than parking a run nobody can
-answer.
+answer. A ``surface: "cli"`` one-shot (``gaia -p``) instead denies the call and
+goes on, and its ``final`` is judged as an in-process ``gaia -p`` judges it.
 
 :func:`main` also owns the binary's TRANSPORT DISPATCH: ``--serve`` runs this
 HTTP surface, anything else delegates to :mod:`gaiapy.stdio`. One
@@ -79,7 +80,13 @@ from gaia.daemon.broker_client import interactive_turn, queue_status_event
 from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.llm.surface_hints import surface_wording
 from gaia.logger import get_logger
-from gaia.print_mode import HARD_STOP_GRACE_S, NO_WEB_NOTE, restrict_tools
+from gaia.print_mode import (
+    HARD_STOP_GRACE_S,
+    NO_SKILLS_NOTE,
+    NO_WEB_NOTE,
+    restrict_tools,
+    with_unattended_refusal,
+)
 from gaia.ui.sse_translation import TERMINAL_TYPES, CanonicalTranslator
 from gaia.ui.turn_insights import turn_record
 from gaia.version import LEMONADE_MIN_VERSION
@@ -440,8 +447,8 @@ class QueryRequest(_Strict):
         default=False,
         description=(
             "Run this one-shot with no skills: none suggested, found, loaded or "
-            "learned (contract >= 2.32), as `gaia -p --no-skills`. Needs a "
-            "request with no session_id."
+            "learned, and tell the model skills are off (contract >= 2.32), as "
+            "`gaia -p --no-skills`. Needs a request with no session_id."
         ),
     )
     skip_permissions: bool = Field(
@@ -1300,6 +1307,9 @@ def _declare_who_answers(handler: Any, session: Any, request: "QueryRequest") ->
         session is not None and request.can_answer_questions is not False
     )
     handler.nobody_answers = not handler.answers_confirmations
+    if request.surface == "cli":
+        # gaia -p: a gated call is denied and the run goes on, as in-process.
+        handler.approval_surface = "cli"
 
 
 def _apply_run_permissions(handler: Any, request: "QueryRequest") -> None:
@@ -1396,6 +1406,23 @@ async def _with_run_limits(
         if isinstance(run.result, dict) and run.result.get("time_limit_reached"):
             final = {**final, "time_limit_reached": True}
     return final
+
+
+def _cli_denial_verdict(final: Dict[str, Any], handler: Any) -> Dict[str, Any]:
+    """*final* judged as ``gaia -p`` judges a run that had a gated call denied.
+
+    Recovered (a tool succeeded after the denial): the answer stands with a
+    note naming the skipped step. Otherwise it ends on the refusal, failed.
+    """
+    if final.get("type") != "final" or final.get("failed"):
+        return final
+    status = "incomplete" if final.get("time_limit_reached") else "success"
+    judged = with_unattended_refusal(
+        {"status": status, "result": final.get("answer", "")}, handler
+    )
+    if judged["status"] == status:
+        return {**final, "answer": judged["result"]}
+    return {**final, "failed": True, "answer": judged["result"]}
 
 
 def _apply_memory_mode(agent: Any, mode: Optional[str]) -> None:
@@ -2281,8 +2308,12 @@ async def query(request: QueryRequest):
             if request.turns is not None and hasattr(agent, "conversation_history")
             else None
         )
-        # The shell can still reach the web, so the model is told the rule too.
-        turn_query = request.query + NO_WEB_NOTE if request.no_web else request.query
+        # The withheld tools only imply these rules, so the model is told them, as in gaia -p.
+        turn_query = (
+            request.query
+            + (NO_WEB_NOTE if request.no_web else "")
+            + (NO_SKILLS_NOTE if request.no_skills else "")
+        )
         run.query = turn_query
         run.pushed = pushed
         run.received_turns = received_turns
@@ -2423,6 +2454,8 @@ async def query(request: QueryRequest):
         final = await _with_run_limits(
             final, run, thread, timed=request.time_limit is not None
         )
+        if handler.approval_surface == "cli" and handler.nobody_answers:
+            final = _cli_denial_verdict(final, handler)
         if run.result is None and thread.is_alive() and run.received_turns is not None:
             # Timings are sealed only when the loop returns, and only a caller
             # that sent ``turns`` is owed them: the TUI's final keeps its
