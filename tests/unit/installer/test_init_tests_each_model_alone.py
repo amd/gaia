@@ -347,6 +347,7 @@ def test_active_streaming_chats_logs_db_failure_and_keeps_fallback_entry(
 ):
     """DB read errors are logged (not swallowed) and preserve fallback session protection."""
     import logging
+
     from gaia.installer import init_command
     from gaia.ui import database, run_manager
 

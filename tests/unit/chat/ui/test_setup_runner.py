@@ -2869,8 +2869,12 @@ def test_memory_retry_blocking_on_streaming_chat_names_the_chat(monkeypatch):
     }
 
     monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
-    monkeypatch.setattr(init_command.InitCommand, "_uses_saved_server", staticmethod(lambda: False))
-    monkeypatch.setattr(run_manager.run_manager, "active_sessions", lambda: list(active_sessions))
+    monkeypatch.setattr(
+        init_command.InitCommand, "_uses_saved_server", staticmethod(lambda: False)
+    )
+    monkeypatch.setattr(
+        run_manager.run_manager, "active_sessions", lambda: list(active_sessions)
+    )
     monkeypatch.setattr(database, "ChatDatabase", lambda: fake_db)
 
     def _fake_speak(_base_url, model_id):
