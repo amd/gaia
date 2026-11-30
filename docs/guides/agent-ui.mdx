@@ -52,6 +52,7 @@ Each row links to the section that explains it.
 | [Find files](/guides/agent-ui/documents#find-anything-on-your-pc) | Ask GAIA to find files by name, type, content or date. |
 | [Folders GAIA works in](/guides/agent-ui/documents#the-folder-gaia-works-in) | Pick the folders a chat may read and write. |
 | [The session panel](/guides/agent-ui/documents#the-session-panel) | What an answer used, what the chat made and changed, and what it may touch. |
+| [The document pane](/guides/agent-ui/documents#the-document-pane) | A document GAIA writes opens beside the chat, fills in as it is written, and can be edited there. |
 | [Undo](/guides/agent-ui/documents#undo-a-turn) | Review what a turn changed and put every file back. |
 | [Chat list and search](/guides/agent-ui/documents#your-chats) | Pin, rename, search and export your chats. |
 
@@ -59,6 +60,7 @@ Each row links to the section that explains it.
 
 | Feature | What it does |
 |---|---|
+| [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) | **Local** keeps everything on this PC; **Cloud** sends chat to Fireworks AI. Each remembers its own model. |
 | [Choose a model](/guides/agent-ui/control#choose-a-model) | Models on this PC's GPU or NPU, or a cloud provider you connect. |
 | [See where answers run](/guides/agent-ui/control#where-your-chat-goes) | The app says whether a chat stays on this PC or goes to a provider. |
 | [Cloud spend](/guides/agent-ui/control#cloud-cost-and-limits) | What a chat cost, this month's total, and a limit you set. |
@@ -87,11 +89,12 @@ Each row links to the section that explains it.
 | [Browser pane](/guides/agent-ui/desktop#browser-pane) | Browse beside the chat, send parts of a page to GAIA, and watch GAIA read, act and preview its dev servers there. |
 | [Updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version) | Update when it suits you, pin a version, or go back to the last one. |
 | [Settings](/guides/agent-ui/settings) | Every Settings tab, and where each option is explained. |
+| [Ask about the app](/guides/agent-ui/chat#ask-gaia-about-the-app) | Ask GAIA how to do something in the app; it answers from this guide and shows the setting or a button that opens it. |
 | [Logs and troubleshooting](/guides/agent-ui/settings#troubleshooting) | Read every log in the app and save a report to share. |
 
 ## Local first, cloud when you choose
 
-GAIA answers on your PC by default: your messages, files and documents stay on it, and nothing needs an account. Being on your PC isn't enough to use it, though: every request needs a secret that only the desktop app, the browser you opened GAIA in, and GAIA's own tools hold. See [Security](/sdk/sdks/agent-ui#security). You can connect Fireworks AI or the AMD LLM Gateway and pick one of their models instead. The model chip then names the provider, and each message is sent to it. See [Models, control and privacy](/guides/agent-ui/control).
+GAIA answers on your PC by default: your messages, files and documents stay on it, and nothing needs an account. Being on your PC isn't enough to use it, though: every request needs a secret that only the desktop app, the browser you opened GAIA in, and GAIA's own tools hold. See [Security](/sdk/sdks/agent-ui#security). You can connect Fireworks AI or the AMD LLM Gateway and pick one of their models instead. The run-mode chip then says **Cloud**, and each message is sent to that provider. See [Models, control and privacy](/guides/agent-ui/control).
 
 ## Other ways to use GAIA
 

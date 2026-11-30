@@ -410,3 +410,19 @@ def test_start_endpoint_says_why_when_the_agent_cannot_list_skills(client, monke
     assert body["cards"] == []
     assert body["skills_error"] == "The GAIA agent could not be started"
     assert body["working_folder"]["name"]
+
+
+def test_start_screen_includes_research_card_on_gaiacpp(monkeypatch, tmp_path):
+    import gaia.config as config_mod
+    from gaia.daemon.sidecars import fetch
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ss, "_mail_connected", lambda: False)
+    config_mod.GaiaConfig.save_key("flagship_agent", fetch.NATIVE_FLAGSHIP)
+
+    result = ss.start_screen(_Db([]), [{"name": n} for n in STARTER], choosable=True)
+    assert "research-report" in _skills(result["cards"])
+
+    config_mod.GaiaConfig.save_key("flagship_agent", fetch.PYTHON_FLAGSHIP)
+    py_result = ss.start_screen(_Db([]), [{"name": n} for n in STARTER], choosable=True)
+    assert "research-report" in _skills(py_result["cards"])

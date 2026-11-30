@@ -40,6 +40,7 @@ from gaia.agents.install_hints import agent_wheel_failed_message
 from gaia.client_hangups import quiet_client_hangups
 from gaia.config import UnsafeGaiaHomeError
 from gaia.listener_guard import keep_listening_after_client_resets
+from gaia.ports import AGENT_UI_PORT
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
 
 from . import api_token
@@ -69,6 +70,7 @@ from .restart_recovery import (
 )
 from .routers import agent_programs as agent_programs_router_mod
 from .routers import agents as agents_router_mod
+from .routers import artifacts as artifacts_router_mod
 from .routers import automations as automations_router_mod
 from .routers import changes as changes_router_mod
 from .routers import chat as chat_router_mod
@@ -88,6 +90,7 @@ from .routers import messaging as messaging_router_mod
 from .routers import onboarding as onboarding_router_mod
 from .routers import providers as providers_router_mod
 from .routers import resources as resources_router_mod
+from .routers import run_modes as run_modes_router_mod
 from .routers import schedules as schedules_router_mod
 from .routers import sessions as sessions_router_mod
 from .routers import setup as setup_router_mod
@@ -111,7 +114,7 @@ from .utils import uploads_dir
 logger = logging.getLogger(__name__)
 
 # Default port for agent UI server
-DEFAULT_PORT = 4200
+DEFAULT_PORT = AGENT_UI_PORT
 
 
 class _SpaPathConvertor(PathConvertor):
@@ -843,8 +846,8 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
-            "http://localhost:4200",
-            "http://127.0.0.1:4200",
+            f"http://localhost:{DEFAULT_PORT}",
+            f"http://127.0.0.1:{DEFAULT_PORT}",
             "http://localhost:5174",
             "http://127.0.0.1:5174",
             "http://localhost:5173",
@@ -883,6 +886,9 @@ def create_app(
     # Per-session locks prevent the same session from having multiple
     # concurrent requests, which would corrupt conversation state.
     app.state.session_locks: dict = {}  # session_id -> asyncio.Lock
+    # Serialises document saves with Undo of the same chat. Separate from
+    # session_locks so an autosave need not wait for the whole reply.
+    app.state.document_locks: dict = {}  # session_id -> asyncio.Lock
     app.state.upload_locks: dict = {}  # resolved filepath -> asyncio.Lock
 
     # ── Global Exception Handler ────────────────────────────────────────
@@ -925,6 +931,7 @@ def create_app(
     app.include_router(lemonade_router_mod.router)
     app.include_router(logs_router_mod.router)
     app.include_router(providers_router_mod.router)
+    app.include_router(run_modes_router_mod.router)
     app.include_router(speech_router_mod.router)
     app.include_router(spending_router_mod.router)
     app.include_router(skills_router_mod.router)
@@ -934,6 +941,7 @@ def create_app(
     app.include_router(sessions_router_mod.router)
     app.include_router(chat_router_mod.router)
     app.include_router(changes_router_mod.router)
+    app.include_router(artifacts_router_mod.router)
     app.include_router(environment_router_mod.router)
     app.include_router(documents_router_mod.router)
     app.include_router(files_router_mod.router)

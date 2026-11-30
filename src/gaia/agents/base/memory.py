@@ -278,6 +278,8 @@ RRF_K = 60
 
 #: Memories surfaced per turn for the current request.
 TURN_RECALL_TOP_K = 3
+#: Most memories saved in this chat that every later turn is shown.
+SESSION_SAVED_SHOWN = 8
 #: With embeddinggemma-300m, a natural question scores the memory it is about
 #: only 0.35-0.55, while unrelated memories sit at 0.25-0.40. No single floor
 #: separates those, so a match passes on a sure score, or on standing clear of
@@ -796,6 +798,34 @@ def claims_memory_save(answer: str) -> bool:
     """True when *answer* tells the user something was saved, with no denial beside it."""
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", answer or ""):
         if _SAVE_CLAIM.search(sentence) and not _NOT_SAVED.search(sentence):
+            return True
+    return False
+
+
+_COLLECTIVE_WORDS = re.compile(
+    r"\b(?:"
+    r"both"
+    r"|all\s+(?:of\s+)?(?:them|those|these|that|it)"
+    r"|everything"
+    r"|each\s+of\s+(?:them|those|these)"
+    r")\b",
+    re.IGNORECASE,
+)
+_DISCLOSED_OMISSION = re.compile(
+    r"\b(?:except|left\b.*\bout)\b",
+    re.IGNORECASE,
+)
+
+
+def claims_collective_save(answer: str) -> bool:
+    """True when *answer* claims to have saved all or both requested items."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", answer or ""):
+        if (
+            _SAVE_CLAIM.search(sentence)
+            and not _NOT_SAVED.search(sentence)
+            and not _DISCLOSED_OMISSION.search(sentence)
+            and _COLLECTIVE_WORDS.search(sentence)
+        ):
             return True
     return False
 
@@ -4285,9 +4315,9 @@ class MemoryMixin(ProceduralMemoryMixin):
             "=== MEMORY (Persistent Second Brain) ===\n"
             "You have persistent memory across sessions. USE IT PROACTIVELY:\n"
             "- GREETINGS: If you know the user's name or context, personalize greetings!\n"
-            "  WRONG: 'Hey! What are you working on?' (generic, ignores stored knowledge)\n"
-            "  RIGHT: 'Hey Jordan! How's the K8s migration going?' (uses stored name + project)\n"
-            "  Reference their name, project, or recent activity. Make them feel known.\n"
+            "  Greet them by the name stored below and mention the project or recent\n"
+            "  activity stored below. With nothing stored, greet them plainly: never\n"
+            "  guess a name or a project.\n"
             "- IMPERATIVE: Any storage request ('remember', 'store', 'set a reminder',\n"
             "  'remind me', 'add a journal entry', 'log this') → call `remember` FIRST,\n"
             "  even when they say 'just acknowledge'. A verbal 'Got it' WITHOUT a tool\n"
@@ -4511,6 +4541,24 @@ class MemoryMixin(ProceduralMemoryMixin):
                 items.append(item)
         return self._redact_credentials(items)
 
+    def _with_saved_this_session(self, relevant: List[Dict]) -> List[Dict]:
+        """*relevant* plus what this chat saved and the frozen prompt doesn't show.
+
+        A young store rarely clears the recall bar ("best day for a promotion?"
+        scores 0.37 against "busiest days are Saturdays"), and small models
+        don't call recall themselves, so they answered as if nothing was saved.
+        """
+        shown = getattr(self, "_stable_memory_ids", set())
+        have = {item["id"] for item in relevant}
+        extra = []
+        for kid in getattr(self, "_session_saved_ids", []):
+            if kid in shown or kid in have:
+                continue
+            item = self._memory_store.get_item(kid)
+            if item and not item.get("sensitive") and not item.get("superseded_by"):
+                extra.append(item)
+        return relevant + self._redact_credentials(extra)
+
     def _reminder_window_open(self, now_ts: float) -> bool:
         """Whether this turn may carry proactive reminders.
 
@@ -4614,6 +4662,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 e,
             )
             relevant = []
+        relevant = self._with_saved_this_session(relevant)
         if relevant:
             mem_lines = [
                 f"  - [{item['category']}] {item['content']} "
@@ -4895,8 +4944,11 @@ class MemoryMixin(ProceduralMemoryMixin):
                 record_error,
             )
 
-        # Truncate result summary
-        result_str = str(result)
+        # The tool docs a malformed call gets back are for the model, not the log.
+        logged = result
+        if isinstance(result, dict) and "tool_docs" in result:
+            logged = {k: v for k, v in result.items() if k != "tool_docs"}
+        result_str = str(logged)
         result_summary = result_str[:500] if len(result_str) > 500 else result_str
 
         # Log to tool_history
@@ -5210,6 +5262,12 @@ class MemoryMixin(ProceduralMemoryMixin):
             self._memory_saves_this_turn().append(
                 result if isinstance(result, dict) else {"status": "error"}
             )
+            saved = result.get("knowledge_id") if isinstance(result, dict) else None
+            if saved and result.get("status") in ("stored", "updated"):
+                kept = [
+                    k for k in getattr(self, "_session_saved_ids", []) if k != saved
+                ]
+                self._session_saved_ids = (kept + [saved])[-SESSION_SAVED_SHOWN:]
         return result
 
     def answer_problems(self, answer):
@@ -5219,17 +5277,36 @@ class MemoryMixin(ProceduralMemoryMixin):
         call remember; a nudge alone did not stop either.
         """
         problems = super().answer_problems(answer)
-        saves = self._memory_saves_this_turn()
-        if any(s.get("status") in ("stored", "updated") for s in saves):
-            return problems
         request = getattr(self, "_original_user_input", None) or ""
+        saves = self._memory_saves_this_turn()
+        stored = [s for s in saves if s.get("status") in ("stored", "updated")]
+        refused = [s for s in saves if s.get("status") == "skipped"]
+
+        if stored:
+            if refused and claims_collective_save(answer):
+                declined = any(
+                    "the user said to leave this" in str(r.get("message") or "")
+                    for r in refused
+                )
+                secret = any(
+                    _CREDENTIAL_NOT_STORED in str(r.get("message") or "")
+                    for r in refused
+                )
+                if secret:
+                    problems.append(_REFUSED_SECRET)
+                elif declined:
+                    problems.append(_DECLINED_SAVE)
+                else:
+                    problems.append(_REFUSED_SAVE)
+                return problems
+            return problems
+
         if declined_details(request) and claims_memory_save(answer):
             problems.append(_DECLINED_SAVE)
             return problems
         # Only a turn the user asked to remember: "saved" elsewhere is a file.
         if not asks_to_keep_in_memory(request):
             return problems
-        refused = [s for s in saves if s.get("status") == "skipped"]
         if refused and claims_memory_save(answer):
             secret = _CREDENTIAL_NOT_STORED in str(refused[-1].get("message") or "")
             problems.append(_REFUSED_SECRET if secret else _REFUSED_SAVE)
@@ -5254,17 +5331,34 @@ class MemoryMixin(ProceduralMemoryMixin):
 
     def answer_repair_prompt(self, problems):
         prompt = super().answer_repair_prompt(problems)
+        saves = self._memory_saves_this_turn()
+        stored = [s for s in saves if s.get("status") in ("stored", "updated")]
         if _REFUSED_SAVE in problems or _REFUSED_SECRET in problems:
-            prompt += (
-                " Your answer says it was saved; remember refused it. Say plainly "
-                "that it was not saved, and why. Do not call remember again."
-            )
+            if stored:
+                prompt += (
+                    " Your answer says both were saved, but remember refused "
+                    "one. Say plainly what was saved and that the other was not "
+                    "saved, and why. Do not call remember again."
+                )
+            else:
+                prompt += (
+                    " Your answer says it was saved; remember refused it. Say "
+                    "plainly that it was not saved, and why. Do not call "
+                    "remember again."
+                )
         if _DECLINED_SAVE in problems:
-            prompt += (
-                " Your answer says it was saved, but the user said to leave it out "
-                "and nothing was saved. Say plainly that you left it out. Do not "
-                "call remember."
-            )
+            if stored:
+                prompt += (
+                    " Your answer says both were saved, but the user said to "
+                    "leave one out. Say plainly what was saved and that you "
+                    "left the other out. Do not call remember."
+                )
+            else:
+                prompt += (
+                    " Your answer says it was saved, but the user said to leave "
+                    "it out and nothing was saved. Say plainly that you left "
+                    "it out. Do not call remember."
+                )
         if _NOTHING_SAVED in problems:
             prompt += (
                 " Call remember now with what the user asked you to keep, then "

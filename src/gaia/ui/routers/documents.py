@@ -21,13 +21,13 @@ import tempfile
 import unicodedata
 import uuid
 from pathlib import Path
-from typing import List
+from typing import Dict, List
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from gaia.security import read_block
-from gaia.upload_names import reserve_copy_path
+from gaia.upload_names import reserve_copy_path, unsafe_name_char
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 
 from .._chat_helpers import (
@@ -41,8 +41,10 @@ from ..models import (
     DocumentListResponse,
     DocumentResponse,
     DocumentUploadRequest,
+    FolderFailure,
     IndexFolderRequest,
     IndexFolderResponse,
+    SkippedReason,
 )
 from ..session_environment import path_error_reason
 from ..utils import (
@@ -77,6 +79,12 @@ UPLOAD_CHUNK_SIZE = 64 * 1024  # 64 KB
 # Length of the random hex ID in a partial upload's name.
 MANAGED_ID_LEN = 12
 
+# How many skipped filenames folder indexing reports before it truncates.
+_MAX_INDEX_FOLDER_SKIPPED = 50
+
+# Desktop artifacts that still count as skipped but do not deserve a named slot.
+_UNNAMED_OS_FILES = frozenset({".ds_store", "desktop.ini", "ehthumbs.db", "thumbs.db"})
+
 
 _CREDENTIAL_FILE_DETAIL = (
     "This file holds credentials or keys, so GAIA won't add it to the library "
@@ -88,6 +96,13 @@ def _refuse_secret(path: Path) -> None:
     """403 when *path* holds credentials or keys, the files the read tools refuse."""
     if read_block(str(path))[0]:
         raise HTTPException(status_code=403, detail=_CREDENTIAL_FILE_DETAIL)
+
+
+def _is_unnamed_skip(relative: Path) -> bool:
+    """Hide dot-paths and OS artifacts from the named list, not from the count."""
+    return any(part.startswith(".") for part in relative.parts) or (
+        relative.name.lower() in _UNNAMED_OS_FILES
+    )
 
 
 def _short_id() -> str:
@@ -141,38 +156,6 @@ def _is_server_owned(filepath: str) -> bool:
         return False
 
 
-# Characters that are illegal in Windows filenames (POSIX is more permissive,
-# but sanitizing to the Windows rules gives cross-platform portability).
-_ILLEGAL_FILENAME_CHARS = '<>:"/\\|?*'
-
-# Defense in depth: the two characters that can terminate or escape a
-# PowerShell string literal. Uploaded names reach shell-adjacent converters
-# (``rag.pptx_utils.convert_pptx_to_pdf``), which pass paths out-of-band rather
-# than interpolating them — this keeps a name from becoming code even if some
-# future caller forgets that.
-_SHELL_QUOTING_CHARS = "'`"
-
-
-# Characters drawn like a slash or backslash, which would make a name read as a path.
-_SLASH_LOOKALIKES = "\u2044\u2215\u29f5\u29f8\u29f9\ufe68\uff0f\uff3c"
-
-# Zero-width joiners spell words in Persian, Indic scripts and emoji; they stay.
-_JOINERS = "\u200c\u200d"
-
-
-def _unsafe_name_char(c: str) -> bool:
-    """Whether *c* must not appear in a stored document name."""
-    return (
-        c in _ILLEGAL_FILENAME_CHARS
-        or c in _SHELL_QUOTING_CHARS
-        or c in _SLASH_LOOKALIKES
-        or (
-            unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
-            and c not in _JOINERS
-        )
-    )
-
-
 def _sanitize_stem(stem: str, max_length: int = 80) -> str:
     """Sanitize a filename stem for safe cross-platform filesystem use.
 
@@ -192,7 +175,7 @@ def _sanitize_stem(stem: str, max_length: int = 80) -> str:
     recognize the document by its human-readable name.
     """
     cleaned = "".join(
-        "_" if _unsafe_name_char(c) else c for c in unicodedata.normalize("NFC", stem)
+        "_" if unsafe_name_char(c) else c for c in unicodedata.normalize("NFC", stem)
     )
     cleaned = cleaned.strip(" .")
     cleaned = cleaned[:max_length]
@@ -910,7 +893,20 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
     # Collect all candidate files
     candidate_files: List[Path] = []
     skipped = 0
+    skipped_files: List[Dict[str, str]] = []
+    skipped_files_truncated = False
     skipped_images = 0
+
+    def record_skipped(item: Path, reason: SkippedReason) -> None:
+        nonlocal skipped_files_truncated
+        relative = item.relative_to(resolved)
+        if _is_unnamed_skip(relative):
+            return
+        skipped_files.append({"file": relative.as_posix(), "reason": reason})
+        if len(skipped_files) > _MAX_INDEX_FOLDER_SKIPPED:
+            skipped_files.pop()
+            skipped_files_truncated = True
+
     try:
         pattern_iter = resolved.rglob("*") if request.recursive else resolved.iterdir()
         for item in pattern_iter:
@@ -919,12 +915,14 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
             if item.suffix.lower() in FOLDER_INDEX_EXTENSIONS:
                 if read_block(str(item))[0]:
                     skipped += 1
+                    record_skipped(item, "credential_file")
                     continue
                 candidate_files.append(item)
             elif item.suffix.lower() in IMAGE_EXTENSIONS:
                 skipped_images += 1
             else:
                 skipped += 1
+                record_skipped(item, "unsupported_type")
     except PermissionError:
         raise HTTPException(
             status_code=403,
@@ -936,6 +934,8 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
             indexed=0,
             failed=0,
             skipped=skipped,
+            skipped_files=skipped_files,
+            skipped_files_truncated=skipped_files_truncated,
             skipped_images=skipped_images,
             documents=[],
             errors=[],
@@ -953,6 +953,7 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
     _index_document = _server_mod()._index_document
     indexed_docs: List[DocumentResponse] = []
     errors: List[str] = []
+    failures: List[FolderFailure] = []
 
     with one_embedder_load():
         for filepath in candidate_files:
@@ -982,6 +983,9 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
                 error_msg = f"{filepath.name}: {e}"
                 logger.warning("Failed to index %s: %s", filepath, e)
                 errors.append(error_msg)
+                failures.append(
+                    FolderFailure(file=filepath.name, kind=getattr(e, "kind", None))
+                )
                 # Unhashable means unreadable: no content key to file a row under.
                 if file_hash is not None:
                     try:
@@ -1006,7 +1010,10 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
         indexed=len(indexed_docs),
         failed=len(errors),
         skipped=skipped,
+        skipped_files=skipped_files,
+        skipped_files_truncated=skipped_files_truncated,
         skipped_images=skipped_images,
         documents=indexed_docs,
         errors=errors,
+        failures=failures,
     )

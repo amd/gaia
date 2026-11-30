@@ -30,12 +30,12 @@ Included demos:
 
 The agent connects to an OpenAI-compatible LLM server at `http://localhost:13305/api/v1` by default. The reference backend is [Lemonade Server](https://github.com/lemonade-sdk/lemonade), which runs models locally on AMD hardware.
 
-Install Lemonade Server v2026.44.1:
+Install Lemonade Server v2026.48.3:
 
 **Windows:**
 ```powershell
 # Download and run the MSI installer
-curl -L -o lemonade-server-minimal.msi https://github.com/lemonade-sdk/lemonade/releases/download/v2026.44.1/lemonade-server-minimal.msi
+curl -L -o lemonade-server-minimal.msi https://github.com/lemonade-sdk/lemonade/releases/download/v2026.48.3/lemonade-server-minimal.msi
 msiexec /i lemonade-server-minimal.msi
 ```
 
@@ -46,7 +46,7 @@ sudo add-apt-repository ppa:lemonade-team/stable
 sudo apt install lemonade-server
 ```
 
-Or browse all platform options on the [Lemonade v2026.44.1 release page](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.44.1).
+Or browse all platform options on the [Lemonade v2026.48.3 release page](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.48.3).
 
 How the server starts depends on the install, and there is no cross-platform
 `serve` command — Lemonade removed the `lemonade-server` CLI in 10.7. Windows
@@ -265,7 +265,7 @@ gaia/                           # repo root
     │   ├── gaiacpp/            # gaiacpp — the general-purpose GAIA agent (CLI, headless, server)
     │   └── <id>/gaia-agent.yaml  # Packaging manifest per agent (see agents/README.md)
     ├── packaging/
-    │   ├── package_agents.py   # Packages each agent's binary for the Agent Hub
+    │   ├── package_agents.py   # Packages each agent's binary with its manifest and checksum
     │   └── package_lemonade.py # Packages gaiacpp as a Lemonade release archive
     ├── examples/
     │   ├── health_agent.cpp    # Windows System Health Agent (MCP/CUA demo)
@@ -273,6 +273,7 @@ gaia/                           # repo root
     ├── tests/
     │   ├── test_agent.cpp
     │   ├── test_tool_registry.cpp
+    │   ├── test_tool_draft.cpp
     │   ├── test_json_utils.cpp
     │   ├── test_http_client.cpp
     │   ├── test_lemonade_client.cpp

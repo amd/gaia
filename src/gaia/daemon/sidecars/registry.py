@@ -29,6 +29,7 @@ from gaia.daemon.sidecars.errors import (
 from gaia.daemon.sidecars.manager import AgentSidecarManager
 from gaia.daemon.sidecars.spec import (
     AgentSidecarSpec,
+    dev_mode_applies,
     repo_root_from_agent_binary_lock_path,
     repo_root_from_agent_dev_src_dir,
     spec_for,
@@ -215,8 +216,13 @@ class SidecarRegistry:
             if manager.is_running:
                 # Attaching without an explicit mode is not a mode request —
                 # only an explicit, differing mode conflicts (compared against
-                # the mode CAPTURED at spawn, never the live env).
-                if mode is not None and mode != manager.resolved_mode:
+                # the mode CAPTURED at spawn, never the live env). gaiacpp has
+                # no dev variant, so no mode conflicts with it.
+                if (
+                    mode is not None
+                    and not getattr(manager, "mode_agnostic", False)
+                    and mode != manager.resolved_mode
+                ):
                     raise ModeConflictError(
                         f"agent '{agent_id}' is already running in "
                         f"'{manager.resolved_mode}' mode but '{mode}' was "
@@ -301,7 +307,7 @@ class SidecarRegistry:
         """
         if dev_src_dir is None or spec.dev_src_dir is None:
             return
-        if self._resolve_mode(spec, mode) != "dev":
+        if self._resolve_mode(spec, mode) != "dev" or not dev_mode_applies(agent_id):
             return
         caller_path = Path(dev_src_dir)
         if not caller_path.is_absolute():

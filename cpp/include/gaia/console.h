@@ -60,6 +60,18 @@ public:
         printInfo(message);
     }
 
+    /// The model is still reasoning and has written `words` words of it so far. Sent every
+    /// few seconds, so a long think is not silence. Default: nothing.
+    virtual void printReasoningProgress(size_t /*words*/) {}
+
+    /// One streamed piece of the model's reasoning, as it arrives. Default: nothing.
+    virtual void printReasoningDelta(const std::string& /*piece*/) {}
+
+    /// The text a tool call will save, as written so far while the model is still writing
+    /// the call. `target` is the file it is for, "" while that is not known. Default: nothing.
+    virtual void printToolDraft(const std::string& /*tool*/, const std::string& /*text*/,
+                                const std::string& /*target*/) {}
+
     // === Completion Methods ===
     virtual void printFinalAnswer(const std::string& answer,
                                   const UsageStats& usage = {}) = 0;
@@ -83,6 +95,11 @@ public:
     /// Called once after the streaming response completes.
     /// TerminalConsole prints a trailing newline.
     virtual void printStreamEnd() {}
+
+    /// Called when an end-of-turn check sends a draft answer back to be rewritten.
+    /// Wire consoles emit the canonical `answer_check` retraction instead of
+    /// leaking the internal review prompt; terminal consoles print `detail`.
+    virtual void printAnswerRetracted(const std::string& detail) { printWarning(detail); }
 };
 
 /// Terminal console with ANSI color output.

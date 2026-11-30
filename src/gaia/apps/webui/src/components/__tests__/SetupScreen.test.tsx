@@ -441,7 +441,7 @@ describe('SetupScreen: the recommendation', () => {
         const hero = within(await planScreen());
         expect(hero.getByText('Ryzen AI NPU')).toBeInTheDocument();
         expect(hero.queryByText('AMD Radeon 8060S')).not.toBeInTheDocument();
-        expect(hero.getByText("Reading images is off: the NPU model doesn't read images.")).toBeInTheDocument();
+        expect(hero.getByText("Reading images is off: this NPU model doesn't read images.")).toBeInTheDocument();
     });
 
     it('calls a saved pick the user\'s choice, not a recommendation', async () => {
@@ -947,7 +947,7 @@ describe('SetupScreen: warnings and confirmations', () => {
         fireEvent.click(screen.getByRole('radio', { name: 'Ryzen AI NPU' }));
         expect(chatRadio(/Gemma 4 E2B \(NPU\)/)).toBeChecked();
         // Reading images is off on the NPU: said plainly, with nothing to pick or download.
-        expect(screen.getByText(/runs on the NPU, which doesn't read images, so reading images is off/)).toBeInTheDocument();
+        expect(screen.getByText(/runs on the NPU and doesn't read images, so reading images is off/)).toBeInTheDocument();
         expect(screen.queryByRole('radio', { name: /Skip for now/ })).not.toBeInTheDocument();
         clickContinue();
         await waitFor(() => expect(mockedApi.chooseSetupChatModel).toHaveBeenCalledWith(FLM.id, false, false));
@@ -1696,8 +1696,8 @@ describe('SetupScreen: cloud', () => {
         const gateway = screen.getByRole('radio', { name: /AMD LLM Gateway/ });
         expect(fireworks).toBeDisabled();
         expect(gateway).toBeDisabled();
-        expect(fireworks).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models.');
-        expect(screen.getByRole('alert')).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models.');
+        expect(fireworks).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models or web search.');
+        expect(screen.getByRole('alert')).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models or web search.');
         expect(screen.getByRole('button', { name: /Test and connect/ })).toBeDisabled();
         expect(mockedApi.getCloudPrices).not.toHaveBeenCalled();
     });

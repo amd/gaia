@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/amd/gaia/tui/internal/gaiahome"
 )
 
 // The flagship has two programs behind it: the native C++ agent and the Python
@@ -51,7 +53,7 @@ func isPythonAgentBinary(path string) bool {
 func gaiaHome() string {
 	for _, name := range []string{"GAIA_HOME", "GAIA_CONFIG_DIR"} {
 		if dir := strings.TrimSpace(os.Getenv(name)); dir != "" {
-			return ExpandHome(os.ExpandEnv(dir))
+			return gaiahome.ExpandPath(dir)
 		}
 	}
 	home, err := os.UserHomeDir()
@@ -68,18 +70,6 @@ func gaiaHomeBin() string {
 		return ""
 	}
 	return filepath.Join(home, "bin")
-}
-
-// ExpandHome replaces a leading ~ with the user's home directory.
-func ExpandHome(dir string) string {
-	if dir != "~" && !strings.HasPrefix(dir, "~/") && !strings.HasPrefix(dir, `~\`) {
-		return dir
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return dir
-	}
-	return filepath.Join(home, dir[1:])
 }
 
 // FindNative locates gaiacpp, in the order the Agent UI's backend uses
@@ -258,11 +248,11 @@ func (c *Catalog) SelectFlagshipAgent(choice string) (notice string, err error) 
 		choice, NativeAgentBinary, PythonAgentChoice, PythonAgentBinary, AgentChoiceDocsURL)
 }
 
-// DaemonPythonNotice tells a user who named the Python agent (gaiapy or
-// gaia-agent) that, on their install, it is reached through the daemon rather
-// than spawned.
-const DaemonPythonNotice = "[!] The Python agent was asked for. On this install it " +
-	"runs through the GAIA background service, so that is what answers. To run one particular " +
+// DaemonPythonNotice tells a user who named Full-featured, the Python agent
+// (gaiapy or gaia-agent), that on their install it is reached through the
+// daemon rather than spawned.
+var DaemonPythonNotice = "[!] You asked for " + HarnessLabel(PythonAgentChoice) + " (the Python agent). " +
+	"On this install it runs through the GAIA background service, so that is what answers. To run one particular " +
 	PythonAgentBinary + " program instead, give its full path."
 
 // AgentChoiceDocsURL explains which agent program the terminal UI runs.

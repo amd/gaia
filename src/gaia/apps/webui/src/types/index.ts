@@ -112,10 +112,9 @@ export interface AgentInfo {
      */
     consumes_mcp_servers?: boolean;
     /**
-     * Opaque grant-ledger key. Built-ins are `builtin:<id>`, custom agents
-     * are `custom:<sha256-prefix>:<id>`, installed agents are
-     * `installed:<id>`, and native agents are `native:<id>`. Pass this to
-     * the grants endpoint.
+     * Opaque grant-ledger key. Installed agents are `installed:<id>`,
+     * native agents are `native:<id>`, and custom agents are
+     * `custom:<sha256-prefix>:<id>`. Pass this to the grants endpoint.
      */
     namespaced_agent_id?: string;
     category?: string;
@@ -201,7 +200,7 @@ export interface ConnectorRow {
     scopes: string[];
     /**
      * Per-agent MCP-tool-visibility activation snapshot (issue #1005).
-     * Keys are namespaced agent ids (``builtin:chat``,
+     * Keys are namespaced agent ids (``installed:gaia``,
      * ``custom:<hash>:<id>``, …), values are ``true`` when the agent can
      * see the server's tools and ``false`` once turned off. Absence means
      * inactive, except that a ``custom`` server reports ``installed:gaia``
@@ -498,10 +497,15 @@ export interface Message {
     stopError?: string;
     /** Client-side: this reply stands in for a turn that failed before answering. */
     failed?: boolean;
+    /** Client-side: GAIA never started this turn in time. Shown as an error, but the
+     *  run may still finish server-side, so it offers no Try again. */
+    stalled?: boolean;
     /** Client-side: the raw error, to recognize the server's saved copy of this failure. */
     failureText?: string;
     /** Client-side: the cause a failed turn named (`done.failure`), for its fix. */
     failure?: string;
+    /** Client-side: `gaiacpp` when the failed turn ran on the native agent (`done.agent_program`). */
+    agentProgram?: string;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */
@@ -591,8 +595,12 @@ export interface AgentProgram {
     unavailable_reason: string | null;
     /** Set when the reason is one the UI has its own words for; any other reason is shown as it is. */
     unavailable_code?: 'no_release' | 'unreachable' | 'unverifiable' | null;
-    /** A newer build is offered; not shown yet. */
+    /** The gaiacpp on this PC is from another GAIA release than this one; `can_download` then offers this release's. */
     update_available?: boolean;
+    /** The version of the copy on this PC; null when it couldn't be read. */
+    version?: string | null;
+    /** The version this GAIA release's copy has; null on a development build. */
+    release_version?: string | null;
 }
 
 /** `GET /api/agent-programs`: both agent programs and any running download. */
@@ -612,6 +620,29 @@ export interface Settings {
     dynamic_tools: boolean;
     /** True when GAIA_DYNAMIC_TOOLS locks the value — the toggle reflects the effective value and disables. */
     dynamic_tools_locked: boolean;
+    /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
+    developer_mode: boolean;
+    /** True when GAIA_DEVELOPER_MODE sets it. */
+    developer_mode_locked: boolean;
+    /** Why it is not running for a new chat: the chat model, the agent program, or nothing (''). */
+    developer_mode_blocked_by: '' | 'model' | 'harness';
+    /** The model a new chat starts on. */
+    developer_mode_chat_model: string | null;
+    /** The model the Developer pane offers to switch to. */
+    developer_mode_recommended_model: string;
+    /** Why a saved developer setting cannot be used, or ''. */
+    developer_settings_error: string;
+    /** A feature tier forced on every chat model; '' follows the model. Applies only in developer mode. */
+    feature_tier: '' | 'full' | 'compact';
+    /** True when GAIA_FEATURE_TIER sets it. */
+    feature_tier_locked: boolean;
+    /** Who does a developer-mode fix. */
+    developer_coder: 'gaia' | 'claude-code';
+    /** The model GAIA fixes on when it is the coder, and the ones it may use. */
+    developer_coder_model: string;
+    developer_coder_models: string[];
+    /** False when the Claude Code CLI is not on this PC's PATH. */
+    developer_coder_claude_code_installed: boolean;
     /** Background agent behaviour; a legacy stored "autonomous" is migrated to "goal_driven". */
     agent_mode: 'manual' | 'goal_driven';
     /** Shared network policy controlling cloud AI use. */
@@ -779,16 +810,37 @@ export interface BrowseResponse {
     folder_refusal?: string | null;
 }
 
+/** Why folder indexing left a file out. Keep in sync with the backend model. */
+export type SkippedFileReason = 'unsupported_type' | 'credential_file';
+
+/** One skipped file from folder indexing and the reason it was left out. */
+export interface SkippedFile {
+    file: string;
+    reason: SkippedFileReason;
+}
+
 /** Response from the /documents/index-folder endpoint. */
 export interface IndexFolderResponse {
     indexed: number;
     failed: number;
     /** Files in the folder of a type GAIA doesn't index. */
     skipped?: number;
+    /** Named skipped files. ``reason`` is ``unsupported_type`` or ``credential_file``. */
+    skipped_files?: SkippedFile[];
+    /** Whether the server stopped recording skipped filenames at its cap. */
+    skipped_files_truncated?: boolean;
     /** Images in the folder; GAIA reads an image only when it is added on its own. */
     skipped_images?: number;
     documents: Document[];
     errors: string[];
+    /** One entry per ``errors`` entry, with the error kind the UI can translate. */
+    failures?: FolderFailure[];
+}
+
+/** A file folder indexing couldn't add; ``kind`` is null when only ``errors`` explains it. */
+export interface FolderFailure {
+    file: string;
+    kind?: string | null;
 }
 
 // ── MCP Server Types ──────────────────────────────────────────────────────
@@ -1051,7 +1103,56 @@ export interface ActiveModel {
     inference_description?: string | null;
     /** `pending` while the model server is still starting; ask again. */
     /** `retry`: a failed cloud restore the backend checks again on the next read. */
-    restore?: { status: 'restored' | 'failed' | 'none' | 'pending'; message: string | null; retry?: boolean };
+    restore?: {
+        status: 'restored' | 'failed' | 'none' | 'pending';
+        message: string | null;
+        retry?: boolean;
+        /** The saved model that failed to restore; absent for a config error. */
+        model_id?: string;
+        /** A failed restore's parts, so the UI can word it in the user's language. */
+        model?: string;
+        reason?: string;
+        reason_code?: string | null;
+    };
+}
+
+/** Where GAIA runs: everything on this PC, or chat in the cloud. */
+export type RunModeId = 'local' | 'cloud';
+
+/** A capability other than chat, and what serves it in a run mode. */
+export interface RunModeCapability {
+    id: 'vision' | 'speech_to_text' | 'read_aloud' | 'images' | 'documents';
+    place: 'local';
+    /** Null when the capability is off here; `unavailable` says why. */
+    model: string | null;
+    /** The model's name as a person reads it. */
+    display_name: string | null;
+    unavailable: 'platform' | 'npu' | 'chat_model' | null;
+    /** Why Cloud leaves it on this PC; null in Local. */
+    cloud_note: 'not_offered' | 'not_tested' | null;
+    /** The settings section that changes it, when one does. */
+    settings: 'voice' | 'images' | null;
+}
+
+export interface RunMode {
+    id: RunModeId;
+    active: boolean;
+    chat: {
+        model: string;
+        display_name: string;
+        provider: ProviderId;
+        provider_name: string | null;
+        default_model: string;
+        default_display_name: string;
+        /** The chat model differs from this mode's default. */
+        customized: boolean;
+    };
+    capabilities: RunModeCapability[];
+}
+
+export interface RunModesView {
+    active: RunModeId;
+    modes: RunMode[];
 }
 
 export interface ProvidersResponse {
