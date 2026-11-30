@@ -1076,3 +1076,39 @@ def test_a_python_dev_sidecar_still_refuses_another_mode_or_checkout(
     elsewhere = tmp_path / "other" / "hub" / "agents" / "gaia" / "python"
     with pytest.raises(ModeConflictError, match="not the caller's checkout"):
         reg.ensure("gaia", mode="dev", dev_src_dir=str(elsewhere))
+
+
+def test_native_flagship_forwards_saved_feature_tier_unless_env_wins(
+    monkeypatch, tmp_path
+):
+    from gaia.config import GaiaConfig
+    from gaia.daemon.sidecars import fetch
+
+    binary = tmp_path / fetch.native_flagship_executable_name()
+    binary.write_bytes(b"not a real program")
+    monkeypatch.setattr(fetch, "chosen_flagship", lambda: fetch.NATIVE_FLAGSHIP)
+    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: binary)
+    monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+
+    m = mgr.AgentSidecarManager(
+        builtin_specs()["gaia"], cache_dir=tmp_path, log_dir=tmp_path / "logs"
+    )
+
+    # Saved feature_tier is ignored while developer_mode is off.
+    GaiaConfig.save_key("developer_mode", False)
+    GaiaConfig.save_key("feature_tier", "compact")
+    argv, _ = m.build_spawn_command(port=45678)
+    assert "--feature-tier" not in argv
+
+    # With developer_mode on, config.json feature_tier is forwarded via --feature-tier.
+    GaiaConfig.save_key("developer_mode", True)
+    argv, _ = m.build_spawn_command(port=45678)
+    assert argv[-2:] == ["--feature-tier", "compact"]
+
+    # GAIA_FEATURE_TIER in the environment keeps precedence over config.json.
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "full")
+    argv, _ = m.build_spawn_command(port=45678)
+    assert "--feature-tier" not in argv

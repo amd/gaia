@@ -1913,7 +1913,6 @@ export const enMessages = {
     'settings.developer.tierFullWarning': "Small models haven't passed GAIA's tests with these extra tools, so expect mistakes.",
     'settings.developer.tierNeedsMode': "Turn on developer mode to force a tool set. While it is off, every chat model gets its own.",
     'settings.developer.coderClaudeGone': "Claude Code is chosen but isn't installed on this PC, so a fix can't start. Install it, or choose GAIA.",
-    'settings.developer.tierNative': "Fast and light doesn't read this setting. Set GAIA_FEATURE_TIER before starting GAIA to force a tool set for it.",
     'settings.developer.tierLocked': "Controlled by GAIA_FEATURE_TIER — unset that environment variable to change this here.",
     'settings.developer.coderTitle': "Fixes are done by",
     'settings.developer.coderGaia': "GAIA",

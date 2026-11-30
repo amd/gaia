@@ -379,7 +379,20 @@ class AgentSidecarManager:
         # A binary of its own: the dev-mode source launch does not apply to it.
         self.resolved_mode = "user"
         self.mode_agnostic = True
-        return [str(binary), "--host", self.host, "--port", str(port)], {}
+        from gaia.agents.base.model_features import tier_override
+
+        argv = [str(binary), "--host", self.host, "--port", str(port)]
+        try:
+            tier, locked = tier_override()
+        except ValueError as e:
+            raise SidecarSpawnError(
+                f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
+            ) from e
+        # Forward the saved developer setting; when GAIA_FEATURE_TIER is set
+        # (locked), gaiacpp reads the env var directly so it keeps precedence.
+        if tier and not locked:
+            argv.extend(["--feature-tier", tier])
+        return argv, {}
 
     def build_spawn_command(self, *, port: int):
         if port == RESERVED_PORT:
