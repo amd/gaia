@@ -105,12 +105,33 @@ def _read_delimited_rows(content: str, delimiter: str) -> tuple:
             numeric(first) and i < len(first_rows[1]) and numeric(first_rows[1][i])
             for i, first in enumerate(first_rows[0])
         )
-        if not sniffer_says_header and repeated_numeric_column:
+        year_columns = [
+            first
+            for first in first_rows[0]
+            if first.isdecimal() and 1900 <= int(first) <= 2100
+        ]
+        text_label_column = any(
+            not numeric(first) and not numeric(second)
+            for first, second in zip(first_rows[0], first_rows[1])
+        )
+        likely_year_pivot = (
+            len(year_columns) >= 2
+            and len(year_columns) + 1 == len(first_rows[0])
+            and text_label_column
+        )
+        if (
+            not sniffer_says_header
+            and repeated_numeric_column
+            and not likely_year_pivot
+        ):
+            first_row_preview = repr(first_rows[0][:10])
+            if len(first_rows[0]) > 10 or len(first_row_preview) > 200:
+                first_row_preview = first_row_preview[:200] + "..."
             header_note = (
                 "The first row may be data rather than column names. "
                 "This analysis assumes a header, so row counts and totals "
                 "exclude that row. Inspect the file before using these numbers. "
-                f"First row: {first_rows[0]!r}."
+                f"First row: {first_row_preview}."
             )
 
     reader = csv.DictReader(lines, delimiter=delimiter)
@@ -1856,7 +1877,8 @@ class FileSearchToolsMixin:
 
             Returns:
                 Tuple of (rows: List[Dict], columns: List[str], error: str or None,
-                sheets: workbook sheet names and the one read, or None for CSV/TSV)
+                sheets: workbook sheet names and the one read, or for CSV/TSV
+                an optional header_note when the first row may be data).
             """
             ext = Path(file_path).suffix.lower()
             rows: List[Dict[str, Any]] = []
