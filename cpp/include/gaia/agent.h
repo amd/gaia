@@ -411,6 +411,11 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// Facts that change every turn (such as the clock), called once after
+    /// onTurnStart(). They go ahead of the user's message, fenced off from it,
+    /// so the system prompt stays the same from turn to turn. Empty adds nothing.
+    virtual std::string turnContext() const { return ""; }
+
     /// Called before userMessages are appended to conversation history and before
     /// onTurnStart(). Override to rewrite slash commands (such as /research) into
     /// their clean user message and per-turn prompt state.
