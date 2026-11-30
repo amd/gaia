@@ -800,6 +800,20 @@ export interface QuickLink {
     icon: string;
 }
 
+/** Machine-readable reason a browsed folder cannot be granted to a chat. */
+export type FolderRefusalCode =
+    | 'filesystem_root'
+    | 'home_directory'
+    | 'contains_protected'
+    | 'inside_protected';
+
+/** Structured reason a chat cannot be given a browsed folder. */
+export interface FolderRefusal {
+    code: FolderRefusalCode;
+    target: string;
+    protected_path?: string | null;
+}
+
 /** Response from the /files/browse endpoint. */
 export interface BrowseResponse {
     current_path: string;
@@ -808,6 +822,8 @@ export interface BrowseResponse {
     quick_links: QuickLink[];
     /** Why a chat can't be given this folder; absent when it can. */
     folder_refusal?: string | null;
+    /** Structured version of `folder_refusal` for localized rendering; absent when allowed. */
+    folder_refusal_detail?: FolderRefusal | null;
 }
 
 /** Why folder indexing left a file out. Keep in sync with the backend model. */
