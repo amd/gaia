@@ -48,8 +48,15 @@ GAIA_API bool isToolCallingModel(const std::string& modelId);
 
 /// What the table says about ``modelId``, or nothing when it is not listed.
 /// An agent with a server to ask (Agent::processQuery) settles an unlisted
-/// model from the server's own catalog instead of assuming "no".
+/// model from the server's own catalog, or a llama.cpp server's /props, instead
+/// of assuming "no".
 GAIA_API std::optional<bool> knownToolCalling(const std::string& modelId);
+
+/// What a llama.cpp server's ``/props`` says about native tool calls:
+/// ``chat_template_caps.supports_tools`` when it is a boolean, else whether
+/// ``chat_template`` uses a ``tools`` variable. Nothing when it says neither,
+/// so an agent keeps its no-tools default for a server that reports nothing.
+GAIA_API std::optional<bool> propsToolCalling(const nlohmann::json& props);
 
 /// Whether ``modelId`` runs with thinking on, sent as
 /// ``chat_template_kwargs.enable_thinking`` on every request. Mirrors

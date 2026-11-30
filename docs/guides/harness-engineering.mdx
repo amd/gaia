@@ -29,6 +29,23 @@ The engineering MCP server also refuses startup without its own explicit
 
 ## Start GAIA in developer mode
 
+Developer mode runs only on `fireworks.deepseek-v4p1-flash` or
+`fireworks.deepseek-v4-pro-0813`, with the Full-featured agent (`gaiapy`). A
+chat started on any other model leaves the engineering skill and tools out, and
+both apps say which model the chat is on. A chat that switches away from those
+models mid-way keeps the tools listed, but each one refuses until the chat is
+back on one of them.
+
+Turn it on once and it is saved for both apps:
+
+- **Agent UI:** **Settings → Developer → Developer mode**. It applies from your
+  next message.
+- **Terminal UI:** type `/developer` and press space. It applies when GAIA is
+  restarted; `gaia-cli --resume` reopens the session.
+- **Command line:** `gaia config set developer_mode true`.
+
+For one launch only, without saving anything:
+
 ```bash
 gaia-cli --developer-mode --dev
 ```
@@ -39,17 +56,55 @@ From a source checkout, build `tui/bin/gaia-cli` and run:
 ./tui/bin/gaia-cli --developer-mode --dev
 ```
 
-For the browser WebUI, opt the server process into developer mode:
-
-```bash
-GAIA_DEVELOPER_MODE=1 gaia chat --ui
-```
+`GAIA_DEVELOPER_MODE=1` does the same for any GAIA process, and
+`GAIA_DEVELOPER_MODE=0` turns a saved switch off for one launch. While it is
+set, the switch in both apps is locked.
 
 In WebUI, select the **GAIA flagship** agent; the Chat agent does not carry this capability.
 
 The flagship loads the bundled engineering skill and prepares the source cache in
 background. Ask **“Show engineering setup status”** to see completion or an error.
 Ordinary conversations remain available if source-cache initialization fails.
+
+## Have GAIA fix it itself
+
+From a source checkout, one command hands a problem to a coding agent in a
+worktree of its own:
+
+```bash
+gaia engineering fix "The schedule card says Runs: 1 while the first run is still going"
+```
+
+GAIA cuts a git worktree from the commit you are running, under `~/gaia-fixes`,
+and runs the flagship headless in it on `fireworks.deepseek-v4p1-flash`. When it
+ends, GAIA prints the branch, the folder and the files it changed, and applies
+nothing to the GAIA you are running. The coder runs with full access, as
+`gaia -p --full-access` does: your permissions, its own tool calls approved,
+and the shell free to run test suites and build tools, which it needs to check
+its fix. That is the same reach `--coder claude-code` has. It is told to stay in
+the worktree and not to commit or push, and GAIA tells you if it committed anyway. Review the worktree
+with `git diff`, then merge the branch or delete it.
+
+`--coder claude-code` runs the same problem through the Claude Code CLI
+(`claude -p`) instead, for a big feature or for work GAIA's own agent cannot
+yet do. It needs the CLI installed and signed in, and uses your Claude usage.
+The [`gaia-fixes` eval](/reference/eval#gaia-fixes-suite) is what decides which
+of the two is the default.
+
+Without `--coder`, the fix goes to the coder chosen under **Fixes are done by**
+on the Developer screen of either app (`developer_coder` in
+`~/.gaia/config.json`): GAIA unless you chose Claude Code. With GAIA as the
+coder, `developer_coder_model` is the model it fixes on; only models that
+passed the eval can be chosen.
+
+In a developer-mode chat you can ask for the same thing in words: "fix that".
+GAIA shows the problem statement it will hand over and asks you to approve it,
+starts the coder in the background, and tells you the worktree, the branch and
+the files changed when it has finished. Ask "how is the fix going?" at any
+time. This needs GAIA running from a source checkout.
+
+Watching a fix in its own session and reloading the app with the result are
+the next steps: see [Developer mode](/plans/developer-mode).
 
 ## Connect your coding app
 

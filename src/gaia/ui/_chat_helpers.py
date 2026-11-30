@@ -3647,9 +3647,10 @@ _EMPTY_MODEL_ANSWER_MSG = (
 )
 
 
-#: Card kinds that record what a tool did rather than answer the user, so a
-#: turn that shows only these and no text still ends as "no answer".
-_NON_ANSWER_RENDERS = frozenset({"diff"})
+#: Card kinds that record what a tool did, or point somewhere, rather than
+#: answer the user, so a turn that shows only these and no text still ends as
+#: "no answer".
+_NON_ANSWER_RENDERS = frozenset({"diff", "app_help"})
 
 _NO_ANSWER_AFTER_TOOLS_MSG = (
     "GAIA ran its tools but didn't write an answer. Send your message again, "
@@ -5529,7 +5530,18 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     refusal_failure = event["failure"]
 
                 # Capture agent steps for persistence
-                if event_type == "thinking":
+                if (
+                    event_type == "thinking"
+                    and captured_steps
+                    and captured_steps[-1].get("type") == "thinking"
+                    and captured_steps[-1].get("active")
+                ):
+                    # A streamed piece continues the thought it belongs to.
+                    last_step = captured_steps[-1]
+                    last_step["detail"] = (last_step.get("detail") or "") + (
+                        event.get("content") or ""
+                    )
+                elif event_type == "thinking":
                     step_id += 1
                     # Deactivate previous steps
                     for s in captured_steps:

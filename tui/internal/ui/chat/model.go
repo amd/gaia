@@ -24,6 +24,7 @@ import (
 	"github.com/amd/gaia/tui/internal/gaiainit"
 	"github.com/amd/gaia/tui/internal/ui/agents"
 	"github.com/amd/gaia/tui/internal/ui/components"
+	"github.com/amd/gaia/tui/internal/ui/developer"
 
 	"github.com/amd/gaia/tui/internal/ui/modelsetup"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
@@ -166,6 +167,8 @@ type ChatModel struct {
 	// the picked agent is the root model's job, so a SelectedMsg is left to
 	// propagate past this package rather than handled here.
 	agentsPanel *agents.Model
+	// developerPanel is the in-chat "/developer" screen (nil unless open).
+	developerPanel *developer.Model
 	// hubClient feeds agentsPanel — injected by the host rather than built
 	// here, so a test can stub which agents "/agents" sees without a real
 	// daemon. Nil only in a ChatModel nothing ever called WithHubClient on;
@@ -795,7 +798,7 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if len(next.queued) == 0 || next.streaming || next.startup.pending || next.relayedSwitching ||
 		next.setupChecking || next.setupRunning ||
-		next.providerPanel != nil || next.agentsPanel != nil {
+		next.providerPanel != nil || next.agentsPanel != nil || next.developerPanel != nil {
 		return next, cmd
 	}
 	// A mid-turn message still in flight settles within one loopback
@@ -886,6 +889,22 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.providerPanel = &panel
 			return m, cmd
 		}
+	}
+
+	if m.developerPanel != nil {
+		if _, closed := msg.(developer.ClosedMsg); closed {
+			m.developerPanel = nil
+			return m, nil
+		}
+		if size, ok := msg.(tea.WindowSizeMsg); ok {
+			m.width = size.Width
+			m.height = size.Height
+			m.resize()
+		}
+		updated, cmd := m.developerPanel.Update(msg)
+		panel := updated.(developer.Model)
+		m.developerPanel = &panel
+		return m, cmd
 	}
 
 	if m.agentsPanel != nil {
@@ -1949,6 +1968,17 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		}
 		panel := agents.New(m.hubClient, m.width, m.height)
 		m.agentsPanel = &panel
+		m.palette.open = false
+		return m, panel.Init()
+
+	case "/developer":
+		if m.agentID != setupAgentID {
+			m.messages = append(m.messages, Message{Role: RoleError, Content: "Developer settings are available for the GAIA flagship agent."})
+			m.updateViewport()
+			return m, nil
+		}
+		panel := developer.New(developer.Session{ModelID: m.modelID, Native: m.nativeAgent()}, m.width, m.height)
+		m.developerPanel = &panel
 		m.palette.open = false
 		return m, panel.Init()
 
@@ -3498,6 +3528,9 @@ func (m ChatModel) View() string {
 	}
 	if m.agentsPanel != nil {
 		return m.agentsPanel.View()
+	}
+	if m.developerPanel != nil {
+		return m.developerPanel.View()
 	}
 	if m.width == 0 {
 		return m.renderWelcome()
