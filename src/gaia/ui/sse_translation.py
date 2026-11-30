@@ -764,6 +764,10 @@ class CanonicalTranslator:
             return f"{label}?\n{blocks}"
         return f"{label} with {inline}?{newline}{blocks}"
 
+    def _on_permission_resolved(self, _event: Dict[str, Any]) -> List[Dict[str, Any]]:
+        # Internal replay-clearing signal for the Agent UI; not a canonical wire event.
+        return []
+
     # Dispatch table: every top-level source type sse_handler.py emits.
     _DISPATCH = {
         "status": _on_status,
@@ -780,6 +784,7 @@ class CanonicalTranslator:
         "agent_error": _on_agent_error,
         "policy_alert": _on_policy_alert,
         "permission_request": _on_permission_request,
+        "permission_resolved": _on_permission_resolved,
         "user_input_request": _on_user_input_request,
         "tool_confirm_denied": _on_tool_confirm_denied,
         "agent_created": _on_agent_created,
