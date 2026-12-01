@@ -351,6 +351,7 @@ TEST_F(GaiacppCli, ATestsPassClaimNoTestRunBacksIsCaveatedAndTheRunIsIncomplete)
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "incomplete") << out.dump();
     EXPECT_EQ(out["is_error"], false) << out.dump();
+    EXPECT_EQ(out["caveats_only"], true) << out.dump();
     EXPECT_EQ(out["result"], "Fixed it. All 4 tests pass.\n\nI couldn't confirm all of this:\n\n- No tests were run this turn.");
     ASSERT_EQ(mock.requestCount(), 3) << "sent back once, then caveated";
 }

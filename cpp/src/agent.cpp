@@ -2514,6 +2514,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool incomplete = false;  // stopped short, but with an answer
     bool caveated = false;      // the answer claims a result the turn never showed
     bool stoppedShort = false;  // cut off at the reply limit, or out of steps, time or in a loop
+    bool unresolvedNoted = false;  // the answer claims what isn't there, or tests that didn't pass
     bool lastToolFailed = false;
     bool loopWarned = false;
     bool emptyNudged = false;
@@ -2664,14 +2665,25 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::string notes;
         if (answerSentBack) {
             const std::optional<std::string> still = unresolvedClaims(answer);
-            if (still && !still->empty()) notes = *still;
+            if (still && !still->empty()) {
+                notes = *still;
+                unresolvedNoted = true;  // claims work that isn't there: never a caveat only
+            }
         }
         const std::optional<std::string> unconfirmed = unconfirmedClaims(answer);
         if (unconfirmed && !unconfirmed->empty()) {
             notes += (notes.empty() ? "" : "\n\n") + *unconfirmed;
             // A result the turn never showed is not a finished task.
             incomplete = true;
-            caveated = true;
+            // A caveat only when the one thing unconfirmed is that no tests ran (a task with no
+            // suite). Tests that ran and failed, a hidden exit status or a stale run is a failure.
+            const size_t bullets = static_cast<size_t>(std::count(unconfirmed->begin(), unconfirmed->end(), '\n'));
+            if (unconfirmed->find("- No tests were run this turn.") != std::string::npos && bullets <= 2) {
+                caveated = true;
+            } else {
+                caveated = false;
+                unresolvedNoted = true;
+            }
         }
         if (notes.empty()) return answer;
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});
@@ -3430,6 +3442,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // A loop the model then answered from is a finished turn, as in the Python agent.
             incomplete = true;
             stoppedShort = true;
+        } else {
+            stoppedShort = true;  // finished, but a caveat on a looped turn is not waved through
         }
     }
     if (finalAnswer.empty() && cancelRequested()) {
@@ -3542,7 +3556,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         {"status", stopped ? "cancelled" : failed ? "error" : incomplete ? "incomplete" : "success"},
         // Incomplete only for a claim the turn didn't show (the note says which): the turn itself
         // finished, so an unattended run exits 0.
-        {"caveats_only", !stopped && !failed && incomplete && caveated && !stoppedShort},
+        {"caveats_only", !stopped && !failed && incomplete && caveated && !stoppedShort && !unresolvedNoted},
         {"tool_errors", errorCount},
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()}

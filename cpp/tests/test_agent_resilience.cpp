@@ -2720,3 +2720,53 @@ TEST(AgentHeadlessChecks, AnAnswerCutOffAtItsLimitIsNotACaveatOnly) {
         EXPECT_EQ(r["caveats_only"], false) << "cut off: not a finished turn";
     }
 }
+
+namespace {
+// Answers every claim check with a fixed caveat, as gaiacpp's checks word them.
+class CaveatAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    std::string caveat;
+    std::string missing;
+
+protected:
+    std::optional<std::string> unconfirmedClaims(const std::string&) override {
+        return caveat.empty() ? std::nullopt : std::optional<std::string>("I couldn't confirm all of this:\n\n- " + caveat + ".");
+    }
+    std::optional<std::string> unresolvedClaims(const std::string&) override {
+        return missing.empty() ? std::nullopt : std::optional<std::string>(missing);
+    }
+    std::optional<std::string> reviewFinalAnswer(const std::string&) override {
+        return missing.empty() ? std::nullopt : std::optional<std::string>("Check the file is there.");
+    }
+};
+}  // namespace
+
+// Only "no tests were run" (a task with no suite) is a caveat a finished turn may carry and still
+// succeed; tests that ran and failed, a hidden exit status, a stale run, or a claimed file that
+// isn't there is a failure.
+TEST(AgentHeadlessChecks, OnlyNoTestsRunIsACaveatOnly) {
+    const auto caveatsOnly = [](const std::string& caveat, const std::string& missing) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Fixed it. All tests pass."));
+        mock.pushResponse(answerReply("Fixed it. All tests pass."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.finalCheck = false;
+        CaveatAgent agent(cfg);
+        agent.caveat = caveat;
+        agent.missing = missing;
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        EXPECT_EQ(r["status"], "incomplete") << caveat << missing << r.dump();
+        return r.value("caveats_only", false);
+    };
+    EXPECT_TRUE(caveatsOnly("No tests were run this turn", ""));
+    EXPECT_FALSE(caveatsOnly("The tests run this turn didn't pass", ""));
+    EXPECT_FALSE(caveatsOnly("`pytest` didn't pass when it last ran", ""));
+    EXPECT_FALSE(caveatsOnly("The test command hid the runner's exit status", ""));
+    EXPECT_FALSE(caveatsOnly("The tests ran before the last change, so they don't cover it", ""));
+    EXPECT_FALSE(caveatsOnly("No tests were run this turn", "report.md is not in the folder."))
+        << "a claimed file that isn't there is never a caveat only";
+}
