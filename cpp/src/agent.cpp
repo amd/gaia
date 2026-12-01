@@ -239,6 +239,18 @@ Agent::Agent(const AgentConfig& config)
         }
     }
 
+    // GAIA_REASONING_BUDGET
+    std::string envBudget = getEnvVar("GAIA_REASONING_BUDGET");
+    if (!envBudget.empty()) {
+        try {
+            int val = std::stoi(envBudget);
+            if (val >= 0) { config_.reasoningBudget = val; }
+            else { std::cerr << "[GAIA] GAIA_REASONING_BUDGET must be >= 0; ignoring value " << val << "\n"; }
+        } catch (const std::exception&) {
+            std::cerr << "[GAIA] GAIA_REASONING_BUDGET='" << envBudget << "' is not a valid integer; ignoring\n";
+        }
+    }
+
     // GAIA_MAX_TOKENS
     std::string envMaxTokens = getEnvVar("GAIA_MAX_TOKENS");
     if (!envMaxTokens.empty()) {
@@ -256,7 +268,7 @@ Agent::Agent(const AgentConfig& config)
 
     config_.apiKey = resolveApiKey(config_);
     lemonade_.setApiKey(config_.apiKey);
-    lemonade_.setAbortCheck([this] { return cancelRequested(); });
+    lemonade_.setAbortCheck([this] { return cancelRequested() || reasoningStopped_.load(); });
 
     // Create console based on config
     if (config_.silentMode) {
@@ -659,6 +671,12 @@ struct ReplyLimitReached : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// A streamed reply stopped because its reasoning passed cfg.reasoningBudget before any answer.
+struct ReasoningBudgetSpent : std::runtime_error {
+    ReasoningBudgetSpent(const std::string& what, int tokens) : std::runtime_error(what), tokens(tokens) {}
+    int tokens;  // about how many the reply had generated: they count toward usage
+};
+
 /// The model server lists no model by this name, so no load or download can start.
 struct ModelNotListed : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -905,9 +923,19 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         // A long think shows as progress rather than nothing: how much, never what.
         size_t reasonedWords = 0;
         bool inWord = false;
+        // A runaway think (the whole solution worked out in the head, never a tool call) is stopped
+        // at the budget: about four bytes a token. Not once answer text or a tool call has begun.
+        size_t reasonedBytes = 0;
+        bool acted = false;
+        const size_t budgetBytes = cfg.reasoningBudget > 0 ? static_cast<size_t>(cfg.reasoningBudget) * 4 : 0;
+        reasoningStopped_ = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
         lemonade_.setReasoningCallback([&](const std::string& piece) {
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+            reasonedBytes += piece.size();
+            if (budgetBytes > 0 && !acted && accumulated.empty() && reasonedBytes > budgetBytes) {
+                reasoningStopped_ = true;
+            }
             console_->printReasoningDelta(piece);
             for (const unsigned char ch : piece) {
                 const bool space = std::isspace(ch) != 0;
@@ -928,17 +956,21 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             [this](const std::string& tool, const ToolCallDraft& draft) {
                 console_->printToolDraft(tool, draft.text, draft.target);
             });
-        lemonade_.setToolCallCallback([this, &drafts, nativeTools](const ToolCall& call) {
+        lemonade_.setToolCallCallback([this, &drafts, nativeTools, &acted](const ToolCall& call) {
+            acted = true;
+            reasoningStopped_ = false;  // a tool call has begun: never stopped now
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             if (nativeTools) drafts.onToolCall(call);
         });
         struct ClearReasoning {
             LemonadeClient& client;
+            std::atomic<bool>& stopped;
             ~ClearReasoning() {
                 client.setReasoningCallback({});
                 client.setToolCallCallback({});
+                stopped = false;  // never left set for the next request, which it would stop at once
             }
-        } clearReasoning{lemonade_};
+        } clearReasoning{lemonade_, reasoningStopped_};
         firstPieceAt_.reset();
         requestSentAt_ = std::chrono::steady_clock::now();
         try {
@@ -946,6 +978,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 requestBody,
                 [this, &accumulated](const std::string& token) {
                     if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+                    // Answer text in the same network chunk as the reasoning that passed the budget:
+                    // the reply has begun, so it is not stopped.
+                    reasoningStopped_ = false;
                     accumulated += token;
                     console_->printStreamToken(token);
                 },
@@ -953,12 +988,25 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 timeoutSec
             );
         } catch (const std::exception& e) {
+            if (reasoningStopped_.exchange(false) && !cancelRequested() && accumulated.empty() && !acted) {
+                throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
+                                           " tokens of reasoning with no answer or tool call",
+                                           static_cast<int>(reasonedBytes / 4));
+            }
             if (accumulated.empty() || cancelRequested()) throw;
             console_->printStreamEnd();
             throw PartialStreamError(
                 std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
                 "). The request was not sent again, because the text already shown would repeat. "
                 "Check the connection to the model server, then send your message again.");
+        }
+
+        // The whole stream may arrive before the stop is seen. Past the budget with no answer and no
+        // tool call is a runaway think all the same; with either, the reply stands.
+        if (reasoningStopped_.exchange(false) && accumulated.empty() && streamedToolCalls.empty()) {
+            throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
+                                       " tokens of reasoning with no answer or tool call",
+                                       static_cast<int>(reasonedBytes / 4));
         }
 
         // Never consume tool_calls we did not ask for. Some servers volunteer
@@ -1320,7 +1368,27 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             return r;
         } catch (const std::exception& e) {
             if (cancelRequested()) throw;
-            if (dynamic_cast<const PartialStreamError*>(&e)) throw;
+            if (const auto* spent = dynamic_cast<const ReasoningBudgetSpent*>(&e)) {
+                LlmResult cut;
+                cut.finishReason = "length";
+                cut.reasoned = true;
+                cut.reasoningCapped = true;
+                cut.cutOffReport = e.what();
+                cut.usage.completionTokens = spent->tokens;
+                cut.usage.totalTokens = spent->tokens;
+                return cut;
+            }
+            // A streamed reply that thought to the reply limit: unattended, it is asked again like a
+            // non-streamed one; with someone watching, it ends the turn as before.
+            if (cfg.headless && dynamic_cast<const ReplyLimitReached*>(&e)) {
+                LlmResult cut;
+                cut.finishReason = "length";
+                cut.reasoned = true;
+                return cut;
+            }
+            // Text that streamed and then broke off is not sent again where someone saw it. Unattended,
+            // nobody did: it is a failed request like any other.
+            if (dynamic_cast<const PartialStreamError*>(&e) && !cfg.headless) throw;
             // Lemonade's cloud relay answers 500 with this text when the provider's reply has no
             // content, which is a reply cut off at the length limit while still reasoning: in
             // Terminal-Bench traces its time grew with max_tokens (9 s at 2048, 2 min at 32768,
@@ -1360,7 +1428,9 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
             const auto* http = dynamic_cast<const HttpError*>(&e);
             const int retries = http && http->status() == 0 ? std::min(cfg.llmRetries, 3) : cfg.llmRetries;
-            if (attempt >= retries || !isTransientLlmFailure(e)) throw;
+            const bool transient =
+                isTransientLlmFailure(e) || (cfg.headless && dynamic_cast<const PartialStreamError*>(&e));
+            if (attempt >= retries || !transient) throw;
             ++attempt;
             const int waitSec = std::min(30, 2 << std::min(attempt - 1, 4));
             console_->printWarning(std::string("Model call failed (") + e.what() +
@@ -2385,16 +2455,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool emptyNudged = false;
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
+    int cutOffsInARow = 0;  // replies that thought to a limit with no answer, since the last tool that worked
     auto toolSucceeded = [&](const std::string& name, const json& args) {
         emptyNudged = false;
+        cutOffsInARow = 0;
         if (loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
                 return c.first == name && c.second == args;
             })) {
             loopWarned = false;
         }
     };
-    bool emptyAtLimit = false;  // an empty reply that had used the whole reply limit
     std::string cutOffReport;   // how the server reported that cut-off, when not as "length"
+    std::string endedBy;        // budget | limit | empty: the kind of reply that ended the turn
     bool emptyReasoned = false;  // an empty reply whose text all went to reasoning
     // After a compact model's runaway reply, the next ask is short so another costs a minute,
     // not four. A reasoning model needs its full limit to think, so it keeps it.
@@ -2811,18 +2883,45 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // An empty reply is usually a cut-off reasoning block; ask once more.
         if (response.find_first_not_of(" \t\r\n") == std::string::npos) {
-            const bool atLimit = llmResult.finishReason == "length";
-            emptyAtLimit = emptyAtLimit || atLimit;
+            const bool capped = llmResult.reasoningCapped;  // stopped at the reasoning budget
+            const bool atLimit = llmResult.finishReason == "length" && !capped;
             if (atLimit && !llmResult.cutOffReport.empty()) cutOffReport = llmResult.cutOffReport;
             const std::string reported =
                 atLimit && !llmResult.cutOffReport.empty() ? " (" + llmResult.cutOffReport + ")" : "";
             emptyReasoned = emptyReasoned || llmResult.reasoned;
             shortNext = atLimit && cfg.compactFeatures();
-            if (emptyNudged) {
+            // A reply that thought to a limit (the reasoning budget, or the whole reply limit) with no
+            // answer: the same request samples a different think, so it is asked again up to three
+            // times before the turn gives up, not once. In Terminal-Bench (dna-insert) a task with
+            // every tool call working ended after two such replies, with time to spare.
+            const bool thoughtToALimit = capped || atLimit;
+            cutOffsInARow = thoughtToALimit ? cutOffsInARow + 1 : 0;
+            // Unattended, three more asks; with someone watching, one, as before.
+            const int asks = cfg.headless ? 3 : 1;
+            if (thoughtToALimit ? cutOffsInARow > asks : emptyNudged) {
+                endedBy = capped ? "budget" : atLimit ? "limit" : "empty";  // what ended the turn, for its message
                 stopReason = "empty";
                 break;
             }
             emptyNudged = true;
+            const std::string again =
+                cutOffsInARow >= 2 ? " This is " + std::to_string(cutOffsInARow) +
+                                         " times in a row: reply with a single tool call and almost no reasoning."
+                                   : "";
+            if (capped) {
+                console_->printWarning("The model's reasoning ran past its budget of " +
+                                       std::to_string(cfg.reasoningBudget) + " tokens with no answer or tool call (" +
+                                       llmResult.cutOffReport + "); asking it to act.");
+                Message retry;
+                retry.role = MessageRole::USER;
+                retry.content = "[Your reasoning ran past " + std::to_string(cfg.reasoningBudget) +
+                                " tokens without a tool call or an answer, so it was stopped and discarded.] "
+                                "Don't work out the whole solution in your head. Take the next step now with one "
+                                "tool call (look at a file, run a command, or write a first version), then go on "
+                                "from what it shows. Keep any reasoning short." + again;
+                messages.push_back(retry);
+                continue;
+            }
             console_->printWarning(atLimit ? "The model used its whole reply limit of " +
                                                  std::to_string(lastLimit) +
                                                  " tokens without answering" + reported + "; asking again."
@@ -2836,7 +2935,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                               "reasoning.] ") +
                             "Continue: call a tool or give your final answer, keeping any "
                             "reasoning short. If you were copying a file's contents, stop and refer "
-                            "to the file by its path.";
+                            "to the file by its path." + (atLimit ? again : std::string());
             messages.push_back(retry);
             continue;
         }
@@ -3068,6 +3167,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // After a reply that used the whole limit, a full-size second try costs minutes more.
                 AgentConfig closingCfg = shortNext ? shortCfg : cfg;
                 if (atReplyLimit) closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
+                // After thinks that ran on, the wrap-up is short and is not stopped part-way: it is all
+                // that is left of the turn.
+                if (endedBy == "budget" || endedBy == "limit") {
+                    closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
+                    closingCfg.reasoningBudget = 0;
+                }
                 LlmResult closingResult = callLlmResilient(messages, composeSystemPromptFor(cfg), closingCfg, false);
                 totalUsage += closingResult.usage;
                 logLlmCall(stepsTaken, closingStarted, closingResult.usage);
@@ -3100,9 +3205,17 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                           : stopReason == "error"
                               ? llmFailure()
                           : stopReason == "empty"
-                              ? (emptyAtLimit
+                              ? (endedBy == "budget"
+                                     ? "Task stopped: the model's reasoning ran past its budget of " +
+                                           std::to_string(cfg.reasoningBudget) + " tokens with no tool call or answer, " +
+                                           std::to_string(cutOffsInARow) + " times in a row. Raise "
+                                           "--reasoning-budget (0 turns it off), lower --effort, or pick a model "
+                                           "that reasons less."
+                                 : endedBy == "limit"
                                      ? "Task stopped: the model used its whole reply limit of " +
                                            std::to_string(lastLimit) + " tokens without giving an answer" +
+                                           (cutOffsInARow > 1 ? ", " + std::to_string(cutOffsInARow) + " times in a row"
+                                                              : std::string()) +
                                            (cutOffReport.empty() ? "" : " (" + cutOffReport + ")") + ". " +
                                            raiseLimit(cfg) + " or pick a model that reasons less."
                                  : emptyReasoned && !cfg.useNativeToolCalls()

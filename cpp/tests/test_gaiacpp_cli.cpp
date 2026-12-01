@@ -958,3 +958,27 @@ TEST_F(GaiacppCli, AHeadlessRunRetriesAServerErrorSixTimes) {
     EXPECT_NE((chosen.stderr_output + chosen.stdout_output).find("retry 1/1"), std::string::npos)
         << "the settings file's count wins: " << chosen.stderr_output;
 }
+
+
+// A headless run always streams, with a 16384-token reasoning budget unless told otherwise.
+TEST_F(GaiacppCli, AHeadlessRunHasAReasoningBudgetAndStreams) {
+    const auto sent = [this](const std::string& args, const std::map<std::string, std::string>& env) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", args, env);
+        EXPECT_EQ(r.exitCode, 0) << args << r.stderr_output;
+        EXPECT_EQ(json::parse(r.stdout_output)["result"], "ok") << "stdout is the JSON record alone";
+        return json::parse(mock.receivedBodies().back());
+    };
+    EXPECT_EQ(sent("", {}).value("stream", false), true);
+    EXPECT_EQ(sent(" --reasoning-budget 0", {}).value("stream", false), true)
+        << "streamed with no budget too: a proxy that drops idle connections keeps a streamed call";
+    EXPECT_EQ(sent("", {{"GAIA_REASONING_BUDGET", "0"}}).value("stream", false), true);
+    bench::MockLlmServer mock;
+    for (const char* bad : {" --reasoning-budget -1", " --reasoning-budget lots"}) {
+        const gaia::ProcessResult r = run(mock, "", bad);
+        EXPECT_EQ(r.exitCode, 2) << bad << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("--reasoning-budget"), std::string::npos) << r.stderr_output;
+    }
+    EXPECT_EQ(mock.requestCount(), 0);
+}

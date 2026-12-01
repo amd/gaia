@@ -466,6 +466,16 @@ struct AgentConfig {
                                     // even during streaming. Used by JsonEventOutputHandler
                                     // so the TUI/WebUI gets both stream tokens AND agent events.
     double temperature = 0.7;  // LLM sampling temperature (0.0 = deterministic)
+    /// Stop a streamed reply whose reasoning passes about this many tokens before any answer
+    /// text or tool call, and ask the model to act instead (0 = no budget). Only a streamed
+    /// reply can be stopped part-way. Also set by GAIA_REASONING_BUDGET.
+    int reasoningBudget = 0;
+
+    /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
+    /// again up to three times instead of once, a streamed one included, and a stream that drops
+    /// part-way is sent again like any failed request (no one saw the text that streamed).
+    bool headless = false;
+
     /// Send the model card's own sampling (knownSampling) in place of `temperature` when
     /// the model has one. gaiacpp turns it on unless the user chose a temperature.
     bool cardSampling = false;

@@ -1192,7 +1192,7 @@ TEST(AgentResilience, EmptyRepliesAtTheLengthLimitNameTheLimit) {
     bench::MockLlmServer mock;
     const std::string spent =
         R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})";
-    mock.pushResponses(spent, 3);
+    mock.pushResponses(spent, 5);
     AgentConfig cfg = cfgFor(mock);
     cfg.stepBudgetNotices = false;  // no closing call: the stop message itself is under test
     ResilienceAgent agent(cfg);
@@ -1200,7 +1200,30 @@ TEST(AgentResilience, EmptyRepliesAtTheLengthLimitNameTheLimit) {
     json r = agent.processQuery("go");
     const std::string result = r["result"].get<std::string>();
     EXPECT_NE(result.find("whole reply limit"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 2) << "someone is watching: asked again once, then stopped";
     EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("hit the length limit"), std::string::npos);
+}
+
+// A run nobody watches (gaiacpp -p): three more asks, each firmer, before the turn gives up.
+// From Terminal-Bench dna-insert: every tool call had worked, and the task ended after two cut-offs.
+TEST(AgentResilience, AHeadlessRunAsksThreeTimesAfterCutOffsBeforeGivingUp) {
+    bench::MockLlmServer mock;
+    const std::string spent =
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})";
+    mock.pushResponses(spent, 5);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.stepBudgetNotices = false;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"].get<std::string>();
+    EXPECT_NE(result.find("whole reply limit"), std::string::npos) << result;
+    EXPECT_NE(result.find("4 times in a row"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 4) << "asked again three times, then stopped";
+    EXPECT_EQ(lastUserText(mock.receivedBodies()[1]).find("times in a row"), std::string::npos);
+    EXPECT_NE(lastUserText(mock.receivedBodies()[2]).find("2 times in a row"), std::string::npos)
+        << "the second ask is firmer";
 }
 
 // What Lemonade's cloud relay returns when the provider's reply has no content.
@@ -2032,4 +2055,205 @@ TEST(AgentHistoryWindow, AMessageCapStillAppliesAndIsSaidToo) {
     }
     EXPECT_EQ(agent.history().size(), 4u);
     EXPECT_EQ(warnings.size(), 1u);
+}
+
+
+// ---- The reasoning budget --------------------------------------------------------------------
+// From Terminal-Bench: DeepSeek V4.1 Flash's first reply on a task sometimes reasoned 32768 and
+// then 131072 tokens (7 minutes) without one tool call. A streamed reply that reasons past the
+// budget before acting is stopped and the model is asked to act.
+
+namespace {
+// A streamed reply that reasons `reasoningBytes` bytes, in 500-byte pieces, then says `answer`.
+std::string reasoningThen(size_t reasoningBytes, const std::string& answer) {
+    std::string out;
+    const std::string piece(500, 'r');
+    for (size_t sent = 0; sent < reasoningBytes; sent += piece.size()) {
+        out += "data: " + delta({{"reasoning_content", piece}}).dump() + "\n\n";
+    }
+    if (!answer.empty()) out += "data: " + delta({{"content", answer}}, "stop").dump() + "\n\n";
+    return out + "data: [DONE]\n\n";
+}
+}  // namespace
+
+TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    // 400 KB of reasoning (about 100000 tokens) before an answer the budget must never let through.
+    mock.pushSseStream(reasoningThen(400 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(2000, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;  // about 4000 bytes
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Acted.") << r.dump();
+    EXPECT_EQ(r["status"], "success");
+    ASSERT_EQ(mock.requestCount(), 2);
+    const std::string nudge = lastUserText(mock.receivedBodies()[1]);
+    EXPECT_NE(nudge.find("Your reasoning ran past 1000 tokens"), std::string::npos) << nudge;
+    EXPECT_NE(nudge.find("one tool call"), std::string::npos) << nudge;
+}
+
+TEST(AgentReasoningBudget, AThinkUnderTheBudgetOrNoBudgetIsLeftAlone) {
+    for (const int budget : {0, 100000}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(reasoningThen(40 * 1024, "Answered."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.reasoningBudget = budget;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        json r = agent.processQuery("go");
+        EXPECT_EQ(r["result"], "Answered.") << budget;
+        EXPECT_EQ(mock.requestCount(), 1) << budget;
+    }
+}
+
+TEST(AgentReasoningBudget, AReplyThatHasBegunToActIsNotStopped) {
+    // Past the budget only after the tool call began: the call stands.
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    std::string stream =
+        "data: " + delta({{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                                     {"function", {{"name", "add"}, {"arguments", ""}}}}})}}).dump() +
+        "\n\n";
+    for (int i = 0; i < 40; ++i) stream += "data: " + delta({{"reasoning_content", std::string(500, 'r')}}).dump() + "\n\n";
+    stream += "data: " + delta({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", R"({"a":1})"}}}}})}},
+                               "tool_calls").dump() + "\n\n";
+    mock.pushSseStream(stream + "data: [DONE]\n\n");
+    mock.pushSseStream(reasoningThen(0, "Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Done.") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(lastUserText(mock.receivedBodies()[1]).find("reasoning ran past"), std::string::npos);
+}
+
+TEST(AgentReasoningBudget, FourStopsInARowEndTheTurnNamingTheBudget) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 6; ++i) mock.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 1000;
+    cfg.stepBudgetNotices = false;  // no closing call: the stop message itself is under test
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"];
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(result.find("reasoning ran past its budget of 1000 tokens"), std::string::npos) << result;
+    EXPECT_NE(result.find("--reasoning-budget"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 4) << "asked again three times, then stopped";
+}
+
+TEST(AgentReasoningBudget, AStopLeavesNothingBehindForTheNextRequest) {
+    // The stop flag must not outlive the stopped reply: the next request runs to its end.
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(3000, std::string(20000, 'a')));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"].get<std::string>().size(), 20000u) << "the whole second reply";
+}
+
+TEST(AgentReasoningBudget, ABudgetFromTheEnvironmentAndConfigRoundTrip) {
+    AgentConfig c;
+    c.reasoningBudget = 512;
+    EXPECT_EQ(AgentConfig::fromJson(c.toJson()).reasoningBudget, 512);
+    EXPECT_THROW(AgentConfig::fromJson(json{{"reasoningBudget", -1}}), std::invalid_argument);
+}
+
+
+TEST(AgentResilience, CutOffsSpreadOutBetweenWorkingToolsNeverEndTheTask) {
+    bench::MockLlmServer mock;
+    const std::string spent =
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})";
+    // Three cut-offs, a tool that works, three more, a tool, then the answer: eight cut-offs in all.
+    for (int round = 0; round < 2; ++round) {
+        mock.pushResponses(spent, 3);
+        mock.pushResponse(call("c" + std::to_string(round), "add", R"({"a":1})"));
+    }
+    mock.pushResponse(answer("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxSteps = 50;
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Done.") << r.dump();
+    EXPECT_EQ(r["status"], "success");
+}
+
+
+// Unattended, a streamed reply that reasoned to the reply limit is asked again, as a non-streamed
+// one is; with someone watching it ends the turn as before.
+TEST(AgentReasoningBudget, AHeadlessRunAsksAgainAfterAStreamedCutOff) {
+    for (const bool headless : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        std::string cut;
+        for (int i = 0; i < 4; ++i) cut += "data: " + delta({{"reasoning_content", std::string(500, 'r')}}).dump() + "\n\n";
+        cut += "data: " + delta(json::object(), "length").dump() + "\n\ndata: [DONE]\n\n";
+        mock.pushSseStream(cut);
+        mock.pushSseStream(reasoningThen(0, "Acted."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.headless = headless;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        json r = agent.processQuery("go");
+        if (headless) {
+            EXPECT_EQ(r["result"], "Acted.") << r.dump();
+            EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("hit the length limit"), std::string::npos);
+        } else {
+            EXPECT_EQ(r["status"], "error") << r.dump();
+            EXPECT_EQ(mock.requestCount(), 1);
+        }
+    }
+}
+
+// Unattended, a stream that broke off after some text is sent again: nobody saw the text.
+TEST(AgentReasoningBudget, AHeadlessRunRetriesAStreamThatBrokeOff) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"content", "Half an ans"}}).dump() + "\n\ndata: {not json\n\n");
+    mock.pushSseStream(reasoningThen(0, "The whole answer."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "The whole answer.") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
+// A budget stop counts toward the run's tokens: each one generated about the budget.
+TEST(AgentReasoningBudget, AStoppedReplysTokensCountTowardUsage) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_GE(r["usage"].value("completion_tokens", 0), 1000) << r.dump();
 }
