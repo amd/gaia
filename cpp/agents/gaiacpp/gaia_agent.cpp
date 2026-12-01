@@ -26,6 +26,7 @@
 #include <gaia/workspace.h>
 
 #include "bash_tools.h"
+#include "tool_search.h"
 
 namespace gaia {
 
@@ -161,6 +162,22 @@ void GaiaAgent::registerTools() {
     if (memory_) memory_->registerTools(toolRegistry());
     registerLoopControlTools();
     if (automations_) automations_->registerTools(toolRegistry());
+    toolRegistry().registerTool(searchToolsTool(
+        toolRegistry(),
+        [this] {
+            std::map<std::string, std::string> unloaded;
+            if (skills_) {
+                for (const auto& [name, skill] : skills_->skills()) {
+                    if (!skills_->isLoaded(name)) unloaded[name] = skill.description;
+                }
+            }
+            return unloaded;
+        },
+        [this] {
+            int n = 0;
+            for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
+            return n;
+        }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
