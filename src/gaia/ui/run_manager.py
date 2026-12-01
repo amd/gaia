@@ -79,6 +79,8 @@ _MERGEABLE_TYPES = ("chunk", "thinking")
 
 # Events that set state for the whole turn, so a trim must never drop them.
 _TURN_STATE_TYPES = ("followup_unavailable",)
+# Events only a live viewer needs, so a re-attaching one never replays them.
+_LIVE_ONLY_TYPES = ("speed",)
 
 
 def _mergeable_type(event: Optional[dict]) -> Optional[str]:
@@ -186,6 +188,10 @@ class Run:
         if not line.startswith("data: "):
             return True
         event = _parse(line)
+        if event is not None and event.get("type") in _LIVE_ONLY_TYPES:
+            # A meter: the next reading arrives within a second, and recording
+            # it would split the answer text streaming around it.
+            return True
         if event is not None and event.get("type") == "permission_resolved":
             confirm_id = event.get("confirm_id")
             key = str(confirm_id) if confirm_id else None

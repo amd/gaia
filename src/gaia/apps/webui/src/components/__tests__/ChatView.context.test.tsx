@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
+import { useLiveSpeedStore } from '../../stores/liveSpeedStore';
 import type { ContextUsage, Session, StreamEvent } from '../../types';
 import * as api from '../../services/api';
 
@@ -108,6 +109,23 @@ describe('context meter', () => {
             callbacks!.onAgentEvent({ type: 'context_usage', ...usage({ query: 14000, used: 20000 }) } as unknown as StreamEvent);
         });
         expect(meter().textContent).toContain('61%');
+    });
+
+    it('passes the model’s live writing speed to the strip, for this chat only', async () => {
+        mockedApi.getContextUsage.mockResolvedValue({ available: true, ...usage() });
+        useLiveSpeedStore.setState({ reading: null });
+        render(<ChatView sessionId={SESSION.id} />);
+        await act(async () => {});
+        await act(async () => {
+            fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'q' } });
+            fireEvent.click(screen.getByLabelText('Send'));
+        });
+        act(() => {
+            callbacks!.onAgentEvent({ type: 'speed', tokens: 120, ms: 3000 } as StreamEvent);
+        });
+        expect(useLiveSpeedStore.getState().reading).toMatchObject({ sessionId: SESSION.id, tokens: 120, ms: 3000 });
+        // A meter reading isn't a step of the turn.
+        expect(useChatStore.getState().agentSteps.some((s) => s.label?.includes('speed'))).toBe(false);
     });
 
     it('warns before older turns are dropped and names them', async () => {

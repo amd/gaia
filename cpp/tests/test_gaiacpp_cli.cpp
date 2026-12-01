@@ -492,7 +492,10 @@ TEST_F(GaiacppCli, EveryFailureAfterParsingEndsStdoutWithAnErrorRecord) {
     EXPECT_EQ(mock.requestCount(), 0);
 
     for (int i = 0; i < 12; ++i) mock.pushResponse(R"({"error":{"message":"model failed to load"}})", 500);
-    expectRecord(run(mock, ""), "model failure");
+    // One retry: a headless run's six (about a minute and a half) would outlast this test.
+    const fs::path oneRetry = dir_ / "one-retry.json";
+    std::ofstream(oneRetry) << json{{"llmRetries", 1}}.dump();
+    expectRecord(run(mock, "", " --config \"" + oneRetry.string() + "\""), "model failure");
 }
 
 TEST_F(GaiacppCli, ServeWithoutAKeyDoesNotStart) {
@@ -933,4 +936,25 @@ TEST_F(GaiacppCli, SkillsAndModelsHelpExitZeroWithUsage) {
         EXPECT_NE(r.stdout_output.find("gaiacpp models"), std::string::npos) << cmd << ": " << r.stdout_output;
         EXPECT_TRUE(r.stderr_output.empty()) << cmd << ": " << r.stderr_output;
     }
+}
+
+// A headless run has nobody to send it again, so a server that answers with a failure gets six
+// retries (about a minute and a half), not the interactive three.
+TEST_F(GaiacppCli, AHeadlessRunRetriesAServerErrorSixTimes) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"busy"})", 503);
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE((r.stderr_output + r.stdout_output).find("retry 1/6"), std::string::npos)
+        << r.stderr_output << r.stdout_output;
+
+    const fs::path file = dir_ / "retries.json";
+    std::ofstream(file) << json{{"llmRetries", 1}}.dump();
+    bench::MockLlmServer again;
+    again.pushResponse(R"({"error":"busy"})", 503);
+    again.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult chosen = run(again, "", " --config \"" + file.string() + "\"");
+    EXPECT_NE((chosen.stderr_output + chosen.stdout_output).find("retry 1/1"), std::string::npos)
+        << "the settings file's count wins: " << chosen.stderr_output;
 }
