@@ -1210,8 +1210,9 @@ std::string GaiaAgent::systemContext() const {
     std::error_code wslEc;
     const bool inContainer = std::filesystem::exists("/.dockerenv", wslEc) ||
                              std::filesystem::exists("/run/.containerenv", wslEc);
-    if (looksLikeWsl(line, inContainer, !gaia::getEnvVar("WSL_DISTRO_NAME").empty(),
-                     std::filesystem::is_directory("/mnt/c/Windows", wslEc))) {
+    const bool wslSigned = !gaia::getEnvVar("WSL_DISTRO_NAME").empty() || !gaia::getEnvVar("WSL_INTEROP").empty() ||
+                           std::filesystem::exists("/proc/sys/fs/binfmt_misc/WSLInterop", wslEc);
+    if (looksLikeWsl(line, inContainer, wslSigned, std::filesystem::is_directory("/mnt/c/Windows", wslEc))) {
         out << "- OS: Linux under WSL on a Windows PC. A Windows path maps to /mnt/<drive>/…: "
                "C:\\Users\\Me\\file.txt is /mnt/c/Users/Me/file.txt. Use the /mnt form with "
                "every tool, and give Windows-style paths back when the user wrote them that way.\n";
@@ -1226,8 +1227,10 @@ bool GaiaAgent::looksLikeWsl(const std::string& procVersion, bool inContainer, b
                              bool windowsDriveMounted) {
     std::string lower = procVersion;
     for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (lower.find("microsoft") == std::string::npos || inContainer) return false;
-    return wslDistroNamed || windowsDriveMounted;
+    if (lower.find("microsoft") == std::string::npos) return false;
+    // WSL's own sign wins over a container marker: a distro imported from a Docker image keeps
+    // /.dockerenv. Without it, a container is never WSL, Windows drive or not.
+    return wslDistroNamed || (!inContainer && windowsDriveMounted);
 }
 
 void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {

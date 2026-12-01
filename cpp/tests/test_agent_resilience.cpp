@@ -2495,23 +2495,25 @@ std::string answerReply(const std::string& text) {
         .dump();
 }
 
-// Records the arguments its "wait" tool was called with.
+// Records the arguments its tools were called with, under the names whose deadlines are cut.
 class TimedAgent : public ResilienceAgent {
 public:
     using ResilienceAgent::ResilienceAgent;
-    json waitArgs;
+    std::map<std::string, json> argsOf;
 
 protected:
     void registerTools() override {
         ResilienceAgent::registerTools();
-        toolRegistry().registerTool(
-            "wait", "Wait",
-            [this](const json& args) -> json {
-                waitArgs = args;
-                return json{{"status", "ok"}};
-            },
-            {{"timeout_ms", ToolParamType::INTEGER, false, "Deadline"},
-             {"timeout", ToolParamType::INTEGER, false, "Deadline in seconds"}});
+        for (const char* name : {"bash_execute", "wait_for_condition", "other_tool"}) {
+            toolRegistry().registerTool(
+                name, "Records its arguments",
+                [this, name](const json& args) -> json {
+                    argsOf[name] = args;
+                    return json{{"status", "ok"}};
+                },
+                {{"timeout_ms", ToolParamType::INTEGER, false, "Deadline in ms"},
+                 {"timeout", ToolParamType::INTEGER, false, "Deadline in seconds"}});
+        }
     }
 };
 }  // namespace
@@ -2523,7 +2525,7 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
         bench::MockLlmServer mock;
         mock.pushResponse(call("c1", "add", R"({"a":1})"));
         mock.pushResponse(answerReply("Done."));
-        mock.pushResponse(answerReply("Checked: all tests pass."));
+        mock.pushResponse(answerReply("Checked: all tests pass. The answer is 42."));
         AgentConfig cfg = cfgFor(mock);
         cfg.headless = headless;
         ResilienceAgent agent(cfg);
@@ -2531,11 +2533,13 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
         const json r = agent.processQuery("fix it");
         const auto bodies = mock.receivedBodies();
         if (headless) {
-            EXPECT_EQ(r["result"], "Checked: all tests pass.") << r.dump();
+            EXPECT_EQ(r["result"], "Checked: all tests pass. The answer is 42.") << r.dump();
             ASSERT_EQ(bodies.size(), 3u);
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
             EXPECT_NE(ask.find("existing tests"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
+                << "a reply of only \"it checks out\" would replace the answer: " << ask;
         } else {
             EXPECT_EQ(r["result"], "Done.") << "someone watching checks it themselves";
             EXPECT_EQ(bodies.size(), 2u);
@@ -2568,6 +2572,20 @@ TEST(AgentHeadlessChecks, TheCheckIsAskedOnceOnly) {
     EXPECT_EQ(mock.requestCount(), 4);
 }
 
+// Too few steps left to check and still answer: the answer stands.
+TEST(AgentHeadlessChecks, NoCheckWhenTooFewStepsAreLeft) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 5;  // the answer comes at step 2: 2 + 5 > 5
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done.");
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
 // With too little time left, the run stops for a closing answer instead of starting another step.
 TEST(AgentHeadlessChecks, ATimeLimitNearlyUpStopsForAClosingAnswer) {
     bench::MockLlmServer mock;
@@ -2586,27 +2604,33 @@ TEST(AgentHeadlessChecks, ATimeLimitNearlyUpStopsForAClosingAnswer) {
     EXPECT_TRUE(closing.count("tools") == 0 || closing.value("tool_choice", "") == "none") << "no tools to call";
 }
 
-// A tool's own deadline is cut to the time left; with no limit it is untouched.
+// A tool's own deadline is cut to the time left less the closing answer's room (35 s for a 100 s
+// limit); a default counts as given; other tools, whose units aren't known, and runs with no limit
+// are untouched.
 TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
     for (const int limit : {100, 0}) {
         bench::MockLlmServer mock;
-        mock.pushResponse(call("c1", "wait", R"({"timeout_ms":600000,"timeout":600})"));
+        mock.pushResponse(call("c1", "bash_execute", R"({"command":"x","timeout_ms":600000})"));
+        mock.pushResponse(call("c2", "wait_for_condition", R"({"command":"x"})"));
+        mock.pushResponse(call("c3", "other_tool", R"({"timeout":600})"));
         mock.pushResponse(answerReply("Waited."));
-        mock.pushResponse(answerReply("Checked."));
         AgentConfig cfg = cfgFor(mock);
         cfg.timeLimitSec = limit;
         TimedAgent agent(cfg);
         agent.initForTest();
         agent.processQuery("wait for it");
-        ASSERT_TRUE(agent.waitArgs.is_object()) << limit;
+        ASSERT_EQ(agent.argsOf.size(), 3u) << limit;
         if (limit) {
-            EXPECT_LE(agent.waitArgs["timeout_ms"].get<long long>(), 85000) << "100 s, less 15 s, less time used";
-            EXPECT_GE(agent.waitArgs["timeout_ms"].get<long long>(), 80000);
-            EXPECT_LE(agent.waitArgs["timeout"].get<long long>(), 85);
+            const long long ms = agent.argsOf["bash_execute"]["timeout_ms"].get<long long>();
+            EXPECT_LE(ms, 65000) << "100 s less 35 s, less the time used";
+            EXPECT_GE(ms, 55000);
+            ASSERT_TRUE(agent.argsOf["wait_for_condition"].contains("timeout")) << "its 120 s default, cut";
+            EXPECT_LE(agent.argsOf["wait_for_condition"]["timeout"].get<long long>(), 65);
         } else {
-            EXPECT_EQ(agent.waitArgs["timeout_ms"], 600000);
-            EXPECT_EQ(agent.waitArgs["timeout"], 600);
+            EXPECT_EQ(agent.argsOf["bash_execute"]["timeout_ms"], 600000);
+            EXPECT_FALSE(agent.argsOf["wait_for_condition"].contains("timeout"));
         }
+        EXPECT_EQ(agent.argsOf["other_tool"]["timeout"], 600) << "units unknown: untouched";
     }
 }
 

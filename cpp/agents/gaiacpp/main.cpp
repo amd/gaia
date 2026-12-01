@@ -995,6 +995,8 @@ int runPrint(const Cli& cli) {
                       {"peak_context_tokens", usage.value("peak_context_tokens", 0)}};
     if (result.contains("usage")) out["usage"] = usage;
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
+    // Why a run ended short of an answer (time, step_limit, loop, empty, error), when it did.
+    if (result.contains("stop_reason")) out["stop_reason"] = result["stop_reason"];
     if (turnLog.is_open()) {
         gaia::json line = out;
         line["schema"] = "gaiacpp.turn/1";

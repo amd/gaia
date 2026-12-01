@@ -1621,26 +1621,36 @@ std::string clippedArgs(const json& args) {
 } // namespace
 
 namespace {
-// A tool's own deadline cut to the time left, 15 s short of it so the model can still answer:
-// timeout_ms (bash_execute) and timeout in seconds (wait_for_condition). Others are untouched.
-json withinTimeLimit(const json& args, std::optional<std::chrono::steady_clock::time_point> deadline) {
+// A tool's own deadline cut to the time left, less the room kept for the closing answer. Only the
+// tools whose units are known: bash_execute's timeout_ms (default 30 s) and wait_for_condition's
+// timeout in seconds (default 120 s). A default counts as given, so a tool left at its default
+// can't run past the limit either. Any other tool's arguments are untouched.
+json withinTimeLimit(const std::string& tool, const json& args,
+                     std::optional<std::chrono::steady_clock::time_point> deadline, double reserveSec) {
     if (!deadline || !args.is_object()) return args;
+    const bool shell = tool == "bash_execute";
+    const bool wait = tool == "wait_for_condition";
+    if (!shell && !wait) return args;
     const double left =
-        std::chrono::duration<double>(*deadline - std::chrono::steady_clock::now()).count() - 15.0;
+        std::chrono::duration<double>(*deadline - std::chrono::steady_clock::now()).count() - reserveSec;
     const double leftSec = (std::max)(1.0, left);
     json out = args;
-    if (out.contains("timeout_ms") && out["timeout_ms"].is_number() && out["timeout_ms"].get<double>() > leftSec * 1000) {
-        out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
-    }
-    if (out.contains("timeout") && out["timeout"].is_number() && out["timeout"].get<double>() > leftSec) {
-        out["timeout"] = static_cast<long long>(leftSec);
+    if (shell) {
+        const json& given = out.contains("timeout_ms") ? out["timeout_ms"] : json(30000);
+        if (given.is_number() && given.get<double>() > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
+    } else {
+        const json& given = out.contains("timeout") ? out["timeout"] : json(120);
+        if (given.is_number() && given.get<double>() > leftSec) out["timeout"] = static_cast<long long>(leftSec);
     }
     return out;
 }
 }  // namespace
 
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs) {
-    const json toolArgs = withinTimeLimit(rawToolArgs, turnDeadline_);
+    const int limitSec = turnDeadline_ ? config().timeLimitSec : 0;
+    const std::string named = tools_.resolveName(toolName);
+    const json toolArgs = withinTimeLimit(named.empty() ? toolName : named, rawToolArgs, turnDeadline_,
+                                          (std::max)(30.0, 0.08 * limitSec) + 5.0);
     const auto started = std::chrono::steady_clock::now();
     const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     toolApprovalWait_ = 0.0;
@@ -2613,16 +2623,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // the task: in DeepSWE all five failures ended "success" with tests still failing, and in
     // Terminal-Bench dna-insert the primers broke limits the task stated.
     bool checkAsked = false;
+    std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
     auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
         if (std::optional<Message> m = reviewCore(answer)) return m;
-        if (!cfg.headless || !cfg.finalCheck || checkAsked || toolsWorked == 0 || stepsTaken >= stepsLimit) {
+        // Room to check and still answer: a few steps, and a quarter of the time (at least a minute).
+        // With less, the answer stands rather than risk a check that runs into the step or time limit.
+        if (!cfg.headless || !cfg.finalCheck || checkAsked || toolsWorked == 0 || cancelRequested() ||
+            stepsTaken + 5 > stepsLimit) {
             return std::nullopt;
         }
         if (turnDeadline_ && std::chrono::steady_clock::now() >
                                  *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
-            return std::nullopt;  // too little time left to check: the answer stands
+            return std::nullopt;
         }
         checkAsked = true;
+        answerBeforeCheck = answer;
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "check before finishing"}});
         console_->printAnswerRetracted("Answer sent back once to be checked against the task");
         Message m;
@@ -2633,7 +2648,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
             "program, any checker or test the task names, and the project's existing tests (not only tests "
             "you wrote), and compare every stated limit against the actual output. 3) Fix whatever fails or "
-            "is missing. Then give your final answer; if everything already checks out, say so briefly.";
+            "is missing. Then give your whole final answer again, with the result itself in it, not only "
+            "that it checks out.";
         return m;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
@@ -3370,6 +3386,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             } catch (const std::exception& e) {
                 console_->printError(std::string("Closing answer failed: ") + e.what());
             }
+        }
+        if (finalAnswer.empty() && !answerBeforeCheck.empty()) {
+            finalAnswer = answerBeforeCheck;  // the check ran out of room; the answer it checked stands
         }
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"

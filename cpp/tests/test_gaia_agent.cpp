@@ -3825,7 +3825,8 @@ TEST(GaiaAgentTest, OnlyARealWslInstallIsCalledWsl) {
     EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, false, true, false)) << "a distro with automount off";
     EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, false, false, true));
     EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, true, false, false)) << "a Docker Desktop container";
-    EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, true, true, true)) << "a container is never WSL to the model";
+    EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, true, true, true)) << "a distro imported from a Docker image";
+    EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, true, false, true)) << "a container with a Windows folder mounted";
     EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, false, false, false)) << "no sign of WSL beyond the kernel";
     EXPECT_FALSE(GaiaAgent::looksLikeWsl("Linux version 6.8.0-45-generic (buildd@lcy02)", false, true, true));
 }
