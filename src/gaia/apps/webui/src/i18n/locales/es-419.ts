@@ -4408,7 +4408,7 @@ const messages: Messages = {
     'resources.reading': 'Leyendo…',
     'resources.error': 'No se puede leer el uso de esta PC. Intentando de nuevo…',
     'resources.settings': 'Mostrar el uso de recursos en los chats',
-    'resources.settingsHint': 'Uso de CPU, memoria, GPU, NPU y red en esta PC, actualizado cada segundo.',
+    'resources.settingsHint': 'CPU, GPU, NPU, memoria, red, energía y temperatura en esta PC, y la velocidad del modelo, actualizadas cada segundo.',
     'errorBoundary.title': 'Algo salió mal',
     'errorBoundary.body': 'Esta parte de GAIA tuvo un error. El resto de la app sigue funcionando.',
     'errorBoundary.bodyWindow': 'GAIA tuvo un error. Vuelve a cargar para continuar.',
