@@ -837,7 +837,8 @@ private:
         const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;
         const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
-        const std::string autoSummary = AutomationStore::confirmSummary(tool, args);
+        const std::string autoSummary =
+            s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                           : pathAccess ? pathAccessQuestion(args)
                                                        : !autoSummary.empty() ? autoSummary : "Use " + tool;

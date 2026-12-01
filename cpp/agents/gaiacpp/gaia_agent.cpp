@@ -670,6 +670,10 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     return std::nullopt;
 }
 
+std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const json& args) const {
+    return automations_ ? automations_->confirmSummaryNamed(tool, args) : AutomationStore::confirmSummary(tool, args);
+}
+
 namespace {
 // The user's profile folder, "" when the environment names none.
 std::string userHomeFolder() {
