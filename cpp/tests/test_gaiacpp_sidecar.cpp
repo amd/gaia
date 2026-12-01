@@ -3137,7 +3137,8 @@ TEST_F(GaiacppSidecar, OtherUploadsBesideAnAttachedFileStayPrivate) {
     std::ofstream(uploads / "orders.csv") << "region,qty\nNorth,3\n";
     std::ofstream(uploads / "theirs.txt") << "another chat 4412\n";
     std::ofstream(work_ / "peek.py") << "print(open('theirs.txt').read())\n";
-    const std::string up = fs::canonical(uploads).string();
+    // A POSIX shell reads a backslash as an escape, so the commands name paths with forward slashes.
+    const std::string up = fs::canonical(uploads).generic_string();
     const std::string orders = fs::canonical(uploads / "orders.csv").string();
 
     const std::vector<std::string> commands = {
@@ -3147,7 +3148,7 @@ TEST_F(GaiacppSidecar, OtherUploadsBesideAnAttachedFileStayPrivate) {
         "ls",
         "cat *",
         "grep -r x .",
-        "python3 " + (work_ / "peek.py").string(),
+        "python3 " + (work_ / "peek.py").generic_string(),
     };
     for (const auto& c : commands) mock().pushResponse(toolReply("bash_execute", {{"command", c}}));
     mock().pushResponse(answerReply("Done."));
@@ -3168,7 +3169,7 @@ TEST_F(GaiacppSidecar, OtherUploadsBesideAnAttachedFileStayPrivate) {
         if ((*e).value("type", "") != "needs_confirmation") break;
         const std::string id = (*e)["confirm_id"].get<std::string>();
         answered.insert(id);
-        // Windows asks before stepping beside the attached file too; allow only that, so the rest run from there.
+        // A card for stepping beside the attached file is allowed, so the rest run from there.
         const bool readsAttached = !isFolderCard(*e) && (*e)["args"].value("command", "") == commands[1];
         auto deny = decide("run-private", readsAttached ? "allow" : "deny", id);
         ASSERT_TRUE(deny);
@@ -3184,6 +3185,8 @@ TEST_F(GaiacppSidecar, OtherUploadsBesideAnAttachedFileStayPrivate) {
     }
     ASSERT_EQ(results.size(), commands.size()) << t.describe();
     EXPECT_NE(results[1].value("status", ""), "error") << "reading the attached file runs: " << results[1].dump();
+    ASSERT_NE(results[1].dump().find("North,3"), std::string::npos)
+        << "the shell never reached the uploads folder: " << results[1].dump();
     for (size_t i = 0; i < commands.size(); ++i) {
         if (i == 1) continue;
         const std::string status = results[i].value("status", "");
