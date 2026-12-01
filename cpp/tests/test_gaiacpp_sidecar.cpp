@@ -1892,7 +1892,7 @@ TEST_F(GaiacppSidecar, ReadingAnAttachedFileThroughTheShellAsksNothingButItsNeig
     const fs::path uploads = scratch.dir / "uploads";
     fs::create_directories(uploads);
     std::ofstream(uploads / "report.txt") << "revenue 4471\n";
-    std::ofstream(uploads / "theirs.txt") << "another chat 9932\n";
+    std::ofstream(uploads / "theirs.txt") << "another chat NEIGHBOUR-SECRET-7Q\n";
     const fs::path report = uploads / "report.txt";
     const std::string write = "echo more >> " + report.string();
     mock().pushResponse(toolReply("bash_execute", {{"command", write}}));
@@ -1930,7 +1930,7 @@ TEST_F(GaiacppSidecar, ReadingAnAttachedFileThroughTheShellAsksNothingButItsNeig
     EXPECT_NE(all.find("1:revenue 4471"), std::string::npos) << t.describe();
     EXPECT_NE(all.find("1 report.txt"), std::string::npos) << "wc ran without a card: " << t.describe();
     EXPECT_TRUE(fs::exists(uploads / "theirs.txt")) << "the denied rm ran";
-    EXPECT_EQ(all.find("9932"), std::string::npos) << "a neighbour was read: " << t.describe();
+    EXPECT_EQ(all.find("NEIGHBOUR-SECRET-7Q"), std::string::npos) << "a neighbour was read: " << t.describe();
     EXPECT_EQ(readFile(report), "revenue 4471\n") << "the denied write ran";
 }
 
