@@ -2591,6 +2591,23 @@ test('usage panel at phone width', async ({ page }) => {
     await page.screenshot({ path: 'visual/test-results/usage-en-phone.png', fullPage: true });
 });
 
+test('usage panel in a small window keeps chart labels readable and amounts inside their cards', async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await open(page, `#${ANSWER_SESSION}`, 'en');
+    await page.locator('.sb').getByRole('button', { name: /^Usage$/ }).click();
+    const panel = page.locator('.usage-page');
+    await expect(panel.locator('.usage-kpi')).toHaveCount(4);
+    // The chart is a scaled drawing: judge the size its labels end up on screen.
+    const shownPx = await panel.locator('.usage-chart.is-wide').evaluate((svg) => {
+        const scale = svg.getBoundingClientRect().width / 720;
+        return parseFloat(getComputedStyle(svg.querySelector('text')!).fontSize) * scale;
+    });
+    expect(shownPx).toBeGreaterThanOrEqual(7.5);
+    const cut = await panel.locator('.usage-kpi-value').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.parentElement!.clientWidth - 28).map((e) => e.textContent));
+    expect(cut).toEqual([]);
+    await page.screenshot({ path: 'visual/test-results/usage-en-800x600.png' });
+});
+
 test('resource usage strip at phone width', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);
