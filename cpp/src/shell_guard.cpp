@@ -2014,14 +2014,44 @@ private:
         for (size_t j = i + 1; j < fields.size(); ++j) {
             const std::string t = fields[j].unknown ? "" : fields[j].text();
             if (sub == "archive" && t.rfind("--remote", 0) == 0) online = true;
-            // A repository in a folder on this PC is not another computer: a path, not a host or a saved name.
-            const bool written = t.rfind("/", 0) == 0 || t.rfind("./", 0) == 0 || t.rfind("../", 0) == 0 ||
-                                 t.rfind("~/", 0) == 0 || t == "." || t == "..";
-            if (online && (sub == "clone" || sub == "fetch" || sub == "pull" || sub == "ls-remote") &&
-                !isOption(fields[j]) && written && t.find("://") == std::string::npos) {
-                online = false;
+        }
+        // A repository in a folder on this PC is not another computer: a path, not a host or a saved
+        // name. Only the repository word counts: the first word that isn't an option, after options
+        // known to take no value (in `git pull -s . origin`, the . is -s's value and origin the
+        // repository). Pushes and every other command stay online: where they land depends on settings
+        // and hooks the command line doesn't show.
+        if (online && (sub == "clone" || sub == "fetch" || sub == "pull" || sub == "ls-remote")) {
+            static const Names noValue = {"-q", "--quiet", "-v", "--verbose", "--bare", "--mirror", "--ff-only", "--ff",
+                                          "--no-ff", "--rebase", "--no-rebase", "--tags", "--no-tags", "-t", "-p",
+                                          "--prune", "-f", "--force", "--heads", "--refs", "-h", "--no-checkout",
+                                          "-n", "--single-branch", "--no-single-branch", "--progress", "--no-progress",
+                                          "--no-recurse-submodules", "--no-edit", "--stat", "--no-stat", "--shared",
+                                          "-s", "-l", "--local", "--no-local", "--no-hardlinks", "--update-head-ok"};
+            for (size_t j = i + 1; j < fields.size(); ++j) {
+                if (fields[j].unknown) break;
+                const std::string t = fields[j].text();
+                if (isOption(fields[j])) {
+                    // A clone's branch, depth and remote name take a value that names no host.
+                    static const Names cloneValue = {"-b", "--branch", "--depth", "-o", "--origin"};
+                    if (sub == "clone" && cloneValue.count(t) && j + 1 < fields.size() && !fields[j + 1].unknown) {
+                        ++j;
+                        continue;
+                    }
+                    if (sub == "clone" && (t.rfind("--branch=", 0) == 0 || t.rfind("--depth=", 0) == 0 ||
+                                           t.rfind("--origin=", 0) == 0)) {
+                        continue;
+                    }
+                    // -s is --shared for clone and --strategy (with a value) for pull.
+                    const bool flag = noValue.count(t) > 0 && !(t == "-s" && sub != "clone") &&
+                                      !(t == "-l" && sub != "clone") && !(t == "-t" && sub == "clone");
+                    if (flag) continue;
+                    break;  // an option this rule doesn't know may take the next word as its value
+                }
+                const bool written = t.rfind("/", 0) == 0 || t.rfind("./", 0) == 0 || t.rfind("../", 0) == 0 ||
+                                     t.rfind("~/", 0) == 0 || t == "." || t == "..";
+                if (written && t.find("://") == std::string::npos && t.find("::") == std::string::npos) online = false;
+                break;
             }
-            if (t.rfind("file://", 0) == 0) online = false;
         }
         if (online) network("git " + sub + (sub == "remote" || sub == "submodule" || sub == "lfs" ? " " + named(second) : ""));
         // Only plumbing that runs nothing the repository's own settings name; the rest asks first.
