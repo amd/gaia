@@ -6883,6 +6883,85 @@ for (const [locale, theme] of [['ar', 'light'], ['en', 'light'], ['ar', 'dark']]
     });
 }
 
+/** GAIA put this PC on Light by itself and hasn't said so; Keep marks it seen, Use everything answers *put*. */
+async function withHarnessNotice(page: Page, put: { status: number; json: unknown } = { status: 200, json: harness('full') }): Promise<void> {
+    await withHarness(page, { ...AUTO_LIGHT_16GB, notice: true }, put);
+    await page.route('**/api/harness/notice', (route) => route.fulfill({ json: { ...AUTO_LIGHT_16GB, notice: false } }));
+}
+
+/** Text in `selector` holding a digit outside a `<bdi>`, where an Arabic line would reorder its units. */
+const looseNumbers = (page: Page, selector: string): Promise<string[]> => page.locator(selector).evaluate((root) => {
+    const loose: string[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const text = n.textContent ?? '';
+        if (/\d/.test(text) && !n.parentElement?.closest('bdi, .i18n-gloss')) loose.push(text.trim().slice(0, 60));
+    }
+    return loose;
+});
+
+for (const locale of ['ar', 'en']) {
+    for (const width of [0, 390]) {
+        const at = width ? '-phone' : '';
+        test(`the Features mode notice says what GAIA picked and what is off (${locale}${width ? ', phone width' : ''})`, async ({ page }) => {
+            if (width) await page.setViewportSize({ width, height: 844 });
+            await open(page, '', locale, (p) => withHarnessNotice(p));
+            const notice = page.locator('.harness-notice');
+            await expect(notice).toBeVisible();
+            await expect(notice.getByRole('button')).toHaveCount(3);
+            await expect(notice.locator('.harness-notice-off')).toBeVisible();
+            if (locale === 'en') {
+                await expect(notice).toContainText('GAIA is running in Light on this PC to save memory.');
+                await expect(notice.locator('.harness-notice-off')).toHaveText('Turned off: Memory, Document search, Image reading, Skills, Pictures and sound.');
+            }
+            await shot(page, `harness-notice-${locale}${at}`);
+            if (width) {
+                const m = await notice.evaluate((el) => {
+                    const box = el.getBoundingClientRect();
+                    const words = el.querySelector(':scope > span')!.getBoundingClientRect();
+                    const buttons = [...el.querySelectorAll(':scope > button')].map((b) => b.getBoundingClientRect());
+                    return { height: box.height, wordsShare: words.width / box.width, below: buttons.every((b) => b.top >= words.bottom - 1) };
+                });
+                expect(m.height, 'the notice hides the chat').toBeLessThan(260);
+                expect(m.wordsShare, 'the words get most of the row').toBeGreaterThan(0.6);
+                expect(m.below, 'the buttons sit under the words').toBe(true);
+                // The closed drawer waits off screen by design; this test is about the notice.
+                await page.addStyleTag({ content: '.sb:not(.is-open) { display: none; }' });
+            }
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.harness-notice')).toEqual([]);
+            expect(await looseNumbers(page, '.harness-notice')).toEqual([]);
+        });
+
+        test(`the Features mode notice refused while a chat answers stays open in the UI words (${locale}${width ? ', phone width' : ''})`, async ({ page }) => {
+            if (width) await page.setViewportSize({ width, height: 844 });
+            await open(page, '', locale, (p) => withHarnessNotice(p, {
+                status: 409, json: { detail: { status: 'features_chat_busy', message: 'Server sentence that must not show.' } },
+            }));
+            const notice = page.locator('.harness-notice');
+            await notice.getByRole('button').first().click();
+            const alert = notice.locator('[role="alert"]');
+            await expect(alert).toBeVisible();
+            await expect(alert).not.toContainText('Server sentence');
+            await shot(page, `harness-notice-${locale}-refused${at}`);
+            if (width) await page.addStyleTag({ content: '.sb:not(.is-open) { display: none; }' });
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.harness-notice')).toEqual([]);
+        });
+    }
+
+    test(`Keep marks the Features mode notice seen, and Settings opens Features (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => withHarnessNotice(p));
+        const notice = page.locator('.harness-notice');
+        await notice.locator('.harness-notice-settings').click();
+        await expect(page.locator('.features-mode').first()).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(notice).toBeVisible();
+        await notice.getByRole('button').nth(1).click();
+        await expect(notice).toHaveCount(0);
+    });
+}
+
 /** No GAIA agent until the notice installs it; until then a new chat is refused as the backend refuses it. */
 async function withAgentToInstall(page: Page): Promise<void> {
     let installed = false;

@@ -404,6 +404,8 @@ class GaiaConfig:
     reduced_motion: bool = False
     harness_mode: Optional[str] = None
     harness_parts: Dict[str, bool] = field(default_factory=dict)
+    #: The user has been told once that GAIA picked a mode below Full.
+    features_notice_seen: bool = False
 
     #: Field values as last read from or written to the file (not a field).
     _loaded: ClassVar[Optional[dict]] = None

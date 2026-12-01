@@ -158,6 +158,8 @@ type FlagshipModel struct {
 	programSwitch *programSwitch
 	// featuresRelaunch is set while a /features change waits at the gate.
 	featuresRelaunch *featuresRelaunch
+	// featuresNoticeShown keeps the one-time features notice to once per run.
+	featuresNoticeShown bool
 	// programs, savedProgram and saveProgram stand in for the machine in tests.
 	programs     func(program string) (*catalog.Catalog, string, error)
 	savedProgram func() (preflight.FlagshipAgent, error)
@@ -824,6 +826,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	if plan.notice != "" {
 		chatModel = chatModel.WithNotice(plan.notice)
 	}
+	chatModel = m.noteAutomaticFeatures(agent, chatModel)
 	if m.updateCheck {
 		// Once per launch; an /agents switch must not check again.
 		chatModel = chatModel.WithUpdateCheck()

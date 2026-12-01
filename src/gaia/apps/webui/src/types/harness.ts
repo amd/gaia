@@ -10,8 +10,8 @@ export type HarnessPartId = 'memory' | 'document_search' | 'image_reading' | 'we
 
 export type HarnessParts = Record<HarnessPartId, boolean>;
 
-/** Why Automatic picked its mode: the PC's RAM, a chat model only small PCs get, or RAM GAIA couldn't read. */
-export type HarnessAutoReason = 'ram' | 'model' | 'unknown_ram';
+/** Why Automatic picked its mode: the PC's RAM, a chat model only small PCs get, RAM GAIA couldn't read, or a cloud chat model. */
+export type HarnessAutoReason = 'ram' | 'model' | 'unknown_ram' | 'cloud';
 
 /** GET/PUT /api/harness. */
 export interface HarnessView {
@@ -22,7 +22,7 @@ export interface HarnessView {
     auto_reason: HarnessAutoReason | null;
     /** What Automatic picks on this PC. */
     recommended: HarnessModeId;
-    /** Why: this PC's memory, its chat model, or memory that couldn't be read. */
+    /** Why: this PC's memory, its chat model, memory that couldn't be read, or a cloud chat model. */
     recommended_reason: HarnessAutoReason;
     /** Installed RAM in GiB, or null when it couldn't be read. */
     ram_gb: number | null;
@@ -45,6 +45,8 @@ export interface HarnessView {
     mode_saved_mb: Record<HarnessModeId, number>;
     /** A chat is answering, so a change now would be refused. */
     busy: boolean;
+    /** GAIA chose a mode other than Full by itself and the user hasn't been told yet. */
+    notice: boolean;
     /** PUT only: models the backend couldn't unload; the change is saved anyway. */
     not_freed?: string[];
     /** PUT only: the chat model swapped for its text-only build or back. */

@@ -20,7 +20,8 @@ import (
 
 // Which parts of the GAIA agent run: a mode (light, balanced, full) plus the
 // parts the user switched away from it. No saved mode is automatic: the mode
-// follows this PC's installed RAM and its chat model (AutoHarnessMode). harness_modes.json is a copy of
+// follows this PC's installed RAM, its chat model and whether that model runs
+// in the cloud (AutoHarnessMode). harness_modes.json is a copy of
 // src/gaia/harness_modes.json, and tests/unit/test_harness_modes.py fails if
 // the two drift; src/gaia/harness_modes.py is the reference for these rules.
 
@@ -38,11 +39,20 @@ const (
 	// CompactContext is the largest window a chat model loads with while
 	// FullModelServerPart is off; gaia.harness_modes.COMPACT_CONTEXT.
 	CompactContext = 32768
+	// FullHarnessMode is the mode with every part on.
+	FullHarnessMode = "full"
 
 	// Why automatic picked a mode.
 	AutoReasonModel      = "model"
 	AutoReasonRAM        = "ram"
+	AutoReasonCloud      = "cloud"
 	AutoReasonUnknownRAM = "unknown_ram"
+
+	// FeaturesNoticeSeenKey is the config.json key set once the user has been
+	// told GAIA picked a mode below full; the Agent UI shares it.
+	FeaturesNoticeSeenKey = "features_notice_seen"
+	// cloudRunMode is config.json's run_mode while chat runs in the cloud.
+	cloudRunMode = "cloud"
 )
 
 // HarnessPart is one part of the agent that a mode switches on or off.
@@ -81,7 +91,11 @@ type harnessAuto struct {
 	LightMaxRAMGB    float64  `json:"light_max_ram_gb"`
 	BalancedMaxRAMGB float64  `json:"balanced_max_ram_gb"`
 	LightModels      []string `json:"light_models"`
-	UnknownRAMMode   string   `json:"unknown_ram_mode"`
+	// LightModelsMaxRAMGB is the most RAM on which a light model still means light.
+	LightModelsMaxRAMGB float64 `json:"light_models_max_ram_gb"`
+	// CloudMinMode is the lowest mode a PC runs while its chat model is in the cloud.
+	CloudMinMode   string `json:"cloud_min_mode"`
+	UnknownRAMMode string `json:"unknown_ram_mode"`
 }
 
 // TwinRegistration is how Lemonade is told about a text-only twin it has never
@@ -185,7 +199,7 @@ func parseHarnessModes(raw []byte) (harnessModesTable, error) {
 			}
 		}
 	}
-	for _, mode := range []string{"light", "balanced", "full", t.auto.UnknownRAMMode} {
+	for _, mode := range []string{"light", "balanced", "full", t.auto.UnknownRAMMode, t.auto.CloudMinMode} {
 		if _, ok := t.modes[mode]; !ok {
 			return t, fmt.Errorf("automatic needs the mode %q, which the table lacks", mode)
 		}
@@ -193,7 +207,20 @@ func parseHarnessModes(raw []byte) (harnessModesTable, error) {
 	if t.auto.LightMaxRAMGB <= 0 || t.auto.BalancedMaxRAMGB < t.auto.LightMaxRAMGB {
 		return t, fmt.Errorf("auto.light_max_ram_gb and auto.balanced_max_ram_gb must be positive and in order")
 	}
+	if t.auto.LightModelsMaxRAMGB <= 0 {
+		return t, fmt.Errorf("auto.light_models_max_ram_gb must be positive")
+	}
 	return t, nil
+}
+
+// modeRank orders modes as the table lists them, smallest first.
+func (t harnessModesTable) modeRank(mode string) int {
+	for i, m := range t.modeOrder {
+		if m == mode {
+			return i
+		}
+	}
+	return -1
 }
 
 // HarnessModes lists the modes in the order they are offered: light, balanced, full.
@@ -236,26 +263,39 @@ func sameModel(a, b string) bool {
 type HarnessHost struct {
 	RAMGB     *float64
 	ChatModel string
+	// Cloud: the chat model runs off this PC, so its RAM is not spent on it.
+	Cloud bool
 }
 
-// AutoHarnessMode is the mode a PC with ramGB of installed RAM (nil: unknown)
-// and chatModel as its chat model runs when none is saved, and why.
-func AutoHarnessMode(ramGB *float64, chatModel string) (mode, why string) {
+// AutoHarnessMode is the mode host runs when none is saved, and why;
+// gaia.harness_modes.auto_mode.
+func AutoHarnessMode(host HarnessHost) (mode, why string) {
 	a := harnessModes.auto
-	for _, m := range a.LightModels {
-		if sameModel(chatModel, m) {
-			return "light", AutoReasonModel
+	if host.RAMGB == nil {
+		return a.UnknownRAMMode, AutoReasonUnknownRAM
+	}
+	ram := *host.RAMGB
+	byRAM := "full"
+	switch {
+	case ram <= a.LightMaxRAMGB:
+		byRAM = "light"
+	case ram <= a.BalancedMaxRAMGB:
+		byRAM = "balanced"
+	}
+	if host.Cloud {
+		if harnessModes.modeRank(byRAM) < harnessModes.modeRank(a.CloudMinMode) {
+			return a.CloudMinMode, AutoReasonCloud
+		}
+		return byRAM, AutoReasonRAM
+	}
+	if ram <= a.LightModelsMaxRAMGB && byRAM != "light" {
+		for _, m := range a.LightModels {
+			if sameModel(host.ChatModel, m) {
+				return "light", AutoReasonModel
+			}
 		}
 	}
-	switch {
-	case ramGB == nil:
-		return a.UnknownRAMMode, AutoReasonUnknownRAM
-	case *ramGB <= a.LightMaxRAMGB:
-		return "light", AutoReasonRAM
-	case *ramGB <= a.BalancedMaxRAMGB:
-		return "balanced", AutoReasonRAM
-	}
-	return "full", AutoReasonRAM
+	return byRAM, AutoReasonRAM
 }
 
 // ErrHarnessRAMEnv marks a GAIA_HARNESS_RAM_GB that is not a number above 0;
@@ -298,9 +338,9 @@ type HarnessSetup struct {
 	Overrides map[string]bool
 	// Auto: nobody chose the mode; GAIA picked it for this PC and chat model.
 	Auto bool
-	// AutoReason is why: AutoReasonModel, AutoReasonRAM or AutoReasonUnknownRAM.
+	// AutoReason is why: AutoReasonModel, AutoReasonRAM, AutoReasonCloud or AutoReasonUnknownRAM.
 	AutoReason string
-	// Host is what automatic judged; zero when the mode was chosen.
+	// Host is what automatic judges, also kept for a chosen mode's recommendation.
 	Host HarnessHost
 }
 
@@ -375,7 +415,7 @@ func ModeHarnessParts(mode string) (map[string]bool, error) {
 func ResolveHarness(mode string, overrides map[string]any, host HarnessHost) (HarnessSetup, error) {
 	auto, reason := mode == "", ""
 	if auto {
-		mode, reason = AutoHarnessMode(host.RAMGB, host.ChatModel)
+		mode, reason = AutoHarnessMode(host)
 	}
 	parts, err := ModeHarnessParts(mode)
 	if err != nil {
@@ -403,12 +443,15 @@ func ResolveHarness(mode string, overrides map[string]any, host HarnessHost) (Ha
 
 // HarnessSetupFromConfig reads harness_mode and harness_parts out of a
 // config.json document. A missing or null mode is automatic: it follows this
-// PC's installed RAM and the document's default_model.
-func HarnessSetupFromConfig(raw []byte) (HarnessSetup, error) {
+// PC's installed RAM and the document's chat model, which runs in the cloud
+// when run_mode says so or isCloud says its id is a cloud one.
+func HarnessSetupFromConfig(raw []byte, isCloud func(model string) bool) (HarnessSetup, error) {
 	var doc struct {
 		Mode    json.RawMessage `json:"harness_mode"`
 		Parts   json.RawMessage `json:"harness_parts"`
+		Last    json.RawMessage `json:"last_model"`
 		Default json.RawMessage `json:"default_model"`
+		RunMode json.RawMessage `json:"run_mode"`
 	}
 	if len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, &doc); err != nil {
@@ -431,8 +474,16 @@ func HarnessSetupFromConfig(raw []byte) (HarnessSetup, error) {
 		}
 	}
 	var host HarnessHost
-	// A default_model that is not a string is no chat model.
+	// A model or run mode that is not a string is none.
 	_ = json.Unmarshal(doc.Default, &host.ChatModel)
+	// As gaia.harness_modes.current: cloud is judged on the model chat reopens on.
+	var last, runMode string
+	_ = json.Unmarshal(doc.Last, &last)
+	_ = json.Unmarshal(doc.RunMode, &runMode)
+	if last == "" {
+		last = host.ChatModel
+	}
+	host.Cloud = runMode == cloudRunMode || (last != "" && isCloud(last))
 	ram, err := InstalledRAMGB()
 	// A chosen mode needs no RAM figure: it only feeds the recommendation.
 	if err != nil && mode == "" {

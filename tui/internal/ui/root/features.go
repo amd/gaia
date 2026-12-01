@@ -45,6 +45,34 @@ var syncChatModel = func() error {
 	return err
 }
 
+// markFeaturesNoticeSeen saves that the one-time notice was shown. A var so tests can fail it.
+var markFeaturesNoticeSeen = func() error {
+	_, err := preflight.MarkFeaturesNoticeSeen()
+	return err
+}
+
+// noteAutomaticFeatures tells the user, once, that GAIA picked less than Full
+// for this PC. A notice that could not be saved as shown shows again next start.
+func (m *FlagshipModel) noteAutomaticFeatures(agent catalog.Agent, c chat.ChatModel) chat.ChatModel {
+	if agent.ID != catalog.FlagshipID || m.featuresNoticeShown {
+		return c
+	}
+	setup, due, err := preflight.FeaturesNoticeDue()
+	if err != nil {
+		control.Logf("features: cannot tell whether the features notice is due: %v", err)
+		return c
+	}
+	if !due {
+		return c
+	}
+	m.featuresNoticeShown = true
+	if err := markFeaturesNoticeSeen(); err != nil {
+		control.Logf("features: could not save %s, so the features notice will show again next time: %v",
+			catalog.FeaturesNoticeSeenKey, err)
+	}
+	return c.WithFeaturesNotice(setup)
+}
+
 // featuresRelaunch is what a cancelled relaunch puts back: the models the
 // running agent is on.
 type featuresRelaunch struct {

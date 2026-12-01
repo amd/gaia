@@ -42,17 +42,54 @@ func isFeaturesCommand(query string) bool {
 type featurePart struct {
 	title string
 	what  string
+	// short names the part inside a sentence; plural is whether it takes "are".
+	short  string
+	plural bool
 }
 
 var featureParts = map[string]featurePart{
-	"memory":            {title: "Remember things across chats", what: "Keeps what you tell it from one chat to the next."},
-	"document_search":   {title: "Search documents by meaning"},
-	"image_reading":     {title: "Image reading"},
-	"web":               {title: "Look things up on the web", what: "Searches the web and reads pages."},
-	"skills":            {title: "Skills", what: "Follows installed step-by-step skills for tasks like research and reports."},
-	"media":             {title: "Create pictures, music and speech", what: "Makes images, music, sound effects and read-aloud audio."},
-	"helpers":           {title: "Helper agents", what: "Hands side tasks to helper agents that work at the same time."},
+	"memory":            {title: "Remember things across chats", what: "Keeps what you tell it from one chat to the next.", short: "memory"},
+	"document_search":   {title: "Search documents by meaning", short: "document search"},
+	"image_reading":     {title: "Image reading", short: "image reading"},
+	"web":               {title: "Look things up on the web", what: "Searches the web and reads pages.", short: "web lookups", plural: true},
+	"skills":            {title: "Skills", what: "Follows installed step-by-step skills for tasks like research and reports.", short: "skills", plural: true},
+	"media":             {title: "Create pictures, music and speech", what: "Makes images, music, sound effects and read-aloud audio.", short: "media creation"},
+	"helpers":           {title: "Helper agents", what: "Hands side tasks to helper agents that work at the same time.", short: "helper agents", plural: true},
 	"full_model_server": {title: "Full-size model server"},
+}
+
+// FeaturesNotice tells the user, once, that GAIA picked less than Full for
+// this PC: the parts that are off on harness, and how to get them back. The
+// model server's size is left out; it is not something the agent stops doing.
+func FeaturesNotice(setup catalog.HarnessSetup, harness string) string {
+	var off []string
+	plural := false
+	for _, p := range catalog.HarnessParts() {
+		if setup.On(p.ID) || !p.AppliesToHarness(harness) || p.ID == catalog.FullModelServerPart {
+			continue
+		}
+		off = append(off, featureParts[p.ID].short)
+		plural = featureParts[p.ID].plural
+	}
+	text := "GAIA is running in " + featureModeLabel(setup.Mode) + " on this PC to save memory"
+	switch len(off) {
+	case 0:
+		text += "."
+	case 1:
+		verb := "is"
+		if plural {
+			verb = "are"
+		}
+		text += ": " + off[0] + " " + verb + " off."
+	default:
+		text += ": " + strings.Join(off[:len(off)-1], ", ") + " and " + off[len(off)-1] + " are off."
+	}
+	return text + " Type /features full to use everything, or /features to see the parts."
+}
+
+// WithFeaturesNotice puts FeaturesNotice for this session's agent in the transcript.
+func (m ChatModel) WithFeaturesNotice(setup catalog.HarnessSetup) ChatModel {
+	return m.WithNotice(FeaturesNotice(setup, m.featureHarness()))
 }
 
 // featureTwinTimeout bounds asking Lemonade for a text-only build from the
@@ -111,6 +148,8 @@ func featureAutoReason(setup catalog.HarnessSetup) string {
 	switch setup.AutoReason {
 	case catalog.AutoReasonModel:
 		return "because the chat model is " + lemonade.LocalLabel(setup.Host.ChatModel)
+	case catalog.AutoReasonCloud:
+		return "because the chat model runs in the cloud"
 	case catalog.AutoReasonRAM:
 		if setup.Host.RAMGB != nil {
 			return fmt.Sprintf("for this PC (%.0f GB of memory)", *setup.Host.RAMGB)
@@ -129,7 +168,7 @@ func featuresHead(setup catalog.HarnessSetup) string {
 		return head + ", chosen automatically " + featureAutoReason(setup)
 	}
 	// A chosen mode: say what GAIA would pick when that differs.
-	mode, why := catalog.AutoHarnessMode(setup.Host.RAMGB, setup.Host.ChatModel)
+	mode, why := catalog.AutoHarnessMode(setup.Host)
 	if mode != setup.Mode && why != catalog.AutoReasonUnknownRAM {
 		pick := setup
 		pick.AutoReason = why

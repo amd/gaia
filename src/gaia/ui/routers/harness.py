@@ -67,13 +67,16 @@ def _view(setup: hm.HarnessSetup) -> Dict[str, Any]:
     cfg = GaiaConfig.load()
     ram = hm.installed_ram_gb()
     model = cfg.default_model
-    recommended, recommended_reason = hm.auto_mode(ram, model)
+    cloud = hm.runs_in_the_cloud(cfg.run_mode, cfg.last_model or model)
+    recommended, recommended_reason = hm.auto_mode(ram, model, cloud)
     return {
         "mode": setup.mode,
         "auto": setup.auto,
         "auto_reason": setup.auto_reason,
         "recommended": recommended,
         "recommended_reason": recommended_reason,
+        # Told once: GAIA chose less than everything for this PC.
+        "notice": setup.auto and setup.mode != "full" and not cfg.features_notice_seen,
         "ram_gb": round(ram, 1) if ram is not None else None,
         "chat_model": _display_name(model),
         "image_reading_available": bool(
@@ -303,6 +306,9 @@ def update_features(
             body.overrides,
             ram_gb=hm.installed_ram_gb(),
             chat_model=cfg.default_model,
+            cloud=hm.runs_in_the_cloud(
+                cfg.run_mode, cfg.last_model or cfg.default_model
+            ),
         )
     except ValueError as e:
         raise HTTPException(
@@ -317,7 +323,14 @@ def update_features(
     ):
         return {**_view(after), "not_freed": [], "chat_model_changed": None}
     _refuse_while_busy()
-    GaiaConfig.save_keys({"harness_mode": mode, "harness_parts": after.overrides})
+    GaiaConfig.save_keys(
+        {
+            "harness_mode": mode,
+            "harness_parts": after.overrides,
+            # A choice made here answers the notice.
+            "features_notice_seen": True,
+        }
+    )
     logger.info(
         "Features set: %s%s %s",
         after.mode,
@@ -343,6 +356,18 @@ def update_features(
             else None
         ),
     }
+
+
+@router.post("/api/harness/notice", dependencies=[Depends(require_ui_header)])
+def notice_seen() -> Dict[str, Any]:
+    """The user read the one-time notice and kept what GAIA chose."""
+    try:
+        GaiaConfig.save_keys({"features_notice_seen": True})
+        return {**_view(hm.current()), "not_freed": [], "chat_model_changed": None}
+    except (GaiaConfigError, ValueError) as e:
+        raise HTTPException(
+            status_code=500, detail={"status": "features_unreadable", "message": str(e)}
+        ) from e
 
 
 def settle(free_models: bool, db=None) -> None:

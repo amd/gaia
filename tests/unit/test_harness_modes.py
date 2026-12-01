@@ -41,10 +41,15 @@ def test_full_runs_every_part_and_changes_nothing():
         (16.0, None, "light", "ram"),
         (31.8, None, "balanced", "ram"),
         (64, None, "full", "ram"),
-        (64, "Qwen3.5-2B-GGUF", "light", "model"),
-        (64, "user.qwen3.5-2b-text-gguf", "light", "model"),
+        # A small model makes a mid-size PC light; a big PC keeps everything.
+        (32, "Qwen3.5-2B-GGUF", "light", "model"),
+        (24, "user.qwen3.5-2b-text-gguf", "light", "model"),
+        (16, "Qwen3.5-2B-GGUF", "light", "ram"),
+        (32.1, "Qwen3.5-2B-GGUF", "full", "ram"),
+        (64, "Qwen3.5-2B-GGUF", "full", "ram"),
         (64, "Qwen3.5-4B-GGUF", "full", "ram"),
         (None, None, "full", "unknown_ram"),
+        (None, "Qwen3.5-2B-GGUF", "full", "unknown_ram"),
     ],
 )
 def test_automatic_follows_the_pc_and_the_chat_model(ram, model, mode, why):
@@ -353,6 +358,38 @@ def test_automatic_reads_the_config_and_this_pc(cfg_path, monkeypatch):
     monkeypatch.setenv(hm.RAM_ENV, "64")
     assert hm.current().mode == "full"
     GaiaConfig.save_keys({"default_model": "Qwen3.5-2B-GGUF"})
+    assert (hm.current().mode, hm.current().auto_reason) == ("full", "ram")
+    monkeypatch.setenv(hm.RAM_ENV, "24")
     assert (hm.current().mode, hm.current().auto_reason) == ("light", "model")
+    monkeypatch.setenv(hm.RAM_ENV, "16")
+    GaiaConfig.save_keys({"run_mode": "cloud"})
+    assert (hm.current().mode, hm.current().auto_reason) == ("balanced", "cloud")
+    GaiaConfig.save_keys({"run_mode": "local"})
+    assert (hm.current().mode, hm.current().auto_reason) == ("light", "ram")
     GaiaConfig.save_keys({"harness_mode": "balanced"})
     assert (hm.current().mode, hm.current().auto) == ("balanced", False)
+
+
+@pytest.mark.parametrize(
+    "ram, mode, why",
+    [
+        (8, "balanced", "cloud"),
+        (16, "balanced", "cloud"),
+        (24, "balanced", "ram"),
+        (64, "full", "ram"),
+        (None, "full", "unknown_ram"),
+    ],
+)
+def test_a_cloud_chat_model_never_runs_below_balanced(ram, mode, why):
+    """Its RAM is not spent on a model, so memory and documents stay."""
+    assert hm.auto_mode(ram, "fireworks.deepseek-v4p1-flash", cloud=True) == (mode, why)
+    # A small local model named on a cloud run does not pull it back down.
+    assert hm.auto_mode(ram, "Qwen3.5-2B-GGUF", cloud=True) == (mode, why)
+
+
+def test_cloud_is_the_saved_run_mode_or_a_cloud_model_id():
+    assert hm.runs_in_the_cloud("cloud", "Qwen3.5-2B-GGUF")
+    assert hm.runs_in_the_cloud("local", "fireworks.deepseek-v4p1-flash")
+    assert not hm.runs_in_the_cloud("local", "Qwen3.5-2B-GGUF")
+    assert not hm.runs_in_the_cloud(None, "user.Qwen3.5-2B-Text-GGUF")
+    assert not hm.runs_in_the_cloud(None, None)

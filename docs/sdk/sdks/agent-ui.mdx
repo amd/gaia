@@ -3563,8 +3563,8 @@ Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
 <AccordionGroup>
   <Accordion title="GET /api/harness">
     Returns `mode` (the one in use), `auto` (GAIA chose it), `auto_reason`
-    (`model`, `ram` or `unknown_ram`), `recommended` (what Automatic would
-    pick now) and `recommended_reason` (why, same values), `ram_gb`, `chat_model`, `image_reading_available` (the chat
+    (`ram`, `model`, `cloud` or `unknown_ram`), `recommended` (what Automatic would
+    pick now) and `recommended_reason` (why, same values), `notice` (true until the user has been told once that GAIA chose less than Full), `ram_gb`, `chat_model`, `image_reading_available` (the chat
     model has a text-only build), `embedder_mb`, `overrides` (parts switched
     away from the mode), `parts` (every part, effective), `part_ids` (display
     order), `modes` (each mode's parts as shipped), `applies_to` (part ->
@@ -3575,6 +3575,10 @@ Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
     `GAIA_HARNESS_RAM_GB` are invalid.
   </Accordion>
 
+  <Accordion title="POST /api/harness/notice">
+    Marks the one-time notice as read and returns the same body as
+    `GET /api/harness` with `notice` false. Any `PUT /api/harness` does the same.
+  </Accordion>
   <Accordion title="PUT /api/harness">
     Body `{"mode": "light", "overrides": {"memory": true}}`; `mode` is `auto`,
     `light`, `balanced` or `full`. Saves the setting, drops cached agents and

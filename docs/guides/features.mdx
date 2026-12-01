@@ -24,16 +24,21 @@ terminal app and `gaia config` share the setting.
 
 ## How Automatic chooses
 
-- Chat model is Qwen3.5 2B (either build): **Light**.
-- Otherwise by installed RAM: 16 GB or less is **Light**, up to 32 GB is
-  **Balanced**, more is **Full**.
+- By installed RAM: 16 GB or less is **Light**, up to 32 GB is **Balanced**,
+  more is **Full**.
+- Chat model is Qwen3.5 2B (either build) on a PC with 32 GB or less: **Light**.
+  On a larger PC it changes nothing.
+- Chat runs on a cloud model: never below **Balanced**. The PC's memory is not
+  spent on a model, so memory, document search and skills stay.
 - RAM can't be read: **Full**.
 
 On Windows, installed RAM includes memory handed to an integrated GPU. Elsewhere
 it is the RAM the OS can use, so on Linux a large BIOS GPU carve-out is not
-counted. A PC using a cloud chat model is still judged by its RAM. Light is
-chosen for Qwen3.5 2B even on a large PC; pick another mode to override it.
-For testing, `GAIA_HARNESS_RAM_GB` replaces the reading.
+counted. For testing, `GAIA_HARNESS_RAM_GB` replaces the reading.
+
+The first time GAIA picks less than Full, the app and the terminal app say so
+once, name what is off, and offer to turn everything on. An update that moves a
+PC to Light or Balanced shows the same notice.
 
 Whichever mode you choose, the one GAIA would pick is marked **Recommended**
 in Settings, with the reason, and `/features` in the terminal app names it.

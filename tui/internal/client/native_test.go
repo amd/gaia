@@ -432,8 +432,9 @@ func TestTheNativeAgentOnACloudModelGetsNoWindowCap(t *testing.T) {
 	}
 }
 
-// With no saved mode the flags follow this PC: a 16 GB one, or any PC whose
-// chat model is the 2B, runs Light, with the user's own overrides on top.
+// With no saved mode the flags follow this PC: a 16 GB one, or one of up to
+// 32 GB whose chat model is the 2B, runs Light, and never on a cloud chat model.
+// The user's own overrides go on top.
 func TestTheNativeAgentGetsTheFlagsAutomaticPicks(t *testing.T) {
 	light := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0"}
 	for _, tc := range []struct {
@@ -442,7 +443,13 @@ func TestTheNativeAgentGetsTheFlagsAutomaticPicks(t *testing.T) {
 	}{
 		{"16", `{}`, light},
 		{"15.9", `{"harness_mode":null}`, light},
-		{"64", `{"default_model":"Qwen3.5-2B-GGUF"}`, light},
+		{"32", `{"default_model":"Qwen3.5-2B-GGUF"}`, light},
+		{"32.1", `{"default_model":"Qwen3.5-2B-GGUF"}`, nil},
+		{"64", `{"default_model":"Qwen3.5-2B-GGUF"}`, nil},
+		{"16", `{"run_mode":"cloud"}`, []string{"--max-helpers", "0"}},
+		{"16", `{"last_model":"fireworks.glm-5","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--max-helpers", "0"}},
+		{"16", `{"last_model":"hybrid"}`, light},
+		{"64", `{"run_mode":"cloud"}`, nil},
 		{"16", `{"harness_parts":{"memory":true}}`, light[1:]},
 		{"32", `{}`, []string{"--max-helpers", "0"}},
 		{"64", `{}`, nil},

@@ -493,6 +493,10 @@ export async function updateHarness(body: HarnessUpdate): Promise<HarnessView> {
     return apiFetch('PUT', '/harness', body);
 }
 
+export async function postHarnessNotice(): Promise<HarnessView> {
+    return apiFetch('POST', '/harness/notice');
+}
+
 /** Check a pasted Hugging Face link; nothing is saved or downloaded. */
 /** `quant` is a quantization or one of its file names. */
 export async function checkCustomModel(url: string, quant?: string): Promise<CustomModelReport> {

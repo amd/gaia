@@ -57,6 +57,7 @@ function harnessView(mode: HarnessModeId, overrides: Partial<HarnessParts> = {},
         saved_mb: saved[mode],
         mode_saved_mb: saved,
         busy: false,
+        notice: false,
         ...over,
     };
 }
@@ -349,6 +350,16 @@ describe('FeatureSettings: Automatic', () => {
         mockedApi.getHarness.mockResolvedValue(harnessView('light', {}, { recommended: 'full', recommended_reason: 'unknown_ram', ram_gb: null }));
         render(<FeatureSettings />);
         expect((await screen.findByRole('radio', { name: /^Full/ })).querySelector('.features-tag.is-recommended')).toHaveTextContent(/^Recommended for this PC$/);
+    });
+
+    it('says a cloud chat model is why it kept Balanced', async () => {
+        mockedApi.getHarness.mockResolvedValue(autoView('balanced', { auto_reason: 'cloud', recommended_reason: 'cloud', ram_gb: 8, chat_model: 'DeepSeek V4' }));
+        render(<FeatureSettings />);
+        expect(await screen.findByRole('radio', { name: /^Automatic/ })).toHaveTextContent('Balanced, because your chat model runs in the cloud.');
+        // Not the PC's memory, though GAIA read it.
+        const tag = screen.getByRole('radio', { name: /^Balanced/ }).querySelector('.features-tag.is-recommended');
+        expect(tag).toHaveTextContent(/^Recommended with a cloud chat model$/);
+        expect(tag?.querySelector('bdi')).toBeNull();
     });
 
     it('a chosen mode tags the one Automatic would pick, and choosing Automatic sends auto', async () => {

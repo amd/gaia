@@ -248,6 +248,7 @@ export function harness(mode: HarnessMode, overrides: Record<string, boolean> = 
         saved_mb: modeSaved[mode],
         mode_saved_mb: modeSaved,
         busy: false,
+        notice: false,
         not_freed: [],
         chat_model_changed: null,
         ...over,

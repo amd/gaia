@@ -25,7 +25,7 @@ func TestInstalledRAMIsTheFittedRAMNotWhatWindowsCanUse(t *testing.T) {
 		t.Fatalf("installed RAM = %d (err=%v), want the fitted 128 GiB", got, err)
 	}
 	t.Setenv(HarnessRAMEnv, "")
-	if mode, _ := AutoHarnessMode(mustRAM(t), ""); mode != "full" {
+	if mode, _ := AutoHarnessMode(HarnessHost{RAMGB: mustRAM(t)}); mode != "full" {
 		t.Errorf("a 128 GB PC resolves to %s, want full", mode)
 	}
 }

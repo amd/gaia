@@ -191,20 +191,41 @@ def installed_ram_gb() -> Optional[float]:
         return None
 
 
-def auto_mode(ram_gb: Optional[float], chat_model: Optional[str]) -> Tuple[str, str]:
+def auto_mode(
+    ram_gb: Optional[float], chat_model: Optional[str], cloud: bool = False
+) -> Tuple[str, str]:
     """``(mode, why)`` for a PC with ``ram_gb`` of RAM and ``chat_model`` as its chat model.
 
-    ``why`` is ``model`` (a model only small PCs get), ``ram`` or ``unknown_ram``.
+    ``why`` is ``ram``, ``model`` (a small model on a small PC), ``cloud`` (the
+    chat model runs elsewhere, so the PC's RAM is not spent on it) or
+    ``unknown_ram``.
     """
-    if any(_same_model(chat_model, m) for m in _AUTO["light_models"]):
-        return "light", "model"
     if ram_gb is None:
         return _AUTO["unknown_ram_mode"], "unknown_ram"
     if ram_gb <= _AUTO["light_max_ram_gb"]:
-        return "light", "ram"
-    if ram_gb <= _AUTO["balanced_max_ram_gb"]:
-        return "balanced", "ram"
-    return "full", "ram"
+        by_ram = "light"
+    elif ram_gb <= _AUTO["balanced_max_ram_gb"]:
+        by_ram = "balanced"
+    else:
+        by_ram = "full"
+    if cloud:
+        floor = _AUTO["cloud_min_mode"]
+        if MODES.index(by_ram) < MODES.index(floor):
+            return floor, "cloud"
+        return by_ram, "ram"
+    light_model = any(_same_model(chat_model, m) for m in _AUTO["light_models"])
+    if light_model and ram_gb <= _AUTO["light_models_max_ram_gb"]:
+        return "light", "ram" if by_ram == "light" else "model"
+    return by_ram, "ram"
+
+
+def runs_in_the_cloud(run_mode: Optional[str], chat_model: Optional[str]) -> bool:
+    """Whether chat runs on a cloud model: the saved run mode, or the model's id."""
+    if run_mode == "cloud":
+        return True
+    from gaia.llm.lemonade_client import cloud_model_provider
+
+    return cloud_model_provider(chat_model) is not None
 
 
 @dataclass(frozen=True)
@@ -217,7 +238,7 @@ class HarnessSetup:
     overrides: Dict[str, bool]
     #: Nobody chose the mode: GAIA picked it for this PC and chat model.
     auto: bool = False
-    #: Why automatic picked it: ``model``, ``ram`` or ``unknown_ram``.
+    #: Why automatic picked it: ``ram``, ``model``, ``cloud`` or ``unknown_ram``.
     auto_reason: Optional[str] = None
 
     @property
@@ -264,6 +285,7 @@ def resolve(
     *,
     ram_gb: Optional[float] = None,
     chat_model: Optional[str] = None,
+    cloud: bool = False,
 ) -> HarnessSetup:
     """The parts ``mode`` runs once ``overrides`` are applied.
 
@@ -272,7 +294,7 @@ def resolve(
     reason = None
     chosen = validate_mode(mode)
     if chosen is None:
-        chosen, reason = auto_mode(ram_gb, chat_model)
+        chosen, reason = auto_mode(ram_gb, chat_model, cloud)
     base = mode_parts(chosen)
     clean = {k: v for k, v in validate_parts(overrides).items() if base.get(k) != v}
     return HarnessSetup(
@@ -299,6 +321,7 @@ def current() -> HarnessSetup:
         cfg.harness_parts,
         ram_gb=installed_ram_gb(),
         chat_model=cfg.default_model,
+        cloud=runs_in_the_cloud(cfg.run_mode, cfg.last_model or cfg.default_model),
     )
 
 

@@ -7,7 +7,8 @@ import * as api from '../../services/api';
 import { RadioGroup } from '../RadioGroup';
 import { ref, type MessageKey } from '../../i18n/registry';
 import { useT, type Translate } from '../../i18n/useT';
-import { isNetworkError, requestErrorText } from '../../utils/requestErrors';
+import { requestErrorText } from '../../utils/requestErrors';
+import { harnessSaveErrorText } from '../../utils/harnessErrors';
 import { syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
 import { log } from '../../utils/logger';
 import type { HarnessModeId, HarnessPartId, HarnessParts, HarnessUpdate, HarnessView } from '../../types';
@@ -20,13 +21,7 @@ const AUTO_WHY: Record<string, MessageKey> = {
     ram: 'features.auto.why.ram',
     model: 'features.auto.why.model',
     unknown_ram: 'features.auto.why.unknownRam',
-};
-
-const SAVE_ERRORS: Record<string, MessageKey> = {
-    features_chat_busy: 'features.error.chatBusy',
-    features_setup_busy: 'features.error.setupBusy',
-    features_restart_failed: 'features.error.restartFailed',
-    features_invalid: 'features.error.failed',
+    cloud: 'features.auto.why.cloud',
 };
 
 /** While a chat answers, how often to ask whether it has finished. */
@@ -48,11 +43,6 @@ function withSlot(text: string, node: ReactNode): ReactNode {
 }
 
 const Size = ({ text }: { text: string }) => <bdi dir="ltr">{text}</bdi>;
-
-function saveErrorText(err: unknown, t: Translate): string {
-    if (err instanceof api.ApiError) return t(SAVE_ERRORS[err.reason ?? ''] ?? 'features.error.failed');
-    return isNetworkError(err) ? requestErrorText(err, t) : t('features.error.failed');
-}
 
 /** The parts that differ from `mode`, which is what the server keeps as overrides. */
 function overridesFor(view: HarnessView, mode: HarnessModeId, parts: HarnessParts): Partial<HarnessParts> {
@@ -84,6 +74,7 @@ function recommendedText(view: HarnessView, t: Translate): ReactNode {
     if (view.recommended_reason === 'model' && view.chat_model) {
         return t('features.tag.recommendedModel', { model: view.chat_model });
     }
+    if (view.recommended_reason === 'cloud') return t('features.tag.recommendedCloud');
     return t('features.tag.recommended');
 }
 
@@ -128,7 +119,7 @@ export function FeatureSettings() {
             setView(next);
             if (next.chat_model_changed) void syncModelAfterSettingChange(modelBefore);
         } catch (err) {
-            setSaveError({ at, text: saveErrorText(err, t) });
+            setSaveError({ at, text: harnessSaveErrorText(err, t) });
             // A failed change may still have been saved: show what the server has.
             await load();
             // Saved before the restart failed, so the chat model may have moved.

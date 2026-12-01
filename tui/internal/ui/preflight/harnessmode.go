@@ -38,7 +38,7 @@ func readHarnessSetup(p hostProbe) (catalog.HarnessSetup, []byte, string, error)
 			return catalog.HarnessSetup{}, nil, path, fmt.Errorf("cannot read %s: %w", path, err)
 		}
 	}
-	setup, err := catalog.HarnessSetupFromConfig(raw)
+	setup, err := catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)
 	return setup, raw, path, harnessReadError(path, err)
 }
 
@@ -70,6 +70,7 @@ func ClearHarnessMode() (catalog.HarnessSetup, string, error) {
 
 // replaceHarness overwrites harness_mode (removed for "") and harness_parts
 // without reading what they held, so it also repairs values that cannot be read.
+// A choice made here answers the one-time notice.
 func replaceHarness(mode string) (catalog.HarnessSetup, string, error) {
 	var out catalog.HarnessSetup
 	path, err := editConfigDoc(func(doc map[string]any) error {
@@ -79,6 +80,7 @@ func replaceHarness(mode string) (catalog.HarnessSetup, string, error) {
 			doc[catalog.HarnessModeKey] = mode
 		}
 		doc[catalog.HarnessPartsKey] = map[string]any{}
+		doc[catalog.FeaturesNoticeSeenKey] = true
 		var err error
 		out, err = harnessSetupOf(doc)
 		return err
@@ -106,7 +108,8 @@ func ResetHarnessParts() (catalog.HarnessSetup, string, error) {
 }
 
 // editHarness rewrites harness_mode and harness_parts under the config lock,
-// leaving every other key as it was. edit gets and returns the saved mode, ""
+// leaving every other key as it was. Any change here answers the one-time
+// notice, so features_notice_seen is set too. edit gets and returns the saved mode, ""
 // for automatic, which is saved as no key. Overrides equal to the mode are dropped.
 func editHarness(edit func(mode string, parts map[string]any) (string, map[string]any)) (catalog.HarnessSetup, string, error) {
 	var out catalog.HarnessSetup
@@ -134,6 +137,7 @@ func editHarness(edit func(mode string, parts map[string]any) (string, map[strin
 			clean[k] = v
 		}
 		doc[catalog.HarnessPartsKey] = clean
+		doc[catalog.FeaturesNoticeSeenKey] = true
 		return nil
 	})
 	return out, path, err
@@ -144,7 +148,7 @@ func harnessSetupOf(doc map[string]any) (catalog.HarnessSetup, error) {
 	if err != nil {
 		return catalog.HarnessSetup{}, err
 	}
-	return catalog.HarnessSetupFromConfig(raw)
+	return catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)
 }
 
 // ModelChange is a saved chat model that moved between a model and its text-only twin.
@@ -283,4 +287,29 @@ func SyncChatModel(ctx context.Context) (ChatModelSync, error) {
 		return nil
 	})
 	return out, err
+}
+
+// FeaturesNoticeDue reports whether the user is still to be told that GAIA
+// picked less than Full for this PC, with the setup it picked: the mode is
+// automatic, is not full, and features_notice_seen is not true.
+func FeaturesNoticeDue() (catalog.HarnessSetup, bool, error) {
+	setup, raw, _, err := readHarnessSetup(realHostProbe())
+	if err != nil || !setup.Auto || setup.Mode == catalog.FullHarnessMode {
+		return setup, false, err
+	}
+	var doc struct {
+		Seen json.RawMessage `json:"features_notice_seen"`
+	}
+	// readHarnessSetup parsed raw already, so this cannot fail on its JSON.
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return setup, false, err
+		}
+	}
+	return setup, string(doc.Seen) != "true", nil
+}
+
+// MarkFeaturesNoticeSeen saves that the notice was shown, leaving every other key as it was.
+func MarkFeaturesNoticeSeen() (string, error) {
+	return writeConfigKeys(map[string]any{catalog.FeaturesNoticeSeenKey: true})
 }

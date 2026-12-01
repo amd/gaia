@@ -287,6 +287,7 @@ def test_a_model_with_no_text_only_build_says_so(client):
 def test_startup_points_a_light_pc_at_the_text_only_model(monkeypatch, stopped):
     from gaia.ui.routers import harness as router
 
+    monkeypatch.setenv(hm.RAM_ENV, "16")
     GaiaConfig.save_keys({"default_model": "Qwen3.5-2B-GGUF"})
     router.settle(free_models=False)
     assert GaiaConfig.load().default_model == "user.Qwen3.5-2B-Text-GGUF"
@@ -548,3 +549,48 @@ def test_help_flags_are_read_from_the_binary_once(tmp_path, monkeypatch):
     assert fetch.native_flagship_flags(binary) == {"--stdio", "--no-vision"}
     assert fetch.native_flagship_flags(binary) == {"--stdio", "--no-vision"}
     assert len(runs) == 1
+
+
+# ---------------------------------------------------------------- the one-time notice
+
+
+def test_a_pc_gaia_put_below_full_is_told_once(client, monkeypatch):
+    monkeypatch.setenv(hm.RAM_ENV, "16")
+    assert client.get("/api/harness").json()["notice"] is True
+    body = client.post("/api/harness/notice").json()
+    assert body["notice"] is False and body["mode"] == "light" and body["auto"]
+    assert client.get("/api/harness").json()["notice"] is False
+    assert GaiaConfig.load().harness_mode is None
+
+
+def test_no_notice_when_everything_runs_or_the_user_chose(client, monkeypatch):
+    assert client.get("/api/harness").json()["notice"] is False  # 64 GB: full
+    monkeypatch.setenv(hm.RAM_ENV, "16")
+    GaiaConfig.save_keys({"harness_mode": "light"})
+    assert client.get("/api/harness").json()["notice"] is False
+
+
+def test_choosing_a_mode_answers_the_notice(client, monkeypatch):
+    monkeypatch.setenv(hm.RAM_ENV, "16")
+    assert _mode(client, "full").json()["notice"] is False
+    # Back on automatic it is not asked again.
+    assert _mode(client, "auto").json()["notice"] is False
+    assert GaiaConfig.load().features_notice_seen is True
+
+
+def test_the_notice_needs_the_ui_header():
+    from gaia.ui.routers import harness as router
+    from gaia.ui.security import require_ui_header
+
+    post = next(r for r in router.router.routes if "POST" in r.methods)
+    assert post.path == "/api/harness/notice"
+    assert any(d.call is require_ui_header for d in post.dependant.dependencies)
+
+
+def test_a_small_pc_on_a_cloud_model_keeps_memory_and_documents(client, monkeypatch):
+    monkeypatch.setenv(hm.RAM_ENV, "16")
+    GaiaConfig.save_keys({"run_mode": "cloud"})
+    body = client.get("/api/harness").json()
+    assert (body["mode"], body["auto_reason"]) == ("balanced", "cloud")
+    assert body["recommended_reason"] == "cloud"
+    assert body["parts"]["memory"] and body["parts"]["document_search"]

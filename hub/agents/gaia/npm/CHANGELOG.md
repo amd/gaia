@@ -14,8 +14,9 @@ Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
   `~/.gaia/config.json`): a part that is off is not built and its tools are not
   offered. With memory off the memory store never starts, so the embedding
   model is not loaded for it. With no mode chosen, GAIA picks one for the PC:
-  Light for Qwen3.5 2B, otherwise by installed RAM (up to 16 GB Light, up to
-  32 GB Balanced, more Full). Image reading is a part too, and a change applies
+  by installed RAM (up to 16 GB Light, up to 32 GB Balanced, more Full), Light
+  for Qwen3.5 2B on a PC with up to 32 GB, and never below Balanced when chat
+  runs on a cloud model. Image reading is a part too, and a change applies
   from the next message.
 
 ### Changed

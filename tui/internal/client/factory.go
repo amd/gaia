@@ -230,13 +230,13 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 func harnessSetup() (catalog.HarnessSetup, error) {
 	path := lemonade.ConfigPath()
 	if path == "" {
-		return catalog.HarnessSetupFromConfig(nil)
+		return catalog.HarnessSetupFromConfig(nil, lemonade.IsProviderCloudID)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return catalog.HarnessSetup{}, err
 	}
-	setup, err := catalog.HarnessSetupFromConfig(raw)
+	setup, err := catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)
 	if err != nil && !errors.Is(err, catalog.ErrHarnessRAMEnv) {
 		return setup, fmt.Errorf("%s: %w. Fix the value, or start over with `gaia config set %s full`",
 			path, err, catalog.HarnessModeKey)
