@@ -211,7 +211,8 @@ Agent::Agent(const AgentConfig& config)
         try {
             int val = std::stoi(envMaxSteps);
             if (val > 0) { config_.maxSteps = val; }
-            else { std::cerr << "[GAIA] GAIA_MAX_STEPS must be > 0; ignoring value " << val << "\n"; }
+            else if (val == 0) { config_.maxSteps = (std::numeric_limits<int>::max)(); }  // no limit
+            else { std::cerr << "[GAIA] GAIA_MAX_STEPS must be 0 (no limit) or more; ignoring value " << val << "\n"; }
         } catch (const std::exception&) {
             std::cerr << "[GAIA] GAIA_MAX_STEPS='" << envMaxSteps << "' is not a valid integer; ignoring\n";
         }

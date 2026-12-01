@@ -429,7 +429,7 @@ TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
     refused(" --temperature nan", {}, "--temperature", "nan");
     refused(" --temperature 2.5", {}, "--temperature", "2.5");
     refused(" --temperature 0.5c", {}, "--temperature", "0.5c");
-    refused("", {{"GAIA_MAX_STEPS", "0"}}, "GAIA_MAX_STEPS", "0");
+    refused("", {{"GAIA_MAX_STEPS", "-1"}}, "GAIA_MAX_STEPS", "-1");
     refused("", {{"GAIA_CONTEXT_SIZE", "-4"}}, "GAIA_CONTEXT_SIZE", "-4");
     refused(" --port 99999", {}, "--port", "99999");
     refused(" --port -1", {}, "--port", "-1");
@@ -455,7 +455,8 @@ TEST_F(GaiacppCli, AWronglyTypedSettingNamesTheFileAndTheKey) {
     refused("list-temperature.json", {{"temperature", json::array({1})}}, "temperature", "a number from 0 to 2");
     refused("hot-temperature.json", {{"temperature", 9}}, "temperature", "a number from 0 to 2");
     refused("number-model.json", {{"modelId", 5}}, "modelId", "a string");
-    refused("zero-steps.json", {{"maxSteps", 0}}, "maxSteps", "a whole number above 0");
+    refused("negative-steps.json", {{"maxSteps", -1}}, "maxSteps", "a whole number, 0 for no limit");
+    refused("text-yolo.json", {{"yolo", "yes"}}, "yolo", "true or false");
     refused("text-context.json", {{"contextSize", "big"}}, "contextSize", "a whole number above 0");
     refused("text-streaming.json", {{"streaming", "yes"}}, "streaming", "true or false");
     EXPECT_EQ(mock.requestCount(), 0);
@@ -1048,4 +1049,98 @@ TEST_F(GaiacppCli, AHeadlessRunTalksOnlyToChatCompletionsOnAPlainEndpoint) {
     EXPECT_EQ(seen.size(), 2u) << json(seen).dump();
     EXPECT_EQ(keys, std::vector<std::string>(seen.size(), "Bearer sk-test"));
     EXPECT_EQ(efforts, std::vector<std::string>(seen.size(), "high"));
+}
+
+TEST_F(GaiacppCli, AStepLimitOfZeroIsNoLimit) {
+    // 0 is accepted from the flag, either variable and the settings file, and a flag of 0 beats a
+    // smaller limit: it is a limit of its own, not "unset". (That 0 is the largest int, past the
+    // default 1000, is AgentTest.EnvVarGaiaMaxStepsZeroIsNoLimit: a 1000-step run is too slow here.)
+    const auto finishes = [this](const std::string& args, const std::map<std::string, std::string>& env) {
+        bench::MockLlmServer mock;
+        pushReads(mock, dir_ / "work", 5);
+        const gaia::ProcessResult r = run(mock, "", args, env);
+        const json out = json::parse(r.stdout_output, nullptr, false);
+        return r.exitCode == 0 && out.is_object() && out["status"] == "success" && out["num_steps"] == 6;
+    };
+    const fs::path zero = dir_ / "zero-steps.json";
+    std::ofstream(zero) << json{{"maxSteps", 0}}.dump();
+    EXPECT_TRUE(finishes("", {{"GAIA_MAX_STEPS", "0"}}));
+    EXPECT_TRUE(finishes("", {{"GAIA_AGENT_MAX_STEPS", "0"}}));
+    EXPECT_TRUE(finishes(" --config \"" + zero.string() + "\"", {}));
+    EXPECT_TRUE(finishes(" --max-steps 0", {}));
+    EXPECT_TRUE(finishes(" --max-steps 0", {{"GAIA_MAX_STEPS", "3"}}));
+    EXPECT_FALSE(finishes(" --max-steps 3", {})) << "a limit still stops the turn";
+}
+
+// --bare leaves out the tools that reach past the model, the files and the shell (web tools,
+// image reading, memory, documents, skills); "bare": true in the settings file does the same.
+// Unlike --no-web it leaves the shell its network, so a task that downloads still can.
+TEST_F(GaiacppCli, BareLeavesOutWebVisionMemoryDocumentsAndSkillsButNotTheShellsNetwork) {
+    const auto runWith = [this](bench::MockLlmServer& mock, const std::string& args) {
+        std::string bin = GAIACPP_BIN;
+        if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+        // Not run(): that already passes --no-memory --no-skills --no-web.
+        return gaia::ProcessRunner::run(bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+                                            " --native-tools always --output-format json" + args,
+                                        60000, (dir_ / "work").string(), isolated());
+    };
+    const auto toolsOffered = [&](const std::string& args) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = runWith(mock, args);
+        EXPECT_EQ(r.exitCode, 0) << args << ": " << r.stderr_output;
+        std::set<std::string> names;
+        const json body = json::parse(mock.receivedBodies().back());
+        for (const auto& t : body.value("tools", json::array())) names.insert(t["function"]["name"].get<std::string>());
+        return names;
+    };
+    const std::set<std::string> full = toolsOffered("");
+    const std::set<std::string> bare = toolsOffered(" --bare");
+    const std::set<std::string> spelled =
+        toolsOffered(" --no-web --no-vision --no-memory --no-documents --no-skills");
+    const fs::path file = dir_ / "bare.json";
+    std::ofstream(file) << json{{"bare", true}}.dump();
+    EXPECT_EQ(bare, spelled) << "the same tools as the five --no-* flags";
+    EXPECT_EQ(toolsOffered(" --config \"" + file.string() + "\""), spelled);
+    EXPECT_TRUE(full.count("web_fetch")) << "the full set offers the web, so the comparison means something";
+    EXPECT_EQ(bare.count("web_fetch"), 0u);
+    EXPECT_EQ(bare.count("web_search"), 0u);
+    EXPECT_LT(bare.size(), full.size());
+    EXPECT_TRUE(bare.count("file_read")) << "files and the shell stay";
+
+    // The shell's network stays: a fetch is run (it may fail here), not refused.
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        withUsage(toolCall("bash_execute", R"({"command":"curl -s -L https://example.invalid/page"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 120, 0, 9));
+    const gaia::ProcessResult r = runWith(mock, " --bare --yolo");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_EQ(bodies[0].find("Web access is off for this run"), std::string::npos) << "no rule against the web";
+    EXPECT_EQ(bodies[1].find("Web access is off for this run, so GAIA didn't run"), std::string::npos)
+        << "the fetch was refused: " << bodies[1];
+}
+
+// --yolo is --full-access plus --dangerously-skip-permissions: a write outside the working
+// folder runs without asking. Without it, the headless run refuses the same write.
+TEST_F(GaiacppCli, YoloRunsAWriteOutsideTheFolderWithoutAsking) {
+    const fs::path outside = dir_ / "outside.txt";
+    const auto writes = [&](const std::string& args) {
+        std::error_code ec;
+        fs::remove(outside, ec);
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(
+            toolCall("file_write", json{{"path", outside.generic_string()}, {"content", "x"}}.dump()), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+        run(mock, "", args);
+        return fs::exists(outside);
+    };
+    EXPECT_FALSE(writes("")) << "a headless run asks nobody, so it refuses";
+    EXPECT_TRUE(writes(" --yolo"));
+    const fs::path file = dir_ / "yolo.json";
+    std::ofstream(file) << json{{"yolo", true}}.dump();
+    EXPECT_TRUE(writes(" --config \"" + file.string() + "\""));
+    std::ofstream(file) << json{{"yolo", false}}.dump();
+    EXPECT_FALSE(writes(" --config \"" + file.string() + "\""));
 }

@@ -68,10 +68,14 @@ Headless runs deny tools that change things (shell, writes, web) unless you pass
 To run against a plain OpenAI-compatible endpoint, such as a benchmark's metering proxy, with no request but `POST <base-url>/chat/completions`: name the tool protocol and the reply limit, so nothing asks the server about its models or its window, and switch off the tools that reach anything else:
 
 ```bash
-gaiacpp -p --prompt-file task.md --base-url https://proxy.example/v1 -m org/model --api-key-env KEY \n  --effort high --ctx-size 131072 --max-tokens 32768 --max-steps 2147483647 \n  --native-tools always --dangerously-skip-permissions --full-access \n  --no-memory --no-skills --no-documents --no-vision --output-format json
+gaiacpp -p --prompt-file task.md --base-url https://proxy.example/v1 -m org/model --api-key-env KEY \
+  --effort high --ctx-size 131072 --max-tokens 65536 --max-steps 0 \
+  --native-tools always --yolo --bare --output-format json
 ```
 
-Add `--no-web` when the task should have no web access. With the default `--native-tools auto`, a model GAIA has no card for is looked up on the server (`/models`, then `/props`), and a server that does not label it as tool-calling gets the text tool protocol.
+`--max-steps 0` (also `GAIA_MAX_STEPS=0` or `"maxSteps": 0`) means no step limit. `--yolo` is `--full-access` plus `--dangerously-skip-permissions`: nothing asks for approval and nothing is confined to the folder, so use it only in a sandbox you can throw away. `--bare` leaves out the web tools (`web_search`, `web_fetch`) and is `--no-vision --no-memory --no-documents --no-skills`. Unlike `--no-web`, it leaves shell commands their network, so `git clone`, `curl` and `pip install` still run. Add `--no-web` to refuse those too. A reasoning model can think past a quarter of the window, which is the reply limit when none is given, so give `--max-tokens` up to half the window. The settings file takes `"yolo": true` and `"bare": true` too, so a whole run can be `gaiacpp -p --prompt-file task.md --output-format json --config run.json`.
+
+With the default `--native-tools auto`, a model GAIA has no card for is looked up on the server (`/models`, then `/props`), and a server that does not label it as tool-calling gets the text tool protocol.
 
 ### Using what GAIA set up
 
@@ -277,7 +281,7 @@ gaiacpp --prompt-file prompt.txt
 
 `is_error` is true for every status but `success`. These are the same statuses and exit codes as `gaia -p`, which says `failed` where `gaiacpp` says `error`.
 
-A run that cannot start still ends stdout with one record: a settings file that does not parse, a prompt file that cannot be read, an MCP server that does not start and a model server that does not answer all report `status` `error` with the reason in `result`, and exit 1. A mistake on the command line is different: an unknown flag, a missing prompt, or a value that cannot be right (`--ctx-size`, `--max-tokens` and `--max-steps` take a whole number above zero, `--temperature` a number from 0 to 2) exits 2 with the reason on stderr and no record. A request far larger than the model's context window is refused before anything is sent.
+A run that cannot start still ends stdout with one record: a settings file that does not parse, a prompt file that cannot be read, an MCP server that does not start and a model server that does not answer all report `status` `error` with the reason in `result`, and exit 1. A mistake on the command line is different: an unknown flag, a missing prompt, or a value that cannot be right (`--ctx-size` and `--max-tokens` take a whole number above zero, `--max-steps` a whole number with 0 for no limit, `--temperature` a number from 0 to 2) exits 2 with the reason on stderr and no record. A request far larger than the model's context window is refused before anything is sent.
 
 `peak_rss_mb` is the agent process's own peak memory; programs it ran are not counted. `cpu_s` is the CPU time that same process used, in seconds. Progress goes to stderr, so stdout carries only the answer. `--debug` turns on verbose logging.
 
