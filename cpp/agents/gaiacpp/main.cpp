@@ -1008,6 +1008,7 @@ int runPrint(const Cli& cli) {
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
     // Why a run ended short of an answer (time, step_limit, loop, empty, error), when it did.
     if (result.contains("stop_reason")) out["stop_reason"] = result["stop_reason"];
+    if (result.value("caveats_only", false)) out["caveats_only"] = true;
     if (turnLog.is_open()) {
         gaia::json line = out;
         line["schema"] = "gaiacpp.turn/1";
