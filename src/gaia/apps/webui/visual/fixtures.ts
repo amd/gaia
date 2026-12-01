@@ -136,6 +136,50 @@ export const RESOURCES = {
     networks: [
         { id: 'net_0006008007000000', name: 'Ethernet 3', description: 'Realtek Gaming 2.5GbE Family Controller', kind: 'ethernet', send_bps: 0, recv_bps: 8000, send_history: noisy(20e3, 20e3, 5), recv_history: noisy(60e3, 55e3, 9) },
     ],
+    // Read on a Ryzen AI Max+ 395 through the same counters.
+    power: { watts: 33.5, source: 'chip', history: noisy(34, 6, 13) },
+    temperature: { celsius: 64.1, level: null, throttled: false, speed_percent: 100, source: 'board', history: noisy(63, 2, 17) },
+    on_battery: null,
+};
+
+/** One answered turn as /api/chat/performance records it, on this PC's GPU. */
+const turnPerformance = (id: number, minutesAgo: number, rate: number, first: number, prefill: number) => ({
+    message_id: id,
+    created_at: iso(minutesAgo),
+    model: 'Gemma-4-E4B-it-GGUF',
+    time: { wall_seconds: 6.4, model_seconds: 4.7, gaia_seconds: 1.7, tool_seconds: 1.5, waiting_seconds: 0, own_seconds: 0.2 },
+    first_token_seconds: first,
+    first_token_source: 'server',
+    prefill_tokens_per_second: prefill,
+    prefill_source: 'server',
+    generation_tokens_per_second: rate,
+    generation_source: 'server',
+    model_calls: 3,
+    tokens_in: 8430,
+    tokens_new: 2810,
+    tokens_cached: 5620,
+    tokens_out: 142,
+    last_prompt_tokens: 2950,
+    tool_calls: 3,
+    tool_seconds_total: 1.5,
+    tools: [],
+    loads: [],
+    cost: { kind: 'local', usd: 0 },
+});
+
+/** The answer chat's earlier turns and its answer, oldest first. */
+export const CHAT_PERFORMANCE = {
+    latest_message_id: 2,
+    turns: [
+        turnPerformance(-6, 30, 39.8, 1.3, 742),
+        turnPerformance(-5, 25, 41.0, 0.8, 801),
+        turnPerformance(-4, 20, 40.2, 1.1, 768),
+        turnPerformance(-3, 15, 42.5, 0.7, 822),
+        turnPerformance(-2, 10, 38.9, 1.6, 715),
+        turnPerformance(2, 2, 41.2, 0.9, 790.4),
+    ],
+    totals: { turns: 6, wall_seconds: 38.4, model_seconds: 28.2, gaia_seconds: 10.2, tokens_in: 50580, tokens_cached: 33720, tokens_out: 852, tool_calls: 18, loads: 0, load_seconds: null, usd: 0, unpriced_turns: 0 },
+    now: { model: 'Gemma-4-E4B-it-GGUF', provider: 'local', loaded: true, device: 'gpu', backend: 'vulkan', ctx_size: 65536, weights_gb: 4.9, kv_cache_gb: 1.2, free_gb: 38.5, error: null },
 };
 
 export const SYSTEM_STATUS = {
@@ -251,6 +295,7 @@ const ROUTES: Record<string, unknown> = {
         error: null, base_url: 'http://127.0.0.1:13305', owner: 'gaia', busy: false, restarting: false, restart_error: null,
     },
     [`GET /chat/context/${ANSWER_SESSION}`]: { session_id: ANSWER_SESSION, context: null },
+    [`GET /chat/performance/${ANSWER_SESSION}`]: CHAT_PERFORMANCE,
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',
