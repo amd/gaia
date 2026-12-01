@@ -108,8 +108,14 @@ FAILED_TOOL_STATUSES = FAILED_STATUSES
 
 
 def tool_result_failed(data: Any) -> bool:
-    """Whether a tool result reports a failure, refusals included."""
-    return _tool_result_failed(data, FAILED_TOOL_STATUSES)
+    """Whether a tool result reports a failure, refusals included.
+
+    A "skipped" result (a private chat refusing a memory save) did not do its
+    job either, so no row reads it as done.
+    """
+    if _tool_result_failed(data, FAILED_TOOL_STATUSES):
+        return True
+    return (tool_result_dict(data) or {}).get("status") == "skipped"
 
 
 #: Seconds the agent thread waits for a tool-confirm response before denying.
