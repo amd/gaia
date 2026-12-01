@@ -1265,7 +1265,6 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
     from gaia.config import GaiaConfig
     from gaia.daemon.sidecars import fetch
     from gaia.daemon.sidecars.errors import SidecarError
-    from gaia.ui.run_manager import run_manager
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
