@@ -3609,6 +3609,37 @@ model with no known price reads as unknown, never $0. Cloud models from
   </Accordion>
 </AccordionGroup>
 
+### Usage
+
+The Usage panel's history: one row per measured answer on this PC or in the
+cloud, kept when its chat is deleted and replaced when the answer is retried or
+edited. Private chats are never logged, and making a chat private drops its
+rows. An answer with no performance record isn't logged, and one missing its
+input or output count is counted in `uncounted` rather than as zero.
+
+<AccordionGroup>
+  <Accordion title="GET /api/usage">
+    Takes `days` (7, 30 or 90; default 30). The last `days` local days ending
+    today: `by_day` (`date`, and `local` and `cloud` token totals: `answers`,
+    `tokens_in`, `tokens_cached`, `tokens_reuse_unknown` (input from answers
+    whose server didn't report reuse), `tokens_out`, `uncounted`), `totals` (the
+    same, with the cloud's `usd` at list price and `unpriced`), `models` (per
+    model: `local`, `place`, tokens, `tokens_per_second` weighted by tokens
+    written, median `first_token_seconds`, `usd` for a cloud model, and `time`,
+    the average seconds per answer spent `loading`, in the `model`, in `tools`
+    and `other`, never time spent waiting for the user's approval), `speed_by_day` (each local model's median writing speed per
+    day within its most common `prompt_band`, with `slower` set on a day more
+    than 15% below the 14 days before it), `rate_cards` (cloud list prices per
+    million tokens, cheapest input first) and `price_source`. Savings aren't
+    returned: the panel prices local tokens at the rate card the viewer picks.
+    **422** for any other `days`.
+  </Accordion>
+
+  <Accordion title="DELETE /api/usage">
+    Forget the usage history: `{"cleared": n}`. Chats and their answers stay.
+  </Accordion>
+</AccordionGroup>
+
 ### Skills
 
 <AccordionGroup>
