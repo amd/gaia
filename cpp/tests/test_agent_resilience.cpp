@@ -2570,8 +2570,10 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             ASSERT_EQ(bodies.size(), 3u);
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("existing tests"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("whole existing test suite"), std::string::npos) << ask;
             EXPECT_NE(ask.find("output file the task names exists"), std::string::npos) << ask;
+            // DeepSWE pest: the model tested the two packages it changed and broke a third.
+            EXPECT_NE(ask.find("every package of a workspace"), std::string::npos) << ask;
             EXPECT_NE(ask.find("time the commands"), std::string::npos) << ask;
             EXPECT_NE(ask.find("don't explain a failing check away"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
