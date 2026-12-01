@@ -11,6 +11,7 @@ import { normalizeAddress } from './address';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/registry';
 import { DevServersMenu } from './DevServersMenu';
+import { SignedInSitesMenu } from './SignedInSitesMenu';
 import type { GaiaBrowserPaneAPI, PaneState, TabState, ViewportChoice } from '../../../services/browser-pane/contract';
 
 export const TOGGLE_SHORTCUT = 'Mod+Shift+B';
@@ -145,6 +146,7 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef }: BrowserTo
                     <SquareCode size={15} />
                 </button>
                 <ResponsiveMenu api={api} tab={active} />
+                <SignedInSitesMenu api={api} activeUrl={active.url} />
                 <DevServersMenu api={api} servers={pane.devServers} />
                 <PaneMenu api={api} tab={active} />
                 <button
@@ -448,9 +450,10 @@ export function AgentStrip({ tab, api }: { tab: TabState; api: GaiaBrowserPaneAP
         );
     }
     if (tab.control === 'user') {
+        const login = tab.pauseReason === 'login';
         return (
-            <div className="bp-agent-strip is-paused" role="status">
-                <span>{t('browserPane.paused')}</span>
+            <div className={`bp-agent-strip is-paused${login ? ' is-login' : ''}`} role="status">
+                <span>{t(login ? 'browserPane.pausedForLogin' : 'browserPane.paused')}</span>
                 <button type="button" className="bp-chip" onClick={() => run('resume', api.setControl(tab.id, 'shared'))}>
                     {t('browserPane.resume')}
                 </button>

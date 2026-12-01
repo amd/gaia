@@ -8812,7 +8812,7 @@ async function withBrowserPane(page: Page, tabs = 1, width?: number): Promise<vo
         const list = Array.from({ length: count as number }, (_, i) => ({
             id: `tab-${i + 1}`, url: 'https://example.com/', title: `Example Domain ${i + 1}`, loading: false,
             canGoBack: true, canGoForward: false, devToolsOpen: false, notice: null, openedBy: null,
-            agentBusy: false, agentActing: false, control: 'shared', viewport: null, dialog: null,
+            agentBusy: false, agentActing: false, control: 'shared', pauseReason: null, viewport: null, dialog: null,
         }));
         const state = { chat, visible: true, occluded: false, tabs: list, activeTabId: 'tab-1', recent: [], picking: false, devServers: [] };
         const done = () => Promise.resolve();
@@ -8823,7 +8823,7 @@ async function withBrowserPane(page: Page, tabs = 1, width?: number): Promise<vo
                 setBounds: () => {}, setView: () => {}, claimDraft: () => {}, forgetChat: () => {},
                 setOccluded: () => Promise.resolve(null), openTab: () => Promise.resolve('tab-2'),
                 closeTab: done, selectTab: done, navigate: done, history: done, toggleDevTools: done,
-                clearBrowsingData: done, openExternal: done, setControl: done, setViewport: done,
+                clearBrowsingData: done, listSignedInSites: () => Promise.resolve([]), signOutSite: () => Promise.resolve([]), openExternal: done, setControl: done, setViewport: done,
                 togglePicking: done, stopDevServer: done,
             },
         });

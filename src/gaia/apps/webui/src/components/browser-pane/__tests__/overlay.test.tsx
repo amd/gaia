@@ -129,7 +129,7 @@ const PAGE: PaneState = {
     tabs: [{
         id: TAB, url: 'https://example.com/', title: 'Example', loading: false,
         canGoBack: false, canGoForward: false, devToolsOpen: false, notice: null,
-        openedBy: null, agentBusy: false, agentActing: false, control: 'shared', viewport: null, dialog: null,
+        openedBy: null, agentBusy: false, agentActing: false, control: 'shared', pauseReason: null, viewport: null, dialog: null,
     }],
     activeTabId: TAB,
     recent: [],
@@ -151,7 +151,10 @@ function paneApi(state: PaneState) {
         setOccluded: vi.fn((occluded: boolean) => Promise.resolve(occluded ? 'data:image/png;base64,still' : null)),
         openTab: vi.fn(), closeTab: vi.fn(), selectTab: vi.fn(),
         navigate: vi.fn(() => Promise.resolve()), history: vi.fn(), toggleDevTools: vi.fn(),
-        clearBrowsingData: vi.fn(), openExternal: vi.fn(),
+        clearBrowsingData: vi.fn(),
+        listSignedInSites: vi.fn(() => Promise.resolve([])),
+        signOutSite: vi.fn(() => Promise.resolve([])),
+        openExternal: vi.fn(),
         togglePicking: vi.fn(() => Promise.resolve()), onPicked: vi.fn(() => () => {}),
     };
     return {
