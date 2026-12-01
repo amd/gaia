@@ -657,6 +657,10 @@ TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
     }
     EXPECT_EQ(categories["file_read"], "file_io");
     EXPECT_EQ(categories["bash_execute"], "shell");
+    EXPECT_EQ(categories["get_shell_state"], "shell");
+    EXPECT_EQ(categories["reset_shell_session"], "shell");
+    EXPECT_EQ(categories["get_index_status"], "code_index");
+    EXPECT_EQ(categories["clear_code_index"], "code_index");
     EXPECT_EQ(categories["web_fetch"], "browser");
 
     auto unknown = send("GET", "/v1/gaia/sessions/never-used/tools", bearer());
