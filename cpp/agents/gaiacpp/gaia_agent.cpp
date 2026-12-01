@@ -1120,7 +1120,9 @@ std::string GaiaAgent::systemContext() const {
                "local files to substitute for memory; tell the user memory is off.\n";
     } else if (memoryPrivate()) {
         out << "- This chat is private: you may recall earlier memories, but nothing from this chat is "
-               "saved to memory.\n";
+               "saved to memory. When the user asks you to remember, change or forget something, tell "
+               "them this chat is private, so nothing from it is saved. Do not look for tools, skills or "
+               "files to save it another way.\n";
     }
     if (pythonCommand().empty()) {
         out << "- Python: none found on PATH. Don't plan around it; say so if a task needs it.\n";
