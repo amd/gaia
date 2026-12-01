@@ -1452,6 +1452,7 @@ class _Outcome:
         model_messages=None,
         time_limit_reached=False,
         withheld_tools=None,
+        skipped_tools=None,
     ):
         self.terminal_type = terminal_type
         self.final_answer = final_answer
@@ -1461,6 +1462,7 @@ class _Outcome:
         self.model_messages = model_messages
         self.time_limit_reached = time_limit_reached
         self.withheld_tools = withheld_tools
+        self.skipped_tools = skipped_tools
 
 
 @pytest.fixture
@@ -1669,6 +1671,17 @@ def test_a_relayed_record_lists_the_withheld_tools(relay, capsys):
     assert print_mode.run("q", model="m", output_format="json", no_web=True) == 0
     record = json.loads(capsys.readouterr().out)
     assert record["withheld_tools"] == ["search_web", "fetch_page"]
+
+
+def test_a_relayed_record_lists_the_skipped_tools(relay, capsys):
+    relay.outcome = _Outcome(
+        "final",
+        final_answer="ok",
+        skipped_tools=["run_shell_command", "write_file"],
+    )
+    assert print_mode.run("q", model="m", output_format="json") == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record["skipped_tools"] == ["run_shell_command", "write_file"]
 
 
 # ---------------------------------------------------------------------------
@@ -2028,6 +2041,29 @@ def test_the_note_names_the_last_denied_tool(scripted_env, capsys):
     assert code == 0
     assert "'write_file'" in record["result"]
     assert "'run_shell_command'" not in record["result"]
+    assert record["skipped_tools"] == ["run_shell_command", "write_file"]
+
+
+def test_a_recovered_run_deduplicates_skipped_tools_and_omits_when_clean(
+    scripted_env, capsys
+):
+    code, record = _scripted_run(
+        [
+            ("gated", "write_file"),
+            ("gated", "run_shell_command"),
+            ("gated", "write_file"),
+            ("calculate", {"status": "success"}),
+        ],
+        capsys,
+    )
+    assert code == 0
+    assert record["skipped_tools"] == ["write_file", "run_shell_command"]
+
+    clean_code, clean_record = _scripted_run(
+        [("calculate", {"status": "success"})], capsys
+    )
+    assert clean_code == 0
+    assert "skipped_tools" not in clean_record
 
 
 def test_an_empty_answer_after_recovery_is_still_a_refusal(scripted_env, capsys):
@@ -2095,6 +2131,8 @@ def test_the_console_forgets_a_recovery_when_a_new_denial_lands():
     console.deny_tool_execution("b", "no", unattended=True)
     assert console.recovered_from_denial() is False
     assert console.unattended_denial().tool == "b"
+    console.log_auto_approval("c")
+    assert console.denied_tools() == ["a", "b"]
 
 
 def test_the_cli_refusal_for_a_path_names_full_access():
