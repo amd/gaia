@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPrompt } from '../PermissionPrompt';
 import { useNotificationStore, PATH_ACCESS_TOOL, permissionPromptText } from '../../stores/notificationStore';
 import { translator } from '../../i18n/useT';
+import { enMessages } from '../../i18n/locales/en';
 import { useChatStore } from '../../stores/chatStore';
 import type { GaiaNotification } from '../../types/agent';
 import parity from './fixtures/approval-text-parity.json';
@@ -637,6 +638,31 @@ describe('PermissionPrompt heading and question in the UI language', () => {
         const alwaysBtn = screen.getAllByRole('button').find((b) => b.textContent?.includes('Sempre permitir'));
         expect(alwaysBtn).toHaveTextContent('Sempre permitir gravar arquivo notes.txt nesta conversa');
         expect(translator('pt-BR').bare('tool.write_file.active')).toBe('Gravando arquivo');
+    });
+
+    it.each([
+        ['en', 'Allow creating an automation?', 'GAIA needs your OK before creating an automation.'],
+        ['es-419', '¿Permitir crear una automatización?', 'GAIA necesita tu aprobación antes de crear una automatización.'],
+        ['pt-BR', 'Permitir criar uma automação?', 'O GAIA precisa da sua autorização antes de criar uma automação.'],
+    ] as const)('asks to create an automation in plain words in %s, not with the backend label', (locale, heading, question) => {
+        const notice = request({ tool: 'create_automation', toolLabel: 'Creating automation', toolArgs: {} });
+        expect(permissionPromptText(notice, translator(locale))).toEqual({ heading, question });
+    });
+
+    it('asks about an automation in Arabic with no English in the sentence', () => {
+        const notice = request({ tool: 'pause_automation', toolLabel: 'Pausing automation', toolArgs: {} });
+        const heading = stripIsolates(permissionPromptText(notice, translator('ar')).heading).replace(/\([^)]*\)/g, '').trim();
+        expect(heading).toBe('هل تسمح بـ إيقاف مهمة تلقائية مؤقتًا؟');
+    });
+
+    it('gives every tool with a live step label an approval phrase too', () => {
+        // Without one the approval card falls back to the step label ("Allow Creating…?").
+        const generic = new Set(['default', 'mcp', 'named']);
+        const keys = Object.keys(enMessages);
+        const missing = keys
+            .map((k) => /^tool\.([A-Za-z0-9_]+)\.active$/.exec(k)?.[1])
+            .filter((name): name is string => !!name && !generic.has(name) && !keys.includes(`tool.${name}.action`));
+        expect(missing).toEqual([]);
     });
 
     it('words a path prompt that backs an allowed call as a follow-up', () => {

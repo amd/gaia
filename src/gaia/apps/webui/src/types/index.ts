@@ -413,6 +413,9 @@ export interface TurnPerformance {
     unknown?: Partial<Record<'first_token_seconds' | 'prefill_tokens_per_second' | 'generation_tokens_per_second' | 'tokens' | 'tokens_cached' | 'time', string>>;
 }
 
+/** A turn's performance as saved on its answer, before the API adds the message's id and time. */
+export type TurnPerformanceRecord = Omit<TurnPerformance, 'message_id' | 'created_at'>;
+
 export interface ChatPerformance {
     /** The newest answer's id; the last turn is unknown when `turns` has no record of it. */
     latest_message_id: number | null;
@@ -1322,59 +1325,7 @@ export interface SkillInfo {
     source?: SkillSource | null;
 }
 
-// ── Resource usage (GET /api/system/resources) ────────────────────────────
-
-/** One CPU, memory, GPU, NPU or network reading; histories are oldest first, one per interval. */
-export interface CpuUsage {
-    percent: number;
-    ghz: number | null;
-    history: number[];
-}
-
-export interface MemoryUsage {
-    used_bytes: number;
-    total_bytes: number;
-    percent: number;
-    history: number[];
-}
-
-export interface DeviceUsage {
-    id: string;
-    name: string;
-    kind: 'gpu' | 'npu';
-    percent: number;
-    memory_used_bytes: number | null;
-    history: number[];
-}
-
-export interface NetworkUsage {
-    id: string;
-    /** The connection's name, such as "Ethernet 3". */
-    name: string;
-    /** The adapter's hardware name. */
-    description: string;
-    kind: 'ethernet' | 'wifi' | 'network';
-    send_bps: number;
-    recv_bps: number;
-    send_history: number[];
-    recv_history: number[];
-}
-
-export interface ResourceUsage {
-    interval_ms: number;
-    /** False until the first sample is in. */
-    ready: boolean;
-    cpu?: CpuUsage | null;
-    memory?: MemoryUsage | null;
-    devices?: DeviceUsage[];
-    networks?: NetworkUsage[];
-    /** Why GPUs and NPUs can't be read, when CPU and memory still can. */
-    devices_error?: string | null;
-    /** Why network adapters can't be read, when CPU and memory still can. */
-    networks_error?: string | null;
-    /** Why NPUs can't be read, where they're read apart from GPUs (Linux). */
-    npus_error?: string | null;
-}
+export * from './resources';
 
 /** A library the Skills panel offers as a one-click add. */
 export interface FeaturedLibrary {

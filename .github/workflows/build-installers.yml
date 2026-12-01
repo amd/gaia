@@ -1044,8 +1044,8 @@ jobs:
           docker run "${DOCKER_RUN_COMMON[@]}" ubuntu:24.04 \
             bash -c '
               set -o pipefail
-              apt-get update >/dev/null
-              apt-get install --yes --no-install-recommends file ca-certificates >/dev/null
+              apt-get -o Acquire::Retries=3 update >/dev/null
+              apt-get -o Acquire::Retries=3 install --yes --no-install-recommends file ca-certificates >/dev/null
               # Intentionally do NOT install libfuse2.
               cp /work/gaia.AppImage /tmp/gaia.AppImage
               chmod +x /tmp/gaia.AppImage
@@ -1193,8 +1193,8 @@ jobs:
           set -euo pipefail
           APPIMAGE=$(ls "${RUNNER_TEMP}/linux-installer"/*.AppImage | head -n1)
           chmod +x "${APPIMAGE}"
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libfuse2 xvfb xauth
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install --yes --no-install-recommends libfuse2 xvfb xauth
           if [ -n "${WHEEL_PATH}" ]; then
             export GAIA_LOCAL_WHEEL="${WHEEL_PATH}"
             echo "GAIA_LOCAL_WHEEL=${GAIA_LOCAL_WHEEL}"
