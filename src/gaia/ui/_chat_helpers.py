@@ -812,6 +812,58 @@ def _foreign_accents(title: str, source: str) -> set:
     }
 
 
+#: Said right before the cue: a reply, file name or quoted word in another
+#: language otherwise picked the title's language.
+_TITLE_IN_ENGLISH = "The user wrote in English, so write the title in English.\n"
+#: Words English uses often and no other Latin-script language spells alike.
+_ENGLISH_WORDS = frozenset(
+    "the how what why when where which who you your this that these those with "
+    "from into about please does are can could would should and have has there "
+    "their i'm don't can't it's for write make find create show tell give "
+    "help".split()
+)
+#: Short, frequent words of the other Latin-script languages GAIA users write.
+_OTHER_LATIN_WORDS = frozenset(
+    "el la los las del que y para con por una um uma com não os de der die das "
+    "und ist nicht ich ein eine le les des et est une pour dans il che di het "
+    "een en".split()
+)
+#: Quoted text, links and paths or file names: none of it is the user's language.
+_NOT_USERS_WORDS_RE = _re.compile(
+    r"(?<!\w)'[^']*'(?!\w)|\"[^\"]*\"|“[^”]*”|«[^»]*»|`[^`]*`|\S*\w[/\\._:]\w\S*"
+)
+
+
+def _wrote_english(text: str) -> bool:
+    """True when the user's own words are plainly English.
+
+    Only a hint for the title prompt: no English word, any other script, or a
+    word of another Latin-script language leaves the language to the model.
+    """
+    words = _NOT_USERS_WORDS_RE.sub(" ", text.lower())
+    if _scripts(words) - {"LATIN"}:
+        return False
+    tokens = _re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", words)
+    return any(t in _ENGLISH_WORDS for t in tokens) and not any(
+        t in _OTHER_LATIN_WORDS for t in tokens
+    )
+
+
+def _foreign_words(title: str, source: str) -> set:
+    """Another language's common words in the title of an English chat.
+
+    Words the user typed don't count, so a name like "La Venencia" stays.
+    """
+    if not _wrote_english(source):
+        return set()
+    typed = set(_re.findall(r"[^\W\d_]+", source.lower()))
+    return {
+        word
+        for word in _re.findall(r"[^\W\d_]+", title.lower())
+        if word in _OTHER_LATIN_WORDS and word not in typed
+    }
+
+
 def _title_from_question(user_msg: str) -> Optional[str]:
     """The first question itself, cut at a word boundary, as a title.
 
@@ -910,6 +962,7 @@ async def _generate_session_title(
         if latest_msg and latest_msg != user_msg
         else ""
     )
+    language = _TITLE_IN_ENGLISH if _wrote_english(f"{user_msg} {latest_msg}") else ""
     # Fenced off, so "reply with one word: X" in a question isn't obeyed as the title.
     prompt = (
         f"{_TITLE_INSTRUCTION}\n\n"
@@ -920,6 +973,7 @@ async def _generate_session_title(
         f"{answer}"
         f"{latest}"
         "</conversation>\n"
+        f"{language}"
         "Title:"
     )
 
@@ -1016,7 +1070,11 @@ async def _generate_session_title(
     if title.lower() == "none":
         raise _NoTopicYet
     source = f"{user_msg} {latest_msg}"
-    foreign = (_scripts(title) - _scripts(source)) or _foreign_accents(title, source)
+    foreign = (
+        (_scripts(title) - _scripts(source))
+        or _foreign_accents(title, source)
+        or _foreign_words(title, source)
+    )
     if foreign:
         logger.info(
             "Auto-title: %s's title uses %s, which the user did not write; "

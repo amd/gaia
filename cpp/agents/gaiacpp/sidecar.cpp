@@ -306,6 +306,7 @@ struct Session {
     std::set<std::string> folderRoots;  // allowed folders (grow-only per chat)
     std::set<std::string> docRoots;     // currently attached files (synced each turn)
     std::set<std::string> fileRoots;    // allowed files, e.g. images and recordings (synced each turn)
+    std::set<std::string> detached;     // files once attached to this chat and since removed
     std::set<std::string> builtWith;    // combined roots the agent was built with
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
     std::set<std::string> declined;     // paths the user said no to in declinedRun
@@ -443,6 +444,57 @@ void dropRemovedPassages(std::vector<Message>& history, const std::map<std::stri
             result = {{"status", "success"}, {"results", json::array()}};  // clipped: nothing in it can be kept
         }
         result["note"] = note;
+        m.content = prefix + result.dump(-1, ' ', false, json::error_handler_t::replace);
+    }
+}
+
+// Earlier direct reads keep a detached file's text; the model must not answer from it.
+void dropDetachedReads(std::vector<Message>& history, const std::set<std::string>& detached) {
+    if (detached.empty()) return;
+    static const std::regex pathField(R"re("path"\s*:\s*"((?:[^"\\]|\\.)*)")re");
+    static const std::string textResult = "[Result from file_read]: ";
+    auto key = [](const std::string& p) {
+        std::error_code ec;
+        const fs::path abs = fs::absolute(fs::u8path(p), ec);
+        return (ec ? fs::u8path(p) : abs).lexically_normal().u8string();
+    };
+    std::set<std::string> gone;
+    for (const auto& p : detached) gone.insert(key(p));
+    auto firstPath = [](const std::string& text) -> std::string {
+        std::smatch m;
+        if (!std::regex_search(text, m, pathField)) return "";
+        const json v = json::parse("\"" + m[1].str() + "\"", nullptr, false);
+        return v.is_string() ? v.get<std::string>() : "";
+    };
+    std::map<std::string, std::string> callPath;  // tool_call_id -> file_read path
+    std::string lastAssistantText;
+    for (auto& m : history) {
+        if (m.role == MessageRole::ASSISTANT) {
+            lastAssistantText = m.content;
+            for (const auto& tc : m.toolCalls) {
+                if (tc.name != "file_read") continue;
+                const json args = json::parse(tc.arguments, nullptr, false);
+                if (args.is_object() && args.contains("path") && args["path"].is_string()) {
+                    callPath[tc.id] = args["path"].get<std::string>();
+                }
+            }
+            continue;
+        }
+        std::string prefix, path;
+        if (m.role == MessageRole::USER && m.content.rfind(textResult, 0) == 0) {
+            prefix = textResult;
+            path = firstPath(m.content.substr(prefix.size()));
+            if (path.empty()) path = firstPath(lastAssistantText);
+        } else if (m.role == MessageRole::TOOL) {
+            auto it = m.toolCallId ? callPath.find(*m.toolCallId) : callPath.end();
+            if (it != callPath.end()) path = it->second;
+            else if (m.name.value_or("") == "file_read") path = firstPath(m.content);
+        }
+        if (path.empty() || !gone.count(key(path))) continue;
+        const json result = {{"path", path},
+                             {"note", "No longer attached to this chat: " + fs::u8path(path).filename().u8string() +
+                                          ". Its text was taken out. If the user asks about it, say it isn't "
+                                          "attached anymore and they can attach it again."}};
         m.content = prefix + result.dump(-1, ' ', false, json::error_handler_t::replace);
     }
 }
@@ -1587,6 +1639,8 @@ private:
         }
         // Folders only grow within a chat; files follow the current lists so detaching one revokes access.
         const std::set<std::string> currentDocs(documents.begin(), documents.end());
+        std::set<std::string> wasAttached = s->docRoots;
+        wasAttached.insert(s->fileRoots.begin(), s->fileRoots.end());
         if (hasDocuments) s->docRoots = currentDocs;
         if (hasAllowed) {
             std::set<std::string> currentFiles;
@@ -1599,6 +1653,10 @@ private:
                 }
             }
             s->fileRoots = std::move(currentFiles);
+        }
+        for (const auto& p : wasAttached) s->detached.insert(p);
+        for (auto it = s->detached.begin(); it != s->detached.end();) {
+            it = s->docRoots.count(*it) || s->fileRoots.count(*it) ? s->detached.erase(it) : std::next(it);
         }
         if (!s->folderRoots.empty() || !s->docRoots.empty() || !s->fileRoots.empty()) s->scoped = true;
         if (!memory.empty()) {
@@ -1713,6 +1771,18 @@ private:
                 s->agent->setConfig(cfg);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 if (DocumentIndex* docs = s->agent->documents()) dropRemovedPassages(history, docs->files());
+                {
+                    // A file inside a folder still attached, or let in at a card, stays readable.
+                    auto under = [](const std::string& p, const std::set<std::string>& roots) {
+                        return std::any_of(roots.begin(), roots.end(),
+                                           [&](const std::string& f) { return sameOrInside(p, f); });
+                    };
+                    std::set<std::string> gone;
+                    for (const auto& p : s->detached) {
+                        if (!under(p, s->folderRoots) && !under(p, s->approved)) gone.insert(p);
+                    }
+                    dropDetachedReads(history, gone);
+                }
                 s->agent->setHistory(history);
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");

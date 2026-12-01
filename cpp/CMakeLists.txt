@@ -265,7 +265,6 @@ add_library(gaia_core
     src/mcp_registry.cpp
     src/security.cpp
     src/internet_refusal.cpp
-    src/local_only.cpp
     src/sse_parser.cpp
     src/process.cpp
     src/file_tools.cpp
@@ -525,7 +524,6 @@ if(GAIA_BUILD_TESTS)
         tests/test_native_tool_calls.cpp
         tests/test_decision.cpp
         tests/test_security.cpp
-        tests/test_local_only.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
         tests/test_file_tools.cpp
