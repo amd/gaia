@@ -102,6 +102,8 @@ contextBridge.exposeInMainWorld("gaiaBrowserPane", {
   history: (tabId, action) => ipcRenderer.invoke("pane:history", tabId, action),
   toggleDevTools: (tabId) => ipcRenderer.invoke("pane:toggle-devtools", tabId),
   clearBrowsingData: () => ipcRenderer.invoke("pane:clear-data"),
+  listSignedInSites: () => ipcRenderer.invoke("pane:list-signed-in-sites"),
+  signOutSite: (site) => ipcRenderer.invoke("pane:sign-out-site", site),
   openExternal: (tabId) => ipcRenderer.invoke("pane:open-external", tabId),
   setControl: (tabId, control) => ipcRenderer.invoke("pane:set-control", tabId, control),
   setViewport: (tabId, choice) => ipcRenderer.invoke("pane:set-viewport", tabId, choice),

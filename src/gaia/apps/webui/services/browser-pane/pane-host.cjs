@@ -232,6 +232,98 @@ function isWebUrl(url) {
   return /^https?:/i.test(url);
 }
 
+const MULTI_LABEL_TLDS = new Set([
+  "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk",
+  "com.au", "net.au", "org.au", "edu.au",
+  "co.jp", "ne.jp", "or.jp", "ac.jp",
+  "co.nz", "co.kr", "co.in", "com.br", "com.cn", "com.mx", "com.sg", "com.tw", "com.hk",
+]);
+
+function normalizeCookieDomain(raw) {
+  return String(raw || "").trim().toLowerCase().replace(/^\.+/, "").replace(/\.+$/, "");
+}
+
+function isLoopbackCookieDomain(domain) {
+  return domain === "localhost" || domain.endsWith(".localhost") || domain === "127.0.0.1" || domain === "::1" || domain === "[::1]";
+}
+
+function baseDomainOf(host) {
+  if (!host || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":")) return host;
+  const labels = host.split(".").filter(Boolean);
+  if (labels.length <= 2) return labels.join(".");
+  const lastTwo = `${labels[labels.length - 2]}.${labels[labels.length - 1]}`;
+  if (MULTI_LABEL_TLDS.has(lastTwo) && labels.length >= 3) {
+    return labels.slice(-3).join(".");
+  }
+  return labels.slice(-2).join(".");
+}
+
+/**
+ * Group active non-loopback cookies by registrable site and choose the best https URL to open each site.
+ *
+ * @param {Array<{ domain?: string, expirationDate?: number }>} cookies
+ * @param {RecentPage[]} [recentPages]
+ * @returns {import("./contract").SignedInSite[]}
+ */
+function groupSignedInSites(cookies, recentPages = []) {
+  const now = Date.now();
+  /** @type {Map<string, { cookieCount: number, subdomains: Map<string, number> }>} */
+  const groups = new Map();
+  for (const cookie of cookies || []) {
+    if (!cookie) continue;
+    if (typeof cookie.expirationDate === "number" && cookie.expirationDate > 0 && cookie.expirationDate * 1000 < now) {
+      continue;
+    }
+    const domain = normalizeCookieDomain(cookie.domain);
+    if (!domain || isLoopbackCookieDomain(domain)) continue;
+    const site = baseDomainOf(domain);
+    if (!site) continue;
+    let entry = groups.get(site);
+    if (!entry) {
+      entry = { cookieCount: 0, subdomains: new Map() };
+      groups.set(site, entry);
+    }
+    entry.cookieCount += 1;
+    if (domain !== site) {
+      entry.subdomains.set(domain, (entry.subdomains.get(domain) || 0) + 1);
+    }
+  }
+
+  /** @type {Map<string, string>} */
+  const recentUrlBySite = new Map();
+  for (const page of recentPages || []) {
+    if (!page || typeof page.url !== "string") continue;
+    let parsed;
+    try {
+      parsed = new URL(page.url);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== "https:") continue;
+    const host = normalizeCookieDomain(parsed.hostname);
+    if (!host) continue;
+    const site = baseDomainOf(host);
+    if (groups.has(site) && !recentUrlBySite.has(site)) {
+      recentUrlBySite.set(site, parsed.href);
+    }
+  }
+
+  const sites = [];
+  for (const [site, entry] of groups.entries()) {
+    let url = recentUrlBySite.get(site) || null;
+    if (!url) {
+      let preferredHost = site;
+      if (entry.subdomains.size > 0) {
+        const ranked = [...entry.subdomains.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+        preferredHost = ranked[0][0];
+      }
+      url = `https://${preferredHost}`;
+    }
+    sites.push({ site, url, cookieCount: entry.cookieCount });
+  }
+  return sites.sort((a, b) => a.site.localeCompare(b.site));
+}
+
 class PaneHost {
   /**
    * @param {{
@@ -542,6 +634,7 @@ class PaneHost {
     if (!CONTROLS.has(control)) throw new Error(`Unknown tab control "${control}"; use shared, user or private.`);
     const tab = this.userTab(id);
     tab.state.control = control;
+    tab.state.pauseReason = control === "user" ? "user" : null;
     // Resume means go now, not after the last click's pause runs out.
     if (control === "shared") tab.userInputAt = 0;
     if ((control === "user" || control === "private") && tab.cursor) {
@@ -582,6 +675,60 @@ class PaneHost {
       this.readNavigation(tab);
     }
     this.publish();
+  }
+
+  /** @returns {Promise<import("./contract").SignedInSite[]>} */
+  async listSignedInSites() {
+    const ses = this.deps.session;
+    const cookies = ses && ses.cookies && typeof ses.cookies.get === "function" ? await ses.cookies.get({}) : [];
+    const recentPages = [];
+    const shownRecent = this.recent.get(this.shown);
+    if (shownRecent) recentPages.push(...shownRecent);
+    for (const [chat, list] of [...this.recent.entries()].reverse()) {
+      if (chat === this.shown) continue;
+      recentPages.push(...list);
+    }
+    return groupSignedInSites(cookies, recentPages);
+  }
+
+  /**
+   * Clear cookies and site storage for one site and return the remaining signed-in sites.
+   *
+   * @param {string} site
+   * @returns {Promise<import("./contract").SignedInSite[]>}
+   */
+  async signOutSite(site) {
+    if (typeof site !== "string") {
+      throw new Error(`Browser pane: site must be a non-empty string, got ${JSON.stringify(site)}`);
+    }
+    const target = normalizeCookieDomain(site);
+    if (!target) {
+      throw new Error(`Browser pane: site must be a non-empty string, got ${JSON.stringify(site)}`);
+    }
+    const ses = this.deps.session;
+    const cookies = ses && ses.cookies && typeof ses.cookies.get === "function" ? await ses.cookies.get({}) : [];
+    const hosts = new Set([target]);
+    const removals = [];
+    for (const cookie of cookies || []) {
+      if (!cookie) continue;
+      const domain = normalizeCookieDomain(cookie.domain);
+      if (domain !== target && !domain.endsWith(`.${target}`)) continue;
+      hosts.add(domain);
+      if (ses.cookies && typeof ses.cookies.remove === "function") {
+        const scheme = cookie.secure ? "https" : "http";
+        const cookiePath = cookie.path && cookie.path.startsWith("/") ? cookie.path : "/";
+        removals.push(ses.cookies.remove(`${scheme}://${domain}${cookiePath}`, cookie.name));
+      }
+    }
+    await Promise.all(removals);
+    if (ses && typeof ses.clearStorageData === "function") {
+      await Promise.all(
+        [...hosts].map((host) =>
+          Promise.resolve(ses.clearStorageData({ origin: `https://${host}` })).catch(() => {})
+        )
+      );
+    }
+    return await this.listSignedInSites();
   }
 
   /** @param {TabId} id */
@@ -684,6 +831,7 @@ class PaneHost {
         active: state.id === active,
         openedBy: state.openedBy,
         control: state.control,
+        pauseReason: state.pauseReason,
       })),
       activeTabId: visible.some(({ state }) => state.id === active) ? active : null,
     };
@@ -766,6 +914,7 @@ class PaneHost {
         tab.busyTimer = setTimeout(() => {
           if (tab.busy !== 0 || !this.tabs.has(tab.state.id)) return;
           tab.state.agentBusy = false;
+          if (!tab.state.agentActing && tab.cursor) tab.cursor.hide().catch(() => {});
           this.publish();
         }, BUSY_LINGER_MS);
         tab.busyTimer.unref?.();
@@ -774,7 +923,7 @@ class PaneHost {
         tab.actTimer = setTimeout(() => {
           if (!this.tabs.has(tab.state.id)) return;
           tab.state.agentActing = false;
-          if (tab.cursor) tab.cursor.hide({ immediate: false }).catch(() => {});
+          if (!tab.state.agentBusy && tab.cursor) tab.cursor.hide({ immediate: false }).catch(() => {});
           this.publish();
         }, ACT_LINGER_MS);
         tab.actTimer.unref?.();
@@ -822,6 +971,32 @@ class PaneHost {
     }
     this.deps.onShowRequest(sessionId);
     return this.listTabs(sessionId);
+  }
+
+  /** Hand a tab to the user so they can sign in, hiding the agent cursor and pausing automation there. */
+  agentPauseForLogin(sessionId, id) {
+    const tab = this.agentTab(sessionId, id);
+    this.deps.onShowRequest(sessionId);
+    if (this.activeByChat.get(sessionId) !== tab.state.id) {
+      this.activate(tab);
+    }
+    if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
+    clearTimeout(tab.busyTimer);
+    clearTimeout(tab.actTimer);
+    tab.busyTimer = null;
+    tab.actTimer = null;
+    tab.state.agentBusy = false;
+    tab.state.agentActing = false;
+    tab.state.control = "user";
+    tab.state.pauseReason = "login";
+    this.publish();
+    return {
+      tabId: tab.state.id,
+      url: tab.state.url,
+      title: tab.state.title,
+      control: tab.state.control,
+      pauseReason: tab.state.pauseReason,
+    };
   }
 
   /**
@@ -1337,6 +1512,7 @@ class PaneHost {
   releaseDialogs(sessionId) {
     let dismissed = 0;
     for (const tab of this.chatTabs(sessionId)) {
+      if (tab.cursor) tab.cursor.hide().catch(() => {});
       const d = tab.state.dialog;
       if (!d || d.openedBy !== "agent" || tab.state.control !== "shared") continue;
       this.answerDialog(tab, false, null);
@@ -1446,6 +1622,7 @@ class PaneHost {
     tab.userInputAt = Date.now();
     if (tab.state.agentActing && tab.state.control === "shared") {
       tab.state.control = "user";
+      tab.state.pauseReason = "user";
       if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
       this.publish();
     }
@@ -1490,6 +1667,7 @@ class PaneHost {
         agentBusy: false,
         agentActing: false,
         control: "shared",
+        pauseReason: null,
         viewport: null,
         dialog: null,
       },
@@ -1500,6 +1678,7 @@ class PaneHost {
       actTimer: null,
       scope: null,
       userInputAt: 0,
+      userGestureAt: 0,
       gestureAt: 0,
       popups: 0,
       dispatching: false,
@@ -1674,6 +1853,18 @@ class PaneHost {
         tab.popups -= 1;
         return true;
       },
+      allowAuthPopup: () => !tab.scope && Date.now() - tab.userGestureAt <= POPUP_GESTURE_MS,
+      authPopupOptions: {
+        width: 520,
+        height: 680,
+        autoHideMenuBar: true,
+        webPreferences: {
+          partition: PANE_PARTITION,
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      },
       onBlocked: update((url, message) => {
         s.notice = { kind: "blocked", url, message };
       }),
@@ -1683,6 +1874,21 @@ class PaneHost {
         tab.scope.blocked = url;
         return true;
       },
+    });
+
+    wc.on("did-create-window", (childWin) => {
+      const childWc = childWin && childWin.webContents;
+      if (!childWc) return;
+      if (typeof childWc.setWindowOpenHandler === "function") {
+        childWc.setWindowOpenHandler(() => ({ action: "deny" }));
+      }
+      const guardChild = (event, url) => {
+        const target = url || (event && event.url) || "";
+        const verdict = classifyNavigation(target, { blockedPorts: this.deps.blockedPorts() });
+        if (!verdict.allowed) event.preventDefault();
+      };
+      childWc.on("will-navigate", (event, url) => guardChild(event, url));
+      childWc.on("will-redirect", (event, url) => guardChild(event, url));
     });
 
     wc.removeAllListeners(RUN_DIALOG);
@@ -1770,6 +1976,9 @@ class PaneHost {
       this.noteGesture(tab);
       if (this.consumeAgentEcho(tab, event)) return;
       if (tab.dispatching || Date.now() < tab.agentEchoUntil) return;
+      if (event.type === "mouseDown" || event.type === "keyDown" || event.type === "rawKeyDown") {
+        tab.userGestureAt = Date.now();
+      }
       if (live()) {
         if (process.env.GAIA_BROWSER_DEBUG === "1") {
           console.error(
@@ -1834,6 +2043,7 @@ module.exports = {
   PANE_PARTITION,
   PaneHost,
   USER_PAUSE_MS,
+  groupSignedInSites,
   inScope,
   isLoopbackUrl,
   isPickShortcut,

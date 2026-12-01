@@ -638,6 +638,66 @@ describe("agent ops", () => {
     });
   });
 
+  test("tabs pause_for_login reveals and selects the tab, hides cursor, clears busy flags, and marks pauseReason login", async () => {
+    const { host, deps, published } = makeHost();
+    const first = host.activeTabId;
+    host.navigate(first, "https://app.example.com/login");
+    const second = host.openTab("https://app.example.com/other");
+    expect(host.activeTabId).toBe(second);
+
+    const firstTab = host.tabs.get(first);
+    firstTab.cursor = { hide: jest.fn(() => Promise.resolve()), setStatus: jest.fn(() => Promise.resolve()), onNavigationStarted: jest.fn(), dispose: jest.fn(() => Promise.resolve()) };
+    firstTab.state.agentBusy = true;
+    firstTab.state.agentActing = true;
+
+    const handlers = createHandlers({ getHost: () => host, devServers: { list: () => [] }, appVersion: "1.0.0" });
+    const parsed = parseRequest("tabs", { sessionId: "chat-1", op: "pause_for_login", tabId: first });
+    const res = await handlers.tabs(parsed.req);
+
+    expect(deps.onShowRequest).toHaveBeenCalledWith("chat-1");
+    expect(host.activeTabId).toBe(first);
+    expect(firstTab.cursor.hide).toHaveBeenCalledWith({ immediate: true });
+    expect(res).toEqual({
+      tabId: first,
+      url: "https://app.example.com/login",
+      title: "New tab",
+      control: "user",
+      pauseReason: "login",
+    });
+    const stateTab = published[published.length - 1].tabs.find((t) => t.id === first);
+    expect(stateTab).toMatchObject({ control: "user", pauseReason: "login", agentBusy: false, agentActing: false });
+    expect(host.listTabs("chat-1").tabs.find((t) => t.id === first)).toMatchObject({ control: "user", pauseReason: "login" });
+
+    host.setControl(first, "shared");
+    expect(host.listTabs("chat-1").tabs.find((t) => t.id === first).pauseReason).toBeNull();
+    host.setControl(first, "user");
+    expect(host.listTabs("chat-1").tabs.find((t) => t.id === first).pauseReason).toBe("user");
+  });
+
+  test("releaseDialogs and busy linger hide the agent cursor so Observing page never sticks", async () => {
+    const { host } = makeHost();
+    const id = host.activeTabId;
+    host.navigate(id, "http://127.0.0.1:5000/");
+    const tab = host.tabs.get(id);
+    const hide = jest.fn(() => Promise.resolve());
+    tab.cursor = {
+      hide,
+      setStatus: jest.fn(() => Promise.resolve()),
+      onNavigationStarted: jest.fn(),
+      dispose: jest.fn(() => Promise.resolve()),
+    };
+
+    host.releaseDialogs("chat-1");
+    expect(hide).toHaveBeenCalledTimes(1);
+
+    hide.mockClear();
+    const wc = tab.view.webContents;
+    wc.mainFrame.executeJavaScript.mockResolvedValue({ ok: true });
+    await host.agentEvaluate("chat-1", id, "() => ({ ok: true })", null, "main", ["http://127.0.0.1:5000"]);
+    await new Promise((r) => setTimeout(r, 1600));
+    expect(hide).toHaveBeenCalledTimes(1);
+  });
+
   test("the agent can't open a name that resolves to one of GAIA's own ports", async () => {
     const { host } = makeHost();
     host.deps.lookup = jest.fn(async () => [{ address: "127.0.0.1" }]);
