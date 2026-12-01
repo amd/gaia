@@ -3104,14 +3104,26 @@ TEST_F(GaiacppSidecar, AScriptRunBesideAnAttachedFileAsksToRunNotForItsFolder) {
                             {{"session_id", "chat-beside"},
                              {"allowed_paths", json::array({work_.string(), orders})},
                              {"documents", json::array({orders})}}));
-    auto card = t.waitType("needs_confirmation");
-    ASSERT_TRUE(card) << t.describe();
-    EXPECT_FALSE(isFolderCard(*card)) << "the uploads folder must not be offered: " << card->dump();
-    auto deny = decide("run-beside", "deny", (*card)["confirm_id"].get<std::string>());
-    ASSERT_TRUE(deny);
-    ASSERT_EQ(deny->status, 200) << deny->body;
+    // Windows asks before the cd as well; every card is denied, and none may be for the folder.
+    std::set<std::string> answered;
+    for (;;) {
+        auto e = t.waitEvent([&](const json& ev) {
+            const std::string type = ev.value("type", "");
+            return type == "final" || type == "error" ||
+                   (type == "needs_confirmation" && !answered.count(ev.value("confirm_id", "")));
+        });
+        ASSERT_TRUE(e) << t.describe();
+        if ((*e).value("type", "") != "needs_confirmation") break;
+        EXPECT_FALSE(isFolderCard(*e)) << "the uploads folder must not be offered: " << e->dump();
+        const std::string id = (*e)["confirm_id"].get<std::string>();
+        answered.insert(id);
+        auto deny = decide("run-beside", "deny", id);
+        ASSERT_TRUE(deny);
+        ASSERT_EQ(deny->status, 200) << deny->body;
+    }
     ASSERT_TRUE(t.waitDone()) << t.describe();
     const auto events = t.events();
+    EXPECT_GE(answered.size(), 1u) << "the script must be asked about: " << t.describe();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
     EXPECT_EQ(countFolderCards(events), 0) << t.describe();
     EXPECT_EQ(t.raw().find("another chat 4412"), std::string::npos) << t.describe();
@@ -3156,7 +3168,9 @@ TEST_F(GaiacppSidecar, OtherUploadsBesideAnAttachedFileStayPrivate) {
         if ((*e).value("type", "") != "needs_confirmation") break;
         const std::string id = (*e)["confirm_id"].get<std::string>();
         answered.insert(id);
-        auto deny = decide("run-private", "deny", id);
+        // Windows asks before stepping beside the attached file too; allow only that, so the rest run from there.
+        const bool readsAttached = !isFolderCard(*e) && (*e)["args"].value("command", "") == commands[1];
+        auto deny = decide("run-private", readsAttached ? "allow" : "deny", id);
         ASSERT_TRUE(deny);
         ASSERT_EQ(deny->status, 200) << deny->body;
     }
