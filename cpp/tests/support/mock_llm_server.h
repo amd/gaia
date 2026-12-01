@@ -124,6 +124,12 @@ public:
         sseQueue_.push_back(rawSse);
     }
 
+    /// Answer the next streamed request with an HTTP error instead of a stream.
+    void pushSseError(const std::string& body, int status) {
+        std::lock_guard<std::mutex> lk(mu_);
+        sseQueue_.push_back(kSseErrorTag + std::to_string(status) + "\n" + body);
+    }
+
     void clearQueue() {
         std::lock_guard<std::mutex> lk(mu_);
         responseQueue_.clear();
@@ -217,6 +223,12 @@ private:
                                       sseQueue_.pop_front();
                                   }
                               }
+                              if (raw.rfind(kSseErrorTag, 0) == 0) {
+                                  const size_t eol = raw.find('\n');
+                                  res.status = std::stoi(raw.substr(kSseErrorTag.size(), eol - kSseErrorTag.size()));
+                                  res.set_content(raw.substr(eol + 1), "application/json");
+                                  return;
+                              }
                               if (!raw.empty()) {
                                   res.set_content(raw, "text/event-stream");
                                   return;
@@ -250,6 +262,8 @@ private:
     }
 
     /// OpenAI-style token stream terminated by the [DONE] sentinel.
+    inline static const std::string kSseErrorTag = std::string("\x01status:");
+
     static void sendSseChatStream(httplib::Response& res) {
         auto index = std::make_shared<size_t>(0);
         res.set_chunked_content_provider(

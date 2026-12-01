@@ -2527,6 +2527,14 @@ public:
 protected:
     void registerTools() override {
         ResilienceAgent::registerTools();
+        // Moves the agent's clock on by `s` seconds, as a long command would.
+        toolRegistry().registerTool(
+            "advance", "Let time pass",
+            [this](const json& args) -> json {
+                advanceClockForTest(std::chrono::seconds(args.value("s", 0)));
+                return json{{"status", "ok"}};
+            },
+            {{"s", ToolParamType::INTEGER, true, "Seconds"}});
         for (const char* name : {"bash_execute", "wait_for_condition", "other_tool"}) {
             toolRegistry().registerTool(
                 name, "Records its arguments",
@@ -2884,4 +2892,58 @@ TEST(AgentReasoningBudget, ABudgetPastTheReplyLimitIsHeldBelowIt) {
     EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
     EXPECT_NE(lastUserText(mock.receivedBodies().at(1)).find("ran past 24576 tokens"), std::string::npos)
         << lastUserText(mock.receivedBodies().at(1));
+}
+
+// A 400 s limit: at half the time a notice says to get a valid answer in place, at 80% to stop
+// improving, and with less than the closing answer's room left (32 s here) the turn stops for one.
+// (Under about 150 s the closing room comes before 80%, so only the half notice is heard.)
+TEST(AgentHeadlessChecks, TheModelHearsAtHalfAndEightyPercentAndIsStoppedBeforeTheEnd) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "advance", R"({"s":210})"));
+    mock.pushResponse(call("c2", "advance", R"({"s":120})"));
+    mock.pushResponse(call("c3", "advance", R"({"s":50})"));
+    mock.pushResponse(answerReply("What I have."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 400;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("tune it");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u) << r.dump();
+    EXPECT_EQ(bodies[0].find("[Time]"), std::string::npos) << "nothing at the start";
+    const std::string half = lastUserText(bodies[1]);
+    EXPECT_NE(half.find("[Time] about 3 minutes left"), std::string::npos) << "(210 s used of 400): " << half;
+    EXPECT_NE(half.find("If no complete, valid answer is in place yet"), std::string::npos) << half;
+    const std::string late = lastUserText(bodies[2]);
+    EXPECT_NE(late.find("Stop improving"), std::string::npos) << late;
+    EXPECT_NE(late.find("about 70 seconds left"), std::string::npos) << "(330 s used): " << late;
+    EXPECT_NE(lastUserText(bodies[3]).find("[Time limit nearly reached]"), std::string::npos) << lastUserText(bodies[3]);
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    EXPECT_EQ(r["result"], "What I have.");
+    // The notices are this turn's only: none is kept for the next.
+    for (const auto& m : agent.history()) EXPECT_EQ(m.content.find("[Time]"), std::string::npos) << m.content;
+}
+
+// From a stress run: a full context shortens long replies, the handed-on note among them; the
+// note must still be retired when the next stop replaces it, or two pile up.
+TEST(AgentReasoningBudget, ANoteShortenedByAFullContextIsStillRetired) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(thinkWithDraftAt(14000, "FIRST_DRAFT\n", 60 * 1024));
+    mock.pushSseError(R"({"error":{"message":"request exceeds the available context size"}})", 400);
+    mock.pushSseStream(thinkWithDraftAt(14000, "SECOND_DRAFT\n", 60 * 1024));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 4096;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[2].find("middle of this reply removed"), std::string::npos) << "the note was shortened";
+    const auto notes = handedOnNotes(bodies[3]);
+    ASSERT_EQ(notes.size(), 1u) << "the shortened note is retired, not left beside the new one";
+    EXPECT_NE(notes[0].find("SECOND_DRAFT"), std::string::npos);
 }
