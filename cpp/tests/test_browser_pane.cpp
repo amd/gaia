@@ -231,3 +231,492 @@ TEST(BrowserPaneBridgeTest, DrivesMockBridgeOverLoopbackHttp) {
     std::error_code ec;
     fs::remove(discFile, ec);
 }
+
+TEST(BrowserPanePhase1Test, ScriptsIncludeHrefShadowDomAndNoiseTrimming) {
+    const std::string snapJs = gaia::BrowserPaneSession::snapshotScript();
+    const std::string findJs = gaia::BrowserPaneSession::findScript();
+
+    // Shadow DOM text extraction in both snapshot and find scripts.
+    EXPECT_NE(snapJs.find("shadowText"), std::string::npos);
+    EXPECT_NE(snapJs.find("shadowRoot"), std::string::npos);
+    EXPECT_NE(findJs.find("shadowText"), std::string::npos);
+    EXPECT_NE(findJs.find("shadowRoot"), std::string::npos);
+
+    // href extraction skipping javascript:, mailto:, #-only, capped at 180 chars.
+    EXPECT_NE(snapJs.find("el.href"), std::string::npos);
+    EXPECT_NE(snapJs.find("javascript:"), std::string::npos);
+    EXPECT_NE(snapJs.find("mailto:"), std::string::npos);
+    EXPECT_NE(snapJs.find("180"), std::string::npos);
+
+    // Repetitive identical-label button cap.
+    EXPECT_NE(snapJs.find("buttonLabelCounts"), std::string::npos);
+}
+
+TEST(BrowserPanePhase1Test, DestructiveLabelClassifierMatchesWholeWords) {
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Delete item"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Remove"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Submit Order"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Buy Now"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Purchase ticket"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Pay $19.99"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Checkout"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Check out now"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Send message"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Post reply"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Publish article"));
+    EXPECT_TRUE(gaia::isDestructiveBrowserLabel("Confirm transfer"));
+
+    EXPECT_FALSE(gaia::isDestructiveBrowserLabel(""));
+    EXPECT_FALSE(gaia::isDestructiveBrowserLabel("More information"));
+    EXPECT_FALSE(gaia::isDestructiveBrowserLabel("Display settings"));
+    EXPECT_FALSE(gaia::isDestructiveBrowserLabel("Next page"));
+    EXPECT_FALSE(gaia::isDestructiveBrowserLabel("Upvote"));
+}
+
+TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {
+    gaia::Message snap1;
+    snap1.role = gaia::MessageRole::TOOL;
+    snap1.content = gaia::json({
+        {"status", "ok"},
+        {"url", "https://example.com/page1"},
+        {"title", "Page One"},
+        {"snapshot", gaia::fenceBrowserPage("https://example.com/page1", "Page One", "Huge body 1")},
+    }).dump();
+
+    gaia::Message plainSnap2;
+    plainSnap2.role = gaia::MessageRole::TOOL;
+    plainSnap2.content = gaia::fenceBrowserPage("https://example.com/page2", "Page Two", "Huge body 2");
+
+    gaia::Message otherTool;
+    otherTool.role = gaia::MessageRole::TOOL;
+    otherTool.content = R"({"status":"ok","value":"keep me"})";
+
+    gaia::Message snap3;
+    snap3.role = gaia::MessageRole::TOOL;
+    snap3.content = gaia::json({
+        {"status", "ok"},
+        {"url", "https://example.com/page3"},
+        {"title", "Page Three"},
+        {"snapshot", gaia::fenceBrowserPage("https://example.com/page3", "Page Three", "Latest body 3")},
+    }).dump();
+
+    std::vector<gaia::Message> msgs = {snap1, plainSnap2, otherTool, snap3};
+    const size_t compacted = gaia::compactBrowserSnapshots(msgs);
+    EXPECT_EQ(compacted, 2u);
+
+    // Earliest JSON snapshot compacted with URL + Title + note.
+    auto j1 = gaia::json::parse(msgs[0].content);
+    EXPECT_NE(j1.value("snapshot", "").find("https://example.com/page1"), std::string::npos);
+    EXPECT_NE(j1.value("snapshot", "").find("Page One"), std::string::npos);
+    EXPECT_NE(j1.value("snapshot", "").find("earlier snapshot compacted; call browser_snapshot to re-read"),
+              std::string::npos);
+    EXPECT_EQ(j1.value("snapshot", "").find("Huge body 1"), std::string::npos);
+
+    // Second plain-text snapshot compacted.
+    EXPECT_NE(msgs[1].content.find("https://example.com/page2"), std::string::npos);
+    EXPECT_NE(msgs[1].content.find("Page Two"), std::string::npos);
+    EXPECT_NE(msgs[1].content.find("earlier snapshot compacted; call browser_snapshot to re-read"),
+              std::string::npos);
+    EXPECT_EQ(msgs[1].content.find("Huge body 2"), std::string::npos);
+
+    // Non-snapshot tool result untouched.
+    EXPECT_EQ(msgs[2].content, otherTool.content);
+
+    // Latest snapshot kept in full.
+    auto j3 = gaia::json::parse(msgs[3].content);
+    EXPECT_NE(j3.value("snapshot", "").find("Latest body 3"), std::string::npos);
+    EXPECT_EQ(j3.value("snapshot", "").find("earlier snapshot compacted"), std::string::npos);
+
+    // Calling again on already-compacted history compacts nothing.
+    EXPECT_EQ(gaia::compactBrowserSnapshots(msgs), 0u);
+}
+
+TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAndBatch) {
+    const std::string token = "phase1-token-456";
+    std::mutex reqMu;
+    std::vector<std::pair<std::string, gaia::json>> calls;
+
+    httplib::Server server;
+    auto registerOp = [&](const std::string& op, std::function<gaia::json(const gaia::json&)> fn) {
+        server.Post("/v1/" + op, [&, op, fn](const httplib::Request& req, httplib::Response& res) {
+            if (req.get_header_value("Authorization") != "Bearer " + token) {
+                res.status = 401;
+                return;
+            }
+            gaia::json body = gaia::json::parse(req.body);
+            {
+                std::lock_guard<std::mutex> lock(reqMu);
+                calls.emplace_back(op, body);
+            }
+            res.status = 200;
+            res.set_content(fn(body).dump(), "application/json");
+        });
+    };
+
+    registerOp("tabs", [](const gaia::json& b) -> gaia::json {
+        return {
+            {"activeTabId", "tab-1"},
+            {"tabs", gaia::json::array({
+                {{"id", "tab-1"}, {"url", "https://example.com/feed"}, {"title", "Example Feed"},
+                 {"active", true}, {"openedBy", b["sessionId"]}, {"control", "shared"}},
+            })},
+        };
+    });
+    registerOp("navigate", [](const gaia::json& b) -> gaia::json {
+        return {{"tabId", "tab-1"}, {"url", b.value("to", "")}, {"title", "Example Feed"}};
+    });
+    registerOp("origin", [](const gaia::json&) -> gaia::json {
+        return {{"tabId", "tab-1"}, {"url", "https://example.com/feed"}, {"origin", "https://example.com"}};
+    });
+    registerOp("act", [](const gaia::json&) -> gaia::json {
+        return {{"ok", true}, {"url", "https://example.com/feed"}};
+    });
+    registerOp("evaluate", [](const gaia::json& b) -> gaia::json {
+        if (b.value("frames", "") == "main") {
+            return {{"tabId", "tab-1"}, {"url", "https://example.com/feed"},
+                    {"frames", gaia::json::array({
+                        {{"frameId", nullptr}, {"ok", true},
+                         {"value", {{"url", "https://example.com/feed"}, {"title", "Example Feed"},
+                                    {"matches", gaia::json::array({"Post Alpha"})}}}}
+                    })}};
+        }
+        return {{"tabId", "tab-1"}, {"url", "https://example.com/feed"},
+                {"frames", gaia::json::array({
+                    {{"frameId", nullptr}, {"ok", true},
+                     {"value", {
+                         {"url", "https://example.com/feed"},
+                         {"title", "Example Feed"},
+                         {"elements", gaia::json::array({
+                             {{"ref", "g1e1"}, {"role", "link"}, {"name", "Article Alpha"}, {"href", "https://example.com/post/1"}},
+                             {{"ref", "g1e2"}, {"role", "button"}, {"name", ""}},  // empty unlabeled chrome -> trimmed
+                             {{"ref", "g1e3"}, {"role", "button"}, {"name", "Upvote"}},
+                             {{"ref", "g1e4"}, {"role", "button"}, {"name", "Upvote"}},
+                             {{"ref", "g1e5"}, {"role", "button"}, {"name", "Upvote"}},
+                             {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}},  // 4th identical -> trimmed
+                             {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
+                             {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}},
+                         })},
+                         {"truncated", false},
+                         {"text", "Shadow DOM post summary"},
+                         {"text_truncated", false},
+                     }}}
+                })}};
+    });
+    registerOp("dialog", [](const gaia::json&) -> gaia::json { return {{"released", true}}; });
+
+    const int port = server.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serverThread([&] { server.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& srv;
+        std::thread& t;
+        ~StopGuard() { srv.stop(); if (t.joinable()) t.join(); }
+    } stopGuard{server, serverThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-p1-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-p1");
+    auto store = std::make_shared<gaia::AllowedToolsStore>("");
+    gaia::ToolRegistry reg;
+    reg.setAllowedToolsStore(store);
+
+    int confirmCalls = 0;
+    std::vector<std::string> confirmedTools;
+    reg.setConfirmCallback([&](const std::string& tool, const gaia::json&) {
+        ++confirmCalls;
+        confirmedTools.push_back(tool);
+        return gaia::ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    gaia::BrowserPaneSession::registerTools(reg, session, [store](const std::string& origin) {
+        return store->isAlwaysAllowed("browser_site:site:" + origin);
+    });
+
+    // 1. Unified browser_site grant: ALWAYS_ALLOW on browser_open covers click & type on same origin.
+    auto openRes = reg.executeTool("browser_open", {{"url", "https://example.com/feed"}});
+    ASSERT_EQ(openRes.value("status", ""), "ok");
+    EXPECT_EQ(confirmCalls, 1);
+    EXPECT_TRUE(store->isAlwaysAllowed("browser_site:site:https://example.com"));
+
+    // Verify href rendering + empty chrome skipped + duplicate Upvote capped at 3.
+    const std::string snap = openRes.value("snapshot", "");
+    EXPECT_NE(snap.find("[g1e1] link \"Article Alpha\" -> https://example.com/post/1"), std::string::npos);
+    EXPECT_EQ(snap.find("[g1e2]"), std::string::npos);
+    EXPECT_NE(snap.find("[g1e3] button \"Upvote\""), std::string::npos);
+    EXPECT_NE(snap.find("[g1e5] button \"Upvote\""), std::string::npos);
+    EXPECT_EQ(snap.find("[g1e6]"), std::string::npos);
+
+    // Non-destructive click & type auto-approved by unified browser_site grant (confirmCalls stays 1).
+    auto clickRes = reg.executeTool("browser_click", {{"ref", "g1e1"}});
+    EXPECT_EQ(clickRes.value("status", ""), "ok");
+    EXPECT_EQ(confirmCalls, 1);
+
+    auto typeRes = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}});
+    EXPECT_EQ(typeRes.value("status", ""), "ok");
+    EXPECT_EQ(confirmCalls, 1);
+
+    // 2. Destructive-click confirmation guard: even with standing browser_site grant, "Delete account" asks fresh!
+    const gaia::ToolInfo* clickTool = reg.findTool("browser_click");
+    ASSERT_NE(clickTool, nullptr);
+    EXPECT_EQ(gaia::grantKeyOf(*clickTool, {{"ref", "g1e7"}}), "");
+    auto delRes = reg.executeTool("browser_click", {{"ref", "g1e7"}});
+    EXPECT_EQ(delRes.value("status", ""), "ok");
+    EXPECT_EQ(confirmCalls, 2);
+    EXPECT_EQ(confirmedTools.back(), "browser_click");
+
+    // 3. browser_scroll sends action {kind: "scroll", deltaY} with target: null.
+    auto scrollDown = reg.executeTool("browser_scroll", {{"direction", "down"}, {"pages", 0.8}});
+    EXPECT_EQ(scrollDown.value("status", ""), "ok");
+    auto scrollUp = reg.executeTool("browser_scroll", {{"direction", "up"}, {"pages", 10.0}});
+    EXPECT_EQ(scrollUp.value("status", ""), "ok");
+    {
+        std::lock_guard<std::mutex> lock(reqMu);
+        std::vector<int> scrollDeltas;
+        for (const auto& [op, body] : calls) {
+            if (op == "act" && body.contains("action") && body["action"].value("kind", "") == "scroll") {
+                EXPECT_TRUE(body.contains("target") && body["target"].is_null());
+                scrollDeltas.push_back(body["action"].value("deltaY", 0));
+            }
+        }
+        ASSERT_EQ(scrollDeltas.size(), 2u);
+        EXPECT_EQ(scrollDeltas[0], 520);
+        EXPECT_EQ(scrollDeltas[1], -5000);
+    }
+
+    // 4. browser_batch runs sequential steps and stops cleanly before unapproved origin or destructive click.
+    auto batchUnapproved = reg.executeTool("browser_batch", {
+        {"steps", gaia::json::array({
+            {{"tool", "scroll"}, {"args", {{"direction", "down"}}}},
+            {{"tool", "open"}, {"args", {{"url", "https://unapproved.org/secret"}}}},
+        })},
+    });
+    EXPECT_EQ(batchUnapproved.value("status", ""), "ok");
+    EXPECT_EQ(batchUnapproved.value("completed_steps", 0), 1);
+    EXPECT_EQ(batchUnapproved.value("stopped_at_step", 0), 2);
+    EXPECT_NE(batchUnapproved.value("stopped_reason", "").find("not approved"), std::string::npos);
+
+    auto batchDestructive = reg.executeTool("browser_batch", {
+        {"steps", gaia::json::array({
+            {{"tool", "find"}, {"args", {{"text", "Alpha"}}}},
+            {{"tool", "click"}, {"args", {{"ref", "g1e7"}}}},
+        })},
+    });
+    EXPECT_EQ(batchDestructive.value("status", ""), "ok");
+    EXPECT_EQ(batchDestructive.value("completed_steps", 0), 1);
+    EXPECT_EQ(batchDestructive.value("stopped_at_step", 0), 2);
+    EXPECT_NE(batchDestructive.value("stopped_reason", "").find("Delete account"), std::string::npos);
+
+    // 5. activeTabSummary returns "<title> (<url>)".
+    EXPECT_EQ(session->activeTabSummary(), "Example Feed (https://example.com/feed)");
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}
+
+TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccounting) {
+    const std::string token = "phase3-token-789";
+    std::mutex mu;
+    int pageState = 1;
+    std::vector<std::string> llmUserPrompts;
+    int llmStep = 0;
+
+    // Mock browser-pane bridge serving page 1 -> page 2 -> scroll.
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"activeTabId", "tab-1"},
+            {"tabs", gaia::json::array({
+                {{"id", "tab-1"}, {"url", "https://example.com/start"}, {"title", "Start Page"},
+                 {"active", true}, {"openedBy", "chat-browse"}, {"control", "shared"}},
+            })},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/navigate", [&](const httplib::Request& req, httplib::Response& res) {
+        auto b = gaia::json::parse(req.body);
+        res.status = 200;
+        res.set_content(gaia::json({{"tabId", "tab-1"}, {"url", b.value("to", "")}, {"title", "Start Page"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({{"tabId", "tab-1"}, {"url", "https://example.com"}, {"origin", "https://example.com"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/act", [&](const httplib::Request& req, httplib::Response& res) {
+        auto b = gaia::json::parse(req.body);
+        if (b["action"].value("kind", "") == "click") {
+            std::lock_guard<std::mutex> lock(mu);
+            pageState = 2;
+        }
+        res.status = 200;
+        res.set_content(gaia::json({{"ok", true}}).dump(), "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
+        int st = 1;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            st = pageState;
+        }
+        gaia::json val;
+        if (st == 1) {
+            val = {
+                {"url", "https://example.com/start"},
+                {"title", "Start Page"},
+                {"elements", gaia::json::array({
+                    {{"ref", "g1e1"}, {"role", "link"}, {"name", "Details"}, {"href", "https://example.com/details"}},
+                })},
+                {"truncated", false},
+                {"text", "PAGE_ONE_UNIQUE_MARKER"},
+                {"text_truncated", false},
+            };
+        } else {
+            val = {
+                {"url", "https://example.com/details"},
+                {"title", "Details Page"},
+                {"elements", gaia::json::array({
+                    {{"ref", "g2e1"}, {"role", "button"}, {"name", "Delete record"}},
+                })},
+                {"truncated", false},
+                {"text", "PAGE_TWO_ANSWER: Ryzen AI 395"},
+                {"text_truncated", false},
+            };
+        }
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"},
+            {"url", val["url"]},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/dialog", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"released":true})", "application/json");
+    });
+
+    // Mock OpenAI-compatible LLM server.
+    httplib::Server llm;
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        int stepIdx = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (body.contains("messages") && body["messages"].size() >= 2) {
+                llmUserPrompts.push_back(body["messages"][1].value("content", ""));
+            }
+            stepIdx = ++llmStep;
+        }
+        std::string replyContent;
+        if (stepIdx == 1) {
+            replyContent = R"({"action":"click","ref":"g1e1","note":"Opening details page"})";
+        } else if (stepIdx == 2) {
+            // Try clicking destructive button -> will be gated and denied by confirm callback!
+            replyContent = R"({"action":"click","ref":"g2e1"})";
+        } else {
+            replyContent = R"({"action":"done","summary":"Found Ryzen AI 395 on details page.","urls":["https://example.com/details"]})";
+        }
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"id", "cmpl-test"},
+            {"object", "chat.completion"},
+            {"choices", gaia::json::array({
+                {{"index", 0}, {"message", {{"role", "assistant"}, {"content", replyContent}}}, {"finish_reason", "stop"}},
+            })},
+            {"usage", {{"prompt_tokens", 100}, {"completion_tokens", 20}, {"total_tokens", 120}}},
+        }).dump(), "application/json");
+    });
+
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    ASSERT_GT(llmPort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+    struct DualStop {
+        httplib::Server& b; std::thread& bt;
+        httplib::Server& l; std::thread& lt;
+        ~DualStop() {
+            b.stop(); l.stop();
+            if (bt.joinable()) bt.join();
+            if (lt.joinable()) lt.join();
+        }
+    } stopper{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-p3-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    struct TestAgent : gaia::GaiaAgent {
+        using gaia::GaiaAgent::GaiaAgent;
+        using gaia::GaiaAgent::turnContext;
+        using gaia::GaiaAgent::sideUsage;
+    };
+
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-4b";
+    cfg.silentMode = true;
+
+    gaia::GaiaAgent::Options opts;
+    opts.sessionId = "chat-browse";
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    TestAgent agent(cfg, opts);
+    agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
+
+    // Active tab appears in turnContext().
+    EXPECT_NE(agent.turnContext().find("Active GAIA Browser tab: Start Page (https://example.com/start)"),
+              std::string::npos);
+
+    // Confirm callback approves browser_browse once, denies destructive browser_click inside the loop.
+    std::vector<std::string> confirmLog;
+    agent.setToolConfirmCallback([&](const std::string& tool, const gaia::json&) {
+        confirmLog.push_back(tool);
+        if (tool == "browser_browse") return gaia::ToolConfirmResult::ALLOW_ONCE;
+        return gaia::ToolConfirmResult::DENY;
+    });
+
+    auto res = agent.toolRegistry().executeTool("browser_browse", {
+        {"goal", "Find the chip name on the details page"},
+        {"start_url", "https://example.com/start"},
+        {"max_steps", 5},
+    });
+
+    ASSERT_EQ(res.value("status", ""), "ok");
+    EXPECT_TRUE(res.value("done", false));
+    EXPECT_EQ(res.value("steps_taken", 0), 3);
+    EXPECT_NE(res.value("summary", "").find("Ryzen AI 395"), std::string::npos);
+    ASSERT_TRUE(res.contains("urls") && res["urls"].is_array());
+    ASSERT_FALSE(res["urls"].empty());
+    EXPECT_EQ(res["urls"][0].get<std::string>(), "https://example.com/details");
+
+    // Destructive click inside browser_browse triggered the parent agent's confirm callback.
+    ASSERT_EQ(confirmLog.size(), 2u);
+    EXPECT_EQ(confirmLog[0], "browser_browse");
+    EXPECT_EQ(confirmLog[1], "browser_click");
+
+    // Sliding-window verification: step 2 prompt has page 2 snapshot and NOT page 1's snapshot marker!
+    ASSERT_EQ(llmUserPrompts.size(), 3u);
+    EXPECT_NE(llmUserPrompts[0].find("PAGE_ONE_UNIQUE_MARKER"), std::string::npos);
+    EXPECT_NE(llmUserPrompts[1].find("PAGE_TWO_ANSWER: Ryzen AI 395"), std::string::npos);
+    EXPECT_EQ(llmUserPrompts[1].find("PAGE_ONE_UNIQUE_MARKER"), std::string::npos);
+
+    // LLM usage accounted into sideUsage().
+    const gaia::UsageStats usage = agent.sideUsage();
+    EXPECT_EQ(usage.promptTokens, 300);
+    EXPECT_EQ(usage.completionTokens, 60);
+    EXPECT_EQ(usage.totalTokens, 360);
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}

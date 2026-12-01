@@ -51,12 +51,26 @@ GAIA_API bool isLoopbackBrowserUrl(const std::string& url);
 /// Wrap untrusted page text so injected instructions cannot masquerade as system prompts.
 GAIA_API std::string fenceBrowserPage(const std::string& url, const std::string& title, const std::string& body);
 
+/// True when an element label contains destructive or irreversible action words
+/// (e.g. delete, remove, submit, buy, purchase, order, pay, checkout, send, post, publish, confirm).
+GAIA_API bool isDestructiveBrowserLabel(const std::string& label);
+
+/// Keep only the most recent browser snapshot tool result in full and compact earlier ones
+/// to URL + Title + a short compaction note. Returns the number of compacted messages.
+GAIA_API size_t compactBrowserSnapshots(std::vector<Message>& messages);
+
 /// Per-chat session state for driving GAIA desktop's side browser pane.
 class GAIA_API BrowserPaneSession {
 public:
+    static constexpr const char* kBrowserSiteGrantFamily = "browser_site";
+
     explicit BrowserPaneSession(std::string sessionId,
                                 std::shared_ptr<std::atomic<bool>> internetOff = nullptr,
                                 std::function<bool()> cancelCheck = nullptr);
+
+    /// Injected JS scripts (exposed for testing and inspection).
+    static const char* snapshotScript();
+    static const char* findScript();
 
     const std::string& sessionId() const { return sessionId_; }
 
@@ -80,6 +94,13 @@ public:
     /// Fill text into an element by ref, optionally pressing Enter.
     json type(const std::string& ref, const std::string& text, bool pressEnter = false);
 
+    /// Scroll the active page down or up by `pages` viewports and return a fresh snapshot.
+    json scroll(const std::string& direction = "down", double pages = 0.8);
+
+    /// Run a sequence of browser steps on already-approved origins, stopping cleanly
+    /// before any unapproved origin or destructive button label.
+    json batch(const json& steps, std::function<bool(const std::string& origin)> isOriginApproved = nullptr);
+
     /// Search readable text on the active tab.
     json find(const std::string& text);
 
@@ -92,16 +113,26 @@ public:
     /// Query the active tab's current origin (empty if blank or no page).
     std::string currentOrigin();
 
+    /// Accessible label for a ref from the latest snapshot (empty if unknown).
+    std::string labelForRef(const std::string& ref) const;
+
+    /// Fast, non-throwing summary of the active open tab ("<title> (<url>)"), or "" if none.
+    std::string activeTabSummary() const noexcept;
+
+    /// Enforce the chat's internet-off policy for a normalized URL.
+    void checkInternetPolicy(const std::string& url) const;
+
     /// Release any unanswered page dialog opened during this turn.
     void releaseDialogsIfTouched();
 
-    /// Register all 7 browser-pane tools on `registry`.
-    static void registerTools(ToolRegistry& registry, std::shared_ptr<BrowserPaneSession> session);
+    /// Register browser-pane tools on `registry`.
+    static void registerTools(ToolRegistry& registry,
+                              std::shared_ptr<BrowserPaneSession> session,
+                              std::function<bool(const std::string& origin)> isOriginApproved = nullptr);
 
 private:
-    json postBridge(const std::string& op, const json& body);
+    json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
-    void checkInternetPolicy(const std::string& url) const;
     json takeSnapshot();
     std::string formatSnapshot(const json& merged) const;
 
@@ -112,6 +143,7 @@ private:
     mutable std::mutex mu_;
     int generation_ = 0;
     std::map<std::string, std::string> frameByRef_;  // ref -> frameId ("" for main frame)
+    std::map<std::string, std::string> labelByRef_;  // ref -> accessible name from latest snapshot
     std::set<std::string> approvedOrigins_;
     bool touched_ = false;
 };

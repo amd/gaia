@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -26,7 +27,6 @@ namespace gaia {
 namespace {
 
 constexpr int kBridgeProtocol = 1;
-constexpr int kBridgeTimeoutSec = 45;
 constexpr const char* kRefAttr = "data-gaia-ref";
 constexpr const char* kPickAttr = "data-gaia-pick";
 
@@ -151,6 +151,15 @@ constexpr const char* kSnapshotJs = R"JS(
     }
     return out;
   };
+  const shadowText = (root) => {
+    let out = '';
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        out += ' ' + (el.shadowRoot.textContent || '') + shadowText(el.shadowRoot);
+      }
+    }
+    return out;
+  };
   const clearRefs = (root) => {
     root.querySelectorAll('[' + attr + ']').forEach((el) => el.removeAttribute(attr));
     for (const el of root.querySelectorAll('*')) {
@@ -158,18 +167,46 @@ constexpr const char* kSnapshotJs = R"JS(
     }
   };
   clearRefs(document);
+  const INPUT_ROLES = new Set([
+    'textbox', 'password', 'checkbox', 'radio', 'select',
+    'combobox', 'searchbox', 'switch', 'file', 'range', 'color', 'date', 'time',
+  ]);
   const elements = [];
+  const buttonLabelCounts = Object.create(null);
   let truncated = false;
   let n = 0;
   for (const el of collect(document, [])) {
     if (!visible(el)) continue;
+    const role = roleOf(el);
+    const name = nameOf(el);
+    const tag = el.tagName.toLowerCase();
+    let href = '';
+    if (tag === 'a') {
+      const rawHref = (el.getAttribute('href') || '').trim();
+      const rawLower = rawHref.toLowerCase();
+      if (rawHref && !rawHref.startsWith('#') &&
+          !rawLower.startsWith('javascript:') && !rawLower.startsWith('mailto:')) {
+        const resolved = (el.href || '').trim();
+        const resLower = resolved.toLowerCase();
+        if (resolved && !resLower.startsWith('javascript:') && !resLower.startsWith('mailto:')) {
+          href = resolved.slice(0, 180);
+        }
+      }
+    }
+    if (!name && !href && !INPUT_ROLES.has(role)) continue;
+    if ((role === 'button' || role === 'clickable') && name) {
+      const key = name.toLowerCase();
+      const count = (buttonLabelCounts[key] || 0) + 1;
+      buttonLabelCounts[key] = count;
+      if (count > 3) continue;
+    }
     if (elements.length >= maxElements) { truncated = true; break; }
     const ref = 'g' + gen + 'e' + (++n);
     el.setAttribute(attr, ref);
-    const rec = { ref, role: roleOf(el), name: nameOf(el) };
+    const rec = { ref, role, name };
+    if (href) rec.href = href;
     if (el.disabled) rec.disabled = true;
     if (el.checked) rec.checked = true;
-    const tag = el.tagName.toLowerCase();
     if (tag === 'input' || tag === 'textarea') {
       const v = clean(el.value);
       const noisy = rec.role === 'password' || rec.role === 'checkbox' || rec.role === 'radio';
@@ -177,7 +214,7 @@ constexpr const char* kSnapshotJs = R"JS(
     }
     elements.push(rec);
   }
-  const rawText = squash(document.body ? document.body.innerText : '');
+  const rawText = squash(((document.body && document.body.innerText) || '') + ' ' + shadowText(document));
   return {
     url: window.location.href,
     title: document.title || '',
@@ -192,7 +229,17 @@ constexpr const char* kSnapshotJs = R"JS(
 constexpr const char* kFindJs = R"JS(
 ([query, context]) => {
   const q = String(query || '').toLowerCase();
-  const body = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim();
+  const shadowText = (root) => {
+    let out = '';
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        out += ' ' + (el.shadowRoot.textContent || '') + shadowText(el.shadowRoot);
+      }
+    }
+    return out;
+  };
+  const body = (((document.body && document.body.innerText) || '') + ' ' + shadowText(document))
+    .replace(/\s+/g, ' ').trim();
   if (!q || !body) return { url: window.location.href, title: document.title || '', matches: [] };
   const lower = body.toLowerCase();
   const matches = [];
@@ -353,6 +400,106 @@ std::string fenceBrowserPage(const std::string& url, const std::string& title, c
     return oss.str();
 }
 
+bool isDestructiveBrowserLabel(const std::string& label) {
+    if (label.empty()) return false;
+    const std::string lower = detail::lowerAscii(label);
+    static const std::set<std::string> kDestructiveWords = {
+        "delete", "remove", "submit", "buy", "purchase", "order",
+        "pay", "checkout", "send", "post", "publish", "confirm",
+    };
+    std::string token;
+    std::string prevToken;
+    auto checkToken = [&]() -> bool {
+        if (token.empty()) return false;
+        if (kDestructiveWords.count(token) > 0) return true;
+        if (prevToken == "check" && token == "out") return true;
+        prevToken = token;
+        token.clear();
+        return false;
+    };
+    for (unsigned char c : lower) {
+        if (std::isalnum(c)) {
+            token.push_back(static_cast<char>(c));
+        } else if (checkToken()) {
+            return true;
+        }
+    }
+    return checkToken();
+}
+
+namespace {
+
+std::string extractHeaderLine(const std::string& text, const std::string& prefix) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        const size_t len = (nl == std::string::npos) ? text.size() - pos : nl - pos;
+        if (len >= prefix.size() && text.compare(pos, prefix.size(), prefix) == 0) {
+            return trimCopy(text.substr(pos + prefix.size(), len - prefix.size()));
+        }
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    return "";
+}
+
+std::string buildCompactedSnapshot(const std::string& url, const std::string& title) {
+    std::ostringstream oss;
+    if (!url.empty()) oss << "URL: " << url << "\n";
+    if (!title.empty()) oss << "Title: " << title << "\n";
+    oss << "(earlier snapshot compacted; call browser_snapshot to re-read)";
+    return oss.str();
+}
+
+} // namespace
+
+size_t compactBrowserSnapshots(std::vector<Message>& messages) {
+    constexpr const char* kMarker = "[UNTRUSTED PAGE CONTENT";
+    std::vector<size_t> snapshotIndices;
+    for (size_t i = 0; i < messages.size(); ++i) {
+        if (messages[i].role == MessageRole::TOOL &&
+            messages[i].content.find(kMarker) != std::string::npos) {
+            snapshotIndices.push_back(i);
+        }
+    }
+    if (snapshotIndices.size() <= 1) return 0;
+
+    size_t compacted = 0;
+    for (size_t k = 0; k + 1 < snapshotIndices.size(); ++k) {
+        Message& msg = messages[snapshotIndices[k]];
+        json parsed = json::parse(msg.content, nullptr, false);
+        if (parsed.is_object()) {
+            std::string url = parsed.value("url", "");
+            std::string title = parsed.value("title", "");
+            std::string field;
+            if (parsed.contains("snapshot") && parsed["snapshot"].is_string() &&
+                parsed["snapshot"].get<std::string>().find(kMarker) != std::string::npos) {
+                field = "snapshot";
+            } else if (parsed.contains("result") && parsed["result"].is_string() &&
+                       parsed["result"].get<std::string>().find(kMarker) != std::string::npos) {
+                field = "result";
+            }
+            if (!field.empty()) {
+                const std::string& raw = parsed[field].get_ref<const std::string&>();
+                if (url.empty()) url = extractHeaderLine(raw, "URL:");
+                if (title.empty()) title = extractHeaderLine(raw, "Title:");
+                parsed[field] = buildCompactedSnapshot(url, title);
+                msg.content = parsed.dump();
+                ++compacted;
+                continue;
+            }
+        }
+        const std::string url = extractHeaderLine(msg.content, "URL:");
+        const std::string title = extractHeaderLine(msg.content, "Title:");
+        msg.content = buildCompactedSnapshot(url, title);
+        ++compacted;
+    }
+    return compacted;
+}
+
+const char* BrowserPaneSession::snapshotScript() { return kSnapshotJs; }
+const char* BrowserPaneSession::findScript() { return kFindJs; }
+
 BrowserPaneSession::BrowserPaneSession(std::string sessionId,
                                        std::shared_ptr<std::atomic<bool>> internetOff,
                                        std::function<bool()> cancelCheck)
@@ -391,7 +538,7 @@ void BrowserPaneSession::checkInternetPolicy(const std::string& url) const {
     }
 }
 
-json BrowserPaneSession::postBridge(const std::string& op, const json& body) {
+json BrowserPaneSession::postBridge(const std::string& op, const json& body, int timeoutSec, int connectTimeoutSec) const {
     const auto disc = discoverBrowserPane();
     if (!disc) {
         throw std::runtime_error(
@@ -399,8 +546,8 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body) {
     }
     HttpClientConfig cfg;
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(disc->port);
-    cfg.timeoutSec = kBridgeTimeoutSec;
-    cfg.connectTimeoutSec = 5;
+    cfg.timeoutSec = timeoutSec;
+    cfg.connectTimeoutSec = connectTimeoutSec;
     cfg.cancelCheck = cancelCheck_;
 
     HttpClient client(cfg);
@@ -409,7 +556,7 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body) {
         {"Content-Type", "application/json"},
     };
     try {
-        HttpResponse res = client.post("/v1/" + op, body.dump(), headers, kBridgeTimeoutSec, 5);
+        HttpResponse res = client.post("/v1/" + op, body.dump(), headers, timeoutSec, connectTimeoutSec);
         return res.body.empty() ? json::object() : json::parse(res.body);
     } catch (const HttpError& e) {
         throw std::runtime_error(bridgeErrorMessage(e));
@@ -522,11 +669,36 @@ json BrowserPaneSession::takeSnapshot() {
     }
 
     std::map<std::string, std::string> nextFrames;
+    std::map<std::string, std::string> nextLabels;
+    std::map<std::string, int> buttonLabelCounts;
+    static const std::set<std::string> kInputRoles = {
+        "textbox", "password", "checkbox", "radio", "select",
+        "combobox", "searchbox", "switch", "file", "range", "color", "date", "time",
+    };
+
+    auto keepElement = [&](const json& el) -> bool {
+        const std::string role = detail::lowerAscii(el.value("role", ""));
+        const std::string name = trimCopy(el.value("name", ""));
+        const std::string href = trimCopy(el.value("href", ""));
+        if (name.empty() && href.empty() && kInputRoles.count(role) == 0) return false;
+        if ((role == "button" || role == "clickable") && !name.empty()) {
+            const std::string key = detail::lowerAscii(name);
+            if (++buttonLabelCounts[key] > 3) return false;
+        }
+        return true;
+    };
+
     json merged = mainFrame["value"];
+    json filteredElements = json::array();
     if (merged.contains("elements") && merged["elements"].is_array()) {
         for (const auto& el : merged["elements"]) {
+            if (!keepElement(el)) continue;
             const std::string ref = el.value("ref", "");
-            if (!ref.empty()) nextFrames[ref] = "";
+            if (!ref.empty()) {
+                nextFrames[ref] = "";
+                nextLabels[ref] = el.value("name", "");
+            }
+            filteredElements.push_back(el);
         }
     }
 
@@ -537,20 +709,24 @@ json BrowserPaneSession::takeSnapshot() {
         const json& val = sf["value"];
         if (val.contains("elements") && val["elements"].is_array()) {
             for (const auto& el : val["elements"]) {
+                if (!keepElement(el)) continue;
                 json copy = el;
                 const std::string origRef = el.value("ref", "");
                 if (origRef.empty()) continue;
                 const std::string scopedRef = "f" + std::to_string(i) + origRef;
                 copy["ref"] = scopedRef;
                 nextFrames[scopedRef] = fid;
-                merged["elements"].push_back(copy);
+                nextLabels[scopedRef] = el.value("name", "");
+                filteredElements.push_back(std::move(copy));
             }
         }
     }
+    merged["elements"] = std::move(filteredElements);
 
     {
         std::lock_guard<std::mutex> lock(mu_);
         frameByRef_ = std::move(nextFrames);
+        labelByRef_ = std::move(nextLabels);
     }
 
     const std::string url = merged.value("url", "");
@@ -571,6 +747,8 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
             body << "[" << el.value("ref", "") << "] " << el.value("role", "element");
             const std::string name = el.value("name", "");
             if (!name.empty()) body << " \"" << name << "\"";
+            const std::string href = el.value("href", "");
+            if (!href.empty()) body << " -> " << href;
             const std::string val = el.value("value", "");
             if (!val.empty()) body << " value=\"" << val << "\"";
             if (el.value("checked", false)) body << " (checked)";
@@ -712,6 +890,198 @@ std::string BrowserPaneSession::currentOrigin() {
     return reply.contains("origin") && reply["origin"].is_string() ? reply["origin"].get<std::string>() : "";
 }
 
+std::string BrowserPaneSession::labelForRef(const std::string& ref) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = labelByRef_.find(ref);
+    return it == labelByRef_.end() ? std::string() : it->second;
+}
+
+std::string BrowserPaneSession::activeTabSummary() const noexcept {
+    try {
+        if (sessionId_.empty()) return "";
+        if (!discoverBrowserPane()) return "";
+        json reply = postBridge("tabs", {{"sessionId", sessionId_}, {"op", "list"}}, 2, 1);
+        if (!reply.contains("tabs") || !reply["tabs"].is_array()) return "";
+        const std::string activeId =
+            reply.contains("activeTabId") && reply["activeTabId"].is_string()
+                ? reply["activeTabId"].get<std::string>()
+                : "";
+        for (const auto& t : reply["tabs"]) {
+            if (!t.is_object()) continue;
+            const bool isActive = (!activeId.empty() && t.value("id", "") == activeId) ||
+                                  (activeId.empty() && t.value("active", false));
+            if (!isActive) continue;
+            if (!t.contains("url") || !t["url"].is_string()) return "";
+            const std::string url = trimCopy(t["url"].get<std::string>());
+            if (url.empty() || url == "about:blank") return "";
+            const std::string title =
+                t.contains("title") && t["title"].is_string() ? trimCopy(t["title"].get<std::string>()) : "";
+            return title.empty() ? url : (title + " (" + url + ")");
+        }
+    } catch (...) {
+        // Fast, non-throwing context enrichment.
+    }
+    return "";
+}
+
+json BrowserPaneSession::scroll(const std::string& direction, double pages) {
+    const std::string sid = requireSessionId();
+    const std::string dir = detail::lowerAscii(trimCopy(direction));
+    int sign = 1;
+    if (dir.empty() || dir == "down") {
+        sign = 1;
+    } else if (dir == "up") {
+        sign = -1;
+    } else {
+        throw std::invalid_argument("direction must be \"down\" or \"up\"");
+    }
+    const double mag = (std::isfinite(pages) && pages > 0.0) ? pages : 0.8;
+    const long long rawDelta = static_cast<long long>(std::llround(mag * 650.0)) * sign;
+    const int deltaY = static_cast<int>(std::clamp<long long>(rawDelta, -5000, 5000));
+
+    std::vector<std::string> origins;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        touched_ = true;
+        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+    }
+
+    postBridge("act", {
+        {"sessionId", sid},
+        {"tabId", nullptr},
+        {"action", {{"kind", "scroll"}, {"deltaY", deltaY}}},
+        {"target", nullptr},
+        {"allowedOrigins", json(origins)},
+    });
+    return takeSnapshot();
+}
+
+json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::string& origin)> isOriginApproved) {
+    requireSessionId();
+    if (!steps.is_array() || steps.empty()) {
+        throw std::invalid_argument("steps must be a non-empty array");
+    }
+    constexpr size_t kMaxBatchSteps = 20;
+    const size_t total = std::min(steps.size(), kMaxBatchSteps);
+
+    auto originApproved = [&](const std::string& origin) -> bool {
+        if (origin.empty()) return false;
+        if (isOriginAllowed(origin)) return true;
+        if (isOriginApproved && isOriginApproved(origin)) {
+            allowOrigin(origin);
+            return true;
+        }
+        return false;
+    };
+
+    json stepResults = json::array();
+    json latestSnap = nullptr;
+    std::string stoppedReason;
+    int stoppedAt = -1;
+
+    for (size_t i = 0; i < total; ++i) {
+        if (cancelCheck_ && cancelCheck_()) {
+            stoppedReason = "Cancelled";
+            stoppedAt = static_cast<int>(i + 1);
+            break;
+        }
+        const json& step = steps[i];
+        if (!step.is_object() || !step.contains("tool") || !step["tool"].is_string()) {
+            stoppedReason = "Step " + std::to_string(i + 1) + " is missing a string 'tool' field.";
+            stoppedAt = static_cast<int>(i + 1);
+            break;
+        }
+        std::string toolName = detail::lowerAscii(trimCopy(step["tool"].get<std::string>()));
+        if (toolName.rfind("browser_", 0) == 0) toolName = toolName.substr(8);
+        const json args = (step.contains("args") && step["args"].is_object()) ? step["args"] : json::object();
+
+        try {
+            if (toolName == "open") {
+                const std::string rawUrl = trimCopy(args.value("url", ""));
+                const std::string url = normalizeBrowserUrl(rawUrl);
+                checkInternetPolicy(url);
+                const std::string origin = browserOriginOf(url);
+                if (!originApproved(origin)) {
+                    stoppedReason = "Origin " + origin + " is not approved yet; call browser_open directly to request approval.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
+                latestSnap = openUrl(url);
+                stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "open"}, {"status", "ok"}, {"url", latestSnap.value("url", "")}});
+            } else if (toolName == "click") {
+                const std::string ref = trimCopy(args.value("ref", ""));
+                const std::string curOrigin = currentOrigin();
+                if (!curOrigin.empty() && !originApproved(curOrigin)) {
+                    stoppedReason = "Origin " + curOrigin + " is not approved yet; call browser_click directly to request approval.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
+                const std::string lbl = labelForRef(ref);
+                if (isDestructiveBrowserLabel(lbl)) {
+                    stoppedReason = "Element " + ref + " (\"" + lbl + "\") requires fresh confirmation; call browser_click directly.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
+                latestSnap = click(ref);
+                stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "click"}, {"status", "ok"}, {"ref", ref}});
+            } else if (toolName == "type") {
+                const std::string ref = trimCopy(args.value("ref", ""));
+                const std::string text = args.value("text", "");
+                const bool pressEnter = args.value("press_enter", false);
+                const std::string curOrigin = currentOrigin();
+                if (!curOrigin.empty() && !originApproved(curOrigin)) {
+                    stoppedReason = "Origin " + curOrigin + " is not approved yet; call browser_type directly to request approval.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
+                latestSnap = type(ref, text, pressEnter);
+                stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "type"}, {"status", "ok"}, {"ref", ref}});
+            } else if (toolName == "scroll") {
+                const std::string dir = args.value("direction", "down");
+                const double pages = args.contains("pages") && args["pages"].is_number() ? args["pages"].get<double>() : 0.8;
+                latestSnap = scroll(dir, pages);
+                stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "scroll"}, {"status", "ok"}, {"direction", dir}});
+            } else if (toolName == "back") {
+                latestSnap = back();
+                stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "back"}, {"status", "ok"}, {"url", latestSnap.value("url", "")}});
+            } else if (toolName == "find") {
+                const std::string text = args.value("text", "");
+                json findRes = find(text);
+                stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "find"}, {"status", "ok"}, {"result", findRes.value("result", "")}});
+            } else if (toolName == "snapshot") {
+                latestSnap = snapshot();
+                stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "snapshot"}, {"status", "ok"}, {"url", latestSnap.value("url", "")}});
+            } else {
+                stoppedReason = "Unsupported batch step tool: " + toolName;
+                stoppedAt = static_cast<int>(i + 1);
+                break;
+            }
+        } catch (const std::exception& e) {
+            stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", toolName}, {"status", "error"}, {"error", e.what()}});
+            stoppedReason = e.what();
+            stoppedAt = static_cast<int>(i + 1);
+            break;
+        }
+    }
+
+    json out = {
+        {"status", "ok"},
+        {"completed_steps", static_cast<int>(stepResults.size())},
+        {"total_steps", static_cast<int>(total)},
+        {"steps", std::move(stepResults)},
+    };
+    if (!stoppedReason.empty()) {
+        out["stopped_reason"] = stoppedReason;
+        out["stopped_at_step"] = stoppedAt;
+    }
+    if (latestSnap.is_object()) {
+        out["url"] = latestSnap.value("url", "");
+        out["title"] = latestSnap.value("title", "");
+        out["snapshot"] = latestSnap.value("snapshot", "");
+    }
+    return out;
+}
+
 void BrowserPaneSession::releaseDialogsIfTouched() {
     bool wasTouched = false;
     {
@@ -727,7 +1097,9 @@ void BrowserPaneSession::releaseDialogsIfTouched() {
     }
 }
 
-void BrowserPaneSession::registerTools(ToolRegistry& registry, std::shared_ptr<BrowserPaneSession> session) {
+void BrowserPaneSession::registerTools(ToolRegistry& registry,
+                                       std::shared_ptr<BrowserPaneSession> session,
+                                       std::function<bool(const std::string& origin)> isOriginApproved) {
     auto originScope = [](const std::string& rawUrl) -> std::string {
         try {
             const std::string origin = browserOriginOf(normalizeBrowserUrl(rawUrl));
@@ -748,6 +1120,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry, std::shared_ptr<B
             {"url", ToolParamType::STRING, false, "Optional URL to open (e.g. http://localhost:5173 or https://example.com). Omit to just open the preview browser pane."},
         };
         info.policy = ToolPolicy::CONFIRM;
+        info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
         info.needsConfirm = [](const json& args) {
             return !trimCopy(args.value("url", "")).empty();
@@ -785,8 +1158,13 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry, std::shared_ptr<B
             {"ref", ToolParamType::STRING, true, "Element ref from browser_snapshot (e.g. g1e3) or a picked element (e.g. p1)."},
         };
         info.policy = ToolPolicy::CONFIRM;
+        info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
-        info.grantScope = [session](const json&) -> std::string {
+        info.grantScope = [session](const json& args) -> std::string {
+            const std::string ref = trimCopy(args.value("ref", ""));
+            if (!ref.empty() && isDestructiveBrowserLabel(session->labelForRef(ref))) {
+                return "";
+            }
             try {
                 const std::string origin = session->currentOrigin();
                 return origin.empty() ? "" : "site:" + origin;
@@ -811,6 +1189,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry, std::shared_ptr<B
             {"press_enter", ToolParamType::BOOLEAN, false, "Whether to press Enter after typing (default false)."},
         };
         info.policy = ToolPolicy::CONFIRM;
+        info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
         info.grantScope = [session](const json&) -> std::string {
             try {
@@ -828,7 +1207,54 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry, std::shared_ptr<B
         registry.registerTool(std::move(info));
     }
 
-    // 5. browser_find
+    // 5. browser_scroll
+    {
+        ToolInfo info;
+        info.name = "browser_scroll";
+        info.description = "Scroll the active page in GAIA's side browser pane down or up and return a fresh snapshot.";
+        info.parameters = {
+            {"direction", ToolParamType::STRING, false, "Scroll direction: \"down\" or \"up\" (default \"down\")."},
+            {"pages", ToolParamType::NUMBER, false, "Viewport pages to scroll (default 0.8)."},
+        };
+        info.policy = ToolPolicy::ALLOW;
+        info.callback = [session](const json& args) -> json {
+            const std::string dir = args.value("direction", "down");
+            const double pages = args.contains("pages") && args["pages"].is_number() ? args["pages"].get<double>() : 0.8;
+            return session->scroll(dir, pages);
+        };
+        registry.registerTool(std::move(info));
+    }
+
+    // 6. browser_batch
+    {
+        ToolInfo info;
+        info.name = "browser_batch";
+        info.description =
+            "Run a sequence of browser steps (open, click, type, scroll, back, find, snapshot) on already-approved origins, "
+            "stopping cleanly before any unapproved origin or destructive button.";
+        json stepsSchema = {
+            {"type", "array"},
+            {"description", "Ordered list of {tool, args} browser steps to run sequentially."},
+            {"items", {
+                {"type", "object"},
+                {"properties", {
+                    {"tool", {{"type", "string"}, {"enum", json::array({"open", "click", "type", "scroll", "back", "find", "snapshot"})}}},
+                    {"args", {{"type", "object"}}},
+                }},
+                {"required", json::array({"tool"})},
+            }},
+        };
+        info.parameters = {
+            {"steps", ToolParamType::ARRAY, true, "Ordered list of {tool, args} steps.", stepsSchema},
+        };
+        info.policy = ToolPolicy::ALLOW;
+        info.callback = [session, isOriginApproved](const json& args) -> json {
+            return session->batch(args.at("steps"), isOriginApproved);
+        };
+        registry.registerTool(std::move(info));
+    }
+
+    // 7. browser_find
     {
         ToolInfo info;
         info.name = "browser_find";
@@ -843,7 +1269,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry, std::shared_ptr<B
         registry.registerTool(std::move(info));
     }
 
-    // 6. browser_back
+    // 8. browser_back
     {
         ToolInfo info;
         info.name = "browser_back";
@@ -855,7 +1281,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry, std::shared_ptr<B
         registry.registerTool(std::move(info));
     }
 
-    // 7. browser_tabs
+    // 9. browser_tabs
     {
         ToolInfo info;
         info.name = "browser_tabs";

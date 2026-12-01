@@ -83,10 +83,14 @@ public:
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
 
+    /// browser_browse for this agent: isolated sliding-window autonomous multi-page browsing loop.
+    ToolInfo browserBrowseTool();
+
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
 
     DocumentIndex* documents() { return docs_.get(); }
+    BrowserPaneSession* browserPane() const { return browserPane_.get(); }
 
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
@@ -309,6 +313,7 @@ private:
     std::unique_ptr<LemonadeClient> visionClient_;
 
     json delegateTasks(const json& args);
+    json runBrowserBrowse(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
