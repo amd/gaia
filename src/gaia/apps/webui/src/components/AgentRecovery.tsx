@@ -9,11 +9,12 @@ import { ref, type Param } from '../i18n/registry';
 import { requestErrorParam } from '../utils/requestErrors';
 import { log } from '../utils/logger';
 import { useActiveAgentStore } from '../stores/activeAgentStore';
-import { AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
+import { AgentDownloadRow, agentName, useAgentDownload } from './setup/AgentDownload';
 import { WHY } from './setup/AgentChoice';
 import type { AgentProblem, AgentProgram } from '../types';
 
 const NAME = 'gaiacpp';
+const SHOWN = agentName(NAME);
 
 interface Props {
     problem: AgentProblem;
@@ -75,7 +76,7 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
             const listing = await api.getAgentPrograms();
             if (!live.current) return;
             if (listing.programs.find((p) => p.id === 'gaiapy')?.installed !== true) {
-                setSwitchError(ref('newChat.agent.pythonMissing', { name: NAME }));
+                setSwitchError(ref('newChat.agent.pythonMissing', { name: SHOWN }));
                 return;
             }
             await api.updateSettings({ flagship_agent: 'gaiapy' });
@@ -103,11 +104,11 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
     return (
         <div className="new-chat-setup-failed agent-recovery" role={nested ? undefined : 'alert'}>
             <p className="new-chat-setup-failed-title">
-                {t(problem.code === 'gaiacpp_invalid' ? 'newChat.agent.invalid' : 'newChat.agent.missing', { name: NAME })}
+                {t(problem.code === 'gaiacpp_invalid' ? 'newChat.agent.invalid' : 'newChat.agent.missing', { name: SHOWN })}
             </p>
             {kept && <p>{t('newChat.agent.kept')}</p>}
-            {reason && <p className="new-chat-setup-failed-error">{t('newChat.agent.cantDownload', { name: NAME, reason })}</p>}
-            {checkError && <p className="new-chat-setup-failed-error">{t('newChat.agent.checkFailed', { name: NAME, error: checkError })}</p>}
+            {reason && <p className="new-chat-setup-failed-error">{t('newChat.agent.cantDownload', { name: SHOWN, reason })}</p>}
+            {checkError && <p className="new-chat-setup-failed-error">{t('newChat.agent.checkFailed', { name: SHOWN, error: checkError })}</p>}
             {job && job.state !== 'idle' && (
                 <AgentDownloadRow job={job} name={NAME} onRetry={() => void start()} interrupted={interrupted} />
             )}
@@ -119,7 +120,7 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
             <div className="agent-recovery-actions">
                 {canDownload && !job && (
                     <button type="button" className="btn-secondary" onClick={() => void start()} disabled={busy}>
-                        <Download size={13} aria-hidden="true" /> {t('newChat.agent.downloadAgain', { name: NAME })}
+                        <Download size={13} aria-hidden="true" /> {t('newChat.agent.downloadAgain', { name: SHOWN })}
                     </button>
                 )}
                 <button type="button" className="btn-secondary" onClick={() => void switchToPython()} disabled={busy}>
