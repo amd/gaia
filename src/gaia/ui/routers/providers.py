@@ -885,6 +885,19 @@ def _listed_as_cloud(model_id: str) -> bool:
     )
 
 
+# Reasons the Agent UI words itself, keyed by the code it reads.
+_LOCAL_ONLY = "Local only is on, so cloud models can't run"
+_NO_KEY = "it has no working key"
+_NOT_LISTED = "the model is no longer listed"
+_NOT_DOWNLOADED = "the model is not downloaded"
+_REASON_CODES = {
+    _LOCAL_ONLY: "local_only",
+    _NO_KEY: "no_key",
+    _NOT_LISTED: "not_listed",
+    _NOT_DOWNLOADED: "not_downloaded",
+}
+
+
 def _check_model_available(model_id: str) -> Optional[str]:
     """None when *model_id* can run now, else why not.
 
@@ -896,7 +909,7 @@ def _check_model_available(model_id: str) -> Optional[str]:
     provider = provider_of(model_id)
     cloud = _is_cloud(model_id)
     if cloud and cloud_blocked():
-        return "Local only is on, so cloud models can't run"
+        return _LOCAL_ONLY
     if cloud and provider == LOCAL:
         # A provider GAIA has no tab for: Lemonade listed it and relays it.
         return None
@@ -916,20 +929,20 @@ def _check_model_available(model_id: str) -> Optional[str]:
                         f"{_NAMES[provider]} hasn't listed its models yet; "
                         "try again in a few seconds"
                     )
-                return f"{_NAMES[provider]} has no working key"
+                return _NO_KEY
         models = _list_models(provider)
         found = _listed(models, model_id)
         if found is None:
             # The local list leaves out cloud entries from a provider with no tab.
             if provider == LOCAL and _listed_as_cloud(model_id):
                 if cloud_blocked():
-                    return "Local only is on, so cloud models can't run"
+                    return _LOCAL_ONLY
                 return None
-            return "the model is no longer listed"
+            return _NOT_LISTED
         if provider != LOCAL:
             return None
         if not found["downloaded"]:
-            return "the model is not downloaded"
+            return _NOT_DOWNLOADED
         # Refuse only what nothing here can run; a memory estimate stays a caveat.
         return _local_unavailable(models, model_id)
     except ProviderError as e:
@@ -1006,13 +1019,18 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
                 "message": None if unchanged else "Restored your last model.",
             }
         else:
+            label = model_label(last)
             _restore_result = {
                 "status": "failed",
                 "message": (
-                    f"Couldn't restore your last model, {model_label(last)}: {reason}. "
+                    f"Couldn't restore your last model, {label}: {reason}. "
                     "Pick a model to continue."
                 ),
+                "model": label,
+                "reason": reason,
+                "reason_code": _REASON_CODES.get(reason),
                 "retry": provider_of(last) != LOCAL and not cloud_blocked(),
+                "model_id": last,
             }
         return _restore_result
 
@@ -1645,18 +1663,11 @@ def _local_report(models: List[Dict[str, Any]], db: ChatDatabase) -> Dict[str, A
     }
 
 
-class SelectModelRequest(BaseModel):
-    model: str
+def require_runnable(model_id: str) -> bool:
+    """Raise the HTTP error that says why *model_id* can't run now.
 
-
-@router.post("/api/providers/select")
-def select_model(
-    body: SelectModelRequest, db: ChatDatabase = Depends(get_db)
-) -> Dict[str, Any]:
-    """Make *model* the one new turns run, and remember it across restarts."""
-    model_id = body.model.strip()
-    if not model_id:
-        raise HTTPException(status_code=422, detail="No model given.")
+    Returns whether it runs in the cloud.
+    """
     refuse_blocked_cloud_model(model_id)
     cloud = _is_cloud(model_id)
     from gaia.config import GaiaConfigError
@@ -1684,10 +1695,68 @@ def select_model(
             status_code=409,
             detail=f"Can't switch to {model_label(model_id)}: {reason}.",
         )
+    return cloud
+
+
+def _save_pick(model_id: str, leaving: Optional[str]) -> None:
+    """Remember *model_id* as the model chat reopens on, and the run mode it sets.
+
+    *leaving* is the model chat ran until now. When the pick changes the run
+    mode, the mode being left keeps *leaving*, so going back reopens on it.
+    """
+    from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.run_modes import mode_for, record_pick, with_chat
+
     try:
-        _write_config_keys(
-            {"last_provider": provider_of(model_id), "last_model": model_id}
-        )
+        try:
+            remote: Optional[bool] = _is_cloud_model(model_id)
+        except ProviderError as e:
+            # A Custom model ID saves with no model server up; the mode is read
+            # off the model in use, so only its bookkeeping waits.
+            logger.info("Saving %s without its run mode: %s", model_id, e)
+            remote = None
+        left = None
+        if leaving and remote is not None:
+            try:
+                left = _is_cloud_model(leaving)
+            except ProviderError as e:
+                # Bookkeeping for the mode being left; never a reason to refuse the pick.
+                logger.info("Not remembering %s for its run mode: %s", leaving, e)
+
+        def _apply(doc: dict) -> None:
+            doc["last_provider"] = provider_of(model_id)
+            doc["last_model"] = model_id
+            if remote is None:
+                return
+            if left is not None and left != remote:
+                doc["run_profiles"] = with_chat(
+                    doc.get("run_profiles") or {}, mode_for(left), leaving
+                )
+            record_pick(doc, model_id, remote)
+
+        GaiaConfig.edit_doc(_apply)
+    except (GaiaConfigError, HybridConfigError) as e:
+        raise ProviderError(
+            f"The model choice was not saved: {e} Then pick the model again.",
+            500,
+        ) from e
+
+
+class SelectModelRequest(BaseModel):
+    model: str
+
+
+@router.post("/api/providers/select")
+def select_model(
+    body: SelectModelRequest, db: ChatDatabase = Depends(get_db)
+) -> Dict[str, Any]:
+    """Make *model* the one new turns run, and remember it across restarts."""
+    model_id = body.model.strip()
+    if not model_id:
+        raise HTTPException(status_code=422, detail="No model given.")
+    cloud = require_runnable(model_id)
+    try:
+        _save_pick(model_id, _active_view(db)["model"])
     except ProviderError as e:
         _raise(e)
     db.set_setting("custom_model", model_id)

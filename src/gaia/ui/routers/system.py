@@ -1245,10 +1245,13 @@ def _set_flagship_agent(choice: str) -> None:
         looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
         raise HTTPException(
             status_code=422,
-            detail=(
-                "gaiacpp is not installed on this PC, so it cannot be the agent "
-                f"yet (looked in: {looked}). Download it first."
-            ),
+            detail={
+                "status": "gaiacpp_not_installed",
+                "message": (
+                    "gaiacpp is not installed on this PC, so it cannot be the agent "
+                    f"yet (looked in: {looked}). Download it first."
+                ),
+            },
         )
     if saved is None and choice == fetch.PYTHON_FLAGSHIP:
         # Already what runs here; saving it makes the terminal UI use it too.
@@ -1261,18 +1264,24 @@ def _set_flagship_agent(choice: str) -> None:
         # Setup's own test chat runs on the agent; stopping it fails setup.
         raise HTTPException(
             status_code=409,
-            detail=(
-                "GAIA is still setting up and testing the agent. Switch once "
-                "setup has finished."
-            ),
+            detail={
+                "status": "agent_switch_setup_busy",
+                "message": (
+                    "GAIA is still setting up and testing the agent. Switch once "
+                    "setup has finished."
+                ),
+            },
         )
     if run_manager.active_sessions():
         raise HTTPException(
             status_code=409,
-            detail=(
-                "GAIA is answering in a chat, and switching agents now would cut "
-                "that answer off. Let it finish or stop it, then switch."
-            ),
+            detail={
+                "status": "agent_switch_chat_busy",
+                "message": (
+                    "GAIA is answering in a chat, and switching agents now would cut "
+                    "that answer off. Let it finish or stop it, then switch."
+                ),
+            },
         )
     GaiaConfig.save_key("flagship_agent", choice)
     logger.info("Flagship agent set: %s", choice)
@@ -1281,11 +1290,175 @@ def _set_flagship_agent(choice: str) -> None:
     except SidecarError as e:
         raise HTTPException(
             status_code=500,
-            detail=(
-                f"The agent choice was saved as {choice}, but the agent that is "
-                f"running could not be stopped: {e} Restart GAIA to switch."
-            ),
+            detail={
+                "status": "agent_stop_failed",
+                "agent": choice,
+                "error": str(e),
+                "message": (
+                    f"The agent choice was saved as {choice}, but the agent that is "
+                    f"running could not be stopped: {e} Restart GAIA to switch."
+                ),
+            },
         ) from e
+
+
+def _developer_mode_fields(db: ChatDatabase, flagship_agent: str) -> Dict[str, Any]:
+    """Developer mode for the settings response, judged for a new chat."""
+    from gaia import developer_mode
+    from gaia.config import GaiaConfigError
+    from gaia.llm.hybrid import HybridConfigError
+
+    from ..database import resolved_default_model
+
+    try:
+        asked, locked = developer_mode.requested()
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    chosen = (db.get_setting("custom_model") or "").strip()
+    try:
+        model: Optional[str] = chosen or resolved_default_model()
+    except (GaiaConfigError, HybridConfigError):
+        # No model a new chat could start on, so none that developer mode fits.
+        model = None
+    state = developer_mode.resolve(model, flagship_agent, asked=asked)
+    import os
+
+    from gaia.agents.base.model_features import TIERS
+    from gaia.config import GaiaConfig
+    from gaia.engineering import coder
+
+    # A hand-edited value GAIA cannot use is shown with its reason, so the pane
+    # still opens and choosing again repairs it.
+    problems = []
+    try:
+        chosen_coder = developer_mode.saved_coder()
+    except ValueError as e:
+        chosen_coder = developer_mode.DEFAULT_CODER
+        problems.append(str(e))
+    try:
+        coder_model = developer_mode.saved_coder_model()
+    except ValueError as e:
+        coder_model = developer_mode.RECOMMENDED_MODEL
+        problems.append(str(e))
+    env_tier = os.environ.get("GAIA_FEATURE_TIER", "").strip().lower()
+    tier, tier_locked = (
+        (env_tier, True) if env_tier else (GaiaConfig.load().feature_tier or "", False)
+    )
+    if tier not in ("", *TIERS):
+        problems.append(
+            f"The saved tool set {tier!r} is not one GAIA has; choose one below."
+            if not tier_locked
+            else f"GAIA_FEATURE_TIER={tier!r} is not a tool set GAIA has; "
+            f"set it to one of {', '.join(sorted(TIERS))} or unset it."
+        )
+        tier = ""
+    return {
+        "developer_settings_error": " ".join(problems),
+        "feature_tier": tier,
+        "feature_tier_locked": tier_locked,
+        "developer_coder": chosen_coder,
+        "developer_coder_model": coder_model,
+        "developer_coder_models": list(developer_mode.CODER_MODELS),
+        "developer_coder_claude_code_installed": coder.claude_code_installed(),
+        "developer_mode": asked,
+        "developer_mode_locked": locked,
+        "developer_mode_blocked_by": state.blocked_by,
+        "developer_mode_chat_model": model,
+        "developer_mode_recommended_model": developer_mode.RECOMMENDED_MODEL,
+    }
+
+
+def _set_developer_coder(name: str) -> None:
+    """Save who does a fix; the next fix reads it, so nothing restarts."""
+    from gaia import developer_mode
+    from gaia.config import GaiaConfig
+    from gaia.engineering import coder
+
+    if name == developer_mode.CODER_CLAUDE_CODE and not coder.claude_code_installed():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The Claude Code CLI (`claude`) is not on this PC's PATH. Install "
+                "it from https://claude.com/claude-code and sign in, then choose "
+                "it again."
+            ),
+        )
+    GaiaConfig.save_key(developer_mode.CODER_CONFIG_KEY, name)
+    logger.info("Developer coder saved: %s", name)
+
+
+def _set_feature_tier(tier: str) -> None:
+    """Save the forced tier and stop the idle agent so the next message picks it up."""
+    from gaia import developer_mode
+    from gaia.agents.base.model_features import TIER_CONFIG_KEY
+    from gaia.config import GaiaConfig
+
+    wanted = tier or None
+    if GaiaConfig.load().feature_tier == wanted:
+        return
+    if wanted and not developer_mode.is_requested():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Forcing a tool set is a developer-mode setting. Turn on "
+                "Developer mode first, then choose it again."
+            ),
+        )
+    GaiaConfig.save_key(TIER_CONFIG_KEY, wanted)
+    logger.info("Feature tier saved: %s", wanted or "follow the model")
+    _stop_idle_flagship(f"The feature tier was saved as {wanted or 'follow the model'}")
+
+
+def _set_developer_coder_model(model_id: str) -> None:
+    from gaia import developer_mode
+    from gaia.config import GaiaConfig
+
+    try:
+        developer_mode.check_coder_model(model_id)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    GaiaConfig.save_key(developer_mode.CODER_MODEL_CONFIG_KEY, model_id)
+    logger.info("Developer coder model saved: %s", model_id)
+
+
+def _stop_idle_flagship(saved: str) -> None:
+    """Stop the flagship agent so the next message builds one with the new setting.
+
+    *saved* words the setting for the error, e.g. "Developer mode was saved as on".
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.ui.security import FLAGSHIP_AGENT_ID
+    from gaia.ui.sidecar import daemon_client
+
+    if run_manager.active_sessions():
+        # Stopping the agent now would cut that answer off; new chats read the
+        # saved value, and the chat that is answering keeps its own.
+        return
+    try:
+        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+    except SidecarError as e:
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "status": "agent_stop_failed",
+                "message": (
+                    f"{saved}, but the agent that is running could not be "
+                    f"stopped: {e} Restart GAIA to apply it."
+                ),
+            },
+        ) from e
+
+
+def _set_developer_mode(enabled: bool) -> None:
+    """Save the switch and stop the idle agent so the next message picks it up."""
+    from gaia import developer_mode
+    from gaia.config import GaiaConfig
+
+    if GaiaConfig.load().developer_mode == enabled:
+        return
+    GaiaConfig.save_key(developer_mode.CONFIG_KEY, enabled)
+    logger.info("Developer mode saved: %s", enabled)
+    _stop_idle_flagship(f"Developer mode was saved as {'on' if enabled else 'off'}")
 
 
 def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
@@ -1342,6 +1515,7 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
         dynamic_tools_locked=dynamic_tools_locked,
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
+        **_developer_mode_fields(db, flagship_agent),
         network_policy="local_ai_only" if cloud_blocked() else "cloud_allowed",
     )
 
@@ -1360,6 +1534,39 @@ def _load_newly_selected_model(db: ChatDatabase) -> None:
         return
     if provider_of(model) == LOCAL:
         warmup.request_warm_up("model setting", fresh=True, model=model)
+
+
+def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
+    """Pick the Local model for the user, as if they chose Local in the model menu.
+
+    Only a pick overrides the model a chat was saved on, so without one an open
+    cloud chat would keep its cloud model. A local pick is kept. Returns a
+    notice when the switch can't happen; the message is then refused instead.
+    """
+    from .._chat_helpers import _ui_cloud_provider
+    from . import providers
+
+    custom = (db.get_setting("custom_model") or "").strip()
+    if custom and not (
+        _ui_cloud_provider(custom) or custom.lower().startswith("claude")
+    ):
+        return None
+    db.set_setting("custom_model", None)
+    local = providers._active_view(db)
+    try:
+        if local["model"]:
+            providers.select_model(
+                providers.SelectModelRequest(model=local["model"]), db
+            )
+            return None
+        reason = local["config_error"]
+    except HTTPException as e:
+        reason = e.detail
+    return {
+        "code": "saved_models_not_checked",
+        "severity": "warning",
+        "reason": f"the local model could not be picked: {reason}",
+    }
 
 
 @router.put("/api/settings", response_model=SettingsResponse)
@@ -1392,9 +1599,11 @@ async def update_settings(
 
         from .providers import (
             PICKED_MODEL_SETTING,
+            ProviderError,
+            _active_view,
+            _save_pick,
             clear_restore_notice,
             model_after_clearing_custom,
-            provider_of,
             refuse_blocked_cloud_model,
         )
 
@@ -1407,15 +1616,14 @@ async def update_settings(
             logger.info("Custom model override cleared; running %s", value or "default")
             if value:
                 db.set_setting(PICKED_MODEL_SETTING, value)
-        # last_model is what the flagship sidecar warms and the next start restores.
+        # last_model is what the flagship sidecar warms and the next start restores;
+        # a model saved here also moves the run mode, as a pick under Model does.
         try:
-            GaiaConfig.save_keys(
-                {
-                    "last_model": value,
-                    "last_provider": provider_of(value) if value else None,
-                }
-            )
-        except GaiaConfigError as e:
+            if value:
+                _save_pick(value, _active_view(db)["model"])
+            else:
+                GaiaConfig.save_keys({"last_model": None, "last_provider": None})
+        except (GaiaConfigError, ProviderError) as e:
             raise HTTPException(
                 status_code=500,
                 detail=f"The custom model was not saved: {e} Then save it again.",
@@ -1478,6 +1686,36 @@ async def update_settings(
         logger.info("Dynamic tools setting persisted: %s", request.dynamic_tools)
 
     if (
+        "developer_mode" in request.model_fields_set
+        and request.developer_mode is not None
+    ):
+        # Changes what the agent on this PC may do, so only someone at it may ask.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_developer_mode, request.developer_mode)
+
+    if (
+        "developer_coder" in request.model_fields_set
+        and request.developer_coder is not None
+    ):
+        # Picks a program that runs with this user's permissions.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_developer_coder, request.developer_coder)
+
+    if "feature_tier" in request.model_fields_set and request.feature_tier is not None:
+        # Changes which tools the agent on this PC gets.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_feature_tier, request.feature_tier)
+
+    if (
+        "developer_coder_model" in request.model_fields_set
+        and request.developer_coder_model is not None
+    ):
+        security.require_local_pc(http_request)
+        await run_in_threadpool(
+            _set_developer_coder_model, request.developer_coder_model
+        )
+
+    if (
         "flagship_agent" in request.model_fields_set
         and request.flagship_agent is not None
     ):
@@ -1501,16 +1739,10 @@ async def update_settings(
         policy_warnings = result["warnings"]
         policy_notices = result["notices"]
         if result["policy"] is local_only.NetworkPolicy.LOCAL_AI_ONLY:
-            # Preserve a local custom model; only a cloud selection would keep
-            # the UI pointing at a model the shared cleanup has removed.
-            from .._chat_helpers import _ui_cloud_provider
-
-            custom = (db.get_setting("custom_model") or "").strip()
-            if custom and (
-                _ui_cloud_provider(custom) or custom.lower().startswith("claude")
-            ):
-                db.set_setting("custom_model", None)
-                _load_newly_selected_model(db)
+            notice = _pick_local_under_local_only(db)
+            if notice:
+                policy_notices.append(notice)
+                policy_warnings.append(notice["reason"])
         logger.info("Network policy set: %s", result["policy"].value)
 
     from .providers import custom_model_override
@@ -1533,6 +1765,7 @@ async def update_settings(
         dynamic_tools_locked=dynamic_tools_locked,
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
+        **_developer_mode_fields(db, flagship_agent),
         network_policy="local_ai_only" if cloud_blocked() else "cloud_allowed",
         policy_warnings=policy_warnings,
         policy_notices=policy_notices,

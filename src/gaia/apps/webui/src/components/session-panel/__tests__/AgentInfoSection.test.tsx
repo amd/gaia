@@ -7,7 +7,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentInfoSection, categoryLabel, groupTools } from '../AgentInfoSection';
 import { useSessionPanelStore } from '../../../stores/sessionPanelStore';
-import { tEn } from '../../../i18n/useT';
+import { tEn, translator } from '../../../i18n/useT';
 import type { AgentTool } from '../../../types/sessionPanel';
 import { resetPanelState, SID, stubPanelApi } from './testUtils';
 
@@ -52,13 +52,13 @@ describe('AgentInfoSection', () => {
 
         const list = await screen.findByRole('group', { name: "Tools this chat's agent can use" });
         expect(mocked.getCapabilities).toHaveBeenCalledWith(SID);
-        const rag = within(list).getByRole('region', { name: 'rag' });
+        const rag = within(list).getByRole('region', { name: 'Documents' });
         expect(within(rag).getAllByRole('listitem').map((li) => li.querySelector('code')?.textContent))
             .toEqual(['query_documents', 'index_document']);
         expect(rag).toHaveTextContent('Search the indexed documents.');
         expect(rag).not.toHaveTextContent('Args');
         expect(within(list).getByRole('region', { name: 'Connectors' })).toHaveTextContent('mcp_github_list_issues');
-        expect(within(list).getByRole('region', { name: 'file io' })).toHaveTextContent('write_file');
+        expect(within(list).getByRole('region', { name: 'Files' })).toHaveTextContent('write_file');
         expect(within(list).getByRole('region', { name: 'Skills' })).toHaveTextContent('rss-digest/fetch_rss');
     });
 
@@ -197,10 +197,33 @@ describe('groupTools', () => {
 });
 
 describe('categoryLabel', () => {
-    it('names the fixed categories and spells out mixin names', () => {
+    it('names the fixed and built-in categories and spells out unknown mixin names', () => {
         expect(categoryLabel('mcp', tEn)).toBe('Connectors');
         expect(categoryLabel('skill', tEn)).toBe('Skills');
         expect(categoryLabel('agent', tEn)).toBe('Built in');
-        expect(categoryLabel('code_index', tEn)).toBe('code index');
+        expect(categoryLabel('vlm', tEn)).toBe('Vision');
+        expect(categoryLabel('shell', tEn)).toBe('Terminal');
+        expect(categoryLabel('automations', tEn)).toBe('Automations');
+        expect(categoryLabel('file_io', tEn)).toBe('Files');
+        expect(categoryLabel('file_search', tEn)).toBe('File search');
+        expect(categoryLabel('code_index', tEn)).toBe('Code index');
+        expect(categoryLabel('rag', tEn)).toBe('Documents');
+        expect(categoryLabel('skills', tEn)).toBe('Skill library');
+        expect(categoryLabel('browser', tEn)).toBe('Browser');
+        expect(categoryLabel('custom_tools', tEn)).toBe('custom tools');
+    });
+
+    it('localizes the built-in tool categories in pt-BR and ar', () => {
+        const tPt = translator('pt-BR');
+        const tAr = translator('ar');
+        const cats = ['vlm', 'shell', 'automations', 'file_io', 'file_search', 'code_index', 'rag', 'skills', 'browser'] as const;
+        expect(cats.map((c) => categoryLabel(c, tPt))).toEqual([
+            'Visão', 'Terminal', 'Automações', 'Arquivos', 'Busca de arquivos', 'Índice de código', 'Documentos', 'Biblioteca de skills', 'Navegador',
+        ]);
+        for (const c of cats) {
+            const ar = categoryLabel(c, tAr);
+            expect(ar).toContain('(');
+            expect(ar).not.toBe(c.replace(/_/g, ' '));
+        }
     });
 });

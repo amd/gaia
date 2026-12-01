@@ -188,7 +188,8 @@ def test_waiting_for_another_load_is_shown_and_stop_ends_it(lemonade):
         status = handler.event_queue.get(timeout=5)
         while status.get("message") == "Loading LLM model...":
             status = handler.event_queue.get(timeout=5)
-        assert "another chat" in status["message"].lower()
+        assert status["phase"] == "model_load_wait"
+        assert "another chat" not in status["message"].lower()
         handler.cancelled.set()
         assert finished.wait(5), "Stop must end the wait for the load lock"
     lemonade["client"].load_model.assert_not_called()

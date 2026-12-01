@@ -5204,10 +5204,14 @@ def _captured_stderr(mode: str, default: Any) -> Any:
 _NO_SIGN_IN_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
 
 
-def _segment_env(assignments: Dict[str, str], marked: bool = True) -> Dict[str, str]:
+def _segment_env(
+    assignments: Dict[str, str], marked: bool = True, absolute_path_only: bool = False
+) -> Dict[str, str]:
     """This process's child environment plus one segment's assignments.
 
     *marked* False leaves out the started-by-an-agent marker: full access.
+    *absolute_path_only* drops PATH entries that mean the folder the command
+    runs in (see :func:`_absolute_path_entries`).
 
     A copy every time: ``os.environ`` itself is never touched, so nothing a
     command sets outlives it or reaches the agent. GAIA's internal credentials
@@ -5231,6 +5235,12 @@ def _segment_env(assignments: Dict[str, str], marked: bool = True) -> Dict[str, 
     env.setdefault("PYTHONIOENCODING", "utf-8")
     for name, value in _NO_SIGN_IN_PROMPT.items():
         env.setdefault(name, value)
+    if absolute_path_only:
+        for key in [k for k in env if k.upper() == "PATH"]:
+            kept = _absolute_path_entries(env[key])
+            # With none left, an empty PATH would itself mean the current folder.
+            if kept:
+                env[key] = os.pathsep.join(kept)
     return env
 
 
@@ -5265,6 +5275,7 @@ def _run_pipeline(
     timeout: float,
     waiter: Optional[Callable] = None,
     marked: bool = True,
+    absolute_path_only: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run validated ``a | b | c`` segments as chained processes, no shell.
 
@@ -5299,7 +5310,11 @@ def _run_pipeline(
                     stdin=subprocess.DEVNULL if upstream is None else upstream,
                     stdout=subprocess.PIPE,
                     stderr=err_target,
-                    env=_segment_env(envs[index] if index < len(envs) else {}, marked),
+                    env=_segment_env(
+                        envs[index] if index < len(envs) else {},
+                        marked,
+                        absolute_path_only,
+                    ),
                     # Its own process group, so a kill reaches descendants and
                     # never the agent's own group.
                     start_new_session=os.name != "nt",
@@ -5669,16 +5684,30 @@ def _folder_shadows(folder: str, token: str) -> bool:
     )
 
 
-def _path_has_relative_entry() -> bool:
-    """Whether PATH holds an entry that means "the folder the command runs in"."""
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not entry:
-            # sh reads an empty entry as the current folder; cmd.exe skips it.
-            if os.name != "nt":
-                return True
-        elif not os.path.isabs(entry):
-            return True
-    return False
+def _absolute_path_entries(path: str) -> List[str]:
+    """*path*'s entries that name a fixed folder.
+
+    The rest mean "the folder the command runs in": an empty entry to sh, and
+    on Windows any relative one, such as a ``%NVM_HOME%`` left behind after its
+    variable was deleted.
+    """
+    return [entry for entry in path.split(os.pathsep) if entry and os.path.isabs(entry)]
+
+
+def _listed_reads_only(segments: list) -> bool:
+    """Whether every program in *segments* is one an unasked read may run."""
+
+    def listed(segment: list) -> bool:
+        if not segment:
+            return False
+        name = re.split(r"[\\/]", segment[0])[-1].lower().removesuffix(".exe")
+        if name == "git":
+            # Only git's own reads; an approved commit or push keeps PATH as is.
+            argv, _ = _git_policy_argv(segment)
+            return bool(argv) and len(argv) > 1 and argv[1] in _GIT_UNASKED_SUBCOMMANDS
+        return name in _UNASKED_COMMANDS | {"where"}
+
+    return bool(segments) and all(listed(segment) for segment in segments)
 
 
 #: A program spelled with a folder or a drive (``.\gh``, ``C:gh``), not a bare name.
@@ -6032,6 +6061,9 @@ def _run_step(
     validation the line has been through here.
     """
     segments = step.segments
+    # A read can run with nobody asked, so nothing it starts may be found
+    # through a PATH entry that means the folder it runs in.
+    absolute_path_only = not bypass and _listed_reads_only(segments)
 
     # On Windows, many commands are shell built-ins (dir, cd, type, echo) and
     # Unix commands (ls, pwd, cat) don't exist as .exe files. Since the command
@@ -6125,7 +6157,14 @@ def _run_step(
 
     if len(segments) > 1 and not use_shell:
         return _run_pipeline(
-            segments, step.stderr_modes, step.envs, cwd, timeout, waiter, not bypass
+            segments,
+            step.stderr_modes,
+            step.envs,
+            cwd,
+            timeout,
+            waiter,
+            not bypass,
+            absolute_path_only,
         )
 
     # cmd.exe was handed the redirection in its string; sh was not, and a
@@ -6158,7 +6197,9 @@ def _run_step(
     # below kills the whole tree first, so the deadline means what it says.
     popen_args: Any = exec_cmd
     launch: Dict[str, Any] = {
-        "env": _segment_env(step.envs[0] if step.envs else {}, not bypass),
+        "env": _segment_env(
+            step.envs[0] if step.envs else {}, not bypass, absolute_path_only
+        ),
         "shell": use_shell and not direct,
     }
     if use_shell and os.name == "nt" and not direct:
@@ -7131,7 +7172,8 @@ class ShellToolsMixin:
         lowered = bare.lower()
         if "powershell" in lowered or "pwsh" in lowered:
             return False
-        if _path_has_relative_entry():
+        if not _absolute_path_entries(os.environ.get("PATH", "")):
+            # Nothing PATH holds can be pinned, and none of it can be dropped.
             return False
         steps, parse_error = _parse_line(command, bypass_gates=False)
         if parse_error is not None or not steps:

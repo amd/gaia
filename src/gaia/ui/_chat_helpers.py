@@ -375,7 +375,8 @@ def writing_tool_registry(handler=None):
                 {
                     "type": "status",
                     "status": "working",
-                    "message": "Waiting for another chat to finish setting up",
+                    "phase": "setup_wait",
+                    "message": "Waiting for GAIA to finish setting up",
                 }
             )
         deadline = _time.monotonic() + _REGISTRY_WAIT_LIMIT_S
@@ -533,7 +534,8 @@ def _take_model_load_lock(sse_handler=None, stopped=None) -> bool:
                 {
                     "type": "status",
                     "status": "working",
-                    "message": "Waiting for another chat to finish loading its model",
+                    "phase": "model_load_wait",
+                    "message": "Waiting for a model to finish loading",
                 }
             )
             shown = True
@@ -2077,6 +2079,23 @@ def _managed_documents_dir() -> Path:
     return folder.resolve()
 
 
+def _unsafe_directory_grant_detail(
+    directory: Path,
+) -> Optional[Tuple[str, Optional[str]]]:
+    """Structured ``(code, protected_path)`` for why *directory* is too broad, else ``None``."""
+    if directory == Path(directory.anchor):
+        return ("filesystem_root", None)
+    if directory == Path.home().resolve():
+        return ("home_directory", None)
+    for blocked in BLOCKED_DIRECTORIES:
+        blocked_path = Path(blocked).resolve()
+        if directory == blocked_path or blocked_path.is_relative_to(directory):
+            return ("contains_protected", blocked)
+        if directory.is_relative_to(blocked_path):
+            return ("inside_protected", blocked)
+    return None
+
+
 def _unsafe_directory_grant_reason(directory: Path) -> str:
     """Why *directory* is too broad to hand a session, or ``""`` if it is fine.
 
@@ -2086,17 +2105,17 @@ def _unsafe_directory_grant_reason(directory: Path) -> str:
     Returns:
         A reason naming what the grant would expose, empty when it is safe.
     """
-    if directory == Path(directory.anchor):
+    detail = _unsafe_directory_grant_detail(directory)
+    if detail is None:
+        return ""
+    code, blocked = detail
+    if code == "filesystem_root":
         return "it is a filesystem root"
-    if directory == Path.home().resolve():
+    if code == "home_directory":
         return "it is your home directory"
-    for blocked in BLOCKED_DIRECTORIES:
-        blocked_path = Path(blocked).resolve()
-        if directory == blocked_path or blocked_path.is_relative_to(directory):
-            return f"it contains the protected directory '{blocked}'"
-        if directory.is_relative_to(blocked_path):
-            return f"it is inside the protected directory '{blocked}'"
-    return ""
+    if code == "contains_protected":
+        return f"it contains the protected directory '{blocked}'"
+    return f"it is inside the protected directory '{blocked}'"
 
 
 def _session_working_directory(folders: Optional[list] = None) -> str:
@@ -2796,6 +2815,17 @@ def _probe_misses_only_the_model(init_body: dict | None) -> bool:
     )
 
 
+def _cloud_not_connected_text(model_id: str) -> str:
+    """The sentence for a cloud model whose provider has no working key."""
+    from .routers.providers import cloud_provider_name, display_name
+
+    return (
+        f"{display_name(model_id)} isn't connected, so GAIA can't answer. "
+        f"Reconnect {cloud_provider_name(model_id)} under Settings > Agent & model, "
+        "or pick another model."
+    )
+
+
 def _missing_local_model_text(init_body: dict) -> str:
     """What the chat says when the model a turn needs is not available.
 
@@ -2818,10 +2848,7 @@ def _missing_local_model_text(init_body: dict) -> str:
                 "under Settings > Agent & model, or turn off Local only under Settings > "
                 "Privacy."
             )
-        return (
-            f"{name} isn't connected, so GAIA can't answer. Reconnect {provider} "
-            "under Settings > Agent & model, or pick another model."
-        )
+        return _cloud_not_connected_text(model_id)
     name = friendly_name(model_id)
     if cloud_blocked():
         return (
@@ -2835,15 +2862,16 @@ def _missing_local_model_text(init_body: dict) -> str:
     )
 
 
-def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> None:
+def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
     """Hand Lemonade the remembered key for a cloud model before a relayed turn.
 
     Lemonade keeps a cloud key in memory only, so after it restarts every cloud
     model vanishes until the key is replayed. In-process agents get that from
     the readiness gate; a relayed turn skips it, so it happens here. One
-    ``/system-info`` read when the key is already held. A failed replay is
-    surfaced, never swallowed, but does not stop the turn: the sidecar's own
-    answer names the missing model.
+    ``/system-info`` read when the key is already held. False, with the turn
+    ended in the app's words, when the provider has no working key: the sidecar
+    would otherwise pass Lemonade's raw 404 to the chat. A replay that fails to
+    run is surfaced but does not stop the turn.
     """
     import requests
 
@@ -2853,20 +2881,76 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> None:
     provider, dot, _ = str(model_id or "").partition(".")
     provider = provider.lower()
     if not dot or provider not in PROVIDERS:
-        return
+        return True
     try:
-        reconnect_provider(provider)
+        usable = reconnect_provider(provider)
     except (CloudKeyError, GatewayError, requests.RequestException) as exc:
+        from .routers.providers import cloud_provider_name
+
         logger.warning("chat: could not reconnect the %s provider: %s", provider, exc)
         sse_handler._emit(
             {
                 "type": "status",
                 "message": _agent_ui_wording(
-                    f"Could not reconnect {provider}: {exc}. If the answer says "
+                    f"Could not reconnect {cloud_provider_name(model_id)}: {exc}. If the answer says "
                     "the model is unavailable, reconnect it in Settings > Agent & model."
                 ),
             }
         )
+        return True
+    if not usable:
+        logger.warning("chat: %s has no working key for %s", provider, model_id)
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": _agent_ui_wording(_cloud_not_connected_text(model_id)),
+                "failure": MODEL_UNAVAILABLE,
+                # Ends the turn, so the saved reply carries the text and its Settings button.
+                "fatal": True,
+            }
+        )
+        return False
+    return True
+
+
+def _refuse_cloud_under_local_only(sse_handler: Any, model_id: str | None) -> bool:
+    """End the turn in Local only's words when *model_id* may reach the cloud.
+
+    A relayed agent calls the model itself, so GAIA's own guarded model client
+    never sees the request; the check runs here, once, for every harness. True
+    when the turn was ended. No id means the agent's saved default, which
+    turning on Local only already cleared of cloud models. A model GAIA
+    declares in ``MODELS`` is local without a catalog read, as in
+    :func:`_runs_on_this_pc`, so a stopped server still gets its own message.
+    """
+    from gaia.llm.lemonade_client import MODELS, LemonadeClient
+    from gaia.llm.local_only import (
+        CloudDisabledError,
+        assert_model_permitted,
+        catalog_recipes,
+        cloud_blocked,
+    )
+
+    if not model_id or not cloud_blocked():
+        return False
+    declared = {req.model_id for req in MODELS.values()}
+    client = LemonadeClient(verbose=False)
+    try:
+        for model in candidate_models(model_id):
+            if model not in declared:
+                assert_model_permitted(model, lambda m: catalog_recipes(client, m))
+    except (CloudDisabledError, HybridConfigError) as exc:
+        logger.warning("chat: Local only refused relayed model %s: %s", model_id, exc)
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": _agent_ui_wording(str(exc)),
+                "fatal": True,
+                "failure": MODEL_UNAVAILABLE,
+            }
+        )
+        return True
+    return False
 
 
 def _refuse_internet_off(
@@ -2882,6 +2966,18 @@ def _refuse_internet_off(
     sse_handler._emit(
         {"type": "agent_error", "content": profile.internet_upgrade_message}
     )
+
+
+#: A failed turn's cause when its model can't be used: a cloud model with no
+#: working key, or a local model that isn't downloaded. Not the agent's fault.
+MODEL_UNAVAILABLE = "model_unavailable"
+
+#: Causes that switching to the other agent would not fix.
+_NOT_THE_AGENTS_FAULT = frozenset({MODEL_SERVER_DOWN, MODEL_UNAVAILABLE})
+
+
+class ModelServerDownError(RuntimeError):
+    """A relayed run failed because the model server did not answer."""
 
 
 def relay_one_prompt(
@@ -2930,7 +3026,10 @@ def relay_one_prompt(
         return None
     content = str(answer.get("content") or "")
     if answer.get("failed"):
-        raise RuntimeError(content or "The GAIA agent's run failed.")
+        message = content or "The GAIA agent's run failed."
+        if answer.get("failure") == MODEL_SERVER_DOWN:
+            raise ModelServerDownError(message)
+        raise RuntimeError(message)
     return content
 
 
@@ -3006,7 +3105,7 @@ def _dispatch_sidecar_query(
     from gaia.llm.lemonade_client import LemonadeClientError
     from gaia.llm.model_fit import ModelFitError
     from gaia.ui.sidecar import daemon_client
-    from gaia.ui.sidecar.relay import relay_query
+    from gaia.ui.sidecar.relay import AGENT_FAILED, relay_query
 
     profile = profile_for(agent_type)
     if profile is None:
@@ -3020,13 +3119,22 @@ def _dispatch_sidecar_query(
     # A legacy id (``chat``) relays as the sidecar it resolves to.
     agent_type = profile.agent_id
 
+    if _refuse_cloud_under_local_only(sse_handler, model_id):
+        return
+
     try:
         handle = daemon_client.acquire_handle(agent_type)
     except SidecarError as exc:
         # The daemon's text names its internals and can carry a traceback.
         logger.error("chat: could not start the %s agent: %s", agent_type, exc)
         sse_handler._emit(
-            {"type": "agent_error", "content": profile.start_failed_text(exc.kind)}
+            {
+                "type": "agent_error",
+                "content": profile.start_failed_text(exc.kind, str(exc)),
+                # Ends the turn, so the saved reply carries the cause and its buttons.
+                "fatal": True,
+                "failure": AGENT_FAILED,
+            }
         )
         return
 
@@ -3130,7 +3238,8 @@ def _dispatch_sidecar_query(
     proxy = handle.proxy()
 
     # Before /init: a cloud model whose key Lemonade forgot reads as "not present".
-    _replay_cloud_key_for_relay(sse_handler, model_id)
+    if not _replay_cloud_key_for_relay(sse_handler, model_id):
+        return
 
     # First-turn-per-session readiness check (#2101 lesson): a 503 from
     # /v1/<agent>/init is contract ("not ready yet"), not a transport failure.
@@ -3150,7 +3259,13 @@ def _dispatch_sidecar_query(
             exc,
         )
         sse_handler._emit(
-            {"type": "agent_error", "content": profile.start_failed_text()}
+            {
+                "type": "agent_error",
+                "content": profile.start_failed_text(),
+                # Fatal ends the turn, so the saved reply keeps the cause.
+                "fatal": True,
+                "failure": AGENT_FAILED,
+            }
         )
         return
     if (
@@ -3166,7 +3281,11 @@ def _dispatch_sidecar_query(
         )
     elif status_code != 200 and _probe_misses_only_the_model(init_body):
         sse_handler._emit(
-            {"type": "agent_error", "content": _missing_local_model_text(init_body)}
+            {
+                "type": "agent_error",
+                "content": _missing_local_model_text(init_body),
+                "failure": MODEL_UNAVAILABLE,
+            }
         )
         return
     elif status_code != 200:
@@ -3189,10 +3308,14 @@ def _dispatch_sidecar_query(
             hint or "no hint given",
         )
         if hint:
+            # GAIA is open here, so a "start GAIA" remedy is swapped for the app's.
             sse_handler._emit(
                 {
                     "type": "status",
-                    "message": f"Readiness check reported: {hint} — continuing.",
+                    "message": (
+                        f"Readiness check reported: {_agent_ui_wording(hint)} "
+                        "— continuing."
+                    ),
                 }
             )
 
@@ -3327,11 +3450,14 @@ def _dispatch_sidecar_query(
             reasoning=reasoning_supported(profile, handle.api_version),
             max_steps=max_steps,
             turns=relayed_turns,
+            on_followup_taken=inbox.mark_taken if inbox is not None else None,
         )
     finally:
         sse_handler.relay_ignores_internet = False
         if inbox is not None:
-            followups.close_relay_inbox(session_id, inbox)
+            untaken = followups.close_relay_inbox(session_id, inbox)
+            if untaken:
+                sse_handler._emit({"type": "followup_returned", "texts": untaken})
     if session_id and profile.min_context_api_version is not None:
         record_relayed_context(
             session_id,
@@ -3598,9 +3724,10 @@ _EMPTY_MODEL_ANSWER_MSG = (
 )
 
 
-#: Card kinds that record what a tool did rather than answer the user, so a
-#: turn that shows only these and no text still ends as "no answer".
-_NON_ANSWER_RENDERS = frozenset({"diff"})
+#: Card kinds that record what a tool did, or point somewhere, rather than
+#: answer the user, so a turn that shows only these and no text still ends as
+#: "no answer".
+_NON_ANSWER_RENDERS = frozenset({"diff", "app_help"})
 
 _NO_ANSWER_AFTER_TOOLS_MSG = (
     "GAIA ran its tools but didn't write an answer. Send your message again, "
@@ -3911,6 +4038,36 @@ def _turn_failure_kind(answer_event: Optional[dict], result: Any) -> Optional[st
     return None
 
 
+def _turn_program(agent_type: str) -> Optional[str]:
+    """``gaiapy`` or ``gaiacpp`` for a flagship turn, else None."""
+    from gaia.daemon.sidecars import fetch
+
+    if agent_type != FLAGSHIP_AGENT_ID:
+        return None
+    program = fetch.saved_flagship()
+    return (
+        program if program in (fetch.PYTHON_FLAGSHIP, fetch.NATIVE_FLAGSHIP) else None
+    )
+
+
+def _failed_turn_program(
+    agent_type: str, failure: Optional[str] = None
+) -> Optional[str]:
+    """``gaiacpp`` when a failed turn ran on the native agent, else None.
+
+    The UI then says which agent the chat runs on and how to switch; it never
+    switches by itself. A model-server outage or a model that can't be used is
+    not the agent's fault, so it names no program.
+    """
+    from gaia.daemon.sidecars import fetch
+
+    if agent_type != FLAGSHIP_AGENT_ID or failure in _NOT_THE_AGENTS_FAULT:
+        return None
+    if fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP:
+        return None
+    return fetch.NATIVE_FLAGSHIP
+
+
 def _done_event(
     msg_id: int,
     content: str,
@@ -3921,6 +4078,7 @@ def _done_event(
     failure: Optional[str] = None,
     documents_added: Optional[list] = None,
     library_notices: Optional[list[str]] = None,
+    agent_program: Optional[str] = None,
 ) -> dict:
     """Build the closing ``done`` SSE payload for a persisted turn.
 
@@ -3928,7 +4086,8 @@ def _done_event(
     the UI labels the turn from what happened rather than from the click — a
     Stop that lands after the agent already answered stays an ordinary turn.
     ``failed`` marks a turn a model failure ended; its content explains why,
-    and ``failure`` names a cause the UI offers a fix for.
+    and ``failure`` names a cause the UI offers a fix for. ``agent_program``
+    is ``gaiacpp`` when a failed turn ran on it.
     ``documents_added`` are the library documents the turn attached to the chat.
     """
     event: dict = {"type": "done", "message_id": msg_id, "content": content}
@@ -3938,6 +4097,8 @@ def _done_event(
         event["failed"] = True
         if failure:
             event["failure"] = failure
+        if agent_program:
+            event["agent_program"] = agent_program
     if stats:
         event["stats"] = stats
     if turn_summary:
@@ -3955,18 +4116,25 @@ async def _add_indexed_documents_to_library(
     sse_handler,
     listed_uploads: Optional[list] = None,
 ) -> Tuple[list, list]:
-    """Library rows the turn attached to the chat, and notices.
+    """Library rows the turn attached to the chat or marked failed, and notices.
 
     Each file the agent indexed is recorded in the Document library and
     attached to the chat, as if the user had added it there. *listed_uploads*
     are the composer attachments already put there when the turn began; they
     are read again for what indexing them recorded.
     """
-    from .agent_documents import add_indexed_documents
+    from .agent_documents import add_indexed_documents, mark_unreadable
     from .utils import doc_to_response
 
     indexed = sse_handler.turn_ledger.indexed_documents()
-    rows = [db.get_document(doc["id"]) for doc in listed_uploads or []]
+    unreadable = sse_handler.turn_ledger.unreadable_documents()
+    # A listed upload the agent couldn't read shows as failed, not ticked.
+    rows = (
+        await asyncio.to_thread(mark_unreadable, db, session_id, unreadable)
+        if unreadable
+        else []
+    )
+    rows += [db.get_document(doc["id"]) for doc in listed_uploads or []]
     notices: list = []
     if indexed:
         added = await asyncio.to_thread(add_indexed_documents, db, session_id, indexed)
@@ -5293,6 +5461,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         full_response = ""
         answer_event = None
         fatal_error = None
+        # The cause a refusal named before the agent ran (MODEL_UNAVAILABLE).
+        refusal_failure = None
         captured_steps = []  # Collect agent steps for DB persistence
         persisted_policy_block_msg_id = None
         persisted_policy_block_content = None
@@ -5431,9 +5601,24 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 elif event_type == "agent_error" and event.get("fatal"):
                     # A relayed sidecar's terminal error: the turn ends here.
                     fatal_error = event.get("content") or ""
+                if event_type == "agent_error" and isinstance(
+                    event.get("failure"), str
+                ):
+                    refusal_failure = event["failure"]
 
                 # Capture agent steps for persistence
-                if event_type == "thinking":
+                if (
+                    event_type == "thinking"
+                    and captured_steps
+                    and captured_steps[-1].get("type") == "thinking"
+                    and captured_steps[-1].get("active")
+                ):
+                    # A streamed piece continues the thought it belongs to.
+                    last_step = captured_steps[-1]
+                    last_step["detail"] = (last_step.get("detail") or "") + (
+                        event.get("content") or ""
+                    )
+                elif event_type == "thinking":
                     step_id += 1
                     # Deactivate previous steps
                     for s in captured_steps:
@@ -5984,6 +6169,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         {"role": "user", "content": request.message},
                         {"role": "assistant", "content": stopped_reply},
                     ]
+            failure_kind = (
+                refusal_failure
+                or _turn_failure_kind(answer_event, result_holder.get("result"))
+                if turn_failed
+                else None
+            )
             msg_id = db.upsert_message(
                 request.session_id,
                 persisted_policy_block_msg_id,
@@ -5998,6 +6189,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 stopped=turn_cancelled,
                 # As on `done`: a Stop wins over the failure it cut short.
                 failed=turn_failed and not turn_cancelled,
+                agent_program=_turn_program(agent_type),
+                failure=failure_kind,
             )
             link_warning = (
                 turn_box["recording"].link_message(msg_id)
@@ -6031,13 +6224,14 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 stats=inference_stats,
                 turn_summary=turn_summary,
                 failed=turn_failed,
-                failure=(
-                    _turn_failure_kind(answer_event, result_holder.get("result"))
+                failure=failure_kind,
+                documents_added=documents_added,
+                library_notices=library_notices,
+                agent_program=(
+                    _failed_turn_program(agent_type, failure_kind)
                     if turn_failed
                     else None
                 ),
-                documents_added=documents_added,
-                library_notices=library_notices,
             )
             done_data = json.dumps(done_event)
             yield f"data: {done_data}\n\n"
@@ -6096,7 +6290,22 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 if failed:
                     yield _sse({"type": "answer", "content": content})
                 turn_summary = _turn_summary(
-                    sse_handler, result_holder.get("agent"), request.message, None
+                    sse_handler,
+                    result_holder.get("agent"),
+                    request.message,
+                    None,
+                    relayed_location=(
+                        _turn_location(
+                            _ran_on(
+                                model_id,
+                                result_holder.get("route")
+                                or _turn_route(result_holder.get("result")),
+                                result_holder.get("agent"),
+                            )
+                        )
+                        if model_id
+                        else None
+                    ),
                 )
                 # No reply text: spending leaves this turn out.
                 spending.mark_no_reply(turn_summary)
@@ -6111,6 +6320,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     ends_turn=True,
                     stopped=turn_cancelled,
                     failed=failed,
+                    agent_program=_turn_program(agent_type),
+                    failure=refusal_failure if failed else None,
                 )
                 done_event = _done_event(
                     msg_id,
@@ -6118,8 +6329,14 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     turn_cancelled,
                     turn_summary=turn_summary,
                     failed=failed,
+                    failure=refusal_failure if failed else None,
                     documents_added=documents_added,
                     library_notices=library_notices,
+                    agent_program=(
+                        _failed_turn_program(agent_type, refusal_failure)
+                        if failed
+                        else None
+                    ),
                 )
                 link_warning = (
                     turn_box["recording"].link_message(msg_id)
@@ -6463,7 +6680,8 @@ def _settled_quietly(future) -> None:
 
 
 # Failures retrying can't fix until the file itself changes: RAG's pdf_status,
-# xlsx_status and pptx_status values, plus "empty_file" for an empty file.
+# docx_status, xlsx_status and pptx_status values, plus "empty_file" for an
+# empty file.
 PERMANENT_INDEX_FAILURES = frozenset(
     {"corrupted", "encrypted", "empty", "empty_file", "unsupported_workbook"}
 )
@@ -6670,6 +6888,7 @@ async def _index_document(
                 else result.get("pdf_status")
                 or result.get("xlsx_status")
                 or result.get("pptx_status")
+                or result.get("docx_status")
             )
             if kind in PERMANENT_INDEX_FAILURES:
                 raise UnreadableDocumentError(message, kind)

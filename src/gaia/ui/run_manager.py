@@ -37,7 +37,7 @@ import asyncio
 import json
 import logging
 from collections import deque
-from typing import Awaitable, Callable, Dict, List, Optional
+from typing import Awaitable, Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +91,13 @@ def _mergeable_type(event: Optional[dict]) -> Optional[str]:
     return None
 
 
+def _draft_of(event: Optional[dict]) -> Optional[str]:
+    """The tool a ``draft`` event belongs to; each one carries the whole text so far."""
+    if event is not None and event.get("type") == "draft":
+        return str(event.get("tool", ""))
+    return None
+
+
 def _progress_tick(event: Optional[dict]) -> bool:
     """The stream loop's periodic "Model is processing... (Ns)" status."""
     return (
@@ -119,9 +126,13 @@ class Run:
         self._open_chunk: deque = deque()
         self._open_chunk_bytes = 0
         self._last_event: Optional[dict] = None
+        # ((tool, target), frame) of the draft frame a newer draft replaces.
+        self._draft_at: Optional[tuple] = None
         self._trimmed = False
         # ``_TURN_STATE_TYPES`` frames, replayed ahead of the buffer and never trimmed.
         self._turn_state: List[str] = []
+        # Resolved confirm_ids so re-attaching clients don't replay answered prompts.
+        self._resolved_confirms: Set[str] = set()
         # Live subscriber queues. emit() fans out to each; finish() closes them.
         self.subscribers: List[asyncio.Queue] = []
         self.done = asyncio.Event()
@@ -132,26 +143,65 @@ class Run:
     # ── Producer side (called from the lifecycle task) ────────────────
     def emit(self, data: str) -> None:
         """Record an SSE event and fan it out to all live subscribers."""
-        self._record(data)
+        if not self._record(data):
+            return
         for q in self.subscribers:
             q.put_nowait(data)
 
-    def _record(self, data: str) -> None:
+    def resolve_permission(
+        self, confirm_id: Optional[str], approved: Optional[bool] = None
+    ) -> None:
+        """Drop a resolved permission prompt from replay and inform live subscribers."""
+        payload: Dict[str, object] = {"type": "permission_resolved"}
+        if confirm_id:
+            payload["confirm_id"] = str(confirm_id)
+        if approved is not None:
+            payload["approved"] = bool(approved)
+        self.emit(f"data: {json.dumps(payload)}\n\n")
+
+    def _drop_permission_request(self, confirm_id: Optional[str]) -> None:
+        kept: List[str] = []
+        for frame in self.buffer:
+            ev = _parse(frame)
+            if (
+                ev is not None
+                and ev.get("type") == "permission_request"
+                and (not confirm_id or ev.get("confirm_id") == confirm_id)
+            ):
+                self._buffer_bytes -= len(frame)
+                continue
+            kept.append(frame)
+        self.buffer = kept
+
+    def _record(self, data: str) -> bool:
         """Keep what a re-attaching client needs to rebuild the reply, and no more.
 
         Keepalives and padding are dropped, consecutive plain chunks (or
         thinking tokens) become one frame, and the periodic "Model is
-        processing" tick replaces the one just before it, as the client shows
-        them. Past ``MAX_REPLAY_BYTES`` the oldest frames go, behind a note
-        that says so.
+        processing" tick and a tool call's draft each replace the one just
+        before it, as the client shows them. Past ``MAX_REPLAY_BYTES`` the
+        oldest frames go, behind a note that says so.
         """
         line = data.split("\n", 1)[0]
         if not line.startswith("data: "):
-            return
+            return True
         event = _parse(line)
+        if event is not None and event.get("type") == "permission_resolved":
+            confirm_id = event.get("confirm_id")
+            key = str(confirm_id) if confirm_id else None
+            if key and key in self._resolved_confirms:
+                return False
+            if key:
+                self._resolved_confirms.add(key)
+            self._drop_permission_request(key)
+            return True
+        if event is not None and event.get("type") == "permission_request":
+            confirm_id = event.get("confirm_id")
+            if confirm_id and str(confirm_id) in self._resolved_confirms:
+                return False
         if event is not None and event.get("type") in _TURN_STATE_TYPES:
             self._turn_state.append(line + "\n\n")
-            return
+            return True
         merge_type = _mergeable_type(event)
         if merge_type:
             if merge_type != self._open_type:
@@ -169,14 +219,50 @@ class Run:
                 and _progress_tick(self._last_event)
             ):
                 self._buffer_bytes -= len(self.buffer.pop())
-            self._append(line + "\n\n")
             self._last_event = event
+            if self._replace_draft(event, line + "\n\n"):
+                return True
+            self._append(line + "\n\n")
         if self._buffer_bytes + self._open_chunk_bytes > MAX_REPLAY_BYTES:
             self._trim()
+        return True
 
     def _append(self, frame: str) -> None:
         self.buffer.append(frame)
         self._buffer_bytes += len(frame)
+
+    def _replace_draft(self, event: Optional[dict], frame: str) -> bool:
+        """Keep one frame per tool-call draft: each carries the whole text so far.
+
+        Status ticks arrive between a call's drafts and trimming moves frames,
+        so the earlier draft is found by looking for it, newest frame first.
+        """
+        tool = _draft_of(event)
+        if tool is None:
+            if event is not None and str(event.get("type", "")).startswith("tool_"):
+                self._draft_at = None
+            return False
+        key = (tool, event.get("target"))
+        index = None
+        if self._draft_at is not None and self._draft_at[0] == key:
+            previous = self._draft_at[1]
+            index = next(
+                (
+                    i
+                    for i in range(len(self.buffer) - 1, -1, -1)
+                    if self.buffer[i] is previous
+                ),
+                None,
+            )
+        if index is None:
+            self._append(frame)
+        else:
+            self._buffer_bytes += len(frame) - len(self.buffer[index])
+            self.buffer[index] = frame
+        self._draft_at = (key, frame)
+        if self._buffer_bytes + self._open_chunk_bytes > MAX_REPLAY_BYTES:
+            self._trim()
+        return True
 
     def _chunk_frame(self) -> str:
         content = "".join(self._open_chunk)
