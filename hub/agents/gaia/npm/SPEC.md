@@ -137,7 +137,11 @@ failure anywhere: it is a 404 on a user's first run.
 
 The `linux-x64` sidecar is built on a glibc 2.34 floor (#5545), so it needs
 glibc 2.34 or newer at run time (Ubuntu 22.04, Debian 12, RHEL 9 or later).
-On an older distro it fails at launch.
+On an older distro it fails at launch. It does not bundle ALSA (LGPL): speaker
+labelling loads the host's `libasound.so.2`, and on a host without it raises a
+`DiarizationError` naming the package to install (`libasound2`, `libasound2t64`
+on Ubuntu 24.04+, or `alsa-lib`). The transcript is still produced, and nothing
+else needs the library.
 
 `terminal-hub` publishes all six. The sidecar is a PyInstaller freeze, produced on
 the platform it targets, and there is no arm64 Linux or arm64 Windows freeze.

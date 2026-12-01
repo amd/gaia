@@ -37,6 +37,7 @@
     "resume_automation",
     "search_code",
     "search_tools",
+    "set_loop_state",
     "take_screenshot",
     "transcribe_audio",
     "update_memory",

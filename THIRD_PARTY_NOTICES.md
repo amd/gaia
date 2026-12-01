@@ -38,11 +38,3 @@ published upstream release linked below.
   it with GAIA under GAIA's own terms.
 - **Copyright:** Copyright (C) Free Software Foundation, Inc.
 - **Source:** https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libgfortran
-
-## libasound (alsa-lib)
-
-- **Ships in:** the Linux agent binaries, vendored by the sherpa-onnx Linux wheel
-  (alsa-lib 1.2.12 in sherpa-onnx 2.0.1).
-- **Copyright:** Copyright (c) Jaroslav Kysela, Abramo Bagnara, Takashi Iwai and the ALSA
-  project contributors.
-- **Source:** https://github.com/alsa-project/alsa-lib/releases/tag/v1.2.12
