@@ -183,6 +183,9 @@ json Message::toJson() const {
     }
     if (name.has_value()) j["name"] = name.value();
     if (toolCallId.has_value()) j["tool_call_id"] = toolCallId.value();
+    if (role == MessageRole::ASSISTANT && reasoning.has_value() && !reasoning->empty()) {
+        j["reasoning_content"] = *reasoning;
+    }
     // tool_calls belong to assistant turns only — emitting them on a tool or
     // user message produces a body OpenAI-compatible servers reject.
     if (role == MessageRole::ASSISTANT && !toolCalls.empty()) {
@@ -368,6 +371,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.reasoningBudget       = j.value("reasoningBudget",       c.reasoningBudget);
     c.timeLimitSec          = j.value("timeLimitSec",          c.timeLimitSec);
     c.finalCheck            = j.value("finalCheck",            c.finalCheck);
+    c.resendReasoning       = j.value("resendReasoning",       c.resendReasoning);
     c.headless              = j.value("headless",              c.headless);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
     c.skillSet              = j.value("skillSet",              c.skillSet);
@@ -428,6 +432,7 @@ json AgentConfig::toJson() const {
         {"reasoningBudget",       reasoningBudget},
         {"timeLimitSec",          timeLimitSec},
         {"finalCheck",            finalCheck},
+        {"resendReasoning",       resendReasoning},
         {"headless",              headless},
         {"responseMode",          responseModeToString(responseMode)},
         {"nativeToolCalls",       nativeToolCallsToString(nativeToolCalls)},

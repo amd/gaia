@@ -2158,8 +2158,9 @@ TEST(AgentReasoningBudget, ElevenStopsInARowEndTheTurnNamingTheBudget) {
     EXPECT_EQ(mock.requestCount(), 11) << "asked again ten times, then stopped";
 }
 
-// From the second runaway think in a row the budget drops to a quarter, at least 4096 tokens.
-TEST(AgentReasoningBudget, RepeatedStopsTightenTheBudgetToAFloor) {
+// The budget stays as set after stops: a derivation that needs 24K tokens can't finish in a
+// quarter of it (Terminal-Bench path-tracing-reverse), and the stopped reasoning is handed back.
+TEST(AgentReasoningBudget, RepeatedStopsKeepTheBudget) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
     for (int i = 0; i < 4; ++i) mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));
@@ -2174,13 +2175,12 @@ TEST(AgentReasoningBudget, RepeatedStopsTightenTheBudgetToAFloor) {
     EXPECT_EQ(r["result"], "Acted.") << r.dump();
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 5u);
-    // Each nudge names the budget its stopped reply ran under: 40000, 40000, then a quarter.
-    EXPECT_NE(lastUserText(bodies[1]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[1]);
-    EXPECT_NE(lastUserText(bodies[2]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[2]);
-    EXPECT_NE(lastUserText(bodies[3]).find("ran past 10000 tokens"), std::string::npos) << lastUserText(bodies[3]);
-    EXPECT_NE(lastUserText(bodies[4]).find("ran past 10000 tokens"), std::string::npos) << lastUserText(bodies[4]);
+    // Each nudge names the budget its stopped reply ran under: 40000 every time.
+    for (size_t i = 1; i < 5; ++i) {
+        EXPECT_NE(lastUserText(bodies[i]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[i]);
+    }
     EXPECT_NE(lastUserText(bodies[4]).find("write the file you have been drafting"), std::string::npos);
-    // A small budget is never cut further than 4096.
+    // A small budget stays as set too.
     bench::MockLlmServer small;
     small.enableSseStreaming(true);
     for (int i = 0; i < 3; ++i) small.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
@@ -2192,7 +2192,7 @@ TEST(AgentReasoningBudget, RepeatedStopsTightenTheBudgetToAFloor) {
     ResilienceAgent smallAgent(smallCfg);
     smallAgent.initForTest();
     smallAgent.processQuery("go");
-    EXPECT_NE(lastUserText(small.receivedBodies()[3]).find("ran past 4096 tokens"), std::string::npos)
+    EXPECT_NE(lastUserText(small.receivedBodies()[3]).find("ran past 8192 tokens"), std::string::npos)
         << lastUserText(small.receivedBodies()[3]);
 }
 
@@ -2639,4 +2639,137 @@ TEST(AgentHeadlessChecks, ATimeLimitRoundTripsAndIsNeverNegative) {
     c.timeLimitSec = 900;
     EXPECT_EQ(AgentConfig::fromJson(c.toJson()).timeLimitSec, 900);
     EXPECT_THROW(AgentConfig::fromJson(json{{"timeLimitSec", -1}}), std::invalid_argument);
+}
+
+
+// ---- Sending a reply's reasoning back within the turn ------------------------------------------
+// From Terminal-Bench: OpenCode sends each assistant message back with its reasoning_content and
+// DeepSeek thinks once, then writes; gaiacpp sent none, and the model worked the same derivation
+// out again after every tool call (path-tracing-reverse: 16-21 stopped thinks a run).
+namespace {
+std::string streamedThoughtThenCall(const std::string& thought, const std::string& id) {
+    return "data: " + delta({{"reasoning_content", thought}}).dump() + "\n\n" +
+           "data: " +
+           delta({{"tool_calls", json::array({{{"index", 0}, {"id", id}, {"type", "function"},
+                                               {"function", {{"name", "add"}, {"arguments", R"({"a":1})"}}}}})}},
+                 "tool_calls")
+               .dump() +
+           "\n\ndata: [DONE]\n\n";
+}
+
+// The reasoning_content of each assistant message in a request, in order ("" for none).
+std::vector<std::string> sentReasoning(const std::string& body) {
+    std::vector<std::string> out;
+    const json parsed = json::parse(body);
+    for (const auto& m : parsed["messages"]) {
+        if (m.value("role", "") != "assistant") continue;
+        out.push_back(m.contains("reasoning_content") ? m["reasoning_content"].get<std::string>() : "");
+    }
+    return out;
+}
+}  // namespace
+
+TEST(AgentResendReasoning, AStreamedReplysReasoningGoesBackWithItForTheRestOfTheTurn) {
+    for (const bool resend : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(streamedThoughtThenCall("FIRST_DERIVATION", "c1"));
+        mock.pushSseStream(streamedThoughtThenCall("SECOND_STEP", "c2"));
+        mock.pushSseStream(reasoningThen(0, "Done."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.resendReasoning = resend;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("go")["result"], "Done.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+        if (resend) {
+            EXPECT_EQ(sentReasoning(bodies[1]), std::vector<std::string>({"FIRST_DERIVATION"}));
+            EXPECT_EQ(sentReasoning(bodies[2]), std::vector<std::string>({"FIRST_DERIVATION", "SECOND_STEP"}));
+        } else {
+            EXPECT_EQ(bodies[2].find("reasoning_content"), std::string::npos) << "off: never sent";
+        }
+    }
+}
+
+TEST(AgentResendReasoning, ANonStreamedReplysReasoningGoesBackToo) {
+    bench::MockLlmServer mock;
+    json withThought = json::parse(call("c1", "add", R"({"a":1})"));
+    withThought["choices"][0]["message"]["reasoning_content"] = "WORKED_IT_OUT";
+    mock.pushResponse(withThought.dump());
+    mock.pushResponse(answer("Done."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Done.");
+    EXPECT_EQ(sentReasoning(mock.receivedBodies().at(1)), std::vector<std::string>({"WORKED_IT_OUT"}));
+}
+
+// A server that never sends reasoning is never sent any: strict endpoints see the same requests.
+TEST(AgentResendReasoning, AServerThatSendsNoReasoningIsSentNone) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answer("Done."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.processQuery("go");
+    EXPECT_EQ(mock.receivedBodies().at(1).find("reasoning_content"), std::string::npos);
+}
+
+// The next turn starts from the answers: no reasoning of an earlier turn is sent.
+TEST(AgentResendReasoning, ReasoningIsNotKeptForTheNextTurn) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(streamedThoughtThenCall("TURN_ONE_THOUGHT", "c1"));
+    mock.pushSseStream(reasoningThen(0, "Done."));
+    mock.pushSseStream(reasoningThen(0, "Second."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("go");
+    EXPECT_EQ(agent.processQuery("again")["result"], "Second.");
+    EXPECT_EQ(mock.receivedBodies().at(2).find("TURN_ONE_THOUGHT"), std::string::npos);
+}
+
+// A full context sheds the reasoning first, the newest kept, before any tool output.
+TEST(AgentResendReasoning, AFullContextDropsOldReasoningFirst) {
+    bench::MockLlmServer mock;
+    const auto thoughtThenCall = [](const std::string& thought, const std::string& id) {
+        json r = json::parse(call(id, "add", R"({"a":1})"));
+        r["choices"][0]["message"]["reasoning_content"] = thought;
+        return r.dump();
+    };
+    mock.pushResponse(thoughtThenCall("OLD_THOUGHT", "c1"));
+    mock.pushResponse(thoughtThenCall("NEW_THOUGHT", "c2"));
+    mock.pushResponse(R"({"error":{"message":"request exceeds the available context size"}})", 400);
+    mock.pushResponse(answer("Fits."));
+    AgentConfig cfg = cfgFor(mock);
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Fits.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_EQ(sentReasoning(bodies[2]), std::vector<std::string>({"OLD_THOUGHT", "NEW_THOUGHT"}));
+    EXPECT_EQ(sentReasoning(bodies[3]), std::vector<std::string>({"", "NEW_THOUGHT"}));
+    EXPECT_EQ(bodies[3].find("removed to fit the context window"), std::string::npos) << "tool output untouched";
+}
+
+TEST(AgentResendReasoning, OnlyAnAssistantMessageCarriesReasoning) {
+    Message a;
+    a.role = MessageRole::ASSISTANT;
+    a.content = "x";
+    EXPECT_FALSE(a.toJson().contains("reasoning_content"));
+    a.reasoning = "why";
+    EXPECT_EQ(a.toJson()["reasoning_content"], "why");
+    a.reasoning = "";
+    EXPECT_FALSE(a.toJson().contains("reasoning_content")) << "empty: not sent";
+    Message u;
+    u.role = MessageRole::USER;
+    u.content = "x";
+    u.reasoning = "why";
+    EXPECT_FALSE(u.toJson().contains("reasoning_content"));
+    AgentConfig c;
+    c.resendReasoning = false;
+    EXPECT_FALSE(AgentConfig::fromJson(c.toJson()).resendReasoning);
 }

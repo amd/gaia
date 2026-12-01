@@ -3830,3 +3830,15 @@ TEST(GaiaAgentTest, OnlyARealWslInstallIsCalledWsl) {
     EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, false, false, false)) << "no sign of WSL beyond the kernel";
     EXPECT_FALSE(GaiaAgent::looksLikeWsl("Linux version 6.8.0-45-generic (buildd@lcy02)", false, true, true));
 }
+
+// A bare task image has no Python; an unattended run that may install is told to, not to do the
+// computation in its head.
+TEST(GaiaAgentTest, AMissingPythonIsToBeInstalledWhenTheRunMayInstall) {
+    EXPECT_EQ(GaiaAgent::pythonLine("python3", true), "- Python: run it as `python3`.\n");
+    const std::string install = GaiaAgent::pythonLine("", true);
+    EXPECT_NE(install.find("apt-get install -y python3"), std::string::npos) << install;
+    EXPECT_NE(install.find("rather than working it out by hand"), std::string::npos) << install;
+    const std::string watched = GaiaAgent::pythonLine("", false);
+    EXPECT_EQ(watched.find("apt-get"), std::string::npos) << watched;
+    EXPECT_EQ(watched.find("Don't plan around it"), std::string::npos) << "it no longer tells the model not to";
+}

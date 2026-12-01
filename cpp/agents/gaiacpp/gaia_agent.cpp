@@ -1188,11 +1188,7 @@ std::string GaiaAgent::systemContext() const {
                "them this chat is private, so nothing from it is saved. Do not look for tools, skills or "
                "files to save it another way.\n";
     }
-    if (pythonCommand().empty()) {
-        out << "- Python: none found on PATH. Don't plan around it; say so if a task needs it.\n";
-    } else {
-        out << "- Python: run it as `" << pythonCommand() << "`.\n";
-    }
+    out << pythonLine(pythonCommand(), config().headless && options_.fullAccess);
 #ifdef _WIN32
     if (BashTools::detectShell().empty()) {
         out << "- OS: Windows. bash_execute runs cmd.exe: use dir, type, findstr, where and cd, "
@@ -1221,6 +1217,20 @@ std::string GaiaAgent::systemContext() const {
     }
 #endif
     return out.str();
+}
+
+std::string GaiaAgent::pythonLine(const std::string& command, bool mayInstall) {
+    if (!command.empty()) return "- Python: run it as `" + command + "`.\n";
+    // Unattended with full access, in a bare task image: "don't plan around it" sent the model to
+    // decode floats and compare images in its head (Terminal-Bench path-tracing-reverse), where a
+    // harness that installs itself with apt or npm leaves python3 behind.
+    if (mayInstall) {
+        return "- Python: not installed. When a computation needs it (decoding binary data, numeric work, "
+               "comparing images), install it with the system package manager (for example `apt-get update && "
+               "apt-get install -y python3`) rather than working it out by hand. Any other missing tool may be "
+               "installed the same way.\n";
+    }
+    return "- Python: none found on PATH. Say so if a task needs it.\n";
 }
 
 bool GaiaAgent::looksLikeWsl(const std::string& procVersion, bool inContainer, bool wslDistroNamed,

@@ -840,6 +840,7 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools) {
+    lastReasoning_.clear();
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
@@ -956,6 +957,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         lemonade_.setReasoningCallback([&](const std::string& piece) {
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             reasonedBytes += piece.size();
+            // Kept to send back with the reply; past 256 KB (a runaway), the latest part.
+            if (cfg.resendReasoning) {
+                lastReasoning_ += piece;
+                if (lastReasoning_.size() > 320 * 1024) lastReasoning_.erase(0, lastReasoning_.size() - 256 * 1024);
+            }
             if (budgetBytes > 0) {
                 reasonedText += piece;
                 // Cut with room to spare, so the tail taken from it still starts at a line or a character.
@@ -1124,6 +1130,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
     if (responseJson.contains("choices") && !responseJson["choices"].empty()) {
         const auto& choice = responseJson["choices"][0];
+        if (cfg.resendReasoning && choice.is_object() && choice.contains("message") &&
+            choice["message"].is_object()) {
+            const auto r = choice["message"].find("reasoning_content");
+            if (r != choice["message"].end() && r->is_string()) lastReasoning_ = r->get<std::string>();
+        }
         std::string finish;
         if (choice.is_object() && choice.contains("finish_reason") &&
             choice["finish_reason"].is_string()) {
@@ -1239,6 +1250,7 @@ size_t historyBytes(const std::vector<Message>& messages) {
     size_t bytes = 0;
     for (const auto& m : messages) {
         bytes += m.content.size() + 16;
+        if (m.reasoning) bytes += m.reasoning->size();
         for (const auto& call : m.toolCalls) bytes += call.name.size() + call.arguments.size();
     }
     return bytes;
@@ -1275,6 +1287,19 @@ int dropOldestTurns(std::vector<Message>& messages, size_t keepBytes) {
 long historyRoom(int window, int maxTokens) {
     const int reply = std::min(maxTokens > 0 ? maxTokens : window / 4, window / 4);
     return static_cast<long>(window - reply) * 9 / 10;
+}
+
+// Drop the reasoning sent back with earlier replies, all but the newest `keep` that carry one.
+size_t dropOldReasoning(std::vector<Message>& messages, size_t keep) {
+    size_t seen = 0, freed = 0;
+    for (size_t i = messages.size(); i-- > 0;) {
+        Message& m = messages[i];
+        if (!m.reasoning) continue;
+        if (seen++ < keep) continue;
+        freed += m.reasoning->size();
+        m.reasoning.reset();
+    }
+    return freed;
 }
 
 // Shorten the model's own long replies, oldest first, keeping the newest message whole.
@@ -1387,6 +1412,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
             LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools);
+            if (cfg.resendReasoning && lastReasoning_.find_first_not_of(" \t\r\n") != std::string::npos) {
+                r.reasoningText = std::move(lastReasoning_);
+            }
+            lastReasoning_.clear();
             r.content = stripReasoning(r.content);
             if (isPlaceholderRun(r.content)) {
                 // Not retried: the same server returns the same noise until the model is reloaded.
@@ -1438,10 +1467,13 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             if (isContextOverflow(e)) {
                 // Free more each time: older tool output, then all of it, then long replies.
                 bool freed = false;
-                while (!freed && shrinkStage < 4) {
+                // First the reasoning sent back with earlier replies (the newest kept, then none):
+                // the model can work it out again; then tool output and long replies, as before.
+                while (!freed && shrinkStage < 6) {
                     const int stage = shrinkStage++;
-                    freed = (stage < 3 ? elideOldToolOutputs(messages, static_cast<size_t>(2 - stage))
-                                       : trimLongReplies(messages)) > 0;
+                    freed = (stage < 2   ? dropOldReasoning(messages, stage == 0 ? 1 : 0)
+                             : stage < 5 ? elideOldToolOutputs(messages, static_cast<size_t>(4 - stage))
+                                         : trimLongReplies(messages)) > 0;
                 }
                 if (freed) {
                     console_->printWarning(
@@ -2790,9 +2822,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // least 4096) until a tool works again: by then thinking longer has not helped, and the
             // stopped reasoning is handed on, so the next think starts from its plan. In Terminal-Bench
             // (adaptive-rejection-sampler) eight thinks of 8-16K tokens each drafted the same file.
-            if (cfg.headless && cfg.reasoningBudget > 0 && cutOffsInARow >= 2) {
-                stepCfg.reasoningBudget = (std::min)(cfg.reasoningBudget, (std::max)(4096, cfg.reasoningBudget / 4));
-            }
+            // (The budget no longer shrinks after stops: a derivation that needs 24K tokens can't
+            // finish in a quarter of it, and the stopped reasoning is handed back anyway.)
             lastBudget = stepCfg.reasoningBudget;
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
@@ -2917,6 +2948,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             nativeAssistantMsg.role = MessageRole::ASSISTANT;
             nativeAssistantMsg.content = response;
             nativeAssistantMsg.toolCalls = llmResult.toolCalls;
+            if (!llmResult.reasoningText.empty()) nativeAssistantMsg.reasoning = llmResult.reasoningText;
             // Never replay arguments the server's chat template may fail to parse.
             if (!decodeError.empty()) {
                 for (auto& tc : nativeAssistantMsg.toolCalls) tc.arguments = "{}";
@@ -3130,6 +3162,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Message assistantMsg;
         assistantMsg.role = MessageRole::ASSISTANT;
         assistantMsg.content = response;
+        if (!llmResult.reasoningText.empty()) assistantMsg.reasoning = llmResult.reasoningText;
         messages.push_back(assistantMsg);
 
         // Parse response
@@ -3472,6 +3505,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Strip image parts (base64 data URIs) so they don't accumulate in
     // history across turns — text-only retention by contract.
     for (auto& msg : messages) {
+        msg.reasoning.reset();  // this turn's reasoning: a later turn starts from the answers
         if (msg.role == MessageRole::TOOL && !msg.toolCallId.has_value()) {
             std::string toolName = msg.name.value_or("tool");
             msg.role = MessageRole::USER;

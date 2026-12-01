@@ -960,7 +960,7 @@ TEST_F(GaiacppCli, AHeadlessRunRetriesAServerErrorSixTimes) {
 }
 
 
-// A headless run always streams, with a 16384-token reasoning budget unless told otherwise.
+// A headless run always streams, with a 32768-token reasoning budget unless told otherwise.
 TEST_F(GaiacppCli, AHeadlessRunHasAReasoningBudgetAndStreams) {
     const auto sent = [this](const std::string& args, const std::map<std::string, std::string>& env) {
         bench::MockLlmServer mock;

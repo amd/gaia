@@ -119,6 +119,7 @@ struct Cli {
     int reasoningBudget = -1;  // -1 = not given
     int timeLimit = -1;        // -1 = not given
     bool noFinalCheck = false;
+    bool noResendReasoning = false;
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
     bool skipPermissions = false;
@@ -171,7 +172,7 @@ void printUsage() {
         "  --temperature T           Sampling temperature\n"
         "  --reasoning-budget N      Stop a reply whose reasoning passes about N tokens\n"
         "                            before any tool call or answer, and ask the model to\n"
-        "                            act (0 = no budget; default 16384 with -p, none\n"
+        "                            act (0 = no budget; default 32768 with -p, none\n"
         "                            otherwise; env GAIA_REASONING_BUDGET)\n"
         "  --time-limit SECONDS      The whole task's time limit: the model is told, hears\n"
         "                            at half and 80% of it, tools are cut to it, and the run\n"
@@ -180,6 +181,9 @@ void printUsage() {
         "  --no-final-check          With -p, take the first answer as given: don't send it\n"
         "                            back once to be checked against the task (env\n"
         "                            GAIA_FINAL_CHECK=0)\n"
+        "  --no-resend-reasoning     Don't send a reply's reasoning back with it for the rest\n"
+        "                            of the turn (sent only when the server returned it; env\n"
+        "                            GAIA_RESEND_REASONING=0)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
@@ -365,6 +369,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--max-tokens") cli.maxTokens = toPositiveInt(a, need(i, a));
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
         else if (a == "--no-final-check") cli.noFinalCheck = true;
+        else if (a == "--no-resend-reasoning") cli.noResendReasoning = true;
         else if (a == "--time-limit") {
             const std::string v = need(i, a);
             cli.timeLimit = toInt(a, v);
@@ -475,6 +480,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
         fail("reasoningBudget", "a whole number, 0 for no budget");
     }
     if (j.contains("finalCheck") && !j["finalCheck"].is_boolean()) fail("finalCheck", "true or false");
+    if (j.contains("resendReasoning") && !j["resendReasoning"].is_boolean()) fail("resendReasoning", "true or false");
     if (j.contains("timeLimitSec") &&
         !(j["timeLimitSec"].is_number_integer() && j["timeLimitSec"] >= 0 &&
           j["timeLimitSec"] <= (std::numeric_limits<int>::max)())) {
@@ -517,7 +523,7 @@ Settings buildSettings(const Cli& cli) {
     // A headless run has nobody to stop a think that never ends: DeepSeek V4.1 Flash reasoned
     // 32768 and 131072 tokens on one Terminal-Bench step without a tool call. A file, the
     // environment or the flag still sets it.
-    if (cli.mode == Cli::Mode::Print) merged["reasoningBudget"] = 16384;
+    if (cli.mode == Cli::Mode::Print) merged["reasoningBudget"] = 32768;
     std::string mcpConfig;
     std::string settingsFrom = "The settings";
     bool fileSetsWindow = false;
@@ -574,6 +580,10 @@ Settings buildSettings(const Cli& cli) {
         if (!v.empty()) merged[field] = toPositiveInt(var, v);
     }
 
+    if (const std::string v = gaia::getEnvVar("GAIA_RESEND_REASONING"); !v.empty()) {
+        if (v != "0" && v != "1") usageError("GAIA_RESEND_REASONING needs 0 or 1, got '" + v + "'");
+        merged["resendReasoning"] = v == "1";
+    }
     if (const std::string v = gaia::getEnvVar("GAIA_FINAL_CHECK"); !v.empty()) {
         if (v != "0" && v != "1") usageError("GAIA_FINAL_CHECK needs 0 or 1, got '" + v + "'");
         merged["finalCheck"] = v == "1";
@@ -609,6 +619,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.reasoningBudget >= 0) merged["reasoningBudget"] = cli.reasoningBudget;
     if (cli.timeLimit >= 0) merged["timeLimitSec"] = cli.timeLimit;
     if (cli.noFinalCheck) merged["finalCheck"] = false;
+    if (cli.noResendReasoning) merged["resendReasoning"] = false;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
     if (cli.temperature) merged["temperature"] = *cli.temperature;
     if (cli.temperature) userTemperature = true;

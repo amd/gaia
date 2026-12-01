@@ -494,6 +494,9 @@ private:
         /// When stopped at the budget: the last part of the reasoning (at most about 16 KB, from a line
         /// start), so the next ask can act on the plan or draft instead of working it out again.
         std::string stoppedReasoning;
+        /// The reply's reasoning as the server returned it (empty when it sent none, or when
+        /// cfg.resendReasoning is off), kept on the assistant message for the rest of the turn.
+        std::string reasoningText;
         /// Set when the server reported a reply cut off at the limit as an error instead of a
         /// "length" finish: what it said, so the user sees the server's own words.
         std::string cutOffReport;
@@ -601,6 +604,8 @@ private:
     std::string turnRequest_;
     std::map<std::string, bool> serverToolCalling_;  // base URL + model id -> label seen
     int turnStep_ = 0;
+    /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
+    std::string lastReasoning_;
     /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
     std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
     double toolApprovalWait_ = 0.0;
