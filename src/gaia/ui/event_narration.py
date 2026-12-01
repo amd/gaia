@@ -226,7 +226,7 @@ _NARRATION_OVERRIDES = {
     "text_to_speech": "Reading aloud",
     "unload_skill": "Putting away skill",
     "search_tools": "Looking up tools",
-    "wait_for_condition": "Waiting for a condition",
+    "wait_for_condition": "Waiting for condition",
 }
 
 #: Substrings marking a tool that shells out. The narration for these MUST

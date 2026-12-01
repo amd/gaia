@@ -145,6 +145,7 @@ class TestDeriveNarration:
             ("fetch_webpage", {}, "Reading web page"),
             ("get_system_info", {}, "Checking this PC"),
             ("search_tools", {}, "Looking up tools"),
+            ("wait_for_condition", {}, "Waiting for condition"),
         ],
     )
     def test_known_shapes(self, tool, args, expected):
