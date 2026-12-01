@@ -6926,6 +6926,27 @@ for (const locale of ['ar', 'en'] as const) {
         }
         await shot(page, `permission-always-${locale}`);
     });
+
+    // Read "Allow Creating an automation?" from the backend's step label (#9585).
+    test(`an automation prompt asks in plain words (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'create_automation', tool_label: 'Creating automation', confirm_id: 'c-automation',
+            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.' },
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('remind me tomorrow at 9am to water the plants');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(card).toBeVisible();
+        if (locale === 'ar') {
+            await expect(card.locator('.perm-card-title')).toContainText('إنشاء مهمة تلقائية');
+            expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
+        } else {
+            await expect(card.locator('.perm-card-title')).toHaveText('Allow creating an automation?');
+        }
+        await shot(page, `permission-automation-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
 }
 
 // Fast and light, a document it can't read, then a command it can't check: its English risk note and
