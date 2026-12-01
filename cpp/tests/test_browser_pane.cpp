@@ -2083,6 +2083,13 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginDefaultReturnsImmediatelyAndPasses
     });
     gaia::BrowserPaneSession::registerTools(reg, session);
 
+    const gaia::ToolInfo* waitTool = reg.findTool("browser_wait_for_login");
+    ASSERT_NE(waitTool, nullptr);
+    ASSERT_EQ(waitTool->parameters.size(), 2u);
+    EXPECT_EQ(waitTool->parameters[0].name, "reason");
+    EXPECT_EQ(waitTool->parameters[1].name, "url");
+    EXPECT_EQ(waitTool->description.find("wait=true"), std::string::npos);
+
     const auto start = std::chrono::steady_clock::now();
     const gaia::json res = reg.executeTool("browser_wait_for_login", {{"reason", "Sign in to Example"}});
     const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2101,6 +2108,19 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginDefaultReturnsImmediatelyAndPasses
     EXPECT_EQ(listCalls.load(), 1);
     EXPECT_EQ(confirmCalls, 0);
     EXPECT_LT(elapsedMs, 1000);
+
+    const auto startForcedWait = std::chrono::steady_clock::now();
+    const gaia::json forcedWaitRes = reg.executeTool(
+        "browser_wait_for_login", {{"reason", "Sign in to Example"}, {"wait", true}});
+    const auto forcedWaitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - startForcedWait).count();
+
+    EXPECT_EQ(forcedWaitRes.value("status", ""), "ok");
+    EXPECT_TRUE(forcedWaitRes.value("paused_for_login", false));
+    EXPECT_FALSE(forcedWaitRes.value("resumed", true));
+    EXPECT_EQ(pauseCalls.load(), 2);
+    EXPECT_EQ(listCalls.load(), 2);
+    EXPECT_LT(forcedWaitMs, 1000);
 
     std::error_code ec;
     fs::remove(discFile, ec);

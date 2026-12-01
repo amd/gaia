@@ -1873,16 +1873,14 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.description =
             "Hand control of GAIA's browser pane to the user so they can sign in (password, Google/GitHub SSO, "
             "passkey, or 2FA). Pass url to open a login page and hand off in one step, or omit url when the login "
-            "page is already open in the active tab (blank tabs are refused). Returns immediately by default while "
-            "the user signs in; pass wait=true only when you need to block until they click Resume.";
+            "page is already open in the active tab (blank tabs are refused). Always hands off immediately while "
+            "the user signs in.";
         info.parameters = {
             {"reason", ToolParamType::STRING, false,
              "Short note explaining why sign-in is needed (shown in the browser pane login bar)."},
             {"url", ToolParamType::STRING, false,
              "Optional login URL to open before handing control to the user (e.g. https://example.com/login). "
              "Omit when the login page is already open in the active tab."},
-            {"wait", ToolParamType::BOOLEAN, false,
-             "Whether to block and poll until the user clicks Resume (default false: hand off immediately)."},
         };
         info.policy = ToolPolicy::CONFIRM;
         info.grantFamily = kBrowserSiteGrantFamily;
@@ -1897,8 +1895,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.callback = [session, strArg](const json& args) -> json {
             const std::string reason = strArg(args, "reason");
             const std::string url = strArg(args, "url");
-            const bool wait = args.contains("wait") && args["wait"].is_boolean() ? args["wait"].get<bool>() : false;
-            return session->waitForLogin(reason, url, wait);
+            return session->waitForLogin(reason, url, false);
         };
         registry.registerTool(std::move(info));
     }

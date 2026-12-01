@@ -266,14 +266,21 @@ const NON_AUTH_COOKIE_PREFIXES = [
   /^_pxvid$/,
   /^incap_ses_/,
   /^visid_incap_/,
+  /^ph_/i,
 ];
+
+const AUTH_SESSION_COOKIE_NAMES = new Set([
+  "user_session",
+  "__host-user_session_same_site",
+  "dotcom_user",
+]);
 
 const GOOGLE_AUTH_COOKIE_NAMES = new Set([
   "sid", "hsid", "ssid", "apisid", "sapisid",
   "__secure-1psid", "__secure-3psid", "__secure-1papisid", "__secure-3papisid",
 ]);
 
-const AUTH_PATH_RE = /(?:^|\/)(?:login|log-in|signin|sign-in|signout|sign-out|logout|log-out|oauth[^/]*|auth(?:enticate|orize)?|sso|saml|rejected)(?:\/|$)/i;
+const AUTH_PATH_RE = /(?:^|\/)(?:log[_-]?in|sign[_-]?in|sign[_-]?out|log[_-]?out|oauth[^/]*|auth(?:enticate|orize)?|sso|saml|rejected)(?:\.[a-z0-9]+)?(?:\/|$)/i;
 
 function isGoogleSigninRejectedUrl(rawUrl) {
   let parsed;
@@ -298,6 +305,13 @@ function isNonAuthCookie(cookie) {
   if (!name) return false;
   if (NON_AUTH_COOKIE_NAMES.has(name)) return true;
   if (NON_AUTH_COOKIE_PREFIXES.some((re) => re.test(name))) return true;
+  if (
+    /(^|[-_.])(csrf|xsrf)[-_]?token$/i.test(name) ||
+    /(?:csrf|xsrf)token/i.test(name) ||
+    /^__(?:host|secure)-(?:next-auth|authjs)\.(?:csrf-token|callback-url)$/i.test(name)
+  ) {
+    return true;
+  }
   if (name === "logged_in" && typeof cookie.value === "string") {
     const val = cookie.value.trim().toLowerCase();
     if (val === "no" || val === "false" || val === "0") return true;
@@ -333,30 +347,47 @@ function baseDomainOf(host) {
  */
 function groupSignedInSites(cookies, recentPages = []) {
   const now = Date.now();
-  /** @type {Map<string, { cookieCount: number, subdomains: Map<string, number>, hasGoogleAuth: boolean }>} */
+  /** @type {Map<string, { cookieCount: number, subdomains: Map<string, number>, hasGoogleAuth: boolean, hasAuthSession: boolean }>} */
   const groups = new Map();
+  /** @type {Set<string>} */
+  const loggedOutSites = new Set();
   for (const cookie of cookies || []) {
     if (!cookie) continue;
     if (typeof cookie.expirationDate === "number" && cookie.expirationDate > 0 && cookie.expirationDate * 1000 < now) {
       continue;
     }
-    if (isNonAuthCookie(cookie)) continue;
     const domain = normalizeCookieDomain(cookie.domain);
     if (!domain || isLoopbackCookieDomain(domain)) continue;
     const site = baseDomainOf(domain);
     if (!site) continue;
+    const name = String(cookie.name || "").trim().toLowerCase();
+    if (name === "logged_in" && typeof cookie.value === "string") {
+      const val = cookie.value.trim().toLowerCase();
+      if (val === "no" || val === "false" || val === "0") {
+        loggedOutSites.add(site);
+      }
+    }
+    if (isNonAuthCookie(cookie)) continue;
     let entry = groups.get(site);
     if (!entry) {
-      entry = { cookieCount: 0, subdomains: new Map(), hasGoogleAuth: false };
+      entry = { cookieCount: 0, subdomains: new Map(), hasGoogleAuth: false, hasAuthSession: false };
       groups.set(site, entry);
     }
     entry.cookieCount += 1;
-    if (site === "google.com" && GOOGLE_AUTH_COOKIE_NAMES.has(String(cookie.name || "").trim().toLowerCase())) {
+    if (site === "google.com" && GOOGLE_AUTH_COOKIE_NAMES.has(name)) {
       entry.hasGoogleAuth = true;
+    }
+    if (AUTH_SESSION_COOKIE_NAMES.has(name)) {
+      entry.hasAuthSession = true;
     }
     if (domain !== site) {
       entry.subdomains.set(domain, (entry.subdomains.get(domain) || 0) + 1);
     }
+  }
+
+  for (const site of loggedOutSites) {
+    const entry = groups.get(site);
+    if (entry && !entry.hasAuthSession) groups.delete(site);
   }
 
   let sawRejectedGoogle = false;

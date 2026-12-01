@@ -691,7 +691,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "password, Google/GitHub SSO, or passkey). It hands control over and returns immediately "
                       "while they sign in: never invent placeholder credentials and never ask the user to type "
                       "passwords into chat; let them know the login page is waiting and resume once they tell "
-                      "you they are signed in (or once wait=true returns resumed: true). Use browser_open "
+                      "you they are signed in. Use browser_open "
                       "only to open a single known page or reveal a blank pane (omit url only to open "
                       "a blank pane). Use browser_scroll to page through feeds and browser_batch to "
                       "chain steps on an already-approved site. Never run bash_execute to open a browser.")

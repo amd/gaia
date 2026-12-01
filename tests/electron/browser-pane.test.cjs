@@ -638,8 +638,8 @@ describe("signed-in sites", () => {
 
   test("listSignedInSites and signOutSite remove matching cookies and site storage via PaneHost and IPC", async () => {
     let store = [
-      { domain: ".posthog.com", name: "ph_id", path: "/", secure: true },
-      { domain: "us.posthog.com", name: "ph_us", path: "/app", secure: false },
+      { domain: ".posthog.com", name: "session_id", path: "/", secure: true },
+      { domain: "us.posthog.com", name: "us_session", path: "/app", secure: false },
       { domain: ".github.com", name: "gh_sess", path: "/", secure: true },
     ];
     const ses = fakeSession();
@@ -672,8 +672,8 @@ describe("signed-in sites", () => {
     ]);
 
     const after = await invoke(CHANNELS.signOutSite, window.webContents, "posthog.com");
-    expect(ses.cookies.remove).toHaveBeenCalledWith("https://posthog.com/", "ph_id");
-    expect(ses.cookies.remove).toHaveBeenCalledWith("http://us.posthog.com/app", "ph_us");
+    expect(ses.cookies.remove).toHaveBeenCalledWith("https://posthog.com/", "session_id");
+    expect(ses.cookies.remove).toHaveBeenCalledWith("http://us.posthog.com/app", "us_session");
     expect(ses.clearStorageData).toHaveBeenCalledWith({ origin: "https://posthog.com" });
     expect(ses.clearStorageData).toHaveBeenCalledWith({ origin: "https://us.posthog.com" });
     expect(after).toEqual([{ site: "github.com", url: "https://github.com", cookieCount: 1 }]);
@@ -728,6 +728,78 @@ describe("signed-in sites", () => {
         [{ url: "https://accounts.google.com/v3/signin/rejected", title: "Rejected" }]
       )
     ).toEqual([]);
+  });
+
+  test("groupSignedInSites excludes unauthenticated GitHub /login and PostHog analytics/CSRF cookies", () => {
+    // Visiting https://github.com/login without logging in sets _octo, _device_id, _gh_sess, logged_in=no.
+    expect(
+      groupSignedInSites(
+        [
+          { domain: ".github.com", name: "_octo", value: "GH1.1.123" },
+          { domain: "github.com", name: "_device_id", value: "abc" },
+          { domain: "github.com", name: "_gh_sess", value: "preauth-sess" },
+          { domain: ".github.com", name: "logged_in", value: "no" },
+          // Visiting https://us.posthog.com/login sets ph_* and posthog_csrftoken.
+          { domain: ".posthog.com", name: "ph_sTMFPsFhdP1Ssg_posthog", value: "anon" },
+          { domain: "us.posthog.com", name: "posthog_csrftoken", value: "csrf" },
+          { domain: "app.example.com", name: "x-csrf-token", value: "csrf2" },
+          { domain: "app.example.com", name: "app_csrf_token", value: "csrf3" },
+          // Explicit logged_in=false or logged_in=0 also blocks pre-auth session cookies.
+          { domain: "other.example.com", name: "pre_sess", value: "1" },
+          { domain: ".other.example.com", name: "logged_in", value: "false" },
+          { domain: "third.example.com", name: "pre_sess", value: "1" },
+          { domain: "third.example.com", name: "logged_in", value: "0" },
+        ],
+        [
+          { url: "https://github.com/login", title: "Sign in to GitHub" },
+          { url: "https://us.posthog.com/login", title: "Login" },
+        ]
+      )
+    ).toEqual([]);
+
+    // When an authenticated GitHub session cookie is present, github.com is kept (non-auth cookies still excluded).
+    expect(
+      groupSignedInSites([
+        { domain: ".github.com", name: "_octo", value: "GH1.1.123" },
+        { domain: "github.com", name: "_device_id", value: "abc" },
+        { domain: "github.com", name: "_gh_sess", value: "sess" },
+        { domain: ".github.com", name: "logged_in", value: "no" },
+        { domain: ".github.com", name: "user_session", value: "auth-token" },
+        { domain: ".github.com", name: "dotcom_user", value: "octocat" },
+      ])
+    ).toEqual([{ site: "github.com", url: "https://github.com", cookieCount: 3 }]);
+  });
+
+  test("groupSignedInSites excludes NextAuth/Auth.js and XSRF pre-auth cookies and strips underscore/extensioned auth paths", () => {
+    expect(
+      groupSignedInSites([
+        { domain: "app.example.com", name: "__Host-next-auth.csrf-token", value: "csrf" },
+        { domain: "app.example.com", name: "__Secure-next-auth.callback-url", value: "https://app.example.com" },
+        { domain: "authjs.example.com", name: "__Host-authjs.csrf-token", value: "csrf" },
+        { domain: "authjs.example.com", name: "__Secure-authjs.callback-url", value: "https://authjs.example.com" },
+        { domain: "xsrf-lower.example.com", name: "xsrf_token", value: "abc" },
+        { domain: "xsrf-upper.example.com", name: "XSRF_TOKEN", value: "def" },
+      ])
+    ).toEqual([]);
+
+    expect(
+      groupSignedInSites(
+        [
+          { domain: "rails.example.com", name: "_app_session", value: "1" },
+          { domain: "php.example.org", name: "PHPSESSID", value: "2" },
+          { domain: "next.example.net", name: "__Host-next-auth.csrf-token", value: "csrf" },
+          { domain: "next.example.net", name: "__Secure-next-auth.session-token", value: "sess" },
+        ],
+        [
+          { url: "https://rails.example.com/users/sign_in", title: "Sign in" },
+          { url: "https://php.example.org/login.php?next=%2F", title: "Login" },
+        ]
+      )
+    ).toEqual([
+      { site: "example.com", url: "https://rails.example.com", cookieCount: 1 },
+      { site: "example.net", url: "https://next.example.net", cookieCount: 1 },
+      { site: "example.org", url: "https://php.example.org", cookieCount: 1 },
+    ]);
   });
 
   test("signOutSite reloads matching open tabs and cookie/data changes push live refresh events over IPC", async () => {
