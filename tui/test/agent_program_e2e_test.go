@@ -130,6 +130,8 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 	// A program found by name is run as the real flagship, which speaks the
 	// canonical protocol and warms up; the stand-ins have to as well.
 	t.Setenv("MOCKAGENT_CANONICAL", "1")
+	// Automatic features follow installed RAM; a small runner would pass Light's flags to a mock with no --help.
+	t.Setenv(catalog.HarnessRAMEnv, "64")
 	tui := startLiveTUIWith(t, func(root.FlagshipModel) root.FlagshipModel {
 		// Set here, after the harness has built its binaries and isolated the
 		// home: only these two programs are findable, whatever is installed
