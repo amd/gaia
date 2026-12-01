@@ -30,6 +30,7 @@ export interface ApiSchemas {
   CancelStreamRequest: CancelStreamRequest;
   ChatModelRequest: ChatModelRequest;
   ChatRequest: ChatRequest;
+  CloudUsageTokens: CloudUsageTokens;
   CommandOutputResponse: CommandOutputResponse;
   CommitRequest: CommitRequest;
   Component: Component;
@@ -116,6 +117,7 @@ export interface ApiSchemas {
   PreflightReport: PreflightReport;
   PullRequestRequest: PullRequestRequest;
   QuickLink: QuickLink;
+  RateCard: RateCard;
   RemoveModelRequest: RemoveModelRequest;
   ResourceUsage: ResourceUsage;
   RestartRequest: RestartRequest;
@@ -170,6 +172,14 @@ export interface ApiSchemas {
   UnloadModelResponse: UnloadModelResponse;
   UpdateScheduleRequest: UpdateScheduleRequest;
   UpdateSessionRequest: UpdateSessionRequest;
+  UsageDay: UsageDay;
+  UsageModel: UsageModel;
+  UsageReport: UsageReport;
+  UsageSpeedDay: UsageSpeedDay;
+  UsageSpeedSeries: UsageSpeedSeries;
+  UsageTimeSplit: UsageTimeSplit;
+  UsageTokens: UsageTokens;
+  UsageTotals: UsageTotals;
   UserInputRequest: UserInputRequest;
   ValidationError: ValidationError;
   VisionModelRequest: VisionModelRequest;
@@ -508,6 +518,16 @@ export interface PickedRect {
   width: number;
   x: number;
   y: number;
+}
+export interface CloudUsageTokens {
+  answers: number;
+  tokens_cached: number;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_reuse_unknown: number;
+  uncounted: number;
+  unpriced: number;
+  usd: number;
 }
 export interface CommitRequest {
   /**
@@ -1379,6 +1399,12 @@ export interface PullRequestRequest {
   root: string;
   title: string;
 }
+export interface RateCard {
+  cached: number;
+  input: number;
+  model: string;
+  output: number;
+}
 export interface RemoveModelRequest {
   model_id: string;
 }
@@ -1855,6 +1881,67 @@ export interface UpdateSessionRequest {
   system_prompt?: string | null;
   title?: string | null;
   title_is_custom?: boolean | null;
+}
+export interface UsageDay {
+  cloud: UsageTokens;
+  date: string;
+  local: UsageTokens;
+}
+export interface UsageTokens {
+  answers: number;
+  tokens_cached: number;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_reuse_unknown: number;
+  uncounted: number;
+}
+export interface UsageModel {
+  answers: number;
+  first_token_seconds: number | null;
+  local: boolean;
+  model: string | null;
+  place: string | null;
+  time: UsageTimeSplit;
+  tokens_cached: number;
+  tokens_in: number;
+  tokens_out: number;
+  tokens_per_second: number | null;
+  tokens_reuse_unknown: number;
+  uncounted: number;
+  unpriced: number;
+  usd: number | null;
+}
+export interface UsageTimeSplit {
+  answers: number;
+  loading: number | null;
+  model: number | null;
+  other: number | null;
+  tools: number | null;
+}
+export interface UsageReport {
+  by_day: UsageDay[];
+  days: number;
+  models: UsageModel[];
+  price_source: string;
+  rate_cards: RateCard[];
+  since: string;
+  speed_by_day: UsageSpeedSeries[];
+  totals: UsageTotals;
+}
+export interface UsageSpeedSeries {
+  days: UsageSpeedDay[];
+  model: string;
+  prompt_band: "short" | "medium" | "long";
+}
+export interface UsageSpeedDay {
+  answers: number;
+  date: string;
+  slower: boolean;
+  tokens_per_second: number;
+}
+export interface UsageTotals {
+  cloud: CloudUsageTokens;
+  local: UsageTokens;
 }
 /**
  * Request body for answering a mid-run ``needs_input`` question.

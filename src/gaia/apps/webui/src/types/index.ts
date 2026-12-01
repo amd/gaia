@@ -1259,6 +1259,65 @@ export interface CloudPriceList {
     note: string | null;
 }
 
+/** Answers and their token counts; `uncounted` answers didn't report every count. */
+export interface UsageTokens {
+    answers: number;
+    tokens_in: number;
+    tokens_cached: number;
+    /** Read by answers whose server didn't say how much it reused. */
+    tokens_reuse_unknown: number;
+    tokens_out: number;
+    uncounted: number;
+}
+
+/** Average seconds per answer; null when no answer was timed. */
+export interface UsageTimeSplit {
+    answers: number;
+    loading: number | null;
+    model: number | null;
+    tools: number | null;
+    other: number | null;
+}
+
+export interface UsageModel extends UsageTokens {
+    model: string | null;
+    local: boolean;
+    place: string | null;
+    tokens_per_second: number | null;
+    first_token_seconds: number | null;
+    /** A cloud model's cost at list price; null for a model on this PC. */
+    usd: number | null;
+    unpriced: number;
+    time: UsageTimeSplit;
+}
+
+/** A local model's median writing speed per day, compared within one prompt size. */
+export interface UsageSpeedSeries {
+    model: string;
+    prompt_band: 'short' | 'medium' | 'long';
+    days: Array<{ date: string; tokens_per_second: number; answers: number; slower: boolean }>;
+}
+
+/** A cloud model's list price per million tokens. */
+export interface RateCard {
+    model: string;
+    input: number;
+    cached: number;
+    output: number;
+}
+
+/** GET /api/usage: the last `days` days of answers on this PC and in the cloud. */
+export interface UsageReport {
+    days: number;
+    since: string;
+    by_day: Array<{ date: string; local: UsageTokens; cloud: UsageTokens }>;
+    totals: { local: UsageTokens; cloud: UsageTokens & { usd: number; unpriced: number } };
+    models: UsageModel[];
+    speed_by_day: UsageSpeedSeries[];
+    rate_cards: RateCard[];
+    price_source: string;
+}
+
 /** GET /api/spending: this month's cloud chats at list price, and the limit. */
 export interface SpendingReport {
     month: string;

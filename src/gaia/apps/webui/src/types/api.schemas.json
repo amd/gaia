@@ -1083,6 +1083,54 @@
     "title": "ChatRequest",
     "type": "object"
   },
+  "CloudUsageTokens": {
+    "properties": {
+      "answers": {
+        "title": "Answers",
+        "type": "integer"
+      },
+      "tokens_cached": {
+        "title": "Tokens Cached",
+        "type": "integer"
+      },
+      "tokens_in": {
+        "title": "Tokens In",
+        "type": "integer"
+      },
+      "tokens_out": {
+        "title": "Tokens Out",
+        "type": "integer"
+      },
+      "tokens_reuse_unknown": {
+        "title": "Tokens Reuse Unknown",
+        "type": "integer"
+      },
+      "uncounted": {
+        "title": "Uncounted",
+        "type": "integer"
+      },
+      "unpriced": {
+        "title": "Unpriced",
+        "type": "integer"
+      },
+      "usd": {
+        "title": "Usd",
+        "type": "number"
+      }
+    },
+    "required": [
+      "answers",
+      "tokens_in",
+      "tokens_cached",
+      "tokens_reuse_unknown",
+      "tokens_out",
+      "uncounted",
+      "usd",
+      "unpriced"
+    ],
+    "title": "CloudUsageTokens",
+    "type": "object"
+  },
   "CommandOutputResponse": {
     "description": "Structured output from a shell command execution.",
     "properties": {
@@ -4709,6 +4757,34 @@
     "title": "QuickLink",
     "type": "object"
   },
+  "RateCard": {
+    "properties": {
+      "cached": {
+        "title": "Cached",
+        "type": "number"
+      },
+      "input": {
+        "title": "Input",
+        "type": "number"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "output": {
+        "title": "Output",
+        "type": "number"
+      }
+    },
+    "required": [
+      "model",
+      "input",
+      "cached",
+      "output"
+    ],
+    "title": "RateCard",
+    "type": "object"
+  },
   "RemoveModelRequest": {
     "properties": {
       "model_id": {
@@ -7312,6 +7388,372 @@
       }
     },
     "title": "UpdateSessionRequest",
+    "type": "object"
+  },
+  "UsageDay": {
+    "properties": {
+      "cloud": {
+        "$ref": "#/components/schemas/UsageTokens"
+      },
+      "date": {
+        "title": "Date",
+        "type": "string"
+      },
+      "local": {
+        "$ref": "#/components/schemas/UsageTokens"
+      }
+    },
+    "required": [
+      "date",
+      "local",
+      "cloud"
+    ],
+    "title": "UsageDay",
+    "type": "object"
+  },
+  "UsageModel": {
+    "properties": {
+      "answers": {
+        "title": "Answers",
+        "type": "integer"
+      },
+      "first_token_seconds": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "First Token Seconds"
+      },
+      "local": {
+        "title": "Local",
+        "type": "boolean"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
+      "place": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Place"
+      },
+      "time": {
+        "$ref": "#/components/schemas/UsageTimeSplit"
+      },
+      "tokens_cached": {
+        "title": "Tokens Cached",
+        "type": "integer"
+      },
+      "tokens_in": {
+        "title": "Tokens In",
+        "type": "integer"
+      },
+      "tokens_out": {
+        "title": "Tokens Out",
+        "type": "integer"
+      },
+      "tokens_per_second": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tokens Per Second"
+      },
+      "tokens_reuse_unknown": {
+        "title": "Tokens Reuse Unknown",
+        "type": "integer"
+      },
+      "uncounted": {
+        "title": "Uncounted",
+        "type": "integer"
+      },
+      "unpriced": {
+        "title": "Unpriced",
+        "type": "integer"
+      },
+      "usd": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Usd"
+      }
+    },
+    "required": [
+      "answers",
+      "tokens_in",
+      "tokens_cached",
+      "tokens_reuse_unknown",
+      "tokens_out",
+      "uncounted",
+      "model",
+      "local",
+      "place",
+      "tokens_per_second",
+      "first_token_seconds",
+      "usd",
+      "unpriced",
+      "time"
+    ],
+    "title": "UsageModel",
+    "type": "object"
+  },
+  "UsageReport": {
+    "properties": {
+      "by_day": {
+        "items": {
+          "$ref": "#/components/schemas/UsageDay"
+        },
+        "title": "By Day",
+        "type": "array"
+      },
+      "days": {
+        "title": "Days",
+        "type": "integer"
+      },
+      "models": {
+        "items": {
+          "$ref": "#/components/schemas/UsageModel"
+        },
+        "title": "Models",
+        "type": "array"
+      },
+      "price_source": {
+        "title": "Price Source",
+        "type": "string"
+      },
+      "rate_cards": {
+        "items": {
+          "$ref": "#/components/schemas/RateCard"
+        },
+        "title": "Rate Cards",
+        "type": "array"
+      },
+      "since": {
+        "title": "Since",
+        "type": "string"
+      },
+      "speed_by_day": {
+        "items": {
+          "$ref": "#/components/schemas/UsageSpeedSeries"
+        },
+        "title": "Speed By Day",
+        "type": "array"
+      },
+      "totals": {
+        "$ref": "#/components/schemas/UsageTotals"
+      }
+    },
+    "required": [
+      "days",
+      "since",
+      "by_day",
+      "totals",
+      "models",
+      "speed_by_day",
+      "rate_cards",
+      "price_source"
+    ],
+    "title": "UsageReport",
+    "type": "object"
+  },
+  "UsageSpeedDay": {
+    "properties": {
+      "answers": {
+        "title": "Answers",
+        "type": "integer"
+      },
+      "date": {
+        "title": "Date",
+        "type": "string"
+      },
+      "slower": {
+        "title": "Slower",
+        "type": "boolean"
+      },
+      "tokens_per_second": {
+        "title": "Tokens Per Second",
+        "type": "number"
+      }
+    },
+    "required": [
+      "date",
+      "tokens_per_second",
+      "answers",
+      "slower"
+    ],
+    "title": "UsageSpeedDay",
+    "type": "object"
+  },
+  "UsageSpeedSeries": {
+    "properties": {
+      "days": {
+        "items": {
+          "$ref": "#/components/schemas/UsageSpeedDay"
+        },
+        "title": "Days",
+        "type": "array"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "prompt_band": {
+        "enum": [
+          "short",
+          "medium",
+          "long"
+        ],
+        "title": "Prompt Band",
+        "type": "string"
+      }
+    },
+    "required": [
+      "model",
+      "prompt_band",
+      "days"
+    ],
+    "title": "UsageSpeedSeries",
+    "type": "object"
+  },
+  "UsageTimeSplit": {
+    "properties": {
+      "answers": {
+        "title": "Answers",
+        "type": "integer"
+      },
+      "loading": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Loading"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
+      "other": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Other"
+      },
+      "tools": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tools"
+      }
+    },
+    "required": [
+      "answers",
+      "loading",
+      "model",
+      "tools",
+      "other"
+    ],
+    "title": "UsageTimeSplit",
+    "type": "object"
+  },
+  "UsageTokens": {
+    "properties": {
+      "answers": {
+        "title": "Answers",
+        "type": "integer"
+      },
+      "tokens_cached": {
+        "title": "Tokens Cached",
+        "type": "integer"
+      },
+      "tokens_in": {
+        "title": "Tokens In",
+        "type": "integer"
+      },
+      "tokens_out": {
+        "title": "Tokens Out",
+        "type": "integer"
+      },
+      "tokens_reuse_unknown": {
+        "title": "Tokens Reuse Unknown",
+        "type": "integer"
+      },
+      "uncounted": {
+        "title": "Uncounted",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "answers",
+      "tokens_in",
+      "tokens_cached",
+      "tokens_reuse_unknown",
+      "tokens_out",
+      "uncounted"
+    ],
+    "title": "UsageTokens",
+    "type": "object"
+  },
+  "UsageTotals": {
+    "properties": {
+      "cloud": {
+        "$ref": "#/components/schemas/CloudUsageTokens"
+      },
+      "local": {
+        "$ref": "#/components/schemas/UsageTokens"
+      }
+    },
+    "required": [
+      "local",
+      "cloud"
+    ],
+    "title": "UsageTotals",
     "type": "object"
   },
   "UserInputRequest": {
