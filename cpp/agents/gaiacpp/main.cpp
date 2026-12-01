@@ -882,7 +882,7 @@ int runPrint(const Cli& cli) {
     // streamed reply can be stopped at the reasoning budget. stdout is the answer's alone: what
     // streams goes to stderr with the rest of the run's progress.
     cfg.streaming = true;
-    cfg.headless = true;  // nobody to send it again: cut-offs asked again three times, dropped streams retried
+    cfg.headless = true;  // nobody to send it again: cut-offs asked again up to ten times, dropped streams retried
     gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());

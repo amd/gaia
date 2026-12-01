@@ -491,6 +491,9 @@ private:
         bool reasoned = false;
         /// The reply was stopped part-way because its reasoning passed cfg.reasoningBudget.
         bool reasoningCapped = false;
+        /// When stopped at the budget: the last part of the reasoning (at most about 16 KB, from a line
+        /// start), so the next ask can act on the plan or draft instead of working it out again.
+        std::string stoppedReasoning;
         /// Set when the server reported a reply cut off at the limit as an error instead of a
         /// "length" finish: what it said, so the user sees the server's own words.
         std::string cutOffReport;

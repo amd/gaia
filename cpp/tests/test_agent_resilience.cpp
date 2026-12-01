@@ -2158,7 +2158,7 @@ TEST(AgentReasoningBudget, ElevenStopsInARowEndTheTurnNamingTheBudget) {
     EXPECT_EQ(mock.requestCount(), 11) << "asked again ten times, then stopped";
 }
 
-// Thinks that keep running away get a tighter budget each time, to a floor of 8192 tokens.
+// From the second runaway think in a row the budget drops to a quarter, at least 4096 tokens.
 TEST(AgentReasoningBudget, RepeatedStopsTightenTheBudgetToAFloor) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
@@ -2174,12 +2174,119 @@ TEST(AgentReasoningBudget, RepeatedStopsTightenTheBudgetToAFloor) {
     EXPECT_EQ(r["result"], "Acted.") << r.dump();
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 5u);
-    // Each nudge names the budget its stopped reply ran under: 40000, 40000, then half, then a quarter.
+    // Each nudge names the budget its stopped reply ran under: 40000, 40000, then a quarter.
     EXPECT_NE(lastUserText(bodies[1]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[1]);
     EXPECT_NE(lastUserText(bodies[2]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[2]);
-    EXPECT_NE(lastUserText(bodies[3]).find("ran past 20000 tokens"), std::string::npos) << lastUserText(bodies[3]);
+    EXPECT_NE(lastUserText(bodies[3]).find("ran past 10000 tokens"), std::string::npos) << lastUserText(bodies[3]);
     EXPECT_NE(lastUserText(bodies[4]).find("ran past 10000 tokens"), std::string::npos) << lastUserText(bodies[4]);
-    EXPECT_NE(lastUserText(bodies[4]).find("exactly one small tool call"), std::string::npos);
+    EXPECT_NE(lastUserText(bodies[4]).find("write the file you have been drafting"), std::string::npos);
+    // A small budget is never cut further than 4096.
+    bench::MockLlmServer small;
+    small.enableSseStreaming(true);
+    for (int i = 0; i < 3; ++i) small.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    small.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig smallCfg = cfgFor(small);
+    smallCfg.streaming = true;
+    smallCfg.headless = true;
+    smallCfg.reasoningBudget = 8192;
+    ResilienceAgent smallAgent(smallCfg);
+    smallAgent.initForTest();
+    smallAgent.processQuery("go");
+    EXPECT_NE(lastUserText(small.receivedBodies()[3]).find("ran past 4096 tokens"), std::string::npos)
+        << lastUserText(small.receivedBodies()[3]);
+}
+
+namespace {
+// The notes in a request that hand on a stopped think.
+std::vector<std::string> handedOnNotes(const std::string& body) {
+    std::vector<std::string> out;
+    const json parsed = json::parse(body);  // kept: a loop over a temporary's member would dangle
+    for (const auto& m : parsed["messages"]) {
+        if (m.value("role", "") == "assistant" && m["content"].is_string() &&
+            m["content"].get<std::string>().rfind("[My reasoning so far", 0) == 0) {
+            out.push_back(m["content"]);
+        }
+    }
+    return out;
+}
+
+// A think of 500-byte lines with `draft` after about `at` bytes, going on to about `bytes`.
+std::string thinkWithDraftAt(size_t at, const std::string& draft, size_t bytes) {
+    std::string out;
+    const std::string piece = std::string(499, 'r') + "\n";
+    bool drafted = false;
+    for (size_t sent = 0; sent < bytes; sent += piece.size()) {
+        if (!drafted && sent >= at) {
+            out += "data: " + delta({{"reasoning_content", draft}}).dump() + "\n\n";
+            drafted = true;
+        }
+        out += "data: " + delta({{"reasoning_content", piece}}).dump() + "\n\n";
+    }
+    return out + "data: [DONE]\n\n";
+}
+}  // namespace
+
+// The stopped think's last part goes back to the model, so the next ask can write the draft it held
+// instead of working it out again (Terminal-Bench adaptive-rejection-sampler: eight thinks drafted
+// the same R file and threw it away). Only the latest is kept.
+TEST(AgentReasoningBudget, AStoppedThinkIsHandedOnAndOnlyTheLatestIsKept) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    // The budget (4096 tokens, about 16 KB) stops each think soon after its draft.
+    mock.pushSseStream(thinkWithDraftAt(14000, "ars <- function(f) { FIRST_DRAFT }\n", 60 * 1024));
+    mock.pushSseStream(thinkWithDraftAt(14000, "ars <- function(f) { SECOND_DRAFT }\n", 60 * 1024));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 4096;  // about 16 KB
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_TRUE(handedOnNotes(bodies[0]).empty());
+    const auto first = handedOnNotes(bodies[1]);
+    ASSERT_EQ(first.size(), 1u);
+    EXPECT_NE(first[0].find("FIRST_DRAFT"), std::string::npos) << "the latest part of the think, with the draft";
+    EXPECT_LE(first[0].size(), 16100u) << "its last part only";
+    EXPECT_NE(lastUserText(bodies[1]).find("its last part is above"), std::string::npos) << lastUserText(bodies[1]);
+    EXPECT_NE(lastUserText(bodies[1]).find("write it now"), std::string::npos);
+    const auto second = handedOnNotes(bodies[2]);
+    ASSERT_EQ(second.size(), 1u) << "the earlier note and its ask are replaced, not piled up";
+    EXPECT_NE(second[0].find("SECOND_DRAFT"), std::string::npos);
+    EXPECT_EQ(second[0].find("FIRST_DRAFT"), std::string::npos);
+    // The note starts at a line, never part-way through one.
+    const std::string body = second[0].substr(second[0].find('\n') + 1);
+    EXPECT_TRUE(body.rfind("ars <- ", 0) == 0 || body.front() == 'r') << body.substr(0, 40);
+    EXPECT_TRUE(body.front() != 'r' || body.find('\n') == 499u) << "a whole line of the filler";
+}
+
+// A think stopped inside a multi-byte character hands on valid UTF-8.
+TEST(AgentReasoningBudget, AHandedOnThinkNeverStartsInsideACharacter) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    std::string stream;
+    const std::string piece(500, 'x');  // no line breaks to cut at
+    std::string greek;
+    for (int i = 0; i < 300; ++i) greek += "\xce\xb1";  // 600 bytes of a two-byte letter
+    for (int i = 0; i < 100; ++i) {
+        stream += "data: " + delta({{"reasoning_content", (i % 2 ? piece : greek) + (i % 3 ? "" : "x")}}).dump() + "\n\n";
+    }
+    mock.pushSseStream(stream + "data: [DONE]\n\n");
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 4096;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("go");
+    const auto notes = handedOnNotes(mock.receivedBodies().at(1));
+    ASSERT_EQ(notes.size(), 1u);
+    const std::string body = notes[0].substr(notes[0].find('\n') + 1);
+    ASSERT_FALSE(body.empty());
+    EXPECT_NE(static_cast<unsigned char>(body[0]) & 0xC0, 0x80) << "not a continuation byte";
 }
 
 TEST(AgentReasoningBudget, AStopLeavesNothingBehindForTheNextRequest) {
