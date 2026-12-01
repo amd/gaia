@@ -292,6 +292,8 @@ void AgentConfig::validate() const {
     // anything. Set nativeToolCalls = "never" to turn native tool calling off.
     if (reasoningBudget < 0)
         throw std::invalid_argument("reasoningBudget must be >= 0 (0 = no budget)");
+    if (timeLimitSec < 0)
+        throw std::invalid_argument("timeLimitSec must be >= 0 (0 = no limit)");
     if (llmRetries < 0)
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
@@ -364,6 +366,8 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.temperature           = j.value("temperature",           c.temperature);
     c.cardSampling          = j.value("cardSampling",          c.cardSampling);
     c.reasoningBudget       = j.value("reasoningBudget",       c.reasoningBudget);
+    c.timeLimitSec          = j.value("timeLimitSec",          c.timeLimitSec);
+    c.finalCheck            = j.value("finalCheck",            c.finalCheck);
     c.headless              = j.value("headless",              c.headless);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
     c.skillSet              = j.value("skillSet",              c.skillSet);
@@ -422,6 +426,8 @@ json AgentConfig::toJson() const {
         {"temperature",           temperature},
         {"cardSampling",          cardSampling},
         {"reasoningBudget",       reasoningBudget},
+        {"timeLimitSec",          timeLimitSec},
+        {"finalCheck",            finalCheck},
         {"headless",              headless},
         {"responseMode",          responseModeToString(responseMode)},
         {"nativeToolCalls",       nativeToolCallsToString(nativeToolCalls)},

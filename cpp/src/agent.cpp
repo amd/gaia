@@ -1620,7 +1620,27 @@ std::string clippedArgs(const json& args) {
 }
 } // namespace
 
-json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
+namespace {
+// A tool's own deadline cut to the time left, 15 s short of it so the model can still answer:
+// timeout_ms (bash_execute) and timeout in seconds (wait_for_condition). Others are untouched.
+json withinTimeLimit(const json& args, std::optional<std::chrono::steady_clock::time_point> deadline) {
+    if (!deadline || !args.is_object()) return args;
+    const double left =
+        std::chrono::duration<double>(*deadline - std::chrono::steady_clock::now()).count() - 15.0;
+    const double leftSec = (std::max)(1.0, left);
+    json out = args;
+    if (out.contains("timeout_ms") && out["timeout_ms"].is_number() && out["timeout_ms"].get<double>() > leftSec * 1000) {
+        out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
+    }
+    if (out.contains("timeout") && out["timeout"].is_number() && out["timeout"].get<double>() > leftSec) {
+        out["timeout"] = static_cast<long long>(leftSec);
+    }
+    return out;
+}
+}  // namespace
+
+json Agent::executeTool(const std::string& toolName, const json& rawToolArgs) {
+    const json toolArgs = withinTimeLimit(rawToolArgs, turnDeadline_);
     const auto started = std::chrono::steady_clock::now();
     const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     toolApprovalWait_ = 0.0;
@@ -2487,6 +2507,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     int cutOffsInARow = 0;  // replies that thought to a limit with no answer, since the last tool that worked
+    int toolsWorked = 0;    // tools that worked this turn: a turn that did no work has nothing to check
     // A stopped think handed on to the next ask (unattended only): where it sits and what it says.
     // Once acted on, replaced by a stopped think after it, or the turn closes, it is retired to a
     // line, so its 2-16 KB don't ride along with every later step. Found by index and exact text,
@@ -2504,6 +2525,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         noteText.clear();
     };
     auto toolSucceeded = [&](const std::string& name, const json& args) {
+        ++toolsWorked;
         emptyNudged = false;
         cutOffsInARow = 0;
         retireNote();
@@ -2548,7 +2570,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // One chance for the agent to send a final answer back (reviewFinalAnswer), and one
     // more push when the answer after it still claims work that isn't there.
     int announcePushes = 0;
-    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+    auto reviewCore = [&](const std::string& answer) -> std::optional<Message> {
         if (stepsTaken >= stepsLimit) return std::nullopt;
         // A small model narrates "next I will read X" between tool calls; that is not an answer.
         if (announcePushes < 3) {
@@ -2587,6 +2609,33 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         m.content = "[Check before answering] " + *note;
         return m;
     };
+    // Unattended, the first answer of a turn that did work goes back once to be checked against
+    // the task: in DeepSWE all five failures ended "success" with tests still failing, and in
+    // Terminal-Bench dna-insert the primers broke limits the task stated.
+    bool checkAsked = false;
+    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+        if (std::optional<Message> m = reviewCore(answer)) return m;
+        if (!cfg.headless || !cfg.finalCheck || checkAsked || toolsWorked == 0 || stepsTaken >= stepsLimit) {
+            return std::nullopt;
+        }
+        if (turnDeadline_ && std::chrono::steady_clock::now() >
+                                 *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
+            return std::nullopt;  // too little time left to check: the answer stands
+        }
+        checkAsked = true;
+        if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "check before finishing"}});
+        console_->printAnswerRetracted("Answer sent back once to be checked against the task");
+        Message m;
+        m.role = MessageRole::USER;
+        m.content =
+            "[Check before finishing] Nobody can check this run's work after you, so check it once now. "
+            "1) Re-read the task and list every requirement, limit and expected output it states: names, "
+            "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
+            "program, any checker or test the task names, and the project's existing tests (not only tests "
+            "you wrote), and compare every stated limit against the actual output. 3) Fix whatever fails or "
+            "is missing. Then give your final answer; if everything already checks out, say so briefly.";
+        return m;
+    };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
     auto withUnresolved = [&](std::string answer) {
         std::string notes;
@@ -2605,6 +2654,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // Streamed text is already on screen; otherwise the note prints with the answer.
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
         return answer + "\n\n" + notes;
+    };
+
+    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
+    // stops for a closing answer shortly before it.
+    const auto turnStarted = std::chrono::steady_clock::now();
+    turnDeadline_.reset();
+    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
+    struct ClearDeadline {
+        std::optional<std::chrono::steady_clock::time_point>& d;
+        ~ClearDeadline() { d.reset(); }
+    } clearDeadline{turnDeadline_};
+    int timeLevelSent = 0;  // 1: half the time gone, 2: 80% gone
+    const auto minutes = [](double sec) {
+        const long m = static_cast<long>(sec / 60.0 + 0.5);
+        return m < 1 ? std::string("under a minute") : "about " + std::to_string(m) + " minute" + (m == 1 ? "" : "s");
     };
 
     while (stepsTaken < stepsLimit && finalAnswer.empty()) {
@@ -2668,6 +2732,35 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 budgetNotices.push_back(notice.content);
                 messages.push_back(notice);
                 break;
+            }
+        }
+
+        if (turnDeadline_) {
+            const double limit = cfg.timeLimitSec;
+            const double used = std::chrono::duration<double>(std::chrono::steady_clock::now() - turnStarted).count();
+            const double left = limit - used;
+            // Room for the closing answer: 8% of the limit, at least 30 s.
+            if (left <= (std::max)(30.0, 0.08 * limit)) {
+                stopReason = "time";
+                break;
+            }
+            const char* level = nullptr;
+            if (timeLevelSent < 2 && used >= 0.8 * limit) {
+                timeLevelSent = 2;
+                level = "Stop improving. Make sure what the task asks for is in place and valid now (files "
+                        "written where it says, the program runs, the stated checks pass), then finish.";
+            } else if (timeLevelSent < 1 && used >= 0.5 * limit) {
+                timeLevelSent = 1;
+                level = "If no complete, valid answer is in place yet, make one now from what you have, "
+                        "then improve it while time remains.";
+            }
+            if (level) {
+                Message notice;
+                notice.role = MessageRole::USER;
+                notice.content = "[Time] " + minutes(left) + " left (this task's limit is " +
+                                 std::to_string(cfg.timeLimitSec) + " s). " + level;
+                budgetNotices.push_back(notice.content);
+                messages.push_back(notice);
             }
         }
 
@@ -3226,6 +3319,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (finalAnswer.empty() && !cancelRequested()) {
         if (stopReason.empty()) stopReason = "cap";
         const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
+                          : stopReason == "time"  ? "[Time limit nearly reached]"
                           : stopReason == "empty" ? "[Stopped: empty replies]"
                           : stopReason == "error" ? "[Stopped: your last reply could not be used]"
                                                   : "[Step limit reached]";
@@ -3282,6 +3376,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               ? "Task stopped due to repeated tool call loop."
                           : stopReason == "error"
                               ? llmFailure()
+                          : stopReason == "time"
+                              ? "Task stopped: its time limit of " + std::to_string(cfg.timeLimitSec) +
+                                    " s was nearly reached."
                           : stopReason == "empty"
                               ? (endedBy == "budget"
                                      ? "Task stopped: the model's reasoning ran past its budget of " +

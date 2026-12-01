@@ -143,6 +143,10 @@ public:
 
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
+    /// Linux under WSL, with Windows drives under /mnt: a Microsoft kernel alone is not enough, since
+    /// a Docker Desktop container runs on one too, with no Windows drives in reach.
+    static bool looksLikeWsl(const std::string& procVersion, bool inContainer, bool wslDistroNamed,
+                             bool windowsDriveMounted);
 
     /// What a chat user can do about a reply cut off at the limit: the app and the terminal UI
     /// set the limit themselves, so "--max-tokens" names nothing they can reach.

@@ -601,6 +601,8 @@ private:
     std::string turnRequest_;
     std::map<std::string, bool> serverToolCalling_;  // base URL + model id -> label seen
     int turnStep_ = 0;
+    /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
+    std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;

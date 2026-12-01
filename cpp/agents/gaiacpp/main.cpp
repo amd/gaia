@@ -117,6 +117,8 @@ struct Cli {
     int ctxSize = 0;
     int maxTokens = 0;
     int reasoningBudget = -1;  // -1 = not given
+    int timeLimit = -1;        // -1 = not given
+    bool noFinalCheck = false;
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
     bool skipPermissions = false;
@@ -171,6 +173,13 @@ void printUsage() {
         "                            before any tool call or answer, and ask the model to\n"
         "                            act (0 = no budget; default 16384 with -p, none\n"
         "                            otherwise; env GAIA_REASONING_BUDGET)\n"
+        "  --time-limit SECONDS      The whole task's time limit: the model is told, hears\n"
+        "                            at half and 80% of it, tools are cut to it, and the run\n"
+        "                            stops for a closing answer just before (0 = none, the\n"
+        "                            default; env GAIA_TIME_LIMIT)\n"
+        "  --no-final-check          With -p, take the first answer as given: don't send it\n"
+        "                            back once to be checked against the task (env\n"
+        "                            GAIA_FINAL_CHECK=0)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
@@ -355,6 +364,12 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--ctx-size") cli.ctxSize = toPositiveInt(a, need(i, a));
         else if (a == "--max-tokens") cli.maxTokens = toPositiveInt(a, need(i, a));
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
+        else if (a == "--no-final-check") cli.noFinalCheck = true;
+        else if (a == "--time-limit") {
+            const std::string v = need(i, a);
+            cli.timeLimit = toInt(a, v);
+            if (cli.timeLimit < 0) usageError(a + " needs a whole number of seconds, 0 for none, got '" + v + "'");
+        }
         else if (a == "--reasoning-budget") {
             const std::string v = need(i, a);
             cli.reasoningBudget = toInt(a, v);
@@ -459,6 +474,12 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
           j["reasoningBudget"] <= (std::numeric_limits<int>::max)())) {
         fail("reasoningBudget", "a whole number, 0 for no budget");
     }
+    if (j.contains("finalCheck") && !j["finalCheck"].is_boolean()) fail("finalCheck", "true or false");
+    if (j.contains("timeLimitSec") &&
+        !(j["timeLimitSec"].is_number_integer() && j["timeLimitSec"] >= 0 &&
+          j["timeLimitSec"] <= (std::numeric_limits<int>::max)())) {
+        fail("timeLimitSec", "a whole number of seconds, 0 for none");
+    }
     if (j.contains("maxHelpers") &&
         !(j["maxHelpers"].is_number_integer() && j["maxHelpers"] >= 0 && j["maxHelpers"] <= 64)) {
         fail("maxHelpers", "a whole number from 0 to 64");
@@ -553,6 +574,15 @@ Settings buildSettings(const Cli& cli) {
         if (!v.empty()) merged[field] = toPositiveInt(var, v);
     }
 
+    if (const std::string v = gaia::getEnvVar("GAIA_FINAL_CHECK"); !v.empty()) {
+        if (v != "0" && v != "1") usageError("GAIA_FINAL_CHECK needs 0 or 1, got '" + v + "'");
+        merged["finalCheck"] = v == "1";
+    }
+    if (const std::string v = gaia::getEnvVar("GAIA_TIME_LIMIT"); !v.empty()) {
+        const int n = toInt("GAIA_TIME_LIMIT", v);
+        if (n < 0) usageError("GAIA_TIME_LIMIT needs a whole number of seconds, 0 for none, got '" + v + "'");
+        merged["timeLimitSec"] = n;
+    }
     if (const std::string v = gaia::getEnvVar("GAIA_REASONING_BUDGET"); !v.empty()) {
         const int n = toInt("GAIA_REASONING_BUDGET", v);
         if (n < 0) usageError("GAIA_REASONING_BUDGET needs a whole number, 0 for no budget, got '" + v + "'");
@@ -577,6 +607,8 @@ Settings buildSettings(const Cli& cli) {
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;
     if (cli.maxTokens > 0) merged["maxTokens"] = cli.maxTokens;
     if (cli.reasoningBudget >= 0) merged["reasoningBudget"] = cli.reasoningBudget;
+    if (cli.timeLimit >= 0) merged["timeLimitSec"] = cli.timeLimit;
+    if (cli.noFinalCheck) merged["finalCheck"] = false;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
     if (cli.temperature) merged["temperature"] = *cli.temperature;
     if (cli.temperature) userTemperature = true;

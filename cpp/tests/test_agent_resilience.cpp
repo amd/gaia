@@ -2354,6 +2354,7 @@ TEST(AgentReasoningBudget, ANoteIsRetiredOnceAToolWorksAndNeverSaved) {
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.headless = true;
+    cfg.finalCheck = false;  // counts requests exactly
     cfg.reasoningBudget = 4096;
     ResilienceAgent agent(cfg);
     agent.initForTest();
@@ -2418,6 +2419,7 @@ TEST(AgentResilience, CutOffsSpreadOutBetweenWorkingToolsNeverEndTheTask) {
     AgentConfig cfg = cfgFor(mock);
     cfg.maxSteps = 50;
     cfg.headless = true;
+    cfg.finalCheck = false;  // counts requests exactly
     ResilienceAgent agent(cfg);
     agent.initForTest();
     json r = agent.processQuery("go");
@@ -2483,4 +2485,134 @@ TEST(AgentReasoningBudget, AStoppedReplysTokensCountTowardUsage) {
     agent.initForTest();
     json r = agent.processQuery("go");
     EXPECT_GE(r["usage"].value("completion_tokens", 0), 1000) << r.dump();
+}
+
+// ---- Unattended: check before finishing, and the task's time limit -----------------------------
+namespace {
+std::string answerReply(const std::string& text) {
+    return json{{"choices", json::array({{{"finish_reason", "stop"},
+                                          {"message", {{"role", "assistant"}, {"content", text}}}}})}}
+        .dump();
+}
+
+// Records the arguments its "wait" tool was called with.
+class TimedAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    json waitArgs;
+
+protected:
+    void registerTools() override {
+        ResilienceAgent::registerTools();
+        toolRegistry().registerTool(
+            "wait", "Wait",
+            [this](const json& args) -> json {
+                waitArgs = args;
+                return json{{"status", "ok"}};
+            },
+            {{"timeout_ms", ToolParamType::INTEGER, false, "Deadline"},
+             {"timeout", ToolParamType::INTEGER, false, "Deadline in seconds"}});
+    }
+};
+}  // namespace
+
+// From DeepSWE: all five failures ended "success" with tests still failing. Unattended, the first
+// answer of a turn that did work goes back once, to be checked against the task.
+TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
+    for (const bool headless : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done."));
+        mock.pushResponse(answerReply("Checked: all tests pass."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = headless;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        const auto bodies = mock.receivedBodies();
+        if (headless) {
+            EXPECT_EQ(r["result"], "Checked: all tests pass.") << r.dump();
+            ASSERT_EQ(bodies.size(), 3u);
+            const std::string ask = lastUserText(bodies[2]);
+            EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("existing tests"), std::string::npos) << ask;
+        } else {
+            EXPECT_EQ(r["result"], "Done.") << "someone watching checks it themselves";
+            EXPECT_EQ(bodies.size(), 2u);
+        }
+    }
+}
+
+TEST(AgentHeadlessChecks, AnAnswerWithNoWorkBeforeItIsNotSentBack) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(answerReply("4"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("2+2?")["result"], "4");
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentHeadlessChecks, TheCheckIsAskedOnceOnly) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(call("c2", "add", R"({"a":2})"));
+    mock.pushResponse(answerReply("Fixed and checked."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Fixed and checked.");
+    EXPECT_EQ(mock.requestCount(), 4);
+}
+
+// With too little time left, the run stops for a closing answer instead of starting another step.
+TEST(AgentHeadlessChecks, ATimeLimitNearlyUpStopsForAClosingAnswer) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(answerReply("Here is what I have."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.timeLimitSec = 20;  // under the 30 s kept for the closing answer: stops at once
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("tune it");
+    EXPECT_EQ(r["result"], "Here is what I have.") << r.dump();
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    ASSERT_EQ(mock.requestCount(), 1);
+    EXPECT_NE(lastUserText(mock.receivedBodies()[0]).find("[Time limit nearly reached]"), std::string::npos);
+    const json closing = json::parse(mock.receivedBodies()[0]);
+    EXPECT_TRUE(closing.count("tools") == 0 || closing.value("tool_choice", "") == "none") << "no tools to call";
+}
+
+// A tool's own deadline is cut to the time left; with no limit it is untouched.
+TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
+    for (const int limit : {100, 0}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "wait", R"({"timeout_ms":600000,"timeout":600})"));
+        mock.pushResponse(answerReply("Waited."));
+        mock.pushResponse(answerReply("Checked."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.timeLimitSec = limit;
+        TimedAgent agent(cfg);
+        agent.initForTest();
+        agent.processQuery("wait for it");
+        ASSERT_TRUE(agent.waitArgs.is_object()) << limit;
+        if (limit) {
+            EXPECT_LE(agent.waitArgs["timeout_ms"].get<long long>(), 85000) << "100 s, less 15 s, less time used";
+            EXPECT_GE(agent.waitArgs["timeout_ms"].get<long long>(), 80000);
+            EXPECT_LE(agent.waitArgs["timeout"].get<long long>(), 85);
+        } else {
+            EXPECT_EQ(agent.waitArgs["timeout_ms"], 600000);
+            EXPECT_EQ(agent.waitArgs["timeout"], 600);
+        }
+    }
+}
+
+TEST(AgentHeadlessChecks, ATimeLimitRoundTripsAndIsNeverNegative) {
+    AgentConfig c;
+    c.timeLimitSec = 900;
+    EXPECT_EQ(AgentConfig::fromJson(c.toJson()).timeLimitSec, 900);
+    EXPECT_THROW(AgentConfig::fromJson(json{{"timeLimitSec", -1}}), std::invalid_argument);
 }
