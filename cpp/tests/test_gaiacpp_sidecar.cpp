@@ -3344,6 +3344,48 @@ TEST_F(GaiacppSidecar, DetachingADocumentDropsItsPassagesFromEarlierTurns) {
     EXPECT_NE(request.find("No longer attached to this chat: plan.txt"), std::string::npos) << request;
 }
 
+TEST_F(GaiacppSidecar, DetachingADocumentDropsItsDirectReadsFromEarlierTurns) {
+    const fs::path plan = root_ / "outside" / "plan.txt";
+    const fs::path policy = root_ / "outside" / "policy.txt";
+    std::ofstream(plan) << "Hiring plan code HP-2291: we will hire 7 engineers in Q3.\n";
+    std::ofstream(policy) << "Refund contact code RF-5521.\n";
+
+    mock().pushResponse(toolReply("file_read", {{"path", plan.string()}}));
+    mock().pushResponse(answerReply("7 engineers."));
+    mock().pushResponse(answerReply("plan.txt isn't attached anymore."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json firstTurn;
+    {
+        Turn t(port_, queryBody("run-read-1", "how many hires in Q3?",
+                                {{"session_id", "chat-reads"},
+                                 {"turns", json::array()},
+                                 {"allowed_paths", json::array({work_.string(), plan.string(), policy.string()})},
+                                 {"documents", json::array({plan.string(), policy.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        firstTurn = events.back()["model_messages"];
+        ASSERT_NE(firstTurn.dump().find("HP-2291"), std::string::npos) << "the read must reach plan.txt";
+    }
+
+    const size_t sent = mock().receivedBodies().size();
+    {
+        Turn t(port_, queryBody("run-read-2", "how many hires in Q3?",
+                                {{"session_id", "chat-reads"},
+                                 {"turns", json::array({firstTurn})},
+                                 {"allowed_paths", json::array({work_.string(), policy.string()})},
+                                 {"documents", json::array({policy.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto bodies = mock().receivedBodies();
+    ASSERT_GT(bodies.size(), sent);
+    const std::string request = bodies[sent];
+    EXPECT_EQ(request.find("HP-2291"), std::string::npos) << "removed plan.txt must not reach the model";
+    EXPECT_NE(request.find("No longer attached to this chat: plan.txt"), std::string::npos) << request;
+}
+
 TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
     const fs::path doc = root_ / "outside" / "only.txt";
     std::ofstream(doc) << "Attached only 5512";
