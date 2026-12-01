@@ -17,6 +17,11 @@ from pathlib import Path
 import pytest
 import yaml
 
+RELEASE_GATED_NPM = (
+    "${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')"
+    " && 'npm' || '' }}"
+)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NPM_CI = re.compile(r"(?:^|\s)(?:npx\s+-y\s+)?npm(?:@[^\s]+)?\s+ci(?:\s|$)")
 
@@ -111,7 +116,8 @@ def test_install_uses_the_dependabot_npm_version(
     if cache_path is None:
         assert "cache" not in setup["with"]
     else:
-        assert setup["with"]["cache"] == "npm"
+        # Release builds switch the cache off (test_release_builds_no_cache.py).
+        assert setup["with"]["cache"] in ("npm", RELEASE_GATED_NPM)
         assert setup["with"]["cache-dependency-path"] == cache_path
 
     installs = [lines for step in job["steps"] if (lines := _npm_ci_lines(step))]

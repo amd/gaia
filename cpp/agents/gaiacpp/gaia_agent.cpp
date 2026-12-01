@@ -4,6 +4,7 @@
 #include "gaia_agent.h"
 
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -48,6 +49,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                                      "\nNothing was changed. Move that file aside to start a new memory, or run "
                                      "with --no-memory to work without one.");
         }
+    }
+    if (options_.automations) {
+        automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
     }
     if (options_.documents) {
         EmbedFunction embed;
@@ -155,6 +159,7 @@ void GaiaAgent::registerTools() {
     }
     if (memory_) memory_->registerTools(toolRegistry());
     registerLoopControlTools();
+    if (automations_) automations_->registerTools(toolRegistry());
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
@@ -469,6 +474,14 @@ std::vector<std::string> GaiaAgent::foldersInUse() const {
 }
 
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
+    if (ask) {
+        ask = [this, ask = std::move(ask)](const std::string& path) {
+            const auto asked = std::chrono::steady_clock::now();
+            const bool granted = ask(path);
+            addApprovalWait(std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+            return granted;
+        };
+    }
     askPathAccess_ = std::move(ask);
     if (workspace_ && askPathAccess_) {
         workspace_->setRemedy("That location can't be opened from this chat: if the user needs it, tell them so.");
@@ -514,7 +527,17 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
                 : std::string()) +
+           (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
+                ? std::string(
+                      "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
+                      "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
+                      "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
+                      "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
+                      "at, and say. If create_automation notes that Discord is not connected yet, mention that "
+                      "automations deliver through Discord under Settings > Messaging.")
+                : std::string()) +
            systemContext() +
+           turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
 }
@@ -731,6 +754,124 @@ std::string GaiaAgent::textSizeOf(const fs::path& dir) {
     return "about " + digits + " tokens of text in " + std::to_string(files) + " files";
 }
 
+std::optional<std::pair<std::string, std::string>> GaiaAgent::splitResearchCommand(const std::string& text) {
+    auto trim = [](std::string s) {
+        const size_t first = s.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::string();
+        const size_t last = s.find_last_not_of(" \t\r\n");
+        return s.substr(first, last - first + 1);
+    };
+    size_t pos = 0;
+    size_t notesEnd = 0;
+    while (pos < text.size()) {
+        size_t p = pos;
+        while (p < text.size() && (text[p] == ' ' || text[p] == '\t' || text[p] == '\r' || text[p] == '\n')) ++p;
+        if (p >= text.size() || text[p] != '[') break;
+        const size_t nl = text.find('\n', p);
+        if (nl == std::string::npos) break;
+        size_t r = nl;
+        while (r > p && (text[r - 1] == ' ' || text[r - 1] == '\t' || text[r - 1] == '\r')) --r;
+        if (r == p || text[r - 1] != ']') break;
+        pos = nl + 1;
+        notesEnd = pos;
+    }
+    const std::string notes = trim(text.substr(0, notesEnd));
+    size_t restStart = notesEnd;
+    while (restStart < text.size() && std::isspace(static_cast<unsigned char>(text[restStart]))) ++restStart;
+    const std::string rest = text.substr(restStart);
+    std::string lowerRest = rest;
+    std::transform(lowerRest.begin(), lowerRest.end(), lowerRest.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const char* cmd : {"/research-report", "/research"}) {
+        const size_t len = std::strlen(cmd);
+        if (lowerRest.rfind(cmd, 0) != 0) continue;
+        if (rest.size() == len || std::isspace(static_cast<unsigned char>(rest[len]))) {
+            return std::make_pair(notes, trim(rest.substr(len)));
+        }
+    }
+    return std::nullopt;
+}
+
+std::string GaiaAgent::researchMessage(const std::string& notes, const std::string& topic) {
+    const std::string body = topic.empty() ? std::string("/research") : topic;
+    return notes.empty() ? body : notes + "\n\n" + body;
+}
+
+void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
+    turnResearchBrief_.clear();
+    Message* target = nullptr;
+    for (auto it = userMessages.rbegin(); it != userMessages.rend(); ++it) {
+        if (it->role == MessageRole::USER) {
+            target = &(*it);
+            break;
+        }
+    }
+    if (!target) return;
+
+    std::string* textField = &target->content;
+    if (target->parts.has_value()) {
+        textField = nullptr;
+        for (auto& part : *target->parts) {
+            if (part.kind == ContentPart::Kind::TEXT) {
+                textField = &part.text;
+                break;
+            }
+        }
+        if (!textField) return;
+    }
+
+    auto split = splitResearchCommand(*textField);
+    if (!split) return;
+    const auto& [notes, topic] = *split;
+    if (!topic.empty()) {
+        std::vector<std::string> missing;
+        for (const char* name : {"web_search", "web_fetch"}) {
+            if (!toolRegistry().hasTool(name) || !toolRegistry().isEnabled(name)) missing.push_back(name);
+        }
+        if (!missing.empty()) {
+            std::string list;
+            for (const auto& m : missing) list += (list.empty() ? "" : ", ") + m;
+            throw std::runtime_error(
+                "Research needs web search and page reading, and this agent has no " + list +
+                " tool. Start a regular GAIA chat to research a topic.");
+        }
+        if (!skills_) {
+            throw std::runtime_error(
+                "Research needs the research-report skill, and skills are off for this run (--no-skills).");
+        }
+        skills_->refresh();
+        if (!skills_->isLoaded("research-report") && !skills_->loadSkill("research-report")) {
+            throw std::runtime_error(
+                "Research needs the research-report skill, and it could not be loaded. "
+                "Install it with `gaia skill install research-report`.");
+        }
+        turnResearchBrief_ =
+            "\n\n## Research mode\n"
+            "Research request: the user's message is the topic. Follow the research-report skill: "
+            "break the topic into the questions it really asks, search the web for each with "
+            "web_search, read the most authoritative sources with web_fetch (use web_search and "
+            "web_fetch wherever skill instructions name search_web or fetch_page), check for "
+            "developments newer than your sources, and write the report in your reply: the answer "
+            "first, a section per question, every factual claim cited inline with a Markdown link "
+            "to a page you fetched in this conversation, a brief note on what you could not "
+            "confirm, and a Sources list at the end.";
+    } else {
+        turnResearchBrief_ =
+            "\n\n## Research mode\n"
+            "The user switched on research mode without naming a topic. Ask them, in one short "
+            "sentence, what they would like researched. Do not search yet.";
+    }
+    *textField = researchMessage(notes, topic);
+    rebuildSystemPrompt();
+}
+
+void GaiaAgent::onTurnEnd() {
+    if (!turnResearchBrief_.empty()) {
+        turnResearchBrief_.clear();
+        rebuildSystemPrompt();
+    }
+}
+
 void GaiaAgent::onTurnStart() {
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
@@ -783,9 +924,34 @@ void GaiaAgent::onTurnStart() {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     turnListing_ = std::move(listing);
     turnTextSize_ = std::move(size);
+    turnStartedAt_ = std::time(nullptr);
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
     turnIndexedDocsPointedAt_.clear();
+}
+
+std::tm GaiaAgent::turnLocalTime() const {
+    std::time_t now = 0;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        now = turnStartedAt_;
+    }
+    if (now == 0) now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    return local;
+}
+
+std::string GaiaAgent::turnContext() const {
+    // Worded as the Python harness words it (memory.py), fixed for the turn's steps.
+    const std::tm local = turnLocalTime();
+    char current[64];
+    std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
+    return std::string("Current time: ") + current;
 }
 
 std::string GaiaAgent::systemContext() const {
@@ -816,10 +982,16 @@ std::string GaiaAgent::systemContext() const {
         out << "- How much there is to read: " << textSize << ". Your context window holds "
             << config().contextSize << " tokens.\n";
     }
-    const std::time_t now = std::time(nullptr);
+    // Only what holds all day: the time of day goes with each turn (turnContext), so this prompt stays cacheable.
+    const std::tm local = turnLocalTime();
     char date[32];
-    std::strftime(date, sizeof date, "%Y-%m-%d (%A)", std::localtime(&now));
+    char zone[64];
+    char offset[16];
+    std::strftime(date, sizeof date, "%Y-%m-%d (%A)", &local);
+    std::strftime(zone, sizeof zone, "%Z", &local);
+    std::strftime(offset, sizeof offset, "%z", &local);
     out << "- Today: " << date << "\n";
+    out << "- Timezone: " << zone << " (UTC" << offset << ")\n";
     if (!options_.fullAccess) {
         out << "- Folders you may use:";
         if (options_.workspaceRoots.empty()) out << " " << fs::current_path(ec).u8string();
@@ -1712,7 +1884,7 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
     if (asksForNoAction(request)) return std::nullopt;
     static const std::set<std::string> lookupTools = {
         "file_search", "file_read", "bash_execute", "list_skills", "query_documents",
-        "index_document", "read_mcp_resource", "list_mcp_resources", "web_fetch", "recall",
+        "index_document", "read_mcp_resource", "list_mcp_resources", "web_fetch", "web_search", "recall",
     };
     if (std::any_of(calls.begin(), calls.end(),
                     [](const CallSeen& c) { return lookupTools.count(c.name) > 0; })) {

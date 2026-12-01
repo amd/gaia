@@ -8,7 +8,8 @@ Three verified sources, checked in order; there is NO 'use it anyway' path:
    the hub manifest's server-computed SHA-256 and recorded in its ``.installed``
    sentinel (#2086). Re-checked against that sentinel here before every spawn.
 2. **Installer-placed flagship** — the ``gaia-agent`` install.sh/install.ps1
-   verified and recorded beside itself in ``gaia-agent.install.json``.
+   or a terminal package verified and recorded beside itself in
+   ``gaia-agent.install.json``.
    Re-checked against that record before every spawn, like source 1.
 3. **Lock fetch** — resolve the host platform -> look up the artifact in
    binaries.lock.json -> download -> **verify its SHA-256 against the lock and
@@ -16,8 +17,7 @@ Three verified sources, checked in order; there is NO 'use it anyway' path:
    on POSIX. Source 3 is a repo-checkout/npm-package convenience: the lock is
    NOT wheel package data, so on a pip install the Hub install (source 1, which
    verifies against the hub manifest) is the only path — an absent lock reports
-   "not installed" with the `gaia hub install <id>` remedy, never a
-   broken-install error.
+   "not installed" with an install remedy, never a broken-install error.
 
 A tampered/truncated binary is rejected before it can ever be spawned.
 
@@ -107,24 +107,31 @@ def _join_url(base: str, name: str) -> str:
 FLAGSHIP_AGENT_ID = "gaia"
 
 
-def install_command(agent_id: str) -> str:
-    """The command that installs *agent_id* when it is missing.
+def install_command(agent_id: str) -> Optional[str]:
+    """The command that installs *agent_id*, or None when nothing publishes it.
 
     `gaia init` installs the flagship whenever no install sentinel says it is
-    there; every other agent installs by id.
+    there. GAIA publishes no other agent, so no command installs one.
     """
     if agent_id == FLAGSHIP_AGENT_ID:
         return "gaia init"
-    return f"gaia hub install {agent_id}"
+    return None
 
 
 def _install_remedy(agent_dir_name: str) -> str:
+    command = install_command(agent_dir_name)
+    if command is None:
+        return (
+            f"GAIA publishes only its flagship agent, so there is no "
+            f"'{agent_dir_name}' download to install. To run it from source, "
+            "use dev mode."
+        )
     return (
-        f"Install it with `{install_command(agent_dir_name)}` (or Install in the "
-        "Agent UI), which downloads the published binary and verifies its SHA-256 "
-        "against the published manifest — independent of this lock. The background "
-        "service reads the install from disk on the agent's next start. To run "
-        "from source instead, use dev mode."
+        f"Install it with `{command}` (or Install in the Agent UI), which "
+        "downloads the published binary and verifies its SHA-256 against the "
+        "published manifest — independent of this lock. The background service "
+        "reads the install from disk on the agent's next start. To run from "
+        "source instead, use dev mode."
     )
 
 

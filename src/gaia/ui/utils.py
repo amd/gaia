@@ -81,6 +81,7 @@ FOLDER_INDEX_EXTENSIONS = frozenset(
         ".markdown",
         ".rst",
         ".csv",
+        ".tsv",
         ".json",
         ".xlsx",
         ".epub",
@@ -301,6 +302,7 @@ def message_to_response(msg: dict) -> MessageResponse:
         stopped=bool(msg.get("stopped")),
         failed=bool(msg.get("failed")),
         agent_program=msg.get("agent_program"),
+        failure=msg.get("failure"),
     )
 
 

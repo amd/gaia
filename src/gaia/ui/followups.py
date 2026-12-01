@@ -10,9 +10,11 @@ back whatever the turn never took so the chat can send it as the next turn.
 Each session keeps the outcome of its last such turn, so a chat that was not
 listening when the turn ended can still learn what became of its messages.
 
-A turn relayed to a sidecar agent gets a :class:`RelayInbox` instead. The
-sidecar cannot say when its agent reads a message, so one it accepts counts as
-taken at once; the sidecar pushes nothing back, so none is ever returned.
+A turn relayed to a sidecar agent gets a :class:`RelayInbox` instead. When the
+sidecar reports ``tracks_taken`` on ``POST /followup``, the inbox waits for the
+sidecar's ``followup_taken`` stream event before recording a message and returns
+any unread ones when the turn closes. Older sidecars that do not report drain
+events keep the immediate-take fallback.
 """
 
 import queue
@@ -68,24 +70,46 @@ class RelayInbox:
     def __init__(self, send: Callable[[str], Any], on_take: Callable[[str], None]):
         self._send = send
         self._on_take = on_take
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._closed = False
         self.taken: list[str] = []
+        self._pending: list[str] = []
+        self._early_taken: list[str] = []
 
     def relay(self, text: str) -> bool:
         """Send *text* to the sidecar run. False once the turn has ended."""
         with self._lock:
             if self._closed:
                 return False
-            self._send(text)
-            self.taken.append(text)
-            self._on_take(text)
+            result = self._send(text)
+            if isinstance(result, dict) and result.get("tracks_taken"):
+                if text in self._early_taken:
+                    self._early_taken.remove(text)
+                else:
+                    self._pending.append(text)
+            else:
+                self.taken.append(text)
+                self._on_take(text)
             return True
 
-    def close(self) -> list[str]:
+    def mark_taken(self, text: str) -> None:
+        """Record that the sidecar's agent actually drained *text*."""
+        with self._lock:
+            if self._closed:
+                return
+            if text in self._pending:
+                self._pending.remove(text)
+            else:
+                self._early_taken.append(text)
+            self.taken.append(text)
+            self._on_take(text)
+
+    def close(self) -> tuple[list[str], list[str]]:
         with self._lock:
             self._closed = True
-            return list(self.taken)
+            returned = list(self._pending)
+            self._pending.clear()
+            return list(self.taken), returned
 
 
 # One lock for wiring, unwiring and delivery, so a message is either in a live
@@ -137,14 +161,22 @@ def open_relay_inbox(
     return inbox
 
 
-def close_relay_inbox(session_id: str, inbox: RelayInbox) -> None:
-    """Stop routing follow-ups to the relayed turn and record what it took."""
+def close_relay_inbox(session_id: str, inbox: RelayInbox) -> list[str]:
+    """Stop routing follow-ups to the relayed turn and return any it never took."""
     with _lock:
         if _inboxes.get(session_id, (None, None))[1] is inbox:
             del _inboxes[session_id]
-    taken = inbox.close()
+    taken, returned = inbox.close()
     with _lock:
-        _last_outcome[session_id] = {"taken": taken, "returned": []}
+        _last_outcome[session_id] = {"taken": taken, "returned": returned}
+    if returned:
+        logger.info(
+            "Relayed turn for session %s ended before taking %d follow-up(s); "
+            "returning them to the chat",
+            session_id[:8],
+            len(returned),
+        )
+    return returned
 
 
 def last_outcome(session_id: str) -> dict[str, list[str]]:

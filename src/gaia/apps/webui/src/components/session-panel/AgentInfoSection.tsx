@@ -22,6 +22,15 @@ const NAMED_CATEGORIES: Record<string, MessageKey> = {
     mcp: 'tools.cat.mcp',
     skill: 'tools.cat.skill',
     agent: 'tools.cat.agent',
+    vlm: 'tools.cat.vlm',
+    shell: 'tools.cat.shell',
+    automations: 'tools.cat.automations',
+    file_io: 'tools.cat.file_io',
+    file_search: 'tools.cat.file_search',
+    code_index: 'tools.cat.code_index',
+    rag: 'tools.cat.rag',
+    skills: 'tools.cat.skills',
+    browser: 'tools.cat.browser',
 };
 
 const PROGRAM_NAMES: Record<NonNullable<AgentCapabilities['program']>, MessageKey> = {

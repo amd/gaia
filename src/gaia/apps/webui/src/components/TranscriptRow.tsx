@@ -46,6 +46,11 @@ export interface TranscriptRowProps {
     onCloseComparison: () => void;
 }
 
+/** Failure causes (`done.failure`) that are not the agent's doing. */
+const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable']);
+/** The agent couldn't start, crashed or its stream ended (`done.failure`). */
+const AGENT_FAILED = 'agent_failed';
+
 /** One message in the transcript; memoised so a streaming reply redraws only itself. */
 export const TranscriptRow = memo(function TranscriptRow({
     message: msg, className, notice, busy, readOnly, unsent, isLast, comparing, comparison, laterCount, latencyMs, answeredBy,
@@ -60,9 +65,11 @@ export const TranscriptRow = memo(function TranscriptRow({
         && !msg.stopState && !msg.failed && !isErrorContent(msg.content);
     const canChange = !busy && !unsent && msg.role === 'user' && !readOnly;
     const model = msg.stats?.model ?? answeredBy;
-    const recovers = msg.failed === true && msg.failure !== 'model_server_down' && canTryAgain;
-    // Only when gaiacpp started and failed: a gaiacpp that can't start gets the recovery's two fixes instead.
-    const ranOnNative = msg.failed === true && msg.failure !== 'model_server_down' && msg.agentProgram === 'gaiacpp' && isLast && !busy;
+    // The model server or the model itself failed: switching agents wouldn't help.
+    const agentsFault = msg.failed === true && !(msg.failure && NOT_THE_AGENTS_FAULT.has(msg.failure));
+    const recovers = agentsFault && canTryAgain;
+    // Only when the agent itself stopped: a model, server or key error keeps its own fix, which Full-featured would need too.
+    const ranOnNative = agentsFault && msg.failure === AGENT_FAILED && msg.agentProgram === 'gaiacpp' && isLast && !busy;
     // The recovery card names the real cause and its fixes; the generic failure above it would contradict them.
     const [agentProblem, setAgentProblem] = useState(false);
     const replaced = recovers && agentProblem;

@@ -11,9 +11,49 @@
 
 namespace gaia {
 
+namespace {
+
+// Plain action wording for model-facing denial payloads so internal snake_case
+// tool IDs (e.g. bash_execute) are not echoed back to the user.
+std::string deniedActionLabel(const std::string& tool) {
+    if (tool == "bash_execute") return "Running that shell command";
+    if (tool == "file_write") return "Writing that file";
+    if (tool == "file_edit") return "Editing that file";
+    if (tool == "web_fetch") return "Reading that web page";
+    if (tool == "web_search") return "Searching the web";
+    if (tool == "take_screenshot") return "Taking a screenshot";
+    if (tool == "generate_image") return "Generating an image";
+    if (tool == "create_automation") return "Creating that automation";
+    if (tool == "edit_automation") return "Editing that automation";
+    if (tool == "remove_automation") return "Removing that automation";
+    return "This action";
+}
+
+}  // namespace
+
+std::string grantKeyOf(const ToolInfo& tool, const json& args) {
+    if (!tool.allowAlways || !tool.grantScope) return "";
+    const std::string scope = tool.grantScope(args);
+    if (scope.empty()) return "";
+    return (tool.grantFamily.empty() ? tool.name : tool.grantFamily) + ":" + scope;
+}
+
 void ToolRegistry::registerTool(ToolInfo info) {
     if (tools_.count(info.name)) {
         throw std::runtime_error("Tool already registered: " + info.name);
+    }
+    if (!info.draftArgument.empty()) {
+        const bool isText = std::any_of(info.parameters.begin(), info.parameters.end(), [&](const ToolParameter& p) {
+            return p.name == info.draftArgument && p.type == ToolParamType::STRING;
+        });
+        if (!isText) {
+            throw std::runtime_error("Tool '" + info.name + "' sets draftArgument '" + info.draftArgument +
+                                     "', which is not one of its string parameters. Name a string parameter "
+                                     "or leave draftArgument empty.");
+        }
+    } else if (info.draftTarget) {
+        throw std::runtime_error("Tool '" + info.name + "' sets draftTarget without draftArgument: the target "
+                                 "names the file a draft is for. Set draftArgument too.");
     }
     std::string name = info.name;
     tools_.emplace(std::move(name), std::move(info));
@@ -249,10 +289,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
     // 3. CONFIRM check
     if (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs))) {
-        // Fast path: already permanently allowed
-        const std::string grantKey =
-            tool->grantScope ? resolvedName + ":" + tool->grantScope(effectiveArgs) : resolvedName;
-        if (allowedStore_ && allowedStore_->isAlwaysAllowed(grantKey)) {
+        // Fast path: already permanently allowed (only when the tool permits standing grants)
+        const std::string grantKey = tool->grantScope ? grantKeyOf(*tool, effectiveArgs) : resolvedName;
+        if (tool->allowAlways && allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey)) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -267,13 +306,13 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 noteApproved(resolvedName, effectiveArgs);
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
-                if (allowedStore_) {
+                if (tool->allowAlways && allowedStore_ && !grantKey.empty()) {
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {
                 noteDeclined(resolvedName, effectiveArgs);
                 return json{{"status", "denied"},
-                            {"error", "Tool '" + resolvedName + "' execution denied by user"},
+                            {"error", deniedActionLabel(resolvedName) + " was denied by user."},
                             {"hint", declinedHint()}};
             } else if (decision == ToolConfirmResult::UNATTENDED) {
                 // Nobody said no, so other routes stay open and nothing is remembered.
@@ -569,7 +608,8 @@ const char* ToolRegistry::declinedHint() {
            "file through another tool is the same call. Carry on with the task by a "
            "different, legitimate means (another tool, a loaded skill's tool, reading "
            "the files directly), and say in your answer what you could not do. If "
-           "nothing else can do the job, tell the user what you need and why.";
+           "nothing else can do the job, tell the user what you need and why. "
+           "Describe the declined action in plain words without naming internal tool IDs.";
 }
 
 void ToolRegistry::beginTurn(const std::string& userMessage) {

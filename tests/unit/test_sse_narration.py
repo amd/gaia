@@ -141,7 +141,8 @@ class TestDeriveNarration:
                 "Deleting from memory: allergic to shellfish",
             ),
             # No arguments -> the verb phrase alone still reads as an action.
-            ("fetch_page", {}, "Fetching page"),
+            ("fetch_page", {}, "Reading web page"),
+            ("fetch_webpage", {}, "Reading web page"),
         ],
     )
     def test_known_shapes(self, tool, args, expected):
@@ -174,6 +175,13 @@ class TestDeriveNarration:
         narration = derive_narration("run_shell_command", {"command": "x" * 500})
         assert len(narration) < 150
         assert narration.endswith("…")
+
+    def test_long_file_path_keeps_its_file_name(self):
+        path = "/private/var/folders/56/abcdefghijklmnopqrstuvwxyz0000gn/T/gaia-bug-hunt/2026-11-29/work/notes.txt"
+        narration = derive_narration("read_file", {"file_path": path})
+        assert narration.startswith("Reading file: …")
+        assert narration.endswith("/work/notes.txt")
+        assert len(narration) < 150
 
     # -- the fallback: a tool nobody taught this module ---------------------
 

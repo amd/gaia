@@ -187,7 +187,7 @@ void printUsage() {
         "                            $XDG_CONFIG_HOME/gaiacpp/config.json or\n"
         "                            ~/.config/gaiacpp/config.json when present;\n"
         "                            %APPDATA%\\gaiacpp\\config.json on Windows)\n"
-        "  --no-web                  No web access: leave out web_fetch and refuse shell fetches\n"
+        "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
@@ -1167,6 +1167,15 @@ int main(int argc, char** argv) {
             so.port = cli.port;
             so.defaultModel = cli.model.empty() ? gaia::getEnvVar("GAIA_MODEL_ID") : cli.model;
             so.maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
+            std::string tier = cli.featureTier.empty() ? gaia::getEnvVar("GAIA_FEATURE_TIER") : cli.featureTier;
+            const size_t first = tier.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) {
+                tier.clear();
+            } else {
+                tier = tier.substr(first, tier.find_last_not_of(" \t\r\n") - first + 1);
+                for (char& ch : tier) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            so.featureTier = std::move(tier);
             return gaia::runSidecar(so);
         }
         if (!cli.cwd.empty()) {

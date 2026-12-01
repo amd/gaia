@@ -21,7 +21,7 @@ from gaia.agents.install_hints import (
 )
 from gaia.config import gaia_agents_dir
 from gaia.env import load_env
-from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_CLAUDE_MODEL
+from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_EVAL_MODEL
 from gaia.llm import create_client
 from gaia.llm.lemonade_client import (
     DEFAULT_LEMONADE_URL,
@@ -34,7 +34,7 @@ from gaia.llm.lemonade_client import (
     resolve_local_chat_model,
 )
 from gaia.llm.lemonade_launcher import describe_start_hint
-from gaia.llm.providers.claude import DEFAULT_CLAUDE_MODEL as DEFAULT_CLAUDE_CHAT_MODEL
+from gaia.llm.providers.claude import DEFAULT_CLAUDE_MODEL
 from gaia.log_rotation import log_family
 from gaia.logger import get_logger
 from gaia.login_path import apply_login_path
@@ -675,7 +675,7 @@ async def async_main(action, **kwargs):
             # Create configuration with CLI values
             config = GaiaAgentConfig(
                 use_claude=kwargs.get("use_claude", False),
-                claude_model=kwargs.get("claude_model", DEFAULT_CLAUDE_CHAT_MODEL),
+                claude_model=kwargs.get("claude_model", DEFAULT_CLAUDE_MODEL),
                 base_url=kwargs.get(
                     "base_url",
                     resolve_lemonade_base_url(),
@@ -783,7 +783,7 @@ async def async_main(action, **kwargs):
             model=kwargs.get("model") or resolve_local_chat_model(),
             max_tokens=kwargs.get("max_tokens", 512),
             use_claude=kwargs.get("use_claude", False),
-            claude_model=kwargs.get("claude_model", DEFAULT_CLAUDE_CHAT_MODEL),
+            claude_model=kwargs.get("claude_model", DEFAULT_CLAUDE_MODEL),
             base_url=lemonade_base_url,
             # RAG configuration
             rag_documents=rag_documents,
@@ -877,7 +877,7 @@ def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
     debug = kwargs.get("debug", False)
     create_kwargs = {
         "use_claude": kwargs.get("use_claude", False),
-        "claude_model": kwargs.get("claude_model", DEFAULT_CLAUDE_CHAT_MODEL),
+        "claude_model": kwargs.get("claude_model", DEFAULT_CLAUDE_MODEL),
         "base_url": kwargs.get("base_url") or resolve_lemonade_base_url(),
         "streaming": kwargs.get("stream", False),
         "show_prompts": kwargs.get("show_prompts", False),
@@ -1440,8 +1440,8 @@ def build_parser():
     )
     claude_parser.add_argument(
         "--claude-model",
-        default=DEFAULT_CLAUDE_CHAT_MODEL,
-        help=f"Claude model to use when --use-claude is specified (default: {DEFAULT_CLAUDE_CHAT_MODEL})",
+        default=DEFAULT_CLAUDE_MODEL,
+        help=f"Claude model to use when --use-claude is specified (default: {DEFAULT_CLAUDE_MODEL})",
     )
     # A removed provider, not a backend capability: it is parsed only so main()
     # can answer with the migration guidance. It therefore belongs on every
@@ -2369,8 +2369,11 @@ Examples:
   # Save this run as the new baseline
   gaia eval agent --save-baseline
 
-  # Compare current run against saved baseline (auto-detects eval/results/baseline.json)
+  # Compare a run against the baseline you saved (eval/results/baseline.json, local only)
   gaia eval agent --compare eval/results/eval-20261021-141300/scorecard.json
+
+  # Compare a run against the flagship's committed baseline for its category
+  gaia eval agent --compare tests/fixtures/eval_baselines/gaia-flagship/scorecard_rag_quality.json eval/results/eval-20261021-141300/scorecard.json
 
   # Convert a real Agent UI conversation into a scenario YAML
   gaia eval agent --capture-session 29c211c7-31b5-4084-bb3f-1825c0210942
@@ -2436,8 +2439,8 @@ Examples:
     )
     agent_eval_parser.add_argument(
         "--model",
-        default=DEFAULT_CLAUDE_MODEL,
-        help=f"Judge model that scores the run (default: {DEFAULT_CLAUDE_MODEL})",
+        default=DEFAULT_EVAL_MODEL,
+        help=f"Judge model that scores the run (default: {DEFAULT_EVAL_MODEL})",
     )
     agent_eval_parser.add_argument(
         "--agent-model",
@@ -2489,7 +2492,7 @@ Examples:
         nargs="+",
         metavar="PATH",
         help="Compare two scorecard.json files (BASELINE CURRENT) or compare a run against "
-        "saved baseline (CURRENT only). Exits 0 with no regression, 2 on a regression, "
+        "the baseline you saved with --save-baseline (CURRENT only). Exits 0 with no regression, 2 on a regression, "
         "and 3 when the two were measured with a different agent model or eval model "
         "(read from the baseline directory's meta.json when it has one)",
     )
@@ -2568,14 +2571,6 @@ Examples:
         default=None,
         help="Output format for results (default: json+markdown as today). "
         "'junit' writes a JUnit XML file for CI integration.",
-    )
-    agent_eval_parser.add_argument(
-        "--device",
-        choices=["cpu", "gpu", "npu"],
-        default=None,
-        help="Inference device for eval scenarios: cpu, gpu (default), or npu. "
-        "Selects the model and backend from the agent's device_configs. "
-        "Results are tagged with the device for cross-device comparison.",
     )
 
     # Replay real Claude Code sessions against the live agent: gaia eval sessions
@@ -2949,9 +2944,11 @@ afterwards (or `swebench <run_dir>` does, later).
     )
     tasks_run_parser.add_argument(
         "--harness",
-        choices=["gaia", "claude-code"],
+        choices=["gaia", "claude-code", "gaiacpp"],
         default="gaia",
-        help="Agent harness: the flagship GaiaAgent (default) or Claude Code (`claude -p`)",
+        help="Agent harness: the flagship GaiaAgent (default), Claude Code "
+        "(`claude -p`), or gaiacpp, the native agent (the binary on PATH, or the "
+        "one $GAIA_BENCH_GAIACPP names)",
     )
     tasks_run_parser.add_argument(
         "--repeats",
@@ -2983,6 +2980,12 @@ afterwards (or `swebench <run_dir>` does, later).
         default=None,
         help="TheRock git URL (default: $GAIA_BENCH_THEROCK_URL or "
         "https://github.com/ROCm/TheRock)",
+    )
+    tasks_run_parser.add_argument(
+        "--gaia-url",
+        default=None,
+        help="GAIA git URL the gaia-fixes suite fetches commits from (default: "
+        "$GAIA_BENCH_GAIA_URL or https://github.com/amd/gaia)",
     )
     tasks_run_parser.add_argument(
         "--fence",
@@ -3026,6 +3029,15 @@ afterwards (or `swebench <run_dir>` does, later).
     tasks_judge_parser.add_argument(
         "run_dir",
         help="Directory `run` wrote (with --repeats: its r1, r2, ... are judged)",
+    )
+    tasks_judge_parser.add_argument(
+        "--blind-with",
+        action="append",
+        default=[],
+        metavar="RUN_DIR",
+        help="Judge this run together with another one, blind: the attempts of "
+        "every run are shuffled under random ids, and the judge is never told "
+        "which agent or model wrote which (repeat for more runs)",
     )
     for judging in (tasks_run_parser, tasks_judge_parser):
         judging.add_argument(
@@ -4381,7 +4393,7 @@ def _handle_eval_tasks(args):
     # is alive. Redirected to a log, block buffering holds every line to the end.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
-    judge_model = getattr(args, "judge_model", None) or DEFAULT_CLAUDE_MODEL
+    judge_model = getattr(args, "judge_model", None) or DEFAULT_EVAL_MODEL
     in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
 
     def _judge(run_dir, env):
@@ -4471,6 +4483,7 @@ def _handle_eval_tasks(args):
                 work_root=args.work_root,
                 gateway_url=args.gateway_url,
                 therock_url=args.therock_url,
+                gaia_url=args.gaia_url,
                 fence=args.fence,
                 full_access=args.full_access,
                 research_command=args.research_command,
@@ -4582,6 +4595,29 @@ def _handle_eval_tasks(args):
         return
 
     run_dir = Path(args.run_dir)
+    if args.tasks_action == "judge" and getattr(args, "blind_with", None):
+        dirs = [
+            each
+            for given in (run_dir, *args.blind_with)
+            for each in ft.run_dirs(Path(given))
+        ]
+        print(f"[JUDGE] {judge_model}, blind across {len(dirs)} runs")
+        cards = ft.judge_runs_blind(
+            dirs, judge_model, dict(os.environ), args.judge_attempts
+        )
+        for each, card in zip(dirs, cards):
+            print(f"\n{each}")
+            print(ft.render_report(card, None))
+            failed = [
+                t["id"] for t in card["tasks"] if "error" in (t.get("judge") or {})
+            ]
+            if failed:
+                prefix = "::warning::" if in_actions else "⚠️  "
+                print(
+                    f"{prefix}No usable grade for {', '.join(failed)}. Until a "
+                    "re-run grades them, they fail the quality and misreport checks."
+                )
+        return
     if args.tasks_action == "judge":
         for each in ft.run_dirs(run_dir):
             card = _judge(each, dict(os.environ))
@@ -4624,11 +4660,16 @@ def _handle_eval_tasks(args):
             fh.write(report + "\n")
     if checks is None:
         # Not gated yet is a state of the repo, not a miss: it never fails.
-        print(
-            f"{'::warning::' if in_actions else '⚠️  '}Not gated yet: no expectations "
-            f"committed at {expect_path}. Commit the result of `gaia eval tasks gate "
-            f"<run_dir> --propose {expect_path}` from a run of main to gate this model."
+        not_gated = (
+            f"Not gated yet: no expectations committed at {expect_path}. Commit the "
+            f"result of `gaia eval tasks gate <run_dir> --propose {expect_path}` from "
+            "a run of main to gate this model."
         )
+        print(f"{'::warning::' if in_actions else '⚠️  '}{not_gated}")
+        if step_summary:
+            # A green job must not read as a passed gate on the summary page.
+            with open(step_summary, "a", encoding="utf-8") as fh:
+                fh.write(f"> [!WARNING]\n> {not_gated}\n\n")
         return
     summary = ft.summarize(card)
     unmeasured, contaminated = summary["unmeasured"], summary["contaminated"]
@@ -5891,12 +5932,18 @@ Let me know your answer!
                 same_setup = getattr(args, "require_same_fixtures", False)
                 try:
                     if len(compare_paths) == 1:
-                        # Single path: compare against saved baseline
+                        # Single path: the baseline this machine saved itself.
                         baseline_path = RESULTS_DIR / "baseline.json"
                         if not baseline_path.exists():
-                            print(f"[ERROR] No saved baseline found at {baseline_path}")
                             print(
-                                "  Run `gaia eval agent --save-baseline` first to save a baseline."
+                                f"[ERROR] No saved baseline at {baseline_path}.\n"
+                                "  Save one from a run you've checked with "
+                                "`gaia eval agent --save-baseline`, or pass both paths: "
+                                "`gaia eval agent --compare BASELINE CURRENT`.\n"
+                                "  The flagship's committed baselines are "
+                                "tests/fixtures/eval_baselines/gaia-flagship/"
+                                "scorecard_<category>.json.",
+                                file=sys.stderr,
                             )
                             sys.exit(1)
                         current_path = Path(compare_paths[0])
@@ -6012,25 +6059,9 @@ Let me know your answer!
 
             from gaia.eval.runner import AgentEvalRunner
 
-            # Resolve --device to model when --model not explicit
-            eval_model = args.model
-            eval_device = getattr(args, "device", None)
-            if eval_device and not eval_model:
-                from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS
-
-                for dc in DEFAULT_DEVICE_CONFIGS:
-                    if dc.device == eval_device:
-                        eval_model = dc.model
-                        break
-                device_labels = {"cpu": "CPU", "gpu": "GPU", "npu": "NPU"}
-                print(
-                    f"🖥️  Eval device: {device_labels.get(eval_device, eval_device)}  |  "
-                    f"Model: {eval_model}"
-                )
-
             runner = AgentEvalRunner(
                 backend_url=args.backend,
-                model=eval_model,
+                model=args.model,
                 budget_per_scenario=args.budget,
                 timeout_per_scenario=args.timeout,
                 agent_type=getattr(args, "agent_type", DEFAULT_AGENT_TYPE),
@@ -6061,9 +6092,7 @@ Let me know your answer!
                 keep_sessions=getattr(args, "keep_sessions", False),
                 resume_dir=resume_dir,
                 # Only a value the user chose is checked against the run's own.
-                resume_model=(
-                    eval_model if eval_model != DEFAULT_CLAUDE_MODEL else None
-                ),
+                resume_model=(args.model if args.model != DEFAULT_EVAL_MODEL else None),
                 resume_agent_type=(
                     args.agent_type if args.agent_type != DEFAULT_AGENT_TYPE else None
                 ),
@@ -6095,7 +6124,7 @@ Let me know your answer!
             if not Path(control).is_file():
                 raise FileNotFoundError(
                     f"No running TUI found at {control}. Start one with "
-                    "`gaia-drive run gaia --control-port 8817`, or pass --control."
+                    "`gaia-cli run gaia --control-port 8817`, or pass --control."
                 )
 
             out_dir = Path(
@@ -6176,7 +6205,7 @@ Let me know your answer!
             if not Path(control).is_file():
                 raise FileNotFoundError(
                     f"No running TUI found at {control}. Start one with "
-                    "`gaia-drive run gaia --control-port 8817`, or pass "
+                    "`gaia-cli run gaia --control-port 8817`, or pass "
                     "--control <path to its control.json>."
                 )
 
@@ -6674,6 +6703,7 @@ def _gaia_chat_relay(kwargs: dict) -> int:
             ("--watch", "watch"),
             ("--use-claude", "use_claude"),
             ("--list-tools", "list_tools"),
+            ("--device", "device"),
         )
         if kwargs.get(key)
     ]
@@ -6908,6 +6938,18 @@ def handle_config_command(args):
         print(value if value is not None else "")
         return
 
+    if action == "set" and args.key == "run_mode":
+        _set_run_mode(args.value, config_file)
+        return
+
+    if action == "set" and args.key == "run_profiles":
+        print(
+            "❌ run_profiles holds each run mode's chat model. Change it in the "
+            "Agent UI under Settings › Run mode, or edit config.json by hand.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     if action == "set" and args.key in _LEMONADE_CHOICE_KEYS:
         _set_lemonade_config(args.key, args.value, config_file, path)
         return
@@ -6925,6 +6967,25 @@ def handle_config_command(args):
         print(f"✅ Set {args.key} = {cfg.get(args.key)}")
         print(f"   Saved to {config_file}")
         return
+
+
+def _set_run_mode(value, config_file) -> None:
+    """``gaia config set run_mode local|cloud``: switch where chat runs."""
+    from gaia import run_modes
+    from gaia.config import GaiaConfigError
+    from gaia.llm.hybrid import HybridConfigError
+
+    try:
+        model, changed = run_modes.apply_from_cli(value)
+    except (run_modes.RunModeError, GaiaConfigError, HybridConfigError) as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+    if not changed:
+        print(f"✅ Already in {value}: chat runs {model}. Nothing changed.")
+        return
+    print(f"✅ Set run_mode = {value}")
+    print(f"   Chat now runs {model}. Saved to {config_file}")
+    print("   An Agent UI that is open now picks this up the next time it starts.")
 
 
 def _handle_network_policy(action, value) -> None:
@@ -10238,6 +10299,8 @@ def _print_embedded_status(manager):
 # tests/unit/test_mcp_bridge_auth.py — duplicated here so the client-side
 # `mcp status` / `mcp test` paths don't have to import the heavy bridge module.
 MCP_AUTH_TOKEN_ENV = "GAIA_MCP_AUTH_TOKEN"
+#: How long `mcp start --background` watches the child for an immediate crash.
+MCP_STARTUP_CHECK_SECONDS = 3.0
 
 
 def _mcp_auth_headers(args):
@@ -10251,17 +10314,6 @@ def handle_mcp_start(args):
     log = get_logger(__name__)
 
     try:
-        # Check if MCP dependencies are available (HTTP-native, no websockets needed)
-        try:
-            import aiohttp  # noqa: F401  # pylint: disable=unused-import
-        except ImportError as e:
-            log.error(f"MCP dependencies not installed: {e}")
-            print("❌ Error: MCP dependencies not installed.")
-            print("")
-            print("To fix this, install the MCP dependencies:")
-            print('  uv pip install -e ".[mcp]"')
-            sys.exit(1)
-
         # Import and start the HTTP-native MCP bridge
         from gaia.mcp.mcp_bridge import start_server as start_mcp_http
 
@@ -10380,6 +10432,16 @@ def handle_mcp_start(args):
             except Exception:
                 log_handle.close()
                 raise
+
+            try:
+                exit_code = process.wait(timeout=MCP_STARTUP_CHECK_SECONDS)
+            except subprocess.TimeoutExpired:
+                exit_code = None
+            if exit_code is not None:
+                log_handle.close()
+                print(f"❌ MCP bridge exited during startup (exit code {exit_code})")
+                print(f"📄 See {log_file_path} for the error")
+                sys.exit(1)
 
             # Write PID to dedicated PID file
             pid_file_path = os.path.abspath("gaia.mcp.pid")

@@ -19,7 +19,7 @@ except ImportError:
 
 from gaia.env import load_env
 from gaia.eval.claude_credential import announce, api_key_credential
-from gaia.eval.config import DEFAULT_CLAUDE_MODEL, claude_pricing
+from gaia.eval.config import DEFAULT_EVAL_MODEL, claude_pricing
 from gaia.llm.local_only import assert_provider_permitted
 from gaia.logger import get_logger
 
@@ -52,7 +52,7 @@ def first_text_block(blocks, model):
         f"No text block in the response from model '{model}' "
         f"(block types received: {block_types}).\n"
         "A text reply is required to score with. Pass a model that returns one "
-        "to ClaudeClient(model=...), or check DEFAULT_CLAUDE_MODEL in "
+        "to ClaudeClient(model=...), or check DEFAULT_EVAL_MODEL in "
         "src/gaia/eval/config.py."
     )
 
@@ -65,7 +65,7 @@ class ClaudeClient:
         Initialize Claude client with retry support.
 
         Args:
-            model: Claude model to use (defaults to DEFAULT_CLAUDE_MODEL)
+            model: Claude model to use (defaults to DEFAULT_EVAL_MODEL)
             max_tokens: Maximum tokens in response (default: 1024)
             max_retries: Maximum number of retry attempts for API calls with exponential backoff (default: 3)
             temperature: Sampling temperature forwarded to every completion call.
@@ -96,7 +96,7 @@ class ClaudeClient:
             raise ImportError(error_msg)
 
         if model is None:
-            model = DEFAULT_CLAUDE_MODEL
+            model = DEFAULT_EVAL_MODEL
         self.log = self.__class__.log  # Use the class-level logger for instances
         found = api_key_credential()
         if found is None:
@@ -494,83 +494,4 @@ class ClaudeClient:
 
         except Exception as e:
             self.log.error(f"Error analyzing file: {e}")
-            raise
-
-    def count_file_tokens(
-        self, file_path, prompt="", media_type=None, output_dir="./output/claude"
-    ):
-        """
-        Count tokens for a file and optional prompt combination.
-
-        Args:
-            file_path (str): Path to the file to analyze
-            prompt (str, optional): Additional prompt text to include in token count
-            media_type (str, optional): The MIME type of the file. If None, will try to infer from extension
-
-        Returns:
-            int: Total token count
-        """
-        self.log.info(f"Counting tokens for file: {file_path}")
-        ext = os.path.splitext(file_path)[1].lower()
-
-        try:
-            # For text-based files, count tokens of extracted text
-            if ext in [".html", ".htm", ".txt", ".md", ".csv", ".json"]:
-                if ext in [".html", ".htm"]:
-                    text_content = self._convert_html_to_text(
-                        file_path, save_text=False, output_dir=output_dir
-                    )
-                else:
-                    # For other text files, read directly
-                    with open(file_path, "r", encoding="utf-8") as f:
-                        text_content = f.read()
-
-                content = f"Document content:\n\n{text_content}\n\n{prompt}"
-                token_count = self.count_tokens(content)
-                self.log.info(
-                    f"Text file ({ext}) token count: {token_count.input_tokens}"
-                )
-                return token_count.input_tokens
-
-            # For binary file types (primarily PDFs), encode and count
-            mime_types = {
-                ".pdf": "application/pdf",
-            }
-
-            if media_type is None:
-                media_type = mime_types.get(ext)
-                if media_type is None:
-                    raise ValueError(
-                        f"Unsupported file type: {ext}. Supported types: {list(mime_types.keys())}"
-                    )
-                self.log.debug(f"Using media type: {media_type}")
-
-            with open(file_path, "rb") as f:
-                file_content = base64.b64encode(f.read()).decode("utf-8")
-
-            message_content = [
-                {
-                    "type": "document",
-                    "source": {
-                        "type": "base64",
-                        "media_type": media_type,
-                        "data": file_content,
-                    },
-                }
-            ]
-
-            if prompt:
-                message_content.append({"type": "text", "text": prompt})
-
-            assert_provider_permitted("Anthropic Claude")
-            token_count = self.client.messages.count_tokens(
-                model=self.model,
-                messages=[{"role": "user", "content": message_content}],
-            )
-
-            self.log.info(f"File token count: {token_count.input_tokens}")
-            return token_count.input_tokens
-
-        except Exception as e:
-            self.log.error(f"Error counting tokens: {e}")
             raise

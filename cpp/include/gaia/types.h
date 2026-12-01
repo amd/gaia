@@ -297,7 +297,16 @@ struct ToolInfo {
     /// What an "always allow" answer covers for one call. Unset = the whole
     /// tool. A shell tool returns the program ("pytest"), so one approval never
     /// becomes permission to run anything.
+    /// "" means nothing is narrow enough to grant: the call is asked about every time.
     std::function<std::string(const json& args)> grantScope;
+
+    /// Tools with the same family share their grants (a write's "always" covers an
+    /// edit there). Unset = the tool's own name.
+    std::string grantFamily;
+
+    /// False for tools that require fresh one-time approval on every call and
+    /// must never accept or save a standing "always allow" grant.
+    bool allowAlways = true;
 
     /// For a CONFIRM tool: false lets this one call run without asking (a
     /// read-only shell command). Unset = every call asks.
@@ -306,6 +315,14 @@ struct ToolInfo {
     /// True when one result may take a quarter of the context window instead of the usual cap:
     /// for a tool whose result is already the short form of a lot of reading.
     bool wideResult = false;
+
+    /// A text parameter a UI may show as a live draft while the model is still
+    /// writing the call (a file's content). Empty = the tool has no draft.
+    std::string draftArgument;
+
+    /// The file a draft is for, from the string arguments written before it
+    /// (absolute, UTF-8). "" or a throw leaves the draft unnamed. Needs draftArgument.
+    std::function<std::string(const json& written)> draftTarget;
 };
 
 // ---- LLM Usage Statistics ----
@@ -513,6 +530,11 @@ struct AgentConfig {
     /// command line's "Raise the limit (--max-tokens; ...)". An app that sets the limit itself
     /// names something its user can do instead.
     std::string replyLimitRemedy;
+
+    /// What the user can do when a model answers only in its reasoning. Empty: the command
+    /// line's "--native-tools always". An app that picks the tool protocol itself names
+    /// something its user can do instead.
+    std::string nativeToolsRemedy;
 
     /// The reply limit sent with a request: maxTokens, but never more than half
     /// the context window, so a long reasoning block cannot fill the window, and

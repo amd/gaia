@@ -162,12 +162,27 @@ bool isLink(const fs::file_status& st) {
 }
 }  // namespace
 
-// The folder of the virtual environment whose python `path` is (<venv>/bin/python* beside
-// <venv>/pyvenv.cfg), or "" when it is not one.
+bool isVenvScriptsFolder(const std::string& name) {
+    if (name == "bin") return true;
+#ifdef _WIN32
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower == "scripts";
+#else
+    return false;
+#endif
+}
+
+// The folder of the virtual environment whose python `path` is (<venv>/bin/python* or, on
+// Windows, <venv>\Scripts\python*, beside <venv>/pyvenv.cfg), or "" when it is not one.
 std::string venvRootOf(const std::string& path) {
     const fs::path program = fs::u8path(path);
     std::error_code ec;
-    if (program.filename().u8string().rfind("python", 0) != 0 || program.parent_path().filename() != "bin") return "";
+    if (program.filename().u8string().rfind("python", 0) != 0 ||
+        !isVenvScriptsFolder(program.parent_path().filename().u8string())) {
+        return "";
+    }
     if (!fs::is_regular_file(program.parent_path().parent_path() / "pyvenv.cfg", ec)) return "";
     return program.parent_path().parent_path().u8string();
 }
@@ -784,6 +799,16 @@ ToolInfo Workspace::confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
         }
         return inner(args);
     };
+    if (tool.draftTarget) {
+        // A draft is never named after a file the call would be refused.
+        tool.draftTarget = [target = std::move(tool.draftTarget), ws, pathArgs](const json& written) {
+            for (const auto& name : pathArgs) {
+                if (!written.contains(name) || !written[name].is_string()) continue;
+                if (!ws->checkPath(written[name].get<std::string>()).empty()) return std::string();
+            }
+            return target(written);
+        };
+    }
     return tool;
 }
 
