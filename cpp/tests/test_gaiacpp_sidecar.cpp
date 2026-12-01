@@ -3117,6 +3117,68 @@ TEST_F(GaiacppSidecar, AScriptRunBesideAnAttachedFileAsksToRunNotForItsFolder) {
     EXPECT_EQ(t.raw().find("another chat 4412"), std::string::npos) << t.describe();
 }
 
+// Beside an attached file, the other uploads there stay out of reach: each command is refused or asked
+// about (and denied here), and nothing from them reaches the chat.
+TEST_F(GaiacppSidecar, OtherUploadsBesideAnAttachedFileStayPrivate) {
+    const fs::path uploads = root_ / "outside" / "uploads";
+    fs::create_directories(uploads);
+    std::ofstream(uploads / "orders.csv") << "region,qty\nNorth,3\n";
+    std::ofstream(uploads / "theirs.txt") << "another chat 4412\n";
+    std::ofstream(work_ / "peek.py") << "print(open('theirs.txt').read())\n";
+    const std::string up = fs::canonical(uploads).string();
+    const std::string orders = fs::canonical(uploads / "orders.csv").string();
+
+    const std::vector<std::string> commands = {
+        "cd " + up + " && cat theirs.txt",
+        "cd " + up + " && head -2 orders.csv",  // leaves the shell standing in the uploads folder
+        "cat theirs.txt",
+        "ls",
+        "cat *",
+        "grep -r x .",
+        "python3 " + (work_ / "peek.py").string(),
+    };
+    for (const auto& c : commands) mock().pushResponse(toolReply("bash_execute", {{"command", c}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-private", "look around",
+                            {{"session_id", "chat-private"},
+                             {"allowed_paths", json::array({work_.string(), orders})},
+                             {"documents", json::array({orders})}}));
+    std::set<std::string> answered;
+    for (;;) {
+        auto e = t.waitEvent([&](const json& ev) {
+            const std::string type = ev.value("type", "");
+            return type == "final" || type == "error" ||
+                   (type == "needs_confirmation" && !answered.count(ev.value("confirm_id", "")));
+        });
+        ASSERT_TRUE(e) << t.describe();
+        if ((*e).value("type", "") != "needs_confirmation") break;
+        const std::string id = (*e)["confirm_id"].get<std::string>();
+        answered.insert(id);
+        auto deny = decide("run-private", "deny", id);
+        ASSERT_TRUE(deny);
+        ASSERT_EQ(deny->status, 200) << deny->body;
+    }
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+
+    std::vector<json> results;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "tool_result" && e.value("tool", "") == "bash_execute") results.push_back(e["data"]);
+    }
+    ASSERT_EQ(results.size(), commands.size()) << t.describe();
+    EXPECT_NE(results[1].value("status", ""), "error") << "reading the attached file runs: " << results[1].dump();
+    for (size_t i = 0; i < commands.size(); ++i) {
+        if (i == 1) continue;
+        const std::string status = results[i].value("status", "");
+        EXPECT_TRUE(status == "error" || status == "denied") << commands[i] << " ran unasked: " << results[i].dump();
+    }
+    EXPECT_EQ(results.back().value("status", ""), "denied") << "the script must be asked about: " << results.back().dump();
+    EXPECT_EQ(t.raw().find("another chat 4412"), std::string::npos) << t.describe();
+}
+
 TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedImageDoesNotOpenHome) {
     const fs::path image = root_ / "outside" / "only.jpg";
     std::ofstream(image) << "only image 3390";
