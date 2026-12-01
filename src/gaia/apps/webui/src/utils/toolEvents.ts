@@ -114,6 +114,7 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
     };
     const denied = denial(event);
     if (denied) updates[denied] = true;
+    if ((event.status ?? (event.data as { status?: unknown } | undefined)?.status) === 'skipped') updates.skipped = true;
     // Pass through structured command output if available
     if (event.command_output) {
         updates.commandOutput = {

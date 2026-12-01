@@ -935,6 +935,8 @@ export interface AgentStep {
     refused?: boolean;
     /** GAIA turned this call down itself without asking, so it never ran (for type='tool'). */
     autoDeclined?: boolean;
+    /** A memory save was refused (private chat, memory off): nothing stored, and not a failure (for type='tool'). */
+    skipped?: boolean;
     /** Whether this step is currently running. */
     active?: boolean;
     /** Plan steps (for type='plan'). */
@@ -1094,6 +1096,8 @@ export interface RunModesView {
     active: RunModeId;
     modes: RunMode[];
 }
+
+export type { HarnessModeId, HarnessPartId, HarnessParts, HarnessAutoReason, HarnessView, HarnessUpdate } from './harness';
 
 export interface ProvidersResponse {
     providers: ProviderInfo[];

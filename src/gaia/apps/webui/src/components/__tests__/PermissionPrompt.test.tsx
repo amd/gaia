@@ -690,12 +690,25 @@ describe('PermissionPrompt heading and question in the UI language', () => {
         const rows = items.reduce<string[][]>((acc, text, i) => (i % 2 === 0 ? [...acc, [text]] : (acc[acc.length - 1].push(text), acc)), []);
         expect(rows).toEqual([
             ['Name', 'Daily Notes'],
-            ['Every', '3h'],
-            ['Days', 'mon-fri'],
+            ['When', 'Every 3 hours on weekdays'],
             ['Quiet hours', '22:00-07:00'],
             ['Instructions', 'Summarize my notes.'],
         ]);
         expect(screen.getByRole('alertdialog').querySelector('.perm-card-command')).toBeNull();
+    });
+
+    it('shows a weekday 8am automation as one phrase, not Every 1d, When 8am and Days mon-fri', () => {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'create_automation',
+            toolLabel: 'Creating an automation',
+            summary: 'Create summary "Seattle weather" (every 1d, at 8am)',
+            toolArgs: { name: 'Seattle weather', every: '1d', at: '8am', days: 'mon-fri', prompt: 'Summarize the weather.' },
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        const items = [...screen.getByTestId('perm-automation').children].map((el) => el.textContent ?? '');
+        expect(items).toContain('Weekdays at 8:00 AM');
+        expect(items).not.toContain('1d');
+        expect(items).not.toContain('mon-fri');
     });
 
     it('shows target, new name, check command, and alert mode on edit_automation, falling back to summary when args are absent', () => {
@@ -717,7 +730,7 @@ describe('PermissionPrompt heading and question in the UI language', () => {
         expect(rows).toEqual([
             ['Automation', 'CI Watch'],
             ['New name', 'Main CI Watch'],
-            ['Every', '15m'],
+            ['When', 'Every 15 minutes'],
             ['Mode', 'Alert only when needed'],
             ['Check command', 'gh run list --limit 1'],
         ]);

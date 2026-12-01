@@ -24,7 +24,11 @@ from typing import Any, Collection, Dict, Iterable, List, Optional, Tuple
 from fastapi import HTTPException
 
 from gaia.logger import get_logger
-from gaia.upload_names import attachment_label, reserve_copy_path
+from gaia.upload_names import (
+    attachment_label,
+    display_file_name,
+    reserve_copy_path,
+)
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 
 from .database import ChatDatabase
@@ -65,12 +69,31 @@ def _detail(exc: HTTPException) -> str:
     return str(detail)
 
 
+def _free_display_name(db: ChatDatabase, name: str, filepath: str) -> str:
+    """Return *name*, or ``stem (2).ext`` and up, so no other library file shows as *name*."""
+    taken = {
+        doc["filename"]
+        for doc in db.list_documents()
+        if os.path.realpath(doc.get("filepath") or "") != filepath
+    }
+    stem, ext = os.path.splitext(name)
+    candidate, number = name, 1
+    while candidate in taken:
+        number += 1
+        candidate = f"{stem} ({number}){ext}"
+    return candidate
+
+
 def _record_in_place(db: ChatDatabase, path: Path, chunks: int) -> Dict[str, Any]:
     """Record a file under a document root at its own path."""
     with safe_open_document(str(path)) as (fd, file_stat, safe_path):
         file_hash = compute_file_hash_from_fd(fd)
+    # An attachment's id prefix only keeps copies apart on disk.
+    shown = display_file_name(str(safe_path))
+    if safe_path.parent.name == "uploads":
+        shown = _free_display_name(db, shown, os.path.realpath(safe_path))
     return db.add_document(
-        filename=safe_path.name,
+        filename=shown,
         filepath=str(safe_path),
         file_hash=file_hash,
         file_size=file_stat.st_size,

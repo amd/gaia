@@ -54,6 +54,7 @@ export interface ApiSchemas {
   EditScheduleRequest: EditScheduleRequest;
   EmbedderBody: EmbedderBody;
   EvalMailboxRequest: EvalMailboxRequest;
+  FeaturesUpdate: FeaturesUpdate;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
   FilePreviewResponse: FilePreviewResponse;
@@ -305,6 +306,7 @@ export interface AgentStepResponse {
   render?: string | null;
   result?: string | null;
   ruleIds?: string[] | null;
+  skipped?: boolean | null;
   success?: boolean | null;
   timedOut?: boolean | null;
   timestamp?: number;
@@ -735,6 +737,12 @@ export interface EmbedderBody {
 }
 export interface EvalMailboxRequest {
   attached: boolean;
+}
+export interface FeaturesUpdate {
+  mode: string;
+  overrides?: {
+    [k: string]: boolean | undefined;
+  };
 }
 /**
  * Response with file content preview.

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/lemonade"
 )
 
@@ -120,3 +121,15 @@ func osReadFile(path string) ([]byte, error) { return os.ReadFile(path) }
 // profileCtxTarget is the window this machine's profile pins, for callers that
 // have no probe of their own.
 func profileCtxTarget() int { return profileCtxSize(realHostProbe()) }
+
+// ctxTarget is the window the chat model is loaded with on purpose: the
+// profile's, capped while the saved features turn the full model server off.
+// Unreadable features leave the profile's; the launch reports those itself.
+func ctxTarget(p hostProbe) int {
+	profile := profileCtxSize(p)
+	setup, _, _, err := readHarnessSetup(p)
+	if err != nil {
+		return profile
+	}
+	return catalog.ContextTarget(setup, profile)
+}

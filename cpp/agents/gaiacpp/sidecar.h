@@ -18,6 +18,13 @@ struct SidecarOptions {
     std::string defaultModel;  // used when a /query names none
     int maxHelpers = -1;       // delegate_task: -1 = sized to the model, 0 = no tool
     std::string featureTier;   // "", "auto", "full", or "compact"
+    // Off for every chat; a request can't turn them back on.
+    bool noMemory = false;
+    bool noWeb = false;
+    bool noSkills = false;
+    bool noDocuments = false;  // no document or code search, and no embedding model
+    bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
+    int ctxSize = 0;  // context window; 0 = 32768
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

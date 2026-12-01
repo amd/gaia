@@ -370,3 +370,23 @@ def test_the_same_content_note_names_files_without_paths_and_isolates_them(
     )
     assert f"\u2068{long_stem} reviewed by finance and\u2026.txt\u2069" in long_note
     assert str(tmp_path) not in arabic_note + long_note
+
+
+def test_a_reattached_file_with_new_content_keeps_the_name_the_user_gave(
+    tmp_path, home, db
+):
+    from gaia.ui.agent_documents import add_chat_uploads
+    from gaia.upload_names import place_copy
+
+    uploads = tmp_path / "gaia-home" / "chat" / "uploads"
+    uploads.mkdir(parents=True)
+    first = place_copy(uploads, "notes", ".txt", b"budget 40k")
+    second = place_copy(uploads, "notes", ".txt", b"budget 55k")
+    assert second.name != first.name  # the id prefix is only the disk name
+    session = db.create_session()["id"]
+
+    add_chat_uploads(db, session, [str(first)])
+    add_chat_uploads(db, session, [str(second)])
+
+    names = sorted(d["filename"] for d in db.get_session_documents(session))
+    assert names == ["notes (2).txt", "notes.txt"]
