@@ -137,7 +137,11 @@ failure anywhere: it is a 404 on a user's first run.
 
 The `linux-x64` sidecar is built on a glibc 2.34 floor (#5545), so it needs
 glibc 2.34 or newer at run time (Ubuntu 22.04, Debian 12, RHEL 9 or later).
-On an older distro it fails at launch.
+On an older distro it fails at launch. It does not bundle ALSA (LGPL): speaker
+labelling loads the host's `libasound.so.2`, and on a host without it raises a
+`DiarizationError` naming the package to install (`libasound2`, `libasound2t64`
+on Ubuntu 24.04+, or `alsa-lib`). The transcript is still produced, and nothing
+else needs the library.
 
 `terminal-hub` publishes all six. The sidecar is a PyInstaller freeze, produced on
 the platform it targets, and there is no arm64 Linux or arm64 Windows freeze.
@@ -261,7 +265,7 @@ the header.
 | ------------------ | --------------------------------------- |
 | Default port       | `8141` (`DEFAULT_PORT` in `server.py`)  |
 | Reserved port      | `4001` — refused with a `RangeError`    |
-| Contract version   | `API_VERSION = "2.32"`                  |
+| Contract version   | `API_VERSION = "2.33"`                  |
 | Agent id / prefix  | `gaia` → `/v1/gaia/...`                 |
 
 ### 5.1 Endpoints
@@ -489,6 +493,13 @@ context meter fills during a long turn instead of staying blank until `final`.
 The counts are the shared estimate; the `final.context` copy that follows is
 measured with the loaded model's own tokenizer when it can be.
 
+While a local model writes, the stream also carries `speed` events, at most
+twice a second (contract ≥ 2.33): `{ "type": "speed", "tokens", "ms" }`, the
+tokens written after the first over the milliseconds since it. They come only
+from a model that streams one token per delta (llama.cpp's GGUF builds), never
+from a cloud model, and stop while a tool call's arguments stream. They are not
+terminal; the measured speed comes with `final.performance`.
+
 `reasoning` (contract ≥ 2.22), when `true`, streams the model's reasoning as
 `reasoning` events, `{ "type": "reasoning", "delta": "…" }`, so a client can
 show it apart from `status` lines and from the answer's `token`s. Each delta
@@ -556,7 +567,8 @@ model is loaded — `/v1/gaia/init` answers that.
 `GET /v1/gaia/memory` returns the read-only snapshot behind the TUI's
 `/memory` view: `{ "available", "reason", "stats", "contexts", "shown",
 "total", "items" }`. `available: false` means the session has no live memory
-store (Lemonade down, embedding model not pulled, disabled via env) — `reason`
+store (Lemonade down, embedding model not pulled, disabled via env, or turned
+off under Settings › Features) — `reason`
 names why, so an outage never renders as "you have no memories". This is the
 daemon-transport counterpart of the stdio `MEMORY_DUMP_QUERY` sentinel; both
 paths call the same `build_memory_dump()` and return the identical shape.

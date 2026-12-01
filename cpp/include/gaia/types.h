@@ -276,6 +276,9 @@ enum class ToolConfirmResult { ALLOW_ONCE, ALWAYS_ALLOW, DENY, UNATTENDED };
 // Returns sanitized args or throws std::invalid_argument to reject the call.
 using ToolValidateCallback = std::function<json(const std::string& toolName, const json& args)>;
 
+/// Tools whose `command` argument is a shell command line, so every check on one covers both.
+inline bool isShellTool(const std::string& name) { return name == "bash_execute" || name == "wait_for_condition"; }
+
 // Returns ALLOW_ONCE, ALWAYS_ALLOW, DENY, or UNATTENDED.
 using ToolConfirmCallback = std::function<ToolConfirmResult(const std::string& toolName, const json& args)>;
 

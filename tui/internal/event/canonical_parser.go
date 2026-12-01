@@ -65,6 +65,8 @@ func ParseCanonicalEvent(data []byte) interface{} {
 		return decodeCanonical[CanonicalContextUsageEvent](data, probe.Type)
 	case CanonicalTypeDraft:
 		return decodeCanonical[CanonicalDraftEvent](data, probe.Type)
+	case CanonicalTypeSpeed:
+		return decodeCanonical[CanonicalSpeedEvent](data, probe.Type)
 	case CanonicalTypeError:
 		decoded := decodeCanonical[CanonicalErrorEvent](data, probe.Type)
 		if e, ok := decoded.(CanonicalErrorEvent); ok && e.Source == DaemonRelaySource {

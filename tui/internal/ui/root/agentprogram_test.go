@@ -5,6 +5,7 @@ package root
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -381,8 +382,9 @@ func TestAgentProgramSwitchReportsAFailedSave(t *testing.T) {
 	m, _ := programSession(t, f, preflight.FlagshipAgentPython)
 	updated, _ := m.agentProgram("gaiacpp")
 	m = updated.(FlagshipModel)
-	if err := os.WriteFile(f.configPath, []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
+	// Fail the save itself: a config.json that isn't JSON now also stops gaiacpp's launch.
+	m.saveProgram = func(string) (string, error) {
+		return f.configPath, fmt.Errorf("%s is locked by another program", f.configPath)
 	}
 
 	m = passGate(t, m)

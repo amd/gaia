@@ -46,13 +46,16 @@ public:
         // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
         bool unattended = false;
         bool documents = true;       // index_document / query_documents
+        bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
         bool automations = true;     // scheduled reminders, summaries, alerts and triggers
         std::string automationsPath; // empty = AutomationStore::defaultPath()
         bool vision = true;          // analyze_image
+        bool visionOff = false;      // the user switched image reading off: calls and the prompt say so
         std::string visionModel;     // empty = the agent's own model
+        int visionTimeoutSec = 900;  // one analyze_image call, as long as any model request
         std::string transcribeModel; // empty = no transcribe_audio
         std::string audioBaseUrl;    // empty = the agent's endpoint
         std::string imageModel;      // empty = no generate_image
@@ -76,9 +79,16 @@ public:
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
 
+    /// Whether the background goal loop may be running this turn. Unset = never, so
+    /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
+    void setGoalRunCheck(std::function<bool()> mayBeGoalRun) { goalRunCheck_ = std::move(mayBeGoalRun); }
+
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
+
+    /// The approval line for an automation call, naming the automation an id points to; "" for any other tool.
+    std::string automationConfirmSummary(const std::string& tool, const json& args) const;
 
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
@@ -91,6 +101,13 @@ public:
 
     DocumentIndex* documents() { return docs_.get(); }
     BrowserPaneSession* browserPane() const { return browserPane_.get(); }
+
+    /// What the user is told when document search or image reading is needed while switched off.
+    static const char* documentsOffNotice();
+    static const char* visionOffNotice();
+
+    /// Image files (PNG, JPEG, GIF, WebP, BMP) among `paths`, by extension.
+    static std::vector<std::string> imageFiles(const std::vector<std::string>& paths);
 
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
@@ -129,6 +146,10 @@ public:
     static std::optional<std::pair<std::string, std::string>> splitBrowserCommand(const std::string& text);
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
+
+    /// Where chat for `modelId` at `baseUrl` is answered, as the prompt states it: this
+    /// machine, or the named cloud provider and what is sent there.
+    static std::string inferenceLocation(const std::string& modelId, const std::string& baseUrl);
 
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
@@ -308,15 +329,25 @@ private:
     std::unique_ptr<DocumentIndex> code_;
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
+    void registerLoopControlTools();
     std::unique_ptr<MemoryStore> memory_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
+    // analyze_image off for the rest of the run, and why: the model can't take images, or every
+    // try so far failed. Later calls answer at once instead of spending another request.
+    // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.
+    std::mutex visionOffMu_;
+    std::string visionStateModel_;
+    std::string visionOffWhy_;
+    int visionFailures_ = 0;   // the model's own failures (no description), not the server's
+    int visionSuccesses_ = 0;
 
     json delegateTasks(const json& args);
     json runBrowserBrowse(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
+    std::function<bool()> goalRunCheck_;
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;

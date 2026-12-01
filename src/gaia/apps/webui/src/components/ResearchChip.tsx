@@ -39,25 +39,16 @@ export function researchNeedsSkills(text: string, sessionId: string | null): boo
  * `compact` drops the label, for a crowded message box; the tooltip and
  * accessible name still say what it is.
  */
-export function ResearchChip({ sessionId, disabled, localOnly, compact = false }: {
+export function ResearchChip({ sessionId, disabled, compact = false }: {
     /** The chat it switches; null on the new-chat screen. */
     sessionId: string | null;
     disabled?: boolean;
-    localOnly?: boolean;
     compact?: boolean;
 }) {
     const t = useT();
-    const storeLocalOnly = useChatStore((s) => s.localOnly);
-    const isLocalOnly = localOnly ?? storeLocalOnly;
-    const on = useResearchMode(sessionId) && !isLocalOnly;
+    const on = useResearchMode(sessionId);
     const setResearch = useChatStore((s) => s.setResearch);
     const setOn = (value: boolean) => setResearch(sessionId, value);
-    // Clear active Research mode if Local only turns on after it was armed.
-    useEffect(() => {
-        if (isLocalOnly && researchOn(useChatStore.getState(), sessionId)) {
-            setResearch(sessionId, false);
-        }
-    }, [isLocalOnly, sessionId, setResearch]);
     // Read ahead, so a `/<skill>` command rarely waits at send; a failure here is reported by that send.
     useEffect(() => {
         if (!on) return;
@@ -65,18 +56,15 @@ export function ResearchChip({ sessionId, disabled, localOnly, compact = false }
             (e: unknown) => log.chat.warn('Research mode could not read the installed skills; a /<name> message will ask again', e),
         );
     }, [on]);
-    const title = isLocalOnly
-        ? t('composer.researchLocalOnlyTitle')
-        : on ? t('composer.researchOnTitle') : t('composer.researchOffTitle');
     return (
         <button
             type="button"
             className={`composer-chip composer-chip-research${on ? ' is-on' : ''}`}
-            onClick={() => { if (!isLocalOnly) setOn(!on); }}
-            disabled={disabled || isLocalOnly}
+            onClick={() => setOn(!on)}
+            disabled={disabled}
             aria-pressed={on}
             aria-label={t('composer.research')}
-            title={title}
+            title={on ? t('composer.researchOnTitle') : t('composer.researchOffTitle')}
         >
             <Telescope size={13} aria-hidden="true" />
             {!compact && <span className="composer-chip-label" dir="auto">{t('composer.research')}</span>}

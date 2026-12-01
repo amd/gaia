@@ -488,6 +488,26 @@ TEST_F(ToolRegistryTest, DisabledToolHiddenFromPrompt) {
     EXPECT_TRUE(prompt.find("hidden") == std::string::npos);
 }
 
+TEST_F(ToolRegistryTest, ASwitchedOffToolAnswersACallWithItsNotice) {
+    registerEchoTool();
+    registry.setOffNotice("look", "Looking is turned off. Turn it on in Settings.");
+    // A name the resolver would otherwise run as "echo".
+    registry.setOffNotice("ECHO", "Shouting is turned off.");
+    registry.setOffNotice("echo", "never said: the tool exists");
+
+    json off = registry.executeTool("look", json::object());
+    EXPECT_EQ(off["status"], "error");
+    EXPECT_EQ(off["error"], "Looking is turned off. Turn it on in Settings.");
+    EXPECT_EQ(off["executed"], false);
+    EXPECT_EQ(registry.offNotice("look"), "Looking is turned off. Turn it on in Settings.");
+
+    EXPECT_EQ(registry.executeTool("ECHO", {{"message", "hi"}})["error"], "Shouting is turned off.");
+    EXPECT_EQ(registry.executeTool("echo", {{"message", "hi"}})["echoed"], "hi");
+    EXPECT_EQ(registry.offNotice("echo"), "");
+    EXPECT_EQ(registry.offNotice("other"), "");
+    EXPECT_EQ(registry.executeTool("other", json::object())["error"], "Tool 'other' not found");
+}
+
 TEST_F(ToolRegistryTest, DisabledToolRejectedOnExecute) {
     registerEchoTool();
     registry.setEnabled("echo", false);

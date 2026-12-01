@@ -24,6 +24,7 @@
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
+#include "cli_setup.h"
 #include "gaia_agent.h"
 #include "wire_util.h"
 
@@ -67,6 +68,9 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "file_edit") return "Editing " + argOf(args, "path");
     if (tool == "file_search") return "Searching files";
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
+    if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
+    if (tool == "get_shell_state") return "Checking the shell session";
+    if (tool == "reset_shell_session") return "Resetting the shell session";
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
@@ -75,6 +79,8 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "query_documents") return "Searching the documents";
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
+    if (tool == "get_index_status") return "Checking code index status";
+    if (tool == "clear_code_index") return "Clearing code index";
     if (tool == "delegate_task") {
         const size_t n = args.is_object() && args.contains("tasks") && args["tasks"].is_array() ? args["tasks"].size() : 0;
         return n > 0 ? "Handing " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " to helpers"
@@ -373,7 +379,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
     }
-    if (tool == "bash_execute") return visible(argOf(args, "command"), Shown::Command);
+    if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
     if (tool == "file_write") {
         return one("path") + "\n\nWhat will be saved:\n" + shownBlock(argOf(args, "content"));
     }
@@ -383,7 +389,6 @@ std::string promptSummary(const std::string& tool, const json& args) {
     }
     if (tool == "web_fetch") return one("url");
     if (tool == "web_search") return one("query");
-    if (tool == "forget") return "Memory " + one("id");
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
@@ -409,14 +414,15 @@ std::string promptSummary(const std::string& tool, const json& args) {
 
 // Same as sidecar.cpp's toolRisk and grantLabel; this label's text goes through visible().
 std::string toolRisk(const std::string& tool) {
-    if (tool == "bash_execute") return "execute";
+    if (isShellTool(tool)) return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
 
 std::string grantLabel(const std::string& key) {
-    const std::string shell = "bash_execute:";
-    if (key.rfind(shell, 0) == 0) {
+    for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
+        const std::string shell = tool;
+        if (key.rfind(shell, 0) != 0) continue;
         const std::string scope = key.substr(shell.size());
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
@@ -911,7 +917,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     // "Always" is only offered where the grant is narrower than the tool: a
     // write's grant covers the one folder it lands in, never every later write.
     const ToolInfo* info = agent_.tools().findTool(tool);
-    const bool shell = tool == "bash_execute";
+    const bool shell = isShellTool(tool);
     // A line of several commands gets "always" only as the programs it names (`cmd:mkdir, cp`):
     // the line as written would read as covering less than it does. `chained` is a line kept exact.
     const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
@@ -929,7 +935,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     };
     std::unique_lock<std::mutex> lock(mutex_);
     // Full access here turns tool prompts off; it never opens another folder unasked.
-    if (fullAccess_ && !pathAccess) return ToolConfirmResult::ALLOW_ONCE;
+    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool)) return ToolConfirmResult::ALLOW_ONCE;
     if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
     if (cancelled_ || inputClosed_ || hostGone_) {
         note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));

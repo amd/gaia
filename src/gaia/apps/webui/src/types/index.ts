@@ -413,6 +413,9 @@ export interface TurnPerformance {
     unknown?: Partial<Record<'first_token_seconds' | 'prefill_tokens_per_second' | 'generation_tokens_per_second' | 'tokens' | 'tokens_cached' | 'time', string>>;
 }
 
+/** A turn's performance as saved on its answer, before the API adds the message's id and time. */
+export type TurnPerformanceRecord = Omit<TurnPerformance, 'message_id' | 'created_at'>;
+
 export interface ChatPerformance {
     /** The newest answer's id; the last turn is unknown when `turns` has no record of it. */
     latest_message_id: number | null;
@@ -615,8 +618,6 @@ export interface AgentPrograms {
 export interface Settings {
     custom_model: string | null;
     model_status: ModelStatus | null;
-    /** Persisted context window size override (tokens). null = use default 32768. */
-    context_size: number | null;
     /** Dynamic tool loading. Effective value: GAIA_DYNAMIC_TOOLS wins when set, else config.json. */
     dynamic_tools: boolean;
     /** True when GAIA_DYNAMIC_TOOLS locks the value — the toggle reflects the effective value and disables. */
@@ -934,6 +935,8 @@ export interface AgentStep {
     refused?: boolean;
     /** GAIA turned this call down itself without asking, so it never ran (for type='tool'). */
     autoDeclined?: boolean;
+    /** A memory save was refused (private chat, memory off): nothing stored, and not a failure (for type='tool'). */
+    skipped?: boolean;
     /** Whether this step is currently running. */
     active?: boolean;
     /** Plan steps (for type='plan'). */
@@ -1093,6 +1096,8 @@ export interface RunModesView {
     active: RunModeId;
     modes: RunMode[];
 }
+
+export type { HarnessModeId, HarnessPartId, HarnessParts, HarnessAutoReason, HarnessView, HarnessUpdate } from './harness';
 
 export interface ProvidersResponse {
     providers: ProviderInfo[];
@@ -1258,6 +1263,65 @@ export interface CloudPriceList {
     note: string | null;
 }
 
+/** Answers and their token counts; `uncounted` answers didn't report every count. */
+export interface UsageTokens {
+    answers: number;
+    tokens_in: number;
+    tokens_cached: number;
+    /** Read by answers whose server didn't say how much it reused. */
+    tokens_reuse_unknown: number;
+    tokens_out: number;
+    uncounted: number;
+}
+
+/** Average seconds per answer; null when no answer was timed. */
+export interface UsageTimeSplit {
+    answers: number;
+    loading: number | null;
+    model: number | null;
+    tools: number | null;
+    other: number | null;
+}
+
+export interface UsageModel extends UsageTokens {
+    model: string | null;
+    local: boolean;
+    place: string | null;
+    tokens_per_second: number | null;
+    first_token_seconds: number | null;
+    /** A cloud model's cost at list price; null for a model on this PC. */
+    usd: number | null;
+    unpriced: number;
+    time: UsageTimeSplit;
+}
+
+/** A local model's median writing speed per day, compared within one prompt size. */
+export interface UsageSpeedSeries {
+    model: string;
+    prompt_band: 'short' | 'medium' | 'long';
+    days: Array<{ date: string; tokens_per_second: number; answers: number; slower: boolean }>;
+}
+
+/** A cloud model's list price per million tokens. */
+export interface RateCard {
+    model: string;
+    input: number;
+    cached: number;
+    output: number;
+}
+
+/** GET /api/usage: the last `days` days of answers on this PC and in the cloud. */
+export interface UsageReport {
+    days: number;
+    since: string;
+    by_day: Array<{ date: string; local: UsageTokens; cloud: UsageTokens }>;
+    totals: { local: UsageTokens; cloud: UsageTokens & { usd: number; unpriced: number } };
+    models: UsageModel[];
+    speed_by_day: UsageSpeedSeries[];
+    rate_cards: RateCard[];
+    price_source: string;
+}
+
 /** GET /api/spending: this month's cloud chats at list price, and the limit. */
 export interface SpendingReport {
     month: string;
@@ -1324,59 +1388,7 @@ export interface SkillInfo {
     source?: SkillSource | null;
 }
 
-// ── Resource usage (GET /api/system/resources) ────────────────────────────
-
-/** One CPU, memory, GPU, NPU or network reading; histories are oldest first, one per interval. */
-export interface CpuUsage {
-    percent: number;
-    ghz: number | null;
-    history: number[];
-}
-
-export interface MemoryUsage {
-    used_bytes: number;
-    total_bytes: number;
-    percent: number;
-    history: number[];
-}
-
-export interface DeviceUsage {
-    id: string;
-    name: string;
-    kind: 'gpu' | 'npu';
-    percent: number;
-    memory_used_bytes: number | null;
-    history: number[];
-}
-
-export interface NetworkUsage {
-    id: string;
-    /** The connection's name, such as "Ethernet 3". */
-    name: string;
-    /** The adapter's hardware name. */
-    description: string;
-    kind: 'ethernet' | 'wifi' | 'network';
-    send_bps: number;
-    recv_bps: number;
-    send_history: number[];
-    recv_history: number[];
-}
-
-export interface ResourceUsage {
-    interval_ms: number;
-    /** False until the first sample is in. */
-    ready: boolean;
-    cpu?: CpuUsage | null;
-    memory?: MemoryUsage | null;
-    devices?: DeviceUsage[];
-    networks?: NetworkUsage[];
-    /** Why GPUs and NPUs can't be read, when CPU and memory still can. */
-    devices_error?: string | null;
-    /** Why network adapters can't be read, when CPU and memory still can. */
-    networks_error?: string | null;
-    /** Why NPUs can't be read, where they're read apart from GPUs (Linux). */
-    npus_error?: string | null;
-}
+export * from './resources';
 
 /** A library the Skills panel offers as a one-click add. */
 export interface FeaturedLibrary {

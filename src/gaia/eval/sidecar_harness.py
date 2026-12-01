@@ -81,6 +81,8 @@ CANONICAL_EVENT_TYPES: "frozenset[str]" = frozenset(
         "reasoning",
         "tool_call",
         "tool_result",
+        "context_usage",
+        "speed",
         "needs_confirmation",
         "needs_input",
         "final",

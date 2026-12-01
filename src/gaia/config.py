@@ -354,6 +354,12 @@ class GaiaConfig:
         reduced_motion: Turn off the terminal UI's animations — the shimmer on
             the live status line, a pending prompt's pulse, and the spinner.
             ``GAIA_TUI_REDUCED_MOTION=1`` does the same for one launch.
+        harness_mode: Which parts of the agent run: ``light``, ``balanced`` or
+            ``full``. ``None`` is automatic: chosen from this PC's RAM and chat
+            model. See :mod:`gaia.harness_modes`. The
+            Agent UI and the TUI share it.
+        harness_parts: Parts switched away from that mode's value (part ->
+            on/off). Empty runs the mode as shipped.
     """
 
     profile: str = "chat"
@@ -396,6 +402,10 @@ class GaiaConfig:
     run_mode: Optional[str] = None
     run_profiles: Dict[str, Dict[str, str]] = field(default_factory=dict)
     reduced_motion: bool = False
+    harness_mode: Optional[str] = None
+    harness_parts: Dict[str, bool] = field(default_factory=dict)
+    #: The user has been told once that GAIA picked a mode below Full.
+    features_notice_seen: bool = False
 
     #: Field values as last read from or written to the file (not a field).
     _loaded: ClassVar[Optional[dict]] = None
@@ -883,7 +893,28 @@ class GaiaConfig:
                 f"GAIA config at {config_file}",
                 "Fix or delete that key in the file, then retry.",
             )
+        if "harness_mode" in kwargs or "harness_parts" in kwargs:
+            kwargs.update(
+                cls._check_harness(
+                    kwargs.get("harness_mode"),
+                    kwargs.get("harness_parts", {}),
+                    f"GAIA config at {config_file}",
+                )
+            )
         return cls(**kwargs)._snapshot()
+
+    @staticmethod
+    def _check_harness(mode: Any, parts: Any, where: str) -> dict:
+        """Valid ``harness_mode`` and ``harness_parts`` values, or a GaiaConfigError."""
+        from gaia import harness_modes
+
+        try:
+            return {
+                "harness_mode": harness_modes.validate_mode(mode),
+                "harness_parts": harness_modes.validate_parts(parts),
+            }
+        except ValueError as e:
+            raise GaiaConfigError(f"{where}: {e}") from e
 
     def _snapshot(self) -> "GaiaConfig":
         """Record the values as read, so :meth:`save` writes only what changed."""
@@ -1074,6 +1105,23 @@ class GaiaConfig:
         if key in ("run_mode", "run_profiles"):
             self._check_run_modes({key: value}, "gaia config")
             setattr(self, key, value)
+            return
+        if key == "harness_mode":
+            mode = None if value in (None, "", "auto", "default") else value
+            setattr(self, key, self._check_harness(mode, {}, "gaia config")[key])
+            return
+        if key == "harness_parts":
+            raw = value
+            if isinstance(value, str):
+                try:
+                    raw = json.loads(value) if value.strip() else {}
+                except json.JSONDecodeError as e:
+                    raise GaiaConfigError(
+                        "gaia config: harness_parts takes JSON, for example "
+                        "'{\"web\": false}'. Or choose parts in the Agent UI "
+                        "under Settings › Features, or with /features in the TUI."
+                    ) from e
+            setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
             return
         if key == "context_sizes":
             raise GaiaConfigError(

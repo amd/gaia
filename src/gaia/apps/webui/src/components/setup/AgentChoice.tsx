@@ -3,11 +3,13 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, Download, Loader2 } from 'lucide-react';
+import { BusyChatLinks } from '../BusyChatLinks';
 import { RadioGroup } from '../RadioGroup';
 import { useT } from '../../i18n/useT';
 import { ref, type MessageKey, type Param } from '../../i18n/registry';
 import * as api from '../../services/api';
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
+import { useChatStore } from '../../stores/chatStore';
 import type { AgentProgram, AgentPrograms, FlagshipAgent } from '../../types';
 import { agentName, AgentDownloadRow, useAgentDownload } from './AgentDownload';
 import { formatBytes } from './format';
@@ -49,9 +51,32 @@ const SAVE_ERRORS: Record<string, MessageKey> = {
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+/** A chat with a turn in flight, which a switch would cut off. */
+export interface BusyChat {
+    id: string;
+    title: string;
+    /** Paused on an approval or a question only the person can answer. */
+    waiting: boolean;
+}
+
+/** The chats a refused switch names, none when the server named none. */
+export function busyChats(err: unknown): BusyChat[] {
+    const chats = err instanceof api.ApiError && err.reason === 'agent_switch_chat_busy' ? err.body?.chats : null;
+    if (!Array.isArray(chats)) return [];
+    return chats.flatMap((c: Record<string, unknown>) => (
+        typeof c?.id === 'string'
+            ? [{ id: c.id, title: typeof c.title === 'string' ? c.title : '', waiting: c.waiting === true }]
+            : []
+    ));
+}
+
 export function saveErrorParam(err: unknown): Param {
     if (err instanceof api.ApiError && err.reason) {
         const key = SAVE_ERRORS[err.reason];
+        const chats = busyChats(err);
+        if (key && chats.length > 0 && chats.every((c) => c.waiting)) {
+            return ref('setup.agent.error.chatWaiting.other', { n: chats.length });
+        }
         if (key) return ref(key, { name: agentName('gaiacpp') });
         if (
             err.reason === 'agent_stop_failed'
@@ -94,6 +119,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     const [listing, setListing] = useState<AgentPrograms | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [saveError, setSaveError] = useState<Param | null>(null);
+    const [busy, setBusy] = useState<BusyChat[]>([]);
     const [saving, setSaving] = useState(false);
     const [open, setOpen] = useState(false);
     const mounted = useRef(true);
@@ -101,6 +127,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     const save = useCallback(async (id: FlagshipAgent, previous: string) => {
         setSaving(true);
         setSaveError(null);
+        setBusy([]);
         setListing((l) => (l ? { ...l, current: id } : l));
         try {
             const updated = await api.updateSettings({ flagship_agent: id });
@@ -109,6 +136,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
         } catch (err) {
             if (!mounted.current) return;
             setSaveError(saveErrorParam(err));
+            setBusy(busyChats(err));
             // A 422 or 409 saved nothing; any other failure may have saved it, so read back what the server holds.
             const refused = err instanceof api.ApiError && (err.httpStatus === 422 || err.httpStatus === 409);
             const back = refused ? null : await api.getAgentPrograms().catch(() => null);
@@ -295,7 +323,12 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                     </div>
                 </>
             )}
-            {saveError && <p className="agent-choice-error" role="alert">{t('setup.agent.saveFailed', { error: saveError })}</p>}
+            {saveError && (
+                <div className="agent-choice-error" role="alert">
+                    <p>{t('setup.agent.saveFailed', { error: saveError })}</p>
+                    {inSettings && <BusyChatLinks chats={busy} onOpened={() => useChatStore.getState().closeSettings()} />}
+                </div>
+            )}
         </section>
     );
 }

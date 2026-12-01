@@ -268,7 +268,9 @@ const SERVER_FAILED = {
 };
 
 const HARDWARE = { compatible: true, blockers: [], warnings: [], ram_gb: 128, gpu_name: 'AMD Radeon 8060S', npu_detected: true, disk_free_gb: 25, lemonade_running: true };
-const HARDWARE_BLOCKED = { ...HARDWARE, compatible: false, blockers: ['Needs 30 GB of disk; 4 GB free.'], warnings: ['Low memory: close other apps before you start.'] };
+/** No model server answered, so the GPU, NPU and model memory are unknown (#9584). */
+const HARDWARE_NO_SERVER = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false };
+const HARDWARE_BLOCKED ={ ...HARDWARE, compatible: false, blockers: ['Needs 30 GB of disk; 4 GB free.'], warnings: ['Low memory: close other apps before you start.'] };
 
 const providers = (gatewayReachable: boolean, envKey: boolean, localOnly = false) => {
     const blocked = localOnly
@@ -446,6 +448,16 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'check-failed',
         answers: { plan: PLAN_COLD, status: SERVER_FAILED },
         reach: (page) => expect(page.locator('.setup-result.is-failed')).toBeVisible(),
+    },
+    {
+        // Only the server failed: memory and the GPU are unknown, never failed or passed.
+        name: 'check-server-down',
+        // With no server the plan has no memory figures either.
+        answers: { plan: { ...PLAN_COLD, memory_gb: null, capacity_gb: null }, status: SERVER_FAILED, hardware: HARDWARE_NO_SERVER },
+        reach: async (page) => {
+            await expect(page.locator('#setup-check-rows .setup-result.is-failed')).toHaveCount(1);
+            await expect(page.locator('#setup-check-rows .setup-result.is-unchecked')).toHaveCount(2);
+        },
     },
     {
         name: 'plan',
@@ -888,6 +900,15 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'test-failed-memory',
         answers: { status: failedTests('memory', 'Not enough free memory to load the model.') },
         reach: (page) => expect(page.locator('.setup-failure')).toBeVisible(),
+    },
+    {
+        // Choose another model leads to Your setup, where the cloud model is offered beside the local one.
+        name: 'test-failed-choose-another',
+        answers: { status: failedTests('stuck', 'The model did not answer in time.') },
+        reach: async (page) => {
+            await page.getByRole('button', { name: /Choose another model|اختيار نموذج آخر/ }).click();
+            await expect(page.locator('.setup-where-card')).toHaveCount(2);
+        },
     },
     {
         name: 'test-failed-broken',

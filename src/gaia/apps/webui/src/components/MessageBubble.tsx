@@ -13,6 +13,7 @@ import temml from 'temml';
 import 'temml/dist/Temml-Local.css';
 import remarkWindowsPaths from '../utils/remarkWindowsPaths';
 import { remarkDocumentBreaks, remarkSoftBreaks } from '../utils/remarkSoftBreaks';
+import { remarkKeepIndent } from '../utils/remarkKeepIndent';
 import { remarkSkillCommand } from '../utils/remarkSkillCommand';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { namesASkill } from '../utils/skillCommand';
@@ -899,7 +900,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                     id={userBodyId}
                                     className={`msg-collapsible${userExpanded ? '' : ' is-collapsed'}`}
                                 >
-                                    <RenderedContent content={cleanedContent} skills={userSkills} />
+                                    <RenderedContent content={cleanedContent} skills={userSkills} keepIndent={message.role === 'user'} />
                                 </div>
                             )}
                             <ExpandToggle
@@ -920,7 +921,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             </details>
                         </>
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
-                        <RenderedContent content={cleanedContent} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} />
+                        <RenderedContent content={cleanedContent} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                     )}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
@@ -1476,7 +1477,7 @@ const NO_WRITTEN_FILES: readonly string[] = [];
 // Single dollars are money ("$5 and $10"); normalizeMathDelimiters turns real maths into `$$`.
 const REMARK_MATH: [typeof remarkMath, { singleDollarTextMath: boolean }] = [remarkMath, { singleDollarTextMath: false }];
 
-export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false }: {
+export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false, keepIndent = false }: {
     content: string;
     showCursor?: boolean;
     isStreaming?: boolean;
@@ -1485,14 +1486,16 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
     skills?: ReadonlyMap<string, SkillInfo> | null;
     /** The content is a Markdown file, whose hard-wrapped lines are one paragraph. */
     file?: boolean;
+    /** The user's own text: lines keep the spaces they were typed with. */
+    keepIndent?: boolean;
 }) {
     const documents = useChatStore((s) => s.documents);
     const citations = useMemo(() => buildCitationIndex(documents), [documents]);
     const markdown = useMemo(() => normalizeMathDelimiters(content), [content]);
     const remarkPlugins = useMemo(() => {
-        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
+        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, ...(keepIndent ? [remarkKeepIndent] : []), file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
         return skills ? [...base, [remarkSkillCommand, { skills }]] as PluggableList : base;
-    }, [skills, file]);
+    }, [skills, file, keepIndent]);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 

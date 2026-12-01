@@ -1387,6 +1387,9 @@ class SSEOutputHandler(OutputHandler):
             event["target"] = target
         self._emit(event)
 
+    def report_speed(self, tokens: int, ms: int):
+        self._emit({"type": "speed", "tokens": tokens, "ms": ms})
+
     # === Structured-render map (#2109) ===
 
     # Mapping from tool name to the card "kind" the frontend's render-card
@@ -3236,6 +3239,15 @@ def _truncate_summary(text: str, limit: int = 200) -> str:
     return f"{cut}…"
 
 
+def _seen_text_summary(data: Dict[str, Any]) -> Optional[str]:
+    """What an image tool read: ``answer`` (gaiacpp) or ``description`` (gaiapy)."""
+    for key in ("answer", "description"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return _truncate_summary(" ".join(value.split()), _SUMMARY_CHAR_CAP)
+    return None
+
+
 def _summarize_tool_result(data: Dict[str, Any]) -> str:
     """Create a detailed human-readable summary of a tool result."""
     if not isinstance(data, dict):
@@ -3345,7 +3357,7 @@ def _summarize_tool_result(data: Dict[str, Any]) -> str:
             return f"{status}: {_truncate_summary(str(msg))}"
         # A bare "success" tells the user nothing. Report what came back
         # instead, when the payload carries a countable collection (#2804).
-        return _count_summary(data) or str(status)
+        return _count_summary(data) or _seen_text_summary(data) or str(status)
 
     # Generic fallback - show more useful info
     keys = list(data.keys())[:6]

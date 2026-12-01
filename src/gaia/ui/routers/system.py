@@ -1229,12 +1229,42 @@ def _flagship_agent_setting() -> tuple[str, bool]:
     return fetch.saved_flagship(), fetch.native_flagship() is not None
 
 
-def _set_flagship_agent(choice: str) -> None:
+def _busy_chats(db: ChatDatabase) -> List[Dict[str, Any]]:
+    """The chats with a turn in flight, each with its title and whether it waits on the user."""
+    chats = []
+    for sid in run_manager.active_sessions():
+        run = run_manager.get(sid)
+        handler = run.handler if run is not None else None
+        session = db.get_session(sid) or {}
+        chats.append(
+            {
+                "id": sid,
+                "title": session.get("title") or "",
+                "waiting": bool(handler is not None and handler.waiting_on()),
+            }
+        )
+    return chats
+
+
+def _chat_busy_message(chats: List[Dict[str, Any]]) -> str:
+    """Words the refusal to switch agents while *chats* are in flight."""
+    names = ", ".join(f"\u201c{c['title'] or 'New Chat'}\u201d" for c in chats)
+    if all(c["waiting"] for c in chats):
+        return (
+            f"GAIA is waiting for your answer in {names}, and switching agents now "
+            "would cut that off. Answer or stop it, then switch."
+        )
+    return (
+        "GAIA is answering in a chat, and switching agents now would cut "
+        f"that answer off. Let it finish or stop it, then switch. In flight: {names}."
+    )
+
+
+def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
     """Save the agent choice and stop the running agent so the next message starts the new one."""
     from gaia.config import GaiaConfig
     from gaia.daemon.sidecars import fetch
     from gaia.daemon.sidecars.errors import SidecarError
-    from gaia.ui.run_manager import run_manager
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
@@ -1272,15 +1302,14 @@ def _set_flagship_agent(choice: str) -> None:
                 ),
             },
         )
-    if run_manager.active_sessions():
+    chats = _busy_chats(db)
+    if chats:
         raise HTTPException(
             status_code=409,
             detail={
                 "status": "agent_switch_chat_busy",
-                "message": (
-                    "GAIA is answering in a chat, and switching agents now would cut "
-                    "that answer off. Let it finish or stop it, then switch."
-                ),
+                "message": _chat_busy_message(chats),
+                "chats": chats,
             },
         )
     GaiaConfig.save_key("flagship_agent", choice)
@@ -1489,15 +1518,12 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
     from .providers import custom_model_override
 
     custom_model = custom_model_override(db)
-    context_size_str = db.get_setting("context_size")
-    context_size = int(context_size_str) if context_size_str else None
     agent_mode = resolve_agent_mode(db)
     dynamic_tools, dynamic_tools_locked = _resolve_dynamic_tools_setting()
     logger.debug(
-        "Settings loaded: custom_model=%s, context_size=%s, agent_mode=%s, "
+        "Settings loaded: custom_model=%s, agent_mode=%s, "
         "dynamic_tools=%s (locked=%s)",
         custom_model,
-        context_size,
         agent_mode,
         dynamic_tools,
         dynamic_tools_locked,
@@ -1509,7 +1535,6 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
     return SettingsResponse(
         custom_model=custom_model or None,
         model_status=model_status,
-        context_size=context_size,
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
@@ -1553,6 +1578,7 @@ def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
         return None
     db.set_setting("custom_model", None)
     local = providers._active_view(db)
+    server_down = False
     try:
         if local["model"]:
             providers.select_model(
@@ -1562,10 +1588,13 @@ def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
         reason = local["config_error"]
     except HTTPException as e:
         reason = e.detail
+        # 503 is the providers router's "model server not answering".
+        server_down = e.status_code == 503
     return {
         "code": "saved_models_not_checked",
         "severity": "warning",
         "reason": f"the local model could not be picked: {reason}",
+        "cause": "model_server_down" if server_down else None,
     }
 
 
@@ -1584,9 +1613,6 @@ async def update_settings(
     Pydantic *can* distinguish an explicit ``null`` from an unset field
     via ``model_fields_set``; we don't lean on that distinction here so
     clients have a single, simple rule (omit to keep, ``""`` to clear).
-
-    Setting ``context_size`` to null resets to the default (32768 tokens).
-    Non-null values must be >= 32768.
 
     Setting ``agent_mode`` controls background behaviour:
     'manual' | 'goal_driven' (default). 'autonomous' is rejected until its
@@ -1636,22 +1662,6 @@ async def update_settings(
         clear_restore_notice()
         if changed:
             _load_newly_selected_model(db)
-
-    # Only touch context_size when the field was explicitly included in the request.
-    if "context_size" in request.model_fields_set:
-        if request.context_size is None:
-            db.set_setting("context_size", None)
-            logger.info("Context size reset to default (%d)", _MIN_CONTEXT_SIZE)
-        else:
-            # Pydantic ge=32768 already rejects values below minimum at validation time,
-            # but guard here too in case the model is bypassed.
-            if request.context_size < _MIN_CONTEXT_SIZE:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"context_size must be >= {_MIN_CONTEXT_SIZE}",
-                )
-            db.set_setting("context_size", str(request.context_size))
-            logger.info("Context size set: %d tokens", request.context_size)
 
     if "agent_mode" in request.model_fields_set and request.agent_mode is not None:
         mode = request.agent_mode.strip()
@@ -1721,7 +1731,7 @@ async def update_settings(
     ):
         # Changes the program this PC runs, so only someone at this PC may ask.
         security.require_local_pc(http_request)
-        await run_in_threadpool(_set_flagship_agent, request.flagship_agent)
+        await run_in_threadpool(_set_flagship_agent, request.flagship_agent, db)
 
     policy_warnings: List[str] = []
     policy_notices: List[Dict[str, Any]] = []
@@ -1748,8 +1758,6 @@ async def update_settings(
     from .providers import custom_model_override
 
     custom_model = custom_model_override(db)
-    context_size_str = db.get_setting("context_size")
-    context_size = int(context_size_str) if context_size_str else None
     agent_mode = resolve_agent_mode(db)
     dynamic_tools, dynamic_tools_locked = _resolve_dynamic_tools_setting()
     model_status = await _check_model_status(custom_model) if custom_model else None
@@ -1759,7 +1767,6 @@ async def update_settings(
     return SettingsResponse(
         custom_model=custom_model or None,
         model_status=model_status,
-        context_size=context_size,
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,

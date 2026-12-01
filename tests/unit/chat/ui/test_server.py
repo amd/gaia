@@ -1598,7 +1598,7 @@ class TestDynamicToolsSetting:
 
     def test_omitting_field_leaves_persisted_value_unchanged(self, client, monkeypatch):
         """A PUT that omits dynamic_tools must not clobber the persisted value
-        (model_fields_set guard, mirroring context_size/agent_mode)."""
+        (model_fields_set guard, mirroring agent_mode)."""
         monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
         client.put("/api/settings", json={"dynamic_tools": True})
         client.put("/api/settings", json={"custom_model": ""})  # unrelated field
@@ -1730,7 +1730,42 @@ class TestNetworkPolicySetting:
         [notice] = response.json()["policy_notices"]
         assert notice["code"] == "saved_models_not_checked"
         assert "Gemma 4 E4B isn't downloaded." in notice["reason"]
+        assert notice["cause"] is None
         assert db.get_setting("custom_model") is None
+
+    def test_local_only_names_a_silent_model_server_as_the_cause(
+        self, client, db, monkeypatch, tmp_path
+    ):
+        """The app words a known cause itself; the raw error stays for its details."""
+        from fastapi import HTTPException
+
+        monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+        monkeypatch.setattr(
+            "gaia.llm.cloud_keys.users_lemonade_url", lambda: "http://127.0.0.1:59999"
+        )
+        monkeypatch.setattr(
+            "gaia.ui.routers.system.security.require_local_pc", lambda _request: None
+        )
+        raw = (
+            "The local model server is not reachable at http://127.0.0.1:59999/api/v1."
+        )
+
+        def unreachable(body, db):
+            raise HTTPException(status_code=503, detail=raw)
+
+        monkeypatch.setattr("gaia.ui.routers.providers.select_model", unreachable)
+        db.set_setting("custom_model", "fireworks.glm-5p3-flash")
+
+        response = client.put("/api/settings", json={"network_policy": "local_ai_only"})
+
+        assert response.status_code == 200
+        notices = response.json()["policy_notices"]
+        assert [n["code"] for n in notices] == [
+            "users_server_keeps_keys",
+            "saved_models_not_checked",
+        ]
+        assert notices[1]["cause"] == "model_server_down"
+        assert raw in notices[1]["reason"]
 
     def test_policy_cleanup_warnings_are_returned(self, client, monkeypatch, tmp_path):
         monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
@@ -1820,6 +1855,25 @@ class TestAgentModeSetting:
         resp = client.put("/api/settings", json={"agent_mode": "bogus"})
         assert resp.status_code == 400
         assert "goal_driven" in resp.json()["detail"]
+
+
+class TestWithdrawnContextSizeSetting:
+    """The old ``context_size`` setting was never applied; a saved one still loads."""
+
+    def test_saved_value_is_ignored_on_read(self, client, db):
+        db.set_setting("context_size", "131072")
+        resp = client.get("/api/settings")
+        assert resp.status_code == 200
+        assert "context_size" not in resp.json()
+
+    def test_old_client_sending_it_is_not_refused(self, client, db):
+        resp = client.put(
+            "/api/settings", json={"context_size": 65536, "agent_mode": "manual"}
+        )
+        assert resp.status_code == 200
+        assert "context_size" not in resp.json()
+        assert resp.json()["agent_mode"] == "manual"
+        assert db.get_setting("context_size") is None
 
 
 class TestSessionEndpoints:
@@ -2481,7 +2535,7 @@ class TestChatSendEndpoint:
 
             mock_stream.return_value = fake_stream()
 
-            resp = client.post(
+            client.post(
                 "/api/chat/send",
                 json={
                     "session_id": session_id,

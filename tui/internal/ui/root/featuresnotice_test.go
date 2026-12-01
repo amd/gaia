@@ -1,0 +1,142 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package root
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/amd/gaia/tui/internal/catalog"
+	"github.com/amd/gaia/tui/internal/control"
+	"github.com/amd/gaia/tui/internal/ui/preflight"
+)
+
+const (
+	lightNoticeNative = "GAIA is running in Light on this PC to save memory: memory, document search, image reading, " +
+		"skills and helper agents are off. Type /features full to use everything, or /features to see the parts."
+	lightNoticePython = "GAIA is running in Light on this PC to save memory: memory, document search, image reading, " +
+		"skills and media creation are off. Type /features full to use everything, or /features to see the parts."
+	noticeOpening = "GAIA is running in "
+)
+
+// startGaia launches the flagship as a start of the TUI does, on a PC with ram GB and config saved.
+func startGaia(t *testing.T, program, ram, config string) (FlagshipModel, programFixture) {
+	t.Helper()
+	f := installPrograms(t, catalog.PythonAgentBinary, catalog.NativeAgentBinary)
+	t.Setenv(catalog.HarnessRAMEnv, ram)
+	if config != "" {
+		saveFeatures(t, f.configPath, config)
+	}
+	m, _ := programSession(t, f, program)
+	return relaunch(t, m), f
+}
+
+// relaunch starts the session's agent again through the gate.
+func relaunch(t *testing.T, m FlagshipModel) FlagshipModel {
+	t.Helper()
+	updated, _ := m.beginPreflight(m.agent)
+	return passGate(t, updated.(FlagshipModel))
+}
+
+func savedDoc(t *testing.T, path string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := map[string]any{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("config.json is not valid JSON: %v", err)
+	}
+	return doc
+}
+
+// An automatic Light PC is told once: the next launch, and the next start, say nothing.
+func TestTheFeaturesNoticeIsShownOnce(t *testing.T) {
+	m, f := startGaia(t, preflight.FlagshipAgentNative, "16", `{"default_model":"Gemma-4-E4B-it-GGUF","full_access":true,"custom":{"a":[1,2]}}`)
+	if got := strings.Count(transcript(m), lightNoticeNative); got != 1 {
+		t.Fatalf("the notice is in the transcript %d times, want 1:\n%s", got, transcript(m))
+	}
+	want := map[string]any{
+		"default_model":        "Gemma-4-E4B-it-GGUF",
+		"full_access":          true,
+		"custom":               map[string]any{"a": []any{1.0, 2.0}},
+		"features_notice_seen": true,
+	}
+	if doc := savedDoc(t, f.configPath); !reflect.DeepEqual(doc, want) {
+		t.Errorf("config.json = %v, want %v", doc, want)
+	}
+	// A relaunch in the same run adds no second notice.
+	if m = relaunch(t, m); strings.Contains(transcript(m), noticeOpening) {
+		t.Errorf("a relaunch showed the notice again:\n%s", transcript(m))
+	}
+	// The next start of GAIA reads the saved key.
+	again, _ := programSession(t, f, preflight.FlagshipAgentNative)
+	if again = relaunch(t, again); strings.Contains(transcript(again), noticeOpening) {
+		t.Errorf("the next start showed the notice again:\n%s", transcript(again))
+	}
+}
+
+func TestTheFeaturesNoticeNamesThePythonAgentsParts(t *testing.T) {
+	m, _ := startGaia(t, preflight.FlagshipAgentPython, "16", "")
+	if got := strings.Count(transcript(m), lightNoticePython); got != 1 {
+		t.Fatalf("the notice is in the transcript %d times, want 1:\n%s", got, transcript(m))
+	}
+}
+
+// No notice, and nothing written, when it was seen, when GAIA runs Full, or when a mode was chosen.
+func TestTheFeaturesNoticeIsNotShownWhenItDoesNotApply(t *testing.T) {
+	for name, c := range map[string]struct{ ram, config string }{
+		"seen":   {"16", `{"features_notice_seen":true}`},
+		"full":   {"64", `{}`},
+		"chosen": {"16", `{"harness_mode":"light"}`},
+		"none":   {"64", ``},
+	} {
+		m, f := startGaia(t, preflight.FlagshipAgentNative, c.ram, c.config)
+		if strings.Contains(transcript(m), noticeOpening) {
+			t.Errorf("%s: the notice was shown:\n%s", name, transcript(m))
+		}
+		var before map[string]any
+		if c.config != "" {
+			if err := json.Unmarshal([]byte(c.config), &before); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if doc := savedDoc(t, f.configPath); !reflect.DeepEqual(doc, before) {
+			t.Errorf("%s: config.json changed to %v", name, doc)
+		}
+	}
+}
+
+// A notice that cannot be saved as shown is still shown, the log says why, and the next start shows it again.
+func TestTheFeaturesNoticeShowsEvenWhenItCannotBeSaved(t *testing.T) {
+	orig := markFeaturesNoticeSeen
+	t.Cleanup(func() { markFeaturesNoticeSeen = orig })
+	markFeaturesNoticeSeen = func() error { return errors.New("config.json: disk is full") }
+
+	m, f := startGaia(t, preflight.FlagshipAgentNative, "16", `{}`)
+	if got := strings.Count(transcript(m), lightNoticeNative); got != 1 {
+		t.Fatalf("the notice is in the transcript %d times, want 1:\n%s", got, transcript(m))
+	}
+	control.CloseLog()
+	logPath, _ := control.LogPath()
+	logged, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(logged), "config.json: disk is full") || !strings.Contains(string(logged), catalog.FeaturesNoticeSeenKey) {
+		t.Errorf("the failed save is not in the TUI log:\n%s", logged)
+	}
+	if m = relaunch(t, m); strings.Contains(transcript(m), noticeOpening) {
+		t.Errorf("a relaunch in the same run repeated the notice:\n%s", transcript(m))
+	}
+	again, _ := programSession(t, f, preflight.FlagshipAgentNative)
+	if again = relaunch(t, again); strings.Count(transcript(again), lightNoticeNative) != 1 {
+		t.Errorf("the next start did not show the notice once:\n%s", transcript(again))
+	}
+}

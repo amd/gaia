@@ -21,6 +21,7 @@ import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
+import { HarnessNotice } from './components/HarnessNotice';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
 import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
@@ -55,10 +56,12 @@ import { RETRY_INITIAL_MS, retryUntilOk, type Retrier } from './utils/retry';
 import { shouldShowStartupScreen } from './utils/startupGate';
 import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
+import { MOBILE_MAX_PX } from './utils/constants';
 import type { SetupCheck, StartCard } from './types';
 
 // Heavy, occasional screens load on first use.
 const MemoryDashboard = lazy(() => import('./components/MemoryDashboard').then((m) => ({ default: m.MemoryDashboard })));
+const UsageDashboard = lazy(() => import('./components/UsageDashboard').then((m) => ({ default: m.UsageDashboard })));
 const ScheduleManager = lazy(() => import('./components/ScheduleManager').then((m) => ({ default: m.ScheduleManager })));
 const DocumentLibrary = lazy(() => import('./components/DocumentLibrary').then((m) => ({ default: m.DocumentLibrary })));
 const FileBrowser = lazy(() => import('./components/FileBrowser').then((m) => ({ default: m.FileBrowser })));
@@ -153,6 +156,7 @@ function App() {
     const showDocLibrary = useChatStore((s) => s.showDocLibrary);
     const showFileBrowser = useChatStore((s) => s.showFileBrowser);
     const showMemoryDashboard = useChatStore((s) => s.showMemoryDashboard);
+    const showUsageDashboard = useChatStore((s) => s.showUsageDashboard);
     const showSchedules = useChatStore((s) => s.showSchedules);
     const sidebarOpen = useChatStore((s) => s.sidebarOpen);
     const sidebarCollapsed = useChatStore((s) => s.sidebarCollapsed);
@@ -163,7 +167,6 @@ function App() {
     const agents = useChatStore((s) => s.agents);
     const setPendingPrompt = useChatStore((s) => s.setPendingPrompt);
     const setDefaultPermissionMode = useChatStore((s) => s.setDefaultPermissionMode);
-    const setLocalOnly = useChatStore((s) => s.setLocalOnly);
     const openSettings = useChatStore((s) => s.openSettings);
     const settingsSection = useChatStore((s) => s.settingsSection);
     const syncSystemTheme = useChatStore((s) => s.syncSystemTheme);
@@ -339,10 +342,6 @@ function App() {
     const loadDefaultPermissionMode = useCallback(async () => {
         setDefaultPermissionMode((await api.listAllPermissions()).default_mode);
     }, [setDefaultPermissionMode]);
-    const loadNetworkPolicy = useCallback(async () => {
-        const settings = await api.getSettings();
-        if (settings?.network_policy) setLocalOnly(settings.network_policy === 'local_ai_only');
-    }, [setLocalOnly]);
 
     // The desktop window loads before the backend listens, so these retry until answered.
     const startupLoads = useRef<Retrier[]>([]);
@@ -356,13 +355,10 @@ function App() {
             retryUntilOk(loadDefaultPermissionMode, {
                 onError: (err, n) => { if (shouldLogRetry(n)) log.api.warn(`Default permission mode unavailable (attempt ${n}); retrying`, err); },
             }),
-            retryUntilOk(loadNetworkPolicy, {
-                onError: (err, n) => { if (shouldLogRetry(n)) log.api.warn(`Network policy unavailable (attempt ${n}); retrying`, err); },
-            }),
         ];
         startupLoads.current = loads;
         return () => loads.forEach((l) => l.stop());
-    }, [checkSetup, loadAgents, loadDefaultPermissionMode, loadNetworkPolicy]);
+    }, [checkSetup, loadAgents, loadDefaultPermissionMode]);
 
     // The backend answered after being unreachable: read now what startup could not.
     const onBackendBack = useCallback(() => {
@@ -708,6 +704,7 @@ function App() {
         }
         if (outgoing && isAbandonedDraft(outgoing, useChatStore.getState())) void cleanupAbandonedDraft(outgoing);
         store.setShowMemoryDashboard(false);
+        store.setShowUsageDashboard(false);
         store.setShowSchedules(false);
         choseNewChatRef.current = true;
         setHeldForAgent(false);
@@ -731,6 +728,7 @@ function App() {
     const openChatFromNotification = useCallback((id: string) => {
         const store = useChatStore.getState();
         store.setShowMemoryDashboard(false);
+        store.setShowUsageDashboard(false);
         store.setShowSchedules(false);
         setShowNotificationPanel(false);
         openChatFromTray(id);
@@ -820,7 +818,7 @@ function App() {
     // The sidebar is a drawer on narrow windows: closed on load and when a
     // window narrows, open again when it widens (collapse is separate there).
     useEffect(() => {
-        const mq = window.matchMedia?.('(max-width: 768px)');
+        const mq = window.matchMedia?.(`(max-width: ${MOBILE_MAX_PX}px)`);
         if (!mq) return;
         const sync = () => setSidebarOpen(!mq.matches);
         sync();
@@ -896,7 +894,7 @@ function App() {
     useMobileAccessRequests((on) => { void (on ? openMobileAccess() : stopMobileAccess()); });
     useEffect(() => { announceMobileAccess(tunnelActive); }, [tunnelActive]);
 
-    const isMobile = useMediaQuery('(max-width: 768px)');
+    const isMobile = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
 
     // A transient status loss must not replace a UI that was already shown.
     const showStartup = shouldShowStartupScreen(
@@ -965,9 +963,11 @@ function App() {
     }
 
     // Beside a chat or a new chat, in the desktop app only.
-    const paneApi = !showMemoryDashboard && !showSchedules ? browserPaneApi() : undefined;
+    const paneApi = !showMemoryDashboard && !showUsageDashboard && !showSchedules ? browserPaneApi() : undefined;
     const main = showMemoryDashboard ? (
         <Suspense fallback={<Loading />}><MemoryDashboard /></Suspense>
+    ) : showUsageDashboard ? (
+        <Suspense fallback={<Loading />}><UsageDashboard /></Suspense>
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
@@ -1023,6 +1023,7 @@ function App() {
                 {/* Model downloads, here when the sidebar that usually shows them is closed or collapsed. */}
                 {(!sidebarOpen || sidebarCollapsed) && <DownloadChip placement="main" />}
                 {flagshipMissing && <FlagshipAgentNotice onInstalled={loadAgents} noBuild={noAgentBuild} />}
+                <HarnessNotice ready={setup.state === 'ready'} />
                 {/* A restore that worked is passing news: a toast, so the page doesn't shift twice. */}
                 {restoreNotice?.ok && (
                     <div className="toast app-restore-toast" role="status">{t('model.restore.done')}</div>
@@ -1040,7 +1041,7 @@ function App() {
                 )}
                 {/* Leaving the crashed area, or New chat again, clears the crash. */}
                 <ErrorBoundary
-                    resetKey={showMemoryDashboard ? 'memory' : (currentSessionId ?? `new-${newChatFocus}`)}
+                    resetKey={showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : (currentSessionId ?? `new-${newChatFocus}`)}
                     area="main"
                 >
                     {main}

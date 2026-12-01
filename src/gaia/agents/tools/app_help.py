@@ -50,6 +50,7 @@ SETTINGS_TABS: Dict[str, str] = {
     "setup": "Setup",
     "mode": "Run mode",
     "model": "Agent & model",
+    "features": "Features",
     "images": "Image creation",
     "permissions": "Permissions",
     "skills": "Skills",
@@ -173,6 +174,9 @@ PLACES: Dict[str, Place] = {
     ),
     "settings.model": _tab(
         "model", "model", "context size", "gaiacpp", "agent program"
+    ),
+    "settings.features": _tab(
+        "features", "features", "light mode", "lightweight", "use less memory"
     ),
     "settings.images": _tab("images", "image creation", "image size", "picture"),
     "settings.permissions": _tab("permissions", "permission"),
