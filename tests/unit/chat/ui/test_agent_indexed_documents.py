@@ -331,3 +331,23 @@ def test_a_failed_copy_leaves_no_placeholder_that_forces_an_id_prefix(
     add_indexed_documents(db, session["id"], [(str(outside), 3)])
     [library_doc] = db.list_documents()
     assert Path(library_doc["filepath"]).name == "plant_manual.md"
+
+
+def test_a_reattached_file_with_new_content_keeps_the_name_the_user_gave(
+    tmp_path, home, db
+):
+    from gaia.ui.agent_documents import add_chat_uploads
+    from gaia.upload_names import place_copy
+
+    uploads = tmp_path / "gaia-home" / "chat" / "uploads"
+    uploads.mkdir(parents=True)
+    first = place_copy(uploads, "notes", ".txt", b"budget 40k")
+    second = place_copy(uploads, "notes", ".txt", b"budget 55k")
+    assert second.name != first.name  # the id prefix is only the disk name
+    session = db.create_session()["id"]
+
+    add_chat_uploads(db, session, [str(first)])
+    add_chat_uploads(db, session, [str(second)])
+
+    names = sorted(d["filename"] for d in db.get_session_documents(session))
+    assert names == ["notes (2).txt", "notes.txt"]

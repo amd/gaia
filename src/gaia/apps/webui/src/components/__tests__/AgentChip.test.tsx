@@ -12,7 +12,10 @@ import * as api from '../../services/api';
 import { AGENT_PROGRAMS, SETTINGS } from '../../test/setupApiMocks';
 import { log } from '../../utils/logger';
 
-vi.mock('../../services/api');
+vi.mock('../../services/api', async (importOriginal) => {
+    const real = await importOriginal<typeof api>();
+    return { ...real, getAgentPrograms: vi.fn(), updateSettings: vi.fn() };
+});
 const getAgentPrograms = vi.mocked(api.getAgentPrograms);
 
 beforeEach(() => {
@@ -58,6 +61,30 @@ describe('AgentChip', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent('a chat is answering');
         expect(screen.getByRole('radio', { name: /Fast and light/ })).toBeChecked();
         expect(useActiveAgentStore.getState().current).toBe('gaiacpp');
+    });
+
+    it('says which chats wait on the user and opens one from the menu', async () => {
+        getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        const raw = 'GAIA is waiting for your answer in two chats.';
+        const chats = [
+            { id: 'chat-a', title: 'Alder budget', waiting: true },
+            { id: 'chat-b', title: 'Revenue per region', waiting: true },
+        ];
+        vi.mocked(api.updateSettings).mockRejectedValue(
+            new api.ApiError(raw, 409, raw, 'agent_switch_chat_busy', [], { status: 'agent_switch_chat_busy', message: raw, chats }),
+        );
+        render(<AgentChip />);
+        await userEvent.click(await screen.findByRole('button', { name: 'Fast and light · Beta' }));
+        await userEvent.click(screen.getByRole('radio', { name: /Full-featured/ }));
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('2 chats are waiting for your answer');
+        expect(alert).not.toHaveTextContent('is answering in a chat');
+        expect(within(alert).getByRole('button', { name: 'Open “Alder budget”' })).toBeInTheDocument();
+
+        await userEvent.click(within(alert).getByRole('button', { name: 'Open “Revenue per region”' }));
+        expect(useChatStore.getState().currentSessionId).toBe('chat-b');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
     it('leads to the full agent settings from the menu', async () => {

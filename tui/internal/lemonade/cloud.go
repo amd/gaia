@@ -175,6 +175,10 @@ func IsCloudID(id string) bool {
 	return strings.HasPrefix(id, "fireworks.") || strings.HasPrefix(id, "amd.") || IsHybridID(id)
 }
 
+// IsProviderCloudID reports an id a cloud provider serves, which hybrid is not:
+// gaia.llm.lemonade_client.cloud_model_provider, the rule automatic features use.
+func IsProviderCloudID(id string) bool { return IsCloudID(id) && !IsHybridID(id) }
+
 // ChatProviders are the places chat can run, in the order they are offered:
 // this PC first, then the cloud providers Lemonade routes to.
 var ChatProviders = []string{"local", "fireworks", "amd"}

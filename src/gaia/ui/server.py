@@ -38,7 +38,7 @@ from starlette.convertors import PathConvertor, register_url_convertor
 
 from gaia.agents.install_hints import agent_wheel_failed_message
 from gaia.client_hangups import quiet_client_hangups
-from gaia.config import UnsafeGaiaHomeError
+from gaia.config import GaiaConfigError, UnsafeGaiaHomeError
 from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.ports import AGENT_UI_PORT
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
@@ -80,6 +80,7 @@ from .routers import environment as environment_router_mod
 from .routers import files as files_router_mod
 from .routers import goals as goals_router_mod
 from .routers import gpu_memory as gpu_memory_router_mod
+from .routers import harness as harness_router_mod
 from .routers import hub as hub_router_mod
 from .routers import images as images_router_mod
 from .routers import lemonade as lemonade_router_mod
@@ -465,6 +466,11 @@ def create_app(
         # A client resetting a queued connection must not close the listener.
         keep_listening_after_client_resets(asyncio.get_running_loop())
         _eval_provider_kwargs()
+        try:
+            harness_router_mod.settle(free_models=False)
+        except (GaiaConfigError, ValueError) as e:
+            # Settings › Features reports the same error where it can be fixed.
+            logger.error("Could not apply Settings › Features at startup: %s", e)
 
         # ── Boot-time initialization via DispatchQueue ──────────────────
         # Replaces the previous fire-and-forget asyncio.create_task() calls
@@ -928,6 +934,7 @@ def create_app(
     app.include_router(onboarding_router_mod.router)
     app.include_router(setup_router_mod.router)
     app.include_router(gpu_memory_router_mod.router)
+    app.include_router(harness_router_mod.router)
     app.include_router(resources_router_mod.router)
     app.include_router(lemonade_router_mod.router)
     app.include_router(logs_router_mod.router)

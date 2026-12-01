@@ -19,6 +19,7 @@ import { readsAloudWhenDone } from '../utils/autoReadAloud';
 import { useReadAloudSettings } from '../hooks/useReadAloudSettings';
 import { RecordingProgress } from './RecordingProgress';
 import { ensureModel, modelKnownReady } from '../stores/modelNeededStore';
+import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
 import { policyAlertNotification, showPermissionRequest, toolResultUpdates } from '../utils/toolEvents';
 import * as api from '../services/api';
@@ -1666,7 +1667,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         const documents = dropped.filter((file) => !isAttachment(file));
         if (documents.length === 0) return;
 
-        if (!(await ensureModel('embedding'))) return;
+        if (!(await ensureSearchModel())) return;
         setActionError(null);
         const failures = await addDroppedFiles(sessionId, documents);
         if (failures.length > 0) {

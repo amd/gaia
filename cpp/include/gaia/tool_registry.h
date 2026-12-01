@@ -71,6 +71,12 @@ public:
     /// Remove a tool from the registry.
     bool removeTool(const std::string& name);
 
+    /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
+    void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }
+
+    /// Why `name` is switched off, "" when it isn't.
+    std::string offNotice(const std::string& name) const;
+
     /// Get all registered tools (ordered by name).
     const std::map<std::string, ToolInfo>& allTools() const;
 
@@ -169,6 +175,7 @@ private:
     ToolPreCheck preCheck_;
     ToolArgRewrite argRewrite_;
     std::map<std::string, ToolInfo> tools_;
+    std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;
     ToolPolicy defaultPolicy_ = ToolPolicy::ALLOW;
     std::shared_ptr<AllowedToolsStore> allowedStore_;

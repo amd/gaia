@@ -736,6 +736,8 @@ class AgentStepResponse(BaseModel):
     refused: Optional[bool] = None
     # GAIA turned this call down itself; no prompt was shown, so not the user's no.
     autoDeclined: Optional[bool] = None
+    # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
+    skipped: Optional[bool] = None
     active: bool = False
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None

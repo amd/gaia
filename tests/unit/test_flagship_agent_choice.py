@@ -450,6 +450,28 @@ def test_a_switch_is_refused_while_a_chat_is_answering(
     assert stops == []
 
 
+def test_a_refused_switch_names_the_chats_waiting_for_the_user(
+    client, fake_gaiacpp, stops, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from gaia.ui.run_manager import run_manager
+
+    sid = client.post("/api/sessions", json={"title": "Alder budget"}).json()["id"]
+    waiting = SimpleNamespace(handler=SimpleNamespace(waiting_on=lambda: "permission"))
+    monkeypatch.setattr(run_manager, "active_sessions", lambda: [sid])
+    monkeypatch.setattr(run_manager, "get", lambda _sid: waiting)
+
+    r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
+
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["status"] == "agent_switch_chat_busy"
+    assert detail["chats"] == [{"id": sid, "title": "Alder budget", "waiting": True}]
+    assert "waiting for your answer in \u201cAlder budget\u201d" in detail["message"]
+    assert stops == []
+
+
 def test_the_agent_cannot_be_switched_from_another_computer(fake_gaiacpp, stops):
     remote = TestClient(create_app(db_path=":memory:"), headers={"X-Gaia-UI": "1"})
     r = remote.put("/api/settings", json={"flagship_agent": "gaiacpp"})
