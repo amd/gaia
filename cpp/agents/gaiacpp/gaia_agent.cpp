@@ -292,15 +292,9 @@ void GaiaAgent::registerTools() {
                                       : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
                                                                           : args["command"].get<std::string>();
             if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
-                // A shell left in an attached file's folder opens nothing else there.
-                const std::string beside = ws->attachedFileFolder(shellFolder ? shellFolder() : "");
-                if (!beside.empty()) why = openOutside([&] { return ws->judgePath(beside); });
-                if (why.empty()) {
-                    why = openOutside([&] {
-                        return ws->judgeCommand(asRun, !BashTools::detectShell().empty(),
-                                                shellFolder ? shellFolder() : "");
-                    });
-                }
+                why = openOutside([&] {
+                    return ws->judgeCommand(asRun, !BashTools::detectShell().empty(), shellFolder ? shellFolder() : "");
+                });
                 // What the command reaches once the shell has expanded and resolved its words.
                 if (why.empty()) {
                     ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();

@@ -160,12 +160,12 @@ function OutputsList({ sessionId, items, onJumpToMessage }: { sessionId: string;
                                         </button>
                                     )}
                                     {item.openable && item.path && (
-                                        <button type="button" className="sp-action" onClick={() => act(api.openFileInApp(item.path as string), visibleName(item.name))}>
+                                        <button type="button" className="sp-action" onClick={() => act(api.openFileInApp(item.path as string, sessionId), visibleName(item.name))}>
                                             {t('sp.open')}
                                         </button>
                                     )}
                                     {item.revealable && item.path && (
-                                        <button type="button" className="sp-action" onClick={() => act(api.openFileOrFolder(item.path as string, true), visibleName(item.name))}>
+                                        <button type="button" className="sp-action" onClick={() => act(api.openFileOrFolder(item.path as string, true, sessionId), visibleName(item.name))}>
                                             <FolderOpen size={11} aria-hidden="true" /> {t('sp.showInFolder')}
                                         </button>
                                     )}
