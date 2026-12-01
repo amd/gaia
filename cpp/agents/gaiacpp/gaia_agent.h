@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <gaia/agent.h>
+#include <gaia/automation_store.h>
 #include <gaia/document_index.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
@@ -24,6 +25,7 @@
 #include <gaia/workspace.h>
 
 #include <atomic>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 
@@ -32,7 +34,7 @@ namespace gaia {
 class GaiaAgent : public Agent {
 public:
     struct Options {
-        bool webTools = true;  // web_fetch (still CONFIRM-gated)
+        bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Folders the tools may touch; empty = the working directory. Ignored
@@ -46,6 +48,8 @@ public:
         std::string embeddingModel;  // empty = keyword-only retrieval
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
+        bool automations = true;     // scheduled reminders, summaries, alerts and triggers
+        std::string automationsPath; // empty = AutomationStore::defaultPath()
         bool vision = true;          // analyze_image
         std::string visionModel;     // empty = the agent's own model
         std::string transcribeModel; // empty = no transcribe_audio
@@ -100,10 +104,21 @@ protected:
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void onTurnStart() override;
+    /// The current time, sent with the turn's message so the system prompt holds only the date.
+    std::string turnContext() const override;
+    void prepareTurnMessages(std::vector<Message>& userMessages) override;
+    void onTurnEnd() override;
 
     UsageStats sideUsage() const override;
 
 public:
+    /// Split a `/research` or `/research-report` turn into `{notes, topic}`,
+    /// where `notes` are leading bracketed app notes (e.g. working folder).
+    /// Returns nullopt for ordinary messages.
+    static std::optional<std::pair<std::string, std::string>> splitResearchCommand(const std::string& text);
+
+    /// The user message kept in conversation history for a `/research` turn.
+    static std::string researchMessage(const std::string& notes, const std::string& topic);
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -113,6 +128,10 @@ public:
     /// What a chat user can do about a reply cut off at the limit: the app and the terminal UI
     /// set the limit themselves, so "--max-tokens" names nothing they can reach.
     static constexpr const char* kChatReplyLimitRemedy = "Break the request into smaller steps";
+
+    /// What an Agent UI user can do about a reasoning-only reply: the sidecar picks the tool
+    /// protocol per turn, so "--native-tools" names nothing they can reach.
+    static constexpr const char* kChatNativeToolsRemedy = "choose a model that supports tool calling.";
 
     /// A tool call of the turn, as the answer checks below see it.
     struct CallSeen {
@@ -249,6 +268,7 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
     /// The chat's switches, checked before a tool can ask for approval.
     std::optional<json> switchRefusal(const ToolInfo& tool, const json& args) const;
@@ -266,9 +286,11 @@ private:
     mutable std::mutex turnListingMu_;
     std::optional<std::string> turnListing_;  // unset until the first turn starts
     std::string turnTextSize_;                // how much text the working folder holds, in words for the prompt
+    std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
+    std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;
@@ -277,6 +299,7 @@ private:
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
     std::unique_ptr<MemoryStore> memory_;
+    std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
 
     json delegateTasks(const json& args);

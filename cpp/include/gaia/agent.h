@@ -14,9 +14,11 @@
 #pragma once
 
 #include <atomic>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <vector>
@@ -189,7 +191,43 @@ public:
     /// The agent loop checks this flag between steps and exits early
     /// with a partial result. Safe to call from any thread.
     /// The flag is automatically reset at the start of the next processQuery().
-    void requestCancel() { cancelled_.store(true); }
+    void requestCancel() {
+        cancelled_.store(true);
+        std::lock_guard<std::mutex> lock(followupMutex_);
+        acceptingFollowups_ = false;
+        pendingFollowups_.clear();
+    }
+
+    /// Hand the running processQuery() turn a user follow-up to fold in at the
+    /// next step boundary (or before sealing a final answer). Returns false
+    /// when text is blank, the turn is cancelled, or no turn is accepting
+    /// follow-ups. Safe to call from any thread.
+    bool queueFollowup(const std::string& text);
+
+    /// Discard any queued mid-turn follow-ups. Safe to call from any thread.
+    void clearPendingFollowups();
+
+    /// Drain and return any queued mid-turn follow-ups that were never read.
+    /// Safe to call from any thread.
+    std::vector<std::string> takePendingFollowups();
+
+    /// Called with each follow-up text when the agent drains it into the
+    /// conversation (at a step boundary or before sealing a final answer).
+    void setFollowupTakenCallback(std::function<void(const std::string&)> cb) {
+        followupTakenCallback_ = std::move(cb);
+    }
+
+    /// Called when a turn ends with queued follow-ups that were never read.
+    void setFollowupReturnedCallback(std::function<void(const std::vector<std::string>&)> cb) {
+        followupReturnedCallback_ = std::move(cb);
+    }
+
+    /// Number of queued mid-turn follow-ups waiting to be drained.
+    size_t pendingFollowupCount() const;
+
+    /// Framing prepended to each mid-turn follow-up so the model finishes the
+    /// work in progress before addressing the addition.
+    static const std::string FOLLOWUP_PREAMBLE;
 
     /// Also stop when `check` returns true. Unlike requestCancel(), it isn't
     /// reset when a run starts, so a Stop that lands just before one holds.
@@ -373,6 +411,20 @@ protected:
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
 
+    /// Facts that change every turn (such as the clock), called once after
+    /// onTurnStart(). They go ahead of the user's message, fenced off from it,
+    /// so the system prompt stays the same from turn to turn. Empty adds nothing.
+    virtual std::string turnContext() const { return ""; }
+
+    /// Called before userMessages are appended to conversation history and before
+    /// onTurnStart(). Override to rewrite slash commands (such as /research) into
+    /// their clean user message and per-turn prompt state.
+    virtual void prepareTurnMessages(std::vector<Message>& /*userMessages*/) {}
+
+    /// Called once when processQueryInternal exits (normal return or exception),
+    /// to clear any per-turn state installed by prepareTurnMessages().
+    virtual void onTurnEnd() {}
+
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
 
@@ -387,7 +439,12 @@ protected:
         std::filesystem::file_time_type started{};
         /// The start of what the tool returned (for answer review), at most 20000 characters.
         std::string output;
+        /// Part of wallSeconds spent waiting on a person to answer an approval or folder prompt.
+        double approvalWaitSeconds = 0.0;
     };
+
+    /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
+    void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }
 
     /// Every tool call of the query in progress, in order (for answer review).
     const std::vector<ToolCallRecord>& turnToolCalls() const { return turnToolCalls_; }
@@ -411,6 +468,11 @@ private:
     /// history write (text-only; image parts stripped).
     json processQueryInternal(const std::vector<Message>& userMessages, int maxSteps);
 
+    void applyFollowups(const std::deque<std::string>& batch, std::vector<Message>& messages,
+                        bool replacingDraft = false);
+    size_t drainFollowups(std::vector<Message>& messages);
+    bool drainFollowupsOrSeal(std::vector<Message>& messages, bool canContinue);
+
     /// Whether to send native ``tools`` for cfg's model under the Auto policy:
     /// the built-in table, else the ``tool-calling`` label in the server's catalog.
     bool autoNativeToolCalls(const AgentConfig& cfg);
@@ -425,6 +487,8 @@ private:
         std::vector<ToolCall> toolCalls;
         /// The server's finish_reason ("stop", "length", "tool_calls"); empty when not reported.
         std::string finishReason;
+        /// The reply carried reasoning text, whether or not it answered.
+        bool reasoned = false;
     };
 
     /// Send messages to the LLM and get a response with usage stats.
@@ -509,6 +573,13 @@ private:
     std::function<int()> requestTimeout_;
     bool cancelRequested() const { return cancelled_.load() || (cancelCheck_ && cancelCheck_()); }
 
+    // Mid-turn follow-up queue guarded by followupMutex_.
+    mutable std::mutex followupMutex_;
+    std::deque<std::string> pendingFollowups_;
+    bool acceptingFollowups_ = false;
+    std::function<void(const std::string&)> followupTakenCallback_;
+    std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
+
     AgentState executionState_ = AgentState::PLANNING;
     json currentPlan_;
     int currentStep_ = 0;
@@ -520,6 +591,9 @@ private:
     std::string turnRequest_;
     std::map<std::string, bool> serverToolCalling_;  // base URL + model id -> label seen
     int turnStep_ = 0;
+    double toolApprovalWait_ = 0.0;
+    // The latest streamed request: when it went out and when its first piece arrived.
+    std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
     std::vector<Message> conversationHistory_;
 
     // Full text of recent tool outputs, by id, for read_tool_output.

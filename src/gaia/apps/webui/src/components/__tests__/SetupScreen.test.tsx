@@ -441,7 +441,7 @@ describe('SetupScreen: the recommendation', () => {
         const hero = within(await planScreen());
         expect(hero.getByText('Ryzen AI NPU')).toBeInTheDocument();
         expect(hero.queryByText('AMD Radeon 8060S')).not.toBeInTheDocument();
-        expect(hero.getByText("Reading images is off: the NPU model doesn't read images.")).toBeInTheDocument();
+        expect(hero.getByText("Reading images is off: this NPU model doesn't read images.")).toBeInTheDocument();
     });
 
     it('calls a saved pick the user\'s choice, not a recommendation', async () => {
@@ -947,7 +947,7 @@ describe('SetupScreen: warnings and confirmations', () => {
         fireEvent.click(screen.getByRole('radio', { name: 'Ryzen AI NPU' }));
         expect(chatRadio(/Gemma 4 E2B \(NPU\)/)).toBeChecked();
         // Reading images is off on the NPU: said plainly, with nothing to pick or download.
-        expect(screen.getByText(/runs on the NPU, which doesn't read images, so reading images is off/)).toBeInTheDocument();
+        expect(screen.getByText(/runs on the NPU and doesn't read images, so reading images is off/)).toBeInTheDocument();
         expect(screen.queryByRole('radio', { name: /Skip for now/ })).not.toBeInTheDocument();
         clickContinue();
         await waitFor(() => expect(mockedApi.chooseSetupChatModel).toHaveBeenCalledWith(FLM.id, false, false));
@@ -1022,6 +1022,52 @@ describe('SetupScreen: agent', () => {
         expect(plan.queryByRole('button', { name: 'Change the agent' })).toBeNull();
     });
 
+    it('when cloud is selected, Change opens only the agent picker and keeps cloud selected', async () => {
+        await open();
+        const cloudCard = screen.getByRole('region', { name: 'Cloud model' });
+        fireEvent.click(cloudCard);
+        expect(screen.getByRole('radio', { name: 'Use a cloud model' })).toBeChecked();
+        expect(within(cloudCard).getByText(/^Agent: Full-featured/)).toBeInTheDocument();
+        expect(within(screen.getByRole('region', { name: 'Recommended setup' })).queryByRole('button', { name: 'Change the agent' })).toBeNull();
+
+        fireEvent.click(within(cloudCard).getByRole('button', { name: 'Change the agent' }));
+        expect(await screen.findByRole('heading', { name: 'Choose your agent' })).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Choose your agent and models' })).toBeNull();
+        expect(screen.queryByText('Run on')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Finish setup' })).toBeNull();
+
+        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
+        fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+        expect(await screen.findByRole('radio', { name: 'Use a cloud model' })).toBeChecked();
+        expect(within(screen.getByRole('region', { name: 'Cloud model' })).getByText(/^Agent: Fast and light/)).toBeInTheDocument();
+    });
+
+    it('picking an agent for cloud saves it on Test and connect before starting the cloud run', async () => {
+        mockedApi.connectProviderWaitingForOs.mockResolvedValue({} as Awaited<ReturnType<typeof api.connectProviderWaitingForOs>>);
+        mockedApi.listProviderModels.mockResolvedValue({
+            provider: 'fireworks',
+            models: [{ id: 'fireworks.m1', context_length: null, downloaded: true, labels: [], rank: 1, note: null, evidence: null }],
+        });
+        mockedApi.selectModel.mockResolvedValue({ provider: 'fireworks', model: 'fireworks.m1', label: 'm1', remote: true, is_default: false });
+        mockedApi.listSessions.mockResolvedValue({ sessions: [], total: 0 });
+        mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
+        await open();
+        const cloudCard = screen.getByRole('region', { name: 'Cloud model' });
+        fireEvent.click(cloudCard);
+        fireEvent.click(within(cloudCard).getByRole('button', { name: 'Change the agent' }));
+        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
+        fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
+        clickContinue();
+        await screen.findByRole('heading', { name: 'Connect a cloud provider' });
+        fireEvent.change(screen.getByLabelText('Fireworks AI API key'), { target: { value: 'k' } });
+        fireEvent.click(screen.getByRole('button', { name: /Test and connect/ }));
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+        expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
+        expect(order(mockedApi.updateSettings)).toBeLessThan(order(mockedApi.startSetup));
+        expect(mockedApi.startSetup.mock.calls[0][0]).toBe(true);
+    });
+
     it('gaiapy: nothing about the agent is saved, and the run starts as before', async () => {
         await open();
         await toModels();
@@ -1058,7 +1104,7 @@ describe('SetupScreen: agent', () => {
         expect(await screen.findByText(`Couldn't switch the agent: ${busy}`)).toBeInTheDocument();
         expect(mockedApi.startSetup).not.toHaveBeenCalled();
         expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: 'Carry on with gaiapy' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Carry on with Full-featured' }));
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
         expect(mockedApi.updateSettings).toHaveBeenCalledTimes(1);
     });
@@ -1092,12 +1138,12 @@ describe('SetupScreen: agent', () => {
             mockedApi.startAgentDownload.mockResolvedValue(job({ state: 'failed', error: 'Connection reset.' }));
             await pick(/gaiacpp/);
             clickContinue();
-            const failed = (await screen.findByText("gaiacpp didn't download.")).closest('[role="alert"]') as HTMLElement;
-            expect(failed).toHaveTextContent('Try again, or carry on with gaiapy');
+            const failed = (await screen.findByText("Fast and light didn't download.")).closest('[role="alert"]') as HTMLElement;
+            expect(failed).toHaveTextContent('Try again, or carry on with Full-featured');
             expect(mockedApi.startSetup).not.toHaveBeenCalled();
             fireEvent.click(within(failed).getByRole('button', { name: /Retry/ }));
             await waitFor(() => expect(mockedApi.startAgentDownload).toHaveBeenCalledTimes(2));
-            fireEvent.click(await screen.findByRole('button', { name: 'Carry on with gaiapy' }));
+            fireEvent.click(await screen.findByRole('button', { name: 'Carry on with Full-featured' }));
             await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
             expect(mockedApi.updateSettings).not.toHaveBeenCalled();
         });

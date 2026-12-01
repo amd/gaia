@@ -356,7 +356,7 @@
           },
           "no_skills": {
             "default": false,
-            "description": "Run this one-shot with no skills: none suggested, found, loaded or learned (contract >= 2.32), as `gaia -p --no-skills`. Needs a request with no session_id.",
+            "description": "Run this one-shot with no skills: none suggested, found, loaded or learned, and tell the model skills are off (contract >= 2.32), as `gaia -p --no-skills`. Needs a request with no session_id.",
             "title": "No Skills",
             "type": "boolean"
           },
@@ -513,7 +513,7 @@
                 "type": "null"
               }
             ],
-            "description": "The answer: an option's 'value' (or its 'label'), or free text when the question set allow_free_text. The spec §5.1 name, shared with the email agent, the Agent UI and the TUI.",
+            "description": "The answer: an option's 'value' (or its 'label'), or free text when the question set allow_free_text. The spec §5.1 name, shared with the Agent UI and the TUI.",
             "title": "Value"
           }
         },

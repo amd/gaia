@@ -270,9 +270,10 @@ def test_user_mode_failure_is_spec_driven_no_other_agent_leak(monkeypatch):
     with pytest.raises(SidecarSpawnError) as exc_info:
         m.build_spawn_command(port=9123)
     msg = str(exc_info.value)
-    assert "gaia hub install toy" in msg
+    # Only the flagship is published, so a toy agent gets no install command.
+    assert "no 'toy' download" in msg
+    assert "gaia hub" not in msg and "gaia init" not in msg
     assert "GAIA_TOY_AGENT_MODE=dev" in msg
-    assert "gaia hub install gaia" not in msg
     assert "GAIA_GAIA_AGENT_MODE" not in msg
     assert "Docs:" not in msg  # _TOY_SPEC has no docs_url
 
@@ -880,6 +881,30 @@ def test_start_does_not_retry_on_health_timeout(monkeypatch, tmp_path):
     assert len(spawns) == 1  # no retry on timeout
 
 
+def test_a_failed_start_names_its_saved_problem_report(monkeypatch, tmp_path):
+    # The Agent UI shows the daemon's error text, so the report's id has to be in it.
+    from gaia.llm import failure_record
+
+    monkeypatch.setattr(
+        failure_record,
+        "record_local_failure",
+        lambda *a, **k: "GF-20261130-001904-b74e",
+    )
+    monkeypatch.setenv("GAIA_GAIA_AGENT_MODE", "dev")
+    m = mgr.AgentSidecarManager(
+        _gaia_spec_with_src(tmp_path / "missing"), cache_dir=tmp_path
+    )
+
+    with pytest.raises(SidecarSpawnError) as caught:
+        m.start()
+
+    assert str(caught.value).endswith(
+        "A problem report for this was saved on this PC as "
+        "GF-20261130-001904-b74e; nothing was sent anywhere."
+    )
+    assert caught.value.kind == "start_failed"
+
+
 # ---------------------------------------------------------------------------
 # NEW in this generalization: resolved_mode is captured at spawn time, not
 # recomputed live from the (spec-driven) mode property.
@@ -1076,3 +1101,39 @@ def test_a_python_dev_sidecar_still_refuses_another_mode_or_checkout(
     elsewhere = tmp_path / "other" / "hub" / "agents" / "gaia" / "python"
     with pytest.raises(ModeConflictError, match="not the caller's checkout"):
         reg.ensure("gaia", mode="dev", dev_src_dir=str(elsewhere))
+
+
+def test_native_flagship_forwards_saved_feature_tier_unless_env_wins(
+    monkeypatch, tmp_path
+):
+    from gaia.config import GaiaConfig
+    from gaia.daemon.sidecars import fetch
+
+    binary = tmp_path / fetch.native_flagship_executable_name()
+    binary.write_bytes(b"not a real program")
+    monkeypatch.setattr(fetch, "chosen_flagship", lambda: fetch.NATIVE_FLAGSHIP)
+    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: binary)
+    monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+
+    m = mgr.AgentSidecarManager(
+        builtin_specs()["gaia"], cache_dir=tmp_path, log_dir=tmp_path / "logs"
+    )
+
+    # Saved feature_tier is ignored while developer_mode is off.
+    GaiaConfig.save_key("developer_mode", False)
+    GaiaConfig.save_key("feature_tier", "compact")
+    argv, _ = m.build_spawn_command(port=45678)
+    assert "--feature-tier" not in argv
+
+    # With developer_mode on, config.json feature_tier is forwarded via --feature-tier.
+    GaiaConfig.save_key("developer_mode", True)
+    argv, _ = m.build_spawn_command(port=45678)
+    assert argv[-2:] == ["--feature-tier", "compact"]
+
+    # GAIA_FEATURE_TIER in the environment keeps precedence over config.json.
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "full")
+    argv, _ = m.build_spawn_command(port=45678)
+    assert "--feature-tier" not in argv

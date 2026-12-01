@@ -187,7 +187,7 @@ void printUsage() {
         "                            $XDG_CONFIG_HOME/gaiacpp/config.json or\n"
         "                            ~/.config/gaiacpp/config.json when present;\n"
         "                            %APPDATA%\\gaiacpp\\config.json on Windows)\n"
-        "  --no-web                  No web access: leave out web_fetch and refuse shell fetches\n"
+        "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
@@ -459,6 +459,7 @@ Settings buildSettings(const Cli& cli) {
     std::string mcpConfig;
     std::string settingsFrom = "The settings";
     bool fileSetsWindow = false;
+    bool userTemperature = false;  // a temperature the user chose keeps its place over the card's sampling
 
     const fs::path file = cli.configFile.empty() ? defaultConfigPath() : fs::path(cli.configFile);
     std::error_code ec;
@@ -476,6 +477,7 @@ Settings buildSettings(const Cli& cli) {
             throw std::runtime_error("Settings file " + file.string() + " must hold a JSON object");
         }
         checkSettingsFile(j, "Settings file " + file.string());
+        if (j.contains("temperature")) userTemperature = true;
         settingsFrom = "Settings file " + file.string();
         if (j.contains("baseUrl")) server = {gaia::ServerSource::SettingsFile, settingsFrom};
         if (j.contains("mcpConfig")) {
@@ -529,6 +531,8 @@ Settings buildSettings(const Cli& cli) {
     if (cli.maxTokens > 0) merged["maxTokens"] = cli.maxTokens;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
     if (cli.temperature) merged["temperature"] = *cli.temperature;
+    if (cli.temperature) userTemperature = true;
+    merged["cardSampling"] = !userTemperature;
     if (!cli.mcpConfig.empty()) mcpConfig = cli.mcpConfig;
     if (!cli.embeddingModel.empty()) merged["embeddingModel"] = cli.embeddingModel;
     if (!cli.transcribeModel.empty()) merged["transcribeModel"] = cli.transcribeModel;
@@ -1163,6 +1167,15 @@ int main(int argc, char** argv) {
             so.port = cli.port;
             so.defaultModel = cli.model.empty() ? gaia::getEnvVar("GAIA_MODEL_ID") : cli.model;
             so.maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
+            std::string tier = cli.featureTier.empty() ? gaia::getEnvVar("GAIA_FEATURE_TIER") : cli.featureTier;
+            const size_t first = tier.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) {
+                tier.clear();
+            } else {
+                tier = tier.substr(first, tier.find_last_not_of(" \t\r\n") - first + 1);
+                for (char& ch : tier) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            so.featureTier = std::move(tier);
             return gaia::runSidecar(so);
         }
         if (!cli.cwd.empty()) {

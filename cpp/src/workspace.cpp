@@ -162,6 +162,31 @@ bool isLink(const fs::file_status& st) {
 }
 }  // namespace
 
+bool isVenvScriptsFolder(const std::string& name) {
+    if (name == "bin") return true;
+#ifdef _WIN32
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower == "scripts";
+#else
+    return false;
+#endif
+}
+
+// The folder of the virtual environment whose python `path` is (<venv>/bin/python* or, on
+// Windows, <venv>\Scripts\python*, beside <venv>/pyvenv.cfg), or "" when it is not one.
+std::string venvRootOf(const std::string& path) {
+    const fs::path program = fs::u8path(path);
+    std::error_code ec;
+    if (program.filename().u8string().rfind("python", 0) != 0 ||
+        !isVenvScriptsFolder(program.parent_path().filename().u8string())) {
+        return "";
+    }
+    if (!fs::is_regular_file(program.parent_path().parent_path() / "pyvenv.cfg", ec)) return "";
+    return program.parent_path().parent_path().u8string();
+}
+
 std::string resolveWriteTarget(const std::string& path) {
     if (path.empty()) return "";
     std::error_code ec;
@@ -446,6 +471,9 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
 #endif
         const std::string expanded = expandHome(fromShellPath(token));
         if (contains(expanded)) continue;
+        // A virtual environment's python inside an allowed environment runs like a program on PATH.
+        const std::string venv = venvRootOf(expanded);
+        if (!venv.empty() && contains(venv)) continue;
         const std::string abs = normalized(fs::u8path(expanded));
         // Unquoted after a file command, /* or /h*/me is expanded by the shell into real folders.
         const bool unquoted = tokenAt == 0 || std::isspace(static_cast<unsigned char>(command[tokenAt - 1]));
@@ -467,6 +495,9 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
             const size_t slash = expanded.find_last_of("/\\", wild);
             place = slash == std::string::npos ? "" : expanded.substr(0, slash + 1);
             if (!place.empty() && fs::u8path(place).relative_path().empty()) place.clear();
+        } else if (!venv.empty()) {
+            // A virtual environment's python is asked about as its environment, not the interpreter it links to.
+            place = venv;
         }
         return Outside{refusal(token), place.empty() ? "" : resolveWriteTarget(place)};
     }
@@ -768,6 +799,16 @@ ToolInfo Workspace::confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
         }
         return inner(args);
     };
+    if (tool.draftTarget) {
+        // A draft is never named after a file the call would be refused.
+        tool.draftTarget = [target = std::move(tool.draftTarget), ws, pathArgs](const json& written) {
+            for (const auto& name : pathArgs) {
+                if (!written.contains(name) || !written[name].is_string()) continue;
+                if (!ws->checkPath(written[name].get<std::string>()).empty()) return std::string();
+            }
+            return target(written);
+        };
+    }
     return tool;
 }
 

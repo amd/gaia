@@ -7,6 +7,7 @@ import type { TurnSummaryResponse } from './api.gen';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import type { SetupNpuProblem } from './setup';
 
+export * from './files';
 export * from './setup';
 export * from './stream';
 
@@ -620,6 +621,29 @@ export interface Settings {
     dynamic_tools: boolean;
     /** True when GAIA_DYNAMIC_TOOLS locks the value — the toggle reflects the effective value and disables. */
     dynamic_tools_locked: boolean;
+    /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
+    developer_mode: boolean;
+    /** True when GAIA_DEVELOPER_MODE sets it. */
+    developer_mode_locked: boolean;
+    /** Why it is not running for a new chat: the chat model, the agent program, or nothing (''). */
+    developer_mode_blocked_by: '' | 'model' | 'harness';
+    /** The model a new chat starts on. */
+    developer_mode_chat_model: string | null;
+    /** The model the Developer pane offers to switch to. */
+    developer_mode_recommended_model: string;
+    /** Why a saved developer setting cannot be used, or ''. */
+    developer_settings_error: string;
+    /** A feature tier forced on every chat model; '' follows the model. Applies only in developer mode. */
+    feature_tier: '' | 'full' | 'compact';
+    /** True when GAIA_FEATURE_TIER sets it. */
+    feature_tier_locked: boolean;
+    /** Who does a developer-mode fix. */
+    developer_coder: 'gaia' | 'claude-code';
+    /** The model GAIA fixes on when it is the coder, and the ones it may use. */
+    developer_coder_model: string;
+    developer_coder_models: string[];
+    /** False when the Claude Code CLI is not on this PC's PATH. */
+    developer_coder_claude_code_installed: boolean;
     /** Background agent behaviour; a legacy stored "autonomous" is migrated to "goal_driven". */
     agent_mode: 'manual' | 'goal_driven';
     /** Shared network policy controlling cloud AI use. */
@@ -756,60 +780,6 @@ export interface PreflightReport {
     compatible: boolean;
     blockers: string[];
     warnings: string[];
-}
-
-// ── File Browser Types ───────────────────────────────────────────────────
-
-/** A single file or folder entry returned by the browse endpoint. */
-export interface FileEntry {
-    name: string;
-    path: string;
-    type: 'file' | 'folder';
-    size: number;
-    extension: string | null;
-    modified: string | null;
-}
-
-/** A quick-access link (Desktop, Documents, Downloads, etc.). */
-export interface QuickLink {
-    name: string;
-    path: string;
-    icon: string;
-}
-
-/** Response from the /files/browse endpoint. */
-export interface BrowseResponse {
-    current_path: string;
-    parent_path: string | null;
-    entries: FileEntry[];
-    quick_links: QuickLink[];
-    /** Why a chat can't be given this folder; absent when it can. */
-    folder_refusal?: string | null;
-}
-
-/** Why folder indexing left a file out. Keep in sync with the backend model. */
-export type SkippedFileReason = 'unsupported_type' | 'credential_file';
-
-/** One skipped file from folder indexing and the reason it was left out. */
-export interface SkippedFile {
-    file: string;
-    reason: SkippedFileReason;
-}
-
-/** Response from the /documents/index-folder endpoint. */
-export interface IndexFolderResponse {
-    indexed: number;
-    failed: number;
-    /** Files in the folder of a type GAIA doesn't index. */
-    skipped?: number;
-    /** Named skipped files. ``reason`` is ``unsupported_type`` or ``credential_file``. */
-    skipped_files?: SkippedFile[];
-    /** Whether the server stopped recording skipped filenames at its cap. */
-    skipped_files_truncated?: boolean;
-    /** Images in the folder; GAIA reads an image only when it is added on its own. */
-    skipped_images?: number;
-    documents: Document[];
-    errors: string[];
 }
 
 // ── MCP Server Types ──────────────────────────────────────────────────────
@@ -1083,6 +1053,45 @@ export interface ActiveModel {
         reason?: string;
         reason_code?: string | null;
     };
+}
+
+/** Where GAIA runs: everything on this PC, or chat in the cloud. */
+export type RunModeId = 'local' | 'cloud';
+
+/** A capability other than chat, and what serves it in a run mode. */
+export interface RunModeCapability {
+    id: 'vision' | 'speech_to_text' | 'read_aloud' | 'images' | 'documents';
+    place: 'local';
+    /** Null when the capability is off here; `unavailable` says why. */
+    model: string | null;
+    /** The model's name as a person reads it. */
+    display_name: string | null;
+    unavailable: 'platform' | 'npu' | 'chat_model' | null;
+    /** Why Cloud leaves it on this PC; null in Local. */
+    cloud_note: 'not_offered' | 'not_tested' | null;
+    /** The settings section that changes it, when one does. */
+    settings: 'voice' | 'images' | null;
+}
+
+export interface RunMode {
+    id: RunModeId;
+    active: boolean;
+    chat: {
+        model: string;
+        display_name: string;
+        provider: ProviderId;
+        provider_name: string | null;
+        default_model: string;
+        default_display_name: string;
+        /** The chat model differs from this mode's default. */
+        customized: boolean;
+    };
+    capabilities: RunModeCapability[];
+}
+
+export interface RunModesView {
+    active: RunModeId;
+    modes: RunMode[];
 }
 
 export interface ProvidersResponse {

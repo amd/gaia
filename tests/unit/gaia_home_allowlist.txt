@@ -12,7 +12,7 @@ src/gaia/cli.py:home_join 4
 src/gaia/cli.py:tilde_path 2
 src/gaia/code_index/sdk.py:tilde_path 1
 src/gaia/connectors/activations.py:home_join 2
-src/gaia/connectors/grants.py:home_join 2
+src/gaia/connectors/grants.py:home_join 1
 src/gaia/daemon/paths.py:home_join 1
 src/gaia/engineering/service.py:home_join 1
 src/gaia/engineering/store.py:home_join 1
@@ -20,8 +20,6 @@ src/gaia/eval/flagship_tasks.py:home_join 1
 src/gaia/eval/runner.py:home_join 3
 src/gaia/eval/sidecar_harness.py:home_join 1
 src/gaia/factory/harvest/scan.py:home_join 1
-src/gaia/filesystem/index.py:tilde_path 1
-src/gaia/hub/catalog.py:home_join 1
 src/gaia/installer/uninstall_command.py:home_join 5
 src/gaia/llm/lemonade_client.py:home_join 1
 src/gaia/mcp/servers/tui_mcp.py:home_join 1
