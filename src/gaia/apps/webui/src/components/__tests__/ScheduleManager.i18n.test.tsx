@@ -6,13 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ScheduleManager, formatNextRun } from '../ScheduleManager';
 import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
-import { parseScheduleInput } from '../../services/api';
+import { parseScheduleInput } from '../../services/scheduleApi';
 import { stripIsolates } from '../../i18n/registry';
 import { dateLocale, translator } from '../../i18n/useT';
 import { readsAs } from '../../test/readsAs';
 import type { Schedule } from '../../types';
 
 vi.mock('../../services/api');
+vi.mock('../../services/scheduleApi');
 
 const schedule: Schedule = {
     id: 's1',
@@ -148,6 +149,13 @@ describe('schedule dates follow the interface language, not the PC', () => {
         expect(text).toMatch(ARABIC_WEEKDAY);
         expect(text).not.toMatch(ENGLISH_CLOCK);
         expect(text).toContain('بعد 2 ي');
+    });
+
+    it('keeps the day and time ahead of the countdown by closing them in one right-to-left island', () => {
+        const now = new Date('2026-10-14T09:00:00Z');
+        const text = formatNextRun('2026-10-16T09:00:00Z', now, translator('ar').bare, dateLocale(translator('ar')));
+        expect(text.startsWith('\u2067')).toBe(true);
+        expect(text.endsWith('\u2069')).toBe(true);
     });
 
     it('shows an Arabic next run on the card in an Arabic UI', () => {

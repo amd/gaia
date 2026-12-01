@@ -39,6 +39,7 @@ from gaia.llm.local_only import (
 )
 from gaia.llm.surface_hints import (
     AGENT_UI_LOCAL_ONLY_HINT,
+    APP_OTHER_SERVER_START_HINT,
     APP_RESTART_HINT,
     surface_wording,
 )
@@ -152,14 +153,14 @@ def _lemonade(
             allow_redirects=False,
         )
     except requests.RequestException as e:
-        from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
+        from gaia.llm.lemonade_launcher import gaia_runs_lemonade
 
         logger.warning("Model server at %s not reachable: %s", base, e)
         # GAIA restarts its own server; one the user runs is theirs to start.
         advice = (
             APP_RESTART_HINT
             if gaia_runs_lemonade(base)
-            else describe_start_hint().instruction
+            else f"{APP_OTHER_SERVER_START_HINT}, then try again."
         )
         raise ProviderError(
             f"The local model server is not reachable at {base}. {advice}",
@@ -200,7 +201,7 @@ def _cloud_error(
         if not install and isinstance(message, str) and "is not installed" in message:
             return ProviderError(
                 f"Lemonade has no cloud provider registered for {name}, so it "
-                "cannot accept a key yet. Open Settings > Model and connect it "
+                "cannot accept a key yet. Open Settings > Agent & model and connect it "
                 "again, then try again.",
                 409,
             )
@@ -590,8 +591,32 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
         m["source_url"] = entry["source_url"] if entry else None
     if provider == AMD:
         _rank_gateway_models(out)
+    if provider == LOCAL:
+        for m in out:
+            m["support"] = model_choice.support_label(m["id"])
+        order = _setup_chat_order()
+        out.sort(
+            key=lambda x: (
+                x["support"] != "verified",
+                next(
+                    (i for i, o in enumerate(order) if _model_ids_match(x["id"], o)),
+                    len(order),
+                ),
+                x["id"].lower(),
+            )
+        )
+        return out
     out.sort(key=lambda x: (x["rank"] is None, x["rank"] or 0, x["id"].lower()))
     return out
+
+
+def _setup_chat_order() -> List[str]:
+    """GAIA's chat models in the order setup lists them, NPU ones included."""
+    from gaia.llm.lemonade_client import NPU_MODEL_LADDER
+    from gaia.ui.setup_plan import _known_chat_models
+
+    order = _known_chat_models()
+    return [*order, *(m for m in NPU_MODEL_LADDER if m not in order)]
 
 
 def _model_entries(body: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -707,6 +732,12 @@ def _learn_cloud_models(model_id: str) -> None:
         _is_cloud_model(model_id)
     except ProviderError as e:
         logger.info("Could not tell whether %s is a cloud model: %s", model_id, e)
+
+
+def _is_cloud(model_id: str) -> bool:
+    """True when a cloud provider answers *model_id*, reading Lemonade's list if needed."""
+    _learn_cloud_models(model_id)
+    return cloud_provider_name(model_id) is not None
 
 
 def model_label(model_id: str) -> str:
@@ -854,6 +885,19 @@ def _listed_as_cloud(model_id: str) -> bool:
     )
 
 
+# Reasons the Agent UI words itself, keyed by the code it reads.
+_LOCAL_ONLY = "Local only is on, so cloud models can't run"
+_NO_KEY = "it has no working key"
+_NOT_LISTED = "the model is no longer listed"
+_NOT_DOWNLOADED = "the model is not downloaded"
+_REASON_CODES = {
+    _LOCAL_ONLY: "local_only",
+    _NO_KEY: "no_key",
+    _NOT_LISTED: "not_listed",
+    _NOT_DOWNLOADED: "not_downloaded",
+}
+
+
 def _check_model_available(model_id: str) -> Optional[str]:
     """None when *model_id* can run now, else why not.
 
@@ -863,8 +907,12 @@ def _check_model_available(model_id: str) -> Optional[str]:
     from gaia.llm.cloud_keys import CloudKeyError, ensure_authenticated
 
     provider = provider_of(model_id)
-    if provider != LOCAL and cloud_blocked():
-        return "Local only is on, so cloud models can't run"
+    cloud = _is_cloud(model_id)
+    if cloud and cloud_blocked():
+        return _LOCAL_ONLY
+    if cloud and provider == LOCAL:
+        # A provider GAIA has no tab for: Lemonade listed it and relays it.
+        return None
     try:
         if provider != LOCAL:
             base_url = _base_url()
@@ -881,20 +929,20 @@ def _check_model_available(model_id: str) -> Optional[str]:
                         f"{_NAMES[provider]} hasn't listed its models yet; "
                         "try again in a few seconds"
                     )
-                return f"{_NAMES[provider]} has no working key"
+                return _NO_KEY
         models = _list_models(provider)
         found = _listed(models, model_id)
         if found is None:
             # The local list leaves out cloud entries from a provider with no tab.
             if provider == LOCAL and _listed_as_cloud(model_id):
                 if cloud_blocked():
-                    return "Local only is on, so cloud models can't run"
+                    return _LOCAL_ONLY
                 return None
-            return "the model is no longer listed"
+            return _NOT_LISTED
         if provider != LOCAL:
             return None
         if not found["downloaded"]:
-            return "the model is not downloaded"
+            return _NOT_DOWNLOADED
         # Refuse only what nothing here can run; a memory estimate stays a caveat.
         return _local_unavailable(models, model_id)
     except ProviderError as e:
@@ -910,11 +958,12 @@ def _check_model_available(model_id: str) -> Optional[str]:
         return str(e)
 
 
-def restore_last_model(db: ChatDatabase) -> Dict[str, Any]:
+def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
     """Apply ``last_model`` from config.json once per backend run.
 
     Never runs a different model quietly: when the saved one cannot run, the
-    result says why and the UI asks the user to pick.
+    result says why and the UI asks the user to pick. A restore that changes
+    the model loads it, unless *load* is False (start-up loads it itself).
     """
     global _restore_result
     with _restore_lock:
@@ -948,24 +997,40 @@ def restore_last_model(db: ChatDatabase) -> Dict[str, Any]:
             }
             return _restore_result
         if reason is None:
-            from gaia.llm.lemonade_client import resolve_default_chat_model
+            from gaia.llm.lemonade_client import (
+                _model_ids_match,
+                resolve_default_chat_model,
+            )
 
             current = (db.get_setting("custom_model") or "").strip()
-            unchanged = last == (current or resolve_default_chat_model())
+            unchanged = _model_ids_match(last, current or resolve_default_chat_model())
+            if custom_model_override(db) is None:
+                # Picked elsewhere (the TUI): it is the pick, not a Custom model ID.
+                db.set_setting(PICKED_MODEL_SETTING, last)
             db.set_setting("custom_model", last)
+            if load and not unchanged and provider_of(last) == LOCAL:
+                from gaia.ui import warmup
+
+                # Start-up may have loaded the model this replaces.
+                warmup.request_warm_up("restored model", fresh=True, model=last)
             _restore_result = {
                 "status": "restored",
                 # Nothing to announce when the model was going to run anyway.
                 "message": None if unchanged else "Restored your last model.",
             }
         else:
+            label = model_label(last)
             _restore_result = {
                 "status": "failed",
                 "message": (
-                    f"Couldn't restore your last model, {model_label(last)}: {reason}. "
+                    f"Couldn't restore your last model, {label}: {reason}. "
                     "Pick a model to continue."
                 ),
+                "model": label,
+                "reason": reason,
+                "reason_code": _REASON_CODES.get(reason),
                 "retry": provider_of(last) != LOCAL and not cloud_blocked(),
+                "model_id": last,
             }
         return _restore_result
 
@@ -976,6 +1041,7 @@ def reset_restore_state() -> None:
     with _restore_lock:
         _restore_result = None
         _key_settle_started.clear()
+        _pending_context_reload.clear()
 
 
 # ── Routes ─────────────────────────────────────────────────────────────────
@@ -1272,12 +1338,11 @@ def _use_known_models(provider: str, key: str, *, persist_key: bool = True) -> N
     from gaia.llm.fireworks_known_models import KnownModelsError, use_known_models
     from gaia.llm.lemonade_embedded import EmbeddedLemonade, EmbeddedLemonadeError
     from gaia.llm.lemonade_launcher import gaia_runs_lemonade
-    from gaia.llm.lemonade_tls import ca_store_problem
     from gaia.llm.providers.fireworks import ModelListState, check_model_list
 
     name = _NAMES[provider]
     runs_lemonade = gaia_runs_lemonade(_base_url())
-    ca_problem = ca_store_problem() if runs_lemonade else None
+    ca_problem = EmbeddedLemonade().ca_problem() if runs_lemonade else None
     if ca_problem:
         raise ProviderError(ca_problem, 503)
     check = check_model_list(key) if provider == FIREWORKS else None
@@ -1531,6 +1596,39 @@ def _local_unavailable(models: List[Dict[str, Any]], model_id: str) -> Optional[
     )
 
 
+def device_unavailable_reason(recipe: str) -> Optional[str]:
+    """Why this PC can't run a model with *recipe*, judged by its hardware.
+
+    For a model the chat list leaves out, such as an embedder: no NPU, an NPU
+    that isn't set up, or no backend for *recipe*. Raises
+    :class:`ProviderError` when Lemonade can't be read.
+    """
+    from gaia.installer.model_choice import backend_fit, cant_run_reason
+    from gaia.llm.model_fit import (
+        ModelFitError,
+        capacity_from_system_info,
+        npu_capacity,
+        npu_not_ready_reason,
+    )
+
+    system_info = _read_system_info()
+    if recipe == "flm":
+        try:
+            capacity = capacity_from_system_info(system_info)
+        except ModelFitError:
+            # No memory figures: the backend check below still decides.
+            capacity = None
+        if capacity is not None:
+            npu = npu_capacity(capacity)
+            if npu is None:
+                return "Lemonade reports no Ryzen AI NPU on this PC"
+            reason = npu_not_ready_reason(npu)
+            if reason:
+                return reason
+    fit = {"fits": None, "fit_reason": None, "fit_code": None}
+    return cant_run_reason(backend_fit(fit, recipe, system_info))
+
+
 def local_unavailable_reason(model_id: str) -> Optional[str]:
     """Why nothing on this PC can run local *model_id*; None if something can.
 
@@ -1565,19 +1663,13 @@ def _local_report(models: List[Dict[str, Any]], db: ChatDatabase) -> Dict[str, A
     }
 
 
-class SelectModelRequest(BaseModel):
-    model: str
+def require_runnable(model_id: str) -> bool:
+    """Raise the HTTP error that says why *model_id* can't run now.
 
-
-@router.post("/api/providers/select")
-def select_model(
-    body: SelectModelRequest, db: ChatDatabase = Depends(get_db)
-) -> Dict[str, Any]:
-    """Make *model* the one new turns run, and remember it across restarts."""
-    model_id = body.model.strip()
-    if not model_id:
-        raise HTTPException(status_code=422, detail="No model given.")
+    Returns whether it runs in the cloud.
+    """
     refuse_blocked_cloud_model(model_id)
+    cloud = _is_cloud(model_id)
     from gaia.config import GaiaConfigError
     from gaia.connectors.credential_wait import (
         CredentialStoreLocked,
@@ -1603,19 +1695,77 @@ def select_model(
             status_code=409,
             detail=f"Can't switch to {model_label(model_id)}: {reason}.",
         )
+    return cloud
+
+
+def _save_pick(model_id: str, leaving: Optional[str]) -> None:
+    """Remember *model_id* as the model chat reopens on, and the run mode it sets.
+
+    *leaving* is the model chat ran until now. When the pick changes the run
+    mode, the mode being left keeps *leaving*, so going back reopens on it.
+    """
+    from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.run_modes import mode_for, record_pick, with_chat
+
     try:
-        _write_config_keys(
-            {"last_provider": provider_of(model_id), "last_model": model_id}
-        )
+        try:
+            remote: Optional[bool] = _is_cloud_model(model_id)
+        except ProviderError as e:
+            # A Custom model ID saves with no model server up; the mode is read
+            # off the model in use, so only its bookkeeping waits.
+            logger.info("Saving %s without its run mode: %s", model_id, e)
+            remote = None
+        left = None
+        if leaving and remote is not None:
+            try:
+                left = _is_cloud_model(leaving)
+            except ProviderError as e:
+                # Bookkeeping for the mode being left; never a reason to refuse the pick.
+                logger.info("Not remembering %s for its run mode: %s", leaving, e)
+
+        def _apply(doc: dict) -> None:
+            doc["last_provider"] = provider_of(model_id)
+            doc["last_model"] = model_id
+            if remote is None:
+                return
+            if left is not None and left != remote:
+                doc["run_profiles"] = with_chat(
+                    doc.get("run_profiles") or {}, mode_for(left), leaving
+                )
+            record_pick(doc, model_id, remote)
+
+        GaiaConfig.edit_doc(_apply)
+    except (GaiaConfigError, HybridConfigError) as e:
+        raise ProviderError(
+            f"The model choice was not saved: {e} Then pick the model again.",
+            500,
+        ) from e
+
+
+class SelectModelRequest(BaseModel):
+    model: str
+
+
+@router.post("/api/providers/select")
+def select_model(
+    body: SelectModelRequest, db: ChatDatabase = Depends(get_db)
+) -> Dict[str, Any]:
+    """Make *model* the one new turns run, and remember it across restarts."""
+    model_id = body.model.strip()
+    if not model_id:
+        raise HTTPException(status_code=422, detail="No model given.")
+    cloud = require_runnable(model_id)
+    try:
+        _save_pick(model_id, _active_view(db)["model"])
     except ProviderError as e:
         _raise(e)
     db.set_setting("custom_model", model_id)
     db.set_setting(PICKED_MODEL_SETTING, model_id)
-    if provider_of(model_id) == LOCAL:
+    if not cloud:
         from gaia.ui import warmup
 
         # Load it now: nothing else would until the next message is sent.
-        warmup.request_warm_up("model pick", fresh=True)
+        warmup.request_warm_up("model pick", fresh=True, model=model_id)
     clear_restore_notice()
     return _active_view(db)
 
@@ -1782,7 +1932,7 @@ def _context_view(model_id: str) -> Dict[str, Any]:
     from gaia.llm.context_choice import context_range, saved_context_size
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
-    if provider_of(model_id) != LOCAL:
+    if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_CONTEXT_DETAIL)
     try:
         capacity = capacity_from_system_info(_read_system_info())
@@ -1837,7 +1987,7 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
     model_id = body.model.strip()
     if not model_id:
         raise HTTPException(status_code=422, detail="No model given.")
-    if provider_of(model_id) != LOCAL:
+    if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_CONTEXT_DETAIL)
     try:
         capacity = capacity_from_system_info(_read_system_info())
@@ -1853,7 +2003,7 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
     reload = None
     if view["loaded_ctx"]:
         try:
-            entry = _chat_entry(_read_health())
+            entry = _chat_entry(_read_health(), model_id)
         except ProviderError as e:
             _raise(e)
         busy_reason = _busy_reason(entry, _warming_up())
@@ -1862,15 +2012,78 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
             reload = {"started": False, "reason": "already_loaded"}
         elif _server_owner(_base_url()) != "gaia":
             reload = {"started": False, "reason": "not_gaias_server"}
-        elif busy_reason == "warm_up":
-            reload = {"started": False, "reason": "warm_up"}
-        elif busy_reason == "request":
-            reload = {"started": False, "reason": "busy"}
+        elif busy_reason in ("warm_up", "request"):
+            # Applied once the model is free: nothing else would shrink a window.
+            _pending_context_reload.add(model_id)
+            reload = {
+                "started": False,
+                "reason": "warm_up" if busy_reason == "warm_up" else "busy",
+            }
         elif _start_reload(model_id, server_up=True):
             reload = {"started": True, "reason": None}
         else:
             reload = {"started": False, "reason": "restarting"}
     return {**view, "reload": reload}
+
+
+#: Models whose chosen context size waits for the model to stop being busy.
+_pending_context_reload: set = set()
+
+
+def apply_pending_context_reload() -> List[str]:
+    """Reload each model whose context size was chosen while it was busy.
+
+    Called when a chat turn or a warm-up ends. A model that is busy again, or
+    a reload already running, keeps waiting. Returns the models reloaded.
+
+    Raises:
+        ProviderError: Lemonade could not be read; the models keep waiting.
+    """
+    if not _pending_context_reload:
+        return []
+    from .._chat_helpers import _active_sse_handlers
+
+    if _active_sse_handlers or _warming_up():
+        return []
+    health = _read_health()
+    if _server_owner(_base_url()) != "gaia":
+        logger.info(
+            "Not reloading %s for a new context size: the model server isn't "
+            "GAIA's. The size applies the next time the model loads.",
+            ", ".join(sorted(_pending_context_reload)),
+        )
+        _pending_context_reload.clear()
+        return []
+    started = []
+    for model_id in sorted(_pending_context_reload):
+        try:
+            view = _context_view(model_id)
+        except HTTPException as e:
+            if e.status_code == 503:
+                continue  # Lemonade is briefly unreadable; try after the next turn.
+            # Said once, not after every turn: the size applies at its next load.
+            logger.warning(
+                "Not reloading %s for its new context size: %s. The size "
+                "applies the next time the model loads.",
+                model_id,
+                e.detail,
+            )
+            _pending_context_reload.discard(model_id)
+            continue
+        wanted = view["chosen"] or view["automatic"]
+        if not view["loaded_ctx"] or view["loaded_ctx"] == wanted:
+            _pending_context_reload.discard(model_id)
+            continue
+        if _busy_reason(_chat_entry(health, model_id), False) is not None:
+            continue
+        # Again, after the reads above: a turn may have started meanwhile.
+        if _active_sse_handlers or _warming_up():
+            break
+        if not _start_reload(model_id, server_up=True):
+            break
+        _pending_context_reload.discard(model_id)
+        started.append(model_id)
+    return started
 
 
 # ── Models the user adds from a Hugging Face link ─────────────────────────
@@ -1978,6 +2191,7 @@ def remove_custom_model(
     from gaia.llm.custom_models import remove_custom_model as forget
     from gaia.llm.lemonade_client import _model_ids_match
 
+    before = _running_model(db)
     try:
         result = forget(model_id, _delete_from_lemonade)
     except CustomModelError as e:
@@ -1986,17 +2200,51 @@ def remove_custom_model(
         _raise(e)
     except GaiaConfigError as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
-    if _model_ids_match(db.get_setting("custom_model"), result["removed"]):
-        db.set_setting("custom_model", None)
     if _model_ids_match(db.get_setting(PICKED_MODEL_SETTING), result["removed"]):
         db.set_setting(PICKED_MODEL_SETTING, None)
+    if _model_ids_match(db.get_setting("custom_model"), result["removed"]):
+        # Back to the model picked under Model, as clearing the field does.
+        after = model_after_clearing_custom(db)
+        db.set_setting("custom_model", after)
+        if after:
+            try:
+                _write_config_keys(
+                    {"last_provider": provider_of(after), "last_model": after}
+                )
+            except ProviderError as e:
+                _raise(e)
+    now = _running_model(db)
+    if now and provider_of(now) == LOCAL and not _model_ids_match(now, before):
+        from gaia.ui import warmup
+
+        # Chat moved to another model: load it, as picking it would.
+        warmup.request_warm_up("model removed", fresh=True, model=now)
     return result
+
+
+def _running_model(db: ChatDatabase) -> Optional[str]:
+    """The model new turns run on; None when the config can't say."""
+    from gaia.config import GaiaConfigError
+
+    from ..database import resolved_default_model
+
+    chosen = (db.get_setting("custom_model") or "").strip()
+    try:
+        return chosen or resolved_default_model()
+    except GaiaConfigError as e:
+        # The model list reports the config; nothing is loaded meanwhile.
+        logger.warning("Can't tell which model chat runs on: %s", e)
+        return None
 
 
 # ── Live status of the local model (sidebar popover) ──────────────────────
 
 
-def _chat_entry(health: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _chat_entry(
+    health: Dict[str, Any], expected: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """The loaded local chat model: *expected* when it is loaded, else the root's."""
+    from gaia.llm.lemonade_client import _model_ids_match
     from gaia.llm.model_server_info import is_chat_model_entry
 
     loaded = [
@@ -2004,6 +2252,9 @@ def _chat_entry(health: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         for m in health.get("all_models_loaded") or []
         if is_chat_model_entry(m) and m.get("recipe") != "cloud"
     ]
+    for m in loaded:
+        if expected and _model_ids_match(m.get("model_name"), expected):
+            return m
     root = str(health.get("model_loaded") or "").lower()
     for m in loaded:
         if root and str(m.get("model_name") or "").lower() == root:
@@ -2136,7 +2387,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         view["error_detail"] = str(e)
         view["error_cause"] = "model_server_down" if down else None
         return view
-    entry = _chat_entry(health)
+    entry = _chat_entry(health, active["model"])
     warming = warmup.warm_up_status().get("state") == warmup.WARMING
     if entry is None:
         view["state"] = "warming" if warming else "idle"
@@ -2263,7 +2514,7 @@ def restart_local(
             ),
         )
     # A stopped server is started even for a cloud model: it relays that model too.
-    if server_up and provider_of(model_id) != LOCAL:
+    if server_up and _is_cloud(model_id):
         raise HTTPException(
             status_code=422,
             detail="The active model runs in the cloud; nothing to restart.",

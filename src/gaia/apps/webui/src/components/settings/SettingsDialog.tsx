@@ -9,6 +9,8 @@ import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { GeneralSettings } from './GeneralSettings';
 import { ModelSettings } from './ModelSettings';
+import { ImageSettings } from './ImageSettings';
+import { RunModeSettings } from './RunModeSettings';
 import { PermissionsSettings } from './PermissionsSettings';
 import { SkillsSettings } from './SkillsSettings';
 import { MemorySettings } from './MemorySettings';
@@ -27,9 +29,10 @@ const ConnectorsPane = lazy(() => import('./ConnectorsPane').then((m) => ({ defa
 const MessagingPane = lazy(() => import('./MessagingSettings').then((m) => ({ default: m.MessagingSettings })));
 const AutomationsPane = lazy(() => import('./AutomationsSettings').then((m) => ({ default: m.AutomationsSettings })));
 const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ default: m.AdvancedSettings })));
+const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
 const SECTIONS: SettingsSection[] = [
-    'general', 'setup', 'model', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'about',
+    'general', 'setup', 'mode', 'model', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
 ];
 
 /** One settings window with a section list on the left. */
@@ -101,6 +104,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     }, [jump, section]);
 
     if (!section) return null;
+    const backTo = jump && jump.section === section ? jump.from : undefined;
 
     const moveInNav = (e: KeyboardEvent<HTMLElement>) => {
         const at = SECTIONS.indexOf(section);
@@ -120,6 +124,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'general': return <GeneralSettings />;
             case 'setup': return <SetupSettings />;
             case 'model': return <ModelSettings />;
+            case 'mode': return <RunModeSettings />;
+            case 'images': return <ImageSettings />;
             case 'permissions': return <PermissionsSettings />;
             case 'skills': return <SkillsSettings onUseSkill={(name) => { close(); onUseSkill(name); }} />;
             case 'connectors': return <ConnectorsPane />;
@@ -130,6 +136,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'voice': return <ReadAloudSettings />;
             case 'privacy': return <PrivacySettings />;
             case 'advanced': return <AdvancedPane />;
+            case 'developer': return <DeveloperPane />;
             case 'about': return <AboutSettings />;
         }
     })();
@@ -160,17 +167,17 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                         <X size={18} />
                     </button>
                     {/* Outside the scroller: a sticky tab title must not cover the way back. */}
-                    {jump && jump.section === section && (
+                    {backTo && (
                         <button
                             type="button"
                             className="settings-back"
                             onClick={() => {
-                                open(jump.from);
-                                panel.current?.querySelector<HTMLElement>(`[data-section="${jump.from}"]`)?.focus();
+                                open(backTo);
+                                panel.current?.querySelector<HTMLElement>(`[data-section="${backTo}"]`)?.focus();
                             }}
                         >
                             <ChevronLeft size={14} aria-hidden="true" />
-                            {t.compose((say) => say('settings.backTo', { section: say(`settings.section.${jump.from}`) }))}
+                            {t.compose((say) => say('settings.backTo', { section: say(`settings.section.${backTo}`) }))}
                         </button>
                     )}
                     <div ref={scroller} className="settings-scroll">

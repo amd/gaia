@@ -7,6 +7,7 @@
 // default are optional here even though the server always sends them.
 
 export interface ApiSchemas {
+  AccountUpdateRequest: AccountUpdateRequest;
   ActivationRequest: ActivationRequest;
   AdminClearRequest: AdminClearRequest;
   AdminSeedItem: AdminSeedItem;
@@ -14,6 +15,11 @@ export interface ApiSchemas {
   AgentInfo: AgentInfo;
   AgentListResponse: AgentListResponse;
   AgentStepResponse: AgentStepResponse;
+  ArtifactContent: ArtifactContent;
+  ArtifactItem: ArtifactItem;
+  ArtifactList: ArtifactList;
+  ArtifactSave: ArtifactSave;
+  ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
   AuthorizeRequest: AuthorizeRequest;
   BackendOption: BackendOption;
@@ -26,6 +32,7 @@ export interface ApiSchemas {
   ChatRequest: ChatRequest;
   CommandOutputResponse: CommandOutputResponse;
   CommitRequest: CommitRequest;
+  Component: Component;
   ConfigureRequest: ConfigureRequest;
   ConnectRequest: ConnectRequest;
   ContextRequest: ContextRequest;
@@ -38,10 +45,13 @@ export interface ApiSchemas {
   DiscordStartRequest: DiscordStartRequest;
   DiscoveryCommit: DiscoveryCommit;
   DiscoveryCommitItem: DiscoveryCommitItem;
+  DismissDownloadRequest: DismissDownloadRequest;
   DocumentListResponse: DocumentListResponse;
   DocumentResponse: DocumentResponse;
   DocumentUploadRequest: DocumentUploadRequest;
   DownloadProgress: DownloadProgress;
+  EditScheduleRequest: EditScheduleRequest;
+  EmbedderBody: EmbedderBody;
   EvalMailboxRequest: EvalMailboxRequest;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
@@ -52,6 +62,8 @@ export interface ApiSchemas {
   FileStatusRequest: FileStatusRequest;
   FileStatusResponse: FileStatusResponse;
   FileUploadResponse: FileUploadResponse;
+  FolderFailure: FolderFailure;
+  FolderRefusal: FolderRefusal;
   FolderRequest: FolderRequest;
   FollowUpRequest: FollowUpRequest;
   ForwardConnectionRequest: ForwardConnectionRequest;
@@ -62,6 +74,9 @@ export interface ApiSchemas {
   GpuMemoryRevertRequest: GpuMemoryRevertRequest;
   GrantRequest: GrantRequest;
   HTTPValidationError: HTTPValidationError;
+  ImageModel: ImageModel;
+  ImageSettings: ImageSettings;
+  ImageSettingsUpdate: ImageSettingsUpdate;
   IndexFolderRequest: IndexFolderRequest;
   IndexFolderResponse: IndexFolderResponse;
   InferenceCommit: InferenceCommit;
@@ -85,14 +100,17 @@ export interface ApiSchemas {
   MemoryUsage: MemoryUsage;
   MessageListResponse: MessageListResponse;
   MessageResponse: MessageResponse;
+  ModeUpdate: ModeUpdate;
   ModelServerBackendRequest: ModelServerBackendRequest;
   ModelServerInfo: ModelServerInfo;
   ModelStatus: ModelStatus;
   NetworkUsage: NetworkUsage;
   OpenFileRequest: OpenFileRequest;
+  PageElement: PageElement;
   ParseScheduleRequest: ParseScheduleRequest;
   ParseScheduleResponse: ParseScheduleResponse;
   PermissionModeRequest: PermissionModeRequest;
+  PickedRect: PickedRect;
   PolicyNotice: PolicyNotice;
   PreflightReport: PreflightReport;
   PullRequestRequest: PullRequestRequest;
@@ -110,6 +128,7 @@ export interface ApiSchemas {
   ScheduleResultsResponse: ScheduleResultsResponse;
   ScriptedUserRequest: ScriptedUserRequest;
   SearchSnippet: SearchSnippet;
+  SelectModeRequest: SelectModeRequest;
   SelectModelRequest: SelectModelRequest;
   SessionListResponse: SessionListResponse;
   SessionPinRequest: SessionPinRequest;
@@ -122,7 +141,9 @@ export interface ApiSchemas {
   SkillLinkAddRequest: SkillLinkAddRequest;
   SkillLinkRequest: SkillLinkRequest;
   SkipModelRequest: SkipModelRequest;
+  SkippedFile: SkippedFile;
   SourceInfo: SourceInfo;
+  SourceLoc: SourceLoc;
   SpeakRequest: SpeakRequest;
   SpeechModel: SpeechModel;
   SpeechSettings: SpeechSettings;
@@ -155,6 +176,13 @@ export interface ApiSchemas {
   WorkInProgress: WorkInProgress;
   gaia__ui__routers__setup__DownloadModelRequest: Gaia_Ui_Routers_Setup__DownloadModelRequest;
   gaia__ui__routers__system__DownloadModelRequest: Gaia_Ui_Routers_System__DownloadModelRequest;
+}
+/**
+ * Body for ``PATCH /api/connectors/{id}/accounts/{account_id}``. Only
+ * ``true`` is accepted: to change the default, make another account it.
+ */
+export interface AccountUpdateRequest {
+  is_default: boolean;
 }
 /**
  * Body for ``PUT /api/connectors/{id}/activations/{agent_id}``.
@@ -238,6 +266,7 @@ export interface AgentListResponse {
  */
 export interface AgentStepResponse {
   active?: boolean;
+  autoDeclined?: boolean | null;
   commandOutput?: CommandOutputResponse | null;
   currentStep?: number | null;
   data?: unknown;
@@ -246,6 +275,7 @@ export interface AgentStepResponse {
   detail?: string | null;
   fileList?: FileListResponse | null;
   id: number;
+  kept?: boolean | null;
   label: string;
   latencyMs?: number | null;
   mcpOutput?: McpOutputResponse | null;
@@ -259,6 +289,7 @@ export interface AgentStepResponse {
   policyVersion?: string | null;
   reason?: string | null;
   receiptId?: string | null;
+  refused?: boolean | null;
   render?: string | null;
   result?: string | null;
   ruleIds?: string[] | null;
@@ -296,6 +327,51 @@ export interface McpOutputResponse {
   text?: string;
   truncated?: boolean;
 }
+export interface ArtifactContent {
+  content: string;
+  kind: string;
+  modified: number;
+  name: string;
+  path: string;
+  /**
+   * 'encoding' or 'hard_link' when the pane may not save it.
+   */
+  read_only_reason?: string | null;
+  size: number;
+  /**
+   * Names this content; a save sends it back.
+   */
+  version: string;
+}
+export interface ArtifactItem {
+  change?: string | null;
+  created_at?: string | null;
+  /**
+   * 'markdown' or 'text'.
+   */
+  kind: string;
+  message_id?: number | null;
+  name: string;
+  path: string;
+}
+export interface ArtifactList {
+  items: ArtifactItem[];
+  session_id: string;
+}
+export interface ArtifactSave {
+  /**
+   * The version the edit started from; a mismatch is a 409.
+   */
+  base_version: string;
+  content: string;
+  path: string;
+}
+export interface ArtifactSaved {
+  modified: number;
+  path: string;
+  size: number;
+  version: string;
+}
 /**
  * Request to attach a document to a session.
  */
@@ -303,6 +379,8 @@ export interface AttachDocumentRequest {
   document_id: string;
 }
 export interface AuthorizeRequest {
+  account?: string | null;
+  add_account?: boolean;
   grant_agents?: string[];
   scopes?: string[];
 }
@@ -326,6 +404,7 @@ export interface BrowseResponse {
   current_path: string;
   entries: FileEntry[];
   folder_refusal?: string | null;
+  folder_refusal_detail?: FolderRefusal | null;
   parent_path?: string | null;
   quick_links?: QuickLink[];
 }
@@ -342,6 +421,14 @@ export interface FileEntry {
    * Either 'file' or 'folder'
    */
   type: string;
+}
+/**
+ * Structured reason a chat cannot be given a browsed folder.
+ */
+export interface FolderRefusal {
+  code: "filesystem_root" | "home_directory" | "contains_protected" | "inside_protected";
+  protected_path?: string | null;
+  target: string;
 }
 /**
  * A quick-access link to a common filesystem location.
@@ -371,8 +458,54 @@ export interface ChatRequest {
   agent_type?: string | null;
   document_ids?: string[] | null;
   message: string;
+  page_elements?:
+    | []
+    | [PageElement]
+    | [PageElement, PageElement]
+    | [PageElement, PageElement, PageElement]
+    | [PageElement, PageElement, PageElement, PageElement]
+    | [PageElement, PageElement, PageElement, PageElement, PageElement]
+    | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
+    | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
+    | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
+    | null;
   session_id: string;
   stream?: boolean;
+}
+/**
+ * One composer chip as the renderer sends it. A toggle that is off sends null.
+ */
+export interface PageElement {
+  component?: Component | null;
+  cropUrl?: string | null;
+  label: string;
+  name: string;
+  outerHTML?: string | null;
+  rect: PickedRect;
+  ref: string;
+  role: string;
+  selector: string;
+  styles?: {
+    [k: string]: string | undefined;
+  } | null;
+  tag: string;
+  text: string;
+  title: string;
+  url: string;
+}
+export interface Component {
+  name: string;
+  source?: SourceLoc | null;
+}
+export interface SourceLoc {
+  file: string;
+  line: number;
+}
+export interface PickedRect {
+  height: number;
+  width: number;
+  x: number;
+  y: number;
 }
 export interface CommitRequest {
   /**
@@ -497,6 +630,9 @@ export interface DiscoveryCommitItem {
   entity?: string | null;
   sensitive?: boolean;
 }
+export interface DismissDownloadRequest {
+  model_name: string;
+}
 /**
  * List of documents.
  */
@@ -551,6 +687,29 @@ export interface DownloadProgress {
   state: string;
   total_bytes?: number;
   total_files?: number;
+}
+/**
+ * Request to change when a scheduled task runs and what it asks.
+ */
+export interface EditScheduleRequest {
+  /**
+   * New schedule, in the words the create form accepts
+   */
+  interval: string;
+  /**
+   * New prompt to execute on each run
+   */
+  prompt: string;
+  /**
+   * IANA time zone the schedule's times are in. Defaults to the server machine's zone.
+   */
+  timezone?: string | null;
+}
+/**
+ * ``npu`` or ``gpu``; None is the default (the GPU).
+ */
+export interface EmbedderBody {
+  device?: ("npu" | "gpu") | null;
 }
 export interface EvalMailboxRequest {
   attached: boolean;
@@ -628,6 +787,13 @@ export interface FileUploadResponse {
   size: number;
   url: string;
 }
+/**
+ * One file folder indexing couldn't add, with the error kind the UI translates.
+ */
+export interface FolderFailure {
+  file: string;
+  kind?: string | null;
+}
 export interface FolderRequest {
   /**
    * An absolute folder path.
@@ -647,8 +813,9 @@ export interface FollowUpRequest {
  * OAuth, no consent step.
  *
  * ``refresh_token`` / ``client_secret`` are secret INPUTS — they are never
- * echoed back in any response. ``account_email`` is display-only in v1
- * (the keyring slot is single-account per provider). ``grant_agents`` is
+ * echoed back in any response. ``account_email`` picks which stored account
+ * the forward replaces (the one with that address); with other accounts
+ * stored and no match, the forward is refused. ``grant_agents`` is
  * the list of namespaced agent ids (e.g. ``installed:email``) to grant the
  * forwarded scopes so they can resolve the connection ambiently.
  */
@@ -699,6 +866,34 @@ export interface ValidationError {
   msg: string;
   type: string;
 }
+export interface ImageModel {
+  default_size: string;
+  default_steps: number;
+  downloaded: boolean;
+  downloads_on_first_use: boolean;
+  id: string;
+  recipe?: string | null;
+  size_gb?: number | null;
+  sizes: string[];
+}
+export interface ImageSettings {
+  chat_model: string;
+  chat_model_creates_images: boolean;
+  max_steps?: number;
+  model: string;
+  model_available: boolean;
+  models: ImageModel[];
+  size: string | null;
+  steps: number | null;
+}
+/**
+ * Fields left out keep their value; ``null`` size or steps means automatic.
+ */
+export interface ImageSettingsUpdate {
+  model?: string | null;
+  size?: string | null;
+  steps?: number | null;
+}
 /**
  * Request to index all supported documents in a folder.
  */
@@ -713,9 +908,19 @@ export interface IndexFolderResponse {
   documents?: DocumentResponse[];
   errors?: string[];
   failed?: number;
+  failures?: FolderFailure[];
   indexed?: number;
   skipped?: number;
+  skipped_files?: SkippedFile[];
+  skipped_files_truncated?: boolean;
   skipped_images?: number;
+}
+/**
+ * One file left out of folder indexing, with the reason it was left out.
+ */
+export interface SkippedFile {
+  file: string;
+  reason: "unsupported_type" | "credential_file";
 }
 export interface InferenceCommit {
   insights: InferenceCommitItem[];
@@ -747,6 +952,7 @@ export interface InferenceStatsResponse {
   steps?: number | null;
   time_to_first_token?: number;
   tokens_per_second?: number;
+  waiting_seconds?: number | null;
 }
 /**
  * The model a ``hybrid`` turn was routed to, and why.
@@ -890,11 +1096,15 @@ export interface MessageListResponse {
  * A single message.
  */
 export interface MessageResponse {
+  agent_program?: string | null;
   agent_steps?: AgentStepResponse[] | null;
   content: string;
   created_at: string;
+  failed?: boolean;
+  failure?: string | null;
   id: number;
   library_notices?: string[] | null;
+  page_elements?: PageElement[] | null;
   rag_sources?: SourceInfo[] | null;
   role: string;
   session_id: string;
@@ -985,6 +1195,9 @@ export interface TurnSummaryPage {
   kind: string;
   title?: string | null;
   url: string;
+}
+export interface ModeUpdate {
+  chat: string;
 }
 /**
  * Choose the llama.cpp backend for chat models: ``auto`` or a backend name.
@@ -1259,6 +1472,10 @@ export interface SearchSnippet {
   before: string;
   match: string;
 }
+export interface SelectModeRequest {
+  chat?: string | null;
+  mode: string;
+}
 export interface SelectModelRequest {
   model: string;
 }
@@ -1326,8 +1543,22 @@ export interface SettingsResponse {
   agent_mode?: string;
   context_size?: number | null;
   custom_model?: string | null;
+  developer_coder?: "gaia" | "claude-code";
+  developer_coder_claude_code_installed?: boolean;
+  developer_coder_model?: string;
+  developer_coder_models?: string[];
+  developer_mode?: boolean;
+  developer_mode_blocked_by?: "" | "model" | "harness";
+  developer_mode_chat_model?: string | null;
+  developer_mode_locked?: boolean;
+  developer_mode_recommended_model?: string;
+  developer_settings_error?: string;
   dynamic_tools?: boolean;
   dynamic_tools_locked?: boolean;
+  feature_tier?: "" | "full" | "compact";
+  feature_tier_locked?: boolean;
+  flagship_agent?: string;
+  gaiacpp_available?: boolean;
   model_status?: ModelStatus | null;
   network_policy?: "cloud_allowed" | "local_ai_only";
   policy_notices?: PolicyNotice[];
@@ -1350,9 +1581,29 @@ export interface SettingsUpdateRequest {
    */
   custom_model?: string | null;
   /**
+   * Who does a developer-mode fix: gaia (GAIA on DeepSeek) or claude-code (the Claude Code CLI, `claude -p`). Choosing claude-code where the CLI is not installed is refused. Applies to the next fix. Omit the field to leave it unchanged.
+   */
+  developer_coder?: ("gaia" | "claude-code") | null;
+  /**
+   * The model GAIA fixes on when it is the coder. One of developer_coder_models in the settings response; anything else is refused. Applies to the next fix. Omit to leave it unchanged.
+   */
+  developer_coder_model?: string | null;
+  /**
+   * Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.
+   */
+  developer_mode?: boolean | null;
+  /**
    * Dynamic tool loading: send the tool list in short form and full docs only as needed, to cut first-turn TTFT without breaking the prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides this at runtime when set. Omit the field to leave the persisted value unchanged.
    */
   dynamic_tools?: boolean | null;
+  /**
+   * Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.
+   */
+  feature_tier?: ("" | "full" | "compact") | null;
+  /**
+   * Which program is the GAIA agent: gaiapy (the Python agent) or gaiacpp (the native C++ agent, beta). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
+   */
+  flagship_agent?: ("gaiapy" | "gaiacpp") | null;
   /**
    * Whether GAIA may use cloud AI models. Setting local_ai_only blocks cloud models, clears saved cloud model choices, and removes cloud keys from GAIA's running Lemonade server. Omit to leave the policy unchanged.
    */
@@ -1406,9 +1657,11 @@ export interface SpeechModel {
 }
 export interface SpeechSettings {
   auto: boolean;
+  available?: boolean;
   max_speed?: number;
   min_speed?: number;
   speed: number;
+  unavailable_reason?: string | null;
   voice: string;
   voices: Voice[];
 }

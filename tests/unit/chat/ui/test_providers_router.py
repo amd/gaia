@@ -234,17 +234,23 @@ def test_unreachable_lemonade_names_the_app_fix_not_a_command(
     assert "gaia " not in error
 
 
-def test_unreachable_user_run_lemonade_gives_this_machines_start_hint(
+def test_unreachable_user_run_lemonade_is_theirs_to_start_with_no_command(
     client, lemonade, keys, monkeypatch
 ):
+    """A PC with no Lemonade of its own used to read "not installed. Run `gaia init`"."""
     from gaia.llm import lemonade_launcher
+    from gaia.llm.surface_hints import APP_OTHER_SERVER_START_HINT
 
-    hint = lemonade_launcher.StartHint(instruction="Start Lemonade from its tray icon.")
+    hint = lemonade_launcher.StartHint(
+        instruction="Lemonade Server is not installed. Run `gaia init` to install it."
+    )
     monkeypatch.setattr(lemonade_launcher, "gaia_runs_lemonade", lambda *a: False)
-    monkeypatch.setattr(lemonade_launcher, "describe_start_hint", lambda: hint)
+    monkeypatch.setattr(lemonade_launcher, "describe_start_hint", lambda *a, **k: hint)
     lemonade.down = True
     error = client.get("/api/providers").json()["lemonade_error"]
-    assert error.endswith(hint.instruction)
+    assert error.endswith(f"{APP_OTHER_SERVER_START_HINT}, then try again.")
+    assert "not installed" not in error
+    assert "`" not in error and "gaia init" not in error
 
 
 def test_list_does_not_repeat_a_provider_when_a_later_lookup_fails(
@@ -833,6 +839,78 @@ def test_active_names_the_provider_of_a_known_cloud_model(client, lemonade, keys
     assert client.get("/api/providers/active").json()["provider_name"] is None
 
 
+_OPENCODE = "opencode.big-model"
+
+
+@pytest.fixture
+def opencode_cold(lemonade, monkeypatch):
+    """A cloud model only Lemonade's list names, with nothing read from it yet."""
+    monkeypatch.setattr(lemonade_client, "_CLOUD_MODELS", {})
+    monkeypatch.setattr(lemonade_client, "_CLOUD_PROVIDERS", frozenset())
+    lemonade.models = [
+        {"id": _OPENCODE, "recipe": "cloud", "cloud_provider": "opencode"}
+    ]
+    return _OPENCODE
+
+
+def test_selecting_a_lemonade_listed_cloud_model_is_refused_under_local_only(
+    client, lemonade, keys, db, local_only_on, opencode_cold
+):
+    """#7327: Local only let this cloud model through as if it were local."""
+    resp = client.post("/api/providers/select", json={"model": opencode_cold})
+    assert resp.status_code == 409
+    assert "Local only is on" in resp.json()["detail"]
+    assert db.get_setting("custom_model") is None
+
+
+def test_picking_a_lemonade_listed_cloud_model_loads_nothing_here(
+    client, lemonade, keys, db, monkeypatch, opencode_cold
+):
+    from gaia.ui import warmup
+
+    asked = []
+    monkeypatch.setattr(
+        warmup, "request_warm_up", lambda reason, fresh=False: asked.append(fresh)
+    )
+    resp = client.post("/api/providers/select", json={"model": opencode_cold})
+    assert resp.status_code == 200, resp.text
+    assert db.get_setting("custom_model") == opencode_cold
+    assert asked == []
+    assert keys["ensure"] == []
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+def test_a_lemonade_listed_cloud_model_has_no_context_to_choose(
+    client, lemonade, opencode_cold, method
+):
+    if method == "GET":
+        resp = client.get(
+            "/api/providers/local/context", params={"model": opencode_cold}
+        )
+    else:
+        resp = client.put(
+            "/api/providers/local/context",
+            json={"model": opencode_cold, "ctx_size": 32768},
+        )
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == providers._CLOUD_CONTEXT_DETAIL
+    assert "system-info" not in lemonade.paths("GET")
+
+
+def test_restart_does_not_reload_a_lemonade_listed_cloud_model(
+    client, lemonade, db, monkeypatch, opencode_cold
+):
+    started = []
+    monkeypatch.setattr(
+        providers, "_start_reload", lambda *a: started.append(a) or True
+    )
+    db.set_setting("custom_model", opencode_cold)
+    resp = client.post("/api/providers/local/restart", json={"confirm": True})
+    assert resp.status_code == 422, resp.text
+    assert "runs in the cloud" in resp.json()["detail"]
+    assert started == []
+
+
 def test_active_restores_the_last_model_once_per_run(client, lemonade, keys, db):
     model = "fireworks.accounts/fireworks/models/glm-5p3-flash"
     _write_config({"last_model": model})
@@ -850,6 +928,34 @@ def test_active_restores_the_last_model_once_per_run(client, lemonade, keys, db)
     again = client.get("/api/providers/active").json()
     assert again["restore"]["status"] == "restored"
     assert len(lemonade.calls) == calls
+
+
+def test_a_model_picked_elsewhere_is_restored_as_the_pick(client, lemonade, keys, db):
+    """Not as a Custom model ID, which Settings would then show in that field."""
+    from gaia.ui.routers.providers import PICKED_MODEL_SETTING, custom_model_override
+
+    model = "fireworks.accounts/fireworks/models/glm-5p3-flash"
+    db.set_setting(PICKED_MODEL_SETTING, "Qwen3-4B-GGUF")
+    db.set_setting("custom_model", "Qwen3-4B-GGUF")
+    _write_config({"last_model": model})
+    lemonade.models = _cloud_models()
+
+    assert client.get("/api/providers/active").json()["model"] == model
+    assert db.get_setting(PICKED_MODEL_SETTING) == model
+    assert custom_model_override(db) is None
+
+
+def test_a_restore_keeps_a_custom_model_id_in_force_as_one(client, lemonade, keys, db):
+    from gaia.ui.routers.providers import PICKED_MODEL_SETTING
+
+    model = "fireworks.accounts/fireworks/models/glm-5p3-flash"
+    db.set_setting(PICKED_MODEL_SETTING, "Qwen3-4B-GGUF")
+    db.set_setting("custom_model", "Phi-4-mini-instruct-GGUF")
+    _write_config({"last_model": model})
+    lemonade.models = _cloud_models()
+
+    client.get("/api/providers/active")
+    assert db.get_setting(PICKED_MODEL_SETTING) == "Qwen3-4B-GGUF"
 
 
 def test_active_never_switches_model_when_the_saved_one_cannot_run(
@@ -870,8 +976,15 @@ def test_active_restore_fails_without_a_working_key(client, lemonade, keys, db):
     _write_config({"last_model": "fireworks.glm-5p3-flash"})
     keys["ensure_result"] = False
     body = client.get("/api/providers/active").json()
-    assert body["restore"]["status"] == "failed"
-    assert "Fireworks AI has no working key" in body["restore"]["message"]
+    restore = body["restore"]
+    assert restore["status"] == "failed"
+    # Names the provider once, and sends the parts the Agent UI words itself.
+    assert restore["message"] == (
+        "Couldn't restore your last model, glm-5p3-flash · Fireworks AI: "
+        "it has no working key. Pick a model to continue."
+    )
+    assert restore["model"] == "glm-5p3-flash · Fireworks AI"
+    assert restore["reason_code"] == "no_key"
     assert db.get_setting("custom_model") is None
 
 
@@ -940,7 +1053,7 @@ def test_restore_stops_waiting_for_a_key_that_never_lists_models(
     clock["now"] += providers.KEY_SETTLE_SECONDS + 1
     late = client.get("/api/providers/active").json()["restore"]
     assert late["status"] == "failed"
-    assert "Fireworks AI has no working key" in late["message"]
+    assert "it has no working key" in late["message"]
 
 
 def test_a_key_whose_models_are_listed_fails_at_once(client, lemonade, keys, db):
@@ -953,7 +1066,7 @@ def test_a_key_whose_models_are_listed_fails_at_once(client, lemonade, keys, db)
     keys["ensure_result"] = False
     late = client.get("/api/providers/active").json()["restore"]
     assert late["status"] == "failed"
-    assert "Fireworks AI has no working key" in late["message"]
+    assert "it has no working key" in late["message"]
 
 
 def test_the_settle_window_ends_exactly_at_its_limit(
@@ -1309,6 +1422,24 @@ def test_a_missing_ca_file_is_named_instead_of_the_key(
     assert model_list["keys_checked"] == []
 
 
+def test_a_missing_ca_file_lemond_was_given_is_not_blamed(
+    client, lemonade, keys, model_list, monkeypatch
+):
+    """#7226: lemond runs with the file supplied, so a key with no models is
+    judged by the key check, not the host's store."""
+    from gaia.llm.lemonade_embedded import EmbeddedLemonade
+
+    monkeypatch.setattr(
+        EmbeddedLemonade, "_read_state", lambda self: {"ca_supplied": True}
+    )
+    model_list["ca_problem"] = "should not be shown"
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
+    resp = client.post("/api/providers/fireworks/connect", json={"api_key": KEY})
+    assert resp.status_code == 401
+    assert "did not accept that key" in resp.json()["detail"]
+    assert model_list["keys_checked"] == [KEY]
+
+
 def test_a_missing_ca_file_on_the_users_own_server_is_not_claimed(
     client, lemonade, keys, model_list
 ):
@@ -1377,7 +1508,7 @@ def test_connect_unregistered_provider_names_settings_not_a_command(
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
     assert "no cloud provider registered" in detail
-    assert "Settings > Model" in detail
+    assert "Settings > Agent & model" in detail
     assert "connect it again" in detail
     assert "older than" not in detail
     assert "gaia gateway install" not in detail
@@ -1706,6 +1837,26 @@ def test_active_does_not_size_optional_models(client, lemonade):
     assert "system-info" not in lemonade.paths()
 
 
+def test_local_models_list_verified_first_in_setups_order_and_say_so(client, lemonade):
+    """Setup's order and Verified/Untested tags, not the alphabet: an untested
+    model whose id sorts first must not lead the list."""
+    ladder = list(lemonade_client.DEFAULT_MODEL_LADDER)
+    lemonade.models = [
+        {"id": "Aardvark-7B-GGUF", "downloaded": True, "labels": []},
+        *_GPT_OSS,
+        *({"id": m, "downloaded": False, "labels": []} for m in sorted(ladder)),
+    ]
+    lemonade.answers[("GET", "system-info")] = (200, _STRIX_128)
+    models = client.get("/api/providers/local/models").json()["models"]
+    ids = [m["id"] for m in models]
+    assert ids[: len(ladder)] == ladder
+    assert ids.index("gpt-oss-120b-mxfp-GGUF") < ids.index("Aardvark-7B-GGUF")
+    support = {m["id"]: m["support"] for m in models}
+    assert {support[m] for m in ladder} == {"verified"}
+    assert support["Aardvark-7B-GGUF"] == "untested"
+    assert support["gpt-oss-120b-mxfp-GGUF"] == "untested"
+
+
 def test_downloaded_gpt_oss_lists_even_when_memory_is_unknown(client, lemonade):
     lemonade.models = [{**_GPT_OSS[0], "downloaded": True}]
     lemonade.answers[("GET", "system-info")] = (200, {"devices": {}})
@@ -1887,6 +2038,9 @@ def test_select_remembers_the_model_and_keeps_other_config(client, lemonade, key
         "written_by_tui": {"x": 1},
         "last_provider": "fireworks",
         "last_model": "fireworks.aa-model",
+        # The run mode follows the model, and remembers a non-default pick.
+        "run_mode": "cloud",
+        "run_profiles": {"cloud": {"chat": "fireworks.aa-model"}},
     }
     assert keys["ensure"] == ["fireworks"]
 
@@ -1906,7 +2060,9 @@ def test_picking_a_local_model_starts_loading_it(
 
     asked = []
     monkeypatch.setattr(
-        warmup, "request_warm_up", lambda reason, fresh=False: asked.append(fresh)
+        warmup,
+        "request_warm_up",
+        lambda reason, fresh=False, model=None: asked.append((fresh, model)),
     )
     lemonade.models = _CATALOG
     assert (
@@ -1915,7 +2071,7 @@ def test_picking_a_local_model_starts_loading_it(
         ).status_code
         == 200
     )
-    assert asked == [True]
+    assert asked == [(True, "Qwen3-4B-GGUF")]
 
 
 def test_picking_a_cloud_model_loads_nothing_here(
@@ -1925,7 +2081,9 @@ def test_picking_a_cloud_model_loads_nothing_here(
 
     asked = []
     monkeypatch.setattr(
-        warmup, "request_warm_up", lambda reason, fresh=False: asked.append(fresh)
+        warmup,
+        "request_warm_up",
+        lambda reason, fresh=False, model=None: asked.append(fresh),
     )
     lemonade.models = _CATALOG
     resp = client.post("/api/providers/select", json={"model": "fireworks.aa-model"})
@@ -2395,8 +2553,17 @@ def test_add_twice_is_refused(client, custom_server, hf_web, custom_config):
 
 
 def test_remove_deletes_by_the_name_lemonade_lists(
-    client, custom_server, hf_web, custom_config, db
+    client, custom_server, hf_web, custom_config, db, monkeypatch
 ):
+    from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+    from gaia.ui import warmup
+
+    asked = []
+    monkeypatch.setattr(
+        warmup,
+        "request_warm_up",
+        lambda reason, fresh=False, model=None: asked.append((fresh, model)),
+    )
     client.post("/api/providers/local/custom", json={"url": CUSTOM_URL})
     custom_server.models = [
         {"id": "Tiny-Q4_K_M-GGUF", "checkpoint": "someone/else:x.gguf"},
@@ -2416,6 +2583,54 @@ def test_remove_deletes_by_the_name_lemonade_lists(
     }
     assert cm.CONFIG_KEY not in json.loads(custom_config.read_text())
     assert db.get_setting("custom_model") is None
+    # Chat is back on the default, which loads now rather than with a message.
+    assert asked == [(True, DEFAULT_MODEL_NAME)]
+
+
+def test_removing_the_custom_model_goes_back_to_the_pick_and_loads_it(
+    client, custom_server, hf_web, custom_config, db, monkeypatch
+):
+    """Clearing the field returns to the pick; removing the model did not."""
+    from gaia.ui import warmup
+    from gaia.ui.routers.providers import PICKED_MODEL_SETTING
+
+    asked = []
+    monkeypatch.setattr(
+        warmup,
+        "request_warm_up",
+        lambda reason, fresh=False, model=None: asked.append((fresh, model)),
+    )
+    client.post("/api/providers/local/custom", json={"url": CUSTOM_URL})
+    db.set_setting(PICKED_MODEL_SETTING, "Qwen3-4B-GGUF")
+    db.set_setting("custom_model", "user.Tiny-Q4_K_M-GGUF")
+
+    resp = client.delete("/api/providers/local/custom/user.Tiny-Q4_K_M-GGUF")
+
+    assert resp.status_code == 200, resp.text
+    assert db.get_setting("custom_model") == "Qwen3-4B-GGUF"
+    saved = json.loads(custom_config.read_text())
+    assert saved["last_model"] == "Qwen3-4B-GGUF", "the next start restores the pick"
+    assert asked == [(True, "Qwen3-4B-GGUF")]
+
+
+def test_removing_a_model_that_runs_nowhere_loads_nothing(
+    client, custom_server, hf_web, custom_config, db, monkeypatch
+):
+    from gaia.ui import warmup
+
+    asked = []
+    monkeypatch.setattr(
+        warmup,
+        "request_warm_up",
+        lambda reason, fresh=False, model=None: asked.append(model),
+    )
+    client.post("/api/providers/local/custom", json={"url": CUSTOM_URL})
+    db.set_setting("custom_model", "Qwen3-4B-GGUF")
+
+    client.delete("/api/providers/local/custom/user.Tiny-Q4_K_M-GGUF")
+
+    assert db.get_setting("custom_model") == "Qwen3-4B-GGUF"
+    assert asked == []
 
 
 def test_remove_before_download_skips_the_server_delete(

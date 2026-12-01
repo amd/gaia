@@ -7,16 +7,17 @@ import * as api from '../../services/api';
 import { log } from '../../utils/logger';
 import { DEFAULT_MODEL_NAME } from '../../utils/constants';
 import { useModelActions } from '../../hooks/useModelActions';
+import { displayModelName, syncModelAfterSettingChange, useModelNames, useModelStore } from '../../stores/modelStore';
 import { formatGb } from '../../utils/modelLabels';
 import { useT, type Translate } from '../../i18n/useT';
 import { isolate, type MessageKey } from '../../i18n/registry';
 import { SaveAllLogs } from '../LogsDialog';
 import { useLogsStore } from '../../stores/logsStore';
-import { useModelStore } from '../../stores/modelStore';
-import type { SystemStatus, MCPServerStatus, ModelStatus } from '../../types';
+import type { SystemStatus, ModelStatus } from '../../types';
 import { LemonadeServerSection } from './LemonadeServerSection';
-import { ErrorNotice, namesSetupCommand, needsLocalSetup, SetUpLocalButton } from './ErrorNotice';
+import { ErrorNotice, namesSetupCommand, needsLocalSetup, SetUpLocalButton, startInstructionText } from './ErrorNotice';
 import { ModelServerPanel } from './ModelServerPanel';
+import { SaveError } from './SaveError';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import '../SettingsModal.css';
 
@@ -28,12 +29,12 @@ function customModelNote(id: string, status: ModelStatus | null | undefined): Cu
     return { kind: status.checked ? 'unlisted' : 'unchecked', id };
 }
 
-/** Model server status and choice, context size, custom model id, beta flags, MCP status. */
+/** Model server status and choice, logs, and the custom model id. */
 export function AdvancedSettings() {
     const t = useT();
+    useModelNames();
     const [status, setStatus] = useState<SystemStatus | null>(null);
     const [loading, setLoading] = useState(true);
-    const [mcpServers, setMcpServers] = useState<MCPServerStatus[]>([]);
 
     // Active Model override
     const [customModel, setCustomModel] = useState<string>('');
@@ -45,12 +46,6 @@ export function AdvancedSettings() {
     const [saveNote, setSaveNote] = useState<{ kind: 'unlisted' | 'unchecked'; id: string } | null>(null);
     const [justSaved, setJustSaved] = useState(false);
     const justSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    // Dynamic Tools (Beta) toggle — #1798
-    const [dynamicTools, setDynamicTools] = useState(false);
-    const [dynamicToolsLocked, setDynamicToolsLocked] = useState(false);
-    const [savingDynamicTools, setSavingDynamicTools] = useState(false);
-    const [dynamicToolsError, setDynamicToolsError] = useState<string | null>(null);
 
     useEffect(() => {
         log.system.info('Checking system status...');
@@ -75,10 +70,6 @@ export function AdvancedSettings() {
             })
             .finally(() => setLoading(false));
 
-        api.getMCPRuntimeStatus()
-            .then((r) => setMcpServers(r.servers))
-            .catch(() => { /* MCP status is non-critical */ });
-
         api.getSettings()
             .then((s) => {
                 const value = s.custom_model ?? '';
@@ -86,8 +77,6 @@ export function AdvancedSettings() {
                 setSavedCustomModel(value);
                 // The saved ID's state, not only the last save's.
                 setSaveNote(customModelNote(value, s.model_status));
-                setDynamicTools(s.dynamic_tools);
-                setDynamicToolsLocked(s.dynamic_tools_locked);
             })
             .catch((err) => {
                 log.system.error('Failed to load settings', err);
@@ -102,6 +91,7 @@ export function AdvancedSettings() {
     const saveCustomModel = useCallback(async () => {
         const trimmed = customModel.trim();
         const payload = trimmed.length > 0 ? trimmed : '';
+        const modelBefore = useModelStore.getState().active?.model;
         setSavingModel(true);
         setSaveError(null);
         setSaveNote(null);
@@ -112,44 +102,22 @@ export function AdvancedSettings() {
             const nextValue = updated.custom_model ?? '';
             setCustomModel(nextValue);
             setSavedCustomModel(nextValue);
-            // The chip names the model now in use, without waiting for its poll.
-            void useModelStore.getState().refresh();
+            // The chip, the picker and this pane's own status still name the old model.
+            void syncModelAfterSettingChange(modelBefore);
+            api.getSystemStatus().then(setStatus).catch((err) => log.system.error('Failed to get system status', err));
             setSaveNote(customModelNote(nextValue, updated.model_status));
             setJustSaved(true);
             if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
             justSavedTimerRef.current = setTimeout(() => setJustSaved(false), 2200);
         } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
             log.system.error('Failed to save custom_model', err);
-            setSaveError(msg);
+            // The backend's 422 is pydantic's English; say it in the UI's language.
+            const refused = err instanceof api.ApiError && err.httpStatus === 422 && err.fields.includes('custom_model');
+            setSaveError(refused ? t('settings.advanced.customModelInvalid') : err instanceof Error ? err.message : String(err));
         } finally {
             setSavingModel(false);
         }
-    }, [customModel]);
-
-    const toggleDynamicTools = useCallback(async () => {
-        if (dynamicToolsLocked || savingDynamicTools) return;
-        const previous = dynamicTools;
-        const next = !previous;
-        setDynamicTools(next); // optimistic
-        setSavingDynamicTools(true);
-        setDynamicToolsError(null);
-        try {
-            log.system.info('Saving dynamic_tools setting', { dynamic_tools: next });
-            const updated = await api.updateSettings({ dynamic_tools: next });
-            // Trust the server's effective value (env override may win).
-            setDynamicTools(updated.dynamic_tools);
-            setDynamicToolsLocked(updated.dynamic_tools_locked);
-        } catch (err) {
-            // No silent fallback: revert the optimistic flip and surface the error.
-            const msg = err instanceof Error ? err.message : String(err);
-            log.system.error('Failed to save dynamic_tools', err);
-            setDynamicTools(previous);
-            setDynamicToolsError(msg);
-        } finally {
-            setSavingDynamicTools(false);
-        }
-    }, [dynamicTools, dynamicToolsLocked, savingDynamicTools]);
+    }, [customModel, t]);
 
     const customModelDirty = customModel.trim() !== savedCustomModel.trim();
 
@@ -165,8 +133,6 @@ export function AdvancedSettings() {
     const smallContext = !cloudModel && !!(status?.lemonade_running && status.model_loaded && status.context_size_sufficient === false);
     const notDownloaded = !cloudModel && !!(status?.lemonade_running && !status.model_loaded && status.model_downloaded === false);
     const needsLoad    = (wrongModel || smallContext) && modelName !== null;
-
-    const failedMcp = mcpServers.some((s) => !s.connected);
 
     return (
         <div className="settings-pane">
@@ -187,17 +153,17 @@ export function AdvancedSettings() {
                                 hint={!status.lemonade_running
                                     ? (needsLocalSetup(status) ? t('settings.advanced.notInstalledHint')
                                         : status.lemonade_error ? t('settings.advanced.queryFailed', { reason: status.lemonade_error })
-                                        : status.start_instruction && !namesSetupCommand(status.start_instruction) ? status.start_instruction : t('settings.advanced.notRunningHint'))
+                                        : status.start_instruction && !namesSetupCommand(status.start_instruction) ? startInstructionText(t, status.start_instruction) ?? undefined : t('settings.advanced.notRunningHint'))
                                     : undefined}
                             />
                             {needsLocalSetup(status) && <SetUpLocalButton className="btn-primary" />}
                             <StatusRow
                                 label={t('settings.section.model')}
-                                value={status.model_loaded || t('settings.advanced.noneLoaded')}
-                                ok={!!status.model_loaded && (cloudModel || status.expected_model_loaded !== false)}
-                                hint={!status.model_loaded
-                                    ? t('settings.advanced.loadsFirst')
-                                    : !cloudModel && status.expected_model_loaded === false
+                                value={cloudModel && modelName ? displayModelName(modelName) : status.model_loaded || t('settings.advanced.noneLoaded')}
+                                ok={cloudModel ? !!modelName : !!status.model_loaded && status.expected_model_loaded !== false}
+                                hint={cloudModel ? undefined : !status.model_loaded
+                                    ? t(status.lemonade_running ? 'settings.advanced.loadsFirst' : 'settings.advanced.loadsWhenBack')
+                                    : status.expected_model_loaded === false
                                     ? t('settings.advanced.expected', { name: modelName ?? '' })
                                     : undefined}
                             />
@@ -371,53 +337,6 @@ export function AdvancedSettings() {
                     </div>
                 )}
             </SettingsDisclosure>
-
-            <SettingsDisclosure title={t('settings.advanced.dynamicTitle')}>
-                <p className="model-override-desc">{t('settings.advanced.dynamicDesc')}</p>
-                {/* <label> wraps the row so a click on the text or the track
-                    forwards to the visually-hidden checkbox (matches the
-                    working connector/grant toggles). */}
-                <label className="setting-row">
-                    <span>{t('settings.advanced.dynamicEnable')}</span>
-                    <span className="toggle-switch">
-                        <input
-                            type="checkbox"
-                            checked={dynamicTools}
-                            onChange={() => void toggleDynamicTools()}
-                            disabled={!settingsLoaded || savingDynamicTools || dynamicToolsLocked}
-                            aria-label={dynamicTools ? t('settings.advanced.dynamicOff') : t('settings.advanced.dynamicOn')}
-                        />
-                        <span className="toggle-track" />
-                    </span>
-                </label>
-                {dynamicToolsLocked && <p className="model-status-hint">{t('settings.advanced.dynamicLocked')}</p>}
-                {dynamicToolsError && <SaveError message={dynamicToolsError} />}
-            </SettingsDisclosure>
-
-            {mcpServers.length > 0 && (
-                <SettingsDisclosure title={t('settings.advanced.mcp')} count={mcpServers.length} defaultOpen={failedMcp}>
-                    <div className="status-grid">
-                        {mcpServers.map((s) => (
-                            <div key={s.name} className="status-row">
-                                <bdi className="status-label">{s.name}</bdi>
-                                <div className="status-value-wrap">
-                                    {s.connected ? (
-                                        <span className="status-value ok mcp-status-connected">
-                                            <CheckCircle2 size={12} />
-                                            {t.plural('settings.advanced.tools', s.tool_count)}
-                                        </span>
-                                    ) : (
-                                        <span className="status-value warn mcp-status-failed" title={s.error ?? undefined}>
-                                            <AlertCircle size={12} />
-                                            {t('settings.custom.failed')}
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                </SettingsDisclosure>
-            )}
         </div>
     );
 }
@@ -439,19 +358,6 @@ function LogsCard() {
             </div>
             <SaveAllLogs />
         </section>
-    );
-}
-
-function SaveError({ message }: { message: string }) {
-    const t = useT();
-    return (
-        <div className="model-warning" role="alert">
-            <AlertCircle size={14} />
-            <div className="model-warning-content">
-                <strong>{t('settings.advanced.saveFailed')}</strong>
-                <p>{message}</p>
-            </div>
-        </div>
     );
 }
 

@@ -18,7 +18,6 @@ with open("src/gaia/version.py", encoding="utf-8") as fp:
 # wheels are not on PyPI, and an 'amd-gaia[agents]' extra naming them made pip
 # silently downgrade amd-gaia to the newest release without the extra (#2240).
 AGENT_WHEEL_PACKAGES = [
-    "gaia-agent-email",
     "gaia-agent-gaia",
 ]
 
@@ -45,7 +44,7 @@ setup(
         "gaia.daemon.sidecars",
         "gaia.ui",
         "gaia.ui.routers",
-        "gaia.ui.email_sidecar",
+        "gaia.ui.sidecar",
         "gaia.sidecar",
         "gaia.database",
         "gaia.talk",
@@ -94,6 +93,7 @@ setup(
     ],
     package_data={
         "gaia.eval.memory": ["scenarios/*.yaml"],
+        "gaia.eval.bench": ["swebench_verified_ids.json"],
         # Browser-mode Agent UI bundle. Recursive globs in package_data are
         # unreliable across setuptools versions, so we list shallow patterns
         # here and back them up with `recursive-include` in MANIFEST.in. The
@@ -131,7 +131,8 @@ setup(
         # get_connection_with_tls_context but has no such hook, so the SNI
         # would silently revert to the pinned IP.
         "requests>=2.32.3",
-        # RAG detects Windows-1256 / Shift-JIS / GBK text files with it.
+        # gaia.utils.text_decoding detects Windows-1256 / Shift-JIS / GBK text
+        # files with it, for the file tools, the Agent UI preview and RAG.
         "charset-normalizer>=3.0",
         # <1.0: openai checks any imported httpx for httpx.Timeout, which the
         # 1.0 pre-releases removed, so `pip install --pre` broke every chat turn.
@@ -140,7 +141,7 @@ setup(
         # HTTPS trusts the OS certificate store (gaia.tls), so a corporate
         # TLS-inspecting proxy's root works as it does for pip. 0.10 also
         # honours CA files loaded on top (certifi), so nothing stops verifying.
-        "truststore>=0.10.0",
+        "truststore>=0.10.3",
         "beautifulsoup4",
         # watchdog 7.0.0 starves Windows change delivery while a neighbouring
         # file is written continuously; stay on the known-good 6.x line until
@@ -272,7 +273,6 @@ setup(
             "pylint",
             "isort",
             "flake8",
-            "autoflake",
             "mypy",
             "bandit",
             # CVSS 4.0 scoring for the security-audit workflow (util/cvss4.py,
@@ -284,18 +284,14 @@ setup(
             # gaia.connectors runtime deps surfaced in [dev] so that
             # `pip install -e ".[dev]"` is sufficient to run the unit suite
             # without pulling in the heavier [ui] extra.
-            "httpx>=0.27.0,<0.29.0",
+            "httpx>=0.27.0,<0.30.0",
             "respx>=0.21.0,<0.24.0",
             "keyring>=24.0.0,<26.0.0",
             # Tokenizer proxy for the tool-prompt cost harness (#1448,
             # gaia.eval.tool_cost) so the budget test can count tokens.
             "tiktoken>=0.7.0,<1.0.0",
-            # OpenAPI response-body validation against the committed spec
-            # (tests/test_email_openapi_conformance.py, #1897).
-            "jsonschema>=4.0.0,<5.0.0",
         ],
         "eval": [
-            "bs4",
             "numpy>=2.0,<2.3.0",
             "pypdf>=6.21.0",
             "reportlab",
@@ -347,7 +343,6 @@ setup(
             "pylint",
             "isort",
             "flake8",
-            "autoflake",
             "mypy",
             "bandit",
         ],
@@ -382,7 +377,6 @@ setup(
     entry_points={
         "console_scripts": [
             "gaia = gaia.cli:main",
-            "gaia-cli = gaia.cli:main",
             "gaia-mcp = gaia.mcp.mcp_bridge:main",
         ]
     },

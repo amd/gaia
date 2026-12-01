@@ -5,15 +5,17 @@ import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Cloud, Cpu, Loader2, Trash2 } from 'lucide-react';
 import * as api from '../../services/api';
-import { useModelStore, displayModelName, distinctModelLabels, sameModelId } from '../../stores/modelStore';
+import { useModelStore, displayModelName, distinctModelLabels, sameModelId, syncModelAfterSettingChange } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT, type Translate } from '../../i18n/useT';
 import { providerName, providerNotice } from '../../utils/providerText';
+import { setVisibleInterval } from '../../utils/visibleInterval';
 import { AddCustomModel } from './AddCustomModel';
 import { ErrorNotice, isServerDown } from './ErrorNotice';
 import { LocalModelsSections } from './LocalModelsSections';
 import { ModelInUse } from './ModelInUse';
 import { ModelRow } from './ModelRow';
+import { AgentChoice } from '../setup/AgentChoice';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { isDownloading } from '../modelMeta';
@@ -117,8 +119,7 @@ export function ModelSettings() {
     const awaitingPermission = !!providers?.some((p) => p.key_state === 'waiting_for_os_permission');
     useEffect(() => {
         if (!awaitingPermission) return;
-        const timer = setInterval(() => { void loadProviders(); }, DOWNLOAD_POLL_MS);
-        return () => clearInterval(timer);
+        return setVisibleInterval(() => { void loadProviders(); }, DOWNLOAD_POLL_MS);
     }, [awaitingPermission, loadProviders]);
     const activeProvider = active?.provider;
     useEffect(() => { if (activeProvider && !requested) setChosen(activeProvider); }, [activeProvider, requested]);
@@ -216,6 +217,7 @@ export function ModelSettings() {
     }, [loadModels]);
 
     const remove = useCallback(async (model: string) => {
+        const modelBefore = useModelStore.getState().active?.model;
         setBusy(`rm:${model}`);
         setNotice(null);
         try {
@@ -225,13 +227,14 @@ export function ModelSettings() {
                 : r.cleared.includes('default_model') ? 'settings.model.removedDefault' : 'settings.model.removed';
             setNotice({ ok: true, text: t(removed, { name: r.display_name }) });
             await loadModels('local', true);
-            await refreshActive();
+            // Removing the model in use puts chat back on the default, which loads now.
+            await syncModelAfterSettingChange(modelBefore);
         } catch (err) {
             setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
         } finally {
             setBusy(null);
         }
-    }, [loadModels, refreshActive, t]);
+    }, [loadModels, t]);
 
     const added = useCallback(async (name: string) => {
         setNotice({ ok: true, text: t('settings.model.added', { name }) });
@@ -247,8 +250,7 @@ export function ModelSettings() {
     }, [anyDownloading, refreshActive]);
     useEffect(() => {
         if (chosen !== 'local' || !anyDownloading) return;
-        const timer = setInterval(() => { void loadModels('local', true); }, DOWNLOAD_POLL_MS);
-        return () => clearInterval(timer);
+        return setVisibleInterval(() => { void loadModels('local', true); }, DOWNLOAD_POLL_MS);
     }, [anyDownloading, chosen, loadModels]);
 
     // Keeps the in-use model's device and size on screen while another provider's tab is open.
@@ -300,6 +302,8 @@ export function ModelSettings() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.model')}</h2>
+
+            <AgentChoice inSettings />
 
             <ModelInUse
                 row={listedInUse ?? (sameModelId(inUseRow?.id, active?.model) ? inUseRow : null)}

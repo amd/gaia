@@ -6,7 +6,7 @@ import {
     X, Search, RefreshCw, Plus, Trash2, Pencil, Copy, Clock, ArrowLeft,
     Brain, MessageSquare, Wrench, TrendingUp, ChevronLeft, ChevronRight,
     AlertTriangle, CheckCircle, Shield, ShieldOff, ChevronDown, Database,
-    Zap, GitMerge, Circle, User, Cpu, Sparkles, Target, ListChecks,
+    Zap, GitMerge, Circle, User, Cpu, Sparkles, Target, ListChecks, Eye,
 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import { useGoalHealthStore } from '../stores/goalHealthStore';
@@ -326,11 +326,15 @@ const DOMAIN_COLORS: Record<string, string> = {
     general: 'gray',
 };
 
+/** The native agent's name; it is the same in every language. */
+const NATIVE_AGENT = 'gaiacpp';
+
 // ── Main Component ──────────────────────────────────────────────────────
 
 export function MemoryDashboard() {
     const t = useT();
-    const { setShowMemoryDashboard, sessions, setCurrentSession } = useChatStore();
+    const { setShowMemoryDashboard, sessions, setCurrentSession, openSettings } = useChatStore();
+    const settingsOpen = useChatStore((s) => s.settingsSection !== null);
     const sessionTitles = useMemo(() => new Map(sessions.map(s => [s.id, s.title])), [sessions]);
     // Chats deleted from the sidebar keep their memory turns but have no title.
     const convLabel = (sessionId: string) => sessionTitles.get(sessionId) || `${sessionId.slice(0, 8)}...`;
@@ -344,6 +348,12 @@ export function MemoryDashboard() {
     const [upcoming, setUpcoming] = useState<TemporalItem[]>([]);
     const [embeddingCoverage, setEmbeddingCoverage] = useState<EmbeddingCoverage | null>(null);
     const [entities, setEntities] = useState<EntityInfo[]>([]);
+
+    // Whose memory this is; null until the backend says.
+    const [store, setStore] = useState<memoryApi.MemoryStore | null>(null);
+    const [storeError, setStoreError] = useState<{ unknown: boolean; text: string } | null>(null);
+    const storeRef = useRef<memoryApi.MemoryStore | null>(null);
+    const canAdvanced = store?.supports.advanced === true;
 
     // UI state
     const [loading, setLoading] = useState(true);
@@ -415,6 +425,8 @@ export function MemoryDashboard() {
     const [discLogs, setDiscLogs] = useState<LogLine[]>([]);
     const [discItems, setDiscItems] = useState<CheckedDiscoveryFinding[]>([]);
     const [discSavedCount, setDiscSavedCount] = useState<number | null>(null);
+    // Indexes of sensitive findings the user chose to show; findings have no id yet.
+    const [discRevealed, setDiscRevealed] = useState<Set<number>>(new Set());
     const discLogRef = useRef<HTMLDivElement>(null);
     const discEsRef = useRef<EventSource | null>(null);
 
@@ -444,12 +456,25 @@ export function MemoryDashboard() {
 
     // ── Toast helpers ──────────────────────────────────────────────────
 
+    const toastTimersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
     const showToast = useCallback((text: string, type: ToastMessage['type'] = 'info') => {
         const id = ++toastIdRef.current;
         setToasts(prev => [...prev, { id, text, type }]);
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+            toastTimersRef.current.delete(timer);
             setToasts(prev => prev.filter(toast => toast.id !== id));
         }, 4000);
+        toastTimersRef.current.add(timer);
+    }, []);
+
+    // Timers still pending when the page closes would update it after it is gone.
+    useEffect(() => {
+        const toastTimers = toastTimersRef.current;
+        return () => {
+            toastTimers.forEach((timer) => clearTimeout(timer));
+            if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+            if (convSearchTimeoutRef.current) clearTimeout(convSearchTimeoutRef.current);
+        };
     }, []);
 
     // Close maintenance menu on outside click
@@ -501,6 +526,23 @@ export function MemoryDashboard() {
     }, [betaConfirm]);
 
     // ── Data loading ────────────────────────────────────────────────────
+
+    const loadStore = useCallback(async (): Promise<memoryApi.MemoryStore | null> => {
+        try {
+            const found = await memoryApi.getMemoryStore();
+            if (!found) throw new memoryApi.MemoryStoreUnknownError();
+            storeRef.current = found;
+            setStore(found);
+            setStoreError(null);
+            return found;
+        } catch (err) {
+            log.system.error('Could not tell which agent’s memory to show', err);
+            storeRef.current = null;
+            setStore(null);
+            setStoreError({ unknown: err instanceof memoryApi.MemoryStoreUnknownError, text: errorText(err) });
+            return null;
+        }
+    }, []);
 
     const loadStats = useCallback(async () => {
         try {
@@ -671,18 +713,48 @@ export function MemoryDashboard() {
     const loadAll = useCallback(async () => {
         setLoading(true);
         setLoadFailed(false);
+        const clearAdvanced = () => {
+            setStats(null);
+            setActivity([]);
+            setKnowledge(null);
+            setTools([]);
+            setConversations([]);
+            setUpcoming([]);
+            setEmbeddingCoverage(null);
+            setEntities([]);
+            setConvSearchResults(null);
+            setConvDetail(null);
+            setShowMaintenanceMenu(false);
+        };
+        const clearGoals = () => {
+            setGoals([]);
+            setGoalStats(null);
+            setGoalsLoadError(null);
+        };
         try {
+            const found = await loadStore();
+            // No store, no reads: the other agent's memory must not stand in.
+            if (!found) {
+                clearAdvanced();
+                clearGoals();
+                return;
+            }
+            if (!found.supports.advanced) clearAdvanced();
+            if (!found.supports.goals) clearGoals();
             await Promise.all([
-                loadStats(),
-                loadActivity(),
-                loadKnowledge(),
-                loadTools(),
-                loadConversations(),
-                loadUpcoming(),
-                loadEmbeddingCoverage(),
-                loadEntities(),
                 loadSettings(),
-                loadGoals(),
+                // A store without these answers 409, so they are never asked for.
+                ...(found.supports.advanced ? [
+                    loadStats(),
+                    loadActivity(),
+                    loadKnowledge(),
+                    loadTools(),
+                    loadConversations(),
+                    loadUpcoming(),
+                    loadEmbeddingCoverage(),
+                    loadEntities(),
+                ] : []),
+                ...(found.supports.goals ? [loadGoals()] : []),
             ]);
             setAboutReloadKey(k => k + 1);
         } catch (err) {
@@ -691,14 +763,34 @@ export function MemoryDashboard() {
         } finally {
             setLoading(false);
         }
-    }, [loadStats, loadActivity, loadKnowledge, loadTools, loadConversations, loadUpcoming, loadEmbeddingCoverage, loadEntities, loadSettings, loadGoals]);
+    }, [loadStore, loadStats, loadActivity, loadKnowledge, loadTools, loadConversations, loadUpcoming, loadEmbeddingCoverage, loadEntities, loadSettings, loadGoals]);
 
     useEffect(() => {
         loadAll();
     }, [loadAll]);
 
+    // The agent can be changed in Settings while this page is open; another agent is another memory.
+    const settingsWasOpen = useRef(false);
+    useEffect(() => {
+        const closed = settingsWasOpen.current && !settingsOpen;
+        settingsWasOpen.current = settingsOpen;
+        if (!closed) return;
+        let live = true;
+        (async () => {
+            let agent: string | null = null;
+            try {
+                agent = (await memoryApi.getMemoryStore())?.agent ?? null;
+            } catch (err) {
+                log.system.warn('Could not re-check which agent’s memory to show', err);
+            }
+            if (live && agent !== storeRef.current?.agent) loadAll();
+        })();
+        return () => { live = false; };
+    }, [settingsOpen, loadAll]);
+
     // Reload knowledge when filters change
     useEffect(() => {
+        if (!storeRef.current?.supports.advanced) return;
         loadKnowledge();
     }, [loadKnowledge]);
 
@@ -706,6 +798,7 @@ export function MemoryDashboard() {
     const isFirstRender = useRef(true);
     useEffect(() => {
         if (isFirstRender.current) { isFirstRender.current = false; return; }
+        if (!storeRef.current?.supports.advanced) return;
         loadActivity();
     }, [loadActivity]);
 
@@ -725,6 +818,7 @@ export function MemoryDashboard() {
     // Every panel that shows a memory: a changed due date or entity moves it
     // in Upcoming and the entity filter, not just in the table.
     const refreshAdvancedViews = useCallback(() => {
+        if (!storeRef.current?.supports.advanced) return;
         loadKnowledge();
         loadStats();
         loadEmbeddingCoverage();
@@ -811,6 +905,11 @@ export function MemoryDashboard() {
     const handleToggleSensitive = useCallback(async (entry: KnowledgeEntry) => {
         try {
             await memoryApi.editKnowledge(entry.id, { sensitive: !entry.sensitive });
+            // Marking an entry sensitive hides it, so close an editor holding its text.
+            if (!entry.sensitive && editingId === entry.id && !revealedIds.has(entry.id)) {
+                setEditingId(null);
+                setFormData(prev => ({ ...prev, content: '' }));
+            }
             loadKnowledge();
             log.ui.info(`Toggled sensitive for ${entry.id}: ${!entry.sensitive}`);
             showToast(t(entry.sensitive ? 'mem.toast.unmarkedSensitive' : 'mem.toast.markedSensitive'), 'info');
@@ -818,9 +917,10 @@ export function MemoryDashboard() {
             log.system.error('Failed to toggle sensitive', err);
             showToast(t('mem.toast.sensitiveFailed', { error: errorText(err) }), 'error');
         }
-    }, [loadKnowledge, showToast, t]);
+    }, [loadKnowledge, showToast, t, editingId, revealedIds]);
 
     const startEdit = useCallback((entry: KnowledgeEntry) => {
+        if (entry.sensitive && !revealedIds.has(entry.id)) return;
         setEditingId(entry.id);
         setShowAddForm(false);
         setFormData({
@@ -832,7 +932,22 @@ export function MemoryDashboard() {
             sensitive: entry.sensitive,
             due_at: entry.due_at || '',
         });
-    }, []);
+    }, [revealedIds]);
+
+    const toggleReveal = useCallback((entry: KnowledgeEntry) => {
+        const hiding = revealedIds.has(entry.id);
+        setRevealedIds(prev => {
+            const next = new Set(prev);
+            if (hiding) next.delete(entry.id);
+            else next.add(entry.id);
+            return next;
+        });
+        // Re-hiding must also close an open editor, which holds the plain text.
+        if (hiding && editingId === entry.id) {
+            setEditingId(null);
+            setFormData(prev => ({ ...prev, content: '' }));
+        }
+    }, [revealedIds, editingId]);
 
     const copyId = useCallback((id: string) => {
         navigator.clipboard.writeText(id).then(
@@ -997,6 +1112,7 @@ export function MemoryDashboard() {
         setDiscPhase('running');
         setDiscLogs([]);
         setDiscItems([]);
+        setDiscRevealed(new Set());
         setDiscSavedCount(null);
 
         const es = memoryApi.openDiscoveryStream();
@@ -1010,7 +1126,10 @@ export function MemoryDashboard() {
                 } else if (data.type === 'finding') {
                     const item = data.item as memoryApi.DiscoveryFinding;
                     // Bare: a bracketed English copy would repeat the whole item on every log line.
-                    setDiscLogs(prev => [...prev, { text: t.bare('mem.log.found', { content: item.content }), kind: 'finding' }]);
+                    const text = item.sensitive
+                        ? t('mem.log.foundSensitive')
+                        : t.bare('mem.log.found', { content: item.content });
+                    setDiscLogs(prev => [...prev, { text, kind: 'finding' }]);
                     setDiscItems(prev => [...prev, { ...item, _checked: true }]);
                 } else if (data.type === 'error') {
                     setDiscLogs(prev => [...prev, { text: t.bare('mem.log.error', { message: data.message }), kind: 'error' }]);
@@ -1170,10 +1289,10 @@ export function MemoryDashboard() {
                         >
                             <ArrowLeft size={18} />
                         </button>
-                        <h1>{t('mem.title')} <span className="mem-beta" style={{ fontSize: 11, fontWeight: 600, color: 'var(--accent-yellow)', background: 'var(--accent-yellow-dim)', padding: '2px 8px', borderRadius: 4, marginInlineStart: 8, verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{t('mem.beta')}</span></h1>
+                        <h1>{t('mem.title')} <span className="mem-beta" style={{ fontSize: 11, fontWeight: 500, color: 'var(--accent-yellow)', background: 'var(--accent-yellow-dim)', padding: '2px 8px', borderRadius: 4, marginInlineStart: 8, verticalAlign: 'middle', whiteSpace: 'nowrap' }}>{t('mem.beta')}</span></h1>
                     </div>
                     <div className="memory-dashboard-header-actions">
-                        {activeTab === 'advanced' && <>
+                        {activeTab === 'advanced' && canAdvanced && <>
                         {/* Embedding coverage indicator */}
                         {embeddingCoverage && embeddingCoverage.total_items > 0 && (
                             <div className="mem-embedding-coverage" title={t('mem.coverage.title', { n: embeddingCoverage.with_embedding, total: embeddingCoverage.total_items })}>
@@ -1277,12 +1396,12 @@ export function MemoryDashboard() {
                     </button>
                     <button
                         className={`mem-tab-btn${activeTab === 'goals' ? ' mem-tab-active' : ''}`}
-                        onClick={() => { setActiveTab('goals'); loadGoals(); }}
+                        onClick={() => { setActiveTab('goals'); if (store?.supports.goals) loadGoals(); }}
                         role="tab"
                         aria-selected={activeTab === 'goals'}
                     >
                         <Target size={14} /> {t('mem.tab.goals')}
-                        {goalStats && (goalStats.goals['pending_approval'] ?? 0) > 0 && (
+                        {store?.supports.goals && goalStats && (goalStats.goals['pending_approval'] ?? 0) > 0 && (
                             <span className="mem-tab-badge">{goalStats.goals['pending_approval']}</span>
                         )}
                     </button>
@@ -1304,9 +1423,37 @@ export function MemoryDashboard() {
                     </button>
                 </div>
 
+                {store && (store.agent === NATIVE_AGENT || store.other_available) && (
+                    <p className="mem-store-banner" role="note">
+                        <span>{t(store.agent === NATIVE_AGENT ? 'mem.store.native' : 'mem.store.python', { name: NATIVE_AGENT })}</span>{' '}
+                        <button type="button" className="link-btn" onClick={() => openSettings('model')}>
+                            {t.compose((say) => say('mem.store.change', { tab: say('settings.section.model') }))}
+                        </button>
+                    </p>
+                )}
+
                 <div className="memory-dashboard-body">
+                    {storeError && (
+                        <div className="mem-empty" role="alert">
+                            <div className="mem-empty-icon"><AlertTriangle size={32} /></div>
+                            <p>{storeError.unknown ? t('mem.store.unknown') : t('mem.store.loadFailed', { error: storeError.text })}</p>
+                            <button className="btn-secondary" onClick={loadAll} style={{ marginTop: 12 }}>
+                                <RefreshCw size={14} /> {t('mem.retry')}
+                            </button>
+                        </div>
+                    )}
+                    {!store && !storeError && (
+                        <div className="mem-loading">
+                            <div className="mem-spinner" />
+                            {t('mem.loadingData')}
+                        </div>
+                    )}
+                    {store && <>
                     {activeTab === 'about' && (
                         <MemoryDashboardAboutYou
+                            key={store.agent}
+                            agent={store.agent}
+                            supports={store.supports}
                             memoryEnabled={memoryEnabled}
                             reloadKey={aboutReloadKey}
                             onChanged={refreshAdvancedViews}
@@ -1315,6 +1462,9 @@ export function MemoryDashboard() {
                         />
                     )}
 
+                    {activeTab === 'advanced' && !canAdvanced && (
+                        <p className="mem-store-only" role="note">{t('mem.store.pythonOnly.advanced', { name: NATIVE_AGENT })}</p>
+                    )}
                     {activeTab === 'advanced' && (<>
                     {loading && !stats ? (
                         <div className="mem-loading">
@@ -1331,7 +1481,7 @@ export function MemoryDashboard() {
                         </div>
                     ) : (
                         <>
-                            {!memoryEnabled && (
+                            {!memoryEnabled && canAdvanced && (
                                 <div className="mem-empty-state" style={{ margin: '40px 0' }}>
                                     <div className="mem-empty-icon" style={{ opacity: 0.5 }}>
                                         <Shield size={32} />
@@ -1340,7 +1490,7 @@ export function MemoryDashboard() {
                                 </div>
                             )}
 
-                            {memoryEnabled && <>
+                            {memoryEnabled && canAdvanced && <>
                             {stats?.embedding_error && (
                                 <div className="mem-advanced-error" role="alert">
                                     <AlertTriangle size={14} /> <bdi>{stats.embedding_error}</bdi>
@@ -1673,6 +1823,18 @@ export function MemoryDashboard() {
                                                     {knowledge.items.map(entry => {
                                                         const isExpanded = expandedRowId === entry.id;
                                                         const hasEmbed = entry.has_embedding;
+                                                        // Hidden sensitive text is never rendered — not even blurred or in a tooltip.
+                                                        const hidden = entry.sensitive && !revealedIds.has(entry.id);
+                                                        const revealButton = (
+                                                            <button
+                                                                type="button"
+                                                                className="mem-about-link"
+                                                                onClick={(e) => { e.stopPropagation(); toggleReveal(entry); }}
+                                                                onKeyDown={(e) => e.stopPropagation()}
+                                                            >
+                                                                <Eye size={12} /> {t('mem.about.showSensitive')}
+                                                            </button>
+                                                        );
                                                         return (
                                                         <React.Fragment key={entry.id}>
                                                         <tr
@@ -1692,7 +1854,7 @@ export function MemoryDashboard() {
                                                                 </span>
                                                             </td>
                                                             <td>
-                                                                <div className="mem-content-cell" title={entry.content}>
+                                                                <div className="mem-content-cell" title={hidden ? undefined : entry.content}>
                                                                     {/* Embedding status dot — only show when backend provides the field */}
                                                                     {hasEmbed !== undefined && (
                                                                         <span
@@ -1707,24 +1869,17 @@ export function MemoryDashboard() {
                                                                             <Shield size={11} />
                                                                         </span>
                                                                     )}
-                                                                    <span className={
-                                                                        entry.sensitive && !revealedIds.has(entry.id)
-                                                                            ? 'mem-sensitive-blur'
-                                                                            : entry.superseded_by ? 'mem-superseded-text' : ''
-                                                                    }
-                                                                    onClick={(e) => {
-                                                                        if (entry.sensitive) {
-                                                                            e.stopPropagation();
-                                                                            setRevealedIds(prev => {
-                                                                                const next = new Set(prev);
-                                                                                if (next.has(entry.id)) next.delete(entry.id);
-                                                                                else next.add(entry.id);
-                                                                                return next;
-                                                                            });
-                                                                        }
-                                                                    }}>
-                                                                        <bdi>{entry.content}</bdi>
-                                                                    </span>
+                                                                    {hidden ? revealButton : (
+                                                                        <span className={entry.superseded_by ? 'mem-superseded-text' : ''}
+                                                                            onClick={(e) => {
+                                                                                if (entry.sensitive) {
+                                                                                    e.stopPropagation();
+                                                                                    toggleReveal(entry);
+                                                                                }
+                                                                            }}>
+                                                                            <bdi>{entry.content}</bdi>
+                                                                        </span>
+                                                                    )}
                                                                 </div>
                                                             </td>
                                                             <td>
@@ -1775,7 +1930,9 @@ export function MemoryDashboard() {
                                                             </td>
                                                             <td className="mem-actions-cell">
                                                                 <div className="mem-row-actions" onClick={e => e.stopPropagation()}>
-                                                                    <button className="mem-row-action-btn" onClick={() => startEdit(entry)} title={t('mem.row.edit')}>
+                                                                    <button className="mem-row-action-btn" onClick={() => startEdit(entry)}
+                                                                        disabled={hidden}
+                                                                        title={t(hidden ? 'mem.about.editHidden' : 'mem.row.edit')}>
                                                                         <Pencil size={13} />
                                                                     </button>
                                                                     <button className="mem-row-action-btn" onClick={() => handleToggleSensitive(entry)}
@@ -1855,7 +2012,7 @@ export function MemoryDashboard() {
                                                                         </div>
                                                                         <div className="mem-detail-content-full">
                                                                             <span className="mem-detail-label">{t('mem.detail.fullContent')}</span>
-                                                                            <div className="mem-detail-content-text"><bdi>{entry.content}</bdi></div>
+                                                                            <div className="mem-detail-content-text">{hidden ? revealButton : <bdi>{entry.content}</bdi>}</div>
                                                                         </div>
                                                                     </div>
                                                                 </td>
@@ -2121,7 +2278,7 @@ export function MemoryDashboard() {
                             {/* ── Settings ─────────────────────── */}
                             <div className="mem-section">
                                 <div className="mem-section-title">
-                                    <Shield size={14} /> {t('mem.settings.title')} <span className="mem-beta" style={{ fontSize: 10, fontWeight: 600, color: 'var(--accent-yellow)', background: 'var(--accent-yellow-dim)', padding: '1px 6px', borderRadius: 4, marginInlineStart: 6, verticalAlign: 'middle' }}>{t('mem.beta')}</span>
+                                    <Shield size={14} /> {t('mem.settings.title')} <span className="mem-beta" style={{ fontSize: 10, fontWeight: 500, color: 'var(--accent-yellow)', background: 'var(--accent-yellow-dim)', padding: '1px 6px', borderRadius: 4, marginInlineStart: 6, verticalAlign: 'middle' }}>{t('mem.beta')}</span>
                                 </div>
                                 <div className="mem-setting-row">
                                     <div className="mem-setting-info">
@@ -2227,11 +2384,11 @@ export function MemoryDashboard() {
                                         >
                                             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
                                                 <span className="mem-beta" style={{
-                                                    fontSize: 11, fontWeight: 700, color: 'var(--accent-yellow)',
+                                                    fontSize: 11, fontWeight: 500, color: 'var(--accent-yellow)',
                                                     background: 'var(--accent-yellow-dim)', padding: '3px 10px',
                                                     borderRadius: 4,
                                                 }}>{t('mem.beta')}</span>
-                                                <h2 id="mem-beta-confirm-title" style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-primary)' }}>
+                                                <h2 id="mem-beta-confirm-title" style={{ fontSize: 16, fontWeight: 500, color: 'var(--text-primary)' }}>
                                                     {t(cfg.title)}
                                                 </h2>
                                             </div>
@@ -2264,7 +2421,7 @@ export function MemoryDashboard() {
                                                         }
                                                     }}
                                                     style={{
-                                                        padding: '8px 24px', fontSize: 13, fontWeight: 600,
+                                                        padding: '8px 24px', fontSize: 13, fontWeight: 500,
                                                         borderRadius: 6, border: 'none', cursor: 'pointer',
                                                         background: 'var(--accent-fill)',
                                                         color: 'var(--accent-fill-text)',
@@ -2277,6 +2434,7 @@ export function MemoryDashboard() {
                                     </>
                                     );
                                 })()}
+                                {canAdvanced && <>
                                 <div className="mem-setting-row">
                                     <div className="mem-setting-info">
                                         <span className="mem-setting-label">{t('mem.settings.mcp')}</span>
@@ -2438,10 +2596,11 @@ export function MemoryDashboard() {
                                         </button>
                                     )}
                                 </div>
+                                </>}
                             </div>
 
                             {/* DB size footer */}
-                            {stats && (
+                            {canAdvanced && stats && (
                                 <div className="mem-db-footer">
                                     <span>
                                         {t('mem.footer.database')}: <bdi dir="ltr">{formatSize(stats.db_size_bytes)}</bdi>
@@ -2464,7 +2623,10 @@ export function MemoryDashboard() {
                     </>)}
 
                     {/* ── Profile Setup Tab ──────────────────────────── */}
-                    {activeTab === 'profile' && (
+                    {activeTab === 'profile' && !store.supports.profile && (
+                        <p className="mem-store-only" role="note">{t('mem.store.pythonOnly.profile', { name: NATIVE_AGENT })}</p>
+                    )}
+                    {activeTab === 'profile' && store.supports.profile && (
                         <div className="mem-profile-grid">
                             <p className="mem-tab-intro">{t('mem.profile.intro')}</p>
                             {/* Card A: System Discovery */}
@@ -2511,7 +2673,23 @@ export function MemoryDashboard() {
                                                             ));
                                                         }}
                                                     />
-                                                    <bdi className="mem-review-content">{item.content}</bdi>
+                                                    {/* Hidden sensitive text is never rendered, matching saved entries. */}
+                                                    {item.sensitive && !discRevealed.has(i) ? (
+                                                        <span className="mem-review-content">
+                                                            <button
+                                                                type="button"
+                                                                className="mem-about-link"
+                                                                onClick={(e) => {
+                                                                    e.preventDefault();
+                                                                    setDiscRevealed(prev => new Set(prev).add(i));
+                                                                }}
+                                                            >
+                                                                <Eye size={12} /> {t('mem.about.showSensitive')}
+                                                            </button>
+                                                        </span>
+                                                    ) : (
+                                                        <bdi className="mem-review-content">{item.content}</bdi>
+                                                    )}
                                                     <span className="mem-source-badge">
                                                         {item._source_name ? <bdi>{item._source_name}</bdi> : <Code value={item.category} keys={CATEGORY_KEYS} />}
                                                     </span>
@@ -2656,9 +2834,12 @@ export function MemoryDashboard() {
                     )}
 
                     {/* ── Goals Tab ──────────────────────────────────────── */}
-                    {activeTab === 'goals' && (
+                    {activeTab === 'goals' && !store.supports.goals && (
+                        <p className="mem-store-only" role="note">{t('mem.store.pythonOnly.goals', { name: NATIVE_AGENT })}</p>
+                    )}
+                    {activeTab === 'goals' && store.supports.goals && (
                         <div className="mem-goals-tab">
-                            <p className="mem-tab-intro">{t('mem.goals.intro')}</p>
+                            <p className="mem-tab-intro">{t('mem.goals.intro', { name: ref('chat.title.goals') })}</p>
                             {goalStoreError && (goalStoreDamaged ? (
                                 <div className="mem-advanced-error" role="alert">
                                     <AlertTriangle size={14} /> {t('mem.goals.storeDamaged')}{' '}
@@ -2780,8 +2961,8 @@ export function MemoryDashboard() {
                                                     <span className={`mem-goal-status-dot status-${goal.status.replace('_','-')}`} />
                                                     <bdi className="mem-goal-title">{goal.title}</bdi>
                                                     <span className={`mem-goal-priority mem-priority-${goal.priority}`}><Code value={goal.priority} keys={PRIORITY_KEYS} /></span>
-                                                    {goal.status === 'cancelled' && (
-                                                        <span className="mem-goal-priority mem-goal-cancelled-label">{t(STATUS_KEYS.cancelled)}</span>
+                                                    {(goal.status === 'cancelled' || goal.status === 'failed') && (
+                                                        <span className={`mem-goal-priority mem-goal-${goal.status}-label`}>{t(STATUS_KEYS[goal.status])}</span>
                                                     )}
                                                     {goal.source !== 'user' && (
                                                         <span className="mem-goal-source-badge">
@@ -2801,6 +2982,15 @@ export function MemoryDashboard() {
                                                                 runGoalAction(() => memoryApi.cancelGoal(goal.id), 'mem.goals.cancelFailed');
                                                             }}>
                                                             {t('mem.cancel')}
+                                                        </button>
+                                                    )}
+                                                    {goal.status === 'failed' && (
+                                                        <button className="mem-goal-action-btn mem-goal-retry-btn"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                runGoalAction(() => memoryApi.retryGoal(goal.id), 'mem.goals.retryFailed');
+                                                            }}>
+                                                            {t('mem.goals.retry')}
                                                         </button>
                                                     )}
                                                     {confirmGoalDeleteId === goal.id ? (
@@ -2855,6 +3045,7 @@ export function MemoryDashboard() {
                             )}
                         </div>
                     )}
+                    </>}
                 </div>
 
             {/* Toast container */}

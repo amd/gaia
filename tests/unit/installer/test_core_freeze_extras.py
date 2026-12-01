@@ -59,7 +59,7 @@ def _installed_extras(text: str) -> tuple[str, ...]:
 
 
 def test_freeze_carries_the_extras_listed_commands_need():
-    for extra in ("ui", "mcp", "talk", "notify"):
+    for extra in ("ui", "mcp", "talk", "notify", "slack"):
         assert extra in freeze.FREEZE_EXTRAS
     declared = _setup_extras()
     for extra in freeze.FREEZE_EXTRAS:
@@ -84,7 +84,7 @@ def test_freeze_refuses_an_environment_without_them(tmp_path, monkeypatch):
     dist.mkdir()
     (dist / "index.html").write_text('<div id="root"></div>', encoding="utf-8")
     monkeypatch.setattr(freeze, "WEBUI_DIST", dist)
-    absent = {"mcp", "sounddevice", "plyer"}
+    absent = {"mcp", "sounddevice", "plyer", "slack_sdk"}
     monkeypatch.setattr(
         importlib.util,
         "find_spec",
@@ -97,12 +97,12 @@ def test_freeze_refuses_an_environment_without_them(tmp_path, monkeypatch):
     message = str(exc.value)
     for module in absent:
         assert module in message
-    assert '".[ui,mcp,talk,notify]"' in message
+    assert '".[ui,mcp,talk,notify,slack]"' in message
 
 
 def test_freeze_collects_what_is_imported_by_name():
     assert "mcp" in freeze.FILTERED_SUBMODULES
-    assert {"sounddevice", "plyer", "mcp"} <= set(freeze.REQUIRED_MODULES)
+    assert {"sounddevice", "plyer", "mcp", "slack_sdk"} <= set(freeze.REQUIRED_MODULES)
 
 
 def test_mcp_is_collected_without_its_cli():
@@ -134,6 +134,46 @@ def test_real_collect_skips_mcp_cli():
 def test_smoke_imports_the_new_modules_in_the_executable():
     for module in ("mcp.server", "gaia.audio.audio_recorder", "plyer"):
         assert module in smoke.BUNDLED_MODULES
+
+
+#: A ``gaia`` subcommand the packaged app lists, and the extra it can't run without.
+COMMAND_EXTRAS = {"mcp": "mcp", "talk": "talk", "slack": "slack"}
+
+
+@pytest.mark.parametrize("command, extra", sorted(COMMAND_EXTRAS.items()))
+def test_every_listed_command_has_its_extra_frozen(command, extra):
+    """Packaged GAIA shipped without slack-sdk, so `gaia slack` could never start."""
+    cli = CLI.read_text(encoding="utf-8")
+    assert re.search(rf'subparsers\.add_parser\(\s*"{command}"', cli), command
+    assert extra in freeze.FREEZE_EXTRAS
+
+
+def test_slack_sdk_is_required_and_imported_by_the_smoke_test():
+    declared = _setup_extras()
+    assert any(r.startswith("slack-sdk") for r in declared["slack"])
+    assert "slack_sdk" in freeze.REQUIRED_MODULES
+    assert not freeze.is_excluded("slack_sdk")
+    for module in (
+        "slack_sdk",
+        "slack_sdk.socket_mode",
+        "slack_sdk.socket_mode.response",
+        "gaia.messaging.slack.adapter",
+    ):
+        assert module in smoke.BUNDLED_MODULES, module
+
+
+def test_slack_adapter_imports_only_what_the_smoke_test_checks():
+    """A new ``slack_sdk`` import in the adapter must be imported by the smoke test too."""
+    adapter = REPO / "src" / "gaia" / "messaging" / "slack" / "adapter.py"
+    imported = {
+        node.module
+        for node in ast.walk(ast.parse(adapter.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ImportFrom)
+        and node.module
+        and node.module.split(".")[0] == "slack_sdk"
+    }
+    assert imported, "the adapter no longer imports slack_sdk"
+    assert imported <= set(smoke.BUNDLED_MODULES), imported - set(smoke.BUNDLED_MODULES)
 
 
 def test_smoke_starts_every_stdio_mcp_server_the_cli_lists():
@@ -184,3 +224,17 @@ def test_smoke_talk_check_runs_against_this_checkout():
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_core_and_agent_freezes_share_one_licence_exclusion_list():
+    """A GPL module added to the agent's list must stay out of the core too."""
+    agent = importlib.util.spec_from_file_location(
+        "core_extras_agent_freeze",
+        REPO / "hub" / "agents" / "gaia" / "python" / "packaging" / "freeze.py",
+    )
+    agent_freeze = importlib.util.module_from_spec(agent)
+    agent.loader.exec_module(agent_freeze)
+
+    assert freeze.GPL_EXCLUDES == agent_freeze.GPL_EXCLUDES
+    for name in agent_freeze.GPL_EXCLUDES + agent_freeze.ML_EXCLUDES:
+        assert freeze.is_excluded(name), name

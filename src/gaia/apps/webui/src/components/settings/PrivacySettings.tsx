@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
-import { useInferencePlace } from '../../stores/modelStore';
+import { syncModelAfterSettingChange, useInferencePlace, useModelStore } from '../../stores/modelStore';
 import { useT } from '../../i18n/useT';
 import { TroubleshootingReport, type ReportClasses } from '../TroubleshootingReport';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
@@ -35,7 +35,12 @@ export function PrivacySettings() {
     useEffect(() => {
         let active = true;
         void api.getSettings()
-            .then((settings) => { if (active) setLocalOnly(settings.network_policy === 'local_ai_only'); })
+            .then((settings) => {
+                if (!active) return;
+                const blocked = settings.network_policy === 'local_ai_only';
+                setLocalOnly(blocked);
+                useChatStore.getState().setLocalOnly(blocked);
+            })
             .catch((err) => { if (active) setPolicyResult({ ok: false, text: err instanceof Error ? err.message : String(err) }); });
         return () => { active = false; };
     }, []);
@@ -43,13 +48,18 @@ export function PrivacySettings() {
     const toggleLocalOnly = useCallback(async () => {
         if (localOnly === null || savingPolicy) return;
         const previous = localOnly;
+        const modelBefore = useModelStore.getState().active?.model;
         const next = !previous;
         setLocalOnly(next);
         setSavingPolicy(true);
         setPolicyResult(null);
         try {
             const settings = await api.updateSettings({ network_policy: next ? 'local_ai_only' : 'cloud_allowed' });
-            setLocalOnly(settings.network_policy === 'local_ai_only');
+            const blocked = settings.network_policy === 'local_ai_only';
+            setLocalOnly(blocked);
+            useChatStore.getState().setLocalOnly(blocked);
+            // Turning Local only on drops a cloud model for the local default.
+            void syncModelAfterSettingChange(modelBefore);
             const notices = settings.policy_notices ?? [];
             const hasWarning = notices.some((notice) => notice.severity === 'warning');
             const text = notices.length
@@ -116,6 +126,7 @@ export function PrivacySettings() {
                             <input
                                 type="checkbox"
                                 role="switch"
+                                data-settings-target="local-only"
                                 checked={localOnly === true}
                                 aria-label={t('settings.privacy.localOnlyTitle')}
                                 aria-describedby="privacy-local-only-hint"

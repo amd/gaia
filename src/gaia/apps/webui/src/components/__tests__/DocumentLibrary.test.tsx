@@ -347,8 +347,9 @@ describe('DocumentLibrary failure reasons', () => {
 
         expect(screen.getByText("Can't be read")).toBeTruthy();
         expect(screen.getByText(/looks damaged\. Re-download or re-export it/)).toBeTruthy();
-        expect(screen.getByText('Could not read PDF: broken.pdf', { selector: 'summary' })).toBeTruthy();
-        expect(screen.getByText(/Stream has ended unexpectedly/)).toBeTruthy();
+        // The hint says it plainly; the raw reason waits behind "Technical details".
+        expect(screen.getByText('Technical details', { selector: 'summary' })).toBeTruthy();
+        expect(screen.getByText(/Could not read PDF: broken\.pdf\s+Reason: Stream has ended unexpectedly/)).toBeTruthy();
         const retry = screen.getByRole('button', { name: /Retry indexing broken\.pdf/i });
         expect(retry.className).toContain('btn-retry-quiet');
     });
@@ -368,6 +369,8 @@ describe('DocumentLibrary failure reasons', () => {
 
         expect(screen.getByText("Can't be read")).toBeTruthy();
         expect(screen.getByText('This file is empty. Add content to it, then add it again.')).toBeTruthy();
+        // "File is empty" under it said the same thing again.
+        expect(screen.getByText('File is empty').closest('details')).not.toHaveAttribute('open');
         const retry = screen.getByRole('button', { name: /Retry indexing empty\.txt/i });
         expect(retry.className).toContain('btn-retry-quiet');
     });
@@ -418,6 +421,93 @@ describe('DocumentLibrary path box', () => {
         expect(mockedApi.indexFolder).toHaveBeenCalledWith('C:\\Users\\me\\.gaia\\documents', false);
         expect(useChatStore.getState().draftDocumentIds).toEqual(['doc-ok-1', 'doc-ok-2']);
         expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('names the files a folder skipped and why', async () => {
+        mockedApi.listDocuments.mockResolvedValue(emptyList);
+        mockedApi.uploadDocumentByPath.mockRejectedValue(
+            Object.assign(new Error('is a folder'), { httpStatus: 400, reason: 'is_folder' }),
+        );
+        mockedApi.indexFolder.mockResolvedValue({
+            indexed: 1, failed: 0, skipped: 3, skipped_files_truncated: true, errors: [],
+            skipped_files: [
+                { file: 'program.exe', reason: 'unsupported_type' },
+                { file: 'secrets.json', reason: 'credential_file' },
+                { file: 'song.mp3', reason: 'unsupported_type' },
+            ],
+            documents: [COMPLETE_DOC],
+        });
+        render(<DocumentLibrary />);
+
+        submitPath('/home/me/downloads');
+
+        const notice = await screen.findByRole('status');
+        const text = stripIsolates(notice.textContent ?? '');
+        expect(text).toContain("Files GAIA can't add: program.exe, song.mp3.");
+        expect(text).toContain("Credential files GAIA won't add: secrets.json.");
+        expect(text).toContain('Showing the first 50 skipped files.');
+    });
+
+    it("reads a folder's skipped and unreadable files as separate sentences, without the indexer's wording", async () => {
+        mockedApi.listDocuments.mockResolvedValue(emptyList);
+        mockedApi.uploadDocumentByPath.mockRejectedValue(
+            Object.assign(new Error('is a folder'), { httpStatus: 400, reason: 'is_folder' }),
+        );
+        mockedApi.indexFolder.mockResolvedValue({
+            indexed: 12, failed: 1, skipped: 1, errors: ['empty.txt: RAG indexing failed for empty.txt: File is empty'],
+            skipped_files: [{ file: 'weird.xyzunknown', reason: 'unsupported_type' }],
+            documents: [COMPLETE_DOC],
+        });
+        render(<DocumentLibrary />);
+
+        submitPath('/home/me/stress');
+
+        const notice = await screen.findByRole('status');
+        const text = stripIsolates(notice.textContent ?? '');
+        expect(text).toContain("Files GAIA can't add: weird.xyzunknown. 1 file couldn't be added.");
+        expect(text).toContain("empty.txt: File is empty. Subfolders aren't included.");
+        expect(text).not.toContain('RAG indexing failed');
+    });
+
+    it("names a folder's unreadable file once", async () => {
+        mockedApi.listDocuments.mockResolvedValue(emptyList);
+        mockedApi.uploadDocumentByPath.mockRejectedValue(
+            Object.assign(new Error('is a folder'), { httpStatus: 400, reason: 'is_folder' }),
+        );
+        mockedApi.indexFolder.mockResolvedValue({
+            indexed: 1, failed: 1, skipped: 0,
+            errors: ['broken.pdf: Could not read PDF: broken.pdf\nReason: EOF marker not found\nSuggestions:'],
+            documents: [COMPLETE_DOC],
+        });
+        render(<DocumentLibrary />);
+
+        submitPath('/home/me/docs');
+
+        const notice = await screen.findByRole('status');
+        const text = stripIsolates(notice.textContent ?? '');
+        expect(text).toContain("1 file couldn't be added. broken.pdf: Could not read PDF. Subfolders aren't included.");
+        expect(text.match(/broken\.pdf/g)).toHaveLength(1);
+    });
+
+    it("gives a folder's unreadable file the reason for its error kind", async () => {
+        mockedApi.listDocuments.mockResolvedValue(emptyList);
+        mockedApi.uploadDocumentByPath.mockRejectedValue(
+            Object.assign(new Error('is a folder'), { httpStatus: 400, reason: 'is_folder' }),
+        );
+        mockedApi.indexFolder.mockResolvedValue({
+            indexed: 1, failed: 1, skipped: 0,
+            errors: ['broken.pdf: Could not read PDF: broken.pdf'],
+            failures: [{ file: 'broken.pdf', kind: 'corrupted' }],
+            documents: [COMPLETE_DOC],
+        });
+        render(<DocumentLibrary />);
+
+        submitPath('/home/me/docs');
+
+        const notice = await screen.findByRole('status');
+        const text = stripIsolates(notice.textContent ?? '');
+        expect(text).toContain('1 file couldn\'t be added. "broken.pdf" looks damaged.');
+        expect(text).not.toContain('Could not read PDF');
     });
 
     it('says how many images a folder left out and how to add them', async () => {
@@ -544,6 +634,47 @@ describe('DocumentLibrary dates follow the interface language', () => {
     });
 });
 
+it('shows a right-to-left override in a document name as a code', async () => {
+    mockedApi.listDocuments.mockResolvedValue({
+        documents: [{ ...COMPLETE_DOC, filename: 'plan\u202Efdp.md', filepath: 'C:\\d\\plan\u202Efdp.md' }],
+        total: 1, total_size_bytes: 2048, total_chunks: 5,
+    });
+    render(<DocumentLibrary />);
+    expect(await screen.findByText('plan[U+202E]fdp.md')).toBeInTheDocument();
+    const folder = screen.getByRole('button', { name: /Open containing folder for plan\[U\+202E\]fdp\.md/ });
+    expect(folder.getAttribute('title')).toContain('C:\\d\\plan[U+202E]fdp.md');
+    expect(document.querySelector('.doc-name')!.textContent).not.toContain('\u202E');
+});
+
+it('marks a right-to-left override in every row button name', async () => {
+    mockedApi.listDocuments.mockResolvedValue({
+        documents: [
+            { ...COMPLETE_DOC, filename: 'report\u202Etxt.md', filepath: 'C:\\d\\report\u202Etxt.md' },
+            { ...FAILED_DOC, filename: 'notes\u202Etxt.md', filepath: 'C:\\d\\notes\u202Etxt.md' },
+        ],
+        total: 2, total_size_bytes: 3072, total_chunks: 5,
+    });
+    render(<DocumentLibrary />);
+    await screen.findByText('report[U+202E]txt.md');
+    const labels = screen.getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? '');
+    expect(labels.filter((l) => l.includes('report[U+202E]txt.md'))).toHaveLength(3);
+    expect(labels.filter((l) => l.includes('notes[U+202E]txt.md'))).toHaveLength(3);
+    expect(labels.join('\n')).not.toContain('\u202E');
+});
+
+it('marks a right-to-left override in the notice after a failed remove', async () => {
+    mockedApi.listDocuments.mockResolvedValue({
+        documents: [{ ...COMPLETE_DOC, filename: 'report\u202Etxt.md' }],
+        total: 1, total_size_bytes: 2048, total_chunks: 5,
+    });
+    mockedApi.deleteDocument.mockRejectedValue(new Error('locked'));
+    render(<DocumentLibrary />);
+    fireEvent.click(await screen.findByRole('button', { name: /Remove report\[U\+202E\]txt\.md/ }));
+    const notice = await screen.findByText(/Couldn't remove/);
+    expect(notice.textContent).toContain('report[U+202E]txt.md');
+    expect(notice.textContent).not.toContain('\u202E');
+});
+
 describe('DocumentLibrary notices follow the interface language', () => {
     afterEach(resetUiLocale);
     const emptyList = { documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 };
@@ -573,6 +704,55 @@ describe('DocumentLibrary notices follow the interface language', () => {
         expect(text).toContain('الملفات المتخطّاة لأن GAIA لا يستطيع إضافة نوعها: 1.');
         expect(text).toContain('لا تُضمَّن المجلدات الفرعية.');
         expect(text.indexOf('الملفات المضافة')).toBe(0);
+    });
+
+    it.each([
+        ['corrupted', 'يبدو أن «broken.pdf» تالف.'],
+        ['empty_file', 'الملف «broken.pdf» فارغ.'],
+        ['model_server_down', 'ينتظر «broken.pdf» خادم النماذج في GAIA لأنه لا يستجيب.'],
+    ])("reads a folder's %s file in Arabic, not the indexer's English", async (kind, reason) => {
+        setUiLocale('ar');
+        mockedApi.listDocuments.mockResolvedValue(emptyList);
+        mockedApi.uploadDocumentByPath.mockRejectedValue(
+            Object.assign(new Error('is a folder'), { httpStatus: 400, reason: 'is_folder' }),
+        );
+        mockedApi.indexFolder.mockResolvedValue({
+            indexed: 0, failed: 1, skipped: 0,
+            errors: ['broken.pdf: Could not read PDF: broken.pdf'],
+            failures: [{ file: 'broken.pdf', kind }],
+            documents: [],
+        });
+        const { container } = render(<DocumentLibrary />);
+
+        submitPath(container, '/home/me/docs');
+
+        const notice = await screen.findByRole('status');
+        const text = stripIsolates(notice.textContent ?? '');
+        expect(text).toContain(reason);
+        expect(text).not.toContain('Could not read PDF');
+    });
+
+    it('names skipped files with translated reasons in Arabic', async () => {
+        setUiLocale('ar');
+        mockedApi.listDocuments.mockResolvedValue(emptyList);
+        mockedApi.uploadDocumentByPath.mockRejectedValue(
+            Object.assign(new Error('is a folder'), { httpStatus: 400, reason: 'is_folder' }),
+        );
+        mockedApi.indexFolder.mockResolvedValue({
+            indexed: 1, failed: 0, skipped: 2, errors: [],
+            skipped_files: [
+                { file: 'ملاحظات.exe', reason: 'unsupported_type' },
+                { file: 'credentials.json', reason: 'credential_file' },
+            ],
+            documents: [COMPLETE_DOC],
+        });
+        const { container } = render(<DocumentLibrary />);
+
+        submitPath(container, '/home/me/trip');
+
+        const text = stripIsolates((await screen.findByRole('status')).textContent ?? '');
+        expect(text).toContain('الملفات التي لا يستطيع GAIA إضافتها: ملاحظات.exe');
+        expect(text).toContain('ملفات بيانات الدخول التي لن يضيفها GAIA: credentials.json');
     });
 
     it('says in Arabic how many images a folder left out', async () => {

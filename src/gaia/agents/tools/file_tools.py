@@ -12,6 +12,7 @@ import codecs
 import csv
 import fnmatch
 import heapq
+import itertools
 import mimetypes
 import os
 import platform
@@ -60,15 +61,63 @@ from gaia.agents.tools.search_scope import (
     root_depth,
     search_roots,
 )
-from gaia.agents.tools.text_files import match_excerpt, read_text, text_encoding
+from gaia.agents.tools.text_files import (
+    match_excerpt,
+    read_exact,
+    read_text,
+    text_encoding,
+    write_exact,
+)
 from gaia.agents.tools.workspace_paths import _resolve_target, _workspace_default
 from gaia.filesystem.name_match import fold_name, strip_accents
 from gaia.logger import get_logger
 from gaia.security import BackupError
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
+from gaia.utils.sizes import format_size
+from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.user_folders import documents_dir
 
 logger = get_logger(__name__)
+
+
+def _read_delimited_rows(content: str, delimiter: str) -> tuple:
+    """Assume a header, but flag files whose first row may instead be data."""
+    lines = content.splitlines()
+    first_rows = list(itertools.islice(csv.reader(lines, delimiter=delimiter), 2))
+    if not first_rows:
+        return [], [], None
+
+    header_note = None
+    if len(first_rows) > 1:
+        try:
+            sniffer_says_header = csv.Sniffer().has_header(content[:4096])
+        except (csv.Error, ValueError):
+            sniffer_says_header = True
+
+        def numeric(value: str) -> bool:
+            try:
+                float(value.strip())
+                return True
+            except ValueError:
+                return False
+
+        repeated_numeric_column = any(
+            numeric(first) and i < len(first_rows[1]) and numeric(first_rows[1][i])
+            for i, first in enumerate(first_rows[0])
+        )
+        if not sniffer_says_header and repeated_numeric_column:
+            first_row_preview = repr(first_rows[0][:10])
+            if len(first_rows[0]) > 10 or len(first_row_preview) > 200:
+                first_row_preview = first_row_preview[:200] + "..."
+            header_note = (
+                "The first row was read as column names. If it is actually data, "
+                "row counts and totals exclude it; check the file to confirm. "
+                f"First row: {first_row_preview}."
+            )
+
+    reader = csv.DictReader(lines, delimiter=delimiter)
+    rows = [dict(row) for row in reader]
+    return rows, reader.fieldnames or [], header_note
 
 
 def _canonical_tool_already_registered(tool_name: str, module_name: str) -> bool:
@@ -216,36 +265,38 @@ def _looks_like_text(path: Path) -> bool:
     return b"\x00" not in head
 
 
-def _read_exact(path) -> str:
-    """Read *path* as text without translating its line endings.
-
-    ``open()`` in text mode, and ``Path.read_text``, default to universal
-    newlines: every CRLF in the file arrives as a bare LF. Paired with
-    :func:`_write_exact` this keeps a read/modify/write round trip
-    byte-exact, so a one-line edit stays a one-line diff on every platform.
-    """
-    with open(path, "r", encoding="utf-8", newline="") as fh:
-        return fh.read()
-
-
-def _write_exact(path, content: str) -> None:
-    """Write *content* to *path* with its line endings left alone.
-
-    ``open()`` in text mode, and ``Path.write_text``, translate every LF to
-    ``os.linesep`` on write. On Windows that silently turns an LF-terminated
-    file into a CRLF one, which no byte-comparing tool treats as a no-op: a
-    three-line edit to a 400-line file is reported as 400 lines changed.
-    """
-    with open(path, "w", encoding="utf-8", newline="") as fh:
-        fh.write(content)
-
-
 #: Rows searched for a table's header below title and note rows.
 HEADER_SEARCH_ROWS = 20
 
 
 def _count(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _relative_time(dt: datetime) -> str:
+    """Convert a datetime to a human-readable relative time string."""
+    now = datetime.now()
+    diff = now - dt
+    seconds = diff.total_seconds()
+
+    if seconds < 60:
+        return "just now"
+    elif seconds < 3600:
+        minutes = int(seconds / 60)
+        return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+    elif seconds < 86400:
+        hours = int(seconds / 3600)
+        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    elif seconds < 172800:
+        return "yesterday"
+    elif seconds < 604800:
+        days = int(seconds / 86400)
+        return f"{days} days ago"
+    elif seconds < 2592000:
+        weeks = int(seconds / 604800)
+        return f"{weeks} week{'s' if weeks != 1 else ''} ago"
+    else:
+        return dt.strftime("%Y-%m-%d")
 
 
 def _header_row_index(rows: List[tuple]) -> int:
@@ -1208,8 +1259,8 @@ class FileSearchToolsMixin:
 
             Automatically detects file type and provides appropriate analysis:
             - Python files (.py): Syntax validation + symbol extraction (functions/classes)
-            - Word (.docx), PDF and Excel (.xlsx): extracted text, in parts when
-              long; continue at next_offset until it is null
+            - Word (.docx), PDF, Excel (.xlsx), PowerPoint (.pptx): extracted
+              text, in parts when long; continue at next_offset until it is null
             - Other text files: Raw content
 
             Args:
@@ -1245,7 +1296,7 @@ class FileSearchToolsMixin:
                         ),
                     }
 
-                unreadable = index_only_error(file_path)
+                unreadable = index_only_error(file_path, self)
                 if unreadable:
                     return unreadable
                 if document_type(file_path) is not None:
@@ -1797,42 +1848,6 @@ class FileSearchToolsMixin:
 
         # --- Helper functions for new file browsing/analysis tools ---
 
-        def _human_readable_size(size_bytes: int) -> str:
-            """Convert bytes to human-readable string."""
-            if size_bytes < 1024:
-                return f"{size_bytes} B"
-            elif size_bytes < 1024 * 1024:
-                return f"{size_bytes / 1024:.1f} KB"
-            elif size_bytes < 1024 * 1024 * 1024:
-                return f"{size_bytes / (1024 * 1024):.1f} MB"
-            else:
-                return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
-
-        def _relative_time(dt: datetime) -> str:
-            """Convert a datetime to a human-readable relative time string."""
-            now = datetime.now()
-            diff = now - dt
-            seconds = diff.total_seconds()
-
-            if seconds < 60:
-                return "just now"
-            elif seconds < 3600:
-                minutes = int(seconds / 60)
-                return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
-            elif seconds < 86400:
-                hours = int(seconds / 3600)
-                return f"{hours} hour{'s' if hours != 1 else ''} ago"
-            elif seconds < 172800:
-                return "yesterday"
-            elif seconds < 604800:
-                days = int(seconds / 86400)
-                return f"{days} days ago"
-            elif seconds < 2592000:
-                weeks = int(seconds / 604800)
-                return f"{weeks} week{'s' if weeks != 1 else ''} ago"
-            else:
-                return dt.strftime("%Y-%m-%d")
-
         def _read_tabular_file(file_path: str, sheet: Optional[str] = None) -> tuple:
             """
             Read a tabular data file (CSV, TSV, or Excel) into a list of dicts.
@@ -1843,7 +1858,8 @@ class FileSearchToolsMixin:
 
             Returns:
                 Tuple of (rows: List[Dict], columns: List[str], error: str or None,
-                sheets: workbook sheet names and the one read, or None for CSV/TSV)
+                sheets: workbook sheet names and the one read, or for CSV/TSV
+                an optional header_note when the first row may be data).
             """
             ext = Path(file_path).suffix.lower()
             rows: List[Dict[str, Any]] = []
@@ -1904,17 +1920,15 @@ class FileSearchToolsMixin:
             else:
                 # CSV or TSV
                 delimiter = "\t" if ext == ".tsv" else ","
-                # Try multiple encodings
-                content = None
-                for encoding in ("utf-8", "utf-8-sig", "latin-1", "cp1252"):
-                    try:
-                        with open(file_path, "r", encoding=encoding, newline="") as f:
-                            content = f.read()
-                        break
-                    except (UnicodeDecodeError, UnicodeError):
-                        continue
-                if content is None:
-                    error = "Could not decode file with any supported encoding (utf-8, latin-1, cp1252)"
+                try:
+                    with open(file_path, "rb") as f:
+                        content = decode_text(f.read())[0]
+                except UnicodeDecodeError as exc:
+                    error = (
+                        f"Could not decode {file_path} as text "
+                        f"(tried {TRIED_ENCODINGS}): {exc.reason}. "
+                        "Re-save it as UTF-8 CSV and try again."
+                    )
                     return [], [], error, None
 
                 try:
@@ -1926,10 +1940,10 @@ class FileSearchToolsMixin:
                     except csv.Error:
                         pass  # Use default delimiter
 
-                    reader = csv.DictReader(content.splitlines(), delimiter=delimiter)
-                    columns = reader.fieldnames or []
-                    for row in reader:
-                        rows.append(dict(row))
+                    rows, columns, header_note = _read_delimited_rows(
+                        content, delimiter
+                    )
+                    sheets = {"header_note": header_note} if header_note else None
                 except Exception as e:
                     error = f"Error parsing CSV/TSV file: {e}"
 
@@ -2098,7 +2112,7 @@ class FileSearchToolsMixin:
                     return {**refusal, "operation": "edit_file"}
 
                 # Read current content
-                current_content = _read_exact(resolved_path)
+                current_content = read_exact(resolved_path)
 
                 updated_content, edit_error = apply_unique_replacement(
                     str(resolved_path), current_content, old_content, new_content
@@ -2157,7 +2171,7 @@ class FileSearchToolsMixin:
 
                 before_change(resolved_path, "edit_file")
                 # Write updated content
-                _write_exact(resolved_path, updated_content)
+                write_exact(resolved_path, updated_content)
                 reads.note(resolved_path)
                 reads.note_edit(resolved_path, old_content, new_content, turn_of(self))
 
@@ -2301,7 +2315,7 @@ class FileSearchToolsMixin:
                             "type": "folder" if is_dir else "file",
                             "size_bytes": stat_info.st_size if not is_dir else 0,
                             "size": (
-                                _human_readable_size(stat_info.st_size)
+                                format_size(stat_info.st_size, gb_decimals=2)
                                 if not is_dir
                                 else "-"
                             ),
@@ -2433,7 +2447,7 @@ class FileSearchToolsMixin:
                     "file_name": fp.name,
                     "file_path": str(fp.resolve()),
                     "file_size_bytes": size_bytes,
-                    "file_size": _human_readable_size(size_bytes),
+                    "file_size": format_size(size_bytes, gb_decimals=2),
                     "extension": fp.suffix.lower(),
                     "mime_type": mime_type,
                     "created": created_dt.strftime("%Y-%m-%d %H:%M:%S"),
@@ -2477,23 +2491,12 @@ class FileSearchToolsMixin:
                 result["is_text"] = is_text
 
                 if is_text:
-                    # Read content for preview
-                    file_content = None
-                    used_encoding = None
-                    bom_codec = text_encoding(fp)
-                    # latin-1 accepts any bytes, so a BOM-marked or CP1252 file decodes by its codec.
-                    for encoding in (
-                        (bom_codec,)
-                        if bom_codec != "utf-8"
-                        else ("utf-8", "utf-8-sig", "latin-1", "cp1252")
-                    ):
-                        try:
-                            with open(fp, "r", encoding=encoding) as f:
-                                file_content = f.read()
-                            used_encoding = encoding
-                            break
-                        except (UnicodeDecodeError, UnicodeError):
-                            continue
+                    try:
+                        file_content, used_encoding = read_text(fp)
+                    except UnicodeDecodeError as exc:
+                        file_content = None
+                        result["encoding"] = "unknown"
+                        result["preview"] = f"[Could not decode: {exc.reason}]"
 
                     if file_content is not None:
                         lines = file_content.splitlines()
@@ -2516,21 +2519,19 @@ class FileSearchToolsMixin:
                                     delimiter = dialect.delimiter
                                 except csv.Error:
                                     pass
-                                reader = csv.DictReader(
-                                    file_content.splitlines(), delimiter=delimiter
+                                csv_rows, csv_columns, header_note = (
+                                    _read_delimited_rows(file_content, delimiter)
                                 )
-                                result["csv_columns"] = reader.fieldnames or []
-                                # Count rows (subtract header)
-                                result["csv_row_count"] = max(0, len(lines) - 1)
+                                result["csv_columns"] = csv_columns
+                                result["csv_row_count"] = len(csv_rows)
+                                if header_note:
+                                    result["header_note"] = header_note
                             except Exception as e:
                                 logger.debug(f"Could not parse CSV structure: {e}")
-                    else:
-                        result["encoding"] = "unknown"
-                        result["preview"] = "[Could not decode file content]"
                 else:
                     result["encoding"] = "binary"
                     result["preview"] = (
-                        f"[Binary file, {_human_readable_size(size_bytes)}]"
+                        f"[Binary file, {format_size(size_bytes, gb_decimals=2)}]"
                     )
 
                 return result
@@ -2679,6 +2680,8 @@ class FileSearchToolsMixin:
                     str(fp), sheet
                 )
                 sheet_fields = {}
+                if sheet_info and "header_note" in sheet_info:
+                    sheet_fields["header_note"] = sheet_info["header_note"]
                 if sheet_info and "sheet" in sheet_info:
                     read, names = sheet_info["sheet"], sheet_info["sheets"]
                     sheet_fields = {"sheet": read, "sheets": names}
@@ -3553,7 +3556,9 @@ class FileSearchToolsMixin:
                                     "file_name": item.name,
                                     "file_path": str(item),
                                     "size_bytes": stat_info.st_size,
-                                    "size": _human_readable_size(stat_info.st_size),
+                                    "size": format_size(
+                                        stat_info.st_size, gb_decimals=2
+                                    ),
                                     "modified": modified_dt.strftime("%Y-%m-%d %H:%M"),
                                     "modified_ago": _relative_time(modified_dt),
                                     "extension": item.suffix.lower(),

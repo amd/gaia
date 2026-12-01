@@ -10,6 +10,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,8 +22,25 @@
 
 namespace gaia {
 
+/// Runs before a tool asks for confirmation. A returned object is the call's
+/// result and the tool doesn't run (e.g. internet off for this chat).
+using ToolPreCheck = std::function<std::optional<json>(const ToolInfo& tool, const json& args)>;
+
+/// Runs before the pre-check and may correct the arguments the tool will get.
+using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
+
+/// The grant an "always" answer to this call records ("bash_execute:cmd:git status"),
+/// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
+GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
+
 class GAIA_API ToolRegistry {
 public:
+    /// Install (or clear, with {}) the argument correction.
+    void setArgRewrite(ToolArgRewrite rewrite) { argRewrite_ = std::move(rewrite); }
+
+    /// Install (or clear, with {}) the pre-confirmation check.
+    void setPreCheck(ToolPreCheck check) { preCheck_ = std::move(check); }
+
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
     /// @throws std::runtime_error if a tool with the same name is already registered.
@@ -85,6 +103,10 @@ public:
     static std::string validateArgsAgainstSchema(const std::vector<ToolParameter>& params,
                                                  const json& args);
 
+    /// Turn whole-string numbers and "true"/"false" into the declared type.
+    /// Anything else is returned unchanged for validation to judge.
+    static json coerceArgsToSchema(const std::vector<ToolParameter>& params, const json& args);
+
     // ---- Enable / disable ----
 
     /// Enable or disable a tool by name.
@@ -116,7 +138,36 @@ public:
     /// The store is checked before calling the confirm callback.
     void setAllowedToolsStore(std::shared_ptr<AllowedToolsStore> store);
 
+    // ---- Calls the user declined ----
+
+    /// The instruction put on a declined call: the Python agent's DECLINED_HINT.
+    static const char* declinedHint();
+
+    /// A new user message. Forgets what was declined last turn, and lets an
+    /// exact call the message asks for again be put to the user again.
+    void beginTurn(const std::string& userMessage);
+
+    /// A cleared chat starts with no declined calls.
+    void forgetDeclinedCalls();
+
+    /// Added to the refusal of a call nobody could approve, e.g. the flag that allows it.
+    void setUnattendedRemedy(std::string remedy) { unattendedRemedy_ = std::move(remedy); }
+
 private:
+    /// The refusal for a call that repeats or reroutes a declined one, else nullopt.
+    std::optional<json> declinedRefusal(const std::string& tool, const json& args) const;
+    void noteDeclined(const std::string& tool, const json& args);
+    void noteApproved(const std::string& tool, const json& args);
+
+    std::map<std::string, std::string> declinedCalls_;  // call key -> as shown; kept for the chat
+    std::vector<std::string> declinedTargets_;          // files this turn's declined calls named
+    std::vector<std::string> declinedCommands_;         // program + arguments this turn's declined commands ran
+    std::string lastDeclined_;                          // this turn's latest declined call, as shown
+    std::set<std::string> approvedCalls_;               // calls the user approved in this chat
+    std::string unattendedRemedy_;
+
+    ToolPreCheck preCheck_;
+    ToolArgRewrite argRewrite_;
     std::map<std::string, ToolInfo> tools_;
     ToolConfirmCallback confirmCallback_;
     ToolPolicy defaultPolicy_ = ToolPolicy::ALLOW;

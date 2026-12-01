@@ -31,7 +31,7 @@
 .perm-card-title {
     color: var(--text-primary);
     font-size: 14px;
-    font-weight: 600;
+    font-weight: 500;
     line-height: 1.45;
 }
 
@@ -45,6 +45,12 @@
 .perm-card code {
     font-family: var(--font-mono);
     font-size: 12.5px;
+}
+
+/* The command lines up on the left like the Details block below it, in any UI language. */
+.perm-card-command {
+    display: block;
+    text-align: start;
 }
 
 /* Paths and commands keep their spaces exactly: "Team Docs  -  AMD" is not "Team Docs - AMD". */
@@ -155,7 +161,7 @@
     margin-top: 6px;
     color: var(--text-primary);
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
 }
 
 .perm-card-actions {
@@ -182,16 +188,24 @@
 }
 
 .perm-btn.is-primary {
-    border-color: var(--accent-fill);
-    background: var(--accent-fill);
-    color: var(--accent-fill-text);
+    border-color: var(--action-fill);
+    background: var(--action-fill);
+    color: var(--action-fill-text);
 }
 
 .perm-btn.is-primary:hover:not(:disabled) {
-    background: var(--accent-fill-hover);
+    background: var(--action-fill-hover);
+}
+
+/* A lasting grant: outlined, so it is never mistaken for Deny beside it. */
+.perm-btn.is-lasting {
+    border-style: dashed;
+    border-color: var(--border);
+    background: transparent;
 }
 
 .perm-btn.is-suggested {
+    border-style: solid;
     border-color: var(--accent-solid);
     color: var(--text-primary);
 }
@@ -210,4 +224,9 @@
 .perm-card-error {
     color: var(--danger);
     font-size: 13px;
+}
+
+/* The account an email goes out from: its own row, set apart from the recipients. */
+.perm-mail-header .perm-mail-from {
+    font-weight: 500;
 }

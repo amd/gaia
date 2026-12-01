@@ -3,8 +3,9 @@
 """Mixin for adding MCP client support to agents."""
 
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from gaia.agents.base.tool_loader import is_mcp_tool
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.logger import get_logger
 from gaia.mcp.client.config import MCPConfig
@@ -31,6 +32,112 @@ def _summary_error(error: str) -> str:
     return first
 
 
+#: Most MCP tool names the menu shows; past that a server shows as a count.
+MCP_MENU_MAX_TOOLS = 40
+#: A longer tool name is counted, not shown (``search_tools`` still finds it); a
+#: longer server name is cut.
+MCP_MENU_NAME_CHARS = 80
+MCP_MENU_HEADER = "==== MORE CONNECTOR TOOLS ===="
+
+
+def _menu_entry(name: str, entry: Mapping) -> Tuple[str, str]:
+    """``(server, tool)`` as the registry name spells them: ``mcp_<server>_<tool>``."""
+    tool = str(entry.get("_mcp_tool") or "")
+    if tool and name.startswith("mcp_") and name.endswith(f"_{tool}"):
+        return name[len("mcp_") : -len(tool) - 1], tool
+    return str(entry["_mcp_server"]), name
+
+
+def format_unlisted_mcp_tools(
+    registry: Mapping[str, Mapping],
+    listed: Sequence[str],
+    *,
+    permitted: Callable[[str], bool] = lambda _name: True,
+    limit: int = MCP_MENU_MAX_TOOLS,
+) -> str:
+    """Name the MCP tools left off a filtered tool list, or ``""`` when none are.
+
+    A native tool-calling model cannot call a tool missing from ``tools=``, so
+    this menu is how it learns a connector tool exists: it points the model at
+    ``search_tools``, which puts the tool on the list and returns its docs. One
+    line per server with bare tool names keeps it a few tokens per tool. It
+    changes only when the list does, so the agent renders it at the end of the
+    system prompt.
+
+    Args:
+        registry: The agent's tool registry, in registry order.
+        listed: The tool names on this turn's list.
+        permitted: Whether the agent may offer a tool; a withheld one is left out.
+        limit: Most tool names shown. Past it, a server's other tools are
+            counted on its line, and the cut is logged.
+    """
+    on_list = set(listed)
+    servers: Dict[str, List[str]] = {}
+    for name, entry in registry.items():
+        if is_mcp_tool(entry) and name not in on_list and permitted(name):
+            server, tool = _menu_entry(name, entry)
+            servers.setdefault(server, []).append(tool)
+    if not servers:
+        return ""
+    lines = [
+        MCP_MENU_HEADER,
+        "Connected MCP servers have these tools too, not yet in your list. If "
+        "one fits, call search_tools with what you want to do before you answer "
+        "without a tool. Full names are mcp_<server>_<tool>.",
+    ]
+    budget, total, hidden = limit, 0, 0
+    # By name: servers connect in parallel, so registry order varies by run,
+    # and a new chat must send the system prompt the last one did.
+    for server, tools in sorted(servers.items()):
+        total += len(tools)
+        label = server[:MCP_MENU_NAME_CHARS]
+        fits = sorted(t for t in tools if len(t) <= MCP_MENU_NAME_CHARS)
+        shown = fits[: max(budget, 0)]
+        budget -= len(shown)
+        rest = len(tools) - len(shown)
+        hidden += rest
+        if not shown:
+            lines.append(f"- {label}: {len(tools)} tools")
+        elif rest:
+            lines.append(f"- {label}: {', '.join(shown)}, and {rest} more")
+        else:
+            lines.append(f"- {label}: {', '.join(shown)}")
+    if hidden:
+        logger.info(
+            "MCP tool menu names %d of %d unlisted MCP tools (cap %d, names over "
+            "%d chars counted)",
+            total - hidden,
+            total,
+            limit,
+            MCP_MENU_NAME_CHARS,
+        )
+    return "\n".join(lines)
+
+
+def _web_search_connector_ids() -> set:
+    """Catalog connector ids whose MCP tools make web search calls."""
+    import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.connectors.registry import REGISTRY
+    from gaia.connectors.spec import WEB_SEARCH
+
+    return {spec.id for spec in REGISTRY if WEB_SEARCH in spec.provides}
+
+
+def _mcp_web_search_refusal(server_name: str, tool_name: str) -> Optional[Dict]:
+    """A Local only refusal for a registered web-search MCP tool, if any."""
+    from gaia.agents.base.verification import NOT_EXECUTED
+    from gaia.llm.local_only import cloud_blocked, web_call_refusal
+
+    if not cloud_blocked() or server_name not in _web_search_connector_ids():
+        return None
+    return {
+        **NOT_EXECUTED,
+        "status": "error",
+        "error": web_call_refusal(f"MCP tool {tool_name}"),
+        "retryable": False,
+    }
+
+
 class MCPClientMixin:
     """Mixin to add MCP client capabilities to agents.
 
@@ -43,7 +150,7 @@ class MCPClientMixin:
         ``self._mcp_manager`` before calling ``super().__init__(...)`` —
         ``Agent.__init__`` runs ``_register_tools()`` which loads MCP tools.
         See ``ChatAgent.__init__`` (the gaia-agent-gaia wheel,
-        ``gaia_agent/chat_agent.py``) for the canonical pattern.
+        ``gaiapy/chat_agent.py``) for the canonical pattern.
 
             class MyAgent(Agent, MCPClientMixin):
                 def __init__(self, ...):
@@ -431,10 +538,16 @@ class MCPClientMixin:
             # Create base wrapper function
             base_wrapper = client.create_tool_wrapper(tool)
             tool_name = tool.name
+            server_name = client.name
 
             # Create enhanced wrapper that formats responses in GAIA style
-            def create_enhanced_wrapper(base_wrapper=base_wrapper, tool_name=tool_name):
+            def create_enhanced_wrapper(
+                base_wrapper=base_wrapper, tool_name=tool_name, server_name=server_name
+            ):
                 def enhanced_wrapper(**kwargs):
+                    refusal = _mcp_web_search_refusal(server_name, tool_name)
+                    if refusal is not None:
+                        return refusal
                     result = base_wrapper(**kwargs)
                     if not isinstance(result, dict):
                         # Strings and other non-dict responses pass through.
@@ -456,9 +569,11 @@ class MCPClientMixin:
 
             gaia_tool["function"] = create_enhanced_wrapper()
 
-            # Register in global registry
+            # Register in global registry, and in this agent's own tool set
             gaia_name = gaia_tool["name"]
             _TOOL_REGISTRY[gaia_name] = gaia_tool
+            if getattr(self, "_instance_tools", None) is not None:
+                self._instance_tools[gaia_name] = gaia_tool
 
             logger.debug(f"Registered MCP tool: {gaia_name}")
 
@@ -476,6 +591,8 @@ class MCPClientMixin:
             # ``client.name`` (raw) here would leak every tool whose
             # server name needed sanitisation.
             gaia_name = f"mcp_{client.prefix}_{tool.name}"
+            if getattr(self, "_instance_tools", None) is not None:
+                self._instance_tools.pop(gaia_name, None)
             if gaia_name in _TOOL_REGISTRY:
                 del _TOOL_REGISTRY[gaia_name]
                 logger.debug(f"Unregistered MCP tool: {gaia_name}")

@@ -23,7 +23,7 @@ icon: "clock"
 >
 > **Status:** Partially implemented. Foundation shipped (daemon, `DaemonClock`,
 > `KIND_ONE_SHOT`/`KIND_RECURRING` job kinds, `EmailTriageAgent`'s trust-gated heartbeat
-> as a working precedent). Everything else in this doc — a registration surface, an
+> as a working precedent — since removed with the standalone email agent, #4825). Everything else in this doc — a registration surface, an
 > executor, self-scheduling, event/connector triggers, the tray app — is still 0%.
 >
 > **Milestone:** v0.23.0 -- Autonomous Agent Infrastructure
@@ -138,7 +138,7 @@ and expose one way to register a job. Everything else in this doc is downstream 
 When something does eventually call a sidecar for a scheduled job, the shape is
 `daemon/agent_query.py:run_query()` → the relay → `/v1/<agent>/query`, the same canonical
 SSE-streamed, full LLM/tool loop as an interactive call
-(`hub/agents/email/python/gaia_agent_email/agent.py:1214`). There is no "just run a
+(`hub/agents/email/python/gaia_agent_email/agent.py:1214`, since removed in [#4825](https://github.com/amd/gaia/issues/4825)). There is no "just run a
 deterministic check" fast path in the daemon itself — the cheap-first tiering this doc
 wants has to be built either as a pre-check *before* the daemon ever calls the sidecar, or
 inside the agent's own `on_heartbeat`-style entry point (which is exactly how email does
