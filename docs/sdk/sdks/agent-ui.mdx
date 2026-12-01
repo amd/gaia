@@ -3552,6 +3552,53 @@ model: every other capability runs on this PC in both.
   </Accordion>
 </AccordionGroup>
 
+### Features
+
+Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
+`balanced` or `full`, plus parts switched away from the mode. Saved as
+`harness_mode` (unset is Automatic) and `harness_parts` in
+`~/.gaia/config.json`, shared with the terminal UI. See
+[Features](/guides/features).
+
+<AccordionGroup>
+  <Accordion title="GET /api/harness">
+    Returns `mode` (the one in use), `auto` (GAIA chose it), `auto_reason`
+    (`ram`, `model`, `cloud` or `unknown_ram`), `recommended` (what Automatic would
+    pick now) and `recommended_reason` (why, same values), `notice` (true until the user has been told once that GAIA chose less than Full), `ram_gb`, `chat_model`, `image_reading_available` (the chat
+    model has a text-only build), `embedder_mb`, `overrides` (parts switched
+    away from the mode), `parts` (every part, effective), `part_ids` (display
+    order), `modes` (each mode's parts as shipped), `applies_to` (part ->
+    `gaiapy` / `gaiacpp`), `harness` (the agent in use), `saved_mb` (memory
+    saved against `full` on that agent, measured on one setup), `mode_saved_mb`
+    (the same per mode) and `busy` (a chat is answering, so a change would be
+    refused). **500** `features_unreadable` when the saved values or
+    `GAIA_HARNESS_RAM_GB` are invalid.
+  </Accordion>
+
+  <Accordion title="POST /api/harness/notice">
+    Marks the one-time notice as read and returns the same body as
+    `GET /api/harness` with `notice` false. Any `PUT /api/harness` does the same.
+  </Accordion>
+  <Accordion title="PUT /api/harness">
+    Body `{"mode": "light", "overrides": {"memory": true}}`; `mode` is `auto`,
+    `light`, `balanced` or `full`. Saves the setting, drops cached agents and
+    restarts the agent sidecar so the next message in any chat uses it, and
+    unloads the embedding model or the chat model when the change frees them.
+    Turning image reading off or on moves chat between a model and its
+    text-only build once that build is registered. Returns the GET shape plus
+    `not_freed` (sentences on what could not be unloaded, or why chat stayed on
+    the normal build; the setting is saved anyway) and `chat_model_changed`
+    (`{from, to}`, or `null`). **409** `features_chat_busy` while a chat is
+    answering, `features_setup_busy` during setup; **422** `features_invalid`
+    for an unknown mode or part id; **500** `features_restart_failed` when the
+    setting is saved but the agent could not restart (send the same request
+    again to retry the restart).
+  </Accordion>
+</AccordionGroup>
+
+While document search is off, the document upload, reindex and index-folder
+routes answer **409** `features_documents_off`.
+
 ### Cloud prices and spending
 
 What cloud models cost before one is picked, what this month's cloud chats

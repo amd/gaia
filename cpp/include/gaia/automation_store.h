@@ -118,6 +118,9 @@ public:
     /// Plain-language approval summary for sidecar confirmation cards; empty for non-automation tools.
     static std::string confirmSummary(const std::string& tool, const json& args);
 
+    /// confirmSummary, with an automation id in `ref` shown as that automation's name.
+    std::string confirmSummaryNamed(const std::string& tool, const json& args) const;
+
     // ---- Store operations (cross-process locked + atomic write) ----
 
     std::vector<Automation> list() const;

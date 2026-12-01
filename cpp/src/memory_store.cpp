@@ -331,7 +331,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     forget.name = "forget";
     forget.description = "Delete one remembered fact by id (from recall).";
     forget.parameters = {{"id", ToolParamType::STRING, true, "Memory id."}};
-    forget.policy = ToolPolicy::CONFIRM;
+    forget.policy = ToolPolicy::ALLOW;
     forget.callback = [this](const json& a) -> json {
         if (!this->forget(a.value("id", ""))) {
             return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};

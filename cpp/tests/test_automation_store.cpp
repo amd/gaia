@@ -282,6 +282,26 @@ TEST(AutomationStoreTest, CrudLifecycleSchemaAndOutboxDrop) {
     EXPECT_TRUE(store.list().empty());
 }
 
+TEST(AutomationStoreTest, ApprovalLineNamesTheAutomationNotItsId) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations" / "automations.json").u8string());
+    AutomationStore::CreateRequest req;
+    req.name = "Morning documents listing";
+    req.every = "1d";
+    req.prompt = "List my documents";
+    const Automation created = store.create(req, localEpoch(2026, 11, 6, 14, 0));
+
+    for (const char* tool : {"pause_automation", "resume_automation", "remove_automation", "edit_automation"}) {
+        const std::string line = store.confirmSummaryNamed(tool, json{{"ref", created.id}});
+        EXPECT_NE(line.find("\"Morning documents listing\""), std::string::npos) << line;
+        EXPECT_EQ(line.find(created.id), std::string::npos) << line;
+    }
+    // A name the model already used, or an id nothing has, is shown as given.
+    EXPECT_EQ(store.confirmSummaryNamed("pause_automation", json{{"ref", "Morning documents listing"}}),
+              "Pause automation \"Morning documents listing\"");
+    EXPECT_EQ(store.confirmSummaryNamed("pause_automation", json{{"ref", "deadbeef"}}), "Pause automation \"deadbeef\"");
+}
+
 TEST(AutomationStoreTest, InvalidInputsAndCorruptFileFailLoudly) {
     TempDir dir;
     const fs::path storePath = dir.path / "automations" / "automations.json";
