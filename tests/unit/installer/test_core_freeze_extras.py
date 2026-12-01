@@ -236,5 +236,10 @@ def test_core_and_agent_freezes_share_one_licence_exclusion_list():
     agent.loader.exec_module(agent_freeze)
 
     assert freeze.GPL_EXCLUDES == agent_freeze.GPL_EXCLUDES
-    for name in agent_freeze.GPL_EXCLUDES + agent_freeze.ML_EXCLUDES:
+    assert freeze.LGPL_EXCLUDES == agent_freeze.LGPL_EXCLUDES
+    for name in (
+        agent_freeze.GPL_EXCLUDES
+        + agent_freeze.LGPL_EXCLUDES
+        + agent_freeze.ML_EXCLUDES
+    ):
         assert freeze.is_excluded(name), name

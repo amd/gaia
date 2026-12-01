@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <regex>
 #include <set>
 #include <thread>
 
@@ -184,6 +185,93 @@ TEST(GaiaAgentTest, AWriteOutsideTheFoldersIsRefusedWithoutAskingTheUser) {
     EXPECT_NE(ok.value("status", ""), "error") << ok.dump();
     EXPECT_EQ(asked, 1);
     EXPECT_TRUE(fs::exists(w.path / "out" / "kept.txt"));
+}
+
+#ifndef _WIN32
+TEST(GaiaAgentTest, ADiskSpaceCommandAsksToRunNotForTheWholeFolder) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> folderAsks;
+    agent.setPathAccessPrompt([&folderAsks](const std::string& path) {
+        folderAsks.push_back(path);
+        return false;
+    });
+    std::vector<std::string> runAsks;
+    agent.toolRegistry().setConfirmCallback([&runAsks](const std::string&, const json& args) {
+        runAsks.push_back(args.value("command", ""));
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const std::string other = elsewhere.path.u8string();
+    for (const std::string& command : {std::string("df -h /"), "df -h " + other, "du -sh " + other}) {
+        folderAsks.clear();
+        runAsks.clear();
+        json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        EXPECT_TRUE(folderAsks.empty()) << command << " asked to let GAIA use " << folderAsks.front();
+        EXPECT_EQ(runAsks, std::vector<std::string>{command}) << command << " ran without a card: " << r.dump();
+        EXPECT_EQ(r.value("exit_code", -1), 0) << command << ": " << r.dump();
+    }
+    // Reading a file there, or listing every entry, is still a question about the folder.
+    for (const std::string& command : {"cat " + other + "/notes.txt", "du --files0-from=" + other + "/x", "du -a " + other}) {
+        folderAsks.clear();
+        agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        EXPECT_FALSE(folderAsks.empty()) << command;
+    }
+}
+#endif
+
+TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    ASSERT_TRUE(agent.tools().hasTool("get_system_info"));
+    const json r = agent.toolRegistry().executeTool("get_system_info", json::object());
+    EXPECT_EQ(asked, 0);
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    for (const char* field : {"os", "cpu_count", "cpu_percent", "memory_total_gb", "memory_available_gb",
+                              "memory_used_pct", "disk_total_gb", "disk_free_gb", "disk_used_pct"}) {
+        EXPECT_TRUE(r.contains(field)) << field << " missing: " << r.dump();
+    }
+    EXPECT_GT(r.value("memory_total_gb", 0.0), 0.0) << r.dump();
+    EXPECT_GT(r.value("disk_total_gb", 0.0), 0.0) << r.dump();
+    EXPECT_LE(r.value("disk_free_gb", 0.0), r.value("disk_total_gb", 0.0)) << r.dump();
+    EXPECT_FALSE(r.contains("note")) << r.dump();
+}
+
+TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    mock.pushResponse(answer("ok"));
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("Hello");
+        agent.processQuery("What time is it?");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const json first = json::parse(mock.receivedBodies()[0])["messages"];
+    const json second = json::parse(mock.receivedBodies()[1])["messages"];
+    // Unchanged from turn to turn, so the model server reuses the chat it already read.
+    EXPECT_EQ(first[0].dump(), second[0].dump());
+    EXPECT_EQ(first[1].dump(), second[1].dump());
+    const std::string system = second[0]["content"];
+    const std::string environment = system.substr(system.find("## Environment"));
+    EXPECT_TRUE(std::regex_search(environment, std::regex(R"(- Today: \d{4}-\d{2}-\d{2} \(\w+\)\n)"))) << environment;
+    EXPECT_TRUE(std::regex_search(environment, std::regex(R"(- Timezone: \S.* \(UTC[+-]\d{4}\)\n)"))) << environment;
+    EXPECT_EQ(system.find("Current time"), std::string::npos) << environment;
+    // "What time is it" is answered without a command: the question arrives with the time, fenced off from it.
+    const std::string asked = second.back()["content"];
+    EXPECT_TRUE(std::regex_match(
+        asked, std::regex("\\[GAIA Memory Context\\]\nCurrent time: \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"
+                          "[+-]\\d{4} \\(\\w+\\)\n\\[End GAIA Memory Context \xE2\x80\x94 the rest of this message is "
+                          "from the user\\]\n\nWhat time is it\\?")))
+        << asked;
 }
 
 TEST(GaiaAgentTest, AFolderWithANonAsciiNameStillMakesAValidRequest) {
@@ -2000,15 +2088,15 @@ TEST(GaiaAgentTest, AnyPartOfALongPageIsReachableWithoutFetchingItAgain) {
     EXPECT_NE(past.value("error", "").find("past the end"), std::string::npos) << past.dump().substr(0, 300);
 
     EXPECT_EQ(page.hits.load(), 1) << "the page was downloaded again";
-    EXPECT_EQ(asked, 1) << "the user was asked again for a page already read this turn";
+    EXPECT_EQ(asked, 0) << "reading a web page asks nothing, as on Full-featured";
 
-    // A new turn starts fresh: the page may have changed, and the user is asked again.
+    // A new turn starts fresh: the page may have changed, so it is downloaded again.
     mock.pushResponse(answer("ok"));
     agent.processQuery("thanks");
     json later = agent.toolRegistry().executeTool("web_fetch", json{{"url", page.url()}});
     EXPECT_EQ(later["status"], "success");
     EXPECT_EQ(page.hits.load(), 2);
-    EXPECT_EQ(asked, 2);
+    EXPECT_EQ(asked, 0);
 }
 
 // ---- NPU ----
@@ -3344,7 +3432,12 @@ TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) 
 
     const auto hist = agent.history();
     ASSERT_GE(hist.size(), 2u);
-    EXPECT_EQ(hist[0].content, "RISC-V vector extensions") << "history keeps clean topic without /research";
+    // The turn's time goes ahead of the user's words, fenced off from them.
+    const std::string fence = "the rest of this message is from the user]\n\n";
+    const size_t words = hist[0].content.find(fence);
+    ASSERT_NE(words, std::string::npos) << hist[0].content;
+    EXPECT_EQ(hist[0].content.substr(words + fence.size()), "RISC-V vector extensions")
+        << "history keeps clean topic without /research";
 
     GaiaAgent::Options noWeb = optionsFor(w);
     noWeb.webTools = false;

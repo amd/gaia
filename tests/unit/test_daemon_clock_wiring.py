@@ -19,7 +19,7 @@ pins the fixed contract for the fix:
   is passed to `create_app`.
 
 Also carries two static guard tests protecting the intended scope of this fix:
-no daemon file may import `gaia_agent_email`, and no daemon scheduler/server
+no daemon file may import a hub agent package, and no daemon scheduler/server
 file may reference the unrelated "autonomy" scheduler concept.
 """
 
@@ -403,32 +403,55 @@ def test_status_includes_clock_object_when_clock_given():
 # ---------------------------------------------------------------------------
 
 
-def test_no_gaia_agent_email_import_under_daemon():
-    """No file under src/gaia/daemon/ may actually import gaia_agent_email —
-    the daemon core never imports a hub agent wheel. Comments mentioning the
-    string (documenting a MUST-match constant) are fine; only real `import`/
-    `from ... import` statements are forbidden."""
-    offenders = []
-    for path in sorted(_DAEMON_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name == "gaia_agent_email" or alias.name.startswith(
-                        "gaia_agent_email."
-                    ):
-                        offenders.append(str(path))
-            elif isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                if module == "gaia_agent_email" or module.startswith(
-                    "gaia_agent_email."
-                ):
-                    offenders.append(str(path))
+#: Top-level dirs under a hub agent's python/ that are not the agent's own package.
+_NOT_AGENT_PACKAGES = {"tests", "packaging"}
 
-    assert offenders == [], (
-        "src/gaia/daemon/ must never import gaia_agent_email (core cannot "
-        f"depend on a hub agent wheel); found real import statements in: "
-        f"{sorted(set(offenders))}"
+
+def _hub_agent_packages() -> set[str]:
+    """Top-level import names the hub agents ship, plus the removed email agent's."""
+    names = {"gaia_agent_email"}
+    for init in (_REPO_ROOT / "hub" / "agents").glob("*/python/*/__init__.py"):
+        if init.parent.name not in _NOT_AGENT_PACKAGES:
+            names.add(init.parent.name)
+    return names
+
+
+def _hub_agent_imports(source: str, packages: set[str]) -> list[str]:
+    hits = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            modules = [node.module or ""]
+        else:
+            continue
+        hits += [m for m in modules if m.split(".")[0] in packages]
+    return hits
+
+
+def test_hub_agent_import_guard_detects_an_import():
+    packages = _hub_agent_packages()
+    assert {"gaiapy", "gaia_agent"} <= packages, packages
+    assert _hub_agent_imports("from gaiapy.agent import GaiaAgent\n", packages)
+    assert _hub_agent_imports("def f():\n    import gaia_agent.cli\n", packages)
+    assert not _hub_agent_imports("from gaia.config import gaia_agents_dir\n", packages)
+
+
+def test_no_hub_agent_import_under_daemon():
+    """The daemon core never imports a hub agent package; it launches agents as
+    sidecars. Strings naming one (e.g. `PYTHON_FLAGSHIP = "gaiapy"`) are fine;
+    only real `import` / `from ... import` statements are forbidden."""
+    packages = _hub_agent_packages()
+    sources = sorted(_DAEMON_SRC.rglob("*.py"))
+    assert sources, f"no daemon sources under {_DAEMON_SRC}"
+    offenders = {
+        f"{path.relative_to(_REPO_ROOT)}: {module}"
+        for path in sources
+        for module in _hub_agent_imports(path.read_text(encoding="utf-8"), packages)
+    }
+    assert not offenders, (
+        "src/gaia/daemon/ must never import a hub agent package (core cannot "
+        f"depend on a hub agent wheel); found: {sorted(offenders)}"
     )
 
 
