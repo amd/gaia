@@ -255,7 +255,24 @@ def apply_change(before: hm.HarnessSetup, after: hm.HarnessSetup, db=None) -> li
         failed += _free(
             "llm", "the chat model's settings changed", only=_gaia_chat_models(db)
         )
+        _reload_chat_model(db)
     return failed
+
+
+def _reload_chat_model(db) -> None:
+    """Load the chat model again with the new settings.
+
+    Left unloaded, the native agent loads it itself on the next message, at its
+    own window and without GAIA's model-server settings.
+    """
+    from gaia.ui import warmup
+
+    from .providers import cloud_provider_name
+
+    model = (db.get_setting("custom_model") or "").strip() if db is not None else ""
+    model = model or GaiaConfig.load().default_model
+    if model and cloud_provider_name(model) is None:
+        warmup.request_warm_up("features change", fresh=True, model=model)
 
 
 @router.get("/api/harness")

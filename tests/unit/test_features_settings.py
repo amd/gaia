@@ -469,3 +469,34 @@ def test_config_set_repairs_an_unreadable_saved_value(tmp_path, capsys):
     assert json.loads(path.read_text(encoding="utf-8")) == {"harness_mode": "full"}
     assert "could not be read" in capsys.readouterr().out
     assert GaiaConfig.load().harness_mode == "full"
+
+
+def test_a_change_reloads_the_chat_model_with_the_new_settings(client, monkeypatch):
+    """Otherwise the native agent loads it itself, at its own window."""
+    from gaia.ui import warmup
+
+    asked = []
+    monkeypatch.setattr(
+        warmup,
+        "request_warm_up",
+        lambda reason, fresh=False, model=None: asked.append((fresh, model)) or True,
+    )
+    GaiaConfig.save_keys({"harness_mode": "full", "default_model": "Qwen3.5-2B-GGUF"})
+    _mode(client, "light")
+    assert asked == [(True, "user.Qwen3.5-2B-Text-GGUF")]
+    # Web off changes neither the model nor its server: nothing to reload.
+    _mode(client, "light", {"web": False})
+    assert len(asked) == 1
+
+
+def test_a_cloud_chat_model_is_not_reloaded(client, monkeypatch):
+    from gaia.ui import warmup
+
+    asked = []
+    monkeypatch.setattr(
+        warmup, "request_warm_up", lambda *a, **k: asked.append(a) or True
+    )
+    client.app.state.db.set_setting("custom_model", "fireworks.deepseek-v4p1-flash")
+    GaiaConfig.save_keys({"harness_mode": "full"})
+    _mode(client, "light")
+    assert asked == []
