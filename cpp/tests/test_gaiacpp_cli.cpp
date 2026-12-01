@@ -345,9 +345,12 @@ TEST_F(GaiacppCli, ATestsPassClaimNoTestRunBacksIsCaveatedAndTheRunIsIncomplete)
     mock.pushResponse(withUsage(finalAnswer("Fixed it. All 4 tests pass."), 120, 0, 9));
     mock.pushResponse(withUsage(finalAnswer("Fixed it. All 4 tests pass."), 140, 0, 9));
     const gaia::ProcessResult r = run(mock, "", " --dangerously-skip-permissions --no-final-check");
-    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    // The turn finished; only its claim is unconfirmed: the caveat stays, the run is not an error
+    // (a nonzero exit reads as a harness failure on a leaderboard).
+    EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "incomplete") << out.dump();
+    EXPECT_EQ(out["is_error"], false) << out.dump();
     EXPECT_EQ(out["result"], "Fixed it. All 4 tests pass.\n\nI couldn't confirm all of this:\n\n- No tests were run this turn.");
     ASSERT_EQ(mock.requestCount(), 3) << "sent back once, then caveated";
 }

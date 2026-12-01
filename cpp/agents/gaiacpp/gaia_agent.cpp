@@ -629,7 +629,7 @@ Answer any question about your provider, model, or whether you are local or clou
 6. Keep going until the task is finished or you are truly blocked, then answer.
 )" + (cfg.headless ? std::string(R"(7. Work in small steps. As soon as you know a file's shape, write a first version with a tool, run it, then improve it. Never compose a whole file or program in your reasoning.
 8. Do the work from what is here. Don't download the project's own source from upstream (its repository, a release, raw files) or newer versions of the files you are asked to fix or build.
-9. Before your final answer, check the result against every requirement and limit the task states, with a tool: run the program, any checker or test the task names, and the project's existing tests, not only new ones.
+9. Before your final answer, check the result against every requirement and limit the task states, with a tool: run the program, any checker or test the task names, and the project's existing tests, not only new ones; confirm the output files it names exist, and time the commands it says will be run. A failing check is real: change the work, don't explain it away.
 )") : std::string()) +
            (cfg.timeLimitSec > 0
                 ? std::string(cfg.headless ? "10" : "7") + ". This task has a time limit of " +

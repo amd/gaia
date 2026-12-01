@@ -2512,6 +2512,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::vector<std::string> budgetNotices;
     bool failed = false;
     bool incomplete = false;  // stopped short, but with an answer
+    bool caveated = false;      // the answer claims a result the turn never showed
+    bool stoppedShort = false;  // cut off at the reply limit, or out of steps, time or in a loop
     bool lastToolFailed = false;
     bool loopWarned = false;
     bool emptyNudged = false;
@@ -2571,6 +2573,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const auto markCutOff = [&](const std::string& finishReason) {
         if (finishReason != "length") return;
         incomplete = true;
+        stoppedShort = true;
         finalAnswer += "\n\n[This answer was cut off at the model's reply limit of " +
                        std::to_string(cfg.replyTokenLimit()) + " tokens.]";
     };
@@ -2648,9 +2651,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "1) Re-read the task and list every requirement, limit and expected output it states: names, "
             "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
             "program, any checker or test the task names, and the project's existing tests (not only tests "
-            "you wrote), and compare every stated limit against the actual output. 3) Fix whatever fails or "
-            "is missing. Then give your whole final answer again, with the result itself in it, not only "
-            "that it checks out.";
+            "you wrote); confirm every output file the task names exists where it says; time the commands "
+            "the task says will be run, and make them fast if they are slow; compare every stated limit "
+            "against the actual output. A failure a check reports is real until the task's own wording shows "
+            "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
+            "missing. Then give your whole final answer again, with the result itself in it, not only that "
+            "it checks out.";
         return m;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
@@ -2665,6 +2671,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             notes += (notes.empty() ? "" : "\n\n") + *unconfirmed;
             // A result the turn never showed is not a finished task.
             incomplete = true;
+            caveated = true;
         }
         if (notes.empty()) return answer;
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});
@@ -3422,6 +3429,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         } else if (stopReason != "loop" || lastToolFailed) {
             // A loop the model then answered from is a finished turn, as in the Python agent.
             incomplete = true;
+            stoppedShort = true;
         }
     }
     if (finalAnswer.empty() && cancelRequested()) {
@@ -3532,6 +3540,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         {"steps_taken", stepsTaken},
         {"steps_limit", stepsLimit},
         {"status", stopped ? "cancelled" : failed ? "error" : incomplete ? "incomplete" : "success"},
+        // Incomplete only for a claim the turn didn't show (the note says which): the turn itself
+        // finished, so an unattended run exits 0.
+        {"caveats_only", !stopped && !failed && incomplete && caveated && !stoppedShort},
         {"tool_errors", errorCount},
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()}
