@@ -54,6 +54,7 @@ export interface ApiSchemas {
   EditScheduleRequest: EditScheduleRequest;
   EmbedderBody: EmbedderBody;
   EvalMailboxRequest: EvalMailboxRequest;
+  FeaturesUpdate: FeaturesUpdate;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
   FilePreviewResponse: FilePreviewResponse;
@@ -736,6 +737,12 @@ export interface EmbedderBody {
 }
 export interface EvalMailboxRequest {
   attached: boolean;
+}
+export interface FeaturesUpdate {
+  mode: string;
+  overrides?: {
+    [k: string]: boolean | undefined;
+  };
 }
 /**
  * Response with file content preview.

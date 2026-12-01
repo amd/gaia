@@ -1097,6 +1097,8 @@ export interface RunModesView {
     modes: RunMode[];
 }
 
+export type { HarnessModeId, HarnessPartId, HarnessParts, HarnessAutoReason, HarnessView, HarnessUpdate } from './harness';
+
 export interface ProvidersResponse {
     providers: ProviderInfo[];
     active: ActiveModel;

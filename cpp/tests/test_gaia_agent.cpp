@@ -3137,6 +3137,101 @@ TEST(GaiaAgentTest, MemoryOffDisablesMemoryToolsAndNotesItInPrompt) {
     EXPECT_EQ(systemMessageText(bodies[1]).find("Memory is off for this chat"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, DocumentSearchOffLeavesOutItsToolsAndRefusesACallWithWhereToTurnItOn) {
+    Workdir w;
+    std::ofstream(w.path / "report.txt") << "Total Active Units: 1,480 robots.";
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Document search is off."));
+
+    GaiaAgent::Options o = optionsFor(w);
+    o.documents = false;
+    o.documentsOff = true;
+    o.embeddingModel = "nomic-embed-text-v1.5";  // set by the provider default; must go unused
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3-30B-A3B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, o);
+    EXPECT_EQ(agent.documents(), nullptr);
+
+    agent.processQuery("Search report.txt for the unit count.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const auto offered = advertisedToolNames(bodies[0]);
+    EXPECT_EQ(offered.count("file_read"), 1u);
+    EXPECT_EQ(offered.count("analyze_image"), 1u) << "image reading is a separate switch";
+    const std::string system = systemMessageText(bodies[0]);
+    for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
+                             "search_code"}) {
+        EXPECT_EQ(offered.count(name), 0u) << name << " is offered with document search off";
+        EXPECT_EQ(system.find(name), std::string::npos) << "the prompt still names " << name;
+        const json refused = agent.toolRegistry().executeTool(name, {{"path", (w.path / "report.txt").u8string()}});
+        EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+        const std::string why = refused.value("error", "");
+        EXPECT_NE(why.find("Document search is turned off"), std::string::npos) << name << ": " << why;
+        EXPECT_NE(why.find("Settings \xE2\x80\xBA Features"), std::string::npos) << why;
+        EXPECT_NE(why.find("/features"), std::string::npos) << why;
+    }
+    EXPECT_NE(system.find("Document search is off for this run"), std::string::npos) << system;
+    EXPECT_NE(system.find("3. For PDF, Word (.docx), Excel"), std::string::npos) << "step 3 keeps its place";
+}
+
+TEST(GaiaAgentTest, ImageReadingOffLeavesOutAnalyzeImageAndRefusesACallWithWhereToTurnItOn) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Image reading is off."));
+
+    GaiaAgent::Options o = optionsFor(w);
+    o.vision = false;
+    o.visionOff = true;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3-30B-A3B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, o);
+
+    agent.processQuery("What is in chart.png?");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const auto offered = advertisedToolNames(bodies[0]);
+    EXPECT_EQ(offered.count("analyze_image"), 0u);
+    EXPECT_EQ(offered.count("query_documents"), 1u) << "document search is a separate switch";
+    const std::string system = systemMessageText(bodies[0]);
+    EXPECT_EQ(system.find("analyze_image"), std::string::npos) << system;
+    EXPECT_NE(system.find("Image reading is off for this run"), std::string::npos) << system;
+
+    const json refused = agent.toolRegistry().executeTool(
+        "analyze_image", {{"path", (w.path / "chart.png").u8string()}, {"question", "What is it?"}});
+    EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+    const std::string why = refused.value("error", "");
+    EXPECT_NE(why.find("Image reading is turned off"), std::string::npos) << why;
+    EXPECT_NE(why.find("Settings \xE2\x80\xBA Features"), std::string::npos) << why;
+    EXPECT_NE(why.find("/features"), std::string::npos) << why;
+    EXPECT_EQ(mock.receivedBodies().size(), 1u) << "a refused call never reaches a model";
+}
+
+TEST(GaiaAgentTest, WithEveryPartOnThePromptAndToolsSayNothingIsOff) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3-30B-A3B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.processQuery("hello");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string system = systemMessageText(bodies[0]);
+    EXPECT_NE(system.find("3. For PDF and Word (.docx) documents, use query_documents"), std::string::npos);
+    EXPECT_EQ(system.find("is off for this run"), std::string::npos) << system;
+    EXPECT_EQ(agent.toolRegistry().executeTool("no_such_tool", json::object()).value("error", ""),
+              "Tool 'no_such_tool' not found");
+}
+
+TEST(GaiaAgentTest, ImageFilesAreToldByExtension) {
+    const auto images = GaiaAgent::imageFiles({"C:\\up\\chart.PNG", "/tmp/photo.jpeg", "notes.txt", "scan.pdf",
+                                               "a.b.webp", "png"});
+    EXPECT_EQ(images, (std::vector<std::string>{"C:\\up\\chart.PNG", "/tmp/photo.jpeg", "a.b.webp"}));
+}
+
 TEST(GaiaAgentTest, PrivateChatDisablesMemoryWriteToolsWhileKeepingRecall) {
     Workdir w;
     bench::MockLlmServer mock;

@@ -348,6 +348,44 @@ def native_flagship_stamp(binary: Path) -> str:
     return match.group(1)
 
 
+_HELP_FLAGS: dict = {}
+
+
+def native_flagship_flags(binary: Path) -> frozenset:
+    """Every ``--flag`` this gaiacpp's ``--help`` lists; read once per build."""
+    import subprocess
+
+    from gaia.utils.terminal import windows_hidden_popen_kwargs
+
+    try:
+        stat = binary.stat()
+    except OSError as e:
+        raise PlatformError(f"could not read {binary}: {e}") from e
+    key = (str(binary), stat.st_mtime_ns, stat.st_size)
+    if key not in _HELP_FLAGS:
+        try:
+            done = subprocess.run(
+                [str(binary), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+                **windows_hidden_popen_kwargs(),
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise PlatformError(
+                f"could not run {binary} --help to read its options: {e}"
+            ) from e
+        flags = frozenset(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", done.stdout or ""))
+        if done.returncode != 0 or not flags:
+            raise PlatformError(
+                f"{binary} --help listed no options (exit {done.returncode}): "
+                f"{(done.stdout or done.stderr or '').strip()[:200]!r}"
+            )
+        _HELP_FLAGS[key] = flags
+    return _HELP_FLAGS[key]
+
+
 def native_flagship_version(binary: Path) -> str:
     """Its ``major.minor.patch``, e.g. ``0.26.0`` for ``0.26.0-rc.3``."""
     return native_flagship_stamp(binary).split("-", 1)[0]

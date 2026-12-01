@@ -123,6 +123,8 @@ struct Cli {
     bool noWeb = false;
     bool noSkills = false;
     bool noMemory = false;
+    bool noDocuments = false;
+    bool noVision = false;
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
@@ -190,6 +192,10 @@ void printUsage() {
         "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
+        "  --no-documents            No document search: leave out index_document, query_documents\n"
+        "                            and code search, and never load the embedding model\n"
+        "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
+        "                            attachments (for a text-only chat model)\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory\n"
@@ -249,6 +255,15 @@ int toHelperCount(const std::string& flag, const std::string& v) {
 int maxHelpersFromEnv() {
     const std::string v = gaia::getEnvVar("GAIA_MAX_HELPERS");
     return v.empty() ? -1 : toHelperCount("GAIA_MAX_HELPERS", v);
+}
+
+// GAIA_CONTEXT_SIZE (or the older GAIA_CPP_CTX_SIZE), or 0 when neither is set.
+int contextSizeFromEnv() {
+    for (const char* var : {"GAIA_CONTEXT_SIZE", "GAIA_CPP_CTX_SIZE"}) {
+        const std::string v = gaia::getEnvVar(var);
+        if (!v.empty()) return toPositiveInt(var, v);
+    }
+    return 0;
 }
 
 bool validTemperature(double t) { return std::isfinite(t) && t >= 0.0 && t <= 2.0; }
@@ -347,6 +362,8 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-web") cli.noWeb = true;
         else if (a == "--no-skills") cli.noSkills = true;
         else if (a == "--no-memory") cli.noMemory = true;
+        else if (a == "--no-documents") cli.noDocuments = true;
+        else if (a == "--no-vision") cli.noVision = true;
         else if (a == "--screenshots") cli.screenshots = true;
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
@@ -661,6 +678,10 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.webOff = cli.noWeb;
     o.skills = !cli.noSkills;
     o.memory = !cli.noMemory;
+    o.documents = !cli.noDocuments;
+    o.documentsOff = cli.noDocuments;
+    o.vision = !cli.noVision;
+    o.visionOff = cli.noVision;
     o.screenshots = cli.screenshots;
     o.fullAccess = cli.fullAccess;
     o.maxHelpers = settings.maxHelpers;
@@ -945,6 +966,7 @@ int runServe(const Cli& cli) {
     opts.allowedOrigins = cli.allowedOrigins;
     opts.exposeToolRoutes = cli.exposeToolRoutes;
     opts.agentVersion = GAIACPP_VERSION;
+    if (cli.noVision) opts.imagesOffNotice = gaia::GaiaAgent::visionOffNotice();
     if (!cli.serveKeyEnv.empty()) {
         opts.apiKey = gaia::getEnvVar(cli.serveKeyEnv.c_str());
         if (opts.apiKey.empty()) {
@@ -1176,6 +1198,12 @@ int main(int argc, char** argv) {
                 for (char& ch : tier) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             }
             so.featureTier = std::move(tier);
+            so.noMemory = cli.noMemory;
+            so.noWeb = cli.noWeb;
+            so.noSkills = cli.noSkills;
+            so.noDocuments = cli.noDocuments;
+            so.noVision = cli.noVision;
+            so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();
             return gaia::runSidecar(so);
         }
         if (!cli.cwd.empty()) {

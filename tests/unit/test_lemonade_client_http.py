@@ -1067,6 +1067,7 @@ class TestLemonadeClientMock(unittest.TestCase):
             # Reading the saved context size takes the config file lock, whose
             # clock would eat the fake monotonic values below.
             patch("gaia.llm.lemonade_client._chosen_ctx_size", return_value=None),
+            patch("gaia.llm.lemonade_client.full_model_server_on", return_value=True),
             patch(
                 "gaia.llm.lemonade_client.time.monotonic",
                 side_effect=lambda: next(monotonic_values),

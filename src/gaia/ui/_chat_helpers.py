@@ -2033,6 +2033,11 @@ def _resolve_rag_paths(db: ChatDatabase, document_ids: list) -> tuple:
         - rag_file_paths: Docs to auto-index (session-specific attachments).
         - library_file_paths: Docs available for on-demand indexing (entire library).
     """
+    from gaia import harness_modes
+
+    # Document search is off: nothing is indexed and no tool could read it.
+    if not harness_modes.current().on("document_search"):
+        return [], []
     if document_ids:
         # Session has specific documents attached -- auto-index these
         rag_file_paths = []

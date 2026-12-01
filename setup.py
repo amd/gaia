@@ -92,6 +92,7 @@ setup(
         "gaia.skills.audit",
     ],
     package_data={
+        "gaia": ["harness_modes.json"],
         "gaia.eval.memory": ["scenarios/*.yaml"],
         "gaia.eval.bench": ["swebench_verified_ids.json"],
         # Browser-mode Agent UI bundle. Recursive globs in package_data are
