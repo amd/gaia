@@ -1549,6 +1549,7 @@ def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
         return None
     db.set_setting("custom_model", None)
     local = providers._active_view(db)
+    server_down = False
     try:
         if local["model"]:
             providers.select_model(
@@ -1558,10 +1559,13 @@ def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
         reason = local["config_error"]
     except HTTPException as e:
         reason = e.detail
+        # 503 is the providers router's "model server not answering".
+        server_down = e.status_code == 503
     return {
         "code": "saved_models_not_checked",
         "severity": "warning",
         "reason": f"the local model could not be picked: {reason}",
+        "cause": "model_server_down" if server_down else None,
     }
 
 

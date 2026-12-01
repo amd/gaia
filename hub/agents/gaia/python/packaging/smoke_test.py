@@ -625,7 +625,25 @@ except diarize.DiarizationError as e:
 print("ENGINE_OK")
 """
 
-#: Fetches the models and diarizes generated audio, end to end in the binary.
+#: Exit code of :data:`DIARIZE_MODELS_SCRIPT` when only the download failed.
+DIARIZE_DOWNLOAD_FAILED = 8
+#: GitHub's release downloads fail transiently (HTTP 618), so only they retry.
+DIARIZE_DOWNLOAD_ATTEMPTS = 3
+
+#: Fetches the speaker models; a failed download exits DIARIZE_DOWNLOAD_FAILED.
+DIARIZE_MODELS_SCRIPT = f"""import sys
+from gaia.audio import diarize
+try:
+    diarize.ensure_ready(print)
+except diarize.DiarizationError as e:
+    if not str(e).startswith("Could not download"):
+        raise
+    print("DOWNLOAD_ERROR", e)
+    sys.exit({DIARIZE_DOWNLOAD_FAILED})
+print("MODELS_OK")
+"""
+
+#: Diarizes generated audio, end to end in the binary, on the fetched models.
 DIARIZE_SCRIPT = """import math, struct, wave
 from gaia.audio import diarize
 diarize.ensure_ready(print)
@@ -673,9 +691,42 @@ def check_speaker_engine(binary: Path, alsa: str = "system") -> bool:
     return True
 
 
+def _fetch_diarize_models(binary: Path, workdir: Path) -> bool:
+    """Download the speaker models, retrying only a failed download."""
+    for attempt in range(1, DIARIZE_DOWNLOAD_ATTEMPTS + 1):
+        result = _run_script(binary, workdir, DIARIZE_MODELS_SCRIPT)
+        if result.returncode != DIARIZE_DOWNLOAD_FAILED:
+            break
+        if attempt == DIARIZE_DOWNLOAD_ATTEMPTS:
+            log(
+                f"FAIL: the speaker models did not download after "
+                f"{DIARIZE_DOWNLOAD_ATTEMPTS} attempts: "
+                f"{result.stdout.strip()[-1000:]}"
+            )
+            return False
+        wait_s = attempt * 30
+        reason = " ".join(result.stdout.strip()[-300:].split())
+        print(
+            f"::warning::diarize model download failed (attempt {attempt}/"
+            f"{DIARIZE_DOWNLOAD_ATTEMPTS}); retrying in {wait_s}s: {reason}",
+            flush=True,
+        )
+        time.sleep(wait_s)
+    if result.returncode != 0 or "MODELS_OK" not in result.stdout:
+        log(
+            "FAIL: the speaker models could not be set up in the binary. "
+            f"stdout: {result.stdout.strip()[-1000:]!r} "
+            f"stderr: {result.stderr[-3000:]!r}"
+        )
+        return False
+    return True
+
+
 def check_diarize(binary: Path) -> bool:
     """Both speaker models run on real audio inside the binary."""
     with tempfile.TemporaryDirectory(prefix="gaia-smoke-diarize-") as tmp:
+        if not _fetch_diarize_models(binary, Path(tmp)):
+            return False
         result = _run_script(binary, Path(tmp), DIARIZE_SCRIPT)
     log(f"diarize: {result.stdout.strip()[-1000:]}")
     if result.returncode != 0 or "DIARIZE_OK" not in result.stdout:

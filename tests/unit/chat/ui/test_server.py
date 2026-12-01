@@ -1730,7 +1730,42 @@ class TestNetworkPolicySetting:
         [notice] = response.json()["policy_notices"]
         assert notice["code"] == "saved_models_not_checked"
         assert "Gemma 4 E4B isn't downloaded." in notice["reason"]
+        assert notice["cause"] is None
         assert db.get_setting("custom_model") is None
+
+    def test_local_only_names_a_silent_model_server_as_the_cause(
+        self, client, db, monkeypatch, tmp_path
+    ):
+        """The app words a known cause itself; the raw error stays for its details."""
+        from fastapi import HTTPException
+
+        monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+        monkeypatch.setattr(
+            "gaia.llm.cloud_keys.users_lemonade_url", lambda: "http://127.0.0.1:59999"
+        )
+        monkeypatch.setattr(
+            "gaia.ui.routers.system.security.require_local_pc", lambda _request: None
+        )
+        raw = (
+            "The local model server is not reachable at http://127.0.0.1:59999/api/v1."
+        )
+
+        def unreachable(body, db):
+            raise HTTPException(status_code=503, detail=raw)
+
+        monkeypatch.setattr("gaia.ui.routers.providers.select_model", unreachable)
+        db.set_setting("custom_model", "fireworks.glm-5p3-flash")
+
+        response = client.put("/api/settings", json={"network_policy": "local_ai_only"})
+
+        assert response.status_code == 200
+        notices = response.json()["policy_notices"]
+        assert [n["code"] for n in notices] == [
+            "users_server_keeps_keys",
+            "saved_models_not_checked",
+        ]
+        assert notices[1]["cause"] == "model_server_down"
+        assert raw in notices[1]["reason"]
 
     def test_policy_cleanup_warnings_are_returned(self, client, monkeypatch, tmp_path):
         monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
