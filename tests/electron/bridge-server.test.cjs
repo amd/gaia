@@ -276,6 +276,21 @@ describe("parsing", () => {
     await expect(handlers.attach({ sessionId: "chat-1" })).resolves.toEqual({ status: "not_in_desktop" });
     await expect(handlers.evaluate({ sessionId: "chat-1", tabId: null })).rejects.toMatchObject({ code: "no_page" });
   });
+
+  test("act scroll parses integer deltaY in [-5000, 5000] with null target, and refuses bad values", () => {
+    const base = { sessionId: "chat-1", tabId: null, target: null, allowedOrigins: [] };
+    expect(parseRequest("act", { ...base, action: { kind: "scroll", deltaY: 500 } }).req).toMatchObject({
+      action: { kind: "scroll", deltaY: 500 },
+      target: null,
+    });
+    expect(parseRequest("act", { ...base, action: { kind: "scroll", deltaY: -5000 } }).req.action.deltaY).toBe(-5000);
+    expect(parseRequest("act", { ...base, action: { kind: "scroll", deltaY: 5000 } }).req.action.deltaY).toBe(5000);
+    expect(() => parseRequest("act", { ...base, action: { kind: "scroll", deltaY: 5001 } })).toThrow(/"deltaY"/);
+    expect(() => parseRequest("act", { ...base, action: { kind: "scroll", deltaY: -5001 } })).toThrow(/"deltaY"/);
+    expect(() => parseRequest("act", { ...base, action: { kind: "scroll", deltaY: 12.5 } })).toThrow(/"deltaY"/);
+    expect(() => parseRequest("act", { ...base, action: { kind: "scroll", deltaY: "300" } })).toThrow(/"deltaY"/);
+    expect(() => parseRequest("act", { ...base, action: { kind: "scroll" } })).toThrow(/"deltaY"/);
+  });
 });
 
 // ── PaneHost's agent ops ────────────────────────────────────────────────

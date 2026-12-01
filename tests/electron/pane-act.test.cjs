@@ -17,7 +17,7 @@ const { BrowserWindow } = require("electron");
 const PANE = path.resolve(__dirname, "..", "..", "src", "gaia", "apps", "webui", "services", "browser-pane");
 const FIXTURES = path.resolve(__dirname, "..", "fixtures", "browser_pane", "bridge");
 const { PaneHost, USER_PAUSE_MS } = require(path.join(PANE, "pane-host.cjs"));
-const { KEYS, frameFor } = require(path.join(PANE, "input.cjs"));
+const { KEYS, frameFor, perform } = require(path.join(PANE, "input.cjs"));
 const { createHandlers, devServerOrigins, parseRequest } = require(path.join(PANE, "bridge-server.cjs"));
 
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(FIXTURES, name), "utf8"));
@@ -120,6 +120,40 @@ describe("trusted input", () => {
     await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
     expect(tab.state.agentActing).toBe(true);
     expect(host.deps.onShowRequest).toHaveBeenCalled();
+  });
+
+  test("scroll moves the cursor to viewport center and scrolls the page by deltaY", async () => {
+    const { host, tab, wc } = makeHost();
+    const moveTo = jest.spyOn(tab.cursor, "moveTo").mockResolvedValue(undefined);
+    wc.mainFrame.executeJavaScript.mockImplementation((code) =>
+      Promise.resolve(code.includes("innerWidth") ? { x: 400, y: 300 } : true)
+    );
+
+    const reply = await host.agentAct("chat-1", null, { kind: "scroll", deltaY: 420 }, null, APP);
+    expect(reply).toMatchObject({ tabId: host.activeTabId, url: "http://127.0.0.1:5000/form.html" });
+    expect(moveTo).toHaveBeenCalledWith(400, 300, { label: "Scrolling", showRing: false });
+    const scrollCall = wc.mainFrame.executeJavaScript.mock.calls.find(([code]) => code.includes("window.scrollBy"));
+    expect(scrollCall).toBeTruthy();
+    expect(scrollCall[0]).toContain("(420)");
+  });
+
+  test("scroll with negative deltaY scrolls upward and falls back to CDP mouseWheel when no frame is given", async () => {
+    const send = jest.fn(() => Promise.resolve({}));
+    const cursor = { moveTo: jest.fn(() => Promise.resolve()), pulse: jest.fn(), hide: jest.fn() };
+    await perform({
+      ctx: { send, exec: jest.fn(), cursor },
+      action: { kind: "scroll", deltaY: -300 },
+      frame: null,
+      selector: null,
+    });
+    expect(cursor.moveTo).toHaveBeenCalledWith(512, 384, { label: "Scrolling", showRing: false });
+    expect(send).toHaveBeenCalledWith("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: 512,
+      y: 384,
+      deltaX: 0,
+      deltaY: -300,
+    });
   });
 });
 

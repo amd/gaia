@@ -128,6 +128,10 @@ const CHOOSE_OPTION_JS = `([sel, label]) => {
 
 const FOCUS_JS = `(sel) => { ${DEEP_QUERY_JS} const el = deepQuery(sel); if (!el) return false; el.focus(); return true; }`;
 
+const VIEWPORT_CENTER_JS = `() => ({ x: Math.round((window.innerWidth || 0) / 2), y: Math.round((window.innerHeight || 0) / 2) })`;
+
+const SCROLL_JS = `(deltaY) => { window.scrollBy({ top: deltaY, behavior: "instant" }); return true; }`;
+
 // Scrolls an element into view in its frame and returns its box there; no actionability checks.
 const BOX_JS = `async (sel) => {
   ${DEEP_QUERY_JS}
@@ -330,6 +334,9 @@ async function pressKey(ctx, name) {
 async function fill(ctx, frame, selector, text, pressEnter) {
   const at = await locate(ctx, frame, selector);
   if (at.tag === "select") {
+    if (ctx.cursor) {
+      await ctx.cursor.moveTo(at.x, at.y, { label: "Clicking" });
+    }
     const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text]));
     if (res && res.fail === "option") {
       throw new BridgeError("not_actionable", `That dropdown has no option "${text}". Its options: ${res.options.join(", ")}.`);
@@ -347,7 +354,7 @@ async function fill(ctx, frame, selector, text, pressEnter) {
   if (!typeable) {
     throw new BridgeError("not_actionable", "That element doesn't take typing (it is a button, link, checkbox or similar). Use browser_click on it instead.");
   }
-  await clickIn(ctx, frame, at);
+  await clickIn(ctx, frame, at, "Typing");
   await ctx.exec(frame, call(SELECT_TEXT_JS, selector));
   if (text) await ctx.send("Input.insertText", { text });
   else await pressKey(ctx, "Backspace");
@@ -359,7 +366,7 @@ async function fill(ctx, frame, selector, text, pressEnter) {
  * `frame`'s site. The point comes from scripts the page can tamper with, so
  * it is checked where the page can't reach before any input is sent.
  */
-async function clickIn(ctx, frame, at) {
+async function clickIn(ctx, frame, at, label = "Clicking") {
   if (typeof ctx.landing !== "function" || typeof ctx.frameSite !== "function") {
     throw new BridgeError("internal", "GAIA can't check where a click lands in this tab, so it sends none.");
   }
@@ -370,6 +377,10 @@ async function clickIn(ctx, frame, at) {
       "not_actionable",
       "Nothing was clicked: the spot the page gave for that element is not inside the element's own frame, so the click could land somewhere else. Call browser_snapshot() and try again, or ask the user to do this step."
     );
+  }
+  if (ctx.cursor) {
+    await ctx.cursor.moveTo(at.x, at.y, { label });
+    await ctx.cursor.pulse(at.x, at.y);
   }
   await clickAt(ctx, at);
 }
@@ -406,9 +417,32 @@ async function perform({ ctx, action, frame, selector }) {
     await pressKey(ctx, action.key);
     return;
   }
+  if (action.kind === "scroll") {
+    const targetFrame = frame || ctx.mainFrame || null;
+    if (ctx.cursor) {
+      let center = { x: 512, y: 384 };
+      if (ctx.mainFrame) {
+        try {
+          const measured = await ctx.exec(ctx.mainFrame, `(${VIEWPORT_CENTER_JS})()`, "Measuring the viewport");
+          if (measured && typeof measured.x === "number" && typeof measured.y === "number" && (measured.x > 0 || measured.y > 0)) {
+            center = measured;
+          }
+        } catch {
+          // Fall back to default center if viewport measurement fails.
+        }
+      }
+      await ctx.cursor.moveTo(center.x, center.y, { label: "Scrolling", showRing: false });
+    }
+    if (targetFrame) {
+      await ctx.exec(targetFrame, call(SCROLL_JS, action.deltaY), "Scrolling the page");
+    } else {
+      await ctx.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 512, y: 384, deltaX: 0, deltaY: action.deltaY });
+    }
+    return;
+  }
   if (!frame) throw new BridgeError("bad_request", `A ${action.kind} needs a target element.`);
   if (action.kind === "click") await clickIn(ctx, frame, await locate(ctx, frame, selector));
   else await fill(ctx, frame, selector, action.text, action.pressEnter);
 }
 
-module.exports = { BOX_JS, FOCUS_JS, FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, SELECT_TEXT_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform };
+module.exports = { BOX_JS, FOCUS_JS, FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, SCROLL_JS, SELECT_TEXT_JS, VIEWPORT_CENTER_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform };

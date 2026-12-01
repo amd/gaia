@@ -36,6 +36,8 @@ const MAX_TYPED_CHARS = 10000;
 const MAX_EXPRESSION_CHARS = 2000;
 const VIEWPORT_MIN = 200;
 const VIEWPORT_MAX = 4000;
+const SCROLL_MIN = -5000;
+const SCROLL_MAX = 5000;
 const MAX_ARGV = 64;
 const MAX_READY_MS = 120000;
 
@@ -123,9 +125,10 @@ function element(value, key) {
 function action(body) {
   const a = body.action;
   if (typeof a !== "object" || a === null) throw bad('"action" must be { kind, ... }.');
-  const kind = oneOf(a, "kind", ["click", "fill", "press"]);
+  const kind = oneOf(a, "kind", ["click", "fill", "press", "scroll"]);
   if (kind === "click") return { kind };
   if (kind === "press") return { kind, key: oneOf(a, "key", Object.keys(KEYS)) };
+  if (kind === "scroll") return { kind, deltaY: int(a, "deltaY", SCROLL_MIN, SCROLL_MAX) };
   if (typeof a.text !== "string" || a.text.length > MAX_TYPED_CHARS) throw bad(`"action.text" must be text of at most ${MAX_TYPED_CHARS} characters.`);
   return { kind, text: a.text, pressEnter: bool(a, "pressEnter") };
 }
@@ -226,7 +229,7 @@ const PARSERS = {
   act: (b) => {
     const act = action(b);
     const target = b.target === null || b.target === undefined ? null : element(b.target, "target");
-    if (target === null && act.kind !== "press") throw bad(`A ${act.kind} needs a "target" element.`);
+    if (target === null && act.kind !== "press" && act.kind !== "scroll") throw bad(`A ${act.kind} needs a "target" element.`);
     return { sessionId: session(b), tabId: tabIdOrActive(b), action: act, target, allowedOrigins: origins(b) };
   },
   devServers: (b) => {

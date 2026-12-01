@@ -26,6 +26,7 @@ const { attachTabPolicy, classifyNavigation, isLocalPageHost, portOf, reachesApp
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
+const { AgentCursor } = require("./cursor.cjs");
 const { PickerSession } = require("./picker.cjs");
 
 /** @typedef {import("./contract").TabId} TabId */
@@ -541,6 +542,9 @@ class PaneHost {
     tab.state.control = control;
     // Resume means go now, not after the last click's pause runs out.
     if (control === "shared") tab.userInputAt = 0;
+    if ((control === "user" || control === "private") && tab.cursor) {
+      tab.cursor.hide({ immediate: true }).catch(() => {});
+    }
     this.publish();
   }
 
@@ -765,6 +769,7 @@ class PaneHost {
         tab.busyTimer.unref?.();
       }
       if (acting) {
+        if (tab.cursor) tab.cursor.hide({ immediate: false }).catch(() => {});
         tab.actTimer = setTimeout(() => {
           if (!this.tabs.has(tab.state.id)) return;
           tab.state.agentActing = false;
@@ -997,7 +1002,9 @@ class PaneHost {
       await this.requireNoShownFrames(tab, allowedOrigins);
       let image;
       try {
-        image = nativeImage.createFromBuffer(await withTimeout(tab.cdp.screenshot(rect), EVAL_TIMEOUT_MS, "Taking the picture"));
+        const capture = () => withTimeout(tab.cdp.screenshot(rect), EVAL_TIMEOUT_MS, "Taking the picture");
+        const png = tab.cursor ? await tab.cursor.withHidden(capture) : await capture();
+        image = nativeImage.createFromBuffer(png);
       } catch (err) {
         if (err instanceof BridgeError) throw err;
         throw new BridgeError("internal", `Could not take a picture of the page: ${err.message}`);
@@ -1078,6 +1085,14 @@ class PaneHost {
             frameSite: (f) => (f === wc.mainFrame ? originOf(wc.getURL()) : input.frameOrigin(f)),
             focusedFrame: () => wc.focusedFrame || wc.mainFrame,
             allowed: allowedOrigins,
+            mainFrame: wc.mainFrame,
+            cursor: tab.cursor
+              ? {
+                  moveTo: (x, y, opts) => tab.cursor.moveTo(x, y, opts),
+                  pulse: (x, y) => tab.cursor.pulse(x, y),
+                  hide: (opts) => tab.cursor.hide(opts),
+                }
+              : null,
           };
           const acting = input.perform({ ctx, action, frame, selector: target && target.selector });
           done = await this.raceDialog(tab, withTimeout(acting, ACT_TIMEOUT_MS, "Acting on the page"));
@@ -1344,6 +1359,7 @@ class PaneHost {
     tab.userInputAt = Date.now();
     if (tab.state.agentActing && tab.state.control === "shared") {
       tab.state.control = "user";
+      if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
       this.publish();
     }
   }
@@ -1351,7 +1367,13 @@ class PaneHost {
   dispose() {
     this.stopPicking();
     this.disposed = true;
-    for (const tab of this.tabs.values()) this.destroyView(tab.view);
+    for (const tab of this.tabs.values()) {
+      if (tab.cursor) {
+        tab.cursor.dispose().catch(() => {});
+        tab.cursor = null;
+      }
+      this.destroyView(tab.view);
+    }
     this.tabs.clear();
   }
 
@@ -1385,6 +1407,7 @@ class PaneHost {
         dialog: null,
       },
       cdp: null,
+      cursor: null,
       busy: 0,
       busyTimer: null,
       actTimer: null,
@@ -1430,6 +1453,10 @@ class PaneHost {
   /** Close a tab's page and forget the tab. The caller picks the chat's next active tab. */
   dropTab(tab) {
     if (this.picker && this.picker.tabId === tab.state.id) this.stopPicking();
+    if (tab.cursor) {
+      tab.cursor.dispose().catch(() => {});
+      tab.cursor = null;
+    }
     this.destroyView(tab.view);
     this.tabs.delete(tab.state.id);
   }
@@ -1465,6 +1492,10 @@ class PaneHost {
     const entries = nav.getAllEntries();
     // A page that never finished its first load has no entry yet; its address is all there is.
     tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: tab.state.title }], index: 0 };
+    if (tab.cursor) {
+      tab.cursor.dispose().catch(() => {});
+      tab.cursor = null;
+    }
     this.destroyView(tab.view);
     tab.view = null;
     tab.cdp = null;
@@ -1517,6 +1548,7 @@ class PaneHost {
     if (!this.bounds) view.setBounds(HIDDEN_BOUNDS);
     tab.view = view;
     tab.cdp = (this.deps.createCdp || ((wc) => new TabCdp(wc)))(view.webContents);
+    tab.cursor = (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
     this.watch(tab);
     this.window.contentView.addChildView(view);
     this.trimViews(tab.chat);
@@ -1598,6 +1630,7 @@ class PaneHost {
       if (this.picker && this.picker.tabId === s.id) this.stopPicking();
       s.notice = null;
       tab.cdp.onNavigationStarted();
+      if (tab.cursor) tab.cursor.onNavigationStarted();
     }));
     // Counts frames appearing or moving, so a picture can tell the frame tree changed while it was taken.
     tab.frameGen = 0;

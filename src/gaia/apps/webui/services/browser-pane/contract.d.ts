@@ -281,7 +281,8 @@ export type AllowedKey =
 export type ActAction =
   | { kind: "click" }
   | { kind: "fill"; text: string; pressEnter: boolean }
-  | { kind: "press"; key: AllowedKey };
+  | { kind: "press"; key: AllowedKey }
+  | { kind: "scroll"; deltaY: number };
 
 /** Built by Python from its snapshot ref table, never from model text. frameId null is the main frame; any frame, cross-site too. */
 export interface ActTarget {
@@ -370,7 +371,7 @@ export interface BridgeOps {
     };
     res: { entries: (LogEntry | NetworkEntry)[]; lastSeq: number; dropped: number; url: string };
   };
-  /** Refused with user_active in a tab the user holds or touched in the last 4 s. A press may have no target: the focused element gets it. */
+  /** Refused with user_active in a tab the user holds or touched in the last 4 s. press and scroll may have no target. */
   act: {
     req: { sessionId: string; tabId: TabRef; action: ActAction; target: ActTarget | null; allowedOrigins: AllowedOrigins };
     res: { tabId: TabId; url: string; title: string; adoptedTabId?: TabId; dialog?: PageDialog };
