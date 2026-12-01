@@ -1531,6 +1531,7 @@ Deleting a chat deletes its copies.
     | `path` | string | Absolute path to the file or folder to open. |
     | `reveal` | boolean | If `true` (default), reveal the file selected in its parent folder. If `false`, open the containing folder directly. Ignored when `path` is a directory. |
     | `launch` | boolean | If `true`, open the file itself in its default app instead of the explorer. Only documents, data files and images (for example `.md`, `.pdf`, `.xlsx`, `.png`); anything that could run code, such as `.py`, `.exe` or `.html`, is refused with **400**. |
+    | `session_id` | string | Optional. The chat asking. A path inside a folder or file that chat was granted opens even outside the home directory. |
 
     **Response:**
     ```json
@@ -1545,8 +1546,9 @@ Deleting a chat deletes its copies.
     | Status | Condition |
     |--------|-----------|
     | `400` | Invalid path (empty or contains null bytes), path is a symbolic link, or `launch` was asked for a folder or a file type that could run |
+    | `403` | Path is outside the home directory and outside everything the given chat was granted, or the system denied access to it |
     | `404` | Path does not exist |
-    | `500` | Failed to launch the system file explorer |
+    | `500` | Failed to launch the system file explorer, or `GAIA_ALLOWED_PATHS` holds an invalid value |
   </Accordion>
 
   <Accordion title="POST /api/files/status">

@@ -1240,13 +1240,17 @@ TEST(AgentResilience, EmptyRepliesAtTheLengthLimitNameTheLimit) {
     EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("hit the length limit"), std::string::npos);
 }
 
+// What Lemonade's cloud relay returns when the provider's reply has no content.
+const std::string kNullContent500 = R"({"error":"[json.exception.type_error.302] type must be string, but is null"})";
+
 TEST(AgentResilience, ACloudReplyCutOffWhileReasoningIsAskedAgainNotFailed) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", R"({"a":1})"));
-    // What Lemonade's cloud relay returns when the provider's reply has no content.
-    mock.pushResponse(R"({"error":"[json.exception.type_error.302] type must be string, but is null"})", 500);
+    // It took as long as filling a 200-token limit takes (at least 0.1 s at 2000 tokens/s).
+    mock.pushDelayedResponse(kNullContent500, 500, 400);
     mock.pushResponse(answer("Done after all."));
     AgentConfig cfg = cfgFor(mock);
+    cfg.maxTokens = 200;
     cfg.llmRetries = 2;
     ResilienceAgent agent(cfg);
     agent.initForTest();
@@ -1255,6 +1259,92 @@ TEST(AgentResilience, ACloudReplyCutOffWhileReasoningIsAskedAgainNotFailed) {
     EXPECT_EQ(r["status"], "success");
     EXPECT_EQ(mock.requestCount(), 3) << "asked again once, not retried as a server fault";
     EXPECT_NE(lastUserText(mock.receivedBodies()[2]).find("hit the length limit"), std::string::npos);
+}
+
+// The same words, answered at once, cannot be a reply that filled a 4096-token limit: the
+// server failed, so it is retried as one and the model is not told it ran out of room.
+TEST(AgentResilience, AQuickNullContent500IsAServerFailureAndRetried) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(kNullContent500, 500);
+    mock.pushResponse(answer("Done after all."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTokens = 4096;  // at least 2 s to fill
+    cfg.llmRetries = 2;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Done after all.");
+    ASSERT_EQ(mock.requestCount(), 3);
+    EXPECT_EQ(mock.receivedBodies()[2], mock.receivedBodies()[1]) << "the same request, sent again";
+    EXPECT_EQ(lastUserText(mock.receivedBodies()[2]).find("length limit"), std::string::npos);
+}
+
+TEST(AgentResilience, AQuickNullContent500ThatPersistsIsReportedAsTheServersError) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushResponse(kNullContent500, 500);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTokens = 4096;
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"].get<std::string>();
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(result.find("500"), std::string::npos) << result;
+    EXPECT_NE(result.find("type must be string"), std::string::npos) << "the server's words: " << result;
+    EXPECT_EQ(result.find("reply limit"), std::string::npos) << "not blamed on the limit: " << result;
+    EXPECT_EQ(mock.requestCount(), 2) << "one try and one retry";
+}
+
+// Cut off twice in a row: the turn stops, naming the limit and how the server reported it.
+TEST(AgentResilience, RepeatedCutOffsReportedAsErrorsNameTheLimitAndTheServersWords) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushDelayedResponse(kNullContent500, 500, 300);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTokens = 200;
+    cfg.stepBudgetNotices = false;  // no closing call: the stop message itself is under test
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"].get<std::string>();
+    EXPECT_NE(result.find("whole reply limit of 200 tokens"), std::string::npos) << result;
+    EXPECT_NE(result.find("HTTP 500"), std::string::npos) << result;
+    EXPECT_NE(result.find("type must be string"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 2) << "asked again once, then stopped";
+}
+
+// A server that can't be reached gets three retries at most, whatever llmRetries says, so a
+// wrong address fails in about 14 s rather than a minute and a half.
+TEST(AgentResilience, AnUnreachableServerGetsThreeRetriesAtMost) {
+    AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:9/v1";  // discard port: refused; /v1, so no Lemonade health check first
+    cfg.modelId = kModel;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 6;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto started = std::chrono::steady_clock::now();
+    json r = agent.processQuery("go");
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_LT(secs, 30.0) << "2+4+8 s of waits, not 2+4+8+16+30+30";
+    EXPECT_GT(secs, 10.0) << "it still retried";
+}
+
+// A server that answers with a failure gets every retry.
+TEST(AgentResilience, AServerErrorGetsEveryRetry) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 4; ++i) mock.pushResponse(R"({"error":"busy"})", 503);
+    mock.pushResponse(answer("ok"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 4;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "ok") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 5);
 }
 
 TEST(AgentResilience, FastFlowLmsFullWindowWordingIsRecoveredFrom) {
