@@ -1579,7 +1579,18 @@ describe('SetupScreen: testing', () => {
         mockedApi.startSetup.mockResolvedValue(failedRun('memory'));
         await startLocal();
         fireEvent.click(await screen.findByRole('button', { name: 'Choose another model' }));
-        expect(await screen.findByRole('heading', { name: 'Choose your agent and models' })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        await toModels();
+    });
+
+    // The Customize list holds only local models, so a failed local test left no way to the cloud.
+    it('offers the cloud model after a failed local chat test', async () => {
+        mockedApi.startSetup.mockResolvedValue(failedRun('stuck'));
+        await startLocal();
+        fireEvent.click(await screen.findByRole('button', { name: 'Choose another model' }));
+        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: 'Use a cloud model' })).toBeEnabled();
+        await toKey();
     });
 
     it('deletes a broken model and downloads it again', async () => {

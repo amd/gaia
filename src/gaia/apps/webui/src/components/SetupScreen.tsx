@@ -1785,7 +1785,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 names={names}
                                 catalog={catalog}
                                 onRetry={retryRun}
-                                onChooseAnother={cloud ? undefined : customize}
+                                // Your setup, not Customize: only Your setup also offers the cloud model.
+                                onChooseAnother={cloud ? undefined : backToPlan}
                                 onCancel={() => void cancel()}
                                 // GAIA never deletes a model on the user's own server.
                                 onDownloadAgain={plan?.lemonade.mode === 'external' ? undefined : (id) => void retryModel(id, 'verify')}
