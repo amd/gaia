@@ -1443,11 +1443,12 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             const std::string advice = serversState ? " The server may be busy: try again later, or describe what you "
                                                       "need from the image another way."
                                                     : " Describe what you need from the image another way.";
-            return failed("Image analysis with " + model + " failed: " + what.substr(0, 300) + "." + advice, false,
-                          !serversState);
+            std::string shown = what.substr(0, 300);
+            while (!shown.empty() && (shown.back() == '.' || shown.back() == ' ')) shown.pop_back();
+            return failed("Image analysis with " + model + " failed: " + shown + "." + advice, false, !serversState);
         };
         try {
-            const json resp = json::parse(visionClient_->chatCompletions(body));
+            const json resp = json::parse(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
             const json& choice = resp.at("choices").at(0);
             const json& msg = choice.at("message");
             const std::string text = msg.contains("content") && msg["content"].is_string()

@@ -3999,6 +3999,42 @@ TEST(GaiaAgentTest, ANullFinishReasonIsAnEmptyReply) {
     EXPECT_NE(why.find("returned no description"), std::string::npos) << why;
 }
 
+// A reply that never comes within the read timeout is the model's failure, not the server's state:
+// a model that thinks that long about one image would do so every time. Two turn the tool off.
+TEST(GaiaAgentTest, AnImageReplyThatTimesOutCountsAndTwoTurnTheToolOff) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    httplib::Server slow;
+    std::atomic<int> asked{0};
+    slow.Post("/api/v1/chat/completions", [&asked](const httplib::Request&, httplib::Response& res) {
+        ++asked;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        res.set_content(answer("Too late."), "application/json");
+    });
+    const int port = slow.bind_to_any_port("127.0.0.1");
+    std::thread serving([&slow] { slow.listen_after_bind(); });
+    AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(port);
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.silentMode = true;
+    GaiaAgent::Options o = optionsFor(w);
+    o.visionTimeoutSec = 1;
+    GaiaAgent agent(cfg, o);
+    const std::string first = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(first.find("read timeout"), std::string::npos) << first;
+    EXPECT_EQ(first.find("off for the rest"), std::string::npos) << first;
+    EXPECT_EQ(first.find("may be busy"), std::string::npos) << "a timeout is not the server's state: " << first;
+    EXPECT_EQ(first.find(".."), std::string::npos) << first;
+    const std::string second = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(second.find("off for the rest"), std::string::npos) << second;
+    const int sent = asked.load();
+    const std::string third = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_EQ(asked.load(), sent) << "answered at once, no request";
+    EXPECT_NE(third.find("don't call it again"), std::string::npos) << third;
+    slow.stop();
+    serving.join();
+}
+
 TEST(GaiaAgentTest, AServerThatIsDownOrBusyNeverTurnsAnalyzeImageOff) {
     Workdir w;
     fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
