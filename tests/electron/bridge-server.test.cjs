@@ -417,6 +417,50 @@ describe("agent ops", () => {
     });
   });
 
+  test("trace-log records bridge actions as JSONL without writing raw typed text", async () => {
+    const traceFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gaia-trace-")), "browser-actions.jsonl");
+    tempDirs.push(path.dirname(traceFile));
+    const prev = process.env.GAIA_BROWSER_TRACE_LOG;
+    process.env.GAIA_BROWSER_TRACE_LOG = traceFile;
+    try {
+      const ctx = await running({
+        act: async () => ({ tabId: "tab-1", url: "https://example.com/login", title: "Login" }),
+      });
+      try {
+        const res = await post(
+          ctx.bridge.port,
+          "act",
+          {
+            sessionId: "chat-trace",
+            tabId: null,
+            action: { kind: "fill", text: "super-secret-value", pressEnter: false, label: "Typing" },
+            target: { frameId: null, selector: '[data-gaia-ref="g1e2"]' },
+            allowedOrigins: ["https://example.com"],
+          },
+          ctx.auth
+        );
+        expect(res.status).toBe(200);
+        const lines = fs.readFileSync(traceFile, "utf8").trim().split("\n");
+        expect(lines).toHaveLength(1);
+        const rec = JSON.parse(lines[0]);
+        expect(rec).toMatchObject({
+          source: "electron",
+          op: "act",
+          sessionId: "chat-trace",
+          actionKind: "fill",
+          textLen: "super-secret-value".length,
+          ok: true,
+        });
+        expect(lines[0]).not.toContain("super-secret-value");
+      } finally {
+        await ctx.bridge.close();
+      }
+    } finally {
+      if (prev === undefined) delete process.env.GAIA_BROWSER_TRACE_LOG;
+      else process.env.GAIA_BROWSER_TRACE_LOG = prev;
+    }
+  });
+
   test("outside an op the user browses anywhere", () => {
     const { host } = makeHost();
     host.navigate(host.activeTabId, "http://127.0.0.1:5000/");

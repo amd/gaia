@@ -652,6 +652,9 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
+        lastClickUrl_.clear();
+        lastClickSlot_.clear();
+        sameSlotClickStreak_ = 0;
     }
     return takeSnapshot();
 }
@@ -753,15 +756,20 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     }
     merged["elements"] = std::move(filteredElements);
 
+    const std::string url = merged.value("url", "");
+    const std::string title = merged.value("title", "");
     {
         std::lock_guard<std::mutex> lock(mu_);
         frameByRef_ = std::move(nextFrames);
         labelByRef_ = std::move(nextLabels);
         roleByRef_ = std::move(nextRoles);
+        if (!url.empty() && url != lastSnapshotUrl_) {
+            lastSnapshotUrl_ = url;
+            lastClickUrl_.clear();
+            lastClickSlot_.clear();
+            sameSlotClickStreak_ = 0;
+        }
     }
-
-    const std::string url = merged.value("url", "");
-    const std::string title = merged.value("title", "");
     return {
         {"status", "ok"},
         {"url", url},
@@ -807,12 +815,37 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
 
     json frameId = nullptr;
     std::vector<std::string> origins;
+    std::string refLabel;
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
         auto it = frameByRef_.find(ref);
         if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
+        if (auto lit = labelByRef_.find(ref); lit != labelByRef_.end()) refLabel = lit->second;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+
+        // Strip snapshot generation prefix (e.g. "g53e5" -> "e5") so repeated toggles of the
+        // same control across snapshots are caught before burning the turn budget.
+        std::string slot = ref;
+        if (slot.size() > 2 && slot[0] == 'g') {
+            size_t ePos = slot.find('e', 1);
+            if (ePos != std::string::npos) slot = slot.substr(ePos);
+        }
+        const std::string curUrl = !lastSnapshotUrl_.empty() ? lastSnapshotUrl_ : activeOrigin;
+        if (!slot.empty() && !curUrl.empty() && curUrl == lastClickUrl_ && slot == lastClickSlot_) {
+            ++sameSlotClickStreak_;
+        } else {
+            lastClickUrl_ = curUrl;
+            lastClickSlot_ = slot;
+            sameSlotClickStreak_ = 1;
+        }
+        if (sameSlotClickStreak_ >= 3) {
+            const std::string name = refLabel.empty() ? ref : ("\"" + refLabel + "\"");
+            throw std::runtime_error(
+                "Stopped repeating click on the same control (" + name +
+                ") 3 times on this page without navigating. Do not keep toggling it; choose a different control, "
+                "ask the user to sign in by hand in the browser pane, or summarize what you have.");
+        }
     }
 
     json act = {{"kind", "click"}};
@@ -843,6 +876,9 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
         auto it = frameByRef_.find(ref);
         if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+        lastClickUrl_.clear();
+        lastClickSlot_.clear();
+        sameSlotClickStreak_ = 0;
     }
 
     json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};

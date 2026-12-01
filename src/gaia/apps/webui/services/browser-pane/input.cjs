@@ -140,7 +140,21 @@ const PROBE_JS = `async (sel) => {
     const top = deepElementFromPoint(px, py);
     if (!top) continue;
     if (mine(top)) {
-      return { x: px, y: py, tag: el.tagName.toLowerCase(), type: (el.getAttribute("type") || "").toLowerCase(), editable: el.isContentEditable };
+      const tag = el.tagName.toLowerCase();
+      const type = (el.getAttribute("type") || "").toLowerCase();
+      const pwRe = /\\b(pass(word|code|phrase)|current-password|new-password)\\b/i;
+      const labelText = [...(el.labels || [])].map((l) => l.innerText || "").join(" ");
+      const hints = [
+        el.getAttribute("autocomplete") || "",
+        el.getAttribute("name") || "",
+        el.getAttribute("id") || "",
+        el.getAttribute("aria-label") || "",
+        el.getAttribute("placeholder") || "",
+        labelText,
+      ].join(" ");
+      const isPassword = type === "password" || (tag === "input" && pwRe.test(hints));
+      const name = (el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 80);
+      return { x: px, y: py, tag, type, isPassword, name, editable: el.isContentEditable };
     }
     if (!firstCovered) firstCovered = top;
   }
@@ -392,7 +406,7 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
     if (!res || res.fail) throw new BridgeError("element_not_found", "That dropdown is not on the page any more. Call browser_snapshot() to get current refs.");
     return;
   }
-  if (at.tag === "input" && at.type === "password") {
+  if (at.tag === "input" && (at.type === "password" || at.isPassword)) {
     throw new BridgeError(
       "not_actionable",
       "That is a password field. GAIA never types passwords. Ask the user to sign in by hand in the browser pane, then continue."

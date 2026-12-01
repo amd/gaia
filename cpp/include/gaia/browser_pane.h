@@ -153,6 +153,10 @@ private:
     std::map<std::string, std::string> frameByRef_;  // ref -> frameId ("" for main frame)
     std::map<std::string, std::string> labelByRef_;  // ref -> accessible name from latest snapshot
     std::map<std::string, std::string> roleByRef_;   // ref -> lowercased role from latest snapshot
+    std::string lastSnapshotUrl_;
+    std::string lastClickUrl_;
+    std::string lastClickSlot_;
+    int sameSlotClickStreak_ = 0;
     std::set<std::string> approvedOrigins_;
     bool touched_ = false;
 };

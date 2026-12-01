@@ -570,6 +570,15 @@ describe("the user takes over", () => {
     expect(tab.state.control).toBe("user");
   });
 
+  test("refuses to type into a password field even when toggled to type=text", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, { x: 140, y: 80, tag: "input", type: "text", isPassword: true, editable: false });
+    await expect(
+      host.agentAct("chat-1", null, { kind: "fill", text: "secret", pressEnter: false }, TARGET, APP)
+    ).rejects.toMatchObject({ code: "not_actionable", message: /GAIA never types passwords/ });
+    expect(inputSent(cdp)).toEqual([]);
+  });
+
   test("bare modifier keys and Cmd/Ctrl OS shortcuts do not pause GAIA", async () => {
     const { host, tab, wc } = makeHost();
     pageSays(wc, POINT);
@@ -732,7 +741,7 @@ describe("shadow DOM piercing", () => {
 
     const probe = vm.runInNewContext(`(${PROBE_JS})`, sandbox);
     const hit = await probe('[data-gaia-ref="g1e3"]');
-    expect(hit).toEqual({ x: 200, y: 36, tag: "input", type: "search", editable: false });
+    expect(hit).toEqual({ x: 200, y: 36, tag: "input", type: "search", isPassword: false, name: "", editable: false });
 
     const selectText = vm.runInNewContext(`(${SELECT_TEXT_JS})`, sandbox);
     expect(selectText('[data-gaia-ref="g1e3"]')).toBe(true);

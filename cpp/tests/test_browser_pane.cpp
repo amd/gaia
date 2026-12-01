@@ -1326,3 +1326,325 @@ TEST(BrowserPaneWebToolsTest, WebFetchEmptyHtmlSuggestsGaiaBrowser) {
     EXPECT_EQ(cachedRes.value("total_chars", -1), 0);
     EXPECT_NE(cachedRes.value("note", "").find("GAIA Browser"), std::string::npos);
 }
+
+TEST(BrowserPanePhase3Test, OuterClickGuardStopsRepeatedSameSlotToggleAcrossGenerations) {
+    httplib::Server bridge;
+    const std::string token = "outer-repeat-tok";
+    int evalGen = 0;
+
+    bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabs":[{"id":"t1","url":"https://us.posthog.com/login","openedBy":"chat-rep"}],"activeTabId":"t1"})",
+                        "application/json");
+    });
+    bridge.Post("/v1/navigate", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://us.posthog.com/login","title":"Log in"})", "application/json");
+    });
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://us.posthog.com/login","origin":"https://us.posthog.com"})", "application/json");
+    });
+    bridge.Post("/v1/act", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://us.posthog.com/login","title":"Log in"})", "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
+        ++evalGen;
+        const std::string ref = "g" + std::to_string(evalGen) + "e5";
+        const std::string lbl = (evalGen % 2 == 1) ? "Hide password" : "Show password";
+        gaia::json val = {
+            {"url", "https://us.posthog.com/login"},
+            {"title", "Log in"},
+            {"elements", gaia::json::array({{{"ref", ref}, {"role", "button"}, {"name", lbl}}})},
+            {"text", "Log in"},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "t1"},
+            {"url", val["url"]},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread th([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& s; std::thread& t;
+        ~StopGuard() { s.stop(); if (t.joinable()) t.join(); }
+    } stopper{bridge, th};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-rep-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    gaia::BrowserPaneSession sess("chat-rep");
+    sess.openUrl("https://us.posthog.com/login");
+    EXPECT_NO_THROW(sess.click("g1e5"));
+    EXPECT_NO_THROW(sess.click("g2e5"));
+    EXPECT_THROW(sess.click("g3e5"), std::runtime_error);
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}
+
+TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
+    httplib::Server bridge;
+    const std::string token = "browse-loop-tok";
+    int evalGen = 0;
+
+    bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabs":[{"id":"t1","url":"https://us.posthog.com/login","openedBy":"chat-loop"}],"activeTabId":"t1"})",
+                        "application/json");
+    });
+    bridge.Post("/v1/navigate", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://us.posthog.com/login","title":"Log in"})", "application/json");
+    });
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://us.posthog.com/login","origin":"https://us.posthog.com"})", "application/json");
+    });
+    bridge.Post("/v1/act", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://us.posthog.com/login","title":"Log in"})", "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
+        ++evalGen;
+        const std::string ref = "g" + std::to_string(evalGen) + "e1";
+        gaia::json val = {
+            {"url", "https://us.posthog.com/login"},
+            {"title", "Log in"},
+            {"elements", gaia::json::array({{{"ref", ref}, {"role", "button"}, {"name", "Data region (what is this?)"}}})},
+            {"text", "Log in to PostHog"},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "t1"},
+            {"url", val["url"]},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/dialog", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"released":true})", "application/json");
+    });
+
+    int llmStep = 0;
+    httplib::Server llm;
+    llm.Get("/api/v1/health", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"status", "ok"},
+            {"all_models_loaded", gaia::json::array({
+                {{"model_name", "mock-2b"}, {"ctx_size", 32768}, {"recipe", "llamacpp"}, {"recipe_options", {{"ctx_size", 32768}}}},
+            })},
+        }).dump(), "application/json");
+    });
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request&, httplib::Response& res) {
+        ++llmStep;
+        const std::string ref = "g" + std::to_string(llmStep) + "e1";
+        const std::string reply = gaia::json({
+            {"action", "click"},
+            {"ref", ref},
+            {"note", "Dismissing popup"},
+        }).dump();
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"id", "cmpl-loop"},
+            {"object", "chat.completion"},
+            {"choices", gaia::json::array({
+                {{"index", 0}, {"message", {{"role", "assistant"}, {"content", reply}}}, {"finish_reason", "stop"}},
+            })},
+            {"usage", {{"prompt_tokens", 60}, {"completion_tokens", 20}, {"total_tokens", 80}}},
+        }).dump(), "application/json");
+    });
+
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    ASSERT_GT(llmPort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+    struct DualStop {
+        httplib::Server& b; std::thread& bt;
+        httplib::Server& l; std::thread& lt;
+        ~DualStop() {
+            b.stop(); l.stop();
+            if (bt.joinable()) bt.join();
+            if (lt.joinable()) lt.join();
+        }
+    } stopper{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-loop-" + std::to_string(gaia_getpid()) + ".json");
+    const fs::path traceFile = fs::temp_directory_path() / ("gaia-bp-trace-" + std::to_string(gaia_getpid()) + ".jsonl");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+    EnvGuard traceGuard("GAIA_BROWSER_TRACE_LOG", traceFile.u8string());
+
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-2b";
+    cfg.silentMode = true;
+
+    gaia::GaiaAgent::Options opts;
+    opts.sessionId = "chat-loop";
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    gaia::GaiaAgent agent(cfg, opts);
+    agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    auto res = agent.toolRegistry().executeTool("browser_browse", {
+        {"goal", "Log into PostHog"},
+        {"start_url", "https://us.posthog.com/login"},
+        {"max_steps", 10},
+    });
+
+    // Outer BrowserPaneSession::click throws on the 3rd repeat, or browser_browse stops at 3 — either way <= 4 steps (never 10).
+    EXPECT_LE(res.value("steps_taken", 99), 4);
+    EXPECT_TRUE(fs::exists(traceFile));
+    std::ifstream in(traceFile);
+    std::string firstLine;
+    ASSERT_TRUE(static_cast<bool>(std::getline(in, firstLine)));
+    auto traceRec = gaia::json::parse(firstLine);
+    EXPECT_EQ(traceRec.value("source", ""), "browser_browse");
+    EXPECT_EQ(traceRec.value("elementLabel", ""), "Data region (what is this?)");
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+    fs::remove(traceFile, ec);
+}
+
+TEST(BrowserPanePhase3Test, BrowserBrowseExitsImmediatelyOnUnapprovedOrigin) {
+    httplib::Server bridge;
+    const std::string token = "browse-unapp-tok";
+
+    bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabs":[{"id":"t1","url":"https://posthog.com/","openedBy":"chat-unapp"}],"activeTabId":"t1"})",
+                        "application/json");
+    });
+    bridge.Post("/v1/navigate", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://posthog.com/","title":"PostHog"})", "application/json");
+    });
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://us.posthog.com/login","origin":"https://us.posthog.com"})", "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
+        gaia::json val = {
+            {"url", "https://posthog.com/"},
+            {"title", "PostHog"},
+            {"elements", gaia::json::array({{{"ref", "g1e1"}, {"role", "link"}, {"name", "Log in"}, {"href", "https://us.posthog.com/login"}}})},
+            {"text", "PostHog"},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "t1"},
+            {"url", val["url"]},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/act", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 403;
+        res.set_content(R"({"error":{"code":"off_scope","message":"The page is on https://us.posthog.com, which this call was not approved to read."}})",
+                        "application/json");
+    });
+    bridge.Post("/v1/dialog", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"released":true})", "application/json");
+    });
+
+    httplib::Server llm;
+    llm.Get("/api/v1/health", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"status", "ok"},
+            {"all_models_loaded", gaia::json::array({
+                {{"model_name", "mock-2b"}, {"ctx_size", 32768}, {"recipe", "llamacpp"}, {"recipe_options", {{"ctx_size", 32768}}}},
+            })},
+        }).dump(), "application/json");
+    });
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request&, httplib::Response& res) {
+        const std::string reply = R"({"action":"click","ref":"g1e1","note":"Clicking Log in"})";
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"id", "cmpl-unapp"},
+            {"object", "chat.completion"},
+            {"choices", gaia::json::array({
+                {{"index", 0}, {"message", {{"role", "assistant"}, {"content", reply}}}, {"finish_reason", "stop"}},
+            })},
+            {"usage", {{"prompt_tokens", 50}, {"completion_tokens", 15}, {"total_tokens", 65}}},
+        }).dump(), "application/json");
+    });
+
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    ASSERT_GT(llmPort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+    struct DualStop {
+        httplib::Server& b; std::thread& bt;
+        httplib::Server& l; std::thread& lt;
+        ~DualStop() {
+            b.stop(); l.stop();
+            if (bt.joinable()) bt.join();
+            if (lt.joinable()) lt.join();
+        }
+    } stopper{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-unapp-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+    EnvGuard traceOff("GAIA_BROWSER_TRACE_LOG", "off");
+
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-2b";
+    cfg.silentMode = true;
+
+    gaia::GaiaAgent::Options opts;
+    opts.sessionId = "chat-unapp";
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    gaia::GaiaAgent agent(cfg, opts);
+    agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    auto res = agent.toolRegistry().executeTool("browser_browse", {
+        {"goal", "Open PostHog login"},
+        {"start_url", "https://posthog.com"},
+        {"max_steps", 10},
+    });
+
+    EXPECT_EQ(res.value("steps_taken", 0), 1);
+    EXPECT_TRUE(res.value("approval_needed", false));
+    EXPECT_TRUE(res.value("browsing_stopped", false));
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}

@@ -489,7 +489,10 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "pages, scrolls, navigates back, and collects verified links). Keep browsing "
                       "autonomously until the user's full goal is completed (calling browser_browse "
                       "again if needed), then present the finished findings with clickable links and "
-                      "offer a concrete follow-up if more work is needed. Use browser_open "
+                      "offer a concrete follow-up if more work is needed. When the user asks to log in "
+                      "or sign in (or a page requires credentials, SSO, or MFA), open the login page, "
+                      "stop immediately, and ask the user to sign in by hand in the browser pane — "
+                      "never invent placeholder emails or passwords. Use browser_open "
                       "only to open a single known page or reveal a blank pane (omit url only to open "
                       "a blank pane). Use browser_scroll to page through feeds and browser_batch to "
                       "chain steps on an already-approved site. Never run bash_execute to open a browser.")
@@ -3978,6 +3981,59 @@ void collectSnapshotUrls(const std::string& snapshot, std::set<std::string>& see
     }
 }
 
+void appendBrowserBrowseTrace(const json& entry) {
+    try {
+        std::string pathStr;
+        if (const char* envPath = std::getenv("GAIA_BROWSER_TRACE_LOG")) {
+            pathStr = trimBrowseStr(envPath);
+            if (pathStr.empty() || pathStr == "0" || pathStr == "off" || pathStr == "OFF") return;
+        } else {
+            const char* home = std::getenv("HOME");
+            if (!home || !*home) return;
+            pathStr = (std::filesystem::path(home) / ".gaia" / "logs" / "browser-actions.jsonl").string();
+        }
+        std::filesystem::path p(pathStr);
+        std::error_code ec;
+        std::filesystem::create_directories(p.parent_path(), ec);
+        constexpr std::uintmax_t kMaxBytes = 5ULL * 1024ULL * 1024ULL;
+        if (std::filesystem::exists(p, ec) && std::filesystem::file_size(p, ec) >= kMaxBytes) {
+            std::filesystem::rename(p, p.string() + ".1", ec);
+        }
+        std::ofstream out(p, std::ios::app);
+        if (!out.is_open()) return;
+        const auto now = std::chrono::system_clock::now();
+        const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+        std::tm tmBuf{};
+#if defined(_WIN32)
+        gmtime_s(&tmBuf, &tt);
+#else
+        gmtime_r(&tt, &tmBuf);
+#endif
+        char tsBuf[32];
+        std::strftime(tsBuf, sizeof(tsBuf), "%Y-%m-%dT%H:%M:%SZ", &tmBuf);
+        json rec = entry;
+        rec["ts"] = tsBuf;
+        out << rec.dump() << '\n';
+    } catch (...) {
+        // Trace logging must never break browser automation.
+    }
+}
+
+std::string stripRefGeneration(const std::string& ref) {
+    if (ref.size() > 2 && ref[0] == 'g') {
+        const size_t ePos = ref.find('e', 1);
+        if (ePos != std::string::npos) return ref.substr(ePos);
+    }
+    return ref;
+}
+
+bool isUnapprovedOriginError(const std::string& msg) {
+    return msg.find("not approved to") != std::string::npos ||
+           msg.find("was not approved") != std::string::npos ||
+           msg.find("off_scope") != std::string::npos ||
+           msg.find("blocked_navigation") != std::string::npos;
+}
+
 constexpr const char* kBrowserBrowseSystemPrompt = R"(You are a focused autonomous web-browsing worker driving GAIA's side browser pane.
 Reply with ONLY a single JSON object choosing one action:
 - {"action":"open","url":"<https-url>","note":"<fact>"}
@@ -3996,9 +4052,10 @@ Rules:
 3. Never copy placeholder text (such as <fact>, <summary>, or <https-url>) verbatim; omit "note" when you have no concrete finding yet.
 4. If the current tab is blank, emit {"action":"open","url":"https://..."} with the target site URL first.
 5. Work autonomously until the full goal is completed: when researching or reading multiple threads/posts, read each thread (at most 1-2 scrolls), save a concise note with key takeaways + URL, then go "back" (or "open" the next link) to visit 2-3+ threads before calling "done".
-6. If a sign-up or login popup blocks the page, click its Close/X button to dismiss it (never click Sign Up, Email, or Continue).
-7. Once on a post or thread page (e.g. /comments/...), read the page text and use "scroll" to read comments — do NOT click "Go to comments", "Add a comment", "Reply", or "Log In" (they open sign-up popups).
-8. Stop with action "done" once you have gathered enough verified facts to answer the goal.)";
+6. If a sign-up or login popup blocks a public page you are trying to read, click its Close/X button to dismiss it (never click Sign Up, Email, or Continue).
+7. If the user's goal is to log in / sign in, OR a page requires credentials, SSO, or MFA to proceed, navigate to the login page and IMMEDIATELY stop with action "done" asking the user to sign in by hand in the browser pane. NEVER invent placeholder emails or passwords (such as your-email@example.com or password123), and NEVER try to dismiss the login page itself.
+8. Once on a post or thread page (e.g. /comments/...), read the page text and use "scroll" to read comments — do NOT click "Go to comments", "Add a comment", "Reply", or "Log In" (they open sign-up popups).
+9. Never click the same button or toggle repeatedly on the same URL. Stop with action "done" once you have gathered enough verified facts to answer the goal.)";
 
 } // namespace
 
@@ -4202,7 +4259,13 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
     int consecutiveActionFailures = 0;
     std::string lastScrollUrl;
     int consecutiveScrollsOnPage = 0;
+    std::string clickCountUrl;
+    std::map<std::string, int> sameUrlSlotClicks;
+    std::map<std::string, int> sameUrlLabelClicks;
     for (int step = 1; step <= maxSteps; ++step) {
+        const auto stepStartTime = std::chrono::steady_clock::now();
+        int stepPromptTokens = 0;
+        int stepCompletionTokens = 0;
         if (isCancelled()) {
             return {
                 {"status", "ok"},
@@ -4298,6 +4361,8 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
             UsageStats stepUsage;
             stepUsage.promptTokens = u.value("prompt_tokens", 0);
             stepUsage.completionTokens = u.value("completion_tokens", 0);
+            stepPromptTokens = stepUsage.promptTokens;
+            stepCompletionTokens = stepUsage.completionTokens;
             stepUsage.totalTokens = u.value("total_tokens", stepUsage.promptTokens + stepUsage.completionTokens);
             if (u.contains("prompt_tokens_details") && u["prompt_tokens_details"].is_object()) {
                 stepUsage.cachedTokens = u["prompt_tokens_details"].value("cached_tokens", 0);
@@ -4425,7 +4490,44 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
             }
         };
 
+        const std::string beforeUrl = lastUrl;
+        const std::string actionRef =
+            (action == "click" || action == "type") ? trimBrowseStr(cmd.value("ref", "")) : std::string();
+        const std::string actionLabel = !actionRef.empty() ? browserPane_->labelForRef(actionRef) : std::string();
+        const std::string actionRole = !actionRef.empty() ? browserPane_->roleForRef(actionRef) : std::string();
+        const int actionTextLen =
+            (action == "type" && cmd.contains("text") && cmd["text"].is_string())
+                ? static_cast<int>(cmd["text"].get<std::string>().size())
+                : -1;
+
+        auto emitBrowseTrace = [&](bool ok, const std::string& feedback) {
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now() - stepStartTime)
+                                       .count();
+            json tr = {
+                {"source", "browser_browse"},
+                {"sessionId", browserPane_->sessionId()},
+                {"step", step},
+                {"maxSteps", maxSteps},
+                {"url", lastUrl},
+                {"title", lastTitle},
+                {"action", action},
+                {"ref", actionRef},
+                {"elementLabel", actionLabel},
+                {"elementRole", actionRole},
+                {"note", stepNote},
+                {"feedback", feedback},
+                {"ok", ok},
+                {"elapsedMs", elapsedMs},
+                {"promptTokens", stepPromptTokens},
+                {"completionTokens", stepCompletionTokens},
+            };
+            if (actionTextLen >= 0) tr["textLen"] = actionTextLen;
+            appendBrowserBrowseTrace(tr);
+        };
+
         bool actionSucceeded = false;
+        bool approvalNeeded = false;
         try {
             if (action == "open") {
                 const std::string normUrl = normalizeBrowserUrl(cmd.value("url", ""));
@@ -4440,9 +4542,10 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                     actionSucceeded = true;
                 } else {
                     lastFeedback = "Open blocked: " + res.value("error", "denied");
+                    if (isUnapprovedOriginError(lastFeedback)) approvalNeeded = true;
                 }
             } else if (action == "click") {
-                const std::string ref = trimBrowseStr(cmd.value("ref", ""));
+                const std::string ref = actionRef;
                 const std::string curOrigin = browserPane_->currentOrigin();
                 const bool needsGate =
                     browserPane_->isDestructiveRef(ref) || (!curOrigin.empty() && !isOriginApproved(curOrigin));
@@ -4456,10 +4559,11 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                     actionSucceeded = true;
                 } else {
                     lastFeedback = "Click blocked: " + res.value("error", "denied");
+                    if (isUnapprovedOriginError(lastFeedback)) approvalNeeded = true;
                     recordFailureHint(ref);
                 }
             } else if (action == "type") {
-                const std::string ref = trimBrowseStr(cmd.value("ref", ""));
+                const std::string ref = actionRef;
                 const std::string text = cmd.value("text", "");
                 const bool pressEnter = cmd.value("press_enter", false);
                 const std::string curOrigin = browserPane_->currentOrigin();
@@ -4475,6 +4579,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                     actionSucceeded = true;
                 } else {
                     lastFeedback = "Type blocked: " + res.value("error", "denied");
+                    if (isUnapprovedOriginError(lastFeedback)) approvalNeeded = true;
                     recordFailureHint(ref);
                 }
             } else if (action == "scroll") {
@@ -4523,8 +4628,10 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
             }
         } catch (const std::exception& e) {
             lastFeedback = std::string("Action ") + action + " failed: " + e.what();
+            if (isUnapprovedOriginError(lastFeedback)) approvalNeeded = true;
             if (lastFeedback.find("The user took control of this browser tab") != std::string::npos ||
                 lastFeedback.find("GAIA is paused") != std::string::npos) {
+                emitBrowseTrace(false, lastFeedback);
                 return {
                     {"status", "ok"},
                     {"done", false},
@@ -4539,15 +4646,91 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                     {"final_title", lastTitle},
                 };
             }
-            if (action == "click" || action == "type") {
-                recordFailureHint(trimBrowseStr(cmd.value("ref", "")));
+            if (lastFeedback.find("Stopped repeating click on the same control") != std::string::npos) {
+                emitBrowseTrace(false, lastFeedback);
+                return {
+                    {"status", "ok"},
+                    {"done", false},
+                    {"loop_detected", true},
+                    {"browsing_stopped", true},
+                    {"note", lastFeedback},
+                    {"steps_taken", stepsTaken},
+                    {"summary", lastFeedback},
+                    {"urls", collectedUrls},
+                    {"notes", notes},
+                    {"final_url", lastUrl},
+                    {"final_title", lastTitle},
+                    {"snapshot", latestSnapshot},
+                };
             }
+            if (action == "click" || action == "type") {
+                recordFailureHint(actionRef);
+            }
+        }
+
+        emitBrowseTrace(actionSucceeded, lastFeedback);
+
+        if (approvalNeeded) {
+            return {
+                {"status", "ok"},
+                {"done", false},
+                {"approval_needed", true},
+                {"browsing_stopped", true},
+                {"note", "The page navigated to a new site/subdomain that needs approval. Call browser_open or browser_browse with the new origin/URL directly so the user can approve it once, or ask the user how to proceed."},
+                {"steps_taken", stepsTaken},
+                {"summary", lastFeedback},
+                {"urls", collectedUrls},
+                {"notes", notes},
+                {"final_url", lastUrl},
+                {"final_title", lastTitle},
+                {"snapshot", latestSnapshot},
+            };
         }
 
         if (actionSucceeded) {
             if (action != "scroll") {
                 consecutiveScrollsOnPage = 0;
                 lastScrollUrl.clear();
+            }
+            if (lastUrl != clickCountUrl) {
+                clickCountUrl = lastUrl;
+                sameUrlSlotClicks.clear();
+                sameUrlLabelClicks.clear();
+            }
+            if (action == "click" && !beforeUrl.empty() && lastUrl == beforeUrl) {
+                const std::string slot = stripRefGeneration(actionRef);
+                int maxRepeat = 0;
+                if (!slot.empty()) {
+                    maxRepeat = std::max(maxRepeat, ++sameUrlSlotClicks[slot]);
+                }
+                if (!actionLabel.empty()) {
+                    std::string lowerLbl = actionLabel;
+                    std::transform(lowerLbl.begin(), lowerLbl.end(), lowerLbl.begin(),
+                                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    maxRepeat = std::max(maxRepeat, ++sameUrlLabelClicks[lowerLbl]);
+                }
+                if (maxRepeat == 2) {
+                    lastFeedback += " (You already clicked this control twice on this URL without navigating; "
+                                    "do NOT click it again. Try a different control, ask the user to sign in, or finish with \"done\".)";
+                } else if (maxRepeat >= 3) {
+                    const std::string ctrlName = actionLabel.empty() ? actionRef : ("\"" + actionLabel + "\"");
+                    return {
+                        {"status", "ok"},
+                        {"done", false},
+                        {"loop_detected", true},
+                        {"browsing_stopped", true},
+                        {"note", "Stopped browsing early because the same control (" + ctrlName +
+                                     ") was clicked 3 times on " + lastUrl +
+                                     " without navigating. Do not repeat that click; ask the user to sign in or take over if credentials are needed, or summarize what you found."},
+                        {"steps_taken", stepsTaken},
+                        {"summary", "Stopped repeated clicks on " + ctrlName + " on " + lastUrl + "."},
+                        {"urls", collectedUrls},
+                        {"notes", notes},
+                        {"final_url", lastUrl},
+                        {"final_title", lastTitle},
+                        {"snapshot", latestSnapshot},
+                    };
+                }
             }
             lastFailedActionKey.clear();
             consecutiveActionFailures = 0;

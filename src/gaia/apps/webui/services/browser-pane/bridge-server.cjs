@@ -20,6 +20,9 @@ const http = require("http");
 const path = require("path");
 const { BridgeError } = require("./bridge-error.cjs");
 const { KEYS } = require("./input.cjs");
+const { appendBrowserTrace } = require("./trace-log.cjs");
+
+const TRACED_OPS = new Set(["tabs", "navigate", "act", "evaluate", "screenshot", "dialog", "script"]);
 const { envNameAllowed } = require("./dev-servers.cjs");
 
 /** @typedef {import("./contract").BridgeDiscovery} BridgeDiscovery */
@@ -454,7 +457,45 @@ async function startBridge({ discoveryFile, handlers, logger = console }) {
         throw err instanceof BridgeError ? err : bad(`The request body is not JSON: ${err.message}`);
       }
       const { op, req: parsed } = parseRequest(match[1], body);
-      send(res, 200, await handlers[op](parsed));
+      const t0 = Date.now();
+      const traceBase = TRACED_OPS.has(op)
+        ? {
+            source: "electron",
+            op,
+            sessionId: parsed.sessionId || null,
+            tabId: parsed.tabId || null,
+            url: parsed.url || (op === "navigate" ? parsed.to : null) || null,
+            actionKind: parsed.action ? parsed.action.kind : parsed.op || null,
+            label: (parsed.action && parsed.action.label) || parsed.label || null,
+            selector: parsed.target ? parsed.target.selector : null,
+            deltaY: parsed.action && typeof parsed.action.deltaY === "number" ? parsed.action.deltaY : null,
+            textLen: parsed.action && typeof parsed.action.text === "string" ? parsed.action.text.length : null,
+          }
+        : null;
+      try {
+        const result = await handlers[op](parsed);
+        if (traceBase) {
+          appendBrowserTrace({
+            ...traceBase,
+            url: (result && result.url) || traceBase.url,
+            tabId: (result && result.tabId) || traceBase.tabId,
+            ok: true,
+            durationMs: Date.now() - t0,
+          });
+        }
+        send(res, 200, result);
+      } catch (handlerErr) {
+        if (traceBase) {
+          appendBrowserTrace({
+            ...traceBase,
+            ok: false,
+            errorCode: handlerErr instanceof BridgeError ? handlerErr.code : "internal",
+            error: String((handlerErr && handlerErr.message) || handlerErr).slice(0, 240),
+            durationMs: Date.now() - t0,
+          });
+        }
+        throw handlerErr;
+      }
     } catch (err) {
       if (err instanceof BridgeError) {
         sendError(res, err);
