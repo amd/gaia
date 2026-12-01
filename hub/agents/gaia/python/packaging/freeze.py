@@ -194,12 +194,17 @@ GPL_EXCLUDES = [
     "dbm.gnu",
     "dbm.ndbm",
 ]
+# LGPL code reached only through a stdlib module GAIA never uses. nis (removed
+# in Python 3.13) links libtirpc, whose Kerberos chain needs libkeyutils.
+LGPL_EXCLUDES = [
+    "nis",
+]
 # Heavy ML stack reached only through the lazily-imported chat/SDK graph. All
 # inference goes to Lemonade over HTTP, so excluding these keeps the binary at
 # ~170 MB instead of ~2 GB. pandas and matplotlib are NOT here: they are
 # SCRIPT_LIBRARIES. tkinter is: no GAIA module uses it, and a bundled Tk would
 # make matplotlib open windows from a headless agent.
-# installer/core/freeze.py excludes GPL_EXCLUDES and ML_EXCLUDES from here too.
+# installer/core/freeze.py excludes all three lists from here too.
 ML_EXCLUDES = [
     "torch",
     "transformers",
@@ -212,7 +217,7 @@ ML_EXCLUDES = [
     "sympy",
     "tkinter",
 ]
-EXCLUDES = [*ML_EXCLUDES, *GPL_EXCLUDES]
+EXCLUDES = [*ML_EXCLUDES, *GPL_EXCLUDES, *LGPL_EXCLUDES]
 
 
 def is_excluded(name: str) -> bool:

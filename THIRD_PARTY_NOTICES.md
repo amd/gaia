@@ -38,10 +38,3 @@ published upstream release linked below.
   it with GAIA under GAIA's own terms.
 - **Copyright:** Copyright (C) Free Software Foundation, Inc.
 - **Source:** https://gcc.gnu.org/git/?p=gcc.git;a=tree;f=libgfortran
-
-## libkeyutils (keyutils)
-
-- **Ships in:** the Linux agent binaries, from the Rocky Linux 9 build container's
-  OpenSSL/Kerberos (keyutils-libs 1.6.3).
-- **Copyright:** Copyright (C) Red Hat, Inc. Written by David Howells.
-- **Source:** https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git/tag/?h=v1.6.3

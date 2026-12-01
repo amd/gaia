@@ -66,8 +66,6 @@ dynamically linked and replaceable, which LGPL permits. Each is reported on ever
 
 - **FFmpeg** (LGPL-2.1-or-later) inside Electron, in every desktop installer.
 - **libquadmath** (LGPL-2.1-or-later), vendored by the numpy and faiss-cpu Linux wheels.
-- **libkeyutils** (LGPL-2.1-or-later), from the Linux build container's system
-  OpenSSL/Kerberos.
 
 **libasound / ALSA is not shipped.** The sherpa-onnx Linux wheel vendors it; the freeze
 relinks sherpa-onnx to the host's `libasound.so.2` instead, and `check_bundle_licenses.py`

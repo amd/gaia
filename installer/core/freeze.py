@@ -114,14 +114,16 @@ def _load_agent_freeze():
     return module
 
 
-# One list for both builds, so a GPL module excluded from one can't ship in the
-# other. The ML stack is out too: no GAIA path runs it in-process.
+# One list for both builds, so a (L)GPL module excluded from one can't ship in
+# the other. The ML stack is out too: no GAIA path runs it in-process.
 _agent_freeze = _load_agent_freeze()
 GPL_EXCLUDES = _agent_freeze.GPL_EXCLUDES
+LGPL_EXCLUDES = _agent_freeze.LGPL_EXCLUDES
 EXCLUDES = [
     *_agent_freeze.ML_EXCLUDES,
     "mcp.cli",
     *GPL_EXCLUDES,
+    *LGPL_EXCLUDES,
     *NOT_SHIPPED,
 ]
 

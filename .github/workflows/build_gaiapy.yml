@@ -199,7 +199,8 @@ jobs:
           "$PY" "${PACKAGING}/freeze.py" --onefile
 
       # GAIA must not ship GPL/AGPL code: PyInstaller's own package, GNU
-      # Readline, GNU dbm, or PyMuPDF. Read off the built archive itself.
+      # Readline, GNU dbm, or PyMuPDF; nor LGPL libkeyutils, which the stdlib
+      # nis module drags in. Read off the built archive itself.
       - name: Check the binary bundles no copyleft code
         shell: bash
         run: |
@@ -260,7 +261,8 @@ jobs:
 
   # The Linux binary on the distros it has to run on, oldest glibc first, plus
   # the newest LTS for regression. Containers are bare, so each installs the
-  # harness's Python and the CA store a desktop already has.
+  # harness's Python and the CA store a desktop already has. The smoke test
+  # makes a verified HTTPS request from inside the binary on each of them.
   distro-smoke:
     name: Smoke-test linux-x64 on ${{ matrix.name }}
     needs: freeze
