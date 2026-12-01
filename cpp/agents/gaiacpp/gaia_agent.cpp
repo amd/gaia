@@ -26,6 +26,7 @@
 #include <gaia/workspace.h>
 
 #include "bash_tools.h"
+#include "cli_setup.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 
@@ -171,6 +172,12 @@ void GaiaAgent::registerTools() {
         skillToolsRegistered_ = true;
     }
     if (memory_) memory_->registerTools(toolRegistry());
+    toolRegistry().registerTool(checkCliSetupTool());
+    {
+        CliSetupHost host = realCliSetupHost();
+        host.request = [this] { return turnRequest(); };
+        toolRegistry().registerTool(installCliTool(std::move(host)));
+    }
     registerLoopControlTools();
     if (automations_) automations_->registerTools(toolRegistry());
     toolRegistry().registerTool(searchToolsTool(
@@ -210,6 +217,18 @@ void GaiaAgent::registerTools() {
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
                                                                          const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        // Installing software is a person's call: a switch that answers every prompt does not stand in for one.
+        if (options_.unattended && needsPersonToApprove(tool.name)) {
+            const std::string binary = args.value("binary", "");
+            const std::string command = cliInstallCommand(binary, realCliSetupHost().platform);
+            return json{{"status", "error"},
+                        {"error", "Not run: installing '" + binary + "' needs a person's approval, and nobody can be "
+                                  "asked in this run." + (command.empty() ? "" : " To do it yourself, run: " + command)},
+                        {"has_errors", true},
+                        {"executed", false},
+                        {"hint", "Tell the user what is missing and give them that command. Do not reach the same "
+                                 "result another way."}};
+        }
         if (!ws) return std::nullopt;
         // Asks the user about each outside place the call names; "" once it may run.
         const auto openOutside = [this, &ws](const std::function<Workspace::Outside()>& judge) -> std::string {

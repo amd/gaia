@@ -306,6 +306,7 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "run_python",
         "download_file",
         "install_skill",
+        "install_cli",
         "remove_skill",
         "capture_skill",
         "remember_skill_lesson",

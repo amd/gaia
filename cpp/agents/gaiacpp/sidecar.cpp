@@ -34,6 +34,7 @@
 #include <gaia/skill_library.h>
 
 #include "bash_tools.h"
+#include "cli_setup.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "stdio_server.h"
@@ -147,6 +148,7 @@ struct Run {
     bool unattended = false;     // nobody can answer an approval on this turn
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
+    std::string refusedBinary;   // the program, when that tool was an install
     bool skipPermissions = false;  // gated tools run unasked; a path outside still isn't granted
     int timeLimit = 0;             // seconds, 0 = none
     std::atomic<bool> timedOut{false};
@@ -755,17 +757,22 @@ private:
 
     // Park the agent thread until the UI decides.
     ToolConfirmResult confirm(Session& s, const std::string& tool, const json& args) {
-        if (s.bypass.load()) return ToolConfirmResult::ALLOW_ONCE;
+        if (s.bypass.load() && !needsPersonToApprove(tool)) return ToolConfirmResult::ALLOW_ONCE;
         std::shared_ptr<Run> run;
         {
             std::lock_guard<std::mutex> lock(s.currentMu);
             run = s.current;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
-        if (run->skipPermissions && tool != kPathAccessPrompt) return ToolConfirmResult::ALLOW_ONCE;
+        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool)) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        }
         if (run->unattended) {
             // Parking here would wait on a card nobody will ever see: end the turn instead.
-            if (run->refusedAction.empty()) run->refusedAction = tool;
+            if (run->refusedAction.empty()) {
+                run->refusedAction = tool;
+                if (needsPersonToApprove(tool) && args.is_object()) run->refusedBinary = args.value("binary", "");
+            }
             run->cancel();
             return ToolConfirmResult::UNATTENDED;
         }
@@ -1144,7 +1151,15 @@ private:
     static json unattendedRefusal(const Run& run) {
         const bool path = run.refusedAction == kPathAccessPrompt;
         std::string answer;
-        if (run.surface == "cli") {
+        if (needsPersonToApprove(run.refusedAction)) {
+            // No flag stands in for a person on an install, so none is offered; worded as the -p pre-check.
+            const std::string program = run.refusedBinary.empty() ? "it" : "'" + run.refusedBinary + "'";
+            const std::string command = cliInstallCommand(run.refusedBinary, realCliSetupHost().platform);
+            answer = "I stopped before installing " + program +
+                     ": installing software needs a person's approval, and nobody can be asked in this run. "
+                     "Ask for it in a chat where you can approve it" +
+                     (command.empty() ? ", or install it yourself." : ", or install it yourself: " + command);
+        } else if (run.surface == "cli") {
             // Worded as the Python agent words it: gaia -p passes these flags to either.
             const std::string remedy =
                 path ? "Re-run with --full-access to grant paths outside the current folder for this run (it "

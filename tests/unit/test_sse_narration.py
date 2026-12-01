@@ -144,6 +144,8 @@ class TestDeriveNarration:
             ("fetch_page", {}, "Reading web page"),
             ("fetch_webpage", {}, "Reading web page"),
             ("get_system_info", {}, "Checking this PC"),
+            ("check_cli_setup", {}, "Checking tool setup"),
+            ("install_cli", {}, "Installing tool"),
             ("search_tools", {}, "Looking up tools"),
             ("wait_for_condition", {}, "Waiting for condition"),
         ],
