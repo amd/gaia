@@ -2937,6 +2937,9 @@ TEST(AgentReasoningBudget, ANoteShortenedByAFullContextIsStillRetired) {
     cfg.streaming = true;
     cfg.headless = true;
     cfg.reasoningBudget = 4096;
+    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.maxTokens = 131072;
+    cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
