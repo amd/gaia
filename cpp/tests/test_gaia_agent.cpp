@@ -3250,6 +3250,8 @@ TEST(GaiaAgentTest, SetLoopStateRegistersSchemaAndHandlesTransitionsAndErrors) {
     json missingState = agent.toolRegistry().executeTool("set_loop_state", json::object());
     EXPECT_EQ(missingState["status"], "error") << missingState.dump();
     EXPECT_NE(missingState["error"].get<std::string>().find("state"), std::string::npos);
+}
+
 namespace {
 struct ScopedSearchUrl {
     std::string prev;
