@@ -4999,6 +4999,8 @@ const SETTINGS_UPDATE_STATES: Array<[string, Record<string, unknown>]> = [
     ['available', { status: 'available', version: '0.26.0' }],
     ['downloading', { status: 'downloading', version: '0.26.0', progress: 42 }],
     ['ready', { status: 'downloaded', version: '0.26.0' }],
+    ['skipped', { status: 'downloaded', version: '0.26.0', skippedVersion: '0.26.0' }],
+    ['automatic', { updateMode: 'auto' }],
     ['failed', { status: 'error', error: 'net::ERR_INTERNET_DISCONNECTED' }],
     ['pinned', { pinnedVersion: 'v0.25.3', currentVersion: '0.25.3-rc.2' }],
 ];
@@ -5017,6 +5019,31 @@ for (const locale of ['ar', 'en']) {
             if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
         });
     }
+
+    test(`desktop app and updates: skipped, dark (${locale})`, async ({ page }) => {
+        const update = { status: 'downloaded', version: '0.26.0', skippedVersion: '0.26.0' };
+        await open(page, '', locale, async (p) => { await withSettingsPanes(p); await withDesktopBridges(p, update); }, 'dark');
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        const updates = page.locator('.settings-disclosure', { hasText: /Updates/ });
+        await expect(updates).toBeVisible();
+        await updates.scrollIntoViewIfNeeded();
+        await shot(page, `updates-${locale}-skipped-dark`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`desktop app and updates: skipped, phone width (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const update = { status: 'downloaded', version: '0.26.0', skippedVersion: '0.26.0' };
+        await open(page, '', locale, async (p) => { await withSettingsPanes(p); await withDesktopBridges(p, update); });
+        await page.getByRole('button', { name: /Open sidebar/ }).click();
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        const updates = page.locator('.settings-disclosure', { hasText: /Updates/ });
+        await expect(updates).toBeVisible();
+        await page.locator('#updates-mode').scrollIntoViewIfNeeded();
+        await expect(page.locator('#updates-mode')).toBeInViewport({ ratio: 1 });
+        await shot(page, `updates-${locale}-skipped-phone`);
+        expect(await audit(page)).toEqual([]);
+    });
 
     test(`desktop app and updates: status unreadable (${locale})`, async ({ page }) => {
         const failure = "Error invoking remote method 'gaia-updater:get-status': Error: No handler registered for 'gaia-updater:get-status'";
@@ -5726,15 +5753,15 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-const NATIVE_FAILED_REPLY = 'The model call failed at step 1, so this request is unfinished. '
-    + 'The model server at http://127.0.0.1:13305/api/v1 did not answer.\n\nNothing had run yet.';
+const NATIVE_FAILED_REPLY = 'The agent stopped before it finished, so this request is unfinished. '
+    + 'Its connection closed without a final answer.\n\nNothing had run yet.';
 
 /** The turn fails on gaiacpp; `python` says whether the Python agent is on this PC. */
 const withNativeAgentFailure = (python: boolean) => async (page: Page): Promise<void> => {
     let sent = false;
     await page.route('**/api/chat/send', (route) => {
         sent = true;
-        const done = { type: 'done', message_id: 42, content: NATIVE_FAILED_REPLY, failed: true, agent_program: 'gaiacpp' };
+        const done = { type: 'done', message_id: 42, content: NATIVE_FAILED_REPLY, failed: true, failure: 'agent_failed', agent_program: 'gaiacpp' };
         return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify(done)}\n\n` });
     });
     await page.route(new RegExp(`/api/sessions/${ANSWER_SESSION}/messages(\\?|$)`), (route) => (sent
@@ -7741,7 +7768,7 @@ function withUpdater(update: Record<string, unknown>) {
         await page.addInitScript((patch) => {
             const state = {
                 status: 'idle', version: null, progress: 0, releaseNotes: null, error: null,
-                currentVersion: '0.25.4', pinnedVersion: null, autoUpdate: false, includePrereleases: false,
+                currentVersion: '0.25.4', pinnedVersion: null, updateMode: 'ask', skippedVersion: null, includePrereleases: false,
                 previousVersion: null, startFailed: false, installFailed: null, lastCheckError: null,
                 ...patch,
             };
@@ -7775,6 +7802,7 @@ const UPDATE_STATES: Record<string, Record<string, unknown>> = {
     downloading: { status: 'downloading', version: '0.25.5-rc.3', progress: 42 },
     preparing: { status: 'downloading', version: '0.25.5-rc.3', progress: 100, preparing: true },
     ready: { status: 'downloaded', version: '0.25.5-rc.3' },
+    'ready, automatic': { status: 'downloaded', version: '0.25.5-rc.3', updateMode: 'auto' },
     'install failed': { installFailed: { target: '0.25.5-rc.3', from: '0.25.4' } },
     'did not start': { startFailed: true, previousVersion: '0.25.3' },
     'check failed': { status: 'error', error: 'net::ERR_INTERNET_DISCONNECTED' },
@@ -7863,6 +7891,27 @@ for (const locale of ['ar', 'en']) {
             test(`chip: ${name}`, async ({ page }, info) => {
                 await open(page, '', locale, withUpdater(update));
                 await expect(page.locator('.update-chip')).toBeVisible();
+                expect(await audit(page)).toEqual([]);
+                await page.screenshot({ path: info.outputPath('chip.png') });
+            });
+        }
+
+        test('chip: ready, phone width', async ({ page }, info) => {
+            await page.setViewportSize({ width: 390, height: 844 });
+            await open(page, '', locale, withUpdater(UPDATE_STATES.ready));
+            await expect(page.locator('.update-chip')).toBeInViewport({ ratio: 1 });
+            await expect(page.locator('.update-chip__dismiss')).toBeInViewport({ ratio: 1 });
+            await expect(page.locator('.update-chip__action')).toBeInViewport({ ratio: 1 });
+            // The closed sidebar sits off screen at this width, so the full audit doesn't apply.
+            expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+            await page.screenshot({ path: info.outputPath('chip.png') });
+        });
+
+        for (const name of ['available', 'ready']) {
+            test(`chip: ${name}, dark`, async ({ page }, info) => {
+                await open(page, '', locale, withUpdater(UPDATE_STATES[name]), 'dark');
+                await expect(page.locator('.update-chip')).toBeVisible();
+                await expect(page.locator('.update-chip__dismiss')).toBeVisible();
                 expect(await audit(page)).toEqual([]);
                 await page.screenshot({ path: info.outputPath('chip.png') });
             });
@@ -8855,3 +8904,88 @@ for (const [tabs, width] of [[1, undefined], [6, 360]] as const) test(`the brows
     expect((await address.boundingBox())?.width ?? 0).toBeGreaterThan(width ? 50 : 200);
     await page.locator('.bp-toolbar').screenshot({ path: test.info().outputPath(`browser-pane-toolbar-${tabs}-tabs-en.png`) });
 });
+
+const SHELL_ANSWER = {
+    messages: [MESSAGES.messages[0], {
+        ...MESSAGES.messages[1],
+        agent_steps: [{
+            id: 1, type: 'tool', label: 'Using tool', tool: 'run_shell', detail: 'git status --short', result: 'Ran command', active: false, success: true, latencyMs: 210,
+            commandOutput: { command: 'git status --short', stdout: ' M src/app.ts\n?? notes.md', stderr: '', returnCode: 0, cwd: 'C:\\Users\\me\\gaia', durationSeconds: 0.2 },
+        }],
+    }],
+    total: 2,
+};
+
+for (const locale of ['en', 'ar']) {
+    // The command and its output once mirrored in an Arabic window.
+    test(`a terminal box reads left to right, its labels in the UI language (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({ json: SHELL_ANSWER })));
+        const answer = page.locator('.msg-assistant').last();
+        await answer.locator('.flow-tool-header').click();
+        const box = answer.locator('.cmd-output');
+        for (const part of ['.cmd-line', '.cmd-stdout']) await expect(box.locator(part)).toHaveCSS('direction', 'ltr');
+        await expect(box.locator('.cmd-header')).toHaveCSS('direction', locale === 'ar' ? 'rtl' : 'ltr');
+        await shot(page, `terminal-box-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page, '.cmd-output')).toEqual([]);
+    });
+
+    // The session panel's switch once stuck on "Starting…" after a failed start.
+    test(`Phone access falls back to Off when mobile access fails to start (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route('**/api/tunnel/start', (route) => route.fulfill({
+            json: { active: false, url: null, token: null, startedAt: null, publicIp: null, error: 'ngrok could not start: authentication failed (ERR_NGROK_4018).' },
+        })));
+        const phone = page.getByRole('switch', { name: locale === 'ar' ? 'الوصول من الهاتف' : 'Phone access' });
+        await phone.click();
+        await expect(page.locator('.mobile-modal .tunnel-error')).toBeVisible();
+        await shot(page, `phone-access-failed-dialog-${locale}`);
+        await page.locator('.mobile-modal .btn-icon').click();
+        await expect(phone).toBeEnabled();
+        await expect(phone).not.toBeChecked();
+        await expect(page.locator('.session-panel')).not.toContainText(locale === 'ar' ? 'جارٍ التشغيل' : 'Starting');
+        await shot(page, `phone-access-failed-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    // The library's refusal names what to do instead, not only that it can't.
+    for (const [file, mime] of [['IMG_2041.heic', 'image/heic'], ['Team call 2026-09-14.mp4', 'video/mp4']] as const) {
+        const ext = file.split('.').pop();
+        test(`the document library refuses .${ext} and says what to do (${locale})`, async ({ page }) => {
+            await open(page, '', locale);
+            await page.locator('.sb').getByRole('button', { name: /Documents|المستندات/ }).click();
+            await page.locator('.doc-modal input[type="file"]').setInputFiles({ name: file, mimeType: mime, buffer: Buffer.from('x') });
+            const toast = page.locator('.upload-error-toast');
+            await expect(toast).toBeVisible();
+            await expect(toast).toContainText(mime === 'video/mp4' ? (locale === 'ar' ? 'أرفق الفيديو' : 'Attach the video to a chat') : 'PNG');
+            // Attaching a video already works, so there is nothing to request.
+            await expect(toast.getByRole('link')).toHaveCount(mime === 'video/mp4' ? 0 : 1);
+            await shot(page, `documents-refused-${ext}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.upload-error-toast', 'bdi')).toEqual([]);
+        });
+    }
+
+    // A dismissed warning once came back on the next five-second recheck.
+    test(`a dismissed restore warning stays dismissed through a recheck (${locale})`, async ({ page }) => {
+        let reads = 0;
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) => {
+            reads += 1;
+            return route.fulfill({ json: {
+                provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma-4-E4B-it-GGUF · local', remote: false, is_default: true,
+                restore: { status: 'failed', retry: true, message: "Couldn't restore your last model, Qwen3.6-35B-A3B-GGUF: the model server is still starting." },
+            } });
+        }));
+        const notice = page.locator('.app-notice.is-warning');
+        await expect(notice).toBeVisible();
+        await shot(page, `restore-warning-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await notice.locator('.app-notice-close').click();
+        await expect(notice).toHaveCount(0);
+        const seen = reads;
+        await expect.poll(() => reads, { timeout: 8_000 }).toBeGreaterThan(seen);
+        await page.waitForTimeout(300);
+        await expect(notice).toHaveCount(0);
+        await shot(page, `restore-warning-dismissed-${locale}`);
+    });
+}

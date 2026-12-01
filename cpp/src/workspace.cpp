@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -356,6 +357,32 @@ bool Workspace::isGitBashDevicePath(const std::string& path) {
     return name.rfind("fd/", 0) != 0;
 }
 
+bool Workspace::reportsOnlySizes(const std::string& program, const std::vector<std::string>& args) {
+    if (program == "df") return true;
+    if (program != "du") return false;
+    // Exact words only: GNU du also takes abbreviations, so --al is --all.
+    static const std::set<std::string> plainLong = {
+        "--", "--null", "--apparent-size", "--bytes", "--total", "--dereference-args", "--human-readable", "--si",
+        "--inodes", "--dereference", "--count-links", "--no-dereference", "--separate-dirs", "--summarize",
+        "--one-file-system"};
+    static const std::string plainShort = "0bcDHhkLlmPSsxAgr";
+    bool summarizes = false;
+    for (const std::string& word : args) {
+        if (word.find_first_of("$`") != std::string::npos) return false;
+        std::string a;  // as the shell passes it: '-a' and \-a are -a
+        std::copy_if(word.begin(), word.end(), std::back_inserter(a), [](char c) { return c != '\'' && c != '"' && c != '\\'; });
+        if (a.size() < 2 || a[0] != '-') continue;
+        if (a[1] == '-') {
+            if (!plainLong.count(a)) return false;
+            summarizes = summarizes || a == "--summarize";
+        } else {
+            if (a.find_first_not_of(plainShort, 1) != std::string::npos) return false;
+            summarizes = summarizes || a.find('s') != std::string::npos;
+        }
+    }
+    return summarizes;
+}
+
 std::string Workspace::checkCommand(const std::string& command, bool posixShell) const {
     return judgeCommand(command, posixShell).refusal;
 }
@@ -399,6 +426,21 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
         }
         return fs::u8path(program).filename().u8string();
     };
+    // The words after the program in the command segment a word at `at` belongs to.
+    const auto argsAround = [&command](size_t at) {
+        const size_t segStart = command.find_last_of(";|&\n(", at);
+        const size_t from = segStart == std::string::npos ? 0 : segStart + 1;
+        const size_t segEnd = command.find_first_of(";|&\n)", at);
+        std::istringstream seg(command.substr(from, segEnd == std::string::npos ? std::string::npos : segEnd - from));
+        std::vector<std::string> args;
+        std::string w;
+        bool sawProgram = false;
+        while (seg >> w) {
+            if (sawProgram) args.push_back(w);
+            else sawProgram = w.find('=') == std::string::npos && w != "sudo";
+        }
+        return args;
+    };
     // The word at `at` is what grep or rg searches for, not where: their first plain argument,
     // unless an option before it (-e, -f) already gave the pattern.
     const auto isSearchPattern = [&](size_t at) {
@@ -424,6 +466,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
     for (const auto& [tokenAt, tokenText] : pathWords) {
         std::string token = tokenText;
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
+        // A size is not the files' contents: a folder df or du -s names gets a run card, never a grant of it.
+        if (reportsOnlySizes(programBefore(tokenAt), argsAround(tokenAt))) continue;
         if (token.rfind("//", 0) == 0) {
             // After a colon it is the tail of a URL (https://…).
             const size_t at = tokenAt;

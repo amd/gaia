@@ -46,7 +46,7 @@ export function DeveloperSettings() {
     const [savingCoder, setSavingCoder] = useState(false);
     const [coderError, setCoderError] = useState<string | null>(null);
 
-    const [tier, setTier] = useState<Pick<Settings, 'feature_tier' | 'feature_tier_locked' | 'flagship_agent'> | null>(null);
+    const [tier, setTier] = useState<Pick<Settings, 'feature_tier' | 'feature_tier_locked'> | null>(null);
     const [savingTier, setSavingTier] = useState(false);
     const [tierError, setTierError] = useState<string | null>(null);
 
@@ -70,7 +70,7 @@ export function DeveloperSettings() {
             developer_coder_claude_code_installed: s.developer_coder_claude_code_installed,
         });
         setSavedError(s.developer_settings_error);
-        setTier({ feature_tier: s.feature_tier, feature_tier_locked: s.feature_tier_locked, flagship_agent: s.flagship_agent });
+        setTier({ feature_tier: s.feature_tier, feature_tier_locked: s.feature_tier_locked });
         setDynamicTools(s.dynamic_tools);
         setDynamicToolsLocked(s.dynamic_tools_locked);
     }, []);
@@ -315,7 +315,6 @@ export function DeveloperSettings() {
                         </p>
                     )}
                     {tier.feature_tier_locked && <p className="model-status-hint">{t('settings.developer.tierLocked')}</p>}
-                    {tier.flagship_agent === 'gaiacpp' && <p className="model-status-hint">{t('settings.developer.tierNative')}</p>}
                     {tierError && <SaveError message={tierError} />}
                 </section>
             )}

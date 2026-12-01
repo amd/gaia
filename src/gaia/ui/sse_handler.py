@@ -2517,6 +2517,14 @@ class SSEOutputHandler(OutputHandler):
         if not answered:
             self._emit(
                 {
+                    "type": "permission_resolved",
+                    "confirm_id": confirm_id,
+                    "approved": False,
+                    "timed_out": True,
+                }
+            )
+            self._emit(
+                {
                     "type": "status",
                     "status": "warning",
                     "message": f"Confirmation for '{tool_name}' timed out ({timeout:g} s). Execution denied.",
@@ -2713,9 +2721,19 @@ class SSEOutputHandler(OutputHandler):
                 return False
             if always and self._confirm_tool:
                 self.grant_call_for_session(self._confirm_tool, self._confirm_args)
-            self._confirm_result = (approved or always) and not timed_out
+            resolved_id = self._confirm_id
+            approved_result = (approved or always) and not timed_out
+            self._confirm_result = approved_result
             self._confirm_timed_out = timed_out
             self._confirm_event.set()
+        if resolved_id is not None:
+            self._emit(
+                {
+                    "type": "permission_resolved",
+                    "confirm_id": resolved_id,
+                    "approved": approved_result,
+                }
+            )
         return True
 
     def close_active_relay_response(self) -> None:
@@ -3027,6 +3045,13 @@ class SSEOutputHandler(OutputHandler):
         else:
             decision = "allow" if approved else "deny"
         proxy.tool_decision(run_id, decision, confirm_id)
+        self._emit(
+            {
+                "type": "permission_resolved",
+                "confirm_id": confirm_id,
+                "approved": bool(approved or always) and not timed_out,
+            }
+        )
         return True
 
     def signal_done(self):
@@ -3074,12 +3099,12 @@ def _format_tool_args(  # pylint: disable=unused-argument
         elif isinstance(value, (list, tuple)):
             parts.append(f"{key}: {', '.join(str(v) for v in value)}")
         elif isinstance(value, str) and len(value) > 150:
-            parts.append(f"{key}: {value[:150]}...")
+            parts.append(f"{key}: {value[:150]}...".replace("\n", "\n  "))
         else:
-            parts.append(f"{key}: {value}")
+            parts.append(f"{key}: {value}".replace("\n", "\n  "))
 
     # A value that itself holds ", " would be split into fake rows by the UI.
-    one_line = len(parts) <= 2 and not any(", " in p for p in parts)
+    one_line = len(parts) <= 2 and not any(", " in p or "\n" in p for p in parts)
     return ", ".join(parts) if one_line else "\n".join(parts)
 
 

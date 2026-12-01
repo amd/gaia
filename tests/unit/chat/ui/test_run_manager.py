@@ -187,3 +187,82 @@ async def test_active_sessions_reflects_lifecycle():
     release.set()
     await asyncio.gather(*(r.task for r in [mgr.get("a"), mgr.get("b")] if r))
     assert mgr.active_sessions() == []
+
+
+async def test_resolved_permission_is_dropped_from_replay_and_notified_live():
+    """Answering a prompt drops it from replay so reloads don't resurrect it."""
+    import json
+
+    mgr = RunManager()
+    ready = asyncio.Event()
+    release = asyncio.Event()
+
+    async def lifecycle(run: Run):
+        run.emit(
+            f'data: {json.dumps({"type": "tool_start", "tool": "run_shell_command"})}\n\n'
+        )
+        run.emit(
+            f'data: {json.dumps({"type": "permission_request", "tool": "run_shell_command", "confirm_id": "c-1"})}\n\n'
+        )
+        ready.set()
+        await release.wait()
+
+    run = mgr.start("sess-perm", lifecycle)
+    await ready.wait()
+
+    live = run.subscribe()
+    # Drain the initial replay on the live subscriber.
+    assert json.loads((await live.get()).split("\n", 1)[0][6:])["type"] == "tool_start"
+    assert (
+        json.loads((await live.get()).split("\n", 1)[0][6:])["type"]
+        == "permission_request"
+    )
+
+    run.resolve_permission("c-1", approved=True)
+    # Duplicate resolution (e.g. from handler queue after route) is deduplicated.
+    run.resolve_permission("c-1", approved=True)
+
+    # Live subscriber receives permission_resolved once.
+    live_ev = json.loads((await live.get()).split("\n", 1)[0][6:])
+    assert live_ev == {
+        "type": "permission_resolved",
+        "confirm_id": "c-1",
+        "approved": True,
+    }
+    assert live.empty()
+
+    # Re-attaching client sees tool_start only, never the resolved permission_request.
+    reattached = run.subscribe()
+    release.set()
+    events = [json.loads(line[6:]) for line in _data_lines(await _drain(reattached))]
+    assert [e["type"] for e in events] == ["tool_start"]
+    await run.task
+
+
+async def test_resolving_one_permission_keeps_another_pending():
+    """Dropping confirm_id c-1 leaves a newer confirm_id c-2 intact."""
+    import json
+
+    mgr = RunManager()
+    ready = asyncio.Event()
+    release = asyncio.Event()
+
+    async def lifecycle(run: Run):
+        run.emit(
+            f'data: {json.dumps({"type": "permission_request", "tool": "write_file", "confirm_id": "c-1"})}\n\n'
+        )
+        run.resolve_permission("c-1", approved=True)
+        run.emit(
+            f'data: {json.dumps({"type": "permission_request", "tool": "run_shell_command", "confirm_id": "c-2"})}\n\n'
+        )
+        ready.set()
+        await release.wait()
+
+    run = mgr.start("sess-perm-2", lifecycle)
+    await ready.wait()
+
+    reattached = run.subscribe()
+    release.set()
+    events = [json.loads(line[6:]) for line in _data_lines(await _drain(reattached))]
+    assert [e.get("confirm_id") for e in events] == ["c-2"]
+    await run.task

@@ -152,7 +152,7 @@ export function GeneralSettings() {
                 <dl className="shortcut-list">
                     {visibleShortcuts().map(({ label, keys }) => (
                         <div key={label} className="shortcut-row">
-                            <dt><kbd>{formatShortcut(keys)}</kbd></dt>
+                            <dt><kbd dir="ltr">{formatShortcut(keys)}</kbd></dt>
                             <dd>{t(label)}</dd>
                         </div>
                     ))}

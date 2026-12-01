@@ -10,6 +10,7 @@ import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, S
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
+import { MOBILE_MAX_PX } from '../utils/constants';
 import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
 import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
@@ -342,6 +343,8 @@ interface ChatState {
     draftDocumentIds: string[];
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
+    /** Whether Local only (`local_ai_only`) blocks cloud models and web research. */
+    localOnly: boolean;
     /**
      * Research mode, per chat: while on, each message is sent as a `/research`
      * turn. The new-chat screen's choice is kept under `NEW_CHAT_RESEARCH`.
@@ -386,6 +389,7 @@ interface ChatState {
     /** After a chat is created: the next draft starts from the default again. */
     resetDraftPermissionMode: () => void;
     setDraftPrivate: (on: boolean) => void;
+    setLocalOnly: (localOnly: boolean) => void;
     /** `sessionId` null is the new-chat screen. */
     setResearch: (sessionId: string | null, on: boolean) => void;
     /**
@@ -722,6 +726,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
     draftPrivate: false,
+    localOnly: false,
     research: {},
     draftFolder: null,
     setThemePreference: (pref) => {
@@ -758,7 +763,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         writePref('gaia-chat-palette', 'custom');
         set({ customColors: colors, palette: 'custom' });
     },
-    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > 768 : true,
+    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > MOBILE_MAX_PX : true,
     sidebarCollapsed: readPref('gaia-chat-sidebar-collapsed', 'false') === 'true',
     isLoadingMessages: false,
     pendingPrompt: null,
@@ -813,13 +818,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     resetDraftPermissionMode: () =>
         set((state) => ({ draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false })),
     setDraftPrivate: (on) => set({ draftPrivate: on }),
+    setLocalOnly: (localOnly) => set(() => (localOnly ? { localOnly: true, research: {} } : { localOnly: false })),
     adoptDraftResearch: (sessionId, firstMessage) => set((state) => {
-        if (!state.research[NEW_CHAT_RESEARCH] || !isResearchMessage(firstMessage)) return {};
+        if (state.localOnly || !state.research[NEW_CHAT_RESEARCH] || !isResearchMessage(firstMessage)) return {};
         const research = { ...state.research, [sessionId]: true };
         delete research[NEW_CHAT_RESEARCH];
         return { research };
     }),
     setResearch: (sessionId, on) => set((state) => {
+        if (on && state.localOnly) return {};
         const research = { ...state.research };
         const key = sessionId ?? NEW_CHAT_RESEARCH;
         if (on) research[key] = true;

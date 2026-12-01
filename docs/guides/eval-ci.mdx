@@ -119,7 +119,9 @@ After a known-good release, save the scorecard as a baseline:
 gaia eval agent --save-baseline
 ```
 
-This writes `eval/results/baseline.json`. Commit this file to your repository.
+This writes `eval/results/baseline.json`, which git ignores. To keep a baseline
+for CI, copy it to a path you commit and pass that path as the first argument to
+`--compare`.
 
 ### 2. Compare Against Baseline
 
@@ -129,7 +131,8 @@ On subsequent runs, compare the current results against the saved baseline:
 gaia eval agent --compare eval/results/eval-20261021-141300/scorecard.json
 ```
 
-When only one path is provided, it's compared against `eval/results/baseline.json` automatically.
+When only one path is provided, it's compared against `eval/results/baseline.json`,
+and the command fails if you haven't saved one on this machine.
 
 A baseline only judges the model it was captured on. `--compare` exits 3 when the
 two scorecards ran a different local model or a different eval model, so pin the

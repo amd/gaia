@@ -1167,6 +1167,15 @@ int main(int argc, char** argv) {
             so.port = cli.port;
             so.defaultModel = cli.model.empty() ? gaia::getEnvVar("GAIA_MODEL_ID") : cli.model;
             so.maxHelpers = cli.maxHelpers >= 0 ? cli.maxHelpers : maxHelpersFromEnv();
+            std::string tier = cli.featureTier.empty() ? gaia::getEnvVar("GAIA_FEATURE_TIER") : cli.featureTier;
+            const size_t first = tier.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) {
+                tier.clear();
+            } else {
+                tier = tier.substr(first, tier.find_last_not_of(" \t\r\n") - first + 1);
+                for (char& ch : tier) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            }
+            so.featureTier = std::move(tier);
             return gaia::runSidecar(so);
         }
         if (!cli.cwd.empty()) {

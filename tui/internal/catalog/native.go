@@ -72,11 +72,6 @@ func gaiaHomeBin() string {
 	return filepath.Join(home, "bin")
 }
 
-// ExpandHome replaces a leading ~ with the user's home directory.
-func ExpandHome(dir string) string {
-	return gaiahome.ExpandUser(dir, os.UserHomeDir)
-}
-
 // FindNative locates gaiacpp, in the order the Agent UI's backend uses
 // (native_flagship_candidates in src/gaia/daemon/sidecars/fetch.py): the file
 // NativePathEnv names, the bin folder of GAIA's home (where the Agent UI

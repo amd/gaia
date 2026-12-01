@@ -80,6 +80,9 @@ var toolPhrases = map[string]toolPhrase{
 	"install_skill":    {With: "Installing the %s skill", Without: "Installing a skill", Arg: "name"},
 	"remove_skill":     {With: "Removing the %s skill", Without: "Removing a skill", Arg: "name"},
 	"load_skill":       {With: "Loading the %s skill", Without: "Loading a skill", Arg: "name"},
+	"check_cli_setup":  {With: "Checking whether %s is set up", Without: "Checking a tool's setup", Arg: "binary"},
+	"install_cli":      {With: "Installing %s", Without: "Installing a tool", Arg: "binary"},
+	"search_tools":     {With: "Looking for a tool to %s", Without: "Looking for a tool", Arg: "query"},
 	"unload_skill":     {With: "Unloading the %s skill", Without: "Unloading a skill", Arg: "name"},
 
 	// Documents / RAG
@@ -100,6 +103,7 @@ var toolPhrases = map[string]toolPhrase{
 
 	// gaiacpp's names for its tools
 	"bash_execute":        {With: "%s", Without: "Running a command", Arg: "command"},
+	"wait_for_condition":  {With: "Waiting until %s succeeds", Without: "Waiting for a condition", Arg: "command"},
 	"file_read":           {With: "Reading %s", Without: "Reading a file", Arg: "path"},
 	"file_write":          {With: "Writing %s", Without: "Writing a file", Arg: "path"},
 	"file_edit":           {With: "Editing %s", Without: "Editing a file", Arg: "path"},
@@ -126,6 +130,7 @@ var toolPhrases = map[string]toolPhrase{
 	"analyze_image":       {With: "Looking at %s", Without: "Looking at an image", Arg: "path"},
 	"transcribe_audio":    {With: "Transcribing %s", Without: "Transcribing a recording", Arg: "path"},
 	"read_tool_output":    {Without: "Re-reading an earlier result"},
+	"set_loop_state":      {Without: "Tracking progress"},
 	"list_mcp_prompts":    {Without: "Listing a connector's prompts"},
 	"get_mcp_prompt":      {With: "Reading the connector prompt %s", Without: "Reading a connector's prompt", Arg: "name"},
 	"list_mcp_resources":  {Without: "Listing a connector's resources"},

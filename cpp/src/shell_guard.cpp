@@ -2202,6 +2202,12 @@ private:
                 }
             }
         }
+        // A size is not the files' contents: a folder named here gets a run card, never a grant of it.
+        if (std::none_of(fields.begin() + from + 1, fields.end(), [](const Field& f) { return f.unknown; })) {
+            std::vector<std::string> args;
+            for (size_t i = from + 1; i < fields.size(); ++i) args.push_back(fields[i].text());
+            if (Workspace::reportsOnlySizes(name, args)) return;
+        }
         operands(fields, first, st, inPlaceWriters().count(name) > 0, skipFirst);
         if (name == "sort" || name == "shuf" || name == "tree" || name == "iconv") {
             // -o FILE is written in place.

@@ -179,6 +179,9 @@ _NARRATION_OVERRIDES = {
     "query_documents": "Searching your documents",
     "search_indexed_chunks": "Searching your documents",
     "web_search": "Searching the web",
+    "fetch_page": "Reading web page",
+    "fetch_webpage": "Reading web page",
+    "get_system_info": "Checking this PC",
     "get_file_preview": "Previewing file",
     "transcribe_media": "Transcribing recording",
     "refine_transcript": "Preparing transcript",
@@ -222,7 +225,10 @@ _NARRATION_OVERRIDES = {
     "take_screenshot": "Taking a screenshot",
     "text_to_speech": "Reading aloud",
     "unload_skill": "Putting away skill",
-    "wait_for_condition": "Waiting for a condition",
+    "check_cli_setup": "Checking tool setup",
+    "install_cli": "Installing tool",
+    "search_tools": "Looking up tools",
+    "wait_for_condition": "Waiting for condition",
 }
 
 #: Substrings marking a tool that shells out. The narration for these MUST

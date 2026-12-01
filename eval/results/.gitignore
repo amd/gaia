@@ -1,5 +1,4 @@
-# Eval run outputs are local artifacts. The committed flagship baselines live
-# in tests/fixtures/eval_baselines/; only the `--save-baseline` target is kept.
+# Eval run outputs are local artifacts, including the `--save-baseline` target.
+# The committed flagship baselines live in tests/fixtures/eval_baselines/.
 *
 !.gitignore
-!baseline.json
