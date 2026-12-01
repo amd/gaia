@@ -2569,6 +2569,9 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
             EXPECT_NE(ask.find("existing tests"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("output file the task names exists"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("time the commands"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("don't explain a failing check away"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
                 << "a reply of only \"it checks out\" would replace the answer: " << ask;
         } else {
@@ -2949,4 +2952,19 @@ TEST(AgentReasoningBudget, ANoteShortenedByAFullContextIsStillRetired) {
     const auto notes = handedOnNotes(bodies[3]);
     ASSERT_EQ(notes.size(), 1u) << "the shortened note is retired, not left beside the new one";
     EXPECT_NE(notes[0].find("SECOND_DRAFT"), std::string::npos);
+}
+
+// Only a claim the turn didn't show is a caveat that leaves the run successful; a reply cut off at
+// its limit is not.
+TEST(AgentHeadlessChecks, AnAnswerCutOffAtItsLimitIsNotACaveatOnly) {
+    // (A claim the turn didn't show is gaiacpp's check: GaiacppCli.ATestsPassClaim... pins it.)
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"Half an ans"}}]})");
+        ResilienceAgent agent(cfgFor(mock));
+        agent.initForTest();
+        const json r = agent.processQuery("explain");
+        EXPECT_EQ(r["status"], "incomplete") << r.dump();
+        EXPECT_EQ(r["caveats_only"], false) << "cut off: not a finished turn";
+    }
 }

@@ -989,7 +989,7 @@ int runPrint(const Cli& cli) {
     const gaia::json helpers = agent.helperStats();
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
     gaia::json out = {{"status", status},
-                      {"is_error", status != "success"},
+                      {"is_error", status != "success" && !result.value("caveats_only", false)},
                       {"steps", result.value("steps_taken", 0)},
                       {"tool_errors", result.value("tool_errors", 0)},
                       {"model", cfg.modelId},
@@ -1021,7 +1021,9 @@ int runPrint(const Cli& cli) {
     } else {
         std::cout << result.value("result", "") << std::endl;
     }
-    return status == "success" ? 0 : 1;
+    // A finished turn whose answer only carries a caveat (a claim it didn't show) exits 0; the
+    // caveat stays in the answer and the JSON (status incomplete, caveats_only true).
+    return status == "success" || (status == "incomplete" && result.value("caveats_only", false)) ? 0 : 1;
 }
 
 int runServe(const Cli& cli) {
