@@ -230,19 +230,20 @@
     .resource-tile:focus-within .resource-tip { animation: none; }
 }
 
-/* A small window: graphs go, and each row shares its width evenly. */
+/* A small window keeps one row that scrolls sideways: graphs go, no tile does. */
 @container (max-width: 860px) {
-    .resource-tiles { gap: 6px 12px; }
-    .resource-tile { flex: 1 1 0; min-width: 0; }
-    /* Readings longer than a percentage get a bigger share of the row. */
-    .resource-tile.kind-network { flex-grow: 1.9; }
-    .resource-tile.kind-temp { flex-grow: 1.4; }
-    .resource-text, .kind-network .resource-text, .kind-temp .resource-text { min-width: 0; overflow: hidden; }
-    .resource-spark { display: none; }
-}
-
-/* Too narrow for one row: two even columns rather than unreadable slivers. */
-@container (max-width: 520px) {
-    .resource-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+    .resource-tiles { flex-wrap: nowrap; gap: 6px 16px; overflow-x: auto; scrollbar-width: thin; }
     .resource-break { display: none; }
+    .resource-spark { display: none; }
+    /* The scrolling row would clip a tip hanging below it, so it hangs from the strip, under its tile. */
+    .resource-tile { anchor-scope: --resource-tile; anchor-name: --resource-tile; }
+    .resource-tile .resource-tip,
+    .resource-tile.tip-end .resource-tip {
+        position: fixed;
+        position-anchor: --resource-tile;
+        inset-block-start: calc(anchor(bottom) + 6px);
+        inset-inline-start: anchor(start);
+        inset-inline-end: auto;
+        position-try-fallbacks: flip-inline;
+    }
 }
