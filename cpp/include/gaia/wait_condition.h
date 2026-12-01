@@ -8,6 +8,7 @@
 
 #include <functional>
 
+#include <gaia/export.h>
 #include <gaia/types.h>
 
 namespace gaia {
@@ -24,10 +25,10 @@ inline constexpr int kWaitProbeTimeoutSeconds = 30;
 /// wait_for_condition, built on `shell` (the agent's bash_execute as registered, so every
 /// approval rule, confinement and grant that covers a shell command covers the probes).
 /// `cancelled` is polled while waiting so Stop ends the wait within a moment.
-ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cancelled);
+GAIA_API ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cancelled);
 
 /// The probe's command as the folder checks must judge it: a relative path in it is read
 /// from `working_directory` when one is given, not from the shell's folder.
-std::string waitCommandAsRun(const json& args);
+GAIA_API std::string waitCommandAsRun(const json& args);
 
 }  // namespace gaia

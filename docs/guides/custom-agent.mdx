@@ -107,6 +107,7 @@ GAIA ships with ready-to-use tool mixins. To enable most of them, inherit the mi
 | `wait` | `gaia.agents.tools.wait_tools.WaitToolsMixin` | `self.register_wait_tools()` |
 | `app_help` | `gaia.agents.tools.app_help_tools.AppHelpToolsMixin` | `self.register_app_help_tools()` |
 | `user_input` | `gaia.agents.tools.user_input_tools.UserInputToolsMixin` | `self.register_user_input_tools()` |
+| `system` | `gaia.agents.tools.system_tools.SystemToolsMixin` | `self.register_system_tools()` |
 | `reasoning_effort` | `gaia.agents.tools.reasoning_tools.ReasoningEffortToolsMixin` | `self.register_reasoning_effort_tools()` (registers only on a model that grades reasoning, such as gpt-oss) |
 | `sd` | `gaia.sd.mixin.SDToolsMixin` | `self.init_sd()` |
 | `vlm` | `gaia.vlm.mixin.VLMToolsMixin` | `self.init_vlm()` |
@@ -136,6 +137,25 @@ gaia agent status                                    # my-python-agent should be
 gaia chat --agent my-python-agent -q "Greet Ada"     # one question, then exit
 gaia chat --agent my-python-agent                    # interactive; /quit to exit
 ```
+
+An interactive chat remembers earlier lines for as long as it runs. A `-q` run answers one question on its own.
+
+### What the base class gives you
+
+Your agent inherits these from `Agent`, with no extra code:
+
+| You want to | Use |
+|---|---|
+| Run on a hosted model | `MyAgent(provider="fireworks", model_id="...")`. An unusable provider raises `HostedProviderError` with the fix |
+| Keep a conversation | `agent.start_session_history(path)`; pass the same path later to resume it |
+| Change model mid-conversation | `agent.switch_model("<model>")`; a failed switch leaves the agent on its old model |
+| Stop a running turn | Set `agent.cancel_event` and set the event from another thread |
+| Add to a running turn | `agent.queue_followup("also include totals")` |
+| Ask before risky tools | List tool names in `CONFIRMATION_REQUIRED_TOOLS` |
+| Limit which tools run | `MyAgent(tool_scope=[...])` |
+| Release resources | `agent.close()`, or `with MyAgent() as agent:` |
+
+See [Running an Agent Inside Your App](/sdk/core/agent-system#running-an-agent-inside-your-app) for each one.
 
 An unknown id fails and lists the ids that are registered. An agent that is listed but fails to construct reports the error and points at `gaia agent health <id>`. The flagship's document and indexing flags (`--index`, `--watch`, `--allowed-paths`, …) are rejected with `--agent`, since your agent doesn't read them.
 

@@ -758,6 +758,7 @@ New agents are Python classes inheriting from `Agent` (see [`src/gaia/agents/bas
 | `audio_generation` | `gaia.agents.tools.audio_generation_tools.AudioGenerationToolsMixin` | Generate WAV music and sound effects via Lemonade |
 | `wait` | `gaia.agents.tools.wait_tools.WaitToolsMixin` | `sleep` up to 300 s, e.g. until a rate limit resets; ends early on Stop |
 | `app_help` | `gaia.agents.tools.app_help_tools.AppHelpToolsMixin` | `app_help`: answer questions about the GAIA app from its guides, and show a setting or an Open Settings button in the Agent UI |
+| `system` | `gaia.agents.tools.system_tools.SystemToolsMixin` | `get_system_info`, clipboard read/write, `notify_desktop`, `list_windows` |
 | `user_input` | `gaia.agents.tools.user_input_tools.UserInputToolsMixin` | `request_user_input`: ask the user a question mid-turn; silence is never taken as an answer |
 | `reasoning_effort` | `gaia.agents.tools.reasoning_tools.ReasoningEffortToolsMixin` | `set_reasoning_effort` low/medium/high per step, on models that grade reasoning (gpt-oss) |
 

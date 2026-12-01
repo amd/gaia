@@ -922,6 +922,10 @@ def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
         if query:
             return 0 if _ask(query) else 1
 
+        # Each line of an interactive chat builds on the ones before it.
+        start_history = getattr(agent, "start_session_history", None)
+        if callable(start_history):
+            start_history()
         print(f"{agent_id} — interactive. Enter a query, or '/quit' to exit.\n")
         while True:
             try:
@@ -936,6 +940,10 @@ def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
     except KeyboardInterrupt:
         print("\n\nInterrupted by user", file=sys.stderr)
         return 130
+    finally:
+        close = getattr(agent, "close", None)
+        if callable(close):
+            close()
 
 
 def _ensure_webui_built(log=None):

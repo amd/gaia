@@ -266,6 +266,10 @@ add_library(gaia_core
     src/security.cpp
     src/internet_refusal.cpp
     src/local_only.cpp
+    src/hosted_models.cpp
+    src/bash_tools.cpp
+    src/tool_search.cpp
+    src/wait_condition.cpp
     src/sse_parser.cpp
     src/process.cpp
     src/file_tools.cpp
@@ -415,9 +419,6 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
-        agents/gaiacpp/bash_tools.cpp
-        agents/gaiacpp/tool_search.cpp
-        agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
     )
@@ -476,6 +477,9 @@ if(GAIA_BUILD_EXAMPLES)
 
     add_executable(vlm_agent examples/vlm_agent.cpp)
     target_link_libraries(vlm_agent PRIVATE gaia::gaia_core)
+
+    add_executable(base_agent_demo examples/base_agent_demo.cpp)
+    target_link_libraries(base_agent_demo PRIVATE gaia::gaia_core)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -510,10 +514,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_media_tools.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
-        agents/gaiacpp/bash_tools.cpp
-        agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
-        agents/gaiacpp/wait_condition.cpp
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
@@ -540,6 +541,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_sets.cpp
         tests/test_database.cpp
         tests/test_api_server.cpp
+        tests/test_hosted_models.cpp
+        tests/test_agent_base_parity.cpp
     )
 
     target_link_libraries(tests_mock PRIVATE

@@ -64,7 +64,7 @@ def test_notify_desktop_windows_real_error_not_masked_as_plyer_missing(caplog):
         agent._register_tools()
         notify_desktop = agent._tools_registry["notify_desktop"]["function"]
 
-    caplog.set_level(logging.DEBUG, logger="gaiapy.chat_agent")
+    caplog.set_level(logging.DEBUG, logger="gaia.agents.tools.system_tools")
     with (
         patch("platform.system", return_value="Windows"),
         patch("subprocess.Popen", side_effect=RuntimeError("ps blocked")),
@@ -156,7 +156,7 @@ def test_list_windows_per_window_failure_logged_at_debug(caplog):
     fake_pywinauto = types.ModuleType("pywinauto")
     fake_pywinauto.Desktop = MagicMock(return_value=fake_desktop)
 
-    caplog.set_level(logging.DEBUG, logger="gaiapy.chat_agent")
+    caplog.set_level(logging.DEBUG, logger="gaia.agents.tools.system_tools")
     with (
         patch.dict(sys.modules, {"pywinauto": fake_pywinauto}),
         patch("platform.system", return_value="Windows"),

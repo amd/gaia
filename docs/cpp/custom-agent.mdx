@@ -57,7 +57,7 @@ protected:
 private:
     static gaia::AgentConfig makeConfig() {
         gaia::AgentConfig cfg;
-        cfg.modelId = "Qwen3-4B-GGUF";
+        cfg.modelId = "Gemma-4-E4B-it-GGUF";
         return cfg;
     }
 };
@@ -327,7 +327,7 @@ static gaia::AgentConfig makeConfig() {
 
     // LLM backend
     cfg.baseUrl = "http://localhost:13305/api/v1";   // default; override for remote server
-    cfg.modelId = "Qwen3-4B-GGUF";
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
 
     // Loop limits
     cfg.maxSteps              = 15;  // max agent loop iterations

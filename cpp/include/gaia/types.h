@@ -444,9 +444,20 @@ GAIA_API NativeToolCalls nativeToolCallsFromString(const std::string& s);
 /// 32K window's 8192, and never more than half a window under 16K.
 GAIA_API int localMaxOutputTokens(int contextSize);
 
+/// The chat model an agent runs when none is configured: the one `gaia init`
+/// downloads on most PCs, and the flagship's own fallback.
+inline constexpr const char* kDefaultChatModel = "Gemma-4-E4B-it-GGUF";
+
 struct AgentConfig {
     std::string baseUrl = defaultBaseUrl();
-    std::string modelId = "Qwen3-4B-GGUF";
+    std::string modelId = kDefaultChatModel;
+    /// Who serves the model: "" (as configured), "lemonade", "fireworks" or
+    /// "amd". Applied at Agent construction; see applyProvider() in
+    /// gaia/hosted_models.h. An unusable provider throws, never falls back.
+    std::string provider;
+    /// Answer a tool call with invalid arguments with the tool's full docs as
+    /// well as the error, once per tool per turn, so the model can retry.
+    bool toolDocsOnInvalidCall = false;
     int maxSteps = 50;
     int maxPlanIterations = 3;
     int maxConsecutiveRepeats = 4;

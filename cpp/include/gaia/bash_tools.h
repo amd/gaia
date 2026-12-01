@@ -27,7 +27,7 @@ namespace gaia {
 ///
 /// Usage:
 ///   BashTools::registerAll(agent.toolRegistry());
-class BashTools {
+class GAIA_API BashTools {
 public:
     /// Register all bash tools with the given registry.
     static void registerAll(ToolRegistry& registry);

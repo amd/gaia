@@ -678,3 +678,200 @@ def test_a_file_that_is_not_a_history_is_refused(tmp_path):
 
     with pytest.raises(RuntimeError, match="Could not open a session history at"):
         agent.start_session_history(path)
+
+
+# ---------------------------------------------------------------------------
+# Mid-turn follow-ups, the interrupted marker, thin schemas
+# ---------------------------------------------------------------------------
+
+
+def _tool_call(name, args):
+    import json
+
+    return json.dumps(
+        {
+            "__tool_calls__": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }
+            ],
+            "finish_reason": "tool_calls",
+        }
+    )
+
+
+def test_a_follow_up_sent_during_a_turn_reaches_the_model():
+    agent = _agent([_tool_call(_TOOL, {"term": "x", "limit": 1}), "Done."])
+    accepted = []
+    real = agent._execute_tool
+
+    def run_and_queue(name, args):
+        accepted.append(agent.queue_followup("also include totals"))
+        return real(name, args)
+
+    agent._execute_tool = run_and_queue
+
+    result = agent.process_query("look x up")
+
+    assert accepted == [True]
+    assert "also include totals" in str(agent.sent.call_args_list[1])
+    assert "unread_followups" not in result
+
+
+def test_a_follow_up_with_no_turn_running_is_refused():
+    agent = _agent()
+    assert agent.queue_followup("hello") is False
+    assert agent._followup_queue is None
+
+
+def test_a_follow_up_nobody_read_comes_back_in_the_result():
+    agent = _agent()
+
+    def impl(*_args, **_kwargs):
+        agent.queue_followup("too late")
+        return {"status": "success", "result": "Done.", "model_messages": []}
+
+    agent._process_query_impl = impl
+
+    result = agent.process_query("question")
+
+    assert result["unread_followups"] == ["too late"]
+    assert agent._followup_queue is None
+
+
+def test_a_hosts_own_follow_up_queue_is_left_in_place():
+    import queue
+
+    agent = _agent(["Done."])
+    mine = queue.Queue()
+    agent._followup_queue = mine
+
+    result = agent.process_query("question")
+
+    assert agent._followup_queue is mine
+    assert "unread_followups" not in result
+
+
+def test_a_running_turn_is_saved_as_interrupted_until_it_ends():
+    from gaia.agents.base.history import INTERRUPTED_NOTE
+
+    agent = _agent(["Paris."])
+    history = agent.start_session_history()
+    seen = {}
+    real_begin = history.begin
+
+    def begin(messages):
+        seen["stand_in"] = messages
+        return real_begin(messages)
+
+    history.begin = begin
+
+    agent.process_query("Capital of France?")
+
+    assert seen["stand_in"] == [
+        {"role": "user", "content": "Capital of France?"},
+        {"role": "assistant", "content": INTERRUPTED_NOTE},
+    ]
+    (turn,) = history.turns(agent)
+    assert turn[-1]["content"] == "Paris."
+
+
+def test_the_note_joins_a_reply_already_there():
+    from gaia.agents.base.history import INTERRUPTED_NOTE, with_interrupted_note
+
+    noted = with_interrupted_note(
+        [{"role": "user", "content": "q"}, {"role": "assistant", "content": "Half an "}]
+    )
+    assert noted[-1]["content"] == f"Half an\n\n{INTERRUPTED_NOTE}"
+    assert len(noted) == 2
+
+
+def test_thin_tool_schemas_is_a_constructor_switch():
+    agent = _agent(thin_tool_schemas=True)
+
+    assert agent._thin_tool_schemas() is True
+    result = agent._execute_tool(_TOOL, {"term": "x"})
+    assert result["tool_docs"].startswith(f"[Tool docs: {_TOOL}]")
+    assert _agent()._thin_tool_schemas() is False
+
+
+# ---------------------------------------------------------------------------
+# System tools as a mixin
+# ---------------------------------------------------------------------------
+
+
+def test_any_agent_can_compose_the_system_tools():
+    from gaia.agents.registry import KNOWN_TOOLS
+    from gaia.agents.tools.system_tools import SystemToolsMixin
+
+    class _SystemAgent(Agent, SystemToolsMixin):
+        def _get_system_prompt(self) -> str:
+            return "test"
+
+        def _register_tools(self) -> None:
+            self.register_system_tools()
+
+    with patch("gaia.agents.base.agent.AgentSDK"):
+        agent = _SystemAgent(silent_mode=True, skip_lemonade=True)
+
+    assert {
+        "get_system_info",
+        "read_clipboard",
+        "write_clipboard",
+        "notify_desktop",
+        "list_windows",
+    } <= set(agent._tools_registry)
+    info = agent._tools_registry["get_system_info"]["function"]()
+    assert info["status"] == "success" and info["os"]
+    assert KNOWN_TOOLS["system"] == (
+        "gaia.agents.tools.system_tools",
+        "SystemToolsMixin",
+    )
+
+
+# ---------------------------------------------------------------------------
+# gaia chat --agent
+# ---------------------------------------------------------------------------
+
+
+class _CliAgent:
+    def __init__(self):
+        self.calls = []
+        self.console = MagicMock()
+
+    def start_session_history(self):
+        self.calls.append("history")
+
+    def process_query(self, text, trace=False):
+        self.calls.append(text)
+        return {"status": "success"}
+
+    def close(self):
+        self.calls.append("close")
+
+
+def _run_cli(monkeypatch, typed, **kwargs):
+    from gaia import cli
+
+    agent = _CliAgent()
+    registry = SimpleNamespace(create_agent=lambda agent_id, **kw: agent)
+    lines = iter(typed)
+    monkeypatch.setattr("builtins.input", lambda *_: next(lines))
+    code = cli._run_registered_agent("mine", kwargs, registry)
+    return code, agent.calls
+
+
+def test_an_interactive_cli_chat_remembers_and_closes(monkeypatch):
+    code, calls = _run_cli(monkeypatch, ["hi", "and again", "/quit"])
+
+    assert code == 0
+    assert calls == ["history", "hi", "and again", "close"]
+
+
+def test_a_one_shot_cli_run_closes_without_a_history(monkeypatch):
+    code, calls = _run_cli(monkeypatch, [], query="just this")
+
+    assert code == 0
+    assert calls == ["just this", "close"]

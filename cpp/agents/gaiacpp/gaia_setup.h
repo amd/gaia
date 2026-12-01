@@ -17,7 +17,7 @@
 namespace gaia {
 
 /// The model every GAIA agent falls back to when nothing chose one.
-inline constexpr const char* kGaiaFallbackModel = "Gemma-4-E4B-it-GGUF";
+inline constexpr const char* kGaiaFallbackModel = kDefaultChatModel;
 
 /// What chose the model server, for an error that says where to fix it.
 enum class ServerSource {

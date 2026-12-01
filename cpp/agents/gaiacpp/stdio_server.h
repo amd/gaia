@@ -26,6 +26,7 @@
 #include <thread>
 #include <vector>
 
+#include <gaia/hosted_models.h>
 #include <gaia/security.h>
 #include <gaia/types.h>
 
@@ -64,9 +65,6 @@ enum class Shown { Prose, Line, Name, Command };
 /// approval cards show them, so the card reads as the call. Bytes that aren't
 /// UTF-8 pass through unchanged. Both transports' approval prompts go through it.
 std::string visible(const std::string& raw, Shown how = Shown::Prose);
-
-/// "fireworks" or "amd" for a cloud model Lemonade routes to, "" for a local one.
-std::string cloudProviderOf(const std::string& modelId);
 
 /// Point `cfg` at `modelId` the way this transport runs it: cloud models call
 /// tools natively, and the answer streams only when tool calls are native.

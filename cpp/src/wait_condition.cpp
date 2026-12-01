@@ -1,14 +1,14 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-#include "wait_condition.h"
+#include "gaia/wait_condition.h"
 
 #include <algorithm>
 #include <chrono>
 #include <string>
 #include <thread>
 
-#include "bash_tools.h"
+#include "gaia/bash_tools.h"
 
 namespace gaia {
 

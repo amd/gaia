@@ -135,10 +135,10 @@ Let's build an agent step by step, starting simple and adding features progressi
 
 ### Step 1: The Minimal Agent
 
-Every agent needs three things:
-1. **A system prompt** - Tells the LLM who it is
-2. **A console** - Handles output display
-3. **Tools** - What the agent can do
+An agent is built from three things. Only the last is required:
+1. **A system prompt** (`_get_system_prompt()`) - Tells the LLM who it is. Defaults to empty.
+2. **A console** (`_create_console()`) - Handles output display. Defaults to the terminal console.
+3. **Tools** (`_register_tools()`) - What the agent can do. You must define it, even if it registers nothing.
 
 ```python
 from gaia.agents.base.agent import Agent
@@ -374,8 +374,9 @@ agent = MyAgent(
     silent_mode=False,             # Suppress console output
 
     # === Debugging ===
-    debug_prompts=False,           # Print raw prompts to console
-    show_prompts=False,            # Show prompts in output
+    debug_prompts=False,           # Include prompts in the conversation history
+    show_prompts=False,            # Print the prompts sent to the LLM
+    thin_tool_schemas=False,       # Send short tool schemas; full docs after a bad call
 )
 ```
 
@@ -911,9 +912,10 @@ your tools as JSON schemas in the request's `tools=` field and answer with
 structured tool calls. Other models read the tool list in the system prompt and
 reply with a JSON tool call, which the agent parses. You write the same `@tool`
 functions either way. When a model calls a tool with missing or wrong arguments,
-the tool result says what was wrong so the model can retry. An agent that sends
-thin schemas (names only, to keep a local prompt short) also gets the tool's
-full docs back once per turn.
+the tool result says what was wrong so the model can retry. Pass
+`thin_tool_schemas=True` to send short schemas (name, one-line summary and
+parameter names) and keep a local model's prompt small; the first invalid call
+to a tool each turn then gets that tool's full docs back.
 
 ### Where output goes
 
@@ -968,12 +970,26 @@ agent.cancel_event = stop
 stop.cancel("Stopped at your request.")
 ```
 
+### Follow-ups while a turn runs
+
+`queue_followup(text)` hands the running turn something the user typed after it
+started. Call it from another thread; the turn reads it at its next step. It
+returns `False` when no turn is running, so your app can say so and not lose the
+message. One that arrives after the last step comes back in the result's
+`unread_followups`.
+
+```python
+threading.Thread(target=agent.process_query, args=("Summarize sales",)).start()
+agent.queue_followup("Also include totals")
+```
+
 ### Per-conversation history
 
 A plain agent answers each `process_query` on its own. Call
 `start_session_history()` to give it a conversation: each turn then sends the
 earlier turns that fit the model's window, tool calls included, and records the
-finished turn. A turn that raises is not recorded.
+finished turn. A turn that raises is not recorded. If the process dies
+mid-turn, the resumed conversation shows that question marked as interrupted.
 
 ```python
 agent = MyAgent()
@@ -1584,8 +1600,8 @@ so the caller sees it, per GAIA's no-silent-fallbacks rule (see
 <Card title="Agents = LLM + Tools + Memory" icon="brain">
 Agents can plan, act, observe, and reason—not just generate text.
 </Card>
-<Card title="Three Required Methods" icon="code">
-Every agent needs: `_get_system_prompt()`, `_create_console()`, `_register_tools()`
+<Card title="One Required Method" icon="code">
+Every agent defines `_register_tools()`. `_get_system_prompt()` and `_create_console()` have defaults you usually override.
 </Card>
 <Card title="Docstrings Teach the LLM" icon="book">
 The LLM only sees your docstring—make it clear when to use each tool.

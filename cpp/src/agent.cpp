@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/agent.h"
+#include "gaia/hosted_models.h"
 #include "gaia/http_client.h"
+#include "gaia/local_only.h"
 #include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "gaia/session.h"
 #include "gaia/tool_draft.h"
+#include "gaia/tool_search.h"
 
 #include <algorithm>
 #include <cctype>
@@ -254,6 +258,13 @@ Agent::Agent(const AgentConfig& config)
         }
     }
 
+    if (!config_.provider.empty()) {
+        // After the environment: the provider the caller named decides the endpoint.
+        applyProvider(config_);
+        lemonade_.setBaseUrl(config_.baseUrl);
+        lemonade_.setModel(config_.modelId);
+        lemonade_.setContextSize(config_.contextSize);
+    }
     config_.apiKey = resolveApiKey(config_);
     lemonade_.setApiKey(config_.apiKey);
     lemonade_.setAbortCheck([this] { return cancelRequested(); });
@@ -319,6 +330,125 @@ void Agent::setModel(const std::string& modelId) {
         systemPromptDirty_ = true;
     }
     lemonade_.setModel(modelId);
+}
+
+std::string Agent::modelServiceLabel() const {
+    const AgentConfig cfg = config();
+    return gaia::modelServiceLabel(cfg.modelId, cfg.baseUrl);
+}
+
+std::string Agent::switchModel(const std::string& target) {
+    if (inFlight_.load()) {
+        throw std::runtime_error("Cannot switch model while processQuery() is running");
+    }
+    if (target.empty()) {
+        throw std::runtime_error("switchModel needs a model id: one the model server lists.");
+    }
+    const AgentConfig before = config();
+    std::vector<std::string> models;
+    try {
+        models = switchableChatModels(lemonade_.listModels(true));
+    } catch (const std::exception& e) {
+        throw std::runtime_error("Could not switch to " + target + ". The model server at " + before.baseUrl +
+                                 " did not list its models (" + e.what() + "). The model was not changed.");
+    }
+    std::string resolved;
+    for (const auto& name : models) {
+        // The server's own spelling: it lists a registered user.X as X, or the other way round.
+        if (name == target) resolved = name;
+        else if (resolved.empty() && ("user." + name == target || name == "user." + target)) resolved = name;
+    }
+    if (resolved.empty()) {
+        std::string names;
+        for (const auto& name : models) names += (names.empty() ? "" : ", ") + name;
+        throw std::runtime_error("Unknown model '" + target + "'. Models this server can run now: " +
+                                 (names.empty() ? std::string("(none downloaded)") : names) + ".");
+    }
+    if (!cloudProviderOf(resolved).empty() && localOnly()) {
+        throw std::runtime_error("Local only is on, so the agent will not switch to the cloud model " + resolved +
+                                 ". Turn Local only off, or pick a model that runs on this PC.");
+    }
+    AgentConfig cfg = before;
+    cfg.modelId = resolved;
+    // A hosted model has its provider's window, not a local one.
+    if (!cloudProviderOf(resolved).empty()) cfg.contextSize = std::max(cfg.contextSize, kHostedContextSize);
+    try {
+        setConfig(cfg);
+        rebuildSystemPrompt();
+    } catch (const std::exception& e) {
+        setConfig(before);
+        throw std::runtime_error("Model switch failed while finishing the change (" + std::string(e.what()) +
+                                 "): still on " + before.modelId + ".");
+    }
+    return resolved;
+}
+
+void Agent::startSessionHistory(std::shared_ptr<SessionStore> store, const std::string& sessionId,
+                                HistoryCutCallback onCut) {
+    if (!store) throw std::invalid_argument("startSessionHistory needs a SessionStore");
+    if (inFlight_.load()) {
+        throw std::runtime_error("Cannot start a session history while processQuery() is running");
+    }
+    // exists() validates the id, so a bad one fails before anything changes.
+    if (store->exists(sessionId)) setHistory(store->load(sessionId));
+    else clearHistory();
+    sessionStore_ = std::move(store);
+    sessionId_ = sessionId;
+    if (onCut) historyCutCallback_ = std::move(onCut);
+}
+
+void Agent::stopSessionHistory() {
+    sessionStore_.reset();
+    sessionId_.clear();
+}
+
+void Agent::setUserInputCallback(UserInputCallback ask) {
+    if (!ask) throw std::invalid_argument("setUserInputCallback needs a callback");
+    ToolParameter message;
+    message.name = "message";
+    message.type = ToolParamType::STRING;
+    message.required = true;
+    message.description = "The question to present to the user.";
+    ToolParameter choices;
+    choices.name = "choices";
+    choices.type = ToolParamType::ARRAY;
+    choices.required = false;
+    choices.description = "Optional list of choices to offer.";
+    tools_.registerTool(
+        "request_user_input",
+        "Ask the user a question and wait for their response. Returns their answer, or text starting with "
+        "\"__NO_RESPONSE__\" when they did not answer. Silence is not an answer: then change nothing on an "
+        "assumption, and say in your reply that you are waiting on them.",
+        [ask = std::move(ask)](const json& args) -> json {
+            std::vector<std::string> offered;
+            if (args.contains("choices") && args["choices"].is_array()) {
+                for (const auto& c : args["choices"]) {
+                    if (c.is_string()) offered.push_back(c.get<std::string>());
+                }
+            }
+            const std::optional<std::string> reply = ask(args.value("message", ""), offered);
+            if (reply && !reply->empty()) return json(*reply);
+            return json("__NO_RESPONSE__ The user did not answer, so you have no answer from them. Do not create, "
+                        "change, move or delete anything on an assumption. If the work needs their choice, stop "
+                        "and end your reply with the question.");
+        },
+        {message, choices});
+    std::lock_guard<std::mutex> lock(configMutex_);
+    systemPromptDirty_ = true;
+}
+
+void Agent::setToolScope(const std::vector<std::string>& allowed) {
+    const std::set<std::string> scope(allowed.begin(), allowed.end());
+    for (const auto& name : scope) {
+        if (!tools_.hasTool(name)) {
+            throw std::invalid_argument("setToolScope names '" + name + "', which is not a registered tool.");
+        }
+    }
+    std::vector<std::string> names;
+    for (const auto& entry : tools_.allTools()) names.push_back(entry.first);
+    for (const auto& name : names) tools_.setEnabled(name, scope.count(name) > 0);
+    std::lock_guard<std::mutex> lock(configMutex_);
+    systemPromptDirty_ = true;
 }
 
 void Agent::setMaxSteps(int maxSteps) {
@@ -1517,6 +1647,13 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     } catch (const std::exception& e) {
         result = json{{"status", "error"}, {"error", std::string("Tool '") + toolName + "' failed: " + e.what()}};
     }
+    if (config().toolDocsOnInvalidCall && result.is_object() && result.value("status", "") == "error") {
+        const std::string error = result.value("error", "");
+        const bool invalid = error.rfind("Invalid arguments for ", 0) == 0 ||
+                             error.rfind("Argument validation failed: ", 0) == 0;
+        const ToolInfo* info = invalid ? tools_.findTool(tools_.resolveName(toolName)) : nullptr;
+        if (info && toolDocsSent_.insert(info->name).second) result["tool_docs"] = formatToolDocs(*info);
+    }
     const double wall =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     const std::string resolved = tools_.resolveName(toolName);
@@ -2120,6 +2257,7 @@ void Agent::setHistory(std::vector<Message> history) {
         throw std::runtime_error("Cannot set history while processQuery() is running");
     }
     repairToolCallPairing(history);
+    std::lock_guard<std::mutex> lock(configMutex_);
     conversationHistory_ = std::move(history);
 }
 
@@ -2205,10 +2343,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // A cancel ends a shell command a tool is running, not only the next step.
     CommandCancelScope stopCommands([this] { return cancelRequested(); });
     turnToolCalls_.clear();
+    toolDocsSent_.clear();
     turnStep_ = 0;
 
     // Reset cancel flag at the start of each query.
     cancelled_.store(false);  // cancelCheck_ is the caller's and stays
+    {
+        std::lock_guard<std::mutex> lock(followupMutex_);
+        cancelMessage_.clear();
+    }
 
     {
         std::string asked;
@@ -2302,7 +2445,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::vector<Message> messages;
 
     // Prepopulate with history
-    for (const auto& msg : conversationHistory_) {
+    for (const auto& msg : history()) {
         messages.push_back(msg);
     }
 
@@ -2393,7 +2536,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool modelNotListed = false;
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
-        return atReplyLimit || modelNotListed ? llmError : "Unable to complete task due to LLM error: " + llmError;
+        if (atReplyLimit || modelNotListed) return llmError;
+        const std::string service = modelServiceLabel();
+        return "Unable to complete task due to LLM error: " + (service.empty() ? "" : service + ": ") + llmError;
     };
     constexpr size_t kMaxToolCallsPerReply = 24;
     int malformedStreak = 0;
@@ -2475,7 +2620,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // ---- Cancel check ----
         if (cancelRequested()) {
             console_->printWarning("Cancelled by user");
-            finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+            {
+                std::lock_guard<std::mutex> lock(followupMutex_);
+                finalAnswer = cancelMessage_;
+            }
+            if (finalAnswer.empty()) finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
             break;
         }
 
@@ -3170,9 +3319,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         int window = cfg.contextSize;
         // A hosted model has its provider's window, not a local one.
-        if (cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0) {
-            window = std::max(window, 131072);
-        }
+        if (!cloudProviderOf(cfg.modelId).empty()) window = std::max(window, kHostedContextSize);
         if (window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {
             // Another program may have loaded the model with a larger window than the configured one.
             const LemonadeHealth h = lemonade_.healthCheck();
@@ -3184,6 +3331,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 droppedTurns += dropOldestTurns(messages, keep);
             }
         }
+        if (droppedTurns > 0 && historyCutCallback_) historyCutCallback_(droppedTurns);
         if (droppedTurns > 0 && !toldHistoryDropped_) {
             toldHistoryDropped_ = true;
             console_->printWarning(
@@ -3194,7 +3342,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     repairToolCallPairing(messages);
     const bool stopped = cancelRequested();
     if (stopped) appendStopNote(messages);
-    conversationHistory_ = messages;
+    {
+        std::lock_guard<std::mutex> lock(configMutex_);
+        conversationHistory_ = messages;
+    }
+    if (sessionStore_) {
+        try {
+            sessionStore_->save(sessionId_, messages);
+        } catch (const std::exception& e) {
+            throw std::runtime_error("The turn finished but could not be saved to session '" + sessionId_ +
+                                     "': " + e.what());
+        }
+    }
 
     json result = {
         {"result", finalAnswer},

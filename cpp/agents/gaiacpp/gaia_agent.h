@@ -109,6 +109,8 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
+    /// The host names the server in a failed turn itself (ServerSource).
+    std::string modelServiceLabel() const override { return ""; }
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;

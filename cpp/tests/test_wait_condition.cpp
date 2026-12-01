@@ -11,7 +11,7 @@
 #include <thread>
 
 #include "../agents/gaiacpp/gaia_agent.h"
-#include "../agents/gaiacpp/wait_condition.h"
+#include <gaia/wait_condition.h>
 #include "support/mock_llm_server.h"
 
 using namespace gaia;

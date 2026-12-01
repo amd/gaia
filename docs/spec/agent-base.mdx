@@ -37,7 +37,7 @@ The `Agent` class is the foundational base class for all GAIA agents. It provide
 - Foundation for building any AI agent
 - Handles complex reasoning patterns (planning, execution, error recovery)
 - Provides tool registration and execution framework
-- Supports multiple LLM backends (local, Claude, ChatGPT)
+- Supports local models, hosted models through Lemonade, and Claude
 - Built-in debugging and tracing capabilities
 
 ---
@@ -107,13 +107,14 @@ def __init__(
     output_handler = None,
     max_plan_iterations: int = 3,
     max_consecutive_repeats: int = 4,
-    min_context_size: int = 32768,
+    min_context_size: Optional[int] = None,
     skip_lemonade: bool = False,
     device: Optional[str] = None,
     resend_reasoning_across_requests: bool = False,
     max_output_tokens: Optional[int] = None,
     tool_scope: Optional[Sequence[str]] = None,
     provider: Optional[str] = None,
+    thin_tool_schemas: bool = False,
 ) -> None:
     """
     Initialize the Agent.
@@ -141,7 +142,7 @@ def __init__(
             a repeat after that ends the turn. When the repeats that ran worked, the agent makes one
             more model call with no tool calls allowed and answers from those results; repeats that
             errored or were refused report the failure instead.
-        min_context_size: Minimum context size required for this agent (default: 32768)
+        min_context_size: Context floor the Lemonade manager enforces (default: None, the device profile's)
         skip_lemonade: Skip Lemonade server initialization (default: False). Use when connecting to a different OpenAI-compatible backend.
         device: Runtime device selector ('cpu', 'gpu', 'npu') validated against detected
             hardware at startup; an unavailable device fails loudly (default: None = no check)
@@ -158,6 +159,8 @@ def __init__(
             ("fireworks", "amd") that runs model_id through Lemonade's cloud routing;
             the id gets the "<provider>." prefix when it lacks one. With "claude", a
             Claude id passed as model_id is used as claude_model
+        thin_tool_schemas: Send short tool schemas in tools=; the first invalid call to a
+            tool each turn gets its full docs back (default: False)
 
     Raises:
         ValueError: Unknown provider, provider contradicting use_claude=True, or a
@@ -269,7 +272,7 @@ def _execute_tool(self, tool_name: str, tool_args: dict) -> Any:
         Tool execution result
 
     Raises:
-        ValueError: If tool_name not registered
+        Nothing for an unknown tool or bad arguments: those come back as an error result the model can retry from
     """
     pass
 
@@ -805,7 +808,7 @@ dependencies = [
 
 ### Token Usage
 
-- Default context window: 4096 tokens
+- Default context window: 65536 tokens, or the largest that fits the model and this PC's memory
 - Tool descriptions consume ~100-500 tokens
 - Monitor token usage with `show_stats=True`
 - Use smaller models for simple tasks (Qwen3-0.6B)
