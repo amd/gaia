@@ -2170,6 +2170,8 @@ export const enMessages = {
     'setup.checks.serverChoose': 'Choose below',
     'setup.checks.backends': 'Models for this PC',
     'setup.checks.backendsValue': '{models} available, {downloaded} already here',
+    'setup.checks.needsServer': 'Checked once the model server answers',
+    'setup.checks.notReported': "The model server didn't report them",
     'setup.plan.step': 'Your setup',
     'setup.plan.title': 'Your setup',
     'setup.plan.lede': 'An AI model is the part of GAIA that answers you. Run one on this PC, or use one in the cloud.',

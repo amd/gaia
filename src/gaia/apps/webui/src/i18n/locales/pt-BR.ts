@@ -2124,6 +2124,8 @@ const messages: Messages = {
     'setup.checks.serverChoose': 'Escolha abaixo',
     'setup.checks.backends': 'Modelos para este PC',
     'setup.checks.backendsValue': '{models} disponíveis, {downloaded} já aqui',
+    'setup.checks.needsServer': 'Verificado quando o servidor de modelos responder',
+    'setup.checks.notReported': 'O servidor de modelos não os informou',
     'setup.plan.step': 'Sua configuração',
     'setup.plan.title': 'Sua configuração',
     'setup.plan.lede': 'Um modelo de IA é a parte do GAIA que responde a você. Rode um neste PC ou use um na nuvem.',
