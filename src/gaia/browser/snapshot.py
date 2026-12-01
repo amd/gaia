@@ -40,6 +40,9 @@ MAX_ELEMENTS = 120
 #: Max characters of accessible name kept per element.
 MAX_NAME_CHARS = 120
 
+#: Max characters of link ``href`` kept per anchor element.
+MAX_HREF_CHARS = 180
+
 #: Max characters of readable page text returned with a snapshot. Separate from
 #: the name cap on purpose — see the two helpers in the injected script.
 MAX_TEXT_CHARS = 4000
@@ -60,6 +63,7 @@ _SNAPSHOT_JS = """
 (args) => {
   const { attr, gen, maxElements, maxNameChars, maxTextChars,
           maxTables, maxTableRows, maxTableCols } = args;
+  const maxHrefChars = args.maxHrefChars || 180;
   const SELECTOR = [
     'a[href]', 'button', 'input', 'select', 'textarea',
     '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]',
@@ -191,6 +195,26 @@ _SNAPSHOT_JS = """
     if (el.checked) rec.checked = true;
     const tag = el.tagName.toLowerCase();
     const role = rec.role;
+    if (tag === 'a') {
+      const rawHref = (el.getAttribute('href') || '').trim();
+      const rawLower = rawHref.toLowerCase();
+      if (
+        rawHref &&
+        !rawLower.startsWith('javascript:') &&
+        !rawLower.startsWith('mailto:') &&
+        !rawHref.startsWith('#')
+      ) {
+        const resolved = squash(el.href || rawHref);
+        const resolvedLower = resolved.toLowerCase();
+        if (
+          resolved &&
+          !resolvedLower.startsWith('javascript:') &&
+          !resolvedLower.startsWith('mailto:')
+        ) {
+          rec.href = resolved.slice(0, maxHrefChars);
+        }
+      }
+    }
     if (tag === 'input' || tag === 'textarea') {
       const v = clean(el.value);
       // Never echo a password back into the model's context. For a checkbox
@@ -320,6 +344,7 @@ def snapshot_args(generation: int = 0) -> Dict[str, Any]:
         "gen": generation,
         "maxElements": MAX_ELEMENTS,
         "maxNameChars": MAX_NAME_CHARS,
+        "maxHrefChars": MAX_HREF_CHARS,
         "maxTextChars": MAX_TEXT_CHARS,
         "maxTables": MAX_TABLES,
         "maxTableRows": MAX_TABLE_ROWS,
@@ -397,6 +422,8 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
             name = el.get("name")
             if name:
                 bits.append(f'"{name}"')
+            if el.get("href"):
+                bits.append(f"-> {str(el['href'])[:MAX_HREF_CHARS]}")
             if el.get("value"):
                 bits.append(f"(value: {el['value']})")
             if el.get("options"):
