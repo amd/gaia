@@ -973,8 +973,12 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
         from gaia.config import GaiaConfig, GaiaConfigError
 
         try:
+            from . import harness as features
+
+            # The model server may only now be up: the text-only build can register.
+            features.settle(free_models=False, db=db)
             last = (GaiaConfig.load().last_model or "").strip()
-        except GaiaConfigError as e:
+        except (GaiaConfigError, ValueError) as e:
             _restore_result = {
                 "status": "failed",
                 "message": f"Your last model was not restored: {e}. Pick a model.",
@@ -1755,12 +1759,19 @@ def select_model(
     if not model_id:
         raise HTTPException(status_code=422, detail="No model given.")
     cloud = require_runnable(model_id)
+    from gaia import harness_modes
+
+    from . import harness as features
+
+    before = harness_modes.current()
     try:
         _save_pick(model_id, _active_view(db)["model"])
     except ProviderError as e:
         _raise(e)
     db.set_setting("custom_model", model_id)
     db.set_setting(PICKED_MODEL_SETTING, model_id)
+    # While image reading is off the pick runs as its text-only build.
+    model_id = features.after_model_pick(db, before) or model_id
     if not cloud:
         from gaia.ui import warmup
 

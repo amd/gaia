@@ -328,6 +328,19 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         expect(mockedApi.startSetup).toHaveBeenLastCalledWith(false, false, { serverOnly: true });
     });
 
+    // Product bug #9584: the log read a dead server as a PC with no GPU.
+    it('logs the GPU and NPU as not read, not missing, when no model server answered', async () => {
+        mockedApi.getOnboardingPreflight.mockResolvedValue({ ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false });
+        mockedApi.getSetupPlan.mockResolvedValue(COLD_SERVER);
+        mockedApi.startSetup.mockResolvedValue({ state: 'failed', server_only: true, error: 'Lemonade did not start within 20 seconds.', steps: [] });
+        renderSetup();
+        await screen.findByRole('alert');
+        fireEvent.click(screen.getByRole('button', { name: 'Checks log' }));
+        const text = document.querySelector('.setup-log-pre')?.textContent ?? '';
+        expect(text).toMatch(/^This PC: GPU and NPU not read \(no model server answered\)/);
+        expect(text).not.toMatch(/no GPU reported/);
+    });
+
     describe("when GAIA's own engine won't start (a broken build)", () => {
         const ENGINE_FAILED: SetupRunStatus = {
             state: 'failed', server_only: true, steps: [], components: { server: 'failed' },
@@ -1566,7 +1579,18 @@ describe('SetupScreen: testing', () => {
         mockedApi.startSetup.mockResolvedValue(failedRun('memory'));
         await startLocal();
         fireEvent.click(await screen.findByRole('button', { name: 'Choose another model' }));
-        expect(await screen.findByRole('heading', { name: 'Choose your agent and models' })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        await toModels();
+    });
+
+    // The Customize list holds only local models, so a failed local test left no way to the cloud.
+    it('offers the cloud model after a failed local chat test', async () => {
+        mockedApi.startSetup.mockResolvedValue(failedRun('stuck'));
+        await startLocal();
+        fireEvent.click(await screen.findByRole('button', { name: 'Choose another model' }));
+        expect(await screen.findByRole('heading', { name: 'Your setup' })).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: 'Use a cloud model' })).toBeEnabled();
+        await toKey();
     });
 
     it('deletes a broken model and downloads it again', async () => {

@@ -19,6 +19,7 @@ import { readsAloudWhenDone } from '../utils/autoReadAloud';
 import { useReadAloudSettings } from '../hooks/useReadAloudSettings';
 import { RecordingProgress } from './RecordingProgress';
 import { ensureModel, modelKnownReady } from '../stores/modelNeededStore';
+import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
 import { policyAlertNotification, showPermissionRequest, toolResultUpdates } from '../utils/toolEvents';
 import * as api from '../services/api';
@@ -53,7 +54,7 @@ import type { QueuedMessage } from '../utils/messageQueue';
 import { SessionPanel, SessionPanelToggle } from './session-panel/SessionPanel';
 import { PrivateChatButton } from './PrivateChatButton';
 import { SessionDocsBar } from './SessionDocsBar';
-import { ResourceMonitor } from './ResourceMonitor';
+import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
 import { OfflineNotice } from './session-panel/OfflineNotice';
 import { ExportErrorBar } from './ExportErrorBar';
 import { useSessionPanelStore } from '../stores/sessionPanelStore';
@@ -441,6 +442,24 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // The close button unmounts with the strip; keep keyboard focus nearby.
         resourcesToggleRef.current?.focus();
     }, [setShowResources]);
+    // The first answer from a local model opens the strip once, with what that answer used.
+    const openResourcesForLocalAnswer = useResourceMonitorStore((s) => s.openForLocalAnswer);
+    const lastAnswer = useMemo(() => lastAnswerPlace(messages), [messages]);
+    const seenAnswer = useRef<{ session: string; id: number | null } | null>(null);
+    useEffect(() => {
+        const id = lastAnswer?.id ?? null;
+        // The answers a chat opens with are history, not a new answer.
+        if (!historyLoaded) return;
+        if (seenAnswer.current?.session !== sessionId) {
+            seenAnswer.current = { session: sessionId, id };
+            return;
+        }
+        if (id === seenAnswer.current.id) return;
+        seenAnswer.current.id = id;
+        if (lastAnswer?.local) {
+            openResourcesForLocalAnswer(['speed', 'first', 'reading', ...lastAnswer.devices]);
+        }
+    }, [lastAnswer, sessionId, historyLoaded, openResourcesForLocalAnswer]);
     useEffect(() => {
         if (!resourcesClosedNote) return undefined;
         if (showResources) { setResourcesClosedNote(false); return undefined; }
@@ -1643,7 +1662,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         const documents = dropped.filter((file) => !isAttachment(file));
         if (documents.length === 0) return;
 
-        if (!(await ensureModel('embedding'))) return;
+        if (!(await ensureSearchModel())) return;
         setActionError(null);
         const failures = await addDroppedFiles(sessionId, documents);
         if (failures.length > 0) {
@@ -1744,7 +1763,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 </div>
             </header>
 
-            {showResources && <ResourceMonitor onClose={closeResources} />}
+            {showResources && <ResourceMonitor onClose={closeResources} sessionId={sessionId} busy={isStreaming} />}
             {!showResources && resourcesClosedNote && (
                 <div className="resource-strip resource-hidden-note" role="status">
                     <span>{t('resources.hiddenNote')}</span>

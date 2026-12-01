@@ -6902,6 +6902,11 @@ def handle_config_command(args):
         )
         sys.exit(1)
 
+    # Before the load: this is how an unreadable saved value gets fixed.
+    if action == "set" and args.key in ("harness_mode", "harness_parts"):
+        _set_features(args.key, args.value, path, config_file)
+        return
+
     try:
         cfg = GaiaConfig.load(path)
     except GaiaConfigError as e:
@@ -6967,6 +6972,42 @@ def handle_config_command(args):
         print(f"✅ Set {args.key} = {cfg.get(args.key)}")
         print(f"   Saved to {config_file}")
         return
+
+
+def _set_features(key, value, path, config_file) -> None:
+    """``gaia config set harness_mode|harness_parts``, even over an unreadable saved value."""
+    from gaia import harness_modes
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    other = "harness_parts" if key == "harness_mode" else "harness_mode"
+    check = {
+        "harness_mode": harness_modes.validate_mode,
+        "harness_parts": harness_modes.validate_parts,
+    }
+    dropped = []
+    try:
+        fresh = GaiaConfig()
+        fresh.set(key, value)
+        stored = getattr(fresh, key)
+
+        def mutate(doc: dict) -> None:
+            doc[key] = stored
+            if other in doc:
+                try:
+                    check[other](doc[other])
+                except ValueError:
+                    dropped.append(doc.pop(other))
+
+        GaiaConfig.edit_doc(mutate, path)
+    except GaiaConfigError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+    print(
+        f"✅ Set {key} = {stored if stored not in (None, {}) else 'automatic' if key == 'harness_mode' else stored}"
+    )
+    if dropped:
+        print(f"   Removed {other}, which could not be read: {dropped[0]!r}")
+    print(f"   Saved to {config_file}")
 
 
 def _set_run_mode(value, config_file) -> None:

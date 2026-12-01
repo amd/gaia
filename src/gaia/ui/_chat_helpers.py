@@ -2033,6 +2033,11 @@ def _resolve_rag_paths(db: ChatDatabase, document_ids: list) -> tuple:
         - rag_file_paths: Docs to auto-index (session-specific attachments).
         - library_file_paths: Docs available for on-demand indexing (entire library).
     """
+    from gaia import harness_modes
+
+    # Document search is off: nothing is indexed and no tool could read it.
+    if not harness_modes.current().on("document_search"):
+        return [], []
     if document_ids:
         # Session has specific documents attached -- auto-index these
         rag_file_paths = []
@@ -3492,6 +3497,12 @@ def _denial(event: dict) -> Optional[str]:
     if event.get("declined_by", data.get("declined_by")) == "agent":
         return "autoDeclined"
     return "declined"
+
+
+def _skipped(event: dict) -> bool:
+    """Whether a ``tool_result`` reports a call that refused to act ("skipped"); a relayed one nests it in ``data``."""
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    return event.get("status", data.get("status")) == "skipped"
 
 
 def _needed_model(event: dict) -> Optional[str]:
@@ -5707,6 +5718,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         denial = _denial(event)
                         if denial:
                             tool_step[denial] = True
+                        if _skipped(event):
+                            tool_step["skipped"] = True
                         # Kept so a reopened chat still offers the download.
                         if _needed_model(event):
                             tool_step["needsModel"] = _needed_model(event)

@@ -331,6 +331,9 @@ const NATIVE_AGENT = 'gaiacpp';
 
 // ── Main Component ──────────────────────────────────────────────────────
 
+/** How often the Goals list re-reads while a goal is queued or running. */
+export const GOAL_POLL_MS = 5000;
+
 export function MemoryDashboard() {
     const t = useT();
     const { setShowMemoryDashboard, sessions, setCurrentSession, openSettings } = useChatStore();
@@ -638,8 +641,9 @@ export function MemoryDashboard() {
         }
     }, []);
 
-    const loadGoals = useCallback(async () => {
-        setGoalsLoading(true);
+    /** `quiet` re-reads without swapping the list for a spinner. */
+    const loadGoals = useCallback(async ({ quiet = false }: { quiet?: boolean } = {}) => {
+        if (!quiet) setGoalsLoading(true);
         void useGoalHealthStore.getState().check();
         try {
             const [goalsRes, statsRes] = await Promise.all([
@@ -703,6 +707,14 @@ export function MemoryDashboard() {
         }
         loadGoals();
     }, [loadGoals, showToast, t]);
+
+    // Goals run in the background, so re-read while one is queued or running.
+    const goalActive = goals.some(g => g.status === 'queued' || g.status === 'in_progress');
+    useEffect(() => {
+        if (!goalActive || !store?.supports.goals) return;
+        const timer = setInterval(() => { void loadGoals({ quiet: true }); }, GOAL_POLL_MS);
+        return () => clearInterval(timer);
+    }, [goalActive, store?.supports.goals, loadGoals]);
 
     useEffect(() => {
         if (!confirmGoalDeleteId) return;

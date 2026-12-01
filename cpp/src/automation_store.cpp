@@ -1259,6 +1259,20 @@ std::string AutomationStore::confirmSummary(const std::string& tool, const json&
     return "";
 }
 
+std::string AutomationStore::confirmSummaryNamed(const std::string& tool, const json& args) const {
+    if (!args.is_object() || !args.contains("ref") || !args["ref"].is_string()) return confirmSummary(tool, args);
+    const std::string ref = trim(args["ref"].get<std::string>());
+    json shown = args;
+    try {
+        for (const auto& item : list()) {
+            if (item.id == ref && !item.name.empty()) shown["ref"] = item.name;
+        }
+    } catch (const std::exception&) {
+        // The card still names the id the model gave; the tool itself reports an unreadable store.
+    }
+    return confirmSummary(tool, shown);
+}
+
 bool AutomationStore::discordPaired(const std::string& storePath) const {
     const fs::path bridge = fs::u8path(storePath).parent_path().parent_path() / "discord" / "bridge.json";
     std::error_code ec;

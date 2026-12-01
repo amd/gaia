@@ -3,7 +3,7 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport, HarnessUpdate, HarnessView } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
@@ -482,6 +482,21 @@ export async function resetRunMode(mode: RunModeId): Promise<RunModesView> {
     return apiFetch('POST', `/run-modes/${mode}/reset`);
 }
 
+// -- Features: how much of the agent runs ---------------------------------------
+
+export async function getHarness(): Promise<HarnessView> {
+    return apiFetch('GET', '/harness');
+}
+
+/** Refused with 409 while a chat answers or setup runs; applies from the next message. */
+export async function updateHarness(body: HarnessUpdate): Promise<HarnessView> {
+    return apiFetch('PUT', '/harness', body);
+}
+
+export async function postHarnessNotice(): Promise<HarnessView> {
+    return apiFetch('POST', '/harness/notice');
+}
+
 /** Check a pasted Hugging Face link; nothing is saved or downloaded. */
 /** `quant` is a quantization or one of its file names. */
 export async function checkCustomModel(url: string, quant?: string): Promise<CustomModelReport> {
@@ -506,6 +521,16 @@ export async function getCloudPrices(provider: string): Promise<CloudPriceList> 
 
 export async function getSpending(): Promise<SpendingReport> {
     return apiFetch('GET', '/spending');
+}
+
+/** The last *days* days of answers, for the Usage panel. */
+export async function getUsage(days: number): Promise<UsageReport> {
+    return apiFetch('GET', `/usage?days=${days}`);
+}
+
+/** Forget the usage history; chats and their answers stay. */
+export async function clearUsage(): Promise<{ cleared: number }> {
+    return apiFetch('DELETE', '/usage');
 }
 
 /** This chat's cloud spending and every chat's since *since*, the local day's start. */

@@ -169,6 +169,17 @@ TEST(MemoryStoreTest, Tools) {
     EXPECT_EQ(reg.executeTool("forget", json{{"id", r["id"]}})["status"], "success");
 }
 
+// Forgetting asks for no approval, as on the Python agent: with no confirm callback it still deletes.
+TEST(MemoryStoreTest, ForgetNeedsNoApproval) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    const json saved = reg.executeTool("remember", json{{"fact", "Likes oat milk"}});
+    ASSERT_EQ(saved["status"], "success");
+    EXPECT_EQ(reg.executeTool("forget", json{{"id", saved["id"]}})["status"], "success");
+    EXPECT_EQ(m.count(), 0u);
+}
+
 // The Memory page lists up to 1000; the model's own recall tool stays at 100.
 TEST(MemoryStoreTest, AListingReachesPastAHundredButTheModelsRecallDoesNot) {
     MemoryStore m(":memory:");

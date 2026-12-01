@@ -136,6 +136,95 @@ export const RESOURCES = {
     networks: [
         { id: 'net_0006008007000000', name: 'Ethernet 3', description: 'Realtek Gaming 2.5GbE Family Controller', kind: 'ethernet', send_bps: 0, recv_bps: 8000, send_history: noisy(20e3, 20e3, 5), recv_history: noisy(60e3, 55e3, 9) },
     ],
+    // Read on a Ryzen AI Max+ 395 through the same counters.
+    power: { watts: 33.5, source: 'chip', history: noisy(34, 6, 13) },
+    temperature: { celsius: 64.1, level: null, throttled: false, speed_percent: 100, source: 'board', history: noisy(63, 2, 17) },
+    on_battery: null,
+};
+
+/** Thirty days of answers for the Usage panel: mostly on this PC, a few in the cloud. */
+export const USAGE_REPORT = (() => {
+    const day = (i: number) => new Date(NOW.getTime() - (29 - i) * 86_400_000).toISOString().slice(0, 10);
+    const local = noisy(14, 10, 21).slice(0, 30).map((n) => Math.round(n));
+    const cloud = noisy(1.5, 2, 23).slice(0, 30).map((n) => Math.round(n));
+    const tokens = (answers: number, perIn: number, perOut: number) => ({
+        answers, tokens_in: answers * perIn, tokens_cached: Math.round(answers * perIn * 0.7), tokens_reuse_unknown: 0, tokens_out: answers * perOut, uncounted: 0,
+    });
+    const sum = (rows: Array<ReturnType<typeof tokens>>) => rows.reduce((a, r) => ({
+        answers: a.answers + r.answers, tokens_in: a.tokens_in + r.tokens_in, tokens_cached: a.tokens_cached + r.tokens_cached,
+        tokens_reuse_unknown: 0, tokens_out: a.tokens_out + r.tokens_out, uncounted: 0,
+    }), tokens(0, 0, 0));
+    const byDay = local.map((n, i) => ({ date: day(i), local: tokens(n, 18000, 700), cloud: tokens(cloud[i], 16000, 800) }));
+    const localTotal = sum(byDay.map((d) => d.local));
+    const cloudTotal = sum(byDay.map((d) => d.cloud));
+    const speeds = noisy(49, 3, 29).slice(0, 30);
+    return {
+        days: 30,
+        since: day(0),
+        by_day: byDay,
+        totals: { local: localTotal, cloud: { ...cloudTotal, usd: 1.38, unpriced: 1 } },
+        models: [
+            { model: 'Gemma-4-E4B-it-GGUF', local: true, place: 'on your GPU', ...localTotal, tokens_per_second: 48.9, first_token_seconds: 1.3, usd: null, unpriced: 0, time: { answers: localTotal.answers, loading: 0.4, model: 9.8, tools: 3.1, other: 0.9 } },
+            { model: 'glm-5p3-flash', local: false, place: 'via Fireworks AI', ...cloudTotal, tokens_per_second: 128.4, first_token_seconds: 0.8, usd: 1.38, unpriced: 1, time: { answers: cloudTotal.answers, loading: 0, model: 4.1, tools: 2.9, other: 0.7 } },
+        ],
+        speed_by_day: [{
+            model: 'Gemma-4-E4B-it-GGUF',
+            prompt_band: 'medium',
+            days: byDay.filter((d) => d.local.answers > 0).map((d, i) => ({
+                date: d.date,
+                tokens_per_second: i >= 18 && i <= 20 ? 38.2 : speeds[i],
+                answers: d.local.answers,
+                slower: i >= 18 && i <= 20,
+            })),
+        }],
+        rate_cards: [
+            { model: 'glm-5p3-flash', input: 0.15, cached: 0.03, output: 0.5 },
+            { model: 'minimax-m3', input: 0.3, cached: 0.06, output: 1.2 },
+            { model: 'glm-5p3', input: 1.4, cached: 0.26, output: 4.4 },
+            { model: 'kimi-k3', input: 3.0, cached: 0.3, output: 15.0 },
+        ],
+        price_source: 'Fireworks AI list price, checked 2026-09-19',
+    };
+})();
+
+/** One answered turn as /api/chat/performance records it, on this PC's GPU. */
+const turnPerformance = (id: number, minutesAgo: number, rate: number, first: number, prefill: number) => ({
+    message_id: id,
+    created_at: iso(minutesAgo),
+    model: 'Gemma-4-E4B-it-GGUF',
+    time: { wall_seconds: 6.4, model_seconds: 4.7, gaia_seconds: 1.7, tool_seconds: 1.5, waiting_seconds: 0, own_seconds: 0.2 },
+    first_token_seconds: first,
+    first_token_source: 'server',
+    prefill_tokens_per_second: prefill,
+    prefill_source: 'server',
+    generation_tokens_per_second: rate,
+    generation_source: 'server',
+    model_calls: 3,
+    tokens_in: 8430,
+    tokens_new: 2810,
+    tokens_cached: 5620,
+    tokens_out: 142,
+    last_prompt_tokens: 2950,
+    tool_calls: 3,
+    tool_seconds_total: 1.5,
+    tools: [],
+    loads: [],
+    cost: { kind: 'local', usd: 0 },
+});
+
+/** The answer chat's earlier turns and its answer, oldest first. */
+export const CHAT_PERFORMANCE = {
+    latest_message_id: 2,
+    turns: [
+        turnPerformance(-6, 30, 39.8, 1.3, 742),
+        turnPerformance(-5, 25, 41.0, 0.8, 801),
+        turnPerformance(-4, 20, 40.2, 1.1, 768),
+        turnPerformance(-3, 15, 42.5, 0.7, 822),
+        turnPerformance(-2, 10, 38.9, 1.6, 715),
+        turnPerformance(2, 2, 41.2, 0.9, 790.4),
+    ],
+    totals: { turns: 6, wall_seconds: 38.4, model_seconds: 28.2, gaia_seconds: 10.2, tokens_in: 50580, tokens_cached: 33720, tokens_out: 852, tool_calls: 18, loads: 0, load_seconds: null, usd: 0, unpriced_turns: 0 },
+    now: { model: 'Gemma-4-E4B-it-GGUF', provider: 'local', loaded: true, device: 'gpu', backend: 'vulkan', ctx_size: 65536, weights_gb: 4.9, kv_cache_gb: 1.2, free_gb: 38.5, error: null },
 };
 
 export const SYSTEM_STATUS = {
@@ -215,6 +304,57 @@ export async function withoutGaiacpp(page: Page): Promise<void> {
     await withAgentPrograms(page, { gaiacpp: 'unavailable' });
 }
 
+type HarnessMode = 'light' | 'balanced' | 'full';
+
+const HARNESS_MODES: Record<HarnessMode, Record<string, boolean>> = {
+    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
+    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: false, helpers: false, full_model_server: false },
+    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: true, helpers: true, full_model_server: true },
+};
+
+/**
+ * GET /api/harness: *mode* chosen by the user, with *overrides*, on the Full-featured
+ * agent and a 64 GB PC running Qwen3.5 4B (which has a text-only build) unless *over* says otherwise.
+ * Pass `{ auto: true, auto_reason, recommended: mode }` for a mode GAIA picked.
+ */
+export function harness(mode: HarnessMode, overrides: Record<string, boolean> = {}, over: Record<string, unknown> = {}): Record<string, unknown> {
+    // The backend's figures: the text-only build is what saves memory when image reading is off.
+    const textBuild = over.image_reading_available ?? true;
+    const modeSaved = { light: textBuild ? 2930 : 1870, balanced: 1090, full: 0 };
+    return {
+        mode, overrides,
+        auto: false, auto_reason: null, recommended: 'full', recommended_reason: 'ram', ram_gb: 64,
+        chat_model: 'Qwen3.5 4B', image_reading_available: true, embedder_mb: 780,
+        parts: { ...HARNESS_MODES[mode], ...overrides },
+        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
+        modes: HARNESS_MODES,
+        applies_to: {
+            memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
+            web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
+            media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
+        },
+        harness: 'gaiapy',
+        saved_mb: modeSaved[mode],
+        mode_saved_mb: modeSaved,
+        busy: false,
+        notice: false,
+        not_freed: [],
+        chat_model_changed: null,
+        ...over,
+    };
+}
+
+/** A 16 GB PC that GAIA put on Light by itself, running Qwen3.5 4B, which has a text-only build. */
+export const AUTO_LIGHT_16GB = harness('light', {}, {
+    auto: true, auto_reason: 'ram', recommended: 'light', recommended_reason: 'ram', ram_gb: 15.6, chat_model: 'Qwen3.5 4B', image_reading_available: true,
+});
+
+/** Settings > Features answering *view*; PUT answers *put* (a status and body). */
+export async function withHarness(page: Page, view: Record<string, unknown>, put: { status: number; json: unknown } = { status: 200, json: view }): Promise<void> {
+    await page.route((url) => url.pathname === '/api/harness', (route) =>
+        route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
+}
+
 const ROUTES: Record<string, unknown> = {
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
@@ -251,6 +391,7 @@ const ROUTES: Record<string, unknown> = {
         error: null, base_url: 'http://127.0.0.1:13305', owner: 'gaia', busy: false, restarting: false, restart_error: null,
     },
     [`GET /chat/context/${ANSWER_SESSION}`]: { session_id: ANSWER_SESSION, context: null },
+    [`GET /chat/performance/${ANSWER_SESSION}`]: CHAT_PERFORMANCE,
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',
@@ -280,6 +421,8 @@ const ROUTES: Record<string, unknown> = {
     'GET /agents': { agents: [{ id: 'gaia', name: 'GAIA', description: '', source: 'installed', conversation_starters: [], models: [] }], total: 1 },
     'GET /connectors': { connectors: [] },
     'GET /memory/settings': { memory_enabled: true },
+    // Nobody has chosen, as on a fresh install.
+    'GET /harness': harness('full', {}, { auto: true, auto_reason: 'ram' }),
     'GET /memory/embedder': {
         device: 'gpu', chosen: false, default_device: 'gpu',
         options: [
@@ -290,6 +433,7 @@ const ROUTES: Record<string, unknown> = {
     'GET /skills': { skills: [] },
     'GET /skills/featured': { libraries: [{ id: 'pstack', name: 'pstack', url: 'https://github.com/michael-denyer/pstack-claude', description: 'Engineering workflows: design, review, CI fixes, TDD, PR hygiene (MIT)' }] },
     'GET /system/resources': RESOURCES,
+    'GET /usage': USAGE_REPORT,
     'GET /system/model-server': { reachable: true, error: null, base_url: 'http://127.0.0.1:13305', port: 13305, owner: 'gaia' },
     'GET /images/settings': {
         model: 'Z-Image-Turbo', size: '1280x720', steps: null, max_steps: 100,

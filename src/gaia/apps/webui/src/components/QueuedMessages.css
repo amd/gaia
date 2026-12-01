@@ -52,6 +52,29 @@
     white-space: nowrap;
 }
 
+.queued-message-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 14em;
+    padding: 1px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+
+.queued-message-chip svg { flex-shrink: 0; }
+
+.queued-message-chip-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* Typed text keeps its own direction; in an rtl window it still starts at the reading edge. */
 .queued-message:dir(rtl) .queued-message-text {
     text-align: right;

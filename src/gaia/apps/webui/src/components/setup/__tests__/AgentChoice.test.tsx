@@ -131,9 +131,9 @@ describe('AgentChoice', () => {
     });
 
     it.each([
-        ['no_release', 'this GAIA release has no gaiacpp to download', 'لا يتضمّن gaiacpp للتنزيل'],
+        ['no_release', "this GAIA release doesn't include it", 'لا يتضمّنه'],
         ['unreachable', 'Check your internet connection, or try again later', 'تحقّق من اتصالك بالإنترنت'],
-        ['unverifiable', "can't be verified, so GAIA won't install it", 'تعذّر التحقّق من gaiacpp'],
+        ['unverifiable', "can't be verified, so GAIA won't install it", 'تعذّر التحقّق من نسخة'],
     ] as const)('says a reason the server names by code (%s) in the language in use', async (code, en, ar) => {
         const listing = withoutGaiacpp('english from the server');
         mockedApi.getAgentPrograms.mockResolvedValue({
@@ -224,6 +224,44 @@ describe('AgentChoice', () => {
         const alert = await screen.findByRole('alert');
         expect(stripIsolates(alert.textContent ?? '')).toContain(ar);
         expect(alert.textContent).not.toContain(raw);
+    });
+
+    it.each([
+        ['en', 'A chat is waiting for your answer', 'Open “Alder budget”'],
+        ['pt-BR', 'Uma conversa está esperando sua resposta', 'Abrir “Alder budget”'],
+        ['es-419', 'Un chat está esperando tu respuesta', 'Abrir “Alder budget”'],
+        ['ar', 'محادثة تنتظر إجابتك', 'فتح “Alder budget”'],
+    ] as const)('names the chat waiting on the user, in %s, and opens it from Settings', async (locale, message, open) => {
+        const raw = 'raw English from server';
+        mockedApi.updateSettings.mockRejectedValue(
+            new api.ApiError(raw, 409, raw, 'agent_switch_chat_busy', [], {
+                status: 'agent_switch_chat_busy', message: raw, chats: [{ id: 'chat-a', title: 'Alder budget', waiting: true }],
+            }),
+        );
+        useChatStore.setState({ locale, settingsSection: 'model' });
+        render(<AgentChoice inSettings />);
+        fireEvent.click(await radio(/gaiacpp/));
+        const alert = await screen.findByRole('alert');
+        expect(stripIsolates(alert.textContent ?? '')).toContain(message);
+        expect(alert.textContent).not.toContain(raw);
+        fireEvent.click(within(alert).getByRole('button', { name: (n) => stripIsolates(n).includes(open) }));
+        expect(useChatStore.getState().currentSessionId).toBe('chat-a');
+        expect(useChatStore.getState().settingsSection).toBeNull();
+    });
+
+    it('keeps the generic message when a chat is still answering, and still lists the chats', async () => {
+        const raw = 'raw English from server';
+        mockedApi.updateSettings.mockRejectedValue(
+            new api.ApiError(raw, 409, raw, 'agent_switch_chat_busy', [], {
+                status: 'agent_switch_chat_busy', message: raw,
+                chats: [{ id: 'a', title: 'One', waiting: true }, { id: 'b', title: 'Two', waiting: false }],
+            }),
+        );
+        render(<AgentChoice inSettings />);
+        fireEvent.click(await radio(/gaiacpp/));
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('GAIA is answering in a chat');
+        expect(within(alert).getAllByRole('button')).toHaveLength(2);
     });
 
     it('translates agent_stop_failed into Arabic while keeping the saved agent and cause', async () => {

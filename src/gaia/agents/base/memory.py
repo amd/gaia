@@ -1752,6 +1752,16 @@ def reconcile_memories(
 #: never pulled into a *running* Lemonade, a pulled model Lemonade cannot
 #: load, and Lemonade not running at all each have a different fix.
 MEMORY_UNAVAILABLE_DISABLED_BY_ENV = "disabled_by_env"
+MEMORY_UNAVAILABLE_TURNED_OFF = "turned_off"
+
+
+def _memory_feature_on() -> bool:
+    """Whether Settings › Features (``harness_mode``/``harness_parts``) runs memory."""
+    from gaia import harness_modes
+
+    return harness_modes.current().on("memory")
+
+
 MEMORY_UNAVAILABLE_MODEL_NOT_PULLED = "model_not_pulled"
 MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED = "model_load_failed"
 MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE = "service_unreachable"
@@ -1870,12 +1880,15 @@ class MemoryMixin(ProceduralMemoryMixin):
         self._memory_unavailable_warning_reported = False
 
         if os.environ.get("GAIA_MEMORY_DISABLED") == "1":
-            logger.info(
-                "[MemoryMixin] memory disabled via GAIA_MEMORY_DISABLED=1; "
-                "skipping init"
-            )
+            off_reason = MEMORY_UNAVAILABLE_DISABLED_BY_ENV
+        elif not _memory_feature_on():
+            off_reason = MEMORY_UNAVAILABLE_TURNED_OFF
+        else:
+            off_reason = None
+        if off_reason is not None:
+            logger.info("[MemoryMixin] memory off (%s); skipping init", off_reason)
             self._memory_store = None
-            self._memory_unavailable_reason = MEMORY_UNAVAILABLE_DISABLED_BY_ENV
+            self._memory_unavailable_reason = off_reason
             self._memory_context = context
             self._auto_extract_enabled = False
             self._incognito = True
@@ -2481,6 +2494,12 @@ class MemoryMixin(ProceduralMemoryMixin):
                 "Memory is unavailable this session: disabled via "
                 "GAIA_MEMORY_DISABLED=1. Unset it and restart the agent to "
                 "enable memory."
+            )
+        if reason == MEMORY_UNAVAILABLE_TURNED_OFF:
+            return (
+                "Memory is turned off under Settings › Features in the Agent UI "
+                "(or /features in the terminal app). Turn it on there to use it; "
+                "new chats pick it up."
             )
         if reason == MEMORY_UNAVAILABLE_MODEL_NOT_PULLED:
             # Startup downloads a registered embedder, so a restart is the retry.

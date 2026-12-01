@@ -24,6 +24,7 @@ import {
 import { cmdReading, decodedPowerShell } from './shownText';
 import { pluralKey, type MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
+import { automationArgsPhrase } from '../utils/automationSchedule';
 import { MarkedText, markLtr } from './MarkedText';
 import { ChangePreview, fileChange } from './PermissionChangePreview';
 import { riskNoteText } from './riskNote';
@@ -110,9 +111,15 @@ function AutomationFacts({ tool, args }: { tool: string; args: Record<string, un
     } else {
         pushText('permission.automation.name', str('name'));
     }
-    pushText('permission.automation.every', str('every'), 'ltr');
-    pushText('permission.automation.when', str('at'));
-    pushText('permission.automation.days', str('days'));
+    // One phrase for the schedule; any part it can't read stays as sent, so the card never says less.
+    const schedule = automationArgsPhrase({ every: str('every'), at: str('at'), days: str('days') }, t);
+    if (schedule) {
+        rows.push([t('permission.automation.when'), <bdi>{schedule}</bdi>]);
+    } else {
+        pushText('permission.automation.every', str('every'), 'ltr');
+        pushText('permission.automation.when', str('at'));
+        pushText('permission.automation.days', str('days'));
+    }
     pushText('permission.automation.quiet', str('quiet'), 'ltr');
     if (args.alert === true) {
         rows.push([t('permission.automation.mode'), t('permission.automation.alertOnly')]);
@@ -374,7 +381,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const markedNotice = { ...notification, alwaysScope: markedScope };
     const scopeText = alwaysScopeText(markedNotice, t)
         ?? visibleStrict(notification.alwaysLabel ?? scope ?? '');
-    const alwaysButtonScope = alwaysCommandScopeRef(markedScope, (cmd) => markLtr(shortCommand(cmd)))
+    // The button is one line, so a shell command's line breaks read as "↵" there; the card above shows them whole.
+    const buttonScope = notification.alwaysScope && /^bash_execute:(?:exact|cmd):/.test(notification.alwaysScope)
+        ? visibleStrict(notification.alwaysScope.replace(/\r?\n/g, ' ↵ '))
+        : markedScope;
+    const alwaysButtonScope = alwaysCommandScopeRef(buttonScope, (cmd) => markLtr(shortCommand(cmd)))
         ?? alwaysScopeRef(markedNotice, shortPath)
         ?? shortScope(scopeText);
     const alwaysHintScope = alwaysCommandScopeRef(markedScope, markLtr)

@@ -872,12 +872,13 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case providers.SelectedMsg:
 			m.providerPanel = nil
-			if c, ok := m.client.(interface{ SetModelBeforeStart(string) bool }); ok && c.SetModelBeforeStart(v.ID) {
+			id := m.followFeatures(v.ID)
+			if c, ok := m.client.(interface{ SetModelBeforeStart(string) bool }); ok && c.SetModelBeforeStart(id) {
 				m.claudeMode = false
 				m.modelRemote = false
 				m = m.applyLaunchClaude()
 			}
-			return m.submit("/model " + v.ID)
+			return m.submit("/model " + id)
 		default:
 			if size, ok := msg.(tea.WindowSizeMsg); ok {
 				m.width = size.Width
@@ -1885,6 +1886,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	if isAgentCommand(query) {
 		return m.runAgentCommand(commandArg(query, agentCommand))
 	}
+	if isFeaturesCommand(query) {
+		return m.runFeaturesCommand(commandArg(query, featuresCommand))
+	}
 	// `/model` takes a free-form argument (a model id), so it can't join the
 	// exact-match switch below like /full-access's fixed variants — it's dispatched
 	// here instead, still before anything falls through to sendQuery.
@@ -1912,6 +1916,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 			})
 			m.updateViewport()
 			return m, nil
+		}
+		if arg := modelCommandArg(query); arg != "" && !client.IsClaudeModelID(arg) {
+			query = modelCommandPrefix + " " + m.followFeatures(arg)
 		}
 		// The relay has no `/model` turn: sent as one it is a question.
 		if sw, ok := m.relayedSwitcher(); ok {

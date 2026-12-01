@@ -15,7 +15,7 @@ Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘
 
 ### General
 
-Language, appearance (Light, Dark, Match system), colors, **Show resource usage in chats**, shortcuts, and in the desktop app the [tray switches](/guides/agent-ui/desktop#the-tray-icon) and [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version).
+Language, appearance (Light, Dark, Match system), colors, **Show resource usage in chats** and **Choose stats** (which stats the strip shows, and °C or °F), shortcuts, and in the desktop app the [tray switches](/guides/agent-ui/desktop#the-tray-icon) and [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version).
 
 **Language** switches the app's labels between **English**, **العربية
 (Arabic)**, **Português do Brasil** and **Español Latino Americano**. On first
@@ -57,6 +57,19 @@ While gaiacpp is the agent, the message box shows a **Fast and light · Beta** c
 If gaiacpp is the chosen agent and can't start, because its file is missing or fails its check, the new-chat screen says so and offers two buttons: **Download gaiacpp again**, with the same progress bar, and **Use Full-featured**, which saves gaiapy as your choice. GAIA never switches agents by itself, and a message you had typed stays in the box. In a chat you already have open, the same two buttons appear under the reply that failed, and once either one works GAIA sends that message again, as **Try again** does. Where this release has no gaiacpp to download, the screen gives that reason in place of the download button.
 
 When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light (Beta) and offers **Use Full-featured** and **Open Settings › Agent & model**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.
+
+### Features
+
+How much of GAIA runs: **Automatic** (the default; GAIA picks for this PC and
+says why), **Light** (chat, files, code and the web), **Balanced** (adds memory,
+document search and skills) or **Full**. Each card says about how much memory it
+saves. **Customize** switches single parts on or off, each with a line on what
+it does; a part that does nothing for the agent in use says so. A changed setup
+shows **Customized from** its mode and a **Reset** button. Changes apply from
+your next message in any chat, and GAIA restarts the agent for them; while a
+chat is answering, they are refused until it finishes. Turning image reading
+off can move chat to a text-only build of the model, and the page says so. The
+terminal UI shares the setting (`/features`). See [Features](/guides/features). The first time GAIA picks less than Full, a notice on the chat screen says so once and offers **Use everything**. The mode GAIA suggests for this PC carries a **Recommended** tag with the reason: the PC's memory, or the chat model.
 
 ### Image creation
 

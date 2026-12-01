@@ -255,8 +255,9 @@ MEMORY_WRITE_TOOLS = frozenset({"remember", "update_memory", "forget"})
 #: Placeholder substituted for private memory text in activity cards and summaries.
 PRIVATE_MEMORY_PLACEHOLDER = "[private]"
 
-_UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+#: A memory id: the Python agent's UUID, or gaiacpp's "m" plus hex digits.
+_MEMORY_ID_RE = re.compile(
+    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|m[0-9a-f]{8,})$",
     re.IGNORECASE,
 )
 
@@ -453,7 +454,11 @@ def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str
         detail = None
     else:
         detail = _salient_arg(args)
-        if detail and name in ("forget", "update_memory") and _UUID_RE.match(detail):
+        if (
+            detail
+            and name in ("forget", "update_memory")
+            and _MEMORY_ID_RE.match(detail)
+        ):
             detail = None
         if detail and name in _FILE_NAME_TOOLS and "://" not in detail:
             detail = PureWindowsPath(detail).name or detail
