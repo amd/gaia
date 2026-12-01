@@ -166,6 +166,26 @@ class TestInstallFailures:
         assert diarize.DOCS_URL in message
         assert not (tmp_path / "m.onnx").exists()
 
+    @pytest.mark.parametrize("status", [404, 503, 618])
+    def test_non_2xx_status_is_a_failed_download(self, tmp_path, status):
+        """GitHub's 618 (jwt:expired) passed raise_for_status and saved the
+        error page as the model archive."""
+        response = MagicMock()
+        response.status_code = status
+        response.iter_content.return_value = [b"<html>error</html>"]
+        response.__enter__.return_value = response
+        target = tmp_path / "m.onnx"
+        url = "https://example.invalid/m.onnx"
+        with patch("requests.get", return_value=response):
+            with pytest.raises(DiarizationError) as e:
+                diarize._download(url, target)
+        message = str(e.value)
+        assert url in message
+        assert str(status) in message
+        assert diarize.DOCS_URL in message
+        assert not target.exists()
+        assert not target.with_suffix(".onnx.part").exists()
+
     def test_partial_download_is_not_left_behind(self, tmp_path):
         """An interrupted download must not look like a finished one."""
         import requests
