@@ -102,7 +102,7 @@ private:
     json postBridge(const std::string& op, const json& body);
     std::string requireSessionId() const;
     void checkInternetPolicy(const std::string& url) const;
-    json takeSnapshotUnlocked();
+    json takeSnapshot();
     std::string formatSnapshot(const json& merged) const;
 
     std::string sessionId_;

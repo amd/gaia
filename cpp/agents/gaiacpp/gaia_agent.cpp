@@ -149,7 +149,8 @@ void GaiaAgent::registerTools() {
     workspace_ = ws;
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_);
-    browserPane_ = std::make_shared<BrowserPaneSession>(options_.sessionId, options_.internetOff);
+    browserPane_ = std::make_shared<BrowserPaneSession>(
+        options_.sessionId, options_.internetOff, [this] { return isCancelled(); });
     BrowserPaneSession::registerTools(toolRegistry(), browserPane_);
     if (docs_) {
         docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(

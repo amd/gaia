@@ -343,7 +343,14 @@ std::string grantLabel(const std::string& key) {
     }
     const std::string folder = changedFolder(key);
     if (!folder.empty()) return "changes to files in " + visible(folder, Shown::Name);
-    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
+    const size_t colon = key.find(':');
+    if (colon != std::string::npos) {
+        const std::string scope = key.substr(colon + 1);
+        if (scope.rfind("site:", 0) == 0) {
+            return "Use GAIA Browser on " + visible(scope.substr(5), Shown::Name);
+        }
+    }
+    return "Use " + visible(key.substr(0, colon), Shown::Name);
 }
 
 std::string toolCategory(const ToolInfo& t) {

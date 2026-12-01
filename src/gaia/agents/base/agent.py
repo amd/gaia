@@ -13828,9 +13828,10 @@ Do NOT wrap conversational replies in JSON.
             if builtin is not None:
                 if "browser-pane" in installed and _tool_permitted(self, "load_skill"):
                     activate("browser-pane", how="user")
-                body = builtin.rest.strip() or "Open the GAIA browser pane."
+                body = builtin.request.strip() or "Open the GAIA browser pane."
                 return (
                     memory
+                    + builtin.lead
                     + "[GAIA Browser command: use GAIA's built-in side browser pane tools "
                     "(browser_open — omit url to show the pane, or pass a URL — plus "
                     "browser_snapshot, browser_click, browser_type, browser_find, "

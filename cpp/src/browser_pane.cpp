@@ -63,9 +63,20 @@ bool isValidRef(const std::string& ref) {
     return std::all_of(ref.begin(), ref.end(), [](unsigned char c) { return std::isalnum(c) != 0; });
 }
 
+std::string inFrameRef(const std::string& ref) {
+    // Subframe refs are prefixed "f<index><origRef>" (e.g. "f1g1e3" -> "g1e3").
+    if (ref.size() > 2 && ref[0] == 'f' && std::isdigit(static_cast<unsigned char>(ref[1]))) {
+        size_t i = 1;
+        while (i < ref.size() && std::isdigit(static_cast<unsigned char>(ref[i]))) ++i;
+        if (i < ref.size()) return ref.substr(i);
+    }
+    return ref;
+}
+
 std::string refSelector(const std::string& ref) {
-    const char* attr = isPickRef(ref) ? kPickAttr : kRefAttr;
-    return std::string("[") + attr + "=\"" + ref + "\"]";
+    const std::string local = inFrameRef(ref);
+    const char* attr = isPickRef(local) ? kPickAttr : kRefAttr;
+    return std::string("[") + attr + "=\"" + local + "\"]";
 }
 
 // Compact ref-stamping snapshot script (mirrors src/gaia/browser/snapshot.py).
@@ -420,9 +431,12 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
     const std::string url = normalizeBrowserUrl(rawUrl);
     checkInternetPolicy(url);
     const std::string origin = browserOriginOf(url);
-    allowOrigin(origin);
 
-    const json originsJson = allowedOrigins();
+    std::vector<std::string> origins = allowedOrigins();
+    if (!origin.empty() && std::find(origins.begin(), origins.end(), origin) == origins.end()) {
+        origins.push_back(origin);
+    }
+    const json originsJson = origins;
     json listing = postBridge("tabs", {{"sessionId", sid}, {"op", "list"}});
     std::string activeId = listing.contains("activeTabId") && listing["activeTabId"].is_string()
                                ? listing["activeTabId"].get<std::string>()
@@ -456,22 +470,33 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
         });
     }
 
-    std::lock_guard<std::mutex> lock(mu_);
-    touched_ = true;
-    return takeSnapshotUnlocked();
+    allowOrigin(origin);
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        touched_ = true;
+    }
+    return takeSnapshot();
 }
 
 json BrowserPaneSession::snapshot() {
     requireSessionId();
-    std::lock_guard<std::mutex> lock(mu_);
-    touched_ = true;
-    return takeSnapshotUnlocked();
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        touched_ = true;
+    }
+    return takeSnapshot();
 }
 
-json BrowserPaneSession::takeSnapshotUnlocked() {
+json BrowserPaneSession::takeSnapshot() {
     const std::string sid = sessionId_;
-    const int gen = ++generation_;
-    const json originsJson = approvedOrigins_;
+    int gen = 0;
+    std::vector<std::string> origins;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        gen = ++generation_;
+        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+    }
+    const json originsJson = origins;
 
     json res = postBridge("evaluate", {
         {"sessionId", sid},
@@ -490,12 +515,12 @@ json BrowserPaneSession::takeSnapshotUnlocked() {
         throw std::runtime_error("Could not read the page in the browser pane: " + mainFrame.value("error", "unknown"));
     }
 
-    frameByRef_.clear();
+    std::map<std::string, std::string> nextFrames;
     json merged = mainFrame["value"];
     if (merged.contains("elements") && merged["elements"].is_array()) {
         for (const auto& el : merged["elements"]) {
             const std::string ref = el.value("ref", "");
-            if (!ref.empty()) frameByRef_[ref] = "";
+            if (!ref.empty()) nextFrames[ref] = "";
         }
     }
 
@@ -511,10 +536,15 @@ json BrowserPaneSession::takeSnapshotUnlocked() {
                 if (origRef.empty()) continue;
                 const std::string scopedRef = "f" + std::to_string(i) + origRef;
                 copy["ref"] = scopedRef;
-                frameByRef_[scopedRef] = fid;
+                nextFrames[scopedRef] = fid;
                 merged["elements"].push_back(copy);
             }
         }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        frameByRef_ = std::move(nextFrames);
     }
 
     const std::string url = merged.value("url", "");
@@ -556,56 +586,72 @@ json BrowserPaneSession::click(const std::string& ref) {
     const std::string sid = requireSessionId();
     if (!isValidRef(ref)) throw std::invalid_argument("Invalid element ref: " + ref);
 
-    std::lock_guard<std::mutex> lock(mu_);
-    touched_ = true;
-    json frameId = nullptr;
-    auto it = frameByRef_.find(ref);
-    if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
+    // The user just approved acting on the current page; ensure its origin is in scope.
+    const std::string activeOrigin = currentOrigin();
+    if (!activeOrigin.empty()) allowOrigin(activeOrigin);
 
-    const json originsJson = approvedOrigins_;
+    json frameId = nullptr;
+    std::vector<std::string> origins;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        touched_ = true;
+        auto it = frameByRef_.find(ref);
+        if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
+        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+    }
+
     postBridge("act", {
         {"sessionId", sid},
         {"tabId", nullptr},
         {"action", {{"kind", "click"}}},
         {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
-        {"allowedOrigins", originsJson},
+        {"allowedOrigins", json(origins)},
     });
-    return takeSnapshotUnlocked();
+    return takeSnapshot();
 }
 
 json BrowserPaneSession::type(const std::string& ref, const std::string& text, bool pressEnter) {
     const std::string sid = requireSessionId();
     if (!isValidRef(ref)) throw std::invalid_argument("Invalid element ref: " + ref);
 
-    std::lock_guard<std::mutex> lock(mu_);
-    touched_ = true;
-    json frameId = nullptr;
-    auto it = frameByRef_.find(ref);
-    if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
+    const std::string activeOrigin = currentOrigin();
+    if (!activeOrigin.empty()) allowOrigin(activeOrigin);
 
-    const json originsJson = approvedOrigins_;
+    json frameId = nullptr;
+    std::vector<std::string> origins;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        touched_ = true;
+        auto it = frameByRef_.find(ref);
+        if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
+        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+    }
+
     postBridge("act", {
         {"sessionId", sid},
         {"tabId", nullptr},
         {"action", {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}}},
         {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
-        {"allowedOrigins", originsJson},
+        {"allowedOrigins", json(origins)},
     });
-    return takeSnapshotUnlocked();
+    return takeSnapshot();
 }
 
 json BrowserPaneSession::find(const std::string& text) {
     const std::string sid = requireSessionId();
-    std::lock_guard<std::mutex> lock(mu_);
-    touched_ = true;
-    const json originsJson = approvedOrigins_;
+    std::vector<std::string> origins;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        touched_ = true;
+        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+    }
     json res = postBridge("evaluate", {
         {"sessionId", sid},
         {"tabId", nullptr},
         {"script", kFindJs},
         {"args", json::array({text, 160})},
         {"frames", "main"},
-        {"allowedOrigins", originsJson},
+        {"allowedOrigins", json(origins)},
     });
     if (!res.contains("frames") || !res["frames"].is_array() || res["frames"].empty() ||
         !res["frames"][0].value("ok", false)) {
@@ -627,16 +673,19 @@ json BrowserPaneSession::find(const std::string& text) {
 
 json BrowserPaneSession::back() {
     const std::string sid = requireSessionId();
-    std::lock_guard<std::mutex> lock(mu_);
-    touched_ = true;
-    const json originsJson = approvedOrigins_;
+    std::vector<std::string> origins;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        touched_ = true;
+        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+    }
     postBridge("navigate", {
         {"sessionId", sid},
         {"tabId", nullptr},
         {"to", "back"},
-        {"allowedOrigins", originsJson},
+        {"allowedOrigins", json(origins)},
     });
-    return takeSnapshotUnlocked();
+    return takeSnapshot();
 }
 
 json BrowserPaneSession::tabs(const std::string& switchTo) {
