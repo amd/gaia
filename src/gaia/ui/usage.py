@@ -102,7 +102,7 @@ def _speed_by_day(
                 counts[band] += 1
         if not counts:
             continue
-        band = max(counts, key=lambda b: (counts[b], b == "medium"))
+        band = max(counts, key=lambda b, c=counts: (c[b], b == "medium"))
         same = [t for t, b in banded if b == band]
         points = []
         for day in days:
