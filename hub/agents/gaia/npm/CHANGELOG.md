@@ -37,6 +37,12 @@ Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
   Another launcher names its front-end in `GAIA_AGENT_SURFACE`; the Slack,
   Discord and Telegram bridge sets `messaging`, so phone users are not given
   terminal keys.
+- **The Linux binary no longer ships LGPL libkeyutils.** It came in only
+  through the stdlib `nis` module (deprecated, removed in Python 3.13), whose
+  NIS support links Kerberos. `run_python` scripts that `import nis` now get an
+  `ImportError`; TLS, `hashlib` and `sqlite3` are unchanged. The release build
+  fails if libkeyutils comes back, and its smoke test now makes a verified
+  HTTPS request from inside the binary on every supported distro.
 
 ## [0.3.7]
 

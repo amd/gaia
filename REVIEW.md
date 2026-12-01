@@ -67,8 +67,6 @@ dynamically linked and replaceable, which LGPL permits. Each is reported on ever
 - **FFmpeg** (LGPL-2.1-or-later) inside Electron, in every desktop installer.
 - **libquadmath** (LGPL-2.1-or-later), vendored by the numpy and faiss-cpu Linux wheels.
 - **libasound / ALSA** (LGPL-2.1-or-later), vendored by the sherpa-onnx Linux wheel.
-- **libkeyutils** (LGPL-2.1-or-later), from the Linux build container's system
-  OpenSSL/Kerberos.
 
 `.github/workflows/license-check.yml` enforces this on everything GAIA ships. A PR that adds
 an entry to `REVIEWED` in `util/check_licenses.py` must show the evidence that the licence
