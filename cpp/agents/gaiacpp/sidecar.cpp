@@ -721,6 +721,11 @@ private:
             std::lock_guard<std::mutex> lock(raw->currentMu);
             return raw->current && raw->current->cancelled.load();
         });
+        // The goal loop sends its ticks unattended; a chat with a person in it is never one.
+        agent->setGoalRunCheck([raw] {
+            std::lock_guard<std::mutex> lock(raw->currentMu);
+            return raw->current && raw->current->unattended;
+        });
         std::lock_guard<std::mutex> lock(s.agentMu);
         s.agent = std::move(agent);
         s.console = consolePtr;

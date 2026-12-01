@@ -3206,6 +3206,31 @@ TEST_F(GaiacppSidecar, UnattendedGoalTickCallsSetLoopStateOverSseWithoutConfirma
     EXPECT_FALSE(events.back().value("failed", false)) << events.back().dump();
 }
 
+TEST_F(GaiacppSidecar, ChatTurnSetLoopStateIsRefusedBecauseNoGoalIsRunning) {
+    mock().pushResponse(toolReply(
+        "set_loop_state", {{"state", "idle"}, {"goal_outcome", "done"}, {"reason", "Wrote haiku.md"}}));
+    mock().pushResponse(answerReply("I wrote haiku.md now; no background goal was created."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-chat-goal", "Set this up as a background goal: write haiku.md.",
+                            {{"session_id", "chat-goal-1"}, {"can_answer_questions", true}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+
+    bool sawResult = false;
+    for (const auto& ev : events) {
+        if (ev["type"] == "tool_result" && ev.value("tool", "") == "set_loop_state") {
+            sawResult = true;
+            EXPECT_EQ(ev["data"]["status"], "error") << ev.dump();
+            EXPECT_NE(ev["data"].value("error", "").find("No background goal is running"), std::string::npos)
+                << ev.dump();
+        }
+    }
+    EXPECT_TRUE(sawResult) << t.describe();
+}
+
 TEST_F(GaiacppSidecar, FollowupAcceptedDuringSingleStepAnswerAndInjectedOnNextStep) {
     Hold& held = hold();
     mock().pushResponse(answerReply("Answered original request and follow-up."));

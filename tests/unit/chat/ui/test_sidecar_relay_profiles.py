@@ -1045,6 +1045,93 @@ class TestPlainUserCopy:
         assert "failure" not in errors[0]
 
 
+#: A damaged gaiacpp.exe: the daemon could not run it, so it printed nothing.
+_GAIACPP_NEVER_RAN = (
+    "the daemon refused to ensure the 'gaia' sidecar: Cannot start the GAIA "
+    "agent: could not run C:\\Users\\me\\.gaia\\bin\\gaiacpp.exe --version to "
+    "read its version: [WinError 193] %1 is not a valid Win32 application. "
+    "Switch back to the Python agent in Settings \u203a Agent & model. Sidecar "
+    "logs: C:\\Users\\me\\.gaia\\agents\\gaia\\logs.\n"
+    "A problem report for this was saved on this PC as "
+    "GF-20261130-001904-b74e; nothing was sent anywhere."
+)
+
+#: gaiacpp launched, then died: its output is in the flagship's sidecar log.
+_GAIACPP_CRASHED = (
+    "the daemon refused to ensure the 'gaia' sidecar: gaia sidecar failed to "
+    "start after 3 attempts. Last failure: gaia sidecar exited early (code 1) "
+    "before becoming healthy. Last log output:\ngaiacpp: fatal: bad model\n"
+)
+
+
+class TestStartFailureFollowsTheChosenAgent:
+    """#9581: Fast and light's start failure says it was Fast and light, and
+    names a log folder only when the agent ran and wrote to it."""
+
+    @pytest.fixture
+    def home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+        log_dir = tmp_path / "agents" / "gaia" / "logs"
+        log_dir.mkdir(parents=True)
+        return log_dir
+
+    @pytest.fixture
+    def fast_and_light(self, monkeypatch):
+        from gaia.daemon.sidecars import fetch
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: "gaiacpp")
+
+    def test_names_fast_and_light_and_offers_full_featured(self, home, fast_and_light):
+        text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_CRASHED)
+
+        assert text.startswith("GAIA couldn't start its Fast and light agent.")
+        assert "Full-featured" in text
+        assert GAIA_PROFILE.start_failed_message not in text
+
+    def test_an_agent_that_never_ran_names_no_log_folder(self, home, fast_and_light):
+        text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_NEVER_RAN)
+
+        assert "log folder" not in text
+        assert str(home) not in text
+        assert "WinError" not in text and "Sidecar" not in text
+        assert text.endswith(
+            "A problem report for this was saved on this PC as "
+            "GF-20261130-001904-b74e; nothing was sent anywhere."
+        )
+
+    def test_an_agent_that_ran_and_crashed_keeps_its_log_folder(
+        self, home, fast_and_light
+    ):
+        text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_CRASHED)
+
+        assert 'The agent said: "gaiacpp: fatal: bad model".' in text
+        assert text.endswith(f"The details are in this log folder: {home}")
+
+    def test_full_featured_keeps_its_own_wording(self, home, monkeypatch):
+        from gaia.daemon.sidecars import fetch
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: "gaiapy")
+        text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_CRASHED)
+
+        assert text.startswith(GAIA_PROFILE.start_failed_message)
+        assert "Fast and light" not in text
+
+    def test_the_chat_card_names_fast_and_light(
+        self, home, fast_and_light, monkeypatch
+    ):
+        def _acquire(agent_id):
+            raise SidecarSpawnError(_GAIACPP_NEVER_RAN)
+
+        monkeypatch.setattr(daemon_client_module, "acquire_handle", _acquire)
+        handler = _FakeSSEHandler()
+        request = ChatRequest(session_id="s1", message="hi", agent_type="gaia")
+        _dispatch_sidecar_query(handler, request, [], "m", "gaia")
+
+        [error] = [e["content"] for e in handler.events if e["type"] == "agent_error"]
+        assert error.startswith("GAIA couldn't start its Fast and light agent.")
+        assert "log folder" not in error
+
+
 @pytest.mark.skipif(
     importlib.util.find_spec("gaiapy") is None,
     reason="flagship package required to read its real tool registry",

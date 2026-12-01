@@ -130,9 +130,9 @@ describe('AgentChoice', () => {
     });
 
     it.each([
-        ['no_release', 'this GAIA release has no gaiacpp to download', 'لا يتضمّن gaiacpp للتنزيل'],
+        ['no_release', "this GAIA release doesn't include it", 'لا يتضمّنه'],
         ['unreachable', 'Check your internet connection, or try again later', 'تحقّق من اتصالك بالإنترنت'],
-        ['unverifiable', "can't be verified, so GAIA won't install it", 'تعذّر التحقّق من gaiacpp'],
+        ['unverifiable', "can't be verified, so GAIA won't install it", 'تعذّر التحقّق من نسخة'],
     ] as const)('says a reason the server names by code (%s) in the language in use', async (code, en, ar) => {
         const listing = withoutGaiacpp('english from the server');
         mockedApi.getAgentPrograms.mockResolvedValue({
