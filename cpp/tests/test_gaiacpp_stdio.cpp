@@ -2606,6 +2606,34 @@ const char* const kQuietFlags = "--model mock-model --native-tools always --no-m
 
 }  // namespace
 
+TEST_F(GaiacppStdioBinary, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("analyze_image", {{"path", "chart.png"}, {"question", "what is it"}}));
+    mock.pushResponse(toolCall("query_documents", {{"query", "units"}}));
+    mock.pushResponse(answer("Both are turned off."));
+    const ProcessResult r = run(mock.baseUrl(), std::string(kQuietFlags) + " --no-documents --no-vision",
+                                {json{{"gaia_query", "what is in chart.png?"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u) << r.stdout_output;
+    for (const char* off : {"analyze_image", "index_document", "query_documents"}) {
+        EXPECT_EQ(bodies[0].find(off), std::string::npos) << "the first request still names " << off;
+    }
+    EXPECT_NE(bodies[0].find("Image reading is off for this run"), std::string::npos);
+    EXPECT_NE(bodies[0].find("Document search is off for this run"), std::string::npos);
+
+    std::map<std::string, std::string> refusals;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        if (e.value("type", "") == "tool_result") refusals[e.value("tool", "")] = e["data"].dump();
+    }
+    EXPECT_NE(refusals["analyze_image"].find("Image reading is turned off"), std::string::npos) << r.stdout_output;
+    EXPECT_NE(refusals["analyze_image"].find("/features"), std::string::npos) << r.stdout_output;
+    EXPECT_NE(refusals["query_documents"].find("Document search is turned off"), std::string::npos) << r.stdout_output;
+    EXPECT_NE(refusals["query_documents"].find("/features"), std::string::npos) << r.stdout_output;
+}
+
 TEST_F(GaiacppStdioBinary, SpeaksTheProtocolOverRealPipes) {
     bench::MockLlmServer mock;
     mock.pushResponse(toolCall("file_write", {{"path", "made.txt"}, {"content", "hi"}}));

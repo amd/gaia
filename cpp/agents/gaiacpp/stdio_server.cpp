@@ -389,7 +389,6 @@ std::string promptSummary(const std::string& tool, const json& args) {
     }
     if (tool == "web_fetch") return one("url");
     if (tool == "web_search") return one("query");
-    if (tool == "forget") return "Memory " + one("id");
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;

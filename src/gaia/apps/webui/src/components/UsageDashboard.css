@@ -26,7 +26,7 @@
 .usage-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 20px 24px 40px; }
 @media (max-width: 600px) { .usage-body { padding-inline: 16px; } }
 /* One column that never grows past the window: a wide table scrolls in its own box. */
-.usage-inner { max-width: 1080px; margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.usage-inner { container-type: inline-size; max-width: 1080px; margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 
 .usage-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
 .usage-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg-input); }
@@ -49,7 +49,7 @@
 }
 
 .usage-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-@media (max-width: 760px) { .usage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 680px) { .usage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .usage-kpi {
     display: grid;
     gap: 2px;
@@ -69,6 +69,7 @@
     align-content: start;
     gap: 10px;
     min-width: 0;
+    container-type: inline-size;
     padding: 14px 14px 12px;
     border: 1px solid var(--border-light);
     border-radius: 10px;
@@ -179,8 +180,12 @@
     }
 }
 
-/* On a phone the wide chart is drawn at under half size: keep its dates, drop the scale. */
-@media (max-width: 600px) {
+/* The chart is a drawing scaled to its panel, so its labels grow as the panel narrows to stay near 9px on screen. */
+@container (max-width: 680px) { .usage-chart.is-wide text { font-size: 10px; } }
+@container (max-width: 560px) { .usage-chart.is-wide text { font-size: 12px; } }
+@container (max-width: 460px) { .usage-chart.is-wide text { font-size: 14px; } }
+/* Under half size, keep the dates and drop the scale. */
+@container (max-width: 380px) {
     .usage-chart.is-wide text { font-size: 18px; }
     .usage-chart.is-wide .usage-ytick { display: none; }
 }

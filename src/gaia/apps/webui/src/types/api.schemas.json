@@ -572,6 +572,17 @@
         ],
         "title": "Ruleids"
       },
+      "skipped": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Skipped"
+      },
       "success": {
         "anyOf": [
           {
@@ -1974,6 +1985,27 @@
       "attached"
     ],
     "title": "EvalMailboxRequest",
+    "type": "object"
+  },
+  "FeaturesUpdate": {
+    "properties": {
+      "mode": {
+        "title": "Mode",
+        "type": "string"
+      },
+      "overrides": {
+        "additionalProperties": {
+          "type": "boolean"
+        },
+        "default": {},
+        "title": "Overrides",
+        "type": "object"
+      }
+    },
+    "required": [
+      "mode"
+    ],
+    "title": "FeaturesUpdate",
     "type": "object"
   },
   "FileEntry": {

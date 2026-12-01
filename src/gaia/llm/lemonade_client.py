@@ -46,6 +46,11 @@ from typing import (
 import requests
 
 from gaia.env import child_env, load_env
+from gaia.harness_modes import (
+    COMPACT_CONTEXT,
+    COMPACT_LLAMACPP_ARGS,
+    vision_original,
+)
 from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.lazy_openai import OpenAI, loaded_openai_errors, openai
@@ -479,6 +484,10 @@ SMALL_DEFAULT_MODEL_NAME = "Qwen3.5-4B-GGUF"
 # model would leave other apps too little (~3.8 GB at 64K). A Lemonade
 # built-in, pulled by name.
 TINY_DEFAULT_MODEL_NAME = "Qwen3.5-2B-GGUF"
+#: The same weights registered without the vision projector, about 1 GB lighter
+#: once loaded. The chat model while Settings › Features has image reading off.
+SMALL_TEXT_MODEL_NAME = "user.Qwen3.5-4B-Text-GGUF"
+TINY_TEXT_MODEL_NAME = "user.Qwen3.5-2B-Text-GGUF"
 
 # The multimodal big-PC alternative: a 125B MoE with 6B active. Not a
 # Lemonade built-in — registered as a ``user.`` model on first pull (see its
@@ -939,12 +948,26 @@ CONVERSATION_SLOT = 0
 SIDE_SLOT = 1
 FULL_TOOLS_SLOT = 2
 
+
+def full_model_server_on() -> bool:
+    """Whether Settings › Features runs the full-size model server."""
+    from gaia import harness_modes
+
+    return harness_modes.current().on("full_model_server")
+
+
+def chat_llamacpp_args() -> str:
+    """GAIA's llama.cpp flags for a chat model: compact when Settings › Features says so."""
+    return CHAT_LLAMACPP_ARGS if full_model_server_on() else COMPACT_LLAMACPP_ARGS
+
+
 #: Chat flags GAIA has saved into Lemonade's recipe_options.json itself: the
 #: current set and the ones before it. Saved args outside this set are the
 #: user's, and a chat load keeps them instead of sending GAIA's.
 _GAIA_SAVED_CHAT_ARGS = frozenset(
     {
         CHAT_LLAMACPP_ARGS,
+        COMPACT_LLAMACPP_ARGS,
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
@@ -1774,6 +1797,11 @@ def resolve_ctx_size(
             on_npu = runs_on_npu(model)
             ctx = NPU_CTX_SIZE if on_npu else GPU_CTX_SIZE
             how = "NPU default" if on_npu else "GPU default"
+        # The compact server is llama.cpp's; an NPU model keeps its own window.
+        compact = not runs_on_npu(model) and not full_model_server_on()
+        if chosen is None and not pinned and compact:
+            ctx = min(ctx, COMPACT_CONTEXT)
+            how += ", capped by the compact model server (Settings › Features)"
     else:
         if device is None:
             from gaia.config import GaiaConfig
@@ -2191,6 +2219,33 @@ MODELS = {
         size_gb=2.01,
         # 6 of 24 layers: 2 KV heads x 256 dims x K+V x f16 = 12 KiB/token,
         # 0.8 GB at 64K. Stays at 64K, like the 4B.
+        kv_bytes_per_token=12288,
+        feature_tier="compact",
+    ),
+    # --- Text-only twins: the weights above, no vision projector ---
+    "qwen3.5-4b-text": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=SMALL_TEXT_MODEL_NAME,
+        display_name="Qwen3.5 4B (text only)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        thinking=False,
+        checkpoint="unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf",
+        recipe="llamacpp",
+        size_gb=2.91,
+        kv_bytes_per_token=32768,
+        feature_tier="compact",
+    ),
+    "qwen3.5-2b-text": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=TINY_TEXT_MODEL_NAME,
+        display_name="Qwen3.5 2B (text only)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        thinking=False,
+        checkpoint="unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-UD-Q4_K_XL.gguf",
+        recipe="llamacpp",
+        size_gb=1.34,
         kv_bytes_per_token=12288,
         feature_tier="compact",
     ),
@@ -2630,6 +2685,8 @@ def local_sampling_defaults(
     *enable_thinking* is the request's ``chat_template_kwargs`` switch; ``None``
     means the model runs in its default mode.
     """
+    # A text-only twin samples as the model it shares weights with.
+    model_id = vision_original(model_id) or model_id
     for registered, card in MODEL_SAMPLING_PROFILES.items():
         if _model_ids_match(registered, model_id):
             return card.for_mode(enable_thinking)
@@ -10442,7 +10499,7 @@ class LemonadeClient:
                         "chat flags."
                     )
                 else:
-                    llamacpp_args = CHAT_LLAMACPP_ARGS
+                    llamacpp_args = chat_llamacpp_args()
         # Saved args are left for Lemonade to apply, exactly as a load the user
         # runs: request args would replace them and the architecture defaults.
         if llamacpp_args is None and not users_args and model_name in EMBEDDER_MODELS:

@@ -72,6 +72,10 @@ function dayLabel(t: Translate, iso: string): string {
     return new Date(`${iso}T00:00:00`).toLocaleDateString(dateLocale(t), { month: 'short', day: 'numeric' });
 }
 
+// An option is plain text, so the price pair needs an isolate of its own to read left to right in Arabic.
+const LRI = '\u2066';
+const PDI = '\u2069';
+
 const SERIES_TONES = ['cyan', 'green', 'blue', 'purple'] as const;
 
 function TokensChart({ report, t }: { report: UsageReport; t: Translate }) {
@@ -291,7 +295,7 @@ export function UsageDashboard() {
                                     {report.rate_cards.map((c, i) => (
                                         <option key={c.model} value={c.model}>
                                             {/* An option shows plain text, so no English gloss beside the translation. */}
-                                            {i === 0 ? t.bare('usage.lowest', { model: c.model }) : c.model} · ${c.input.toFixed(2)} / ${c.output.toFixed(2)}
+                                            {i === 0 ? t.bare('usage.lowest', { model: c.model }) : c.model} · {`${LRI}$${c.input.toFixed(2)} / $${c.output.toFixed(2)}${PDI}`}
                                         </option>
                                     ))}
                                 </select>

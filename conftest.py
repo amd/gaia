@@ -247,6 +247,8 @@ def _child_gaia_home(env) -> Path:
 _prepend_source_roots()
 _isolate_gaia_state()
 os.environ[_EXIT_WITH_PID_ENV] = str(os.getpid())
+# Automatic features follow installed RAM; a small CI runner would test Light.
+os.environ.setdefault("GAIA_HARNESS_RAM_GB", "64")
 
 
 def pytest_sessionstart(session):  # noqa: D103 — pytest hook

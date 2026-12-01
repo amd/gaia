@@ -3,7 +3,7 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport, HarnessUpdate, HarnessView } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
@@ -480,6 +480,21 @@ export async function updateRunMode(mode: RunModeId, chat: string): Promise<RunM
 
 export async function resetRunMode(mode: RunModeId): Promise<RunModesView> {
     return apiFetch('POST', `/run-modes/${mode}/reset`);
+}
+
+// -- Features: how much of the agent runs ---------------------------------------
+
+export async function getHarness(): Promise<HarnessView> {
+    return apiFetch('GET', '/harness');
+}
+
+/** Refused with 409 while a chat answers or setup runs; applies from the next message. */
+export async function updateHarness(body: HarnessUpdate): Promise<HarnessView> {
+    return apiFetch('PUT', '/harness', body);
+}
+
+export async function postHarnessNotice(): Promise<HarnessView> {
+    return apiFetch('POST', '/harness/notice');
 }
 
 /** Check a pasted Hugging Face link; nothing is saved or downloaded. */

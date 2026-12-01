@@ -589,7 +589,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   <Accordion title="GET /api/system/resources">
     This PC's CPU, memory, GPU, NPU and network use for the chat's resource strip, with about a minute of history (oldest first, one sample per `interval_ms`). Needs the `X-Gaia-UI: 1` header. Sampling starts on the first request and stops on its own about 15 seconds after the last one. `ready` is `false` until the first sample is in. `503` when CPU or memory can't be read, with the reason in `detail`; a GPU or network failure alone is reported in `devices_error` or `networks_error` instead. On Linux an AMD NPU is read through its `amdxdna` driver, which reports usage on Linux 7.1 and later with the AMD PMF driver loaded; an NPU that can't be read is reported in `npus_error`. `power` (`watts`, and a `source` of `chip`, `graphics`, `battery` or `system` saying what the figure covers) and `temperature` (`celsius`, or on macOS a `level` of `normal`, `fair`, `serious` or `critical`; `throttled` when the PC is slowing down to cool off, and `speed_percent` where Windows reports it) are `null` where this PC has no reading; neither is ever estimated, and neither needs admin rights. Their `history` arrays hold `null` where a sample had no reading. `on_battery` is `null` on a PC without a battery. A power or temperature sensor that fails several reads in a row stops being read until sampling restarts, with the reason in `power_error` or `temperature_error`.
 
-    On Windows the figures come from the counters Task Manager reads: CPU is `% Processor Utility`, a GPU or NPU (a compute-only adapter) is its busiest engine, and `networks` lists the connected hardware adapters (no Hyper-V, WSL or VPN interfaces). On Linux, AMD GPUs are read from sysfs and networks are interfaces with a `device` link; macOS reports CPU, memory, its Apple GPU (from `ioreg`) and its `en` interfaces.
+    On Windows the figures come from the counters Task Manager reads: CPU is `% Processor Utility`, a GPU or NPU (a compute-only adapter) is its busiest engine, and `networks` lists the connected hardware adapters (no Hyper-V, WSL or VPN interfaces). On Linux, AMD GPUs are read from sysfs, NVIDIA GPUs from `nvidia-smi` (only while awake, so a sleeping laptop GPU isn't woken; left out when `nvidia-smi` isn't installed), Intel GPUs are not listed (their load needs admin rights), and networks are interfaces with a `device` link; macOS reports CPU, memory, its Apple GPU (from `ioreg`) and its `en` interfaces.
 
     **Response:**
     ```json
@@ -3525,6 +3525,53 @@ model: every other capability runs on this PC in both.
     in use the default has to be able to run, or **409** and nothing changes.
   </Accordion>
 </AccordionGroup>
+
+### Features
+
+Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
+`balanced` or `full`, plus parts switched away from the mode. Saved as
+`harness_mode` (unset is Automatic) and `harness_parts` in
+`~/.gaia/config.json`, shared with the terminal UI. See
+[Features](/guides/features).
+
+<AccordionGroup>
+  <Accordion title="GET /api/harness">
+    Returns `mode` (the one in use), `auto` (GAIA chose it), `auto_reason`
+    (`ram`, `model`, `cloud` or `unknown_ram`), `recommended` (what Automatic would
+    pick now) and `recommended_reason` (why, same values), `notice` (true until the user has been told once that GAIA chose less than Full), `ram_gb`, `chat_model`, `image_reading_available` (the chat
+    model has a text-only build), `embedder_mb`, `overrides` (parts switched
+    away from the mode), `parts` (every part, effective), `part_ids` (display
+    order), `modes` (each mode's parts as shipped), `applies_to` (part ->
+    `gaiapy` / `gaiacpp`), `harness` (the agent in use), `saved_mb` (memory
+    saved against `full` on that agent, measured on one setup), `mode_saved_mb`
+    (the same per mode) and `busy` (a chat is answering, so a change would be
+    refused). **500** `features_unreadable` when the saved values or
+    `GAIA_HARNESS_RAM_GB` are invalid.
+  </Accordion>
+
+  <Accordion title="POST /api/harness/notice">
+    Marks the one-time notice as read and returns the same body as
+    `GET /api/harness` with `notice` false. Any `PUT /api/harness` does the same.
+  </Accordion>
+  <Accordion title="PUT /api/harness">
+    Body `{"mode": "light", "overrides": {"memory": true}}`; `mode` is `auto`,
+    `light`, `balanced` or `full`. Saves the setting, drops cached agents and
+    restarts the agent sidecar so the next message in any chat uses it, and
+    unloads the embedding model or the chat model when the change frees them.
+    Turning image reading off or on moves chat between a model and its
+    text-only build once that build is registered. Returns the GET shape plus
+    `not_freed` (sentences on what could not be unloaded, or why chat stayed on
+    the normal build; the setting is saved anyway) and `chat_model_changed`
+    (`{from, to}`, or `null`). **409** `features_chat_busy` while a chat is
+    answering, `features_setup_busy` during setup; **422** `features_invalid`
+    for an unknown mode or part id; **500** `features_restart_failed` when the
+    setting is saved but the agent could not restart (send the same request
+    again to retry the restart).
+  </Accordion>
+</AccordionGroup>
+
+While document search is off, the document upload, reindex and index-folder
+routes answer **409** `features_documents_off`.
 
 ### Cloud prices and spending
 

@@ -66,6 +66,7 @@ WEBUI_DIST = SRC / "gaia" / "apps" / "webui" / "dist"
 #: the daemon records its path, and other clients read the version from it.
 PACKAGE_DATA = [
     (SRC / "gaia" / "version.py", "gaia"),
+    (SRC / "gaia" / "harness_modes.json", "gaia"),
     (SRC / "gaia" / "img", "gaia/img"),
     (SRC / "gaia" / "mcp" / "mcp.json", "gaia/mcp"),
     (SRC / "gaia" / "mcp" / "n8n.json", "gaia/mcp"),

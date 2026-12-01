@@ -85,6 +85,28 @@ void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& re
     memory_->storeTurn(sessionId, "assistant", answer);
 }
 
+const char* GaiaAgent::documentsOffNotice() {
+    return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
+           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+}
+
+const char* GaiaAgent::visionOffNotice() {
+    return "Image reading is turned off (--no-vision), so GAIA can't look at images. "
+           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+}
+
+std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& paths) {
+    static const std::set<std::string> kImage = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"};
+    std::vector<std::string> out;
+    for (const auto& p : paths) {
+        std::string ext = fs::u8path(p).extension().u8string();
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (kImage.count(ext)) out.push_back(p);
+    }
+    return out;
+}
+
 void GaiaAgent::registerTools() {
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
@@ -184,6 +206,13 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(installCliTool(std::move(host)));
     }
     registerLoopControlTools();
+    if (options_.documentsOff) {
+        for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
+                                 "search_code"}) {
+            toolRegistry().setOffNotice(name, documentsOffNotice());
+        }
+    }
+    if (options_.visionOff) toolRegistry().setOffNotice("analyze_image", visionOffNotice());
     if (automations_) automations_->registerTools(toolRegistry());
     toolRegistry().registerTool(searchToolsTool(
         toolRegistry(),
@@ -256,6 +285,7 @@ void GaiaAgent::registerTools() {
         };
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
+        bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
         if (isShellTool(tool.name)) {
             if (tool.name == "wait_for_condition" && args.contains("working_directory") &&
                 args["working_directory"].is_string() && !args["working_directory"].get<std::string>().empty()) {
@@ -325,6 +355,7 @@ void GaiaAgent::registerTools() {
                     const std::string table = unreadTable(advised, seen, places);
                     std::lock_guard<std::mutex> lock(turnListingMu_);
                     if (!table.empty() && turnTablesPointedAt_.insert(table).second) {
+                        redirected = true;
                         why = "Not run yet. " + table + " is a small table: read it with file_read first. That "
                               "returns its rows that are not data and totals computed from every row, which is "
                               "often all the request needs. Run a script after that only for what it doesn't give.";
@@ -355,6 +386,7 @@ void GaiaAgent::registerTools() {
                         if (name.empty() || !mentionsFilename(advised, name)) continue;
                         std::lock_guard<std::mutex> lock(turnListingMu_);
                         if (turnIndexedDocsPointedAt_.insert(name).second) {
+                            redirected = true;
                             why = "Not run yet. " + name +
                                   " is already indexed: use query_documents to read it and answer directly from its "
                                   "passages. If the user asked to copy, move, rename, convert or edit the file, or "
@@ -403,6 +435,9 @@ void GaiaAgent::registerTools() {
             }
         }
         if (why.empty()) return std::nullopt;
+        if (redirected) {
+            return json{{"status", "denied"}, {"declined_by", "agent"}, {"error", why}, {"executed", false}};
+        }
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     });
     if (code_) registerCodeTools(ws);
@@ -574,6 +609,12 @@ std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::
 }
 
 std::string GaiaAgent::getSystemPrompt() const {
+    // Step 3 names the document tools only while they exist.
+    const std::string documentStep = options_.documentsOff
+        ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+)"
+        : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+)";
     const AgentConfig cfg = config();
     const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl);
     return std::string("You are GAIA, an AI agent ") +
@@ -589,8 +630,7 @@ Answer any question about your provider, model, or whether you are local or clou
 ## How to work
 1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
-3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
-4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum the user states outright, with no file or data behind it (17 times 23), is not data work: answer it yourself, with no tool.
+)" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum the user states outright, with no file or data behind it (17 times 23), is not data work: answer it yourself, with no tool.
 5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
 6. Keep going until the task is finished or you are truly blocked, then answer.
 
@@ -668,6 +708,10 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         return refuse("This chat is private: nothing from it is saved to memory.");
     }
     return std::nullopt;
+}
+
+std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const json& args) const {
+    return automations_ ? automations_->confirmSummaryNamed(tool, args) : AutomationStore::confirmSummary(tool, args);
 }
 
 namespace {
@@ -1117,6 +1161,16 @@ std::string GaiaAgent::systemContext() const {
             out << ".\n";
         }
     }
+    if (options_.documentsOff) {
+        out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "
+               "their documents, tell them document search is turned off, and that Settings > Features in the "
+               "app or /features in the terminal UI turns it back on.\n";
+    }
+    if (options_.visionOff) {
+        out << "- Image reading is off for this run: you cannot look at images, photos, screenshots or scans. If "
+               "the user asks about one, do not guess at what it shows: tell them image reading is turned off, "
+               "and that Settings > Features in the app or /features in the terminal UI turns it back on.\n";
+    }
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
                "answers through the shell or a script either. Installing a package the task needs is fine.\n";
@@ -1126,7 +1180,9 @@ std::string GaiaAgent::systemContext() const {
                "local files to substitute for memory; tell the user memory is off.\n";
     } else if (memoryPrivate()) {
         out << "- This chat is private: you may recall earlier memories, but nothing from this chat is "
-               "saved to memory.\n";
+               "saved to memory. When the user asks you to remember, change or forget something, tell "
+               "them this chat is private, so nothing from it is saved. Do not look for tools, skills or "
+               "files to save it another way.\n";
     }
     if (pythonCommand().empty()) {
         out << "- Python: none found on PATH. Don't plan around it; say so if a task needs it.\n";

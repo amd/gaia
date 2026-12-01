@@ -304,6 +304,57 @@ export async function withoutGaiacpp(page: Page): Promise<void> {
     await withAgentPrograms(page, { gaiacpp: 'unavailable' });
 }
 
+type HarnessMode = 'light' | 'balanced' | 'full';
+
+const HARNESS_MODES: Record<HarnessMode, Record<string, boolean>> = {
+    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
+    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: false, helpers: false, full_model_server: false },
+    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: true, helpers: true, full_model_server: true },
+};
+
+/**
+ * GET /api/harness: *mode* chosen by the user, with *overrides*, on the Full-featured
+ * agent and a 64 GB PC running Qwen3.5 4B (which has a text-only build) unless *over* says otherwise.
+ * Pass `{ auto: true, auto_reason, recommended: mode }` for a mode GAIA picked.
+ */
+export function harness(mode: HarnessMode, overrides: Record<string, boolean> = {}, over: Record<string, unknown> = {}): Record<string, unknown> {
+    // The backend's figures: the text-only build is what saves memory when image reading is off.
+    const textBuild = over.image_reading_available ?? true;
+    const modeSaved = { light: textBuild ? 2930 : 1870, balanced: 1090, full: 0 };
+    return {
+        mode, overrides,
+        auto: false, auto_reason: null, recommended: 'full', recommended_reason: 'ram', ram_gb: 64,
+        chat_model: 'Qwen3.5 4B', image_reading_available: true, embedder_mb: 780,
+        parts: { ...HARNESS_MODES[mode], ...overrides },
+        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
+        modes: HARNESS_MODES,
+        applies_to: {
+            memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
+            web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
+            media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
+        },
+        harness: 'gaiapy',
+        saved_mb: modeSaved[mode],
+        mode_saved_mb: modeSaved,
+        busy: false,
+        notice: false,
+        not_freed: [],
+        chat_model_changed: null,
+        ...over,
+    };
+}
+
+/** A 16 GB PC that GAIA put on Light by itself, running Qwen3.5 4B, which has a text-only build. */
+export const AUTO_LIGHT_16GB = harness('light', {}, {
+    auto: true, auto_reason: 'ram', recommended: 'light', recommended_reason: 'ram', ram_gb: 15.6, chat_model: 'Qwen3.5 4B', image_reading_available: true,
+});
+
+/** Settings > Features answering *view*; PUT answers *put* (a status and body). */
+export async function withHarness(page: Page, view: Record<string, unknown>, put: { status: number; json: unknown } = { status: 200, json: view }): Promise<void> {
+    await page.route((url) => url.pathname === '/api/harness', (route) =>
+        route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
+}
+
 const ROUTES: Record<string, unknown> = {
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
@@ -370,6 +421,8 @@ const ROUTES: Record<string, unknown> = {
     'GET /agents': { agents: [{ id: 'gaia', name: 'GAIA', description: '', source: 'installed', conversation_starters: [], models: [] }], total: 1 },
     'GET /connectors': { connectors: [] },
     'GET /memory/settings': { memory_enabled: true },
+    // Nobody has chosen, as on a fresh install.
+    'GET /harness': harness('full', {}, { auto: true, auto_reason: 'ram' }),
     'GET /memory/embedder': {
         device: 'gpu', chosen: false, default_device: 'gpu',
         options: [

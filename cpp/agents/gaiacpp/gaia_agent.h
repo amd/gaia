@@ -45,12 +45,14 @@ public:
         // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
         bool unattended = false;
         bool documents = true;       // index_document / query_documents
+        bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
         bool automations = true;     // scheduled reminders, summaries, alerts and triggers
         std::string automationsPath; // empty = AutomationStore::defaultPath()
         bool vision = true;          // analyze_image
+        bool visionOff = false;      // the user switched image reading off: calls and the prompt say so
         std::string visionModel;     // empty = the agent's own model
         std::string transcribeModel; // empty = no transcribe_audio
         std::string audioBaseUrl;    // empty = the agent's endpoint
@@ -82,6 +84,9 @@ public:
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
 
+    /// The approval line for an automation call, naming the automation an id points to; "" for any other tool.
+    std::string automationConfirmSummary(const std::string& tool, const json& args) const;
+
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
 
@@ -93,6 +98,13 @@ public:
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
     void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
+
+    /// What the user is told when document search or image reading is needed while switched off.
+    static const char* documentsOffNotice();
+    static const char* visionOffNotice();
+
+    /// Image files (PNG, JPEG, GIF, WebP, BMP) among `paths`, by extension.
+    static std::vector<std::string> imageFiles(const std::vector<std::string>& paths);
 
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);

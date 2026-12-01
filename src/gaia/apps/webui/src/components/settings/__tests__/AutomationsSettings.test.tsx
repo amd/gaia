@@ -68,6 +68,17 @@ describe('AutomationsSettings', () => {
         expect(screen.queryByText(/Nothing delivers these yet/)).toBeNull();
     });
 
+    it('words an automation on weekdays as one phrase, not "Every day" beside "Days: Weekdays"', async () => {
+        const next = new Date(2026, 11, 1, 8, 0).getTime() / 1000;
+        const weekday = { ...DIGEST, name: 'Seattle weather', every_seconds: 86400, days: 'mon,tue,wed,thu,fri', quiet: '', next_at: next };
+        routes = { 'GET /automations': () => ({ body: { automations: [weekday], delivers: true } }) };
+        render(<AutomationsSettings />);
+        const card = (await screen.findByText('Seattle weather')).closest('li')!;
+        expect(within(card).getByText('Weekdays at 8:00 AM')).toBeTruthy();
+        expect(within(card).queryByText('Every day')).toBeNull();
+        expect(card.textContent).not.toMatch(/Days:/);
+    });
+
     it('says how to add one when there are none', async () => {
         routes = { 'GET /automations': () => ({ body: { automations: [], delivers: false } }) };
         render(<AutomationsSettings />);
