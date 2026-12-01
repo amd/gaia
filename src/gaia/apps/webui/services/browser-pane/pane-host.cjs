@@ -942,7 +942,7 @@ class PaneHost {
     this.requireNoDialog(tab);
     return this.withAgent(tab, allowedOrigins, async () => {
       if (tab.cursor && tab.state.control === "shared") {
-        tab.cursor.setStatus(label || "Observing page...", { thinking: true }).catch(() => {});
+        tab.cursor.setStatus(label || "Observing page...", { thinking: true, eyes: "read" }).catch(() => {});
       }
       const main = wc.mainFrame;
       const targets = frames === "all" ? [main, ...main.framesInSubtree.filter((f) => f !== main)] : [main];
@@ -1121,7 +1121,7 @@ class PaneHost {
           else {
             await this.settle(wc);
             if (tab.cursor && tab.state.control === "shared") {
-              tab.cursor.setStatus("Thinking...", { thinking: true }).catch(() => {});
+              tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
             }
           }
         } catch (err) {

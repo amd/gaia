@@ -63,6 +63,7 @@ describe("AgentCursor", () => {
     expect(cdp.send.mock.calls.filter(([m]) => m === "Page.createIsolatedWorld")).toHaveLength(1);
     const exprs = evalCalls(cdp).map((p) => p.expression);
     expect(exprs[0]).toContain("startAgentCursor");
+    expect(exprs[0]).toContain("data:image/png;base64,");
     expect(exprs[1]).toContain('"x":120,"y":60');
     expect(exprs[1]).toContain('"label":"Clicking"');
     expect(exprs[2]).toContain('.pulse({"x":120,"y":60})');
@@ -151,7 +152,12 @@ describe("AgentCursor", () => {
 
     const ring = makeEl("div");
     const ripple = makeEl("div");
+    const rippleInner = makeEl("div");
     const cursorEl = makeEl("div");
+    const pointerWrap = makeEl("div");
+    const pillEl = makeEl("div");
+    const eyesSlot = makeEl("span");
+    const eyesEl = makeEl("span");
     const dotEl = makeEl("span");
     const labelEl = makeEl("span");
     let attachedShadowMode = null;
@@ -162,7 +168,20 @@ describe("AgentCursor", () => {
       attachedShadowMode = mode;
       return {
         innerHTML: "",
-        querySelector: (sel) => ({ ".ring": ring, ".ripple": ripple, ".cursor": cursorEl, ".dot": dotEl, ".label": labelEl }[sel] || null),
+        querySelector: (sel) =>
+          ({
+            ".ring": ring,
+            ".ripple": ripple,
+            ".ripple-inner": rippleInner,
+            ".cursor": cursorEl,
+            ".pointer-wrap": pointerWrap,
+            ".pill": pillEl,
+            ".eyes-slot": eyesSlot,
+            ".eyes": eyesEl,
+            ".dot": dotEl,
+            ".label": labelEl,
+          }[sel] || null),
+        querySelectorAll: () => [],
       };
     };
 
@@ -186,13 +205,14 @@ describe("AgentCursor", () => {
     };
     sandbox.globalThis = sandbox;
 
-    const ok = vm.runInNewContext(`(${WORLD_SOURCE})({})`, sandbox);
+    const ok = vm.runInNewContext(`(${WORLD_SOURCE})({ eyesSheetUrl: "data:image/png;base64,AA==" })`, sandbox);
     expect(ok).toBe(true);
     expect(attachedShadowMode).toBe("closed");
     expect(hostAppended).toBe(host);
     expect(host.style.cssText).toContain("all:initial");
     expect(host.style.cssText).toContain("pointer-events:none");
     expect(host.style.cssText).toContain("z-index:2147483647");
+    expect(eyesEl.style.maskImage).toContain("data:image/png;base64,AA==");
 
     const api = sandbox.__gaiaAgentCursor;
     api.move({ x: 140, y: 76, fromX: 20, fromY: 20, label: "Clicking", showRing: true });
@@ -217,11 +237,14 @@ describe("AgentCursor", () => {
     expect(ring.classList.has("visible")).toBe(false);
     expect(host.style.display).toBe("none");
 
-    // Calling setStatus while hidden shows the cursor in the viewport with the thinking pulse.
-    api.setStatus({ label: "Observing page...", thinking: true });
+    // Calling setStatus while hidden shows the cursor in the viewport with the thinking pulse and read eyes.
+    api.setStatus({ label: "Observing page...", thinking: true, eyes: "read" });
     expect(labelEl.textContent).toBe("Observing page...");
     expect(cursorEl.classList.has("visible")).toBe(true);
+    expect(cursorEl.classList.has("floating")).toBe(true);
     expect(dotEl.classList.has("thinking")).toBe(true);
+    expect(pillEl.classList.has("thinking")).toBe(true);
+    expect(eyesEl.style.maskPosition).toBeTruthy();
     expect(host.style.display).toBe("block");
 
     api.destroy();

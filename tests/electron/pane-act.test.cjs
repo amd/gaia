@@ -171,7 +171,7 @@ describe("trusted input", () => {
 
     const reply = await host.agentAct("chat-1", null, { kind: "scroll", deltaY: 420 }, null, APP);
     expect(reply).toMatchObject({ tabId: host.activeTabId, url: "http://127.0.0.1:5000/form.html" });
-    expect(moveTo).toHaveBeenCalledWith(400, 300, { label: "Scrolling", showRing: false });
+    expect(moveTo).toHaveBeenCalledWith(400, 300, { label: "Scrolling", showRing: false, eyes: "tool", mode: "scroll" });
     const scrollCall = wc.mainFrame.executeJavaScript.mock.calls.find(([code]) => code.includes("window.scrollBy"));
     expect(scrollCall).toBeTruthy();
     expect(scrollCall[0]).toContain("(420)");
@@ -186,7 +186,7 @@ describe("trusted input", () => {
       frame: null,
       selector: null,
     });
-    expect(cursor.moveTo).toHaveBeenCalledWith(512, 384, { label: "Scrolling", showRing: false });
+    expect(cursor.moveTo).toHaveBeenCalledWith(512, 384, { label: "Scrolling", showRing: false, eyes: "tool", mode: "scroll" });
     expect(send).toHaveBeenCalledWith("Input.dispatchMouseEvent", {
       type: "mouseWheel",
       x: 512,

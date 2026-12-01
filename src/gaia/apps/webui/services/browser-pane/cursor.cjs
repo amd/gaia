@@ -16,8 +16,17 @@ const fs = require("fs");
 const path = require("path");
 
 const WORLD_SOURCE = fs.readFileSync(path.join(__dirname, "cursor-world.js"), "utf8");
-const DEFAULT_GLIDE_MS = 340;
-const DEFAULT_PULSE_MS = 160;
+const EYES_SHEET_DATA_URL = (() => {
+  try {
+    const pngPath = path.join(__dirname, "..", "..", "src", "assets", "gaia-eyes.png");
+    const buf = fs.readFileSync(pngPath);
+    return `data:image/png;base64,${buf.toString("base64")}`;
+  } catch {
+    return null;
+  }
+})();
+const DEFAULT_GLIDE_MS = 420;
+const DEFAULT_PULSE_MS = 220;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -56,7 +65,7 @@ class AgentCursor {
       });
       if (!world || typeof world.executionContextId !== "number") return false;
       this.contextId = world.executionContextId;
-      await this.evalInWorld(`(${WORLD_SOURCE})({})`);
+      await this.evalInWorld(`(${WORLD_SOURCE})(${JSON.stringify({ eyesSheetUrl: EYES_SHEET_DATA_URL })})`);
       return true;
     } catch {
       this.contextId = null;
@@ -125,6 +134,9 @@ class AgentCursor {
       label: opts.label || "GAIA",
       rect: opts.rect || null,
       showRing: opts.showRing !== false,
+      durationMs: this.glideMs,
+      eyes: opts.eyes || "tool",
+      mode: opts.mode || "click",
     });
     this.lastPos = { x: tx, y: ty };
     if (!moved) return;
@@ -145,11 +157,12 @@ class AgentCursor {
   }
 
   /** Update the cursor pill label immediately (and show the cursor if hidden) without gliding. */
-  async setStatus(label, { thinking = false } = {}) {
+  async setStatus(label, { thinking = false, eyes } = {}) {
     if (this.disposed) return;
     const ok = await this.invoke("setStatus", {
       label: label || "GAIA",
       thinking: Boolean(thinking),
+      eyes: eyes || (thinking ? "think" : "read"),
     });
     if (ok) this.visible = true;
   }

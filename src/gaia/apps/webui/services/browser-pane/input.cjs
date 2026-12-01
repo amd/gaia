@@ -427,7 +427,7 @@ async function clickIn(ctx, frame, at, label = "Clicking") {
     );
   }
   if (ctx.cursor) {
-    await ctx.cursor.moveTo(at.x, at.y, { label });
+    await ctx.cursor.moveTo(at.x, at.y, { label, eyes: "tool", mode: "click" });
     await ctx.cursor.pulse(at.x, at.y);
   }
   await clickAt(ctx, at);
@@ -479,7 +479,7 @@ async function perform({ ctx, action, frame, selector }) {
           // Fall back to default center if viewport measurement fails.
         }
       }
-      await ctx.cursor.moveTo(center.x, center.y, { label: action.label || "Scrolling", showRing: false });
+      await ctx.cursor.moveTo(center.x, center.y, { label: action.label || "Scrolling", showRing: false, eyes: "tool", mode: "scroll" });
     }
     if (targetFrame) {
       await ctx.exec(targetFrame, call(SCROLL_JS, action.deltaY), "Scrolling the page");
