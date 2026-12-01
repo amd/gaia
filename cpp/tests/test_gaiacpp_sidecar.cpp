@@ -2977,6 +2977,29 @@ TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
     }
 }
 
+// Sending the model to file_read for a small table is GAIA's own choice: the step is skipped, not failed.
+TEST_F(GaiacppSidecar, ACommandRedirectedToFileReadIsASkippedStepNotAFailure) {
+    const fs::path sales = work_ / "sales.csv";
+    std::ofstream(sales) << "region,revenue\nNorth,5\nSouth,7\n";
+    mock().pushResponse(toolReply("bash_execute", {{"command", "awk -F, 'NR>1 {s+=$2} END {print s}' " + sales.string()}}));
+    mock().pushResponse(answerReply("12."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-redirect", "add up the revenue column of sales.csv",
+                            {{"session_id", "chat-redirect"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int at = indexOf(events, "tool_result", 0,
+                           [](const json& e) { return e.value("tool", "") == "bash_execute"; });
+    ASSERT_GE(at, 0) << t.describe();
+    const json& data = events[at]["data"];
+    EXPECT_NE(data.value("error", "").find("is a small table: read it with file_read first"), std::string::npos)
+        << data.dump();
+    EXPECT_EQ(data.value("status", ""), "denied") << data.dump();
+    EXPECT_EQ(data.value("declined_by", ""), "agent") << data.dump();
+}
+
 TEST_F(GaiacppSidecar, DetachingADocumentDropsItsPassagesFromEarlierTurns) {
     const fs::path plan = root_ / "outside" / "plan.txt";
     const fs::path policy = root_ / "outside" / "policy.txt";
