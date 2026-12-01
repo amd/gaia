@@ -876,6 +876,7 @@ const messages: Messages = {
     'tool.failed': 'Falhou: {label}',
     'tool.unfinished': 'Não terminou: {label}',
     'tool.declined': 'Você recusou: {label}',
+    'tool.notSaved': 'Nada foi salvo na memória',
     'tool.refused': 'Bloqueado pelo GAIA: {label}',
     'tool.timedOut': 'Expirou, nada foi executado: {label}',
     'tool.autoDeclined': 'Não executado, desnecessário para esta solicitação: {label}',

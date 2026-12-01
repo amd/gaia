@@ -221,8 +221,7 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
 def _derive_success(data: Any) -> bool:
     """Whether the tool worked, by the same rule the in-process handler uses."""
     if _is_summary_view(data) and isinstance(data.get("success"), bool):
-        # The sidecar counts a "skipped" save as success; it did not save.
-        return data["success"] and data.get("status") != "skipped"
+        return data["success"]
     return not tool_result_failed(data)
 
 

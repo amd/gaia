@@ -911,6 +911,7 @@ const messages: Messages = {
     'tool.failed': 'تعذّر: {label}',
     'tool.unfinished': 'لم يكتمل: {label}',
     'tool.declined': 'رفضتَ: {label}',
+    'tool.notSaved': 'لم يُحفظ شيء في الذاكرة',
     'tool.refused': 'حظرها GAIA: {label}',
     'tool.timedOut': 'انتهت المهلة ولم يُنفَّذ شيء: {label}',
     'tool.autoDeclined': 'لم يُنفَّذ، لا حاجة إليه لهذا الطلب: {label}',

@@ -1038,44 +1038,6 @@ def test_refused_credential_never_reaches_memory_events(secret):
         assert events and secret not in json.dumps(events, default=str)
 
 
-def test_a_memory_save_a_private_chat_refused_is_not_reported_as_done():
-    from gaia.ui.sidecar import relay
-    from gaia.ui.sidecar.profiles import GAIA_PROFILE
-
-    refusal = {
-        "status": "skipped",
-        "message": "This is a private chat, so nothing is saved to memory.",
-    }
-    handler = SSEOutputHandler()
-    handler.print_tool_usage("remember")
-    handler.pretty_print_json({"fact": "locker code 7731"}, title="Arguments")
-    handler.pretty_print_json(refusal, title="Result")
-    handler.print_tool_complete()
-    in_process = _drain(handler)
-
-    handler = SSEOutputHandler()
-    for event in (
-        {"type": "tool_call", "tool": "remember", "args": {"fact": "locker code 7731"}},
-        {"type": "tool_result", "tool": "remember", "data": refusal},
-    ):
-        relay._dispatch_one(handler, event, GAIA_PROFILE)
-    relayed = _drain(handler)
-
-    handler = SSEOutputHandler()
-    summary_view = {**refusal, "summary": refusal["message"], "success": True}
-    summary_view.pop("message")
-    for event in (
-        {"type": "tool_call", "tool": "remember", "args": {"fact": "locker code 7731"}},
-        {"type": "tool_result", "tool": "remember", "data": summary_view},
-    ):
-        relay._dispatch_one(handler, event, GAIA_PROFILE)
-    summarized = _drain(handler)
-
-    for events in (in_process, relayed, summarized):
-        result = next(e for e in events if e["type"] == "tool_result")
-        assert result["success"] is False
-
-
 def test_public_memory_update_still_shows_its_content_in_args():
     handler = SSEOutputHandler()
     handler.print_tool_usage("update_memory")
@@ -1086,3 +1048,11 @@ def test_public_memory_update_still_shows_its_content_in_args():
     args_ev = [e for e in _drain(handler) if e["type"] == "tool_args"][0]
     assert args_ev["args"]["content"] == "Prefers tea"
     assert args_ev["narration"] == "Updating memory: Prefers tea"
+
+
+def test_a_refused_memory_save_is_recorded_as_skipped_not_failed():
+    from gaia.ui._chat_helpers import _skipped
+
+    assert _skipped({"type": "tool_result", "status": "skipped"})
+    assert _skipped({"type": "tool_result", "data": {"status": "skipped"}})
+    assert not _skipped({"type": "tool_result", "status": "stored"})

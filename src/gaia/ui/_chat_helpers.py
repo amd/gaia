@@ -3494,6 +3494,12 @@ def _denial(event: dict) -> Optional[str]:
     return "declined"
 
 
+def _skipped(event: dict) -> bool:
+    """Whether a ``tool_result`` reports a call that refused to act ("skipped"); a relayed one nests it in ``data``."""
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    return event.get("status", data.get("status")) == "skipped"
+
+
 def _needed_model(event: dict) -> Optional[str]:
     """The model a ``tool_result`` says its call lacked; a relayed one nests it in ``data``."""
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
@@ -5707,6 +5713,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         denial = _denial(event)
                         if denial:
                             tool_step[denial] = True
+                        if _skipped(event):
+                            tool_step["skipped"] = True
                         # Kept so a reopened chat still offers the download.
                         if _needed_model(event):
                             tool_step["needsModel"] = _needed_model(event)

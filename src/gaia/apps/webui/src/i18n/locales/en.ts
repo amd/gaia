@@ -912,6 +912,7 @@ export const enMessages = {
     'tool.failed': '{label} failed',
     'tool.unfinished': '{label} didn\'t finish',
     'tool.declined': 'You declined: {label}',
+    'tool.notSaved': 'Nothing was saved to memory',
     'tool.refused': 'Blocked by GAIA: {label}',
     'tool.timedOut': 'Timed out, nothing ran: {label}',
     'tool.autoDeclined': 'Not run, not needed for this request: {label}',

@@ -305,6 +305,7 @@ export interface AgentStepResponse {
   render?: string | null;
   result?: string | null;
   ruleIds?: string[] | null;
+  skipped?: boolean | null;
   success?: boolean | null;
   timedOut?: boolean | null;
   timestamp?: number;

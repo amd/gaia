@@ -572,6 +572,17 @@
         ],
         "title": "Ruleids"
       },
+      "skipped": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Skipped"
+      },
       "success": {
         "anyOf": [
           {
