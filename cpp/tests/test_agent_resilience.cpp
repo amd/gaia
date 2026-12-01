@@ -1204,23 +1204,24 @@ TEST(AgentResilience, EmptyRepliesAtTheLengthLimitNameTheLimit) {
     EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("hit the length limit"), std::string::npos);
 }
 
-// A run nobody watches (gaiacpp -p): three more asks, each firmer, before the turn gives up.
-// From Terminal-Bench dna-insert: every tool call had worked, and the task ended after two cut-offs.
-TEST(AgentResilience, AHeadlessRunAsksThreeTimesAfterCutOffsBeforeGivingUp) {
+// A run nobody watches (gaiacpp -p): ten more asks, each firmer, before the turn gives up.
+// From Terminal-Bench 2.1: 6 of 10 tasks ended after 2-3 cut-offs with most of their time left.
+TEST(AgentResilience, AHeadlessRunKeepsAskingAfterCutOffsBeforeGivingUp) {
     bench::MockLlmServer mock;
     const std::string spent =
         R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})";
-    mock.pushResponses(spent, 5);
+    mock.pushResponses(spent, 13);
     AgentConfig cfg = cfgFor(mock);
     cfg.headless = true;
+    cfg.maxSteps = 50;
     cfg.stepBudgetNotices = false;
     ResilienceAgent agent(cfg);
     agent.initForTest();
     json r = agent.processQuery("go");
     const std::string result = r["result"].get<std::string>();
     EXPECT_NE(result.find("whole reply limit"), std::string::npos) << result;
-    EXPECT_NE(result.find("4 times in a row"), std::string::npos) << result;
-    EXPECT_EQ(mock.requestCount(), 4) << "asked again three times, then stopped";
+    EXPECT_NE(result.find("11 times in a row"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 11) << "asked again ten times, then stopped";
     EXPECT_EQ(lastUserText(mock.receivedBodies()[1]).find("times in a row"), std::string::npos);
     EXPECT_NE(lastUserText(mock.receivedBodies()[2]).find("2 times in a row"), std::string::npos)
         << "the second ask is firmer";
@@ -2136,13 +2137,14 @@ TEST(AgentReasoningBudget, AReplyThatHasBegunToActIsNotStopped) {
     EXPECT_EQ(lastUserText(mock.receivedBodies()[1]).find("reasoning ran past"), std::string::npos);
 }
 
-TEST(AgentReasoningBudget, FourStopsInARowEndTheTurnNamingTheBudget) {
+TEST(AgentReasoningBudget, ElevenStopsInARowEndTheTurnNamingTheBudget) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
-    for (int i = 0; i < 6; ++i) mock.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
+    for (int i = 0; i < 13; ++i) mock.pushSseStream(reasoningThen(100 * 1024, "LEAKED"));
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.headless = true;
+    cfg.maxSteps = 50;
     cfg.reasoningBudget = 1000;
     cfg.stepBudgetNotices = false;  // no closing call: the stop message itself is under test
     ResilienceAgent agent(cfg);
@@ -2150,9 +2152,34 @@ TEST(AgentReasoningBudget, FourStopsInARowEndTheTurnNamingTheBudget) {
     json r = agent.processQuery("go");
     const std::string result = r["result"];
     EXPECT_EQ(r["status"], "error") << r.dump();
-    EXPECT_NE(result.find("reasoning ran past its budget of 1000 tokens"), std::string::npos) << result;
+    EXPECT_NE(result.find("reasoning ran past its budget of 1000 tokens"), std::string::npos)
+        << "a budget under the 8192 floor is never raised: " << result;
     EXPECT_NE(result.find("--reasoning-budget"), std::string::npos) << result;
-    EXPECT_EQ(mock.requestCount(), 4) << "asked again three times, then stopped";
+    EXPECT_EQ(mock.requestCount(), 11) << "asked again ten times, then stopped";
+}
+
+// Thinks that keep running away get a tighter budget each time, to a floor of 8192 tokens.
+TEST(AgentReasoningBudget, RepeatedStopsTightenTheBudgetToAFloor) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 4; ++i) mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 40000;  // about 160 KB
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Acted.") << r.dump();
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u);
+    // Each nudge names the budget its stopped reply ran under: 40000, 40000, then half, then a quarter.
+    EXPECT_NE(lastUserText(bodies[1]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[1]);
+    EXPECT_NE(lastUserText(bodies[2]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[2]);
+    EXPECT_NE(lastUserText(bodies[3]).find("ran past 20000 tokens"), std::string::npos) << lastUserText(bodies[3]);
+    EXPECT_NE(lastUserText(bodies[4]).find("ran past 10000 tokens"), std::string::npos) << lastUserText(bodies[4]);
+    EXPECT_NE(lastUserText(bodies[4]).find("exactly one small tool call"), std::string::npos);
 }
 
 TEST(AgentReasoningBudget, AStopLeavesNothingBehindForTheNextRequest) {

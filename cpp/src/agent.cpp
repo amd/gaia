@@ -2474,6 +2474,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     shortCfg.maxTokens = std::min(cfg.maxTokens, 1024);
     bool shortNext = false;
     int lastLimit = cfg.replyTokenLimit();
+    int lastBudget = cfg.reasoningBudget;  // the reasoning budget of the last request
     std::string llmError;       // the model call failure that ended the loop
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
     // The server has no model by that name.
@@ -2627,7 +2628,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         LlmResult llmResult;
         const auto llmStarted = std::chrono::steady_clock::now();
         try {
-            const AgentConfig& stepCfg = shortNext ? shortCfg : cfg;
+            AgentConfig stepCfg = shortNext ? shortCfg : cfg;
+            // Unattended, thinks that keep running away get a tighter budget each time, down to 8192
+            // (a first call on a hard task thinks 4-8K tokens): half after the second, a quarter after
+            // the third, ... until a tool works again.
+            if (cfg.headless && cfg.reasoningBudget > 0 && cutOffsInARow >= 2) {
+                const int shift = (std::min)(cutOffsInARow - 1, 8);
+                stepCfg.reasoningBudget = (std::min)(cfg.reasoningBudget, (std::max)(8192, cfg.reasoningBudget >> shift));
+            }
+            lastBudget = stepCfg.reasoningBudget;
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
             llmResult = callLlmResilient(messages, turnSystemPrompt, stepCfg);
@@ -2896,8 +2905,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // every tool call working ended after two such replies, with time to spare.
             const bool thoughtToALimit = capped || atLimit;
             cutOffsInARow = thoughtToALimit ? cutOffsInARow + 1 : 0;
-            // Unattended, three more asks; with someone watching, one, as before.
-            const int asks = cfg.headless ? 3 : 1;
+            // Unattended, the run keeps going while steps remain, up to ten in a row (each costs at most
+            // the budget); with someone watching, one ask, as before. In Terminal-Bench 2.1, 6 of 10
+            // tasks ended after 2-3 cut-offs with most of their time left.
+            const int asks = cfg.headless ? 10 : 1;
             if (thoughtToALimit ? cutOffsInARow > asks : emptyNudged) {
                 endedBy = capped ? "budget" : atLimit ? "limit" : "empty";  // what ended the turn, for its message
                 stopReason = "empty";
@@ -2906,15 +2917,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             emptyNudged = true;
             const std::string again =
                 cutOffsInARow >= 2 ? " This is " + std::to_string(cutOffsInARow) +
-                                         " times in a row: reply with a single tool call and almost no reasoning."
+                                         " times in a row: reply with exactly one small tool call (read one file, "
+                                         "run one short command) and almost no reasoning."
                                    : "";
             if (capped) {
                 console_->printWarning("The model's reasoning ran past its budget of " +
-                                       std::to_string(cfg.reasoningBudget) + " tokens with no answer or tool call (" +
+                                       std::to_string(lastBudget) + " tokens with no answer or tool call (" +
                                        llmResult.cutOffReport + "); asking it to act.");
                 Message retry;
                 retry.role = MessageRole::USER;
-                retry.content = "[Your reasoning ran past " + std::to_string(cfg.reasoningBudget) +
+                retry.content = "[Your reasoning ran past " + std::to_string(lastBudget) +
                                 " tokens without a tool call or an answer, so it was stopped and discarded.] "
                                 "Don't work out the whole solution in your head. Take the next step now with one "
                                 "tool call (look at a file, run a command, or write a first version), then go on "
@@ -3207,7 +3219,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                           : stopReason == "empty"
                               ? (endedBy == "budget"
                                      ? "Task stopped: the model's reasoning ran past its budget of " +
-                                           std::to_string(cfg.reasoningBudget) + " tokens with no tool call or answer, " +
+                                           std::to_string(lastBudget) + " tokens with no tool call or answer, " +
                                            std::to_string(cutOffsInARow) + " times in a row. Raise "
                                            "--reasoning-budget (0 turns it off), lower --effort, or pick a model "
                                            "that reasons less."
