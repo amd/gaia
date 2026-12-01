@@ -187,6 +187,63 @@ TEST(GaiaAgentTest, AWriteOutsideTheFoldersIsRefusedWithoutAskingTheUser) {
     EXPECT_TRUE(fs::exists(w.path / "out" / "kept.txt"));
 }
 
+#ifndef _WIN32
+TEST(GaiaAgentTest, ADiskSpaceCommandAsksToRunNotForTheWholeFolder) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> folderAsks;
+    agent.setPathAccessPrompt([&folderAsks](const std::string& path) {
+        folderAsks.push_back(path);
+        return false;
+    });
+    std::vector<std::string> runAsks;
+    agent.toolRegistry().setConfirmCallback([&runAsks](const std::string&, const json& args) {
+        runAsks.push_back(args.value("command", ""));
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const std::string other = elsewhere.path.u8string();
+    for (const std::string& command : {std::string("df -h /"), "df -h " + other, "du -sh " + other}) {
+        folderAsks.clear();
+        runAsks.clear();
+        json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        EXPECT_TRUE(folderAsks.empty()) << command << " asked to let GAIA use " << folderAsks.front();
+        EXPECT_EQ(runAsks, std::vector<std::string>{command}) << command << " ran without a card: " << r.dump();
+        EXPECT_EQ(r.value("exit_code", -1), 0) << command << ": " << r.dump();
+    }
+    // Reading a file there, or listing every entry, is still a question about the folder.
+    for (const std::string& command : {"cat " + other + "/notes.txt", "du --files0-from=" + other + "/x", "du -a " + other}) {
+        folderAsks.clear();
+        agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        EXPECT_FALSE(folderAsks.empty()) << command;
+    }
+}
+#endif
+
+TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    ASSERT_TRUE(agent.tools().hasTool("get_system_info"));
+    const json r = agent.toolRegistry().executeTool("get_system_info", json::object());
+    EXPECT_EQ(asked, 0);
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    for (const char* field : {"os", "cpu_count", "cpu_percent", "memory_total_gb", "memory_available_gb",
+                              "memory_used_pct", "disk_total_gb", "disk_free_gb", "disk_used_pct"}) {
+        EXPECT_TRUE(r.contains(field)) << field << " missing: " << r.dump();
+    }
+    EXPECT_GT(r.value("memory_total_gb", 0.0), 0.0) << r.dump();
+    EXPECT_GT(r.value("disk_total_gb", 0.0), 0.0) << r.dump();
+    EXPECT_LE(r.value("disk_free_gb", 0.0), r.value("disk_total_gb", 0.0)) << r.dump();
+    EXPECT_FALSE(r.contains("note")) << r.dump();
+}
+
 TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     Workdir w;
     bench::MockLlmServer mock;

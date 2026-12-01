@@ -46,10 +46,3 @@ published upstream release linked below.
 - **Copyright:** Copyright (c) Jaroslav Kysela, Abramo Bagnara, Takashi Iwai and the ALSA
   project contributors.
 - **Source:** https://github.com/alsa-project/alsa-lib/releases/tag/v1.2.12
-
-## libkeyutils (keyutils)
-
-- **Ships in:** the Linux agent binaries, from the Rocky Linux 9 build container's
-  OpenSSL/Kerberos (keyutils-libs 1.6.3).
-- **Copyright:** Copyright (C) Red Hat, Inc. Written by David Howells.
-- **Source:** https://git.kernel.org/pub/scm/linux/kernel/git/dhowells/keyutils.git/tag/?h=v1.6.3
