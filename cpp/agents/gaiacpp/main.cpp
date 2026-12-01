@@ -108,6 +108,7 @@ struct Cli {
     std::string visionModel;
     std::string transcribeModel;
     std::string imageModel;
+    std::string effort;
     std::string configFile;
     std::string host = "127.0.0.1";
     std::string serveKeyEnv;
@@ -166,6 +167,10 @@ void printUsage() {
         "  --max-tokens N            Max tokens per reply (default: sized from the\n"
         "                            window the model is loaded with)\n"
         "  --temperature T           Sampling temperature\n"
+        "  --effort LEVEL            Reasoning effort sent with every request as\n"
+        "                            reasoning_effort: low, medium, high, or another\n"
+        "                            word the endpoint takes (env GAIA_REASONING_EFFORT;\n"
+        "                            default: not sent, the server decides)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
@@ -220,7 +225,8 @@ void printUsage() {
         "Other:\n"
         "  --debug, -v/--version, -h/--help\n\n"
         "Environment: GAIA_BASE_URL, GAIA_MODEL_ID, GAIA_API_KEY, LEMONADE_BASE_URL,\n"
-        "LEMONADE_API_KEY, FIREWORKS_API_KEY (with --provider fireworks).\n";
+        "LEMONADE_API_KEY, FIREWORKS_API_KEY (with --provider fireworks),\n"
+        "GAIA_REASONING_EFFORT.\n";
 }
 
 [[noreturn]] void usageError(const std::string& msg) {
@@ -279,6 +285,13 @@ double toTemperature(const std::string& flag, const std::string& v) {
     }
     if (!validTemperature(t)) usageError(flag + " needs a number from 0 to 2, got '" + v + "'");
     return t;
+}
+
+std::string toEffort(const std::string& flag, const std::string& v) {
+    if (v.empty() || !gaia::validReasoningEffort(v)) {
+        usageError(flag + " needs one word such as low, medium or high, got '" + v + "'");
+    }
+    return v;
 }
 
 // True when a token looks like a CLI option (`-x`, `--flag`, `--flag=value`, or `--`), so `-p`
@@ -350,6 +363,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--ctx-size") cli.ctxSize = toPositiveInt(a, need(i, a));
         else if (a == "--max-tokens") cli.maxTokens = toPositiveInt(a, need(i, a));
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
+        else if (a == "--effort" || a == "--reasoning-effort") cli.effort = toEffort(a, need(i, a));
         else if (a == "--max-steps") cli.maxSteps = toPositiveInt(a, need(i, a));
         else if (a == "--max-helpers") cli.maxHelpers = toHelperCount(a, need(i, a));
         else if (a == "--cwd") cli.cwd = need(i, a);
@@ -432,7 +446,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     };
     for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "featureTier", "responseMode",
                             "nativeToolCalls", "embeddingModel", "transcribeModel", "audioBaseUrl",
-                            "imageModel", "mcpConfig", "provider"}) {
+                            "imageModel", "mcpConfig", "provider", "reasoningEffort"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
     for (const char* key : {"contextSize", "maxTokens", "maxSteps"}) {
@@ -447,6 +461,10 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     if (j.contains("maxHelpers") &&
         !(j["maxHelpers"].is_number_integer() && j["maxHelpers"] >= 0 && j["maxHelpers"] <= 64)) {
         fail("maxHelpers", "a whole number from 0 to 64");
+    }
+    if (j.contains("reasoningEffort") && j["reasoningEffort"].is_string() &&
+        !gaia::validReasoningEffort(j["reasoningEffort"].get<std::string>())) {
+        fail("reasoningEffort", "one word such as low, medium or high");
     }
     if (j.contains("temperature") &&
         !(j["temperature"].is_number() && validTemperature(j["temperature"].get<double>()))) {
@@ -529,6 +547,10 @@ Settings buildSettings(const Cli& cli) {
         if (!v.empty()) merged[field] = toPositiveInt(var, v);
     }
 
+    if (const std::string v = gaia::getEnvVar("GAIA_REASONING_EFFORT"); !v.empty()) {
+        merged["reasoningEffort"] = toEffort("GAIA_REASONING_EFFORT", v);
+    }
+
     if (const int n = maxHelpersFromEnv(); n >= 0) merged["maxHelpers"] = n;
     if (cli.maxHelpers >= 0) merged["maxHelpers"] = cli.maxHelpers;
 
@@ -547,6 +569,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;
     if (cli.maxTokens > 0) merged["maxTokens"] = cli.maxTokens;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
+    if (!cli.effort.empty()) merged["reasoningEffort"] = cli.effort;
     if (cli.temperature) merged["temperature"] = *cli.temperature;
     if (cli.temperature) userTemperature = true;
     merged["cardSampling"] = !userTemperature;

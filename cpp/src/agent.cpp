@@ -254,6 +254,13 @@ Agent::Agent(const AgentConfig& config)
         }
     }
 
+    // GAIA_REASONING_EFFORT
+    std::string envEffort = getEnvVar("GAIA_REASONING_EFFORT");
+    if (!envEffort.empty()) {
+        if (validReasoningEffort(envEffort)) { config_.reasoningEffort = envEffort; }
+        else { std::cerr << "[GAIA] GAIA_REASONING_EFFORT='" << envEffort << "' is not one word such as low or high; ignoring\n"; }
+    }
+
     config_.apiKey = resolveApiKey(config_);
     lemonade_.setApiKey(config_.apiKey);
     lemonade_.setAbortCheck([this] { return cancelRequested(); });
@@ -852,6 +859,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["model"] = cfg.modelId;
     requestBody["max_tokens"] = cfg.replyTokenLimit();
     requestBody["temperature"] = cfg.temperature;
+    if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
     if (cfg.cardSampling) {
         if (const auto sampling = knownSampling(cfg.modelId)) {
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;

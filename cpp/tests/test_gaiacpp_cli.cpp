@@ -7,12 +7,17 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #include <process.h>
@@ -933,4 +938,114 @@ TEST_F(GaiacppCli, SkillsAndModelsHelpExitZeroWithUsage) {
         EXPECT_NE(r.stdout_output.find("gaiacpp models"), std::string::npos) << cmd << ": " << r.stdout_output;
         EXPECT_TRUE(r.stderr_output.empty()) << cmd << ": " << r.stderr_output;
     }
+}
+
+TEST_F(GaiacppCli, EffortIsSentOnEveryRequestOnlyWhenOneIsGiven) {
+    // Each run reads one file then answers, so two requests carry the setting.
+    const auto effortsSent = [this](const std::string& args, const std::map<std::string, std::string>& env) {
+        bench::MockLlmServer mock;
+        pushReads(mock, dir_ / "work", 1);
+        const gaia::ProcessResult r = run(mock, "", args, env);
+        EXPECT_EQ(r.exitCode, 0) << args << ": " << r.stderr_output;
+        std::vector<std::string> sent;
+        for (const auto& body : mock.receivedBodies()) {
+            const json j = json::parse(body);
+            sent.push_back(j.contains("reasoning_effort") ? j["reasoning_effort"].get<std::string>() : "(none)");
+        }
+        return sent;
+    };
+    using Sent = std::vector<std::string>;
+    EXPECT_EQ(effortsSent("", {}), (Sent{"(none)", "(none)"})) << "unset sends nothing, as before";
+    EXPECT_EQ(effortsSent(" --effort high", {}), (Sent{"high", "high"}));
+    EXPECT_EQ(effortsSent(" --reasoning-effort low", {}), (Sent{"low", "low"}));
+    EXPECT_EQ(effortsSent("", {{"GAIA_REASONING_EFFORT", "medium"}}), (Sent{"medium", "medium"}));
+    EXPECT_EQ(effortsSent(" --effort low", {{"GAIA_REASONING_EFFORT", "high"}}), (Sent{"low", "low"}))
+        << "the flag beats the variable";
+
+    const fs::path file = dir_ / "effort.json";
+    std::ofstream(file) << json{{"reasoningEffort", "xhigh"}}.dump();
+    EXPECT_EQ(effortsSent(" --config \"" + file.string() + "\"", {}), (Sent{"xhigh", "xhigh"}));
+    EXPECT_EQ(effortsSent(" --config \"" + file.string() + "\"", {{"GAIA_REASONING_EFFORT", "low"}}),
+              (Sent{"low", "low"}))
+        << "the variable beats the settings file";
+}
+
+TEST_F(GaiacppCli, ABadEffortIsRefusedBeforeAnyRequest) {
+    bench::MockLlmServer mock;
+    for (const auto& [args, env] : std::vector<std::pair<std::string, std::map<std::string, std::string>>>{
+             {" --effort HIGH", {}}, {" --effort \"very high\"", {}}, {"", {{"GAIA_REASONING_EFFORT", "Hi!"}}}}) {
+        const gaia::ProcessResult r = run(mock, "", args, env);
+        EXPECT_EQ(r.exitCode, 2) << args << ": " << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("such as low, medium or high"), std::string::npos) << r.stderr_output;
+    }
+    const gaia::ProcessResult missing = run(mock, "", " --effort");
+    EXPECT_EQ(missing.exitCode, 2) << missing.stderr_output;
+
+    const fs::path file = dir_ / "bad-effort.json";
+    std::ofstream(file) << json{{"reasoningEffort", 3}}.dump();
+    const gaia::ProcessResult typed = run(mock, "", " --config \"" + file.string() + "\"");
+    EXPECT_EQ(typed.exitCode, 1) << typed.stderr_output;
+    EXPECT_NE(typed.stderr_output.find("\"reasoningEffort\" must be a string"), std::string::npos)
+        << typed.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
+// A plain OpenAI-compatible endpoint (not Lemonade) that logs every request it gets: with the
+// tools that reach other services switched off, and the tool protocol and reply limit named
+// (so nothing asks the server about its models or window), a headless run talks to nothing but
+// POST <base>/chat/completions. This is what a benchmark's metering proxy sees.
+TEST_F(GaiacppCli, AHeadlessRunTalksOnlyToChatCompletionsOnAPlainEndpoint) {
+    httplib::Server server;
+    std::mutex mu;
+    std::vector<std::string> seen, keys, efforts;
+    std::deque<std::string> replies = {withUsage(toolCall("file_read", json{{"path", "note.txt"}}.dump()), 100, 0, 5),
+                                       withUsage(finalAnswer("it says hello"), 100, 0, 5)};
+    // Every method on every path is logged, so a request to anything but chat completions shows.
+    const auto handle = [&](const httplib::Request& req, httplib::Response& res) {
+        std::lock_guard<std::mutex> lk(mu);
+        seen.push_back(req.method + " " + req.path);
+        keys.push_back(req.get_header_value("Authorization"));
+        const json body = json::parse(req.body, nullptr, false);
+        efforts.push_back(body.is_object() ? body.value("reasoning_effort", "(none)") : "(no body)");
+        if (req.method == "POST" && req.path == "/v1/chat/completions" && !replies.empty()) {
+            res.set_content(replies.front(), "application/json");
+            replies.pop_front();
+        } else {
+            res.status = 404;
+            res.set_content(R"({"error":"not found"})", "application/json");
+        }
+    };
+    server.Get(".*", handle);
+    server.Post(".*", handle);
+    server.Put(".*", handle);
+    server.Patch(".*", handle);
+    server.Delete(".*", handle);
+    server.Options(".*", handle);
+    const int port = server.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread listener([&] { server.listen_after_bind(); });
+    server.wait_until_ready();
+
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    std::map<std::string, std::string> env = isolated();
+    env["BENCH_KEY"] = "sk-test";
+    const std::string cmd = bin + " -p \"what does note.txt say\" -m some-org/some-model"
+                                  " --base-url http://127.0.0.1:" + std::to_string(port) + "/v1"
+                                  " --api-key-env BENCH_KEY --effort high --ctx-size 131072 --max-tokens 8192"
+                                  " --native-tools always --output-format json"
+                                  " --dangerously-skip-permissions --full-access"
+                                  " --no-web --no-memory --no-documents --no-skills --no-vision";
+    const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    server.stop();
+    listener.join();
+
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output << r.stdout_output;
+    EXPECT_EQ(json::parse(r.stdout_output)["status"], "success") << r.stdout_output;
+    std::set<std::string> distinct(seen.begin(), seen.end());
+    EXPECT_EQ(distinct, std::set<std::string>{"POST /v1/chat/completions"})
+        << "requests other than chat completions: " << json(seen).dump();
+    EXPECT_EQ(seen.size(), 2u) << json(seen).dump();
+    EXPECT_EQ(keys, std::vector<std::string>(seen.size(), "Bearer sk-test"));
+    EXPECT_EQ(efforts, std::vector<std::string>(seen.size(), "high"));
 }

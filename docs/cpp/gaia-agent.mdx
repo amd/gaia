@@ -60,8 +60,18 @@ Headless runs deny tools that change things (shell, writes, web) unless you pass
 
 1. Built-in defaults: the model server and model GAIA set up (below), a 32768-token context window, 16384 output tokens, a 1000-step limit, and the sampling the model's card publishes (temperature 0.2 for a model GAIA has no card for). A `temperature` in the settings file or `--temperature` replaces the card's sampling with that temperature alone
 2. The settings file: `--config FILE`, else `$GAIACPP_CONFIG`, else `$XDG_CONFIG_HOME/gaiacpp/config.json` or `~/.config/gaiacpp/config.json` (`%APPDATA%\gaiacpp\config.json` on Windows) when it exists
-3. Environment: `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS`, `GAIA_FEATURE_TIER`, `GAIA_MAX_HELPERS`. `GAIA_AGENT_MAX_STEPS`, the name the Python agent reads, sets the step limit too; when both are set, `GAIA_MAX_STEPS` wins
-4. Flags: `--base-url`, `-m/--model`, `--provider`, `--api-key-env`, `--ctx-size`, `--max-tokens`, `--max-steps`, `--temperature`, `--native-tools`, `--feature-tier`, `--max-helpers`
+3. Environment: `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS`, `GAIA_REASONING_EFFORT`, `GAIA_FEATURE_TIER`, `GAIA_MAX_HELPERS`. `GAIA_AGENT_MAX_STEPS`, the name the Python agent reads, sets the step limit too; when both are set, `GAIA_MAX_STEPS` wins
+4. Flags: `--base-url`, `-m/--model`, `--provider`, `--api-key-env`, `--ctx-size`, `--max-tokens`, `--max-steps`, `--temperature`, `--effort`, `--native-tools`, `--feature-tier`, `--max-helpers`
+
+`--effort LEVEL` (settings file `reasoningEffort`, environment `GAIA_REASONING_EFFORT`) sends `reasoning_effort` with every chat completion request, including a helper's and the closing answer's: `low`, `medium`, `high`, or any other one-word level the endpoint takes. Unset, nothing is sent and the server picks.
+
+To run against a plain OpenAI-compatible endpoint, such as a benchmark's metering proxy, with no request but `POST <base-url>/chat/completions`: name the tool protocol and the reply limit, so nothing asks the server about its models or its window, and switch off the tools that reach anything else:
+
+```bash
+gaiacpp -p --prompt-file task.md --base-url https://proxy.example/v1 -m org/model --api-key-env KEY \n  --effort high --ctx-size 131072 --max-tokens 32768 --max-steps 2147483647 \n  --native-tools always --dangerously-skip-permissions --full-access \n  --no-memory --no-skills --no-documents --no-vision --output-format json
+```
+
+Add `--no-web` when the task should have no web access. With the default `--native-tools auto`, a model GAIA has no card for is looked up on the server (`/models`, then `/props`), and a server that does not label it as tool-calling gets the text tool protocol.
 
 ### Using what GAIA set up
 
