@@ -21,7 +21,9 @@ import ctypes
 import errno
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -670,6 +672,10 @@ class WindowsProbe:
 
 
 # ── Linux / macOS: psutil, plus AMD GPUs through sysfs ───────────────────────
+#
+# Intel GPUs aren't shown: their load is only open to programs with admin
+# rights (the i915/xe perf counters), and the time they spend asleep, which
+# anyone can read, is not their load.
 
 _DRM = Path("/sys/class/drm")
 
@@ -738,6 +744,141 @@ def posix_networks(sys_net: Path = _SYS_NET) -> NetCounters:
             continue
         out[f"net_{name}"] = (name, name, kind, io.bytes_sent, io.bytes_recv)
     return out
+
+
+_NVIDIA_VENDOR = "0x10de"
+_NVIDIA_QUERY = (
+    "nvidia-smi",
+    "--query-gpu=pci.bus_id,name,utilization.gpu,memory.used",
+    "--format=csv,noheader,nounits",
+)
+
+
+def _pci_slot(dev: Path) -> Optional[str]:
+    """``0000:01:00.0`` for a PCI device dir, from its ``uevent``."""
+    try:
+        for line in (dev / "uevent").read_text().splitlines():
+            if line.startswith("PCI_SLOT_NAME="):
+                return line.split("=", 1)[1].strip().lower()
+    except OSError:
+        return None
+    return None
+
+
+def nvidia_gpus(root: Path = _DRM) -> List[Tuple[Path, str]]:
+    """``(device dir, PCI slot)`` for each NVIDIA GPU, whose load sysfs doesn't carry."""
+    found = []
+    for card in sorted(root.glob("card[0-9]*")):
+        if "-" in card.name:
+            continue
+        dev = card / "device"
+        try:
+            vendor = (dev / "vendor").read_text().strip().lower()
+        except OSError:
+            continue
+        slot = _pci_slot(dev) if vendor == _NVIDIA_VENDOR else None
+        if slot:
+            found.append((dev, slot))
+    return found
+
+
+def _nvidia_number(field: str) -> Optional[float]:
+    """A number from ``nvidia-smi``'s CSV, or None for ``[N/A]``-style fields."""
+    try:
+        return float(field)
+    except ValueError:
+        return None
+
+
+def read_nvidia_gpus(
+    gpus: List[Tuple[Path, str]],
+    run: Optional[Callable] = None,
+    names: Optional[Dict[str, str]] = None,
+) -> List[DeviceSample]:
+    """Each NVIDIA GPU's load and memory, from ``nvidia-smi``.
+
+    A suspended GPU reads as idle without asking: ``nvidia-smi`` would wake it,
+    which on a laptop's hybrid graphics costs battery for as long as it is shown.
+    """
+    if not gpus:
+        return []
+    asleep = {dev for dev, _slot in gpus if _runtime_suspended(dev)}
+    awake = [(dev, slot) for dev, slot in gpus if dev not in asleep]
+    readings: Dict[str, Tuple[str, Optional[float], Optional[float]]] = {}
+    if awake:
+        run = run or subprocess.run
+        try:
+            done = run(
+                list(_NVIDIA_QUERY),
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+        except FileNotFoundError as e:
+            raise ResourceProbeError(
+                "nvidia-smi went missing; it comes with NVIDIA's driver"
+            ) from e
+        except subprocess.TimeoutExpired as e:
+            raise ResourceProbeError("nvidia-smi didn't answer within 3 s") from e
+        if done.returncode != 0:
+            raise ResourceProbeError(
+                f"nvidia-smi failed ({done.returncode}): "
+                f"{(done.stderr or done.stdout).strip()[:200]}"
+            )
+        for line in done.stdout.splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) != 4:
+                continue
+            # nvidia-smi pads the PCI domain to 8 digits: 00000000:01:00.0.
+            slot = parts[0].lower()[-12:]
+            readings[slot] = (
+                parts[1],
+                _nvidia_number(parts[2]),
+                _nvidia_number(parts[3]),
+            )
+    # A sleeping GPU keeps the name it was last read with.
+    names = names if names is not None else {}
+    devices = []
+    for dev, slot in gpus:
+        name, busy, mib = readings.get(slot[-12:], (None, None, None))
+        if name:
+            names[slot] = name
+        name = names.get(slot, "NVIDIA GPU")
+        if dev in asleep:
+            devices.append(DeviceSample(str(dev), name, "gpu", 0.0))
+            continue
+        if busy is None:
+            raise ResourceProbeError(f"nvidia-smi gave no load for the GPU at {slot}")
+        used = None if mib is None else int(mib * 2**20)
+        devices.append(
+            DeviceSample(str(dev), name, "gpu", busy, memory_used_bytes=used)
+        )
+    return devices
+
+
+class NvidiaGpus:
+    """NVIDIA GPUs through ``nvidia-smi``, read apart from AMD's sysfs GPUs."""
+
+    def __init__(
+        self,
+        nvidia: List[Tuple[Path, str]],
+        run: Optional[Callable] = None,
+    ) -> None:
+        if nvidia and run is None and shutil.which("nvidia-smi") is None:
+            # e.g. the nouveau driver: nothing reports its load, so it isn't shown.
+            logger.info(
+                "Resource monitor: %d NVIDIA GPU(s) not shown: nvidia-smi, which "
+                "comes with NVIDIA's driver, isn't installed",
+                len(nvidia),
+            )
+            nvidia = []
+        self.nvidia = nvidia
+        self._run = run
+        self._names: Dict[str, str] = {}
+
+    def sample(self) -> List[DeviceSample]:
+        return read_nvidia_gpus(self.nvidia, self._run, self._names)
 
 
 def _read_sysfs_gpus(gpus: List[Tuple[Path, str]]) -> List[DeviceSample]:
@@ -931,6 +1072,7 @@ class PosixProbe:
         npus: Optional[Callable[[], AmdxdnaNpus]] = None,
         sensors: Optional[Callable[[], "Sensors"]] = None,
         mac_gpus: Optional[Callable[[], Callable[[], List[DeviceSample]]]] = None,
+        run: Optional[Callable] = None,
     ) -> None:
         if mac_gpus is None and sys.platform == "darwin":
             mac_gpus = macos_gpus
@@ -938,6 +1080,14 @@ class PosixProbe:
             OptionalPart("GPU", mac_gpus)
             if mac_gpus is not None
             else OptionalPart("GPU", lambda: sysfs_gpus(drm_root))
+        )
+        # Apart from AMD's part, so a broken nvidia-smi can't hide an AMD GPU.
+        self._nvidia: Optional[OptionalPart] = (
+            None
+            if mac_gpus is not None
+            else OptionalPart(
+                "NVIDIA GPU", lambda: NvidiaGpus(nvidia_gpus(drm_root), run)
+            )
         )
         self._mac_gpus = mac_gpus is not None
         if npus is None:
@@ -970,6 +1120,8 @@ class PosixProbe:
         devices = self._gpus.read(
             (lambda read: read()) if self._mac_gpus else _read_sysfs_gpus
         )
+        if self._nvidia is not None:
+            devices += self._nvidia.read(lambda gpus: gpus.sample())
         devices += self._npus.read(lambda npus: npus.sample())
         power, heat, on_battery = self._sensors.read()
         networks = self._net.read(lambda rates: rates.sample())
@@ -980,7 +1132,7 @@ class PosixProbe:
             memory_total_bytes=vm.total,
             devices=devices,
             networks=networks,
-            devices_error=self._gpus.error,
+            devices_error=self._gpu_error(),
             networks_error=self._net.error,
             npus_error=self._npus.error,
             power=power,
@@ -989,6 +1141,11 @@ class PosixProbe:
             power_error=self._sensors.power_error,
             heat_error=self._sensors.heat_error,
         )
+
+    def _gpu_error(self) -> Optional[str]:
+        parts = [self._gpus] + ([self._nvidia] if self._nvidia is not None else [])
+        errors = [p.error for p in parts if p.error is not None]
+        return "; ".join(errors) or None
 
     def close(self) -> None:
         self._npus.close()
@@ -1255,7 +1412,6 @@ def open_linux_power(hwmon: Path = _HWMON, supply: Path = _POWER_SUPPLY):
 def _ioreg(*args: str, run: Optional[Callable] = None, timeout: float = 3) -> list:
     """``ioreg -a`` output as a list of property dicts."""
     import plistlib
-    import subprocess
     from xml.parsers.expat import ExpatError
 
     run = run or subprocess.run
