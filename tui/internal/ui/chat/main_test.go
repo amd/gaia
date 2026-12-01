@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/amd/gaia/tui/internal/catalog"
+	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/lemonade"
@@ -33,6 +34,8 @@ func TestMain(m *testing.M) {
 	// Automatic features follow this PC's RAM; pin it so a test that saves no
 	// mode runs Full on every machine.
 	os.Setenv("GAIA_HARNESS_RAM_GB", "64")
+	// The agent programs these tests name are fakes that print no --help.
+	client.StubGaiacppFlagsForTest()
 	// Diagnostics are always written to the session log; keep them off the
 	// developer's own ~/.gaia/logs.
 	os.Setenv(control.EnvHome, home)

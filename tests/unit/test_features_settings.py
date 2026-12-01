@@ -135,8 +135,16 @@ def test_what_could_not_be_freed_is_reported(client, monkeypatch):
 def fake_gaiacpp(tmp_path, monkeypatch):
     binary = tmp_path / fetch.native_flagship_executable_name()
     binary.write_bytes(b"not a real program")
+    # POSIX only takes a file it may run as the agent.
+    binary.chmod(0o755)
     monkeypatch.setattr(fetch, "native_flagship_candidates", lambda: [binary])
     monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
+    # A gaiacpp as new as this code: its --help lists every flag in the table.
+    monkeypatch.setattr(
+        fetch,
+        "native_flagship_flags",
+        lambda b: frozenset(hm.gaiacpp_flags(hm.resolve("light", {"web": False}))),
+    )
     GaiaConfig.save_key("flagship_agent", "gaiacpp")
     return binary
 
@@ -500,3 +508,43 @@ def test_a_cloud_chat_model_is_not_reloaded(client, monkeypatch):
     GaiaConfig.save_keys({"harness_mode": "full"})
     _mode(client, "light")
     assert asked == []
+
+
+def test_an_older_gaiacpp_gets_only_the_flags_it_knows(
+    fake_gaiacpp, monkeypatch, caplog
+):
+    """It exits on an unknown flag, so GAIA would not start at all."""
+    monkeypatch.setattr(
+        fetch,
+        "native_flagship_flags",
+        lambda b: frozenset(
+            {"--no-memory", "--no-web", "--no-skills", "--max-helpers"}
+        ),
+    )
+    GaiaConfig.save_keys({"harness_mode": "light"})
+    m = mgr.AgentSidecarManager(builtin_specs()["gaia"])
+    with caplog.at_level("WARNING"):
+        argv, _ = m.build_spawn_command(port=45123)
+    assert argv[5:] == ["--no-memory", "--no-skills", "--max-helpers", "0"]
+    assert "document_search, image_reading" in caplog.text
+    assert "gaia init" in caplog.text
+
+
+def test_help_flags_are_read_from_the_binary_once(tmp_path, monkeypatch):
+    import subprocess
+
+    binary = tmp_path / "gaiacpp"
+    binary.write_bytes(b"x")
+    runs = []
+
+    def fake_run(argv, **kw):
+        runs.append(argv)
+        return subprocess.CompletedProcess(
+            argv, 0, "Usage: gaiacpp [--stdio]\n  --no-vision  off\n  a--b pre--x\n", ""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    fetch._HELP_FLAGS.clear()
+    assert fetch.native_flagship_flags(binary) == {"--stdio", "--no-vision"}
+    assert fetch.native_flagship_flags(binary) == {"--stdio", "--no-vision"}
+    assert len(runs) == 1

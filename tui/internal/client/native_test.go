@@ -476,3 +476,47 @@ func TestTheNativeAgentRefusesABadRAMOverride(t *testing.T) {
 		t.Fatalf("err = %v, want one naming %s", err, catalog.HarnessRAMEnv)
 	}
 }
+
+// An agent binary older than the terminal app exits on a flag it doesn't know:
+// it gets only the flags its --help lists, and the log names the rest.
+func TestAnOlderGaiacppGetsOnlyTheFlagsItKnows(t *testing.T) {
+	old := gaiacppKnownFlags
+	t.Cleanup(func() { gaiacppKnownFlags = old })
+	gaiacppKnownFlags = func(string) (map[string]bool, error) {
+		return parseHelpFlags("  --no-web   no web\n  --no-skills  ...\n  --no-memory\n  --max-helpers N\n"), nil
+	}
+	t.Setenv(catalog.HarnessRAMEnv, "64")
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"harness_mode":"light"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAIA_CONFIG_FILE", path)
+	var logged []string
+	c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m", Logf: func(f string, a ...any) {
+		logged = append(logged, fmt.Sprintf(f, a...))
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	want := []string{"--stdio", "--model", "m", "--no-memory", "--no-skills", "--max-helpers", "0"}
+	if got := c.(*SubprocessClient).args; !reflect.DeepEqual(got, want) {
+		t.Errorf("argv = %v, want %v", got, want)
+	}
+	said := strings.Join(logged, "\n")
+	if !strings.Contains(said, "document_search, image_reading") || !strings.Contains(said, "gaia init") {
+		t.Errorf("the log does not name the parts left on and the fix: %q", said)
+	}
+}
+
+func TestHelpFlagsAreReadWholeAndNotFromInsideWords(t *testing.T) {
+	known := parseHelpFlags("Usage: gaiacpp [--stdio] -m, --model ID\n  --no-vision   Image reading off (pre--no-vision is not one)\n  see a--b\n")
+	for _, f := range []string{"--stdio", "--model", "--no-vision"} {
+		if !known[f] {
+			t.Errorf("%s was not read from the help text: %v", f, known)
+		}
+	}
+	if known["--b"] {
+		t.Errorf("a flag was read from inside a word: %v", known)
+	}
+}

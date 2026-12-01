@@ -495,6 +495,24 @@ func ContextTarget(setup HarnessSetup, profile int) int {
 	return profile
 }
 
+// GaiacppFlagsItTakes is GaiacppFlags for a gaiacpp whose --help lists known,
+// and the parts whose flag it lacks. An older gaiacpp exits on a flag it
+// doesn't know, so those parts stay on in that agent and the caller says so.
+func GaiacppFlagsItTakes(setup HarnessSetup, known map[string]bool) (flags, leftOn []string) {
+	flags = []string{}
+	for _, p := range harnessModes.parts {
+		if setup.On(p.ID) || len(p.GaiacppFlagsWhenOff) == 0 {
+			continue
+		}
+		if known[p.GaiacppFlagsWhenOff[0]] {
+			flags = append(flags, p.GaiacppFlagsWhenOff...)
+		} else {
+			leftOn = append(leftOn, p.ID)
+		}
+	}
+	return flags, leftOn
+}
+
 // GaiacppFlags is the gaiacpp command line for setup, in part order; empty when every part is on.
 func GaiacppFlags(setup HarnessSetup) []string {
 	flags := []string{}

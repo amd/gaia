@@ -307,6 +307,27 @@ def gaiacpp_flags(setup: HarnessSetup) -> Tuple[str, ...]:
     return tuple(f for p in PARTS if not setup.on(p) for f in _GAIACPP_FLAGS[p])
 
 
+def gaiacpp_flags_it_takes(
+    setup: HarnessSetup, known: frozenset
+) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """``(flags, parts left on)`` for a gaiacpp whose ``--help`` lists ``known``.
+
+    An older gaiacpp exits on a flag it doesn't know. Its part stays on in that
+    agent, and the caller says so.
+    """
+    flags: List[str] = []
+    left_on: List[str] = []
+    for part in PARTS:
+        wanted = _GAIACPP_FLAGS[part]
+        if setup.on(part) or not wanted:
+            continue
+        if wanted[0] in known:
+            flags += wanted
+        else:
+            left_on.append(part)
+    return tuple(flags), tuple(left_on)
+
+
 def gaiapy_tool_patterns(setup: HarnessSetup) -> Tuple[str, ...]:
     """``deny_tools`` patterns that withhold the Python agent's parts that are off."""
     from gaia.print_mode import SKILL_TOOL_PATTERNS, WEB_TOOL_PATTERNS

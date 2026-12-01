@@ -297,7 +297,9 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
     }
     std::string bin = GAIACPP_BIN;
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
-    const std::string cmd = bin + " --mcp --no-memory --no-skills --no-web --no-documents --no-vision < \"" +
+    // No model server is used, but gaiacpp refuses to start without an address for one.
+    const std::string cmd = bin + " --mcp --base-url http://127.0.0.1:9/api/v1 --no-memory --no-skills --no-web "
+                                  "--no-documents --no-vision < \"" +
                             script.string() + "\"";
     const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output;

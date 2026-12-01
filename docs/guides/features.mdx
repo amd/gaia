@@ -118,6 +118,10 @@ About 1.1 GB less.
 `--no-memory`, `--no-documents`, `--no-vision`, `--no-web`, `--no-skills` and
 `--max-helpers 0`.
 
+A gaiacpp older than GAIA does not know the newer flags and would refuse to
+start on them, so GAIA passes only the flags its `--help` lists and logs which
+parts stay on in the agent until `gaia init` updates it.
+
 ## What it saves
 
 These are measurements with Qwen3.5 2B on a Radeon 8060S, not guarantees.

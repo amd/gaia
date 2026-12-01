@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
@@ -190,7 +191,20 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			if err != nil {
 				return nil, fmt.Errorf("cannot start agent %q: the saved features cannot be read: %w", agent.ID, err)
 			}
-			args = append(append([]string{}, args...), catalog.GaiacppFlags(setup)...)
+			flags, leftOn := catalog.GaiacppFlags(setup), []string(nil)
+			if len(flags) > 0 {
+				// Only now: with every part on there is no flag to check.
+				known, err := gaiacppKnownFlags(bin)
+				if err != nil {
+					return nil, fmt.Errorf("cannot start agent %q: %w", agent.ID, err)
+				}
+				flags, leftOn = catalog.GaiacppFlagsItTakes(setup, known)
+			}
+			args = append(append([]string{}, args...), flags...)
+			if len(leftOn) > 0 && opts.Logf != nil {
+				opts.Logf("this gaiacpp is older than the terminal app and cannot turn off %s: those stay on in the agent until it is updated (run gaia init)",
+					strings.Join(leftOn, ", "))
+			}
 			return NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil
 		}
 		if opts.HistoryFile != "" {

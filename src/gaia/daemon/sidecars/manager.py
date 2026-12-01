@@ -396,11 +396,24 @@ class AgentSidecarManager:
         from gaia.config import GaiaConfigError
 
         try:
-            argv.extend(harness_modes.gaiacpp_flags(harness_modes.current()))
-        except (GaiaConfigError, ValueError) as e:
+            setup = harness_modes.current()
+            flags, left_on = harness_modes.gaiacpp_flags(setup), ()
+            if flags:
+                flags, left_on = harness_modes.gaiacpp_flags_it_takes(
+                    setup, fetch.native_flagship_flags(binary)
+                )
+        except (GaiaConfigError, ValueError, PlatformError) as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
             ) from e
+        argv.extend(flags)
+        if left_on:
+            logger.warning(
+                "This gaiacpp (%s) is older than GAIA and cannot turn off: %s. "
+                "Those stay on in the agent until it is updated (run `gaia init`).",
+                self.installed_binary_version,
+                ", ".join(left_on),
+            )
         return argv, {}
 
     def build_spawn_command(self, *, port: int):
