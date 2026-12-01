@@ -449,6 +449,25 @@ def test_nvidia_smi_failing_says_why_after_repeated_reads(tmp_path):
     assert "nvidia-smi failed (9)" in error and "couldn't communicate" in error
 
 
+def test_a_failing_nvidia_smi_never_hides_the_amd_gpu(tmp_path):
+    amd = tmp_path / "card1" / "device"
+    amd.mkdir(parents=True)
+    (amd / "gpu_busy_percent").write_text("12\n")
+    (amd / "product_name").write_text("AMD Radeon 8060S\n")
+    _nvidia_card(tmp_path)
+    smi = _NvidiaSmi(
+        returncode=18,
+        stderr="Failed to initialize NVML: Driver/library version mismatch",
+    )
+    probe = rm.PosixProbe(drm_root=tmp_path, run=smi)
+
+    for _ in range(rm.OptionalPart.MAX_FAILURES + 2):
+        s = probe.sample()
+        assert [(d.name, d.percent) for d in s.devices] == [("AMD Radeon 8060S", 12.0)]
+
+    assert "version mismatch" in s.devices_error
+
+
 def test_a_load_nvidia_smi_cannot_give_is_never_shown_as_zero(tmp_path):
     _nvidia_card(tmp_path)
     smi = _NvidiaSmi("00000000:01:00.0, NVIDIA T400, [N/A], [N/A]\n")

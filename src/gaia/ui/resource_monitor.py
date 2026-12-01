@@ -802,7 +802,8 @@ def read_nvidia_gpus(
     """
     if not gpus:
         return []
-    awake = [(dev, slot) for dev, slot in gpus if not _runtime_suspended(dev)]
+    asleep = {dev for dev, _slot in gpus if _runtime_suspended(dev)}
+    awake = [(dev, slot) for dev, slot in gpus if dev not in asleep]
     readings: Dict[str, Tuple[str, Optional[float], Optional[float]]] = {}
     if awake:
         run = run or subprocess.run
@@ -844,7 +845,7 @@ def read_nvidia_gpus(
         if name:
             names[slot] = name
         name = names.get(slot, "NVIDIA GPU")
-        if _runtime_suspended(dev):
+        if dev in asleep:
             devices.append(DeviceSample(str(dev), name, "gpu", 0.0))
             continue
         if busy is None:
@@ -856,12 +857,11 @@ def read_nvidia_gpus(
     return devices
 
 
-class LinuxGpus:
-    """AMD GPUs through sysfs and NVIDIA GPUs through ``nvidia-smi``."""
+class NvidiaGpus:
+    """NVIDIA GPUs through ``nvidia-smi``, read apart from AMD's sysfs GPUs."""
 
     def __init__(
         self,
-        amd: List[Tuple[Path, str]],
         nvidia: List[Tuple[Path, str]],
         run: Optional[Callable] = None,
     ) -> None:
@@ -873,14 +873,12 @@ class LinuxGpus:
                 len(nvidia),
             )
             nvidia = []
-        self.amd = amd
         self.nvidia = nvidia
         self._run = run
         self._names: Dict[str, str] = {}
 
     def sample(self) -> List[DeviceSample]:
-        nvidia = read_nvidia_gpus(self.nvidia, self._run, self._names)
-        return _read_sysfs_gpus(self.amd) + nvidia
+        return read_nvidia_gpus(self.nvidia, self._run, self._names)
 
 
 def _read_sysfs_gpus(gpus: List[Tuple[Path, str]]) -> List[DeviceSample]:
@@ -1081,9 +1079,14 @@ class PosixProbe:
         self._gpus: OptionalPart = (
             OptionalPart("GPU", mac_gpus)
             if mac_gpus is not None
+            else OptionalPart("GPU", lambda: sysfs_gpus(drm_root))
+        )
+        # Apart from AMD's part, so a broken nvidia-smi can't hide an AMD GPU.
+        self._nvidia: Optional[OptionalPart] = (
+            None
+            if mac_gpus is not None
             else OptionalPart(
-                "GPU",
-                lambda: LinuxGpus(sysfs_gpus(drm_root), nvidia_gpus(drm_root), run),
+                "NVIDIA GPU", lambda: NvidiaGpus(nvidia_gpus(drm_root), run)
             )
         )
         self._mac_gpus = mac_gpus is not None
@@ -1115,8 +1118,10 @@ class PosixProbe:
                     logger.info("CPU clock speed unavailable: %s", e)
         vm = psutil.virtual_memory()
         devices = self._gpus.read(
-            (lambda read: read()) if self._mac_gpus else (lambda gpus: gpus.sample())
+            (lambda read: read()) if self._mac_gpus else _read_sysfs_gpus
         )
+        if self._nvidia is not None:
+            devices += self._nvidia.read(lambda gpus: gpus.sample())
         devices += self._npus.read(lambda npus: npus.sample())
         power, heat, on_battery = self._sensors.read()
         networks = self._net.read(lambda rates: rates.sample())
@@ -1127,7 +1132,7 @@ class PosixProbe:
             memory_total_bytes=vm.total,
             devices=devices,
             networks=networks,
-            devices_error=self._gpus.error,
+            devices_error=self._gpu_error(),
             networks_error=self._net.error,
             npus_error=self._npus.error,
             power=power,
@@ -1136,6 +1141,11 @@ class PosixProbe:
             power_error=self._sensors.power_error,
             heat_error=self._sensors.heat_error,
         )
+
+    def _gpu_error(self) -> Optional[str]:
+        parts = [self._gpus] + ([self._nvidia] if self._nvidia is not None else [])
+        errors = [p.error for p in parts if p.error is not None]
+        return "; ".join(errors) or None
 
     def close(self) -> None:
         self._npus.close()

@@ -513,7 +513,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Watch your PC's resources",
-        "| | Windows | Linux | macOS |\n|---|---|---|---|\n| **Power** | The processor's own meter (chip power, below power at the wall) | The AMD graphics driver's sensor, or a laptop's battery draw while unplugged | A MacBook's whole-system power; none on a desktop Mac |\n| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor | A heat level (Normal, Fair, Serious, Critical) rather than degrees |\n| **GPU** | Any GPU | AMD GPUs | Apple GPUs |\n\nNone of these need admin rights. A tile GAIA can't read without them doesn't\nappear.",
+        "| | Windows | Linux | macOS |\n|---|---|---|---|\n| **Power** | The processor's own meter (chip power, below power at the wall) | The AMD graphics driver's sensor, or a laptop's battery draw while unplugged | A MacBook's whole-system power; none on a desktop Mac |\n| **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor | A heat level (Normal, Fair, Serious, Critical) rather than degrees |\n| **GPU** | Any GPU | AMD GPUs, and NVIDIA GPUs running NVIDIA's own driver | Apple GPUs |\n\nNone of these need admin rights. A tile GAIA can't read without them doesn't\nappear: on Linux that includes Intel GPUs, whose load only programs with admin\nrights can read, and NVIDIA GPUs on the open-source nouveau driver. A GPU that\nhas gone to sleep to save power shows as idle and isn't woken to be read.",
     ),
     (
         "agent_ui",
