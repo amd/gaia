@@ -221,7 +221,7 @@ func TestCompactContextMatchesPython(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cannot read the Python reference: %v", err)
 	}
-	m := regexp.MustCompile(`(?m)^COMPACT_CONTEXT = (\d+)$`).FindSubmatch(src)
+	m := regexp.MustCompile(`(?m)^COMPACT_CONTEXT = (\d+)\r?$`).FindSubmatch(src)
 	if m == nil {
 		t.Fatal("src/gaia/harness_modes.py no longer sets COMPACT_CONTEXT; update this reader")
 	}
