@@ -494,7 +494,17 @@ def test_a_greeting_waits_for_the_question_that_names_the_chat(lemonade):
 
 
 @pytest.mark.parametrize(
-    "reply", ["none", "None", "NONE", "none.", '"none"', "Title: none", "none\nTitle"]
+    "reply",
+    [
+        "none",
+        "None",
+        "NONE",
+        "none.",
+        '"none"',
+        "Title: none",
+        "none\nTitle",
+        "English | none",
+    ],
 )
 def test_a_none_reply_means_no_topic_yet(lemonade, reply):
     lemonade.add(responses.POST, f"{LEMONADE}/chat/completions", json=_reply(reply))

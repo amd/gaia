@@ -1522,11 +1522,68 @@ class TestSessionTitleRequest:
 
         assert "never translate" in ch._TITLE_INSTRUCTION.lower()
 
+    def test_the_language_is_named_last_right_before_the_cue(self):
+        """'Summarize the attached Rechnung_2026.pdf' was titled in German."""
+        from gaia.ui import _chat_helpers as ch
+
+        prompt = ch._title_prompt("Summarize the attached Rechnung_2026.pdf", "ok", "")
+        rule = prompt.index(ch._TITLE_LANGUAGE_RULE)
+        assert prompt.index("</conversation>") < rule
+        assert prompt.endswith(f"{ch._TITLE_LANGUAGE_RULE}\nTitle:")
+
+    @pytest.mark.parametrize(
+        "question, reply, title",
+        [
+            (
+                "How do I switch GAIA to dark mode?",
+                "English | Switch GAIA to dark mode",
+                "Switch GAIA to dark mode",
+            ),
+            (
+                "How do I switch GAIA to dark mode?",
+                '"English | Switch GAIA to dark mode."',
+                "Switch GAIA to dark mode",
+            ),
+            (
+                "How do I switch GAIA to dark mode?",
+                "Switch GAIA to dark mode",
+                "Switch GAIA to dark mode",
+            ),
+            (
+                "Como faço para mudar o GAIA para o modo escuro?",
+                "Português | Mudar GAIA para modo escuro",
+                "Mudar GAIA para modo escuro",
+            ),
+            (
+                "¿Cómo cambio el idioma de la aplicación?",
+                "español | Cambiar idioma de la aplicación",
+                "Cambiar idioma de la aplicación",
+            ),
+            (
+                "كيف أغيّر GAIA إلى الوضع الداكن؟",
+                "العربية | تغيير GAIA إلى الوضع الداكن",
+                "تغيير GAIA إلى الوضع الداكن",
+            ),
+            ("Plan the 2027 budget", "Budget 2027 | Q1 plan", "Budget 2027 | Q1 plan"),
+        ],
+    )
+    def test_the_named_language_is_not_part_of_the_title(self, question, reply, title):
+        assert self._title_for(question, reply) == title
+
+    def test_a_german_title_for_an_english_question_still_falls_back(self):
+        from gaia.ui import _chat_helpers as ch
+
+        question = "How do I switch GAIA to dark mode?"
+        reply = "German | Dunkelmodus für GAIA einschalten"
+        assert self._title_for(question, reply) == ch._title_from_question(question)
+
     def test_a_model_with_no_registered_switch_titles_with_thinking_off(self):
         """Gemma 4 reasoned through all 24 tokens on "hi" (measured)."""
+        from gaia.ui import _chat_helpers as ch
+
         sent = self._sent_kwargs("Gemma-4-E4B-it-GGUF")
         assert sent["chat_template_kwargs"] == {"enable_thinking": False}
-        assert sent["max_tokens"] == 24
+        assert sent["max_tokens"] == ch._LOCAL_TITLE_MAX_TOKENS
 
     def test_a_model_off_llama_cpp_gets_no_template_switch(self):
         sent = self._sent_kwargs("gemma4-it-e2b-FLM")
