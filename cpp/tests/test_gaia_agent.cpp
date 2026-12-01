@@ -75,6 +75,51 @@ TEST(GaiaAgentTest, ClaimedFilesAreFound) {
     EXPECT_TRUE(GaiaAgent::claimedFiles("The report covers 2025.").empty());
 }
 
+TEST(GaiaAgentTest, ThePromptSaysWhereTheSessionIsProcessed) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string local = agent.systemPrompt();
+    EXPECT_NE(local.find("running locally on the user's PC"), std::string::npos);
+    EXPECT_NE(local.find("Lemonade on this machine, model `Gemma-4-E4B-it-GGUF`"), std::string::npos) << local;
+    EXPECT_NE(local.find("not sending this conversation to any cloud provider"), std::string::npos);
+    EXPECT_NE(local.find("Never read config files or run commands to find out"), std::string::npos);
+
+    // Switching to a hosted model mid-chat changes the answer on the next prompt.
+    agent.setModel("fireworks.deepseek-v3p1");
+    const std::string cloud = agent.systemPrompt();
+    EXPECT_EQ(cloud.find("running locally"), std::string::npos) << cloud.substr(0, 400);
+    EXPECT_NE(cloud.find("Fireworks AI via Lemonade"), std::string::npos) << cloud;
+    EXPECT_NE(cloud.find("a cloud provider"), std::string::npos);
+    EXPECT_NE(cloud.find("`fireworks.deepseek-v3p1`"), std::string::npos);
+    EXPECT_NE(cloud.find("Everything in this conversation is sent there"), std::string::npos);
+    EXPECT_EQ(cloud.find("not sending this conversation"), std::string::npos);
+
+    agent.setModel("Gemma-4-E4B-it-GGUF");
+    EXPECT_NE(agent.systemPrompt().find("running locally on the user's PC"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, EveryHostedProviderIsNamedAsCloud) {
+    struct Case {
+        std::string model, baseUrl, provider;
+    };
+    const std::vector<Case> cases = {
+        {"fireworks.kimi-k2", "http://localhost:13305/api/v1", "Fireworks AI via Lemonade"},
+        {"amd.gpt-oss-120b", "http://localhost:13305/api/v1", "the AMD LLM Gateway via Lemonade"},
+        {"accounts/fireworks/models/deepseek-v3p1", "https://api.fireworks.ai/inference/v1", "Fireworks AI"},
+        {"some-model", "https://api.fireworks.ai/inference/v1", "Fireworks AI"},
+    };
+    for (const auto& c : cases) {
+        const std::string where = GaiaAgent::inferenceLocation(c.model, c.baseUrl);
+        EXPECT_NE(where.find("runs on " + c.provider + " — a cloud provider"), std::string::npos)
+            << c.model << ": " << where;
+        EXPECT_EQ(where.find("on this machine, model"), std::string::npos) << c.model;
+    }
+    const std::string local = GaiaAgent::inferenceLocation("Qwen3.5-4B-GGUF", "http://localhost:13305/api/v1");
+    EXPECT_NE(local.find("runs through Lemonade on this machine"), std::string::npos) << local;
+    EXPECT_EQ(local.find("cloud provider —"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, MissingClaimedFileSendsTheAnswerBackOnce) {
     Workdir w;
     bench::MockLlmServer mock;

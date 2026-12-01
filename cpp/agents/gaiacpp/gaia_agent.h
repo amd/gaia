@@ -121,6 +121,10 @@ public:
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
+    /// Where chat for `modelId` at `baseUrl` is answered, as the prompt states it: this
+    /// machine, or the named cloud provider and what is sent there.
+    static std::string inferenceLocation(const std::string& modelId, const std::string& baseUrl);
+
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
 
