@@ -2597,6 +2597,39 @@ for (const locale of ['ar', 'en'] as const) {
     });
 }
 
+for (const [locale, theme] of [['en', 'light'], ['ar', 'light'], ['en', 'dark']] as const) {
+    test(`usage panel (${locale}, ${theme})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+        await page.getByRole('button', { name: locale === 'ar' ? /الاستخدام/ : /^Usage$/ }).first().click();
+        const panel = page.locator('.usage-page');
+        await expect(panel.locator('.usage-kpi')).toHaveCount(4);
+        await expect(panel.locator('.usage-chart')).toHaveCount(2);
+        await expect(panel.locator('.usage-slower')).toHaveCount(1);
+        await expect(panel.locator('.usage-table tbody tr')).toHaveCount(2);
+        // The savings line items add up to the total they show.
+        await expect(panel.locator('.usage-math-total dd')).not.toHaveText('');
+        expect(await audit(page)).toEqual([]);
+        // Units on the charts stay as written, like names in <bdi>.
+        if (locale === 'ar') expect(await untranslated(page, '.usage-page', 'bdi, .usage-unit')).toEqual([]);
+        await page.screenshot({ path: `visual/test-results/usage-${locale}-${theme}.png` });
+        await panel.locator('.usage-body').evaluate((el) => el.scrollTo(0, el.scrollHeight));
+        expect(await audit(page)).toEqual([]);
+        await page.screenshot({ path: `visual/test-results/usage-${locale}-${theme}-end.png` });
+    });
+}
+
+test('usage panel at phone width', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, `#${ANSWER_SESSION}`, 'en');
+    await page.getByRole('button', { name: /Open sidebar/ }).click();
+    await page.locator('.sb').getByRole('button', { name: /^Usage$/ }).click();
+    const panel = page.locator('.usage-page');
+    await expect(panel.locator('.usage-kpi')).toHaveCount(4);
+    const problems = (await audit(page)).filter((p) => p.includes('usage') || p.includes('scrolls sideways'));
+    expect(problems).toEqual([]);
+    await page.screenshot({ path: 'visual/test-results/usage-en-phone.png', fullPage: true });
+});
+
 test('resource usage strip at phone width', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);

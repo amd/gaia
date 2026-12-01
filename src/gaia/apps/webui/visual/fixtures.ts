@@ -142,6 +142,51 @@ export const RESOURCES = {
     on_battery: null,
 };
 
+/** Thirty days of answers for the Usage panel: mostly on this PC, a few in the cloud. */
+export const USAGE_REPORT = (() => {
+    const day = (i: number) => new Date(NOW.getTime() - (29 - i) * 86_400_000).toISOString().slice(0, 10);
+    const local = noisy(14, 10, 21).slice(0, 30).map((n) => Math.round(n));
+    const cloud = noisy(1.5, 2, 23).slice(0, 30).map((n) => Math.round(n));
+    const tokens = (answers: number, perIn: number, perOut: number) => ({
+        answers, tokens_in: answers * perIn, tokens_cached: Math.round(answers * perIn * 0.7), tokens_reuse_unknown: 0, tokens_out: answers * perOut, uncounted: 0,
+    });
+    const sum = (rows: Array<ReturnType<typeof tokens>>) => rows.reduce((a, r) => ({
+        answers: a.answers + r.answers, tokens_in: a.tokens_in + r.tokens_in, tokens_cached: a.tokens_cached + r.tokens_cached,
+        tokens_reuse_unknown: 0, tokens_out: a.tokens_out + r.tokens_out, uncounted: 0,
+    }), tokens(0, 0, 0));
+    const byDay = local.map((n, i) => ({ date: day(i), local: tokens(n, 18000, 700), cloud: tokens(cloud[i], 16000, 800) }));
+    const localTotal = sum(byDay.map((d) => d.local));
+    const cloudTotal = sum(byDay.map((d) => d.cloud));
+    const speeds = noisy(49, 3, 29).slice(0, 30);
+    return {
+        days: 30,
+        since: day(0),
+        by_day: byDay,
+        totals: { local: localTotal, cloud: { ...cloudTotal, usd: 1.38, unpriced: 1 } },
+        models: [
+            { model: 'Gemma-4-E4B-it-GGUF', local: true, place: 'on your GPU', ...localTotal, tokens_per_second: 48.9, first_token_seconds: 1.3, usd: null, unpriced: 0, time: { answers: localTotal.answers, loading: 0.4, model: 9.8, tools: 3.1, other: 0.9 } },
+            { model: 'glm-5p3-flash', local: false, place: 'via Fireworks AI', ...cloudTotal, tokens_per_second: 128.4, first_token_seconds: 0.8, usd: 1.38, unpriced: 1, time: { answers: cloudTotal.answers, loading: 0, model: 4.1, tools: 2.9, other: 0.7 } },
+        ],
+        speed_by_day: [{
+            model: 'Gemma-4-E4B-it-GGUF',
+            prompt_band: 'medium',
+            days: byDay.filter((d) => d.local.answers > 0).map((d, i) => ({
+                date: d.date,
+                tokens_per_second: i >= 18 && i <= 20 ? 38.2 : speeds[i],
+                answers: d.local.answers,
+                slower: i >= 18 && i <= 20,
+            })),
+        }],
+        rate_cards: [
+            { model: 'glm-5p3-flash', input: 0.15, cached: 0.03, output: 0.5 },
+            { model: 'minimax-m3', input: 0.3, cached: 0.06, output: 1.2 },
+            { model: 'glm-5p3', input: 1.4, cached: 0.26, output: 4.4 },
+            { model: 'kimi-k3', input: 3.0, cached: 0.3, output: 15.0 },
+        ],
+        price_source: 'Fireworks AI list price, checked 2026-09-19',
+    };
+})();
+
 /** One answered turn as /api/chat/performance records it, on this PC's GPU. */
 const turnPerformance = (id: number, minutesAgo: number, rate: number, first: number, prefill: number) => ({
     message_id: id,
@@ -335,6 +380,7 @@ const ROUTES: Record<string, unknown> = {
     'GET /skills': { skills: [] },
     'GET /skills/featured': { libraries: [{ id: 'pstack', name: 'pstack', url: 'https://github.com/michael-denyer/pstack-claude', description: 'Engineering workflows: design, review, CI fixes, TDD, PR hygiene (MIT)' }] },
     'GET /system/resources': RESOURCES,
+    'GET /usage': USAGE_REPORT,
     'GET /system/model-server': { reachable: true, error: null, base_url: 'http://127.0.0.1:13305', port: 13305, owner: 'gaia' },
     'GET /images/settings': {
         model: 'Z-Image-Turbo', size: '1280x720', steps: null, max_steps: 100,
