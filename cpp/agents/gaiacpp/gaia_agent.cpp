@@ -1188,7 +1188,17 @@ std::string GaiaAgent::systemContext() const {
                "them this chat is private, so nothing from it is saved. Do not look for tools, skills or "
                "files to save it another way.\n";
     }
-    out << pythonLine(pythonCommand(), config().headless && options_.fullAccess);
+    {
+        std::string python = pythonCommand();
+#if !defined(_WIN32) && !defined(__APPLE__)
+        // Looked for again while none was found: the model may have installed it since.
+        if (python.empty() && !onPath("python3").empty()) python = "python3";
+        const bool mayInstall = config().headless && options_.fullAccess;
+#else
+        const bool mayInstall = false;  // the apt advice is for Linux task images
+#endif
+        out << pythonLine(python, mayInstall);
+    }
 #ifdef _WIN32
     if (BashTools::detectShell().empty()) {
         out << "- OS: Windows. bash_execute runs cmd.exe: use dir, type, findstr, where and cd, "

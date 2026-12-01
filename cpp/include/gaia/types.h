@@ -186,6 +186,8 @@ struct Message {
     /// as reasoning_content within the turn: a model that thinks before tool calls (DeepSeek) is
     /// meant to see its earlier steps' reasoning, or it works the whole derivation out again.
     std::optional<std::string> reasoning;
+    /// The field the server sent `reasoning` in ("reasoning_content" or "reasoning"), echoed back.
+    std::string reasoningField = "reasoning_content";
 
     /// Serialize to OpenAI-compatible chat message JSON.
     /// Defined out-of-line in types.cpp to avoid ODR hazards for consumers

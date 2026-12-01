@@ -184,7 +184,7 @@ json Message::toJson() const {
     if (name.has_value()) j["name"] = name.value();
     if (toolCallId.has_value()) j["tool_call_id"] = toolCallId.value();
     if (role == MessageRole::ASSISTANT && reasoning.has_value() && !reasoning->empty()) {
-        j["reasoning_content"] = *reasoning;
+        j[reasoningField.empty() ? std::string("reasoning_content") : reasoningField] = *reasoning;
     }
     // tool_calls belong to assistant turns only — emitting them on a tool or
     // user message produces a body OpenAI-compatible servers reject.

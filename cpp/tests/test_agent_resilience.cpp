@@ -2105,6 +2105,9 @@ TEST(AgentReasoningBudget, AThinkUnderTheBudgetOrNoBudgetIsLeftAlone) {
         AgentConfig cfg = cfgFor(mock);
         cfg.streaming = true;
         cfg.reasoningBudget = budget;
+        cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+        cfg.maxTokens = 131072;
+        cfg.contextSize = (std::max)(cfg.contextSize, 262144);
         ResilienceAgent agent(cfg);
         agent.initForTest();
         json r = agent.processQuery("go");
@@ -2169,6 +2172,9 @@ TEST(AgentReasoningBudget, RepeatedStopsKeepTheBudget) {
     cfg.streaming = true;
     cfg.headless = true;
     cfg.reasoningBudget = 40000;  // about 160 KB
+    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.maxTokens = 131072;
+    cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
     agent.initForTest();
     json r = agent.processQuery("go");
@@ -2189,6 +2195,9 @@ TEST(AgentReasoningBudget, RepeatedStopsKeepTheBudget) {
     smallCfg.streaming = true;
     smallCfg.headless = true;
     smallCfg.reasoningBudget = 8192;
+    smallCfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    smallCfg.maxTokens = 131072;
+    smallCfg.contextSize = (std::max)(smallCfg.contextSize, 262144);
     ResilienceAgent smallAgent(smallCfg);
     smallAgent.initForTest();
     smallAgent.processQuery("go");
@@ -2240,6 +2249,9 @@ TEST(AgentReasoningBudget, AStoppedThinkIsHandedOnAndOnlyTheLatestIsKept) {
     cfg.streaming = true;
     cfg.headless = true;
     cfg.reasoningBudget = 4096;  // about 16 KB
+    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.maxTokens = 131072;
+    cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
@@ -2302,6 +2314,8 @@ TEST(AgentReasoningBudget, AHandedOnThinkNeverStartsInsideACharacter) {
         // An odd kept size (a window of 9001 keeps 9001 bytes) puts the cut inside a letter.
         cfg.contextSize = variant < 4 ? 9001 : 65536;
         cfg.reasoningBudget = variant < 4 ? 4096 : 16384;
+        cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+        cfg.maxTokens = 131072;
         ResilienceAgent agent(cfg);
         agent.initForTest();
         agent.processQuery("go");
@@ -2330,6 +2344,9 @@ TEST(AgentReasoningBudget, ANoteIsRetiredWhateverComesBetweenTwoStops) {
     cfg.streaming = true;
     cfg.headless = true;
     cfg.reasoningBudget = 4096;
+    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.maxTokens = 131072;
+    cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
@@ -2356,6 +2373,9 @@ TEST(AgentReasoningBudget, ANoteIsRetiredOnceAToolWorksAndNeverSaved) {
     cfg.headless = true;
     cfg.finalCheck = false;  // counts requests exactly
     cfg.reasoningBudget = 4096;
+    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.maxTokens = 131072;
+    cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
@@ -2377,6 +2397,9 @@ TEST(AgentReasoningBudget, AWatchedRunHandsNothingOn) {
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.reasoningBudget = 4096;
+    cfg.featureTier = "full";  // a reply limit past the budget, so the budget is what stops it
+    cfg.maxTokens = 131072;
+    cfg.contextSize = (std::max)(cfg.contextSize, 262144);
     ResilienceAgent agent(cfg);
     agent.initForTest();
     agent.processQuery("go");
@@ -2772,4 +2795,93 @@ TEST(AgentResendReasoning, OnlyAnAssistantMessageCarriesReasoning) {
     AgentConfig c;
     c.resendReasoning = false;
     EXPECT_FALSE(AgentConfig::fromJson(c.toJson()).resendReasoning);
+}
+
+// A server that sends its reasoning as `reasoning` gets it back under that name.
+TEST(AgentResendReasoning, TheServersOwnFieldNameIsEchoed) {
+    bench::MockLlmServer mock;
+    json withThought = json::parse(call("c1", "add", R"({"a":1})"));
+    withThought["choices"][0]["message"]["reasoning"] = "VIA_REASONING";
+    mock.pushResponse(withThought.dump());
+    mock.pushResponse(answer("Done."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.processQuery("go");
+    const json sent = json::parse(mock.receivedBodies().at(1));
+    bool found = false;
+    for (const auto& m : sent["messages"]) {
+        if (m.value("role", "") != "assistant") continue;
+        EXPECT_EQ(m.value("reasoning", ""), "VIA_REASONING") << m.dump();
+        EXPECT_FALSE(m.contains("reasoning_content")) << m.dump();
+        found = true;
+    }
+    EXPECT_TRUE(found);
+}
+
+// A server that turns a request away over the reasoning field gets none from then on, and the
+// request is sent again without it.
+TEST(AgentResendReasoning, AServerThatRefusesTheFieldGetsNoneFromThenOn) {
+    bench::MockLlmServer mock;
+    json withThought = json::parse(call("c1", "add", R"({"a":1})"));
+    withThought["choices"][0]["message"]["reasoning_content"] = "THOUGHT";
+    mock.pushResponse(withThought.dump());
+    mock.pushResponse(R"({"error":{"message":"messages.1: property 'reasoning_content' is unsupported"}})", 400);
+    json again = json::parse(call("c2", "add", R"({"a":2})"));
+    again["choices"][0]["message"]["reasoning_content"] = "LATER_THOUGHT";
+    mock.pushResponse(again.dump());
+    mock.pushResponse(answer("Done."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Done.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[1].find("THOUGHT"), std::string::npos) << "sent once";
+    EXPECT_EQ(bodies[2].find("reasoning_content"), std::string::npos) << "then the same request without it";
+    EXPECT_EQ(bodies[3].find("reasoning_content"), std::string::npos) << "and none from then on";
+}
+
+// A full context drops the older reasoning first (the newest kept); a second overflow drops the
+// newest too, before any tool output is touched.
+TEST(AgentResendReasoning, ASecondOverflowDropsTheNewestReasoningToo) {
+    bench::MockLlmServer mock;
+    const auto thoughtThenCall = [](const std::string& thought, const std::string& id) {
+        json r = json::parse(call(id, "add", R"({"a":1})"));
+        r["choices"][0]["message"]["reasoning_content"] = thought;
+        return r.dump();
+    };
+    mock.pushResponse(thoughtThenCall("OLD_THOUGHT", "c1"));
+    mock.pushResponse(thoughtThenCall("NEW_THOUGHT", "c2"));
+    const std::string full = R"({"error":{"message":"request exceeds the available context size"}})";
+    mock.pushResponse(full, 400);
+    mock.pushResponse(full, 400);
+    mock.pushResponse(answer("Fits."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Fits.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u);
+    EXPECT_EQ(sentReasoning(bodies[2]), std::vector<std::string>({"OLD_THOUGHT", "NEW_THOUGHT"}));
+    EXPECT_EQ(sentReasoning(bodies[3]), std::vector<std::string>({"", "NEW_THOUGHT"})) << "the newest kept";
+    EXPECT_EQ(sentReasoning(bodies[4]), std::vector<std::string>({"", ""})) << "then none";
+    EXPECT_EQ(bodies[4].find("removed to fit the context window"), std::string::npos) << "tool output untouched";
+}
+
+// A budget at or past the reply limit could never fire: it is held to three quarters of the limit.
+TEST(AgentReasoningBudget, ABudgetPastTheReplyLimitIsHeldBelowIt) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.featureTier = "full";
+    cfg.contextSize = 131072;
+    cfg.maxTokens = 32768;
+    cfg.reasoningBudget = 32768;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    EXPECT_NE(lastUserText(mock.receivedBodies().at(1)).find("ran past 24576 tokens"), std::string::npos)
+        << lastUserText(mock.receivedBodies().at(1));
 }
