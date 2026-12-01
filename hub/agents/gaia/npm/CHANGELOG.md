@@ -18,6 +18,14 @@ Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
   32 GB Balanced, more Full). Image reading is a part too, and a change applies
   from the next message.
 
+### Changed
+
+- **The `linux-x64` sidecar no longer ships ALSA (LGPL).** Speaker labelling
+  loads the system `libasound.so.2` instead. Desktop distros already have it;
+  on one without it, transcription still works and the speaker-labelling error
+  names the package to install (`libasound2`, `libasound2t64` on Ubuntu 24.04+,
+  or `alsa-lib`).
+
 ### Fixed
 
 - **`gaia -p` on an installed GAIA keeps an answer reached after a denied
@@ -48,6 +56,12 @@ Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
   Another launcher names its front-end in `GAIA_AGENT_SURFACE`; the Slack,
   Discord and Telegram bridge sets `messaging`, so phone users are not given
   terminal keys.
+- **The Linux binary no longer ships LGPL libkeyutils.** It came in only
+  through the stdlib `nis` module (deprecated, removed in Python 3.13), whose
+  NIS support links Kerberos. `run_python` scripts that `import nis` now get an
+  `ImportError`; TLS, `hashlib` and `sqlite3` are unchanged. The release build
+  fails if libkeyutils comes back, and its smoke test now makes a verified
+  HTTPS request from inside the binary on every supported distro.
 
 ## [0.3.7]
 
@@ -364,6 +378,12 @@ into audio and drive the GAIA desktop browser pane.
   as `.wav`.
 ### Changed
 
+- **A short menu names the MCP tools a turn doesn't list yet.** A local model
+  starts on its most-used tools, so connected MCP tools wait for a turn that
+  needs them, and a model that only sees declared tools had no way to know they
+  existed. The prompt now ends with one line per server naming them and
+  telling the model to call `search_tools`: 72 to 148 tokens for 1 to 5
+  servers of 5 tools (`python -m gaia.eval.tool_cost --mcp`, proxy tokenizer).
 - **A file a skill's tool saves counts as saved.** A deck or report written by
   a skill tool existed on disk, yet the turn ended "incomplete" with "No
   successful write to `deck.pptx` is recorded for this turn", because the
