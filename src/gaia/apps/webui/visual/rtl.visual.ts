@@ -2570,6 +2570,8 @@ for (const [locale, theme] of [['en', 'light'], ['ar', 'light'], ['en', 'dark']]
         // The savings line items add up to the total they show.
         await expect(panel.locator('.usage-math-total dd')).not.toHaveText('');
         expect(await audit(page)).toEqual([]);
+        // Each price pair in the dropdown is its own left-to-right run, or Arabic shows "0.50$ / 0.15$".
+        for (const text of await panel.locator('.usage-price-pick option').allTextContents()) expect(text).toMatch(/\u2066\$[\d.]+ \/ \$[\d.]+\u2069$/);
         // Units on the charts stay as written, like names in <bdi>.
         if (locale === 'ar') expect(await untranslated(page, '.usage-page', 'bdi, .usage-unit')).toEqual([]);
         await page.screenshot({ path: `visual/test-results/usage-${locale}-${theme}.png` });
