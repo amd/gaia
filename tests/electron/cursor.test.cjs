@@ -398,4 +398,28 @@ describe("PaneHost cursor lifecycle", () => {
     });
     expect(cdp.send.mock.calls.filter(([m]) => m.startsWith("Input."))).toHaveLength(3);
   });
+
+  test("hide called while setStatus is still injecting immediately hides once injection finishes", async () => {
+    let releaseFrameTree;
+    const cdp = {
+      send: jest.fn((method) => {
+        if (method === "Page.getFrameTree") {
+          return new Promise((resolve) => {
+            releaseFrameTree = () => resolve({ frameTree: { frame: { id: "F1" } } });
+          });
+        }
+        if (method === "Page.createIsolatedWorld") return Promise.resolve({ executionContextId: 7 });
+        return Promise.resolve({ result: { value: true } });
+      }),
+    };
+    const cursor = new AgentCursor(cdp, { glideMs: 0, pulseMs: 0 });
+    const statusPromise = cursor.setStatus("Observing page...", { thinking: true, eyes: "read" });
+    await cursor.hide({ immediate: true });
+    releaseFrameTree();
+    await statusPromise;
+
+    const evals = cdp.send.mock.calls.filter(([m]) => m === "Runtime.evaluate").map(([, p]) => p.expression);
+    expect(evals.some((expr) => expr.includes('.hide({"immediate":true})'))).toBe(true);
+    expect(cursor.visible).toBe(false);
+  });
 });

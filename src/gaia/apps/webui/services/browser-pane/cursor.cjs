@@ -47,6 +47,7 @@ class AgentCursor {
     /** @type {{ x: number, y: number } | null} */
     this.lastPos = null;
     this.visible = false;
+    this.hideEpoch = 0;
     this.disposed = false;
   }
 
@@ -123,6 +124,7 @@ class AgentCursor {
    */
   async moveTo(x, y, opts = {}) {
     if (this.disposed) return;
+    const epoch = this.hideEpoch;
     const tx = Math.round(Number(x) || 0);
     const ty = Math.round(Number(y) || 0);
     const from = this.lastPos || { x: Math.max(0, tx - 40), y: Math.max(0, ty - 40) };
@@ -140,6 +142,10 @@ class AgentCursor {
     });
     this.lastPos = { x: tx, y: ty };
     if (!moved) return;
+    if (this.hideEpoch !== epoch || this.disposed) {
+      await this.evalInWorld('globalThis.__gaiaAgentCursor && globalThis.__gaiaAgentCursor.hide({"immediate":true})').catch(() => {});
+      return;
+    }
     this.visible = true;
     if (this.glideMs > 0) await sleep(this.glideMs);
   }
@@ -159,16 +165,23 @@ class AgentCursor {
   /** Update the cursor pill label immediately (and show the cursor if hidden) without gliding. */
   async setStatus(label, { thinking = false, eyes } = {}) {
     if (this.disposed) return;
+    const epoch = this.hideEpoch;
     const ok = await this.invoke("setStatus", {
       label: label || "GAIA",
       thinking: Boolean(thinking),
       eyes: eyes || (thinking ? "think" : "read"),
     });
-    if (ok) this.visible = true;
+    if (!ok) return;
+    if (this.hideEpoch !== epoch || this.disposed) {
+      await this.evalInWorld('globalThis.__gaiaAgentCursor && globalThis.__gaiaAgentCursor.hide({"immediate":true})').catch(() => {});
+      return;
+    }
+    this.visible = true;
   }
 
   /** Fade out (default) or immediately hide the cursor overlay. */
   async hide({ immediate = false } = {}) {
+    this.hideEpoch += 1;
     if (this.contextId === null && !this.visible) return;
     this.visible = false;
     if (this.contextId === null || !this.cdp) return;
