@@ -934,7 +934,7 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Use Full-featured' }));
 
-        expect(await screen.findByText(/Couldn't switch to Full-featured: it isn’t installed on this PC, so gaiacpp stays your agent/)).toBeInTheDocument();
+        expect(await screen.findByText(/Couldn't switch to Full-featured: it isn’t installed on this PC, so Fast and light stays your agent/)).toBeInTheDocument();
         expect(api.updateSettings).not.toHaveBeenCalled();
         expect(screen.getByText(/isn't on this PC/)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeEnabled();

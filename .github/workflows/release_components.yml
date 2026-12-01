@@ -191,7 +191,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - working-directory: workers/agent-hub
@@ -259,7 +260,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - working-directory: workers/agent-hub
@@ -399,7 +401,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # The exact bytes the tui workflow produced and the installers wrap.
       # Rebuilding here would publish a binary the installers do not contain.
@@ -512,7 +514,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - uses: actions/download-artifact@v8
         if: needs.tui.outputs.installers_ok == 'true'

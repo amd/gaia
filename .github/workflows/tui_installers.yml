@@ -126,11 +126,13 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: tui/go.mod
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
           cache-dependency-path: tui/go.sum
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # Go links no Windows resource unless a .syso sits beside the main
       # package, so without this the published gaia-win-*.exe carries the
@@ -254,7 +256,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # One bounded retry: a stalled download once cancelled a whole release.
       - uses: actions/download-artifact@v8
@@ -342,7 +344,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # One bounded retry: a stalled download once cancelled a whole release.
       - uses: actions/download-artifact@v8
@@ -597,7 +599,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # One bounded retry: a stalled download once cancelled a whole release.
       - uses: actions/download-artifact@v8

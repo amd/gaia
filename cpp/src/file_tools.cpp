@@ -1465,6 +1465,130 @@ static std::string absoluteResultPath(const std::string& path) {
     return ec ? path : abs.lexically_normal().u8string();
 }
 
+namespace {
+std::string lowerAscii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+std::vector<std::string> splitNonEmpty(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    std::stringstream parts(s);
+    for (std::string part; std::getline(parts, part, sep);) {
+        if (!part.empty()) out.push_back(part);
+    }
+    return out;
+}
+
+#ifdef _WIN32
+constexpr char kPathListSep = ';';
+#else
+constexpr char kPathListSep = ':';
+#endif
+}  // namespace
+
+std::string pathKey(const fs::path& p) {
+    std::error_code ec;
+    fs::path real = fs::weakly_canonical(p, ec);
+    if (ec) real = p.lexically_normal();
+    std::string key = real.generic_u8string();
+    while (key.size() > 1 && key.back() == '/' && key[key.size() - 2] != ':') key.pop_back();
+#ifdef _WIN32
+    key = lowerAscii(key);
+#endif
+    return key;
+}
+
+bool shadowsAProgram(const fs::path& target, const std::string& pathList, const std::string& pathext) {
+    const std::string ext = lowerAscii(target.extension().u8string());
+    const std::vector<std::string> exts = splitNonEmpty(lowerAscii(pathext), ';');
+    if (ext.empty() || std::find(exts.begin(), exts.end(), ext) == exts.end()) return false;
+    const std::string stem = target.stem().u8string();
+    for (const auto& dir : splitNonEmpty(pathList, kPathListSep)) {
+        for (const auto& e : exts) {
+            std::error_code ec;
+            if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
+        }
+    }
+    return false;
+}
+
+bool landsWhereCodeRuns(const fs::path& resolved) {
+    for (const auto& part : resolved) {
+        if (lowerAscii(part.u8string()) == ".git") return true;
+    }
+    const std::string pathList = getEnvVar("PATH");
+    const std::string parent = pathKey(resolved.parent_path());
+    for (const auto& dir : splitNonEmpty(pathList, kPathListSep)) {
+        if (pathKey(fs::u8path(dir)) == parent) return true;
+    }
+#ifdef _WIN32
+    if (shadowsAProgram(resolved, pathList, getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"))) return true;
+#endif
+    return false;
+}
+
+namespace {
+fs::path homeFolder() {
+#ifdef _WIN32
+    const wchar_t* home = _wgetenv(L"USERPROFILE");
+    return home && *home ? fs::path(home) : fs::path();
+#else
+    const char* home = std::getenv("HOME");
+    return home && *home ? fs::u8path(home) : fs::path();
+#endif
+}
+
+bool hiddenPart(const fs::path& p) {
+    for (const auto& part : p) {
+        const std::string name = part.u8string();
+        if (name.size() > 1 && name[0] == '.' && name != "..") return true;
+    }
+    return false;
+}
+
+#ifdef _WIN32
+// Stricter than the shared rule: a program file asks every time.
+bool programFile(const fs::path& target) {
+    const std::string ext = lowerAscii(target.extension().u8string());
+    return ext == ".com" || ext == ".exe" || ext == ".bat" || ext == ".cmd";
+}
+#endif
+}  // namespace
+
+std::string FileIOTools::changeScope(const std::string& path) {
+    if (path.empty()) return "";
+    std::error_code ec;
+    const fs::path target = fs::absolute(fs::u8path(path), ec).lexically_normal();
+    if (ec || !target.has_filename()) return "";
+    const fs::path parent = target.parent_path();
+    if (parent.empty() || parent == parent.root_path()) return "";
+    const fs::path realTarget = fs::weakly_canonical(target, ec);
+    if (ec) return "";
+    const fs::path realParent = fs::weakly_canonical(parent, ec);
+    if (ec) return "";
+    // A link that leads out of the folder is asked about on its own.
+    if (pathKey(realTarget.parent_path()) != pathKey(realParent)) return "";
+    const fs::path home = homeFolder();
+    for (const fs::path& folder : {parent, realParent}) {
+        if (folder == folder.root_path()) return "";
+        if (!home.empty() && pathKey(folder) == pathKey(home)) return "";
+    }
+    for (const fs::path& p : {target, realTarget}) {
+        if (hiddenPart(p) || landsWhereCodeRuns(p)) return "";
+#ifdef _WIN32
+        if (programFile(p)) return "";
+#endif
+    }
+    // Writes go into the file in place, so another name for it would change too.
+    std::error_code linkEc;
+    if (fs::is_regular_file(realTarget, linkEc)) {
+        const auto links = fs::hard_link_count(realTarget, linkEc);
+        if (linkEc || links > 1) return "";
+    }
+    return parent.generic_u8string() + "/*";
+}
+
 // ---------------------------------------------------------------------------
 // fileWrite
 // ---------------------------------------------------------------------------
@@ -1484,6 +1608,8 @@ ToolInfo FileIOTools::fileWrite() {
          "The text content to write to the file"},
     };
     info.callback = doFileWrite;
+    info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
+    info.grantFamily = kFileChangeFamily;
     info.draftArgument = "content";
     info.draftTarget = [](const json& written) {
         const std::string path = written.value("path", "");
@@ -1601,6 +1727,8 @@ ToolInfo FileIOTools::fileEdit() {
          "The text to replace old_string with"},
     };
     info.callback = doFileEdit;
+    info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
+    info.grantFamily = kFileChangeFamily;
     return info;
 }
 

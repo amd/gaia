@@ -678,6 +678,8 @@
     font-size: 12px;
     color: var(--text-primary);
     word-break: break-word;
+    white-space: pre-wrap;
+    unicode-bidi: plaintext;
     line-height: 1.6;
 }
 

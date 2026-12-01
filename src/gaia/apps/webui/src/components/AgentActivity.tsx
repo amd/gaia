@@ -32,7 +32,9 @@ import {
     Captions,
     Image as ImageIcon,
     Ban,
+    Bell,
     Calculator,
+    Clock,
     type LucideIcon,
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -137,6 +139,13 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     show_itinerary: BookOpen,
     show_tip_calculator: Calculator,
     show_loan_calculator: Calculator,
+    // Automations
+    list_automations: Clock,
+    create_automation: Bell,
+    edit_automation: Clock,
+    pause_automation: Clock,
+    resume_automation: Clock,
+    remove_automation: Clock,
 };
 
 // A tool added here without its labels would show a raw key; say so at load instead.
@@ -191,6 +200,28 @@ function getToolMeta(toolName?: string, mcp?: McpIdentity): ToolMeta {
     return words ? named(words, Wrench) : DEFAULT_TOOL_META;
 }
 
+/** Native gaiacpp tool names mapped to their flagship locale-key counterparts. */
+const NATIVE_TOOL_ALIASES: Record<string, string> = {
+    bash_execute: 'run_shell_command',
+    file_read: 'read_file',
+    file_write: 'write_file',
+    file_edit: 'edit_file',
+    file_search: 'glob_files',
+};
+
+/** Plain-language, localized action phrase for a tool ID (e.g. "run_shell_command" -> "running command"). */
+export function toolActionLabel(
+    toolName: string,
+    sayFn: (key: MessageKey, params?: MessageRef['params']) => string,
+): string {
+    const trimmed = toolName.trim();
+    if (!trimmed) return trimmed;
+    const canonical = NATIVE_TOOL_ALIASES[trimmed] ?? trimmed;
+    const meta = getToolMeta(canonical);
+    const label = sayFn(meta.activeLabel.ref, meta.activeLabel.params);
+    return /^[A-Z][a-z]/.test(label) ? label[0].toLowerCase() + label.slice(1) : label;
+}
+
 /** Steps GAIA takes itself, not the model: their own label is in the UI's language, unlike a narration. */
 const GAIA_WRITTEN_TOOLS = new Set(['index_documents']);
 
@@ -233,6 +264,12 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if (GAIA_WRITTEN_TOOLS.has(step.tool ?? '')) return toolFallbackLabel(step, t);
     // A present-tense narration would read as if a call that never ran had run.
     if ((step.declined || step.timedOut || step.refused || step.autoDeclined) && !step.active) return toolFallbackLabel(step, t);
+    // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
+    const bare = step.tool?.slice(step.tool.lastIndexOf('/') + 1);
+    if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)
+        && step.narration === tEn(`tool.${bare}.active` as MessageKey)) {
+        return toolFallbackLabel(step, t);
+    }
     return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
 }
 
@@ -249,6 +286,9 @@ const FETCH_HTTP_STATUS = /(?:^Error fetching page:\s*|\bHTTP\s+)(\d{3})\b/;
 /** What a failed page fetch shows on its row; the tool's own error stays in the opened step. */
 export function failureText(step: AgentStep, t: Translate): string {
     const result = step.result ?? '';
+    if (step.tool === 'search_web') {
+        return t('tool.failed', { label: ref('tool.search_web.active') });
+    }
     if (step.tool !== 'fetch_page') return result;
     const code = FETCH_HTTP_STATUS.exec(result)?.[1];
     if (code && ['401', '403', '429'].includes(code)) return t('activity.fetchBlocked', { code });
@@ -1370,12 +1410,13 @@ function CommandOutputView({ output }: { output: CommandOutput }) {
                     )}
                 </div>
             </div>
-            <div className="cmd-line">
+            {/* A terminal reads left to right even inside an Arabic answer. */}
+            <div className="cmd-line" dir="ltr">
                 <span className="cmd-prompt">$</span>
                 <span className="cmd-text">{markStrayDirection(output.command)}</span>
             </div>
-            {output.stdout && <pre className="cmd-stdout">{markStrayDirection(output.stdout)}</pre>}
-            {output.stderr && <pre className="cmd-stderr">{markStrayDirection(output.stderr)}</pre>}
+            {output.stdout && <pre className="cmd-stdout" dir="ltr">{markStrayDirection(output.stdout)}</pre>}
+            {output.stderr && <pre className="cmd-stderr" dir="ltr">{markStrayDirection(output.stderr)}</pre>}
             {output.truncated && (
                 <div className="cmd-truncated">{t('activity.truncated')}</div>
             )}
@@ -1404,31 +1445,44 @@ export function readableListValue(value: string): string {
 /** `key: value`, where the colon is followed by a space — so `C:\x` is never read as key `C`. */
 const ARG_ROW_RE = /^([A-Za-z_][\w.-]{0,29}):(?:\s+([\s\S]*))?$/;
 
+/** Newline-joined `key: value` lines as rows; a line that starts no new key continues the value above, indentation kept. */
+function argRows(detail: string): { key?: string; value: string }[] {
+    const rows: { key?: string; lines: string[] }[] = [];
+    for (const line of detail.split('\n')) {
+        const row = ARG_ROW_RE.exec(line);
+        const last = rows[rows.length - 1];
+        if (row) rows.push({ key: row[1], lines: [row[2] ?? ''] });
+        else if (last?.key) last.lines.push(line.replace(/^ {2}/, '').trimEnd());
+        else if (line.trim()) rows.push({ lines: [line.trim()] });
+    }
+    return rows.map((r) => ({ key: r.key, value: r.lines.join('\n').trim() }));
+}
+
 export function formatArgsDisplay(detail: string): React.ReactNode {
     // Split on ", " only where a new `key: ` starts, so a list value stays on one row.
     const parts = detail.includes('\n')
-        ? detail.split('\n').filter(Boolean)
-        : detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean);
+        ? argRows(detail)
+        : detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean).map((part) => {
+            const row = ARG_ROW_RE.exec(part.trim());
+            return row ? { key: row[1], value: (row[2] ?? '').trim() } : { value: part };
+        });
 
-    if (parts.length <= 1) {
+    if (parts.length <= 1 && !(detail.includes('\n') && parts[0]?.key)) {
         return <span className="arg-value">{markStrayDirection(detail)}</span>;
     }
 
     return (
         <div className="args-grid">
             {parts.map((part, i) => {
-                const row = ARG_ROW_RE.exec(part.trim());
-                if (row) {
-                    const key = row[1];
-                    const val = readableListValue((row[2] ?? '').trim());
+                if (part.key) {
                     return (
                         <div key={i} className="arg-row">
-                            <span className="arg-key">{key}</span>
-                            <span className="arg-value">{markStrayDirection(val)}</span>
+                            <span className="arg-key">{part.key}</span>
+                            <span className="arg-value">{markStrayDirection(readableListValue(part.value))}</span>
                         </div>
                     );
                 }
-                return <div key={i} className="arg-row"><span className="arg-value">{markStrayDirection(part)}</span></div>;
+                return <div key={i} className="arg-row"><span className="arg-value">{markStrayDirection(part.value)}</span></div>;
             })}
         </div>
     );

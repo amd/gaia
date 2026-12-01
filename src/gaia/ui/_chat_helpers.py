@@ -2079,6 +2079,23 @@ def _managed_documents_dir() -> Path:
     return folder.resolve()
 
 
+def _unsafe_directory_grant_detail(
+    directory: Path,
+) -> Optional[Tuple[str, Optional[str]]]:
+    """Structured ``(code, protected_path)`` for why *directory* is too broad, else ``None``."""
+    if directory == Path(directory.anchor):
+        return ("filesystem_root", None)
+    if directory == Path.home().resolve():
+        return ("home_directory", None)
+    for blocked in BLOCKED_DIRECTORIES:
+        blocked_path = Path(blocked).resolve()
+        if directory == blocked_path or blocked_path.is_relative_to(directory):
+            return ("contains_protected", blocked)
+        if directory.is_relative_to(blocked_path):
+            return ("inside_protected", blocked)
+    return None
+
+
 def _unsafe_directory_grant_reason(directory: Path) -> str:
     """Why *directory* is too broad to hand a session, or ``""`` if it is fine.
 
@@ -2088,17 +2105,17 @@ def _unsafe_directory_grant_reason(directory: Path) -> str:
     Returns:
         A reason naming what the grant would expose, empty when it is safe.
     """
-    if directory == Path(directory.anchor):
+    detail = _unsafe_directory_grant_detail(directory)
+    if detail is None:
+        return ""
+    code, blocked = detail
+    if code == "filesystem_root":
         return "it is a filesystem root"
-    if directory == Path.home().resolve():
+    if code == "home_directory":
         return "it is your home directory"
-    for blocked in BLOCKED_DIRECTORIES:
-        blocked_path = Path(blocked).resolve()
-        if directory == blocked_path or blocked_path.is_relative_to(directory):
-            return f"it contains the protected directory '{blocked}'"
-        if directory.is_relative_to(blocked_path):
-            return f"it is inside the protected directory '{blocked}'"
-    return ""
+    if code == "contains_protected":
+        return f"it contains the protected directory '{blocked}'"
+    return f"it is inside the protected directory '{blocked}'"
 
 
 def _session_working_directory(folders: Optional[list] = None) -> str:
@@ -2888,10 +2905,52 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
                 "type": "agent_error",
                 "content": _agent_ui_wording(_cloud_not_connected_text(model_id)),
                 "failure": MODEL_UNAVAILABLE,
+                # Ends the turn, so the saved reply carries the text and its Settings button.
+                "fatal": True,
             }
         )
         return False
     return True
+
+
+def _refuse_cloud_under_local_only(sse_handler: Any, model_id: str | None) -> bool:
+    """End the turn in Local only's words when *model_id* may reach the cloud.
+
+    A relayed agent calls the model itself, so GAIA's own guarded model client
+    never sees the request; the check runs here, once, for every harness. True
+    when the turn was ended. No id means the agent's saved default, which
+    turning on Local only already cleared of cloud models. A model GAIA
+    declares in ``MODELS`` is local without a catalog read, as in
+    :func:`_runs_on_this_pc`, so a stopped server still gets its own message.
+    """
+    from gaia.llm.lemonade_client import MODELS, LemonadeClient
+    from gaia.llm.local_only import (
+        CloudDisabledError,
+        assert_model_permitted,
+        catalog_recipes,
+        cloud_blocked,
+    )
+
+    if not model_id or not cloud_blocked():
+        return False
+    declared = {req.model_id for req in MODELS.values()}
+    client = LemonadeClient(verbose=False)
+    try:
+        for model in candidate_models(model_id):
+            if model not in declared:
+                assert_model_permitted(model, lambda m: catalog_recipes(client, m))
+    except (CloudDisabledError, HybridConfigError) as exc:
+        logger.warning("chat: Local only refused relayed model %s: %s", model_id, exc)
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": _agent_ui_wording(str(exc)),
+                "fatal": True,
+                "failure": MODEL_UNAVAILABLE,
+            }
+        )
+        return True
+    return False
 
 
 def _refuse_internet_off(
@@ -3046,7 +3105,7 @@ def _dispatch_sidecar_query(
     from gaia.llm.lemonade_client import LemonadeClientError
     from gaia.llm.model_fit import ModelFitError
     from gaia.ui.sidecar import daemon_client
-    from gaia.ui.sidecar.relay import relay_query
+    from gaia.ui.sidecar.relay import AGENT_FAILED, relay_query
 
     profile = profile_for(agent_type)
     if profile is None:
@@ -3060,13 +3119,22 @@ def _dispatch_sidecar_query(
     # A legacy id (``chat``) relays as the sidecar it resolves to.
     agent_type = profile.agent_id
 
+    if _refuse_cloud_under_local_only(sse_handler, model_id):
+        return
+
     try:
         handle = daemon_client.acquire_handle(agent_type)
     except SidecarError as exc:
         # The daemon's text names its internals and can carry a traceback.
         logger.error("chat: could not start the %s agent: %s", agent_type, exc)
         sse_handler._emit(
-            {"type": "agent_error", "content": profile.start_failed_text(exc.kind)}
+            {
+                "type": "agent_error",
+                "content": profile.start_failed_text(exc.kind, str(exc)),
+                # Ends the turn, so the saved reply carries the cause and its buttons.
+                "fatal": True,
+                "failure": AGENT_FAILED,
+            }
         )
         return
 
@@ -3191,7 +3259,13 @@ def _dispatch_sidecar_query(
             exc,
         )
         sse_handler._emit(
-            {"type": "agent_error", "content": profile.start_failed_text()}
+            {
+                "type": "agent_error",
+                "content": profile.start_failed_text(),
+                # Fatal ends the turn, so the saved reply keeps the cause.
+                "fatal": True,
+                "failure": AGENT_FAILED,
+            }
         )
         return
     if (
@@ -3376,11 +3450,14 @@ def _dispatch_sidecar_query(
             reasoning=reasoning_supported(profile, handle.api_version),
             max_steps=max_steps,
             turns=relayed_turns,
+            on_followup_taken=inbox.mark_taken if inbox is not None else None,
         )
     finally:
         sse_handler.relay_ignores_internet = False
         if inbox is not None:
-            followups.close_relay_inbox(session_id, inbox)
+            untaken = followups.close_relay_inbox(session_id, inbox)
+            if untaken:
+                sse_handler._emit({"type": "followup_returned", "texts": untaken})
     if session_id and profile.min_context_api_version is not None:
         record_relayed_context(
             session_id,
@@ -6603,7 +6680,8 @@ def _settled_quietly(future) -> None:
 
 
 # Failures retrying can't fix until the file itself changes: RAG's pdf_status,
-# xlsx_status and pptx_status values, plus "empty_file" for an empty file.
+# docx_status, xlsx_status and pptx_status values, plus "empty_file" for an
+# empty file.
 PERMANENT_INDEX_FAILURES = frozenset(
     {"corrupted", "encrypted", "empty", "empty_file", "unsupported_workbook"}
 )
@@ -6810,6 +6888,7 @@ async def _index_document(
                 else result.get("pdf_status")
                 or result.get("xlsx_status")
                 or result.get("pptx_status")
+                or result.get("docx_status")
             )
             if kind in PERMANENT_INDEX_FAILURES:
                 raise UnreadableDocumentError(message, kind)
