@@ -397,6 +397,18 @@ def _dispatch_one(
             "type": "status",
             "message": str(event.get("message", "")),
         }
+        skipped = event.get("auto_approved")
+        if isinstance(skipped, dict):
+            # Full access ran a gated tool: word it as the in-process agent does.
+            raw_args = skipped.get("args")
+            tool, args = as_flagship_call(
+                str(skipped.get("action", "")),
+                raw_args if isinstance(raw_args, dict) else {},
+            )
+            status["message"] = (
+                "Full access is on, so GAIA didn't ask first. "
+                f"{derive_narration(tool, args if isinstance(args, dict) else {})}"
+            )
         if event.get("level") == "warning":
             status["status"] = "warning"
         # The phase is what makes it the live line ("Reading your request").

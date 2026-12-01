@@ -28,7 +28,7 @@ function nativeRow(over: Record<string, unknown>) {
 }
 
 const ODALYS = nativeRow({ id: 'n1', content: 'Sister Odalys lives in Trondheim' });
-const STANDUP = nativeRow({ id: 'n2', category: 'reminder', content: 'Stand-up moves to nine', due_at: '2026-12-01T09:00:00' });
+const STANDUP = nativeRow({ id: 'n2', category: 'reminder', content: 'Stand-up moves to nine', due_at: '2099-12-01T09:00:00' });
 
 /** Every call the gaiacpp store answers 409 to. */
 const PYTHON_ONLY = [

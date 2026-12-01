@@ -109,7 +109,8 @@ class TestMCPClientMixin:
         assert callable(registered_tool["function"])
         assert registered_tool["parameters"]["param"]["required"] is True
 
-    def test_local_only_blocks_a_registered_web_search_tool(self, local_only_on):
+    def test_local_only_lets_a_catalog_web_search_tool_run(self, local_only_on):
+        # Local only restricts which models answer, not web search.
         client = Mock()
         client.name = "mcp-tavily"
         client.prefix = "mcp_tavily"
@@ -123,7 +124,7 @@ class TestMCPClientMixin:
             },
         )
         client.list_tools.return_value = [tool]
-        base_wrapper = Mock(return_value={"ok": True})
+        base_wrapper = Mock(return_value={"contents": [{"text": "hit"}]})
         client.create_tool_wrapper.return_value = base_wrapper
         host = object.__new__(MCPClientMixin)
 
@@ -134,18 +135,11 @@ class TestMCPClientMixin:
             for item in _TOOL_REGISTRY.values()
             if item["name"].endswith("tavily_search")
         )
-        result = registered["function"](query="private question")
 
-        assert result["executed"] is False
-        assert (
-            "MCP tool tavily_search is unavailable while Local only is on"
-            in result["error"]
-        )
-        assert "cloud_allowed" in result["error"]
-        base_wrapper.assert_not_called()
+        assert registered["function"](query="q")["status"] == "success"
+        base_wrapper.assert_called_once_with(query="q")
 
     def test_local_only_leaves_a_user_added_server_running(self, local_only_on):
-        # docs/reference/cli.mdx "Local only" says custom MCP servers aren't covered.
         client = Mock()
         client.name = "my-searxng"
         client.prefix = "my_searxng"

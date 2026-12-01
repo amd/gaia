@@ -127,7 +127,6 @@ export const RESOURCES_NOTE_MS = 12_000;
 export function ChatView({ sessionId }: ChatViewProps) {
     const t = useT();
     const researchMode = useResearchMode(sessionId);
-    const localOnly = useChatStore((s) => s.localOnly);
     const {
         sessions, messages, setMessages, addMessage, removeMessage, removeMessagesFrom, updateSessionInList,
         isStreaming, streamingContent, setStreaming, setStreamContent, clearStreamContent,
@@ -1958,7 +1957,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             : researchMode
                             ? t('composer.researchPlaceholder')
                             : messages.length === 0 ? t('composer.placeholder') : t('composer.reply')}
-                        leftControls={<><PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} /><ResearchChip sessionId={sessionId} disabled={!!retiredAgent} localOnly={localOnly} compact /></>}
+                        leftControls={<><PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} /><ResearchChip sessionId={sessionId} disabled={!!retiredAgent} compact /></>}
                         rightControls={(
                             <>
                                 <ContextMeter

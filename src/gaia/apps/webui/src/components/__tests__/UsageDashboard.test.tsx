@@ -104,6 +104,14 @@ describe('UsageDashboard', () => {
         expect(math).toHaveTextContent('1.2K × $0.50/M = $0.0006');
     });
 
+    it('keeps each price pair in the dropdown as one left-to-right run, so Arabic does not flip it', async () => {
+        render(<UsageDashboard />);
+        await screen.findByText('Tokens per day');
+        const options = Array.from(document.querySelectorAll('.usage-price-pick option')).map((o) => o.textContent);
+        expect(options[0]).toContain('\u2066$0.15 / $0.50\u2069');
+        for (const text of options) expect(text).toMatch(/\u2066\$[\d.]+ \/ \$[\d.]+\u2069$/);
+    });
+
     it('prices input with unreported reuse as reused, and says the saving is a floor', async () => {
         report = { ...REPORT, totals: { ...REPORT.totals, local: tokens(3, 60000, 30000, 1200, 0, 20000) } };
         render(<UsageDashboard />);

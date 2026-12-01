@@ -36,12 +36,7 @@ export function PrivacySettings() {
     useEffect(() => {
         let active = true;
         void api.getSettings()
-            .then((settings) => {
-                if (!active) return;
-                const blocked = settings.network_policy === 'local_ai_only';
-                setLocalOnly(blocked);
-                useChatStore.getState().setLocalOnly(blocked);
-            })
+            .then((settings) => { if (active) setLocalOnly(settings.network_policy === 'local_ai_only'); })
             .catch((err) => { if (active) setPolicyResult({ ok: false, text: err instanceof Error ? err.message : String(err) }); });
         return () => { active = false; };
     }, []);
@@ -56,9 +51,7 @@ export function PrivacySettings() {
         setPolicyResult(null);
         try {
             const settings = await api.updateSettings({ network_policy: next ? 'local_ai_only' : 'cloud_allowed' });
-            const blocked = settings.network_policy === 'local_ai_only';
-            setLocalOnly(blocked);
-            useChatStore.getState().setLocalOnly(blocked);
+            setLocalOnly(settings.network_policy === 'local_ai_only');
             // Turning Local only on drops a cloud model for the local default.
             void syncModelAfterSettingChange(modelBefore);
             const notices = settings.policy_notices ?? [];

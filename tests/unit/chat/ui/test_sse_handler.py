@@ -1819,6 +1819,19 @@ class TestSummarizeToolResult:
         result = _summarize_tool_result([1, 2, 3])
         assert "1" in result
 
+    # --- Image reading ---
+
+    def test_an_image_answer_shows_what_was_read_not_a_bare_success(self):
+        # gaiacpp's analyze_image returns "answer"; gaiapy's returns "description".
+        cpp = {"status": "success", "model": "m", "answer": "The word is APPLE."}
+        py = {"status": "success", "image_path": "/x.png", "description": "APPLE"}
+        assert _summarize_tool_result(cpp) == "The word is APPLE."
+        assert _summarize_tool_result(py) == "APPLE"
+
+    def test_a_long_image_answer_is_cut_to_the_summary_cap(self):
+        data = {"status": "success", "answer": "word " * 200}
+        assert len(_summarize_tool_result(data)) <= 300
+
     # --- Tabular analysis results ---
 
     def test_a_group_by_says_how_many_groups_from_how_many_rows(self):
