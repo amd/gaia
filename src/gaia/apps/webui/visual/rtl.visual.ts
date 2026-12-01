@@ -4367,6 +4367,34 @@ for (const locale of ['ar', 'en']) {
         expect(await audit(page)).toEqual([]);
     });
 
+    // The user's own server down: "Local only is on" said twice, around a quoted exception (#9583).
+    test(`Local only with the user's own model server down (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => withSettingsPanes(p, {
+            networkPolicy: 'cloud_allowed',
+            policyNotices: [
+                { code: 'users_server_keeps_keys', severity: 'info', url: 'http://127.0.0.1:59999' },
+                {
+                    code: 'saved_models_not_checked', severity: 'warning', cause: 'model_server_down',
+                    reason: "the local model could not be picked: The local model server is not reachable at http://127.0.0.1:59999/api/v1. GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then try again.",
+                },
+            ],
+        }));
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        await page.locator('.toggle-switch .toggle-track').first().click();
+        const notice = page.locator('.settings-error[role="alert"]');
+        await expect(notice).toBeVisible();
+        await expect(notice).not.toContainText('not reachable');
+        await shot(page, `privacy-local-only-${locale}-own-server-down`);
+        expect(await audit(page)).toEqual([]);
+        const more = page.locator('[data-settings-target="local-only"]').locator('xpath=ancestor::section').locator('details.settings-more');
+        await more.locator('summary').click();
+        await expect(more.locator('.settings-notice-raw')).toBeVisible();
+        await expect(more.locator('.settings-notice-raw')).toContainText('not reachable');
+        await shot(page, `privacy-local-only-${locale}-own-server-down-details`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     test(`Delete all chats asks in a dialog (${locale})`, async ({ page }) => {
         await open(page, '', locale, withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
@@ -7076,6 +7104,27 @@ for (const locale of ['ar', 'en'] as const) {
             await expect(card.locator('.perm-card-title')).toHaveText('Allow writing file?');
         }
         await shot(page, `permission-always-${locale}`);
+    });
+
+    // Read "Allow Creating an automation?" from the backend's step label (#9585).
+    test(`an automation prompt asks in plain words (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'create_automation', tool_label: 'Creating automation', confirm_id: 'c-automation',
+            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.' },
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('remind me tomorrow at 9am to water the plants');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(card).toBeVisible();
+        if (locale === 'ar') {
+            await expect(card.locator('.perm-card-title')).toContainText('إنشاء مهمة تلقائية');
+            expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
+        } else {
+            await expect(card.locator('.perm-card-title')).toHaveText('Allow creating an automation?');
+        }
+        await shot(page, `permission-automation-${locale}`);
+        expect(await audit(page)).toEqual([]);
     });
 }
 
