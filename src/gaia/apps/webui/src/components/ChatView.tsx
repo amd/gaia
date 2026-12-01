@@ -42,6 +42,8 @@ import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { HistoryNotice } from './ChatNotices';
 import { PermissionPrompt } from './PermissionPrompt';
 import { QueuedMessages } from './QueuedMessages';
@@ -536,6 +538,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
             leftDuringRead = isStale();
         }
         const takeDraft = () => {
+            if (browserPaneApi() && hasGaiaBrowserCommand(text)) {
+                useBrowserPaneStore.getState().setOpen(true);
+            }
             if (!fromComposer) return text;
             const composed = attach.compose(withResearch(text, sessionId));
             setInput('');

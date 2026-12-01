@@ -295,6 +295,8 @@ export const enMessages = {
     'composer.skillsLoading': 'Loading skills…',
     'composer.skillsFailed': "Couldn't load your skills: {error}",
     'skillMention.kind': 'Skill',
+    'composer.builtin.kind': 'GAIA',
+    'composer.builtin.gaiaBrowser': "Open and drive GAIA's built-in side browser.",
     'composer.attach': 'Attach files',
     'composer.queue': 'Queue message',
     'composer.queueTitle': 'Queue it to send when this reply ends (Enter)',

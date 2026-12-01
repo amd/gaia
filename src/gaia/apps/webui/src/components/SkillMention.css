@@ -5,7 +5,32 @@
     border-radius: 4px;
 }
 
-.skill-mention { cursor: default; }
+.skill-mention {
+    cursor: default;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 4px;
+    vertical-align: baseline;
+}
+
+.skill-mention-icon,
+.skill-menu-icon {
+    flex-shrink: 0;
+    vertical-align: -2px;
+}
+
+.skill-menu-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.skill-tip-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
 
 .skill-mention:focus-visible {
     outline: 2px solid var(--accent-ring);

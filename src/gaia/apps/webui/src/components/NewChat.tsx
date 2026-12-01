@@ -13,6 +13,8 @@ import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
 import { PrivateChip } from './PrivateChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { TryChips } from './TryChips';
 import { useAttachments } from '../hooks/useAttachments';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
@@ -321,6 +323,9 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
             return;
         }
         const typed = text.trim();
+        if (browserPaneApi() && hasGaiaBrowserCommand(typed)) {
+            useBrowserPaneStore.getState().setOpen(true);
+        }
         if (readingSkillsRef.current) return;
         if (researchNeedsSkills(typed, null)) {
             readingSkillsRef.current = true;

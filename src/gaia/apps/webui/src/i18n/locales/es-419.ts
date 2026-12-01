@@ -279,6 +279,8 @@ const messages: Messages = {
     'composer.skillsLoading': 'Cargando skills…',
     'composer.skillsFailed': 'No se pudieron cargar tus skills: {error}',
     'skillMention.kind': 'Skill',
+    'composer.builtin.kind': 'GAIA',
+    'composer.builtin.gaiaBrowser': 'Abrir y controlar el navegador lateral integrado de GAIA.',
     'composer.attach': 'Adjuntar archivos',
     'composer.queue': 'Poner mensaje en cola',
     'composer.queueTitle': 'Ponerlo en cola para enviarlo cuando termine esta respuesta (Enter)',
