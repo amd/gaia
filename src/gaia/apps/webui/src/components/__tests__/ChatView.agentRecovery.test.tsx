@@ -100,8 +100,8 @@ describe('an open chat whose agent could not start', () => {
     it('offers both fixes under the failed turn', async () => {
         render(<ChatView sessionId={SESSION.id} />);
 
-        expect(await screen.findByText("gaiacpp, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
-        expect(await screen.findByRole('button', { name: 'Download gaiacpp again' })).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
         const turn = document.querySelector('[data-message-id="42"]')!;
         expect(turn.querySelector('.agent-recovery')).not.toBeNull();
@@ -134,7 +134,7 @@ describe('an open chat whose agent could not start', () => {
         useChatStore.setState({ messages: [...server] });
         render(<ChatView sessionId={SESSION.id} />);
 
-        expect(await screen.findByRole('button', { name: 'Download gaiacpp again' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
         expect(document.querySelector('.native-agent-notice')).toBeNull();
     });
 
@@ -231,7 +231,7 @@ describe('an open chat whose agent could not start', () => {
         mockedApi.startAgentDownload.mockResolvedValue({ state: 'done', bytes_done: 4_000_000, bytes_total: 4_000_000, error: null });
         render(<ChatView sessionId={SESSION.id} />);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Download gaiacpp again' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Download Fast and light again' }));
 
         await waitFor(() => expect(sends).toEqual([QUESTION]));
         expect(api.updateSettings).not.toHaveBeenCalled();

@@ -165,7 +165,7 @@ def takes_folders(agent_type: Optional[str]) -> bool:
         handle = daemon_client.acquire_handle(profile.agent_id)
     except SidecarError as e:
         logger.error("Could not start the %s agent to check folders: %s", agent_type, e)
-        raise EnvironmentChangeError(profile.start_failed_text(e.kind)) from e
+        raise EnvironmentChangeError(profile.start_failed_text(e.kind, str(e))) from e
     return scope_supported(profile, handle.api_version)
 
 
