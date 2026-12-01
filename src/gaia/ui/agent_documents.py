@@ -24,7 +24,11 @@ from typing import Any, Collection, Dict, Iterable, List, Optional, Tuple
 from fastapi import HTTPException
 
 from gaia.logger import get_logger
-from gaia.upload_names import display_file_name, reserve_copy_path
+from gaia.upload_names import (
+    attachment_label,
+    display_file_name,
+    reserve_copy_path,
+)
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 
 from .database import ChatDatabase
@@ -51,6 +55,11 @@ class LibraryAdditions:
     documents: List[Dict[str, Any]] = field(default_factory=list)
     #: Sentences for the user: a file that went in as a copy, or did not go in.
     notices: List[str] = field(default_factory=list)
+
+
+def _isolated(name: str) -> str:
+    """Wrap *name* so a right-to-left name can't reorder the text around it."""
+    return f"\u2068{name}\u2069"
 
 
 def _detail(exc: HTTPException) -> str:
@@ -195,9 +204,9 @@ def add_indexed_documents(
                 )
             elif _is_other_file(doc, path):
                 result.notices.append(
-                    f"{path.name} has the same content as {doc['filepath']}, "
-                    f"which is already in your documents, so this chat uses "
-                    f"that file."
+                    f"Your file {_isolated(attachment_label(str(path)))} has the "
+                    f"same content as {_isolated(doc['filename'])}, which is "
+                    f"already in your documents, so this chat uses that file."
                 )
             continue
         logger.warning("Agent-indexed %s not added to the library: %s", path, reason)
