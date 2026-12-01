@@ -3284,6 +3284,7 @@ TEST(GaiaAgentTest, SetLoopStateRegistersSchemaAndHandlesTransitionsAndErrors) {
     Workdir w;
     bench::MockLlmServer mock;
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setGoalRunCheck([] { return true; });
 
     const ToolInfo* info = agent.tools().findTool("set_loop_state");
     ASSERT_NE(info, nullptr);
@@ -3355,6 +3356,35 @@ TEST(GaiaAgentTest, SetLoopStateRegistersSchemaAndHandlesTransitionsAndErrors) {
     json missingState = agent.toolRegistry().executeTool("set_loop_state", json::object());
     EXPECT_EQ(missingState["status"], "error") << missingState.dump();
     EXPECT_NE(missingState["error"].get<std::string>().find("state"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, SetLoopStateOutsideAGoalRunCreatesNothingAndSaysSo) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+
+    const ToolInfo* info = agent.tools().findTool("set_loop_state");
+    ASSERT_NE(info, nullptr);
+    EXPECT_NE(info->description.find("does not create"), std::string::npos) << info->description;
+    EXPECT_NE(info->description.find("Memory > Goals"), std::string::npos) << info->description;
+
+    const json args = {{"state", "idle"}, {"goal_outcome", "done"}, {"reason", "wrote haiku.md"}};
+    auto expectRefused = [&](const char* when) {
+        const json r = agent.toolRegistry().executeTool("set_loop_state", args);
+        EXPECT_EQ(r.value("status", ""), "error") << when << ": " << r.dump();
+        EXPECT_NE(r.value("error", "").find("No background goal is running"), std::string::npos) << r.dump();
+        EXPECT_FALSE(r.contains("goal_outcome")) << "a refused call must not echo a goal outcome: " << r.dump();
+    };
+    expectRefused("no host said a goal loop runs this agent");
+    agent.setGoalRunCheck([] { return false; });
+    expectRefused("a chat with a person in it");
+
+    agent.processQuery("hi");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_NE(bodies[0].find("set_loop_state creates nothing"), std::string::npos)
+        << "system prompt must say set_loop_state creates no goal";
 }
 
 namespace {

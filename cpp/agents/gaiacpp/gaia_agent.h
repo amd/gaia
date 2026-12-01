@@ -74,6 +74,10 @@ public:
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
 
+    /// Whether the background goal loop may be running this turn. Unset = never, so
+    /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
+    void setGoalRunCheck(std::function<bool()> mayBeGoalRun) { goalRunCheck_ = std::move(mayBeGoalRun); }
+
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
@@ -306,6 +310,7 @@ private:
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
+    std::function<bool()> goalRunCheck_;
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;

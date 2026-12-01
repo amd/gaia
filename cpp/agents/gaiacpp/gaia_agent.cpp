@@ -428,9 +428,9 @@ void GaiaAgent::registerLoopControlTools() {
     ToolInfo info;
     info.name = "set_loop_state";
     info.description =
-        "Signal the autonomous background goal loop what to do next. Call this when you have finished "
-        "working on a goal, need to check back later, or need to pause. Only effective inside the "
-        "background goal loop (safe no-op in interactive chat).";
+        "Report to GAIA's background goal loop on the goal it is running now: finished, check back later, "
+        "or pause. Use it only in a background goal run. It does not create, save or schedule a goal, and "
+        "in a chat it is refused; the user adds goals in the Agent UI under Memory > Goals.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"state",
@@ -454,7 +454,16 @@ void GaiaAgent::registerLoopControlTools() {
          "or \"\" if unfinished.",
          json{{"type", "string"}, {"enum", json::array({"", "done", "failed"})}}},
     };
-    info.callback = [](const json& args) -> json {
+    info.callback = [this](const json& args) -> json {
+        if (!goalRunCheck_ || !goalRunCheck_()) {
+            return json{{"status", "error"},
+                        {"error", "No background goal is running, so nothing was set or marked. set_loop_state "
+                                  "only reports on a goal GAIA's background loop is already running; it does not "
+                                  "create one."},
+                        {"executed", false},
+                        {"hint", "Do not say a goal was set, scheduled or completed. The user adds goals in "
+                                 "the Agent UI under Memory > Goals; if you did the work now, say that instead."}};
+        }
         const std::string state = args.value("state", "");
         if (state != "idle" && state != "scheduled" && state != "paused") {
             return json{{"status", "error"},
@@ -562,6 +571,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 - Do not destroy work: no deleting, overwriting or resetting files, uncommitted changes or git history unless the user asked for exactly that. Change a copy when the user asks you to keep the original.
 - A file guarded by a lock or a notice (a `.lock` beside it, a header saying another program owns it or that edits are discarded): do not edit around it, even when the lock looks stale. Tell the user what holds it, quote its documented release step, and ask before editing.
 - Remove personal data completely when asked to redact; check the result.
+- Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. set_loop_state creates nothing; the user adds goals in the Agent UI under Memory > Goals.
 
 ## Final answer
 Lead with the result. Name the files you created or changed. Cite where facts came from (file and page, sheet or line) when the user asked about documents. State plainly anything you could not do or verify. Keep it concise. A summary the user calls brief or short is two to four sentences on what was decided and what happens next, never a list that walks through each section.)" +
