@@ -374,7 +374,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const markedNotice = { ...notification, alwaysScope: markedScope };
     const scopeText = alwaysScopeText(markedNotice, t)
         ?? visibleStrict(notification.alwaysLabel ?? scope ?? '');
-    const alwaysButtonScope = alwaysCommandScopeRef(markedScope, (cmd) => markLtr(shortCommand(cmd)))
+    // The button is one line, so a shell command's line breaks read as "↵" there; the card above shows them whole.
+    const buttonScope = notification.alwaysScope && /^bash_execute:(?:exact|cmd):/.test(notification.alwaysScope)
+        ? visibleStrict(notification.alwaysScope.replace(/\r?\n/g, ' ↵ '))
+        : markedScope;
+    const alwaysButtonScope = alwaysCommandScopeRef(buttonScope, (cmd) => markLtr(shortCommand(cmd)))
         ?? alwaysScopeRef(markedNotice, shortPath)
         ?? shortScope(scopeText);
     const alwaysHintScope = alwaysCommandScopeRef(markedScope, markLtr)
