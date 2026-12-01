@@ -942,8 +942,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         // A runaway think (the whole solution worked out in the head, never a tool call) is stopped
         // at the budget: about four bytes a token. Not once answer text or a tool call has begun.
         size_t reasonedBytes = 0;
-        // What it reasoned, its last part only: a stopped think hands it on to the next ask.
-        constexpr size_t kTailBytes = 16000;
+        // What it reasoned, its last part only: a stopped think hands it on to the next ask. About a
+        // quarter of the window (a byte is about a quarter of a token), 2-16 KB.
+        const size_t kTailBytes = (std::min)(static_cast<size_t>(16000),
+                                             (std::max)(static_cast<size_t>(2000),
+                                                        static_cast<size_t>((std::max)(
+                                                            (std::max)(cfg.contextSize, cfg.loadedContextSize), 0))));
         std::string reasonedText;
         bool acted = false;
         const size_t budgetBytes = cfg.reasoningBudget > 0 ? static_cast<size_t>(cfg.reasoningBudget) * 4 : 0;
@@ -954,7 +958,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             reasonedBytes += piece.size();
             if (budgetBytes > 0) {
                 reasonedText += piece;
-                if (reasonedText.size() > 2 * kTailBytes) reasonedText.erase(0, reasonedText.size() - kTailBytes);
+                // Cut with room to spare, so the tail taken from it still starts at a line or a character.
+                if (reasonedText.size() > 2 * kTailBytes + 8192) {
+                    reasonedText.erase(0, reasonedText.size() - (kTailBytes + 8192));
+                }
             }
             if (budgetBytes > 0 && !acted && accumulated.empty() && reasonedBytes > budgetBytes) {
                 reasoningStopped_ = true;
@@ -2480,9 +2487,26 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     int cutOffsInARow = 0;  // replies that thought to a limit with no answer, since the last tool that worked
+    // A stopped think handed on to the next ask (unattended only): where it sits and what it says.
+    // Once acted on, replaced by a stopped think after it, or the turn closes, it is retired to a
+    // line, so its 2-16 KB don't ride along with every later step. Found by index and exact text,
+    // never by position or prefix, so nothing else is ever touched.
+    static const std::string kNoteHead = "[My reasoning so far, stopped at the budget; its last part]\n";
+    static const std::string kNoteRetired = "[My reasoning here was stopped at the budget; it is no longer needed.]";
+    size_t noteAt = std::string::npos;
+    std::string noteText;
+    auto retireNote = [&] {
+        if (noteAt < messages.size() && messages[noteAt].role == MessageRole::ASSISTANT &&
+            messages[noteAt].content == noteText) {
+            messages[noteAt].content = kNoteRetired;
+        }
+        noteAt = std::string::npos;
+        noteText.clear();
+    };
     auto toolSucceeded = [&](const std::string& name, const json& args) {
         emptyNudged = false;
         cutOffsInARow = 0;
+        retireNote();
         if (loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
                 return c.first == name && c.second == args;
             })) {
@@ -2952,16 +2976,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // The last part of the stopped think goes back as the model's own note, so the next ask
                 // acts on its plan or draft rather than working it out again from the start. Only the
                 // latest note is kept: one stop after another replaces it, and the context stays small.
-                static const std::string kNoteHead = "[My reasoning so far, stopped at the budget; its last part]\n";
-                if (messages.size() >= 2 && messages[messages.size() - 2].role == MessageRole::ASSISTANT &&
-                    messages[messages.size() - 2].content.rfind(kNoteHead, 0) == 0) {
-                    messages.resize(messages.size() - 2);
-                }
-                const bool handedOn = !llmResult.stoppedReasoning.empty();
+                retireNote();
+                const bool handedOn = cfg.headless && !llmResult.stoppedReasoning.empty();
                 if (handedOn) {
                     Message note;
                     note.role = MessageRole::ASSISTANT;
                     note.content = kNoteHead + llmResult.stoppedReasoning;
+                    noteAt = messages.size();
+                    noteText = note.content;
                     messages.push_back(note);
                 }
                 Message retry;
@@ -3209,6 +3231,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                                   : "[Step limit reached]";
         console_->printWarning(std::string(why) + " Asking for a closing answer.");
         if (cfg.stepBudgetNotices) {
+            retireNote();
             Message closing;
             closing.role = MessageRole::USER;
             closing.content =
@@ -3312,11 +3335,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
 
     // A budget notice is this turn's guidance; saved, the next turn opens with a stale "5 steps left".
+    // So is a stopped think handed on, and the ask after a stopped think: never saved for later turns.
+    retireNote();  // before anything moves
     messages.erase(std::remove_if(messages.begin(), messages.end(),
                                   [&budgetNotices](const Message& m) {
-                                      return m.role == MessageRole::USER &&
-                                             std::find(budgetNotices.begin(), budgetNotices.end(),
-                                                       m.content) != budgetNotices.end();
+                                      return (m.role == MessageRole::USER &&
+                                              (std::find(budgetNotices.begin(), budgetNotices.end(),
+                                                         m.content) != budgetNotices.end() ||
+                                               m.content.rfind("[Your reasoning ran past ", 0) == 0)) ||
+                                             (m.role == MessageRole::ASSISTANT && m.content == kNoteRetired &&
+                                              m.toolCalls.empty());
                                   }),
                    messages.end());
 
