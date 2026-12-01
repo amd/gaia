@@ -1164,3 +1164,74 @@ TEST(ReadOnlyShellCommandTest, CmdExeEndsAnArgumentAtACommaToo) {
     EXPECT_FALSE(isReadOnlyShellCommand("dir ..;sub", false));
     EXPECT_TRUE(isReadOnlyShellCommand("dir sub", false));
 }
+
+// ---- --no-web: comments ----------------------------------------------------------------------
+// From a Terminal-Bench run (configure-git-webserver): a setup script was refused because its
+// comment named a remote address. A comment is now skipped, as a POSIX shell skips it.
+
+namespace {
+std::string noWebWhy(const std::string& command, const std::string& cwd = "") {
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    return webFetchRefusal(sh, {{"command", command}}, {}, cwd);
+}
+}  // namespace
+
+TEST(WebFetchRefusalTest, ACommentIsNotACommand) {
+    const std::string setup =
+        "set -e\n# 2. bare repo at /git/server  (matches: git clone user@server:/git/server)\n"
+        "mkdir -p /git\ngit init --bare --initial-branch=master /git/server\n";
+    EXPECT_EQ(noWebWhy(setup), "");
+    EXPECT_EQ(noWebWhy("ls  # then: curl https://example.com"), "");
+    EXPECT_EQ(noWebWhy("cd /srv;# git clone git@github.com:org/repo"), "");
+    // A comment ends at its line; # inside a word, or after a carriage return (bash reads that as
+    // part of the word), is no comment; and cmd.exe has none, so one holding its operators, or
+    // a # after a parenthesis, is read.
+    for (const char* online : {"# note\ncurl https://example.com", "echo a#b; curl https://example.com",
+                               "curl https://example.com # fetch it", "echo '# x'; git clone https://example.com/r",
+                               "x=1 #\ngit clone git@github.com:org/repo", "true\r# ; curl https://example.com",
+                               "# x & curl https://example.com", "# a | wget https://example.com/f",
+                               "cmd /c 'if 1==2 (#) else (git clone https://example.com/r)'",
+                               "cmd /c \"if 1==2 (#) else (curl https://example.com)\"",
+                               "cmd /c 'if 1==2 (echo #) else (git clone https://example.com/r)'",
+                               "cmd /c 'if 1==2 (echo #) else (python -c \"import urllib.request as u;"
+                               "u.urlopen(\\\"http://e.com\\\")\")'",
+                               "cmd //c \"python -c \\\"import urllib.request as u;u.urlopen('http://e.com')\\\"\"",
+                               "cmd //c 'if 1==2 (echo #) else (python -c \"import urllib.request as u;"
+                               "u.urlopen(\\\"http://e.com\\\")\")'"}) {
+        EXPECT_NE(noWebWhy(online), "") << online;
+    }
+}
+
+// Every push stays refused: where a push lands depends on git settings, hooks and remotes the
+// command line doesn't show (an adversarial review found nine ways a path-named push could still
+// leave the PC), so --no-web doesn't try to tell.
+TEST(WebFetchRefusalTest, APushStaysRefusedEvenToAPath) {
+    for (const char* push : {"git push origin master", "git push /srv/repo.git main", "git push file:///srv/repo main",
+                             "git push ../bare.git HEAD"}) {
+        EXPECT_NE(noWebWhy(push), "") << push;
+    }
+}
+
+// A folder named beside a remote address doesn't make the command local.
+TEST(WebFetchRefusalTest, APathBesideARemoteAddressIsStillOnline) {
+    for (const char* online :
+         {"git clone https://github.com/o/r ./here", "git clone git@github.com:o/r /tmp/x",
+          "git fetch https://github.com/o/r ../c", "git pull https://github.com/o/r file:///srv/x",
+          "git push https://github.com/o/r file:///srv/x", "git push origin file:///srv/x",
+          "git send-email --to a@b.c file:///x", "git pull -s . origin main", "git pull -X . origin main",
+          "git ls-remote https://github.com/o/r ./x", "git clone --reference ./x https://github.com/o/r w",
+          "git fetch --upload-pack ./x origin", "git pull -o ./x origin", "git clone --recurse-submodules /srv/a w",
+          "git fetch $R ./x", "git clone file:///srv/a w", "git fetch file:///srv/a",
+          "git clone -b $B https://github.com/o/r", "git clone --depth 1 https://github.com/o/r ./w",
+          "git fetch -b main ./x https://github.com/o/r"}) {
+        EXPECT_NE(noWebWhy(online), "") << online;
+    }
+    for (const char* local : {"git clone /srv/a w", "git clone ./a b", "git fetch /srv/repo main",
+                              "git pull --ff-only ../other main", "git clone --bare -q /srv/a w.git",
+                              "git clone -s -n /srv/a w", "git fetch -q --prune ../x", "git pull --rebase ./o main",
+                              "git ls-remote --heads /srv/a", "git clone -b main --depth 1 /srv/a w",
+                              "git clone --branch=main --origin up /srv/a w"}) {
+        EXPECT_EQ(noWebWhy(local), "") << local;
+    }
+}
