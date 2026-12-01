@@ -26,7 +26,7 @@ function memoryRow(over: Record<string, unknown>) {
 }
 
 const ODALYS = memoryRow({ id: 'n1', content: 'Sister Odalys lives in Trondheim' });
-const STANDUP = memoryRow({ id: 'n2', category: 'reminder', content: 'Stand-up moves to nine', due_at: '2026-12-01T09:00:00+00:00' });
+const STANDUP = memoryRow({ id: 'n2', category: 'reminder', content: 'Stand-up moves to nine', due_at: '2099-12-01T09:00:00+00:00' });
 
 beforeEach(() => {
     vi.resetAllMocks();
@@ -100,7 +100,7 @@ describe('Memory page with gaiacpp selected', () => {
         fireEvent.click(await screen.findByRole('button', { name: /Undo/ }));
         await waitFor(() => expect(mockedApi.createKnowledge).toHaveBeenCalledTimes(1));
         expect(mockedApi.createKnowledge.mock.calls[0][0]).toMatchObject({
-            content: 'Stand-up moves to nine', category: 'reminder', due_at: '2026-12-01T09:00:00+00:00',
+            content: 'Stand-up moves to nine', category: 'reminder', due_at: '2099-12-01T09:00:00+00:00',
         });
     });
 });
