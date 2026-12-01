@@ -617,6 +617,7 @@ json WebTools::doOpenUrl(const json& args, const UrlOpener& opener) {
                                   ", a local or private address. Only public sites can be opened."}};
         }
     }
+    // url reaches the opener unescaped: an opener must quote it, never pass it through a shell.
     if (!opener(url)) {
         return {{"status", "error"},
                 {"url", url},
