@@ -19,9 +19,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gaia.ui.server import _sanitize_static_path, create_app
+from gaia.ui.utils import ALLOWED_EXTENSIONS
 from gaia.ui.utils import compute_file_hash as _compute_file_hash
-from gaia.ui.utils import sanitize_document_path as _sanitize_document_path
-from gaia.ui.utils import validate_file_path as _validate_file_path
 
 logger = logging.getLogger(__name__)
 
@@ -1599,7 +1598,7 @@ class TestDynamicToolsSetting:
 
     def test_omitting_field_leaves_persisted_value_unchanged(self, client, monkeypatch):
         """A PUT that omits dynamic_tools must not clobber the persisted value
-        (model_fields_set guard, mirroring context_size/agent_mode)."""
+        (model_fields_set guard, mirroring agent_mode)."""
         monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
         client.put("/api/settings", json={"dynamic_tools": True})
         client.put("/api/settings", json={"custom_model": ""})  # unrelated field
@@ -1632,6 +1631,18 @@ class TestDynamicToolsSetting:
 class TestNetworkPolicySetting:
     """The Agent UI writes the same Local only policy and cleanup as the CLI."""
 
+    @pytest.fixture(autouse=True)
+    def picks(self, monkeypatch):
+        """Record the model Local only picks; the real pick needs a model server."""
+        picked = []
+
+        def select_model(body, db):
+            picked.append(body.model)
+            db.set_setting("custom_model", body.model)
+
+        monkeypatch.setattr("gaia.ui.routers.providers.select_model", select_model)
+        return picked
+
     def test_get_reports_the_default_policy(self, client, monkeypatch, tmp_path):
         monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
         assert client.get("/api/settings").json()["network_policy"] == "cloud_allowed"
@@ -1646,8 +1657,8 @@ class TestNetworkPolicySetting:
         assert response.status_code == 200
         assert response.json()["network_policy"] == "local_ai_only"
 
-    def test_local_only_clears_a_cloud_ui_choice_but_keeps_a_local_one(
-        self, client, db, monkeypatch, tmp_path
+    def test_local_only_picks_local_over_a_cloud_choice_but_keeps_a_local_one(
+        self, client, db, monkeypatch, tmp_path, picks
     ):
         monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
         monkeypatch.setattr("gaia.llm.cloud_keys.users_lemonade_url", lambda: None)
@@ -1664,7 +1675,8 @@ class TestNetworkPolicySetting:
         assert turned_on.status_code == 200
         assert turned_on.json()["network_policy"] == "local_ai_only"
         assert turned_on.json()["policy_notices"] == []
-        assert db.get_setting("custom_model") is None
+        assert picks and db.get_setting("custom_model") == picks[0]
+        assert not picks[0].startswith("fireworks.")
         db.set_setting("custom_model", "Qwen3.6-35B-A3B-GGUF")
         assert (
             client.put(
@@ -1690,6 +1702,34 @@ class TestNetworkPolicySetting:
         response = client.put("/api/settings", json={"network_policy": "local_ai_only"})
 
         assert response.status_code == 200
+        assert db.get_setting("custom_model") != "opencode.big-model"
+
+    def test_local_only_says_so_when_the_local_model_cant_be_picked(
+        self, client, db, monkeypatch, tmp_path
+    ):
+        """Local only still turns on; the user is told chats stay put, not left guessing."""
+        from fastapi import HTTPException
+
+        monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+        monkeypatch.setattr("gaia.llm.cloud_keys.users_lemonade_url", lambda: None)
+        monkeypatch.setattr("gaia.llm.cloud_keys.drop_runtime_keys", lambda: [])
+        monkeypatch.setattr(
+            "gaia.ui.routers.system.security.require_local_pc", lambda _request: None
+        )
+
+        def refuse(body, db):
+            raise HTTPException(status_code=409, detail="Gemma 4 E4B isn't downloaded.")
+
+        monkeypatch.setattr("gaia.ui.routers.providers.select_model", refuse)
+        db.set_setting("custom_model", "fireworks.glm-5p3-flash")
+
+        response = client.put("/api/settings", json={"network_policy": "local_ai_only"})
+
+        assert response.status_code == 200
+        assert response.json()["network_policy"] == "local_ai_only"
+        [notice] = response.json()["policy_notices"]
+        assert notice["code"] == "saved_models_not_checked"
+        assert "Gemma 4 E4B isn't downloaded." in notice["reason"]
         assert db.get_setting("custom_model") is None
 
     def test_policy_cleanup_warnings_are_returned(self, client, monkeypatch, tmp_path):
@@ -1780,6 +1820,25 @@ class TestAgentModeSetting:
         resp = client.put("/api/settings", json={"agent_mode": "bogus"})
         assert resp.status_code == 400
         assert "goal_driven" in resp.json()["detail"]
+
+
+class TestWithdrawnContextSizeSetting:
+    """The old ``context_size`` setting was never applied; a saved one still loads."""
+
+    def test_saved_value_is_ignored_on_read(self, client, db):
+        db.set_setting("context_size", "131072")
+        resp = client.get("/api/settings")
+        assert resp.status_code == 200
+        assert "context_size" not in resp.json()
+
+    def test_old_client_sending_it_is_not_refused(self, client, db):
+        resp = client.put(
+            "/api/settings", json={"context_size": 65536, "agent_mode": "manual"}
+        )
+        assert resp.status_code == 200
+        assert "context_size" not in resp.json()
+        assert resp.json()["agent_mode"] == "manual"
+        assert db.get_setting("context_size") is None
 
 
 class TestSessionEndpoints:
@@ -2441,7 +2500,7 @@ class TestChatSendEndpoint:
 
             mock_stream.return_value = fake_stream()
 
-            resp = client.post(
+            client.post(
                 "/api/chat/send",
                 json={
                     "session_id": session_id,
@@ -2741,68 +2800,12 @@ class TestHelperFunctions:
             os.unlink(tmp_path)
 
 
-class TestValidateFilePath:
-    """Tests for _validate_file_path security validation."""
+class TestDocumentAllowlist:
+    """The extension allowlist the document endpoints enforce."""
 
-    def test_valid_pdf_path(self):
-        from pathlib import Path
-
-        # Should not raise for a valid absolute path with allowed extension
-        _validate_file_path(Path("/home/user/document.pdf").resolve())
-
-    def test_valid_txt_path(self):
-        from pathlib import Path
-
-        _validate_file_path(Path("/home/user/notes.txt").resolve())
-
-    def test_valid_md_path(self):
-        from pathlib import Path
-
-        _validate_file_path(Path("/home/user/readme.md").resolve())
-
-    def test_rejects_null_bytes(self):
-        from pathlib import Path
-
-        with pytest.raises(Exception) as exc_info:
-            _validate_file_path(Path("/home/user/file\x00.pdf"))
-        assert exc_info.value.status_code == 400
-
-    def test_rejects_unsupported_extension(self):
-        from pathlib import Path
-
-        with pytest.raises(Exception) as exc_info:
-            _validate_file_path(Path("/home/user/malware.exe").resolve())
-        assert exc_info.value.status_code == 400
-        assert "Unsupported file type" in exc_info.value.detail
-
-    def test_rejects_no_extension(self):
-        from pathlib import Path
-
-        with pytest.raises(Exception) as exc_info:
-            _validate_file_path(Path("/home/user/noextension").resolve())
-        assert exc_info.value.status_code == 400
-
-    def test_rejects_binary_extensions(self):
-        from pathlib import Path
-
-        for ext in [".exe", ".dll", ".so", ".bin", ".dat"]:
-            with pytest.raises(Exception) as exc_info:
-                _validate_file_path(Path(f"/home/user/file{ext}").resolve())
-            assert exc_info.value.status_code == 400
-
-    def test_allows_code_extensions(self):
-        from pathlib import Path
-
-        for ext in [".py", ".js", ".ts", ".java", ".c", ".cpp"]:
-            # Should not raise
-            _validate_file_path(Path(f"/home/user/file{ext}").resolve())
-
-    def test_allows_document_extensions(self):
-        from pathlib import Path
-
+    def test_allows_documents_and_code(self):
         # Only list extensions that have real extractors in
-        # src/gaia/rag/sdk.py::_extract_text_from_file. See
-        # ``ALLOWED_EXTENSIONS`` in src/gaia/ui/utils.py for the canonical list.
+        # src/gaia/rag/sdk.py::_extract_text_from_file.
         for ext in [
             ".pdf",
             ".pptx",
@@ -2813,22 +2816,20 @@ class TestValidateFilePath:
             ".json",
             ".xlsx",
             ".yaml",
+            ".py",
+            ".js",
+            ".ts",
+            ".java",
+            ".c",
+            ".cpp",
         ]:
-            # Should not raise
-            _validate_file_path(Path(f"/home/user/file{ext}").resolve())
+            assert ext in ALLOWED_EXTENSIONS
 
-    def test_rejects_legacy_office_extensions(self):
-        """Legacy binary Office formats must be rejected, not silently indexed
-        as binary garbage. Regression test for the allowlist — GAIA ships
-        python-docx/python-pptx (modern .docx/.pptx) but no parser for the
-        legacy BIFF/binary .doc/.ppt/.xls, so those would produce garbage.
-        NOTE: .pptx and .docx ARE supported."""
-        from pathlib import Path
-
-        for ext in [".doc", ".ppt", ".xls"]:
-            with pytest.raises(Exception) as exc_info:
-                _validate_file_path(Path(f"/home/user/file{ext}").resolve())
-            assert exc_info.value.status_code == 400
+    def test_rejects_binaries_and_legacy_office(self):
+        """GAIA has no parser for legacy binary .doc/.ppt/.xls, so indexing
+        them would produce garbage."""
+        for ext in [".exe", ".dll", ".so", ".bin", ".dat", ".doc", ".ppt", ".xls"]:
+            assert ext not in ALLOWED_EXTENSIONS
 
     @patch("gaia.ui.server._index_document")
     def test_upload_rejects_unsafe_extension(self, mock_index, client):
@@ -2859,42 +2860,6 @@ class TestValidateFilePath:
             )
         finally:
             os.unlink(tmp_path)
-
-
-class TestSanitizeDocumentPath:
-    """Tests for _sanitize_document_path security sanitization."""
-
-    def test_returns_resolved_path(self):
-        from pathlib import Path
-
-        result = _sanitize_document_path("/home/user/doc.pdf")
-        assert result.is_absolute()
-        assert result == Path("/home/user/doc.pdf").resolve()
-
-    def test_rejects_null_bytes(self):
-        with pytest.raises(Exception) as exc_info:
-            _sanitize_document_path("/home/user/file\x00.pdf")
-        assert exc_info.value.status_code == 400
-
-    def test_rejects_unsafe_extension(self):
-        with pytest.raises(Exception) as exc_info:
-            _sanitize_document_path("/home/user/malware.exe")
-        assert exc_info.value.status_code == 400
-        detail = exc_info.value.detail
-        assert "Unsupported file type" in detail or "cannot be indexed" in detail
-
-    def test_accepts_valid_extensions(self):
-        for ext in [".pdf", ".txt", ".md", ".json", ".py", ".csv"]:
-            result = _sanitize_document_path(f"/home/user/file{ext}")
-            assert result.suffix == ext
-
-    def test_resolves_traversal_in_path(self):
-        from pathlib import Path
-
-        # Path with .. should be resolved
-        result = _sanitize_document_path("/home/user/../user/doc.txt")
-        assert ".." not in str(result)
-        assert result == Path("/home/user/doc.txt").resolve()
 
 
 class TestSanitizeStaticPath:

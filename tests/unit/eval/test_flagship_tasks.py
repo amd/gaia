@@ -1902,6 +1902,19 @@ def test_a_model_without_expectations_is_reported_not_failed(
     assert "Not gated yet" in capsys.readouterr().out
 
 
+def test_an_ungated_run_says_so_on_the_summary_page(tmp_path, monkeypatch):
+    """The job stays green, so the summary must not read as a passed gate."""
+    from gaia.cli import _handle_eval_tasks
+
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(ft, "EXPECTATIONS_DIR", tmp_path / "none")
+    _handle_eval_tasks(_gate_args(_judged_run_dir(tmp_path), enforce=True))
+    text = summary.read_text(encoding="utf-8")
+    assert "## Flagship tasks" in text
+    assert "Not gated yet: no expectations committed" in text
+
+
 def test_a_named_expectations_file_that_is_missing_is_an_error(tmp_path):
     from gaia.cli import _handle_eval_tasks
 

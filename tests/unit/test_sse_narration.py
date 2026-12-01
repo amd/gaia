@@ -141,7 +141,10 @@ class TestDeriveNarration:
                 "Deleting from memory: allergic to shellfish",
             ),
             # No arguments -> the verb phrase alone still reads as an action.
-            ("fetch_page", {}, "Fetching page"),
+            ("fetch_page", {}, "Reading web page"),
+            ("fetch_webpage", {}, "Reading web page"),
+            ("get_system_info", {}, "Checking this PC"),
+            ("search_tools", {}, "Looking up tools"),
             ("wait_for_condition", {}, "Waiting for condition"),
         ],
     )

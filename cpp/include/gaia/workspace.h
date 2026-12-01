@@ -102,6 +102,10 @@ public:
     /// the clipboard, the registry, raw disks and memory.
     static bool isGitBashDevicePath(const std::string& path);
 
+    /// True when `program` given `args` prints only sizes: any df, or a du that
+    /// summarizes (-s) with no option that reads a file or lists each entry.
+    static bool reportsOnlySizes(const std::string& program, const std::vector<std::string>& args);
+
     /// True when a read-only command, split by splitShellCommand(), reads
     /// nothing outside the roots and the system folders: every argument is
     /// resolved against `cwd` (the shell's folder; "" = the primary root),

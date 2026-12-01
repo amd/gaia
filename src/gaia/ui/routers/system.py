@@ -1489,15 +1489,12 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
     from .providers import custom_model_override
 
     custom_model = custom_model_override(db)
-    context_size_str = db.get_setting("context_size")
-    context_size = int(context_size_str) if context_size_str else None
     agent_mode = resolve_agent_mode(db)
     dynamic_tools, dynamic_tools_locked = _resolve_dynamic_tools_setting()
     logger.debug(
-        "Settings loaded: custom_model=%s, context_size=%s, agent_mode=%s, "
+        "Settings loaded: custom_model=%s, agent_mode=%s, "
         "dynamic_tools=%s (locked=%s)",
         custom_model,
-        context_size,
         agent_mode,
         dynamic_tools,
         dynamic_tools_locked,
@@ -1509,7 +1506,6 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
     return SettingsResponse(
         custom_model=custom_model or None,
         model_status=model_status,
-        context_size=context_size,
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
@@ -1536,6 +1532,39 @@ def _load_newly_selected_model(db: ChatDatabase) -> None:
         warmup.request_warm_up("model setting", fresh=True, model=model)
 
 
+def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
+    """Pick the Local model for the user, as if they chose Local in the model menu.
+
+    Only a pick overrides the model a chat was saved on, so without one an open
+    cloud chat would keep its cloud model. A local pick is kept. Returns a
+    notice when the switch can't happen; the message is then refused instead.
+    """
+    from .._chat_helpers import _ui_cloud_provider
+    from . import providers
+
+    custom = (db.get_setting("custom_model") or "").strip()
+    if custom and not (
+        _ui_cloud_provider(custom) or custom.lower().startswith("claude")
+    ):
+        return None
+    db.set_setting("custom_model", None)
+    local = providers._active_view(db)
+    try:
+        if local["model"]:
+            providers.select_model(
+                providers.SelectModelRequest(model=local["model"]), db
+            )
+            return None
+        reason = local["config_error"]
+    except HTTPException as e:
+        reason = e.detail
+    return {
+        "code": "saved_models_not_checked",
+        "severity": "warning",
+        "reason": f"the local model could not be picked: {reason}",
+    }
+
+
 @router.put("/api/settings", response_model=SettingsResponse)
 async def update_settings(
     request: SettingsUpdateRequest,
@@ -1551,9 +1580,6 @@ async def update_settings(
     Pydantic *can* distinguish an explicit ``null`` from an unset field
     via ``model_fields_set``; we don't lean on that distinction here so
     clients have a single, simple rule (omit to keep, ``""`` to clear).
-
-    Setting ``context_size`` to null resets to the default (32768 tokens).
-    Non-null values must be >= 32768.
 
     Setting ``agent_mode`` controls background behaviour:
     'manual' | 'goal_driven' (default). 'autonomous' is rejected until its
@@ -1603,22 +1629,6 @@ async def update_settings(
         clear_restore_notice()
         if changed:
             _load_newly_selected_model(db)
-
-    # Only touch context_size when the field was explicitly included in the request.
-    if "context_size" in request.model_fields_set:
-        if request.context_size is None:
-            db.set_setting("context_size", None)
-            logger.info("Context size reset to default (%d)", _MIN_CONTEXT_SIZE)
-        else:
-            # Pydantic ge=32768 already rejects values below minimum at validation time,
-            # but guard here too in case the model is bypassed.
-            if request.context_size < _MIN_CONTEXT_SIZE:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"context_size must be >= {_MIN_CONTEXT_SIZE}",
-                )
-            db.set_setting("context_size", str(request.context_size))
-            logger.info("Context size set: %d tokens", request.context_size)
 
     if "agent_mode" in request.model_fields_set and request.agent_mode is not None:
         mode = request.agent_mode.strip()
@@ -1706,23 +1716,15 @@ async def update_settings(
         policy_warnings = result["warnings"]
         policy_notices = result["notices"]
         if result["policy"] is local_only.NetworkPolicy.LOCAL_AI_ONLY:
-            # Preserve a local custom model; only a cloud selection would keep
-            # the UI pointing at a model the shared cleanup has removed.
-            from .._chat_helpers import _ui_cloud_provider
-
-            custom = (db.get_setting("custom_model") or "").strip()
-            if custom and (
-                _ui_cloud_provider(custom) or custom.lower().startswith("claude")
-            ):
-                db.set_setting("custom_model", None)
-                _load_newly_selected_model(db)
+            notice = _pick_local_under_local_only(db)
+            if notice:
+                policy_notices.append(notice)
+                policy_warnings.append(notice["reason"])
         logger.info("Network policy set: %s", result["policy"].value)
 
     from .providers import custom_model_override
 
     custom_model = custom_model_override(db)
-    context_size_str = db.get_setting("context_size")
-    context_size = int(context_size_str) if context_size_str else None
     agent_mode = resolve_agent_mode(db)
     dynamic_tools, dynamic_tools_locked = _resolve_dynamic_tools_setting()
     model_status = await _check_model_status(custom_model) if custom_model else None
@@ -1732,7 +1734,6 @@ async def update_settings(
     return SettingsResponse(
         custom_model=custom_model or None,
         model_status=model_status,
-        context_size=context_size,
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,

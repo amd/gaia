@@ -25,6 +25,7 @@
 #include <gaia/workspace.h>
 
 #include <atomic>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 
@@ -33,7 +34,7 @@ namespace gaia {
 class GaiaAgent : public Agent {
 public:
     struct Options {
-        bool webTools = true;  // web_search and web_fetch
+        bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Folders the tools may touch; empty = the working directory. Ignored
@@ -102,6 +103,8 @@ protected:
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void onTurnStart() override;
+    /// The current time, sent with the turn's message so the system prompt holds only the date.
+    std::string turnContext() const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
 
@@ -264,6 +267,7 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
     /// The chat's switches, checked before a tool can ask for approval.
     std::optional<json> switchRefusal(const ToolInfo& tool, const json& args) const;
@@ -281,6 +285,7 @@ private:
     mutable std::mutex turnListingMu_;
     std::optional<std::string> turnListing_;  // unset until the first turn starts
     std::string turnTextSize_;                // how much text the working folder holds, in words for the prompt
+    std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
@@ -292,6 +297,7 @@ private:
     std::unique_ptr<DocumentIndex> code_;
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
+    void registerLoopControlTools();
     std::unique_ptr<MemoryStore> memory_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;

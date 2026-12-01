@@ -124,7 +124,9 @@ Windows sidecar build**.
 
 The `linux-x64` sidecar needs **glibc 2.34 or newer** (Ubuntu 22.04, Debian 12,
 RHEL 9 or later); an older distro fails at launch, so check `ldd --version`
-before blaming the package.
+before blaming the package. Speaker labelling also needs the system ALSA library
+(`libasound2`, `libasound2t64` on Ubuntu 24.04+, or `alsa-lib`); if a transcript
+says it is missing, install that package rather than reinstalling the agent.
 
 Resolving the sidecar on those two keys raises `PlatformError` naming the
 platform and the supported set. It is not silently skipped, and the TUI is never

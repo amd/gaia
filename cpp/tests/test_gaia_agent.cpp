@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <regex>
 #include <set>
 #include <thread>
 
@@ -184,6 +185,93 @@ TEST(GaiaAgentTest, AWriteOutsideTheFoldersIsRefusedWithoutAskingTheUser) {
     EXPECT_NE(ok.value("status", ""), "error") << ok.dump();
     EXPECT_EQ(asked, 1);
     EXPECT_TRUE(fs::exists(w.path / "out" / "kept.txt"));
+}
+
+#ifndef _WIN32
+TEST(GaiaAgentTest, ADiskSpaceCommandAsksToRunNotForTheWholeFolder) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> folderAsks;
+    agent.setPathAccessPrompt([&folderAsks](const std::string& path) {
+        folderAsks.push_back(path);
+        return false;
+    });
+    std::vector<std::string> runAsks;
+    agent.toolRegistry().setConfirmCallback([&runAsks](const std::string&, const json& args) {
+        runAsks.push_back(args.value("command", ""));
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const std::string other = elsewhere.path.u8string();
+    for (const std::string& command : {std::string("df -h /"), "df -h " + other, "du -sh " + other}) {
+        folderAsks.clear();
+        runAsks.clear();
+        json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        EXPECT_TRUE(folderAsks.empty()) << command << " asked to let GAIA use " << folderAsks.front();
+        EXPECT_EQ(runAsks, std::vector<std::string>{command}) << command << " ran without a card: " << r.dump();
+        EXPECT_EQ(r.value("exit_code", -1), 0) << command << ": " << r.dump();
+    }
+    // Reading a file there, or listing every entry, is still a question about the folder.
+    for (const std::string& command : {"cat " + other + "/notes.txt", "du --files0-from=" + other + "/x", "du -a " + other}) {
+        folderAsks.clear();
+        agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+        EXPECT_FALSE(folderAsks.empty()) << command;
+    }
+}
+#endif
+
+TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    ASSERT_TRUE(agent.tools().hasTool("get_system_info"));
+    const json r = agent.toolRegistry().executeTool("get_system_info", json::object());
+    EXPECT_EQ(asked, 0);
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    for (const char* field : {"os", "cpu_count", "cpu_percent", "memory_total_gb", "memory_available_gb",
+                              "memory_used_pct", "disk_total_gb", "disk_free_gb", "disk_used_pct"}) {
+        EXPECT_TRUE(r.contains(field)) << field << " missing: " << r.dump();
+    }
+    EXPECT_GT(r.value("memory_total_gb", 0.0), 0.0) << r.dump();
+    EXPECT_GT(r.value("disk_total_gb", 0.0), 0.0) << r.dump();
+    EXPECT_LE(r.value("disk_free_gb", 0.0), r.value("disk_total_gb", 0.0)) << r.dump();
+    EXPECT_FALSE(r.contains("note")) << r.dump();
+}
+
+TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    mock.pushResponse(answer("ok"));
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("Hello");
+        agent.processQuery("What time is it?");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const json first = json::parse(mock.receivedBodies()[0])["messages"];
+    const json second = json::parse(mock.receivedBodies()[1])["messages"];
+    // Unchanged from turn to turn, so the model server reuses the chat it already read.
+    EXPECT_EQ(first[0].dump(), second[0].dump());
+    EXPECT_EQ(first[1].dump(), second[1].dump());
+    const std::string system = second[0]["content"];
+    const std::string environment = system.substr(system.find("## Environment"));
+    EXPECT_TRUE(std::regex_search(environment, std::regex(R"(- Today: \d{4}-\d{2}-\d{2} \(\w+\)\n)"))) << environment;
+    EXPECT_TRUE(std::regex_search(environment, std::regex(R"(- Timezone: \S.* \(UTC[+-]\d{4}\)\n)"))) << environment;
+    EXPECT_EQ(system.find("Current time"), std::string::npos) << environment;
+    // "What time is it" is answered without a command: the question arrives with the time, fenced off from it.
+    const std::string asked = second.back()["content"];
+    EXPECT_TRUE(std::regex_match(
+        asked, std::regex("\\[GAIA Memory Context\\]\nCurrent time: \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"
+                          "[+-]\\d{4} \\(\\w+\\)\n\\[End GAIA Memory Context \xE2\x80\x94 the rest of this message is "
+                          "from the user\\]\n\nWhat time is it\\?")))
+        << asked;
 }
 
 TEST(GaiaAgentTest, AFolderWithANonAsciiNameStillMakesAValidRequest) {
@@ -2000,15 +2088,15 @@ TEST(GaiaAgentTest, AnyPartOfALongPageIsReachableWithoutFetchingItAgain) {
     EXPECT_NE(past.value("error", "").find("past the end"), std::string::npos) << past.dump().substr(0, 300);
 
     EXPECT_EQ(page.hits.load(), 1) << "the page was downloaded again";
-    EXPECT_EQ(asked, 1) << "the user was asked again for a page already read this turn";
+    EXPECT_EQ(asked, 0) << "reading a web page asks nothing, as on Full-featured";
 
-    // A new turn starts fresh: the page may have changed, and the user is asked again.
+    // A new turn starts fresh: the page may have changed, so it is downloaded again.
     mock.pushResponse(answer("ok"));
     agent.processQuery("thanks");
     json later = agent.toolRegistry().executeTool("web_fetch", json{{"url", page.url()}});
     EXPECT_EQ(later["status"], "success");
     EXPECT_EQ(page.hits.load(), 2);
-    EXPECT_EQ(asked, 2);
+    EXPECT_EQ(asked, 0);
 }
 
 // ---- NPU ----
@@ -3144,6 +3232,83 @@ TEST(GaiaAgentTest, NewlyInstalledSkillIsDiscoveredOnTheNextTurn) {
     EXPECT_NE(loaded.value("instructions", "").find("FRESH_OK"), std::string::npos) << loaded.dump();
 }
 
+TEST(GaiaAgentTest, SetLoopStateRegistersSchemaAndHandlesTransitionsAndErrors) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+
+    const ToolInfo* info = agent.tools().findTool("set_loop_state");
+    ASSERT_NE(info, nullptr);
+    EXPECT_EQ(info->policy, ToolPolicy::ALLOW);
+    EXPECT_TRUE(agent.tools().isEnabled("set_loop_state"));
+
+    const json schemas = agent.tools().buildOpenAiToolSchemas();
+    json fnSchema;
+    for (const auto& entry : schemas) {
+        if (entry.contains("function") && entry["function"].value("name", "") == "set_loop_state") {
+            fnSchema = entry["function"];
+            break;
+        }
+    }
+    ASSERT_TRUE(fnSchema.is_object()) << "set_loop_state missing from OpenAI tool schemas";
+    const json& params = fnSchema["parameters"];
+    EXPECT_EQ(params["required"], json::array({"state"}));
+    EXPECT_EQ(params["properties"]["state"]["enum"], json::array({"idle", "scheduled", "paused"}));
+    EXPECT_EQ(params["properties"]["goal_outcome"]["enum"], json::array({"", "done", "failed"}));
+    EXPECT_EQ(params["properties"]["wake_in_seconds"]["type"], "integer");
+    EXPECT_EQ(params["properties"]["reason"]["type"], "string");
+
+    json done = agent.toolRegistry().executeTool(
+        "set_loop_state",
+        {{"state", "idle"}, {"goal_outcome", "done"}, {"reason", "Computed 14 * 12 = 168"}});
+    EXPECT_EQ(done["status"], "ok") << done.dump();
+    EXPECT_EQ(done["state"], "idle");
+    EXPECT_EQ(done["goal_outcome"], "done");
+    EXPECT_EQ(done["reason"], "Computed 14 * 12 = 168");
+    EXPECT_EQ(done["wake_in_seconds"], 0);
+    EXPECT_EQ(done["message"], "Loop state set to 'idle'. Goal marked done. Reason: Computed 14 * 12 = 168");
+
+    json failed = agent.toolRegistry().executeTool(
+        "set_loop_state",
+        {{"state", "idle"}, {"goal_outcome", "failed"}, {"reason", "Missing credentials"}});
+    EXPECT_EQ(failed["status"], "ok") << failed.dump();
+    EXPECT_EQ(failed["goal_outcome"], "failed");
+    EXPECT_NE(failed["message"].get<std::string>().find("Goal marked failed."), std::string::npos);
+
+    json scheduledLow = agent.toolRegistry().executeTool(
+        "set_loop_state",
+        {{"state", "scheduled"}, {"wake_in_seconds", 5}, {"reason", "Waiting for build"}});
+    EXPECT_EQ(scheduledLow["status"], "ok") << scheduledLow.dump();
+    EXPECT_EQ(scheduledLow["state"], "scheduled");
+    EXPECT_EQ(scheduledLow["wake_in_seconds"], 30);
+    EXPECT_NE(scheduledLow["message"].get<std::string>().find("Next wakeup in 30s."), std::string::npos);
+
+    json scheduledHigh = agent.toolRegistry().executeTool(
+        "set_loop_state",
+        {{"state", "scheduled"}, {"wake_in_seconds", 200000}});
+    EXPECT_EQ(scheduledHigh["status"], "ok") << scheduledHigh.dump();
+    EXPECT_EQ(scheduledHigh["wake_in_seconds"], 86400);
+
+    json paused = agent.toolRegistry().executeTool(
+        "set_loop_state", {{"state", "paused"}, {"reason", "Need user decision"}});
+    EXPECT_EQ(paused["status"], "ok") << paused.dump();
+    EXPECT_EQ(paused["state"], "paused");
+    EXPECT_EQ(paused["wake_in_seconds"], 0);
+
+    json badState = agent.toolRegistry().executeTool("set_loop_state", {{"state", "completed"}});
+    EXPECT_EQ(badState["status"], "error") << badState.dump();
+    EXPECT_NE(badState["error"].get<std::string>().find("Invalid state 'completed'"), std::string::npos);
+
+    json badOutcome = agent.toolRegistry().executeTool(
+        "set_loop_state", {{"state", "idle"}, {"goal_outcome", "completed"}});
+    EXPECT_EQ(badOutcome["status"], "error") << badOutcome.dump();
+    EXPECT_NE(badOutcome["error"].get<std::string>().find("Invalid goal_outcome 'completed'"), std::string::npos);
+
+    json missingState = agent.toolRegistry().executeTool("set_loop_state", json::object());
+    EXPECT_EQ(missingState["status"], "error") << missingState.dump();
+    EXPECT_NE(missingState["error"].get<std::string>().find("state"), std::string::npos);
+}
+
 namespace {
 struct ScopedSearchUrl {
     std::string prev;
@@ -3344,7 +3509,12 @@ TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) 
 
     const auto hist = agent.history();
     ASSERT_GE(hist.size(), 2u);
-    EXPECT_EQ(hist[0].content, "RISC-V vector extensions") << "history keeps clean topic without /research";
+    // The turn's time goes ahead of the user's words, fenced off from them.
+    const std::string fence = "the rest of this message is from the user]\n\n";
+    const size_t words = hist[0].content.find(fence);
+    ASSERT_NE(words, std::string::npos) << hist[0].content;
+    EXPECT_EQ(hist[0].content.substr(words + fence.size()), "RISC-V vector extensions")
+        << "history keeps clean topic without /research";
 
     GaiaAgent::Options noWeb = optionsFor(w);
     noWeb.webTools = false;

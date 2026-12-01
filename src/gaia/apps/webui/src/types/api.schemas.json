@@ -931,6 +931,16 @@
         ],
         "title": "Folder Refusal"
       },
+      "folder_refusal_detail": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/FolderRefusal"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "parent_path": {
         "anyOf": [
           {
@@ -2305,6 +2315,42 @@
       "file"
     ],
     "title": "FolderFailure",
+    "type": "object"
+  },
+  "FolderRefusal": {
+    "description": "Structured reason a chat cannot be given a browsed folder.",
+    "properties": {
+      "code": {
+        "enum": [
+          "filesystem_root",
+          "home_directory",
+          "contains_protected",
+          "inside_protected"
+        ],
+        "title": "Code",
+        "type": "string"
+      },
+      "protected_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Protected Path"
+      },
+      "target": {
+        "title": "Target",
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "target"
+    ],
+    "title": "FolderRefusal",
     "type": "object"
   },
   "FolderRequest": {
@@ -5457,17 +5503,6 @@
         "title": "Agent Mode",
         "type": "string"
       },
-      "context_size": {
-        "anyOf": [
-          {
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "title": "Context Size"
-      },
       "custom_model": {
         "anyOf": [
           {
@@ -5632,19 +5667,6 @@
         ],
         "description": "Agent operating mode. One of: 'manual' (request/response only), 'goal_driven' (execute approved goals). Default: 'goal_driven'. 'autonomous' (observe, infer, and execute own goals) is not implemented yet and is rejected (#2005).",
         "title": "Agent Mode"
-      },
-      "context_size": {
-        "anyOf": [
-          {
-            "minimum": 32768.0,
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "Context window size in tokens for model loading. Must be >= 32768 (the minimum required by GAIA Chat). Set to null to reset to the default (32768).",
-        "title": "Context Size"
       },
       "custom_model": {
         "anyOf": [

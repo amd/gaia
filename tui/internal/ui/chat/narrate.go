@@ -80,6 +80,7 @@ var toolPhrases = map[string]toolPhrase{
 	"install_skill":    {With: "Installing the %s skill", Without: "Installing a skill", Arg: "name"},
 	"remove_skill":     {With: "Removing the %s skill", Without: "Removing a skill", Arg: "name"},
 	"load_skill":       {With: "Loading the %s skill", Without: "Loading a skill", Arg: "name"},
+	"search_tools":     {With: "Looking for a tool to %s", Without: "Looking for a tool", Arg: "query"},
 	"unload_skill":     {With: "Unloading the %s skill", Without: "Unloading a skill", Arg: "name"},
 
 	// Documents / RAG
@@ -123,6 +124,7 @@ var toolPhrases = map[string]toolPhrase{
 	"analyze_image":      {With: "Looking at %s", Without: "Looking at an image", Arg: "path"},
 	"transcribe_audio":   {With: "Transcribing %s", Without: "Transcribing a recording", Arg: "path"},
 	"read_tool_output":   {Without: "Re-reading an earlier result"},
+	"set_loop_state":     {Without: "Tracking progress"},
 	"list_mcp_prompts":   {Without: "Listing a connector's prompts"},
 	"get_mcp_prompt":     {With: "Reading the connector prompt %s", Without: "Reading a connector's prompt", Arg: "name"},
 	"list_mcp_resources": {Without: "Listing a connector's resources"},

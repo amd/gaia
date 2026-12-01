@@ -209,3 +209,29 @@ def test_a_model_the_sidecar_loaded_keeps_the_window_it_chose(ui):
 
     assert ui.server.loads[before:] == []
     assert warmup.warm_up_status()["state"] == warmup.READY
+
+
+def test_local_only_moves_an_open_cloud_chat_to_the_local_model(
+    ui, monkeypatch, tmp_path
+):
+    """A chat begun on a cloud model said Cloud and refused every message after."""
+    from gaia.ui.routers import sessions
+
+    monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+    monkeypatch.setattr("gaia.llm.cloud_keys.users_lemonade_url", lambda: None)
+    monkeypatch.setattr("gaia.llm.cloud_keys.drop_runtime_keys", lambda: [])
+    monkeypatch.setattr(system.security, "require_local_pc", lambda _request: None)
+    ui.client.app.include_router(sessions.router)
+    chat_on_cloud = ui.db.create_session(model="fireworks.deepseek-v4p1-flash")
+    before = ui.client.get(f"/api/sessions/{chat_on_cloud['id']}").json()
+    assert before["inference_remote"] is True
+
+    response = ui.client.put("/api/settings", json={"network_policy": "local_ai_only"})
+    assert response.status_code == 200, response.text
+    assert warmup._warmer.wait(60), "the local model's load never finished"
+
+    assert response.json()["policy_notices"] == []
+    after = ui.client.get(f"/api/sessions/{chat_on_cloud['id']}").json()
+    assert after["effective_model"] == GPU
+    assert after["inference_remote"] is False
+    assert ui.resident_chat_models() == [GPU]

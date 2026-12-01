@@ -55,6 +55,7 @@ import { RETRY_INITIAL_MS, retryUntilOk, type Retrier } from './utils/retry';
 import { shouldShowStartupScreen } from './utils/startupGate';
 import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
+import { MOBILE_MAX_PX } from './utils/constants';
 import type { SetupCheck, StartCard } from './types';
 
 // Heavy, occasional screens load on first use.
@@ -163,6 +164,7 @@ function App() {
     const agents = useChatStore((s) => s.agents);
     const setPendingPrompt = useChatStore((s) => s.setPendingPrompt);
     const setDefaultPermissionMode = useChatStore((s) => s.setDefaultPermissionMode);
+    const setLocalOnly = useChatStore((s) => s.setLocalOnly);
     const openSettings = useChatStore((s) => s.openSettings);
     const settingsSection = useChatStore((s) => s.settingsSection);
     const syncSystemTheme = useChatStore((s) => s.syncSystemTheme);
@@ -202,6 +204,7 @@ function App() {
     // A task picked at the end of setup that needs the user to finish typing it.
     const [draftText, setDraftText] = useState('');
     const [newChatFocus, setNewChatFocus] = useState(0);
+    const [newChatAttachmentsReset, setNewChatAttachmentsReset] = useState(0);
     const [newChatSeed, setNewChatSeed] = useState(0);
     const [showMobileAccess, setShowMobileAccess] = useState(false);
     const [tunnelActive, setTunnelActive] = useState(false);
@@ -337,6 +340,10 @@ function App() {
     const loadDefaultPermissionMode = useCallback(async () => {
         setDefaultPermissionMode((await api.listAllPermissions()).default_mode);
     }, [setDefaultPermissionMode]);
+    const loadNetworkPolicy = useCallback(async () => {
+        const settings = await api.getSettings();
+        if (settings?.network_policy) setLocalOnly(settings.network_policy === 'local_ai_only');
+    }, [setLocalOnly]);
 
     // The desktop window loads before the backend listens, so these retry until answered.
     const startupLoads = useRef<Retrier[]>([]);
@@ -350,10 +357,13 @@ function App() {
             retryUntilOk(loadDefaultPermissionMode, {
                 onError: (err, n) => { if (shouldLogRetry(n)) log.api.warn(`Default permission mode unavailable (attempt ${n}); retrying`, err); },
             }),
+            retryUntilOk(loadNetworkPolicy, {
+                onError: (err, n) => { if (shouldLogRetry(n)) log.api.warn(`Network policy unavailable (attempt ${n}); retrying`, err); },
+            }),
         ];
         startupLoads.current = loads;
         return () => loads.forEach((l) => l.stop());
-    }, [checkSetup, loadAgents, loadDefaultPermissionMode]);
+    }, [checkSetup, loadAgents, loadDefaultPermissionMode, loadNetworkPolicy]);
 
     // The backend answered after being unreachable: read now what startup could not.
     const onBackendBack = useCallback(() => {
@@ -705,6 +715,8 @@ function App() {
         setCurrentSession(null);
         setMessages([]);
         setNewChatFocus((n) => n + 1);
+        // Clear NewChat local attachments without unmounting a healthy NewChat.
+        setNewChatAttachmentsReset((n) => n + 1);
     }, [setCurrentSession, setMessages]);
 
     // ── Desktop tray: its icon follows this window; its menu acts here ──
@@ -809,7 +821,7 @@ function App() {
     // The sidebar is a drawer on narrow windows: closed on load and when a
     // window narrows, open again when it widens (collapse is separate there).
     useEffect(() => {
-        const mq = window.matchMedia?.('(max-width: 768px)');
+        const mq = window.matchMedia?.(`(max-width: ${MOBILE_MAX_PX}px)`);
         if (!mq) return;
         const sync = () => setSidebarOpen(!mq.matches);
         sync();
@@ -832,34 +844,52 @@ function App() {
             .catch((err) => log.system.debug('Mobile access unavailable', err));
     }, []);
 
+    const tunnelActiveRef = useRef(tunnelActive);
+    tunnelActiveRef.current = tunnelActive;
+
+    // Every outcome is announced, so the session panel's switch never sticks on "Starting…".
     const openMobileAccess = useCallback(async () => {
-        setShowMobileAccess(true);
-        setTunnelError(null);
-        if (tunnelActive) {
-            setTunnelSetup(null);
-            return;
-        }
+        let active = tunnelActive;
         try {
+            setShowMobileAccess(true);
+            setTunnelError(null);
+            if (tunnelActive) {
+                setTunnelSetup(null);
+                return;
+            }
             const status = await api.startTunnel();
             // Kept until the retry answers, so the setup panel doesn't flash to "Starting".
             const notInstalled = status.reason === 'ngrok_not_installed';
             setTunnelSetup(notInstalled ? status.installCommands ?? [] : null);
             if (notInstalled) return;
-            if (status.error) setTunnelError(status.error);
-            else setTunnelActive(true);
+            if (status.error) {
+                log.system.error('Mobile access did not start', status.error);
+                setTunnelError(status.error);
+            } else {
+                setTunnelActive(true);
+                active = true;
+            }
         } catch (err) {
+            log.system.error('Could not start mobile access', err);
             setTunnelSetup(null);
             setTunnelError(err instanceof Error ? err.message : 'Could not start mobile access');
+        } finally {
+            announceMobileAccess(active);
         }
     }, [tunnelActive]);
 
     const stopMobileAccess = useCallback(async () => {
+        let active = tunnelActiveRef.current;
         try {
             await api.stopTunnel();
             setTunnelActive(false);
+            active = false;
             setShowMobileAccess(false);
         } catch (err) {
+            log.system.error('Could not stop mobile access', err);
             setTunnelError(err instanceof Error ? err.message : 'Could not stop mobile access');
+        } finally {
+            announceMobileAccess(active);
         }
     }, []);
 
@@ -867,7 +897,7 @@ function App() {
     useMobileAccessRequests((on) => { void (on ? openMobileAccess() : stopMobileAccess()); });
     useEffect(() => { announceMobileAccess(tunnelActive); }, [tunnelActive]);
 
-    const isMobile = useMediaQuery('(max-width: 768px)');
+    const isMobile = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
 
     // A transient status loss must not replace a UI that was already shown.
     const showStartup = shouldShowStartupScreen(
@@ -942,7 +972,7 @@ function App() {
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
-        <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus} agentMissing={flagshipMissing} agentRefused={heldForAgent} />
+        <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus} clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent} />
     );
 
     return (

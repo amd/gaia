@@ -545,7 +545,11 @@
     font-size: var(--sp-fs-sm);
     color: var(--text-secondary);
     border-radius: var(--radius-full);
+    white-space: nowrap;
 }
+
+/* The row label already carries the English gloss; omit it inside the pill so options stay on one line. */
+.sp-segmented .i18n-gloss.i18n-gloss { display: none; }
 
 .sp-segmented button.is-selected {
     color: var(--text-primary);
