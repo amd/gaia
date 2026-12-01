@@ -196,7 +196,14 @@ const PARSERS = {
     const op = oneOf(b, "op", ["list", "open", "select", "show", "pause_for_login"]);
     if (op === "open") return { sessionId, op, url: str(b, "url"), allowedOrigins: origins(b) };
     if (op === "select") return { sessionId, op, tabId: str(b, "tabId", { max: 100 }) };
-    if (op === "pause_for_login") return { sessionId, op, tabId: tabIdOrActive(b) };
+    if (op === "pause_for_login") {
+      const reason = b.reason;
+      if (reason !== undefined && reason !== null && (typeof reason !== "string" || reason.length > 500)) {
+        throw bad('"reason" must be null or text of at most 500 characters.');
+      }
+      const trimmed = typeof reason === "string" ? reason.trim() : "";
+      return { sessionId, op, tabId: tabIdOrActive(b), reason: trimmed || null };
+    }
     return { sessionId, op };
   },
   navigate: (b) => ({ sessionId: session(b), tabId: tabIdOrActive(b), to: str(b, "to"), allowedOrigins: origins(b) }),
@@ -333,7 +340,7 @@ function createHandlers({ getHost, devServers, appVersion }) {
       if (req.op === "open") return h.agentOpen(req.sessionId, req.url, scope(req));
       if (req.op === "select") return h.agentSelect(req.sessionId, req.tabId);
       if (req.op === "show") return h.agentShow(req.sessionId);
-      if (req.op === "pause_for_login") return h.agentPauseForLogin(req.sessionId, req.tabId);
+      if (req.op === "pause_for_login") return h.agentPauseForLogin(req.sessionId, req.tabId, req.reason);
       return h.listTabs(req.sessionId);
     },
     navigate: async (req) => host(req.sessionId).agentNavigate(req.sessionId, req.tabId, req.to, scope(req)),
@@ -476,7 +483,7 @@ async function startBridge({ discoveryFile, handlers, logger = console }) {
         : null;
       try {
         const result = await handlers[op](parsed);
-        if (traceBase) {
+        if (traceBase && !(op === "tabs" && parsed.op === "list")) {
           appendBrowserTrace({
             ...traceBase,
             url: (result && result.url) || traceBase.url,

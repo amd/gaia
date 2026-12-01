@@ -22,7 +22,7 @@
 "use strict";
 
 const { WebContentsView, nativeImage } = require("electron");
-const { attachTabPolicy, classifyNavigation, isLocalPageHost, portOf, reachesAppService } = require("./navigation-policy.cjs");
+const { attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, portOf, reachesAppService } = require("./navigation-policy.cjs");
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
@@ -237,7 +237,73 @@ const MULTI_LABEL_TLDS = new Set([
   "com.au", "net.au", "org.au", "edu.au",
   "co.jp", "ne.jp", "or.jp", "ac.jp",
   "co.nz", "co.kr", "co.in", "com.br", "com.cn", "com.mx", "com.sg", "com.tw", "com.hk",
+  "github.io", "vercel.app", "netlify.app", "pages.dev", "appspot.com",
 ]);
+
+const NON_AUTH_COOKIE_NAMES = new Set([
+  "nid", "aec", "socs", "enid", "__secure-enid", "1p_jar", "consent", "otz", "dv",
+  "__host-gaps", "gaps", "lsolh", "search_samesite", "uule", "cgic", "smsv",
+  "_ga", "_gid", "_gat", "_gcl_au", "_fbp", "_fbc", "_uetsid", "_uetvid", "_clck", "_clsk",
+  "hubspotutk", "__hstc", "__hssc", "__hssrc",
+  "__cf_bm", "cf_clearance", "_cfuvid", "__cflb", "aws-waf-token", "ak_bmsc", "bm_sz",
+  "_abck", "datadome", "reese84", "__ddg1_", "__ddg2_",
+  "csrftoken", "csrf_token", "_csrf", "xsrf-token",
+  "cookie_consent", "cookieconsent_status", "optanonconsent", "optanonalertboxclosed", "euconsent-v2",
+  "_octo", "_device_id", "color_mode", "preferred_color_mode", "tz",
+]);
+
+const NON_AUTH_COOKIE_PREFIXES = [
+  /^_ga_/,
+  /^_gat_/,
+  /^_gcl_/,
+  /^_hj/,
+  /^_pk_/,
+  /^__utm/,
+  /^ajs_/,
+  /^__hs/,
+  /^_px\d*(?:$|_)/,
+  /^_pxde$/,
+  /^_pxvid$/,
+  /^incap_ses_/,
+  /^visid_incap_/,
+];
+
+const GOOGLE_AUTH_COOKIE_NAMES = new Set([
+  "sid", "hsid", "ssid", "apisid", "sapisid",
+  "__secure-1psid", "__secure-3psid", "__secure-1papisid", "__secure-3papisid",
+]);
+
+const AUTH_PATH_RE = /(?:^|\/)(?:login|log-in|signin|sign-in|signout|sign-out|logout|log-out|oauth[^/]*|auth(?:enticate|orize)?|sso|saml|rejected)(?:\/|$)/i;
+
+function isGoogleSigninRejectedUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (host !== "accounts.google.com") return false;
+  return (
+    parsed.pathname === "/v3/signin/rejected" ||
+    parsed.pathname.startsWith("/v3/signin/rejected/") ||
+    parsed.pathname === "/signin/rejected" ||
+    parsed.pathname.startsWith("/signin/rejected/")
+  );
+}
+
+function isNonAuthCookie(cookie) {
+  const name = String(cookie.name || "").trim().toLowerCase();
+  if (!name) return false;
+  if (NON_AUTH_COOKIE_NAMES.has(name)) return true;
+  if (NON_AUTH_COOKIE_PREFIXES.some((re) => re.test(name))) return true;
+  if (name === "logged_in" && typeof cookie.value === "string") {
+    const val = cookie.value.trim().toLowerCase();
+    if (val === "no" || val === "false" || val === "0") return true;
+  }
+  return false;
+}
 
 function normalizeCookieDomain(raw) {
   return String(raw || "").trim().toLowerCase().replace(/^\.+/, "").replace(/\.+$/, "");
@@ -259,40 +325,49 @@ function baseDomainOf(host) {
 }
 
 /**
- * Group active non-loopback cookies by registrable site and choose the best https URL to open each site.
+ * Group active non-loopback session cookies by registrable site and choose the best https URL to open each site.
  *
- * @param {Array<{ domain?: string, expirationDate?: number }>} cookies
+ * @param {Array<{ domain?: string, name?: string, value?: string, expirationDate?: number }>} cookies
  * @param {RecentPage[]} [recentPages]
  * @returns {import("./contract").SignedInSite[]}
  */
 function groupSignedInSites(cookies, recentPages = []) {
   const now = Date.now();
-  /** @type {Map<string, { cookieCount: number, subdomains: Map<string, number> }>} */
+  /** @type {Map<string, { cookieCount: number, subdomains: Map<string, number>, hasGoogleAuth: boolean }>} */
   const groups = new Map();
   for (const cookie of cookies || []) {
     if (!cookie) continue;
     if (typeof cookie.expirationDate === "number" && cookie.expirationDate > 0 && cookie.expirationDate * 1000 < now) {
       continue;
     }
+    if (isNonAuthCookie(cookie)) continue;
     const domain = normalizeCookieDomain(cookie.domain);
     if (!domain || isLoopbackCookieDomain(domain)) continue;
     const site = baseDomainOf(domain);
     if (!site) continue;
     let entry = groups.get(site);
     if (!entry) {
-      entry = { cookieCount: 0, subdomains: new Map() };
+      entry = { cookieCount: 0, subdomains: new Map(), hasGoogleAuth: false };
       groups.set(site, entry);
     }
     entry.cookieCount += 1;
+    if (site === "google.com" && GOOGLE_AUTH_COOKIE_NAMES.has(String(cookie.name || "").trim().toLowerCase())) {
+      entry.hasGoogleAuth = true;
+    }
     if (domain !== site) {
       entry.subdomains.set(domain, (entry.subdomains.get(domain) || 0) + 1);
     }
   }
 
+  let sawRejectedGoogle = false;
   /** @type {Map<string, string>} */
   const recentUrlBySite = new Map();
   for (const page of recentPages || []) {
     if (!page || typeof page.url !== "string") continue;
+    if (isGoogleSigninRejectedUrl(page.url)) {
+      sawRejectedGoogle = true;
+      continue;
+    }
     let parsed;
     try {
       parsed = new URL(page.url);
@@ -303,9 +378,15 @@ function groupSignedInSites(cookies, recentPages = []) {
     const host = normalizeCookieDomain(parsed.hostname);
     if (!host) continue;
     const site = baseDomainOf(host);
-    if (groups.has(site) && !recentUrlBySite.has(site)) {
-      recentUrlBySite.set(site, parsed.href);
-    }
+    if (!groups.has(site) || recentUrlBySite.has(site)) continue;
+    if (host !== site && isAuthHostUrl(parsed.href)) continue;
+    const targetUrl = AUTH_PATH_RE.test(parsed.pathname) ? parsed.origin : parsed.href;
+    recentUrlBySite.set(site, targetUrl);
+  }
+
+  if (sawRejectedGoogle) {
+    const google = groups.get("google.com");
+    if (google && !google.hasGoogleAuth) groups.delete("google.com");
   }
 
   const sites = [];
@@ -313,9 +394,10 @@ function groupSignedInSites(cookies, recentPages = []) {
     let url = recentUrlBySite.get(site) || null;
     if (!url) {
       let preferredHost = site;
-      if (entry.subdomains.size > 0) {
-        const ranked = [...entry.subdomains.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-        preferredHost = ranked[0][0];
+      const nonAuthSubs = [...entry.subdomains.entries()].filter(([sub]) => !isAuthHostUrl(`https://${sub}`));
+      if (nonAuthSubs.length > 0) {
+        nonAuthSubs.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+        preferredHost = nonAuthSubs[0][0];
       }
       url = `https://${preferredHost}`;
     }
@@ -371,6 +453,20 @@ class PaneHost {
     this.picker = null;
     this.pickRuns = 0;
     this.nextPickRef = 1;
+    this._cookieDebounceTimer = null;
+    this._onCookieChanged = () => {
+      if (this.disposed) return;
+      clearTimeout(this._cookieDebounceTimer);
+      this._cookieDebounceTimer = setTimeout(() => {
+        this._cookieDebounceTimer = null;
+        if (!this.disposed) this.notifySignedInSitesChanged();
+      }, 250);
+      this._cookieDebounceTimer.unref?.();
+    };
+    const cookiesApi = deps.session && deps.session.cookies;
+    if (cookiesApi && typeof cookiesApi.on === "function") {
+      cookiesApi.on("changed", this._onCookieChanged);
+    }
   }
 
   /** The tab the user sees: the shown chat's active tab, or null while that chat has none. */
@@ -579,7 +675,11 @@ class PaneHost {
 
   /** Start loading an already-allowed URL; resolves when the page loads, rejects if it doesn't. */
   load(tab, url) {
-    const view = this.ensureView(tab);
+    const view = this.ensureView(tab, url);
+    if (tab.cdp && isAuthHostUrl(url)) {
+      if (typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
+      if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
+    }
     tab.leaving = () => this.load(tab, url);
     tab.state.notice = null;
     tab.state.url = url;
@@ -635,6 +735,7 @@ class PaneHost {
     const tab = this.userTab(id);
     tab.state.control = control;
     tab.state.pauseReason = control === "user" ? "user" : null;
+    tab.state.loginReason = null;
     // Resume means go now, not after the last click's pause runs out.
     if (control === "shared") tab.userInputAt = 0;
     if ((control === "user" || control === "private") && tab.cursor) {
@@ -674,7 +775,10 @@ class PaneHost {
       tab.view.webContents.navigationHistory.clear();
       this.readNavigation(tab);
     }
+    clearTimeout(this._cookieDebounceTimer);
+    this._cookieDebounceTimer = null;
     this.publish();
+    this.notifySignedInSitesChanged();
   }
 
   /** @returns {Promise<import("./contract").SignedInSite[]>} */
@@ -721,13 +825,42 @@ class PaneHost {
       }
     }
     await Promise.all(removals);
+
+    const matchingTabs = [];
+    const storageOrigins = new Set([...hosts].map((host) => `https://${host}`));
+    for (const tab of this.tabs.values()) {
+      if (!tab.view) continue;
+      const wc = tab.view.webContents;
+      if (typeof wc.isDestroyed === "function" && wc.isDestroyed()) continue;
+      const currentUrl = wc.getURL() || tab.state.url;
+      if (!currentUrl) continue;
+      let parsed;
+      try {
+        parsed = new URL(currentUrl);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+      const host = normalizeCookieDomain(parsed.hostname);
+      if (baseDomainOf(host) === target || host === target || host.endsWith(`.${target}`)) {
+        storageOrigins.add(parsed.origin);
+        matchingTabs.push(wc);
+      }
+    }
+
     if (ses && typeof ses.clearStorageData === "function") {
       await Promise.all(
-        [...hosts].map((host) =>
-          Promise.resolve(ses.clearStorageData({ origin: `https://${host}` })).catch(() => {})
+        [...storageOrigins].map((origin) =>
+          Promise.resolve(ses.clearStorageData({ origin })).catch(() => {})
         )
       );
     }
+    for (const wc of matchingTabs) {
+      if (typeof wc.reload === "function") wc.reload();
+    }
+    clearTimeout(this._cookieDebounceTimer);
+    this._cookieDebounceTimer = null;
+    this.notifySignedInSitesChanged();
     return await this.listSignedInSites();
   }
 
@@ -832,6 +965,7 @@ class PaneHost {
         openedBy: state.openedBy,
         control: state.control,
         pauseReason: state.pauseReason,
+        loginReason: state.loginReason,
       })),
       activeTabId: visible.some(({ state }) => state.id === active) ? active : null,
     };
@@ -970,13 +1104,18 @@ class PaneHost {
       this.syncViews();
     }
     this.deps.onShowRequest(sessionId);
+    this.publish();
     return this.listTabs(sessionId);
   }
 
   /** Hand a tab to the user so they can sign in, hiding the agent cursor and pausing automation there. */
-  agentPauseForLogin(sessionId, id) {
-    const tab = this.agentTab(sessionId, id);
+  agentPauseForLogin(sessionId, id, reason = null) {
+    this.requireSession(sessionId);
     this.deps.onShowRequest(sessionId);
+    const tab = this.agentTab(sessionId, id);
+    if (!tab.view || !tab.state.url || tab.state.url === "about:blank") {
+      throw new BridgeError("no_page", "Cannot pause a blank tab for sign-in. Open a page first.");
+    }
     if (this.activeByChat.get(sessionId) !== tab.state.id) {
       this.activate(tab);
     }
@@ -989,6 +1128,8 @@ class PaneHost {
     tab.state.agentActing = false;
     tab.state.control = "user";
     tab.state.pauseReason = "login";
+    const trimmedReason = typeof reason === "string" ? reason.trim() : "";
+    tab.state.loginReason = trimmedReason || null;
     this.publish();
     return {
       tabId: tab.state.id,
@@ -996,6 +1137,7 @@ class PaneHost {
       title: tab.state.title,
       control: tab.state.control,
       pauseReason: tab.state.pauseReason,
+      loginReason: tab.state.loginReason,
     };
   }
 
@@ -1628,9 +1770,23 @@ class PaneHost {
     }
   }
 
+  notifySignedInSitesChanged() {
+    if (this.disposed || this.window.isDestroyed()) return;
+    if (typeof this.deps.onSignedInSitesChanged === "function") {
+      this.deps.onSignedInSitesChanged();
+    }
+  }
+
   dispose() {
     this.stopPicking();
     this.disposed = true;
+    clearTimeout(this._cookieDebounceTimer);
+    this._cookieDebounceTimer = null;
+    const cookiesApi = this.deps.session && this.deps.session.cookies;
+    if (cookiesApi && typeof this._onCookieChanged === "function") {
+      if (typeof cookiesApi.off === "function") cookiesApi.off("changed", this._onCookieChanged);
+      else if (typeof cookiesApi.removeListener === "function") cookiesApi.removeListener("changed", this._onCookieChanged);
+    }
     for (const tab of this.tabs.values()) {
       if (tab.cursor) {
         tab.cursor.dispose().catch(() => {});
@@ -1668,6 +1824,7 @@ class PaneHost {
         agentActing: false,
         control: "shared",
         pauseReason: null,
+        loginReason: null,
         viewport: null,
         dialog: null,
       },
@@ -1773,7 +1930,7 @@ class PaneHost {
   restoreView(tab) {
     const { saved } = tab;
     tab.saved = null;
-    const wc = this.ensureView(tab).webContents;
+    const wc = this.ensureView(tab, tab.state.url).webContents;
     // did-fail-load puts a failure on the tab; this only keeps the rejection handled.
     wc.navigationHistory.restore(saved).catch((err) => console.warn(`[browser-pane] Reloading ${tab.state.url} did not finish: ${err.message}`));
     if (tab.state.viewport) {
@@ -1800,7 +1957,7 @@ class PaneHost {
     this.deps.publish(this.state());
   }
 
-  ensureView(tab) {
+  ensureView(tab, initialUrl = null) {
     if (tab.view) return tab.view;
     const view = new WebContentsView({
       webPreferences: {
@@ -1813,7 +1970,8 @@ class PaneHost {
     view.setVisible(false);
     if (!this.bounds) view.setBounds(HIDDEN_BOUNDS);
     tab.view = view;
-    tab.cdp = (this.deps.createCdp || ((wc) => new TabCdp(wc)))(view.webContents);
+    const suspendedForAuth = Boolean(initialUrl && isAuthHostUrl(initialUrl));
+    tab.cdp = (this.deps.createCdp || ((wc, opts) => new TabCdp(wc, console, opts)))(view.webContents, { suspendedForAuth });
     tab.cursor = (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
     this.watch(tab);
     this.window.contentView.addChildView(view);
@@ -1915,6 +2073,21 @@ class PaneHost {
       s.loading = false;
       this.readNavigation(tab);
     }));
+    const isMainFrameNav = (event, arg4) => {
+      if (event && typeof event.isMainFrame === "boolean") return event.isMainFrame;
+      if (typeof arg4 === "boolean") return arg4;
+      return true;
+    };
+    const suspendIfAuth = (event, url, _isInPlace, isMainFrame) => {
+      if (!isMainFrameNav(event, isMainFrame)) return;
+      const targetUrl = url || (event && event.url) || "";
+      if (!live() || !isAuthHostUrl(targetUrl)) return;
+      if (tab.cdp && typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
+      if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
+    };
+    wc.on("will-navigate", suspendIfAuth);
+    wc.on("will-redirect", suspendIfAuth);
+
     wc.on("did-start-navigation", update((details) => {
       if (!details.isMainFrame || details.isSameDocument) return;
       // Started, so beforeunload already let it go: nothing left to repeat, and no box to keep.
@@ -1922,6 +2095,11 @@ class PaneHost {
       if (s.dialog && s.dialog.type === "beforeunload") this.dropDialog(tab);
       if (this.picker && this.picker.tabId === s.id) this.stopPicking();
       s.notice = null;
+      if (isAuthHostUrl(details.url || "")) {
+        if (tab.cdp && typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
+      } else if (tab.cdp && tab.cdp.suspendedForAuth && typeof tab.cdp.resumeAfterAuth === "function") {
+        tab.cdp.resumeAfterAuth();
+      }
       tab.cdp.onNavigationStarted();
       if (tab.cursor) tab.cursor.onNavigationStarted();
     }));
@@ -1935,12 +2113,20 @@ class PaneHost {
     });
     wc.on("did-navigate", update((_event, url) => {
       s.url = url;
+      if (isGoogleSigninRejectedUrl(url)) {
+        s.notice = { kind: "auth-blocked", url };
+      }
       this.readNavigation(tab);
       this.remember(tab.chat, url, wc.getTitle());
     }));
     wc.on("did-navigate-in-page", update((_event, url, isMainFrame) => {
       if (!isMainFrame) return;
       s.url = url;
+      if (isGoogleSigninRejectedUrl(url)) {
+        s.notice = { kind: "auth-blocked", url };
+      } else if (s.notice && s.notice.kind === "auth-blocked") {
+        s.notice = null;
+      }
       this.readNavigation(tab);
     }));
     wc.on("page-title-updated", update((_event, title) => {

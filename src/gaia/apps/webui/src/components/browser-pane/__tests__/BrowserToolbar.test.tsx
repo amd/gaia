@@ -57,6 +57,7 @@ function fakeApi(): GaiaBrowserPaneAPI {
         clearBrowsingData: ok(),
         listSignedInSites: vi.fn(() => Promise.resolve([])),
         signOutSite: vi.fn(() => Promise.resolve([])),
+        onSignedInSitesChanged: vi.fn(() => () => {}),
         openExternal: ok(),
         setControl: ok(),
         setViewport: ok(),
@@ -251,6 +252,15 @@ describe('AgentStrip', () => {
         expect(api.setControl).toHaveBeenCalledWith('tab-1', 'shared');
     });
 
+    it('a login-paused tab with a reason shows the model reason and offers Resume', async () => {
+        const api = strip({ control: 'user', pauseReason: 'login', loginReason: 'Sign in with GitHub' });
+        const status = screen.getByRole('status');
+        expect(status).toHaveTextContent('Sign in in this tab (Sign in with GitHub), then click Resume so GAIA can continue.');
+        expect(status).toHaveClass('is-paused', 'is-login');
+        await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+        expect(api.setControl).toHaveBeenCalledWith('tab-1', 'shared');
+    });
+
     it('shows nothing while GAIA is idle in a shared tab', () => {
         strip({});
         expect(screen.queryByRole('status')).toBeNull();
@@ -376,5 +386,29 @@ describe('Signed-in sites', () => {
         expect(api.signOutSite).toHaveBeenCalledWith('github.com');
         expect(screen.queryByRole('group', { name: 'Saved session for github.com' })).toBeNull();
         expect(screen.getByRole('group', { name: 'Saved session for posthog.com' })).toBeInTheDocument();
+    });
+
+    it('live-refreshes when onSignedInSitesChanged fires', async () => {
+        let onChanged: () => void = () => {};
+        const api = fakeApi();
+        let currentSites: SignedInSite[] = [github];
+        api.listSignedInSites = vi.fn(() => Promise.resolve(currentSites));
+        api.onSignedInSitesChanged = vi.fn((cb) => {
+            onChanged = cb;
+            return () => {};
+        });
+        renderToolbar(pane([tab()]), api);
+
+        const button = screen.getByRole('button', { name: 'Signed-in sites' });
+        await userEvent.click(button);
+        expect(await screen.findByRole('group', { name: 'Saved session for github.com' })).toBeInTheDocument();
+
+        currentSites = [];
+        await act(async () => {
+            onChanged();
+            await Promise.resolve();
+        });
+        expect(screen.queryByRole('group', { name: 'Saved session for github.com' })).toBeNull();
+        expect(screen.getByText(/No saved site logins yet/)).toBeInTheDocument();
     });
 });

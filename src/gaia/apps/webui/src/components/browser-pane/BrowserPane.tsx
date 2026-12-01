@@ -178,6 +178,8 @@ function noticeText(notice: PaneNotice, t: Translate): string {
                 origin: notice.origin || { ref: 'browserPane.notice.thisPage' },
             });
         }
+        case 'auth-blocked':
+            return t('browserPane.notice.googleSigninRejected');
     }
 }
 

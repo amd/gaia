@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyRound, LogOut, PanelTopOpen } from 'lucide-react';
 import { Popover } from '../Popover';
 import { log } from '../../utils/logger';
@@ -29,7 +29,7 @@ export function SignedInSitesMenu({ api, activeUrl }: { api: GaiaBrowserPaneAPI;
         };
     }, []);
 
-    useEffect(() => {
+    const refresh = useCallback(() => {
         const callId = ++seq.current;
         api.listSignedInSites().then(
             (list) => {
@@ -37,18 +37,20 @@ export function SignedInSitesMenu({ api, activeUrl }: { api: GaiaBrowserPaneAPI;
             },
             (err) => log.ui.error('Browser pane: list signed-in sites failed', err),
         );
-    }, [api, activeUrl]);
+    }, [api]);
 
     useEffect(() => {
-        if (!open) return;
-        const callId = ++seq.current;
-        api.listSignedInSites().then(
-            (list) => {
-                if (alive.current && seq.current === callId) setSites(list);
-            },
-            (err) => log.ui.error('Browser pane: list signed-in sites failed', err),
-        );
-    }, [api, open]);
+        refresh();
+    }, [refresh, activeUrl]);
+
+    useEffect(() => {
+        if (open) refresh();
+    }, [open, refresh]);
+
+    useEffect(() => {
+        if (typeof api.onSignedInSitesChanged !== 'function') return;
+        return api.onSignedInSitesChanged(() => refresh());
+    }, [api, refresh]);
 
     const signOut = (site: string) => {
         const callId = ++seq.current;

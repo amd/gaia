@@ -35,6 +35,7 @@ const CHANNELS = Object.freeze({
   clearData: "pane:clear-data",
   listSignedInSites: "pane:list-signed-in-sites",
   signOutSite: "pane:sign-out-site",
+  signedInSitesChanged: "pane:signed-in-sites-changed",
   openExternal: "pane:open-external",
   setControl: "pane:set-control",
   setViewport: "pane:set-viewport",
@@ -252,6 +253,7 @@ function createBrowserPaneService({ ipcMain, session, shell, userDataDir, savePa
         onToggleRequest: () => send(CHANNELS.command, { kind: "toggle" }),
         onShowRequest: (chat) => send(CHANNELS.command, { kind: "show", chat }),
         onPicked: (event) => send(CHANNELS.picked, event),
+        onSignedInSitesChanged: () => send(CHANNELS.signedInSitesChanged),
         openExternal: (url) => {
           shell.openExternal(url).catch((err) =>
             console.error(`[browser-pane] Could not open ${url} in the system browser: ${err.message}`)

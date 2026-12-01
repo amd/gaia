@@ -451,9 +451,15 @@ export function AgentStrip({ tab, api }: { tab: TabState; api: GaiaBrowserPaneAP
     }
     if (tab.control === 'user') {
         const login = tab.pauseReason === 'login';
+        const reason = typeof tab.loginReason === 'string' ? tab.loginReason.trim() : '';
+        const label = login
+            ? reason
+                ? t('browserPane.pausedForLoginReason', { reason })
+                : t('browserPane.pausedForLogin')
+            : t('browserPane.paused');
         return (
             <div className={`bp-agent-strip is-paused${login ? ' is-login' : ''}`} role="status">
-                <span>{t(login ? 'browserPane.pausedForLogin' : 'browserPane.paused')}</span>
+                <span>{label}</span>
                 <button type="button" className="bp-chip" onClick={() => run('resume', api.setControl(tab.id, 'shared'))}>
                     {t('browserPane.resume')}
                 </button>

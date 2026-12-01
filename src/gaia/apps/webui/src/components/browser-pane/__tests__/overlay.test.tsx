@@ -154,6 +154,7 @@ function paneApi(state: PaneState) {
         clearBrowsingData: vi.fn(),
         listSignedInSites: vi.fn(() => Promise.resolve([])),
         signOutSite: vi.fn(() => Promise.resolve([])),
+        onSignedInSitesChanged: vi.fn(() => () => {}),
         openExternal: vi.fn(),
         togglePicking: vi.fn(() => Promise.resolve()), onPicked: vi.fn(() => () => {}),
     };
@@ -270,6 +271,32 @@ describe('BrowserPane', () => {
         expect(useSessionPanelStore.getState().open).toBe(false);
         act(() => useSessionPanelStore.getState().setOpen(true));
         expect(openNow()).toBe(false);
+    });
+
+    it('shows the Google Sign-In rejected notice in NoticeBar and clears it when cleared', async () => {
+        const { api, push } = paneApi(PAGE);
+        act(() => useBrowserPaneStore.getState().setOpen(true));
+        render(<BrowserPane api={api} />);
+        await screen.findByRole('complementary', { name: 'Browser pane' });
+
+        act(() => {
+            push({
+                ...PAGE,
+                tabs: [{
+                    ...PAGE.tabs[0],
+                    url: 'https://accounts.google.com/v3/signin/rejected',
+                    notice: { kind: 'auth-blocked', url: 'https://accounts.google.com/v3/signin/rejected' },
+                }],
+            });
+        });
+
+        expect(screen.getByText('Google blocks sign-in in embedded browsers — use email/password, GitHub, or Passkey here')).toBeInTheDocument();
+
+        act(() => {
+            push(PAGE);
+        });
+
+        expect(screen.queryByText(/Google blocks sign-in in embedded browsers/)).toBeNull();
     });
 });
 

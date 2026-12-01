@@ -13,7 +13,8 @@ export type ChatKey = string | null;
 export type PaneNotice =
   | { kind: "blocked"; url: string; message: string }
   | { kind: "load-failed"; url: string; message: string }
-  | { kind: "permission-denied"; permission: string; origin: string };
+  | { kind: "permission-denied"; permission: string; origin: string }
+  | { kind: "auth-blocked"; url: string };
 
 /** Who may drive a tab: shared with the agent, held by the user (the agent is paused), or private (hidden from the agent). */
 export type TabControl = "shared" | "user" | "private";
@@ -76,6 +77,8 @@ export interface TabState {
   control: TabControl;
   /** Non-null only when control is "user": "login" marks an agent-requested sign-in handoff. */
   pauseReason: TabPauseReason | null;
+  /** Optional model-supplied explanation shown when paused for login. */
+  loginReason?: string | null;
   /** null when the page fills the pane at the system color scheme. */
   viewport: ViewportState | null;
   /** The box the page waits on, or null. One at a time per tab. */
@@ -238,6 +241,8 @@ export interface GaiaBrowserPaneAPI {
   listSignedInSites(): Promise<SignedInSite[]>;
   /** Clears cookies and site data for one site and returns the remaining signed-in sites. */
   signOutSite(site: string): Promise<SignedInSite[]>;
+  /** Subscribes to signed-in site list changes (cookies or browsing data cleared). */
+  onSignedInSitesChanged(cb: () => void): () => void;
   openExternal(tabId: TabId): Promise<void>;
   /** Pause and Resume on the strip, and marking a tab private. */
   setControl(tabId: TabId, control: TabControl): Promise<void>;
@@ -283,6 +288,7 @@ export interface TabSummary {
   openedBy: string | null;
   control: "shared" | "user";
   pauseReason: TabPauseReason | null;
+  loginReason?: string | null;
 }
 
 export interface TabsReply {
@@ -358,8 +364,8 @@ export interface BridgeOps {
       | { sessionId: string; op: "open"; url: string; allowedOrigins: AllowedOrigins }
       | { sessionId: string; op: "select"; tabId: TabId }
       | { sessionId: string; op: "show" }
-      | { sessionId: string; op: "pause_for_login"; tabId: TabRef };
-    res: TabsReply | { tabId: TabId; url: string | null; title: string; control: "user"; pauseReason: "login" };
+      | { sessionId: string; op: "pause_for_login"; tabId: TabRef; reason?: string | null };
+    res: TabsReply | { tabId: TabId; url: string | null; title: string; control: "user"; pauseReason: "login"; loginReason: string | null };
   };
   navigate: {
     req: { sessionId: string; tabId: TabRef; to: string | "back" | "forward" | "reload"; allowedOrigins: AllowedOrigins };

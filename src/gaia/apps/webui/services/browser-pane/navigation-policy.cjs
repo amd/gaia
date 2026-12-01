@@ -34,8 +34,24 @@ function chromeUserAgent(rawUa) {
     .trim();
 }
 
+/** True for https identity-provider hosts where GAIA detaches CDP while the user signs in. */
+function isAuthHostUrl(rawUrl) {
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (OAUTH_EXACT_HOSTS.has(host)) return true;
+  if (host.endsWith(".auth0.com") || host.endsWith(".okta.com") || host.endsWith(".clerk.accounts.dev")) return true;
+  return host.startsWith("accounts.");
+}
+
 /** True for https SSO/OAuth popup URLs that need window.opener to complete sign-in. */
 function isOAuthPopupUrl(rawUrl) {
+  if (isAuthHostUrl(rawUrl)) return true;
   let url;
   try {
     url = new URL(rawUrl);
@@ -45,11 +61,8 @@ function isOAuthPopupUrl(rawUrl) {
   if (url.protocol !== "https:") return false;
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
   const pathname = url.pathname;
-  if (OAUTH_EXACT_HOSTS.has(host)) return true;
   if (host === "github.com" && (pathname === "/login/oauth" || pathname.startsWith("/login/oauth/"))) return true;
   if (host === "gitlab.com" && (pathname === "/oauth" || pathname.startsWith("/oauth/"))) return true;
-  if (host.endsWith(".auth0.com") || host.endsWith(".okta.com") || host.endsWith(".clerk.accounts.dev")) return true;
-  if (host.startsWith("accounts.")) return true;
   return OAUTH_PATH_RE.test(pathname);
 }
 
@@ -308,6 +321,7 @@ module.exports = {
   chromeUserAgent,
   classifyNavigation,
   installSessionPolicy,
+  isAuthHostUrl,
   isLocalPageHost,
   isOAuthPopupUrl,
   isAppServiceUrl,

@@ -215,7 +215,8 @@
 }
 
 .bp-notice.is-load-failed,
-.bp-notice.is-blocked {
+.bp-notice.is-blocked,
+.bp-notice.is-auth-blocked {
     color: var(--danger);
     background: var(--danger-dim);
 }
