@@ -112,6 +112,9 @@ public:
     /// List open tabs in the browser pane, or switch to `switchTo` tab id.
     json tabs(const std::string& switchTo = "");
 
+    /// Pause the active tab for user sign-in and poll until the user clicks Resume, cancels, or times out.
+    json waitForLogin(const std::string& reason = "", int timeoutSec = 180, int pollIntervalMs = 1000);
+
     /// Query the active tab's current origin (empty if blank or no page).
     std::string currentOrigin();
 

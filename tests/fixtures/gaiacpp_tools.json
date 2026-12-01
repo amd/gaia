@@ -13,6 +13,7 @@
     "browser_snapshot",
     "browser_tabs",
     "browser_type",
+    "browser_wait_for_login",
     "create_automation",
     "delegate_task",
     "edit_automation",

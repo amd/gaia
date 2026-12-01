@@ -58,6 +58,7 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "browser_scroll": "Scrolling the page",
     "browser_batch": "Running browser actions",
     "browser_browse": "Browsing pages",
+    "browser_wait_for_login": "Waiting for sign-in in browser",
 }
 
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).

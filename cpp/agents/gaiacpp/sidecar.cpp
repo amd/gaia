@@ -363,7 +363,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_click", "browser"},
         {"browser_type", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
         {"browser_find", "browser"}, {"browser_back", "browser"}, {"browser_tabs", "browser"},
-        {"browser_browse", "browser"},
+        {"browser_browse", "browser"}, {"browser_wait_for_login", "browser"},
         {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"transcribe_audio", "audio"},
@@ -396,7 +396,7 @@ std::string toolRisk(const std::string& tool) {
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot" ||
         tool == "browser_open" || tool == "browser_snapshot" || tool == "browser_scroll" ||
         tool == "browser_batch" || tool == "browser_find" || tool == "browser_back" ||
-        tool == "browser_tabs") return "read";
+        tool == "browser_tabs" || tool == "browser_wait_for_login") return "read";
     return "write";
 }
 

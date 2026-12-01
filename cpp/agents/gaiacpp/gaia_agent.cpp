@@ -482,17 +482,21 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                 ? std::string(
                       "\n\n## GAIA Browser\nYou have a built-in side browser pane in GAIA desktop ("
                       "browser_open, browser_snapshot, browser_click, browser_type, browser_scroll, "
-                      "browser_batch, browser_find, browser_back, browser_tabs, browser_browse). "
+                      "browser_batch, browser_find, browser_back, browser_tabs, browser_browse, "
+                      "browser_wait_for_login). "
                       "When the user asks to research, investigate, check sentiment, search, compare, "
                       "or read multiple posts/threads/pages on a website, call browser_browse (with "
                       "start_url and a clear goal) so GAIA actively drives the browser (clicks into "
                       "pages, scrolls, navigates back, and collects verified links). Keep browsing "
                       "autonomously until the user's full goal is completed (calling browser_browse "
                       "again if needed), then present the finished findings with clickable links and "
-                      "offer a concrete follow-up if more work is needed. When the user asks to log in "
-                      "or sign in (or a page requires credentials, SSO, or MFA), open the login page, "
-                      "stop immediately, and ask the user to sign in by hand in the browser pane — "
-                      "never invent placeholder emails or passwords. Use browser_open "
+                      "offer a concrete follow-up if more work is needed. When a site shows a login or "
+                      "sign-in page (or browser_browse returns login_needed: true) and the user wants "
+                      "to log in or access a logged-in page, call browser_wait_for_login so the user "
+                      "can sign in directly in the browser pane (via password, Google/GitHub SSO, or "
+                      "passkey) and click Resume — never invent placeholder credentials and never ask "
+                      "the user to type passwords into chat. Once browser_wait_for_login returns "
+                      "resumed: true, continue the user's task. Use browser_open "
                       "only to open a single known page or reveal a blank pane (omit url only to open "
                       "a blank pane). Use browser_scroll to page through feeds and browser_batch to "
                       "chain steps on an already-approved site. Never run bash_execute to open a browser.")
@@ -872,7 +876,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
             "needed), then present verified findings with clickable links and note if any follow-up is needed. "
             "Use browser_open only to open a single known page or reveal a blank pane (omit url only when asked to "
             "show a blank pane). You also have browser_snapshot, browser_click, browser_type, browser_scroll, "
-            "browser_batch, browser_find, browser_back, and browser_tabs. "
+            "browser_batch, browser_find, browser_back, browser_tabs, and browser_wait_for_login. "
             "Never use bash_execute to launch an external browser.";
         const std::string prompt = rest.empty() ? std::string("Open the GAIA browser pane.") : rest;
         *textField = notes.empty() ? prompt : notes + "\n\n" + prompt;
@@ -4043,6 +4047,7 @@ Reply with ONLY a single JSON object choosing one action:
 - {"action":"back","note":"<fact>"}
 - {"action":"find","text":"<query>","note":"<fact>"}
 - {"action":"tabs","switch_to":"<tab-id>","note":"<fact>"}
+- {"action":"wait_for_login","note":"<why sign-in is needed>"}
 - {"action":"note","text":"<fact>","urls":["<https-url>"]}
 - {"action":"done","summary":"<summary>","urls":["<https-url>"]}
 
@@ -4053,7 +4058,7 @@ Rules:
 4. If the current tab is blank, emit {"action":"open","url":"https://..."} with the target site URL first.
 5. Work autonomously until the full goal is completed: when researching or reading multiple threads/posts, read each thread (at most 1-2 scrolls), save a concise note with key takeaways + URL, then go "back" (or "open" the next link) to visit 2-3+ threads before calling "done".
 6. If a sign-up or login popup blocks a public page you are trying to read, click its Close/X button to dismiss it (never click Sign Up, Email, or Continue).
-7. If the user's goal is to log in / sign in, OR a page requires credentials, SSO, or MFA to proceed, navigate to the login page and IMMEDIATELY stop with action "done" asking the user to sign in by hand in the browser pane. NEVER invent placeholder emails or passwords (such as your-email@example.com or password123), and NEVER try to dismiss the login page itself.
+7. If the user's goal is to log in / sign in, OR a page requires credentials, SSO, passkey, or 2FA to proceed, navigate to the login page and IMMEDIATELY emit {"action":"wait_for_login","note":"<short reason>"} so GAIA can hand control to the user to sign in directly in the browser pane. NEVER invent placeholder emails or passwords (such as your-email@example.com or password123), and NEVER try to dismiss the login page itself.
 8. Once on a post or thread page (e.g. /comments/...), read the page text and use "scroll" to read comments — do NOT click "Go to comments", "Add a comment", "Reply", or "Log In" (they open sign-up popups).
 9. Never click the same button or toggle repeatedly on the same URL. Stop with action "done" once you have gathered enough verified facts to answer the goal.)";
 
@@ -4426,6 +4431,8 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 thoughtLine = "Searching page for \"" + trimBrowseStr(cmd.value("text", "")) + "\"";
             } else if (action == "note") {
                 thoughtLine = trimBrowseStr(cmd.value("text", cmd.value("note", "Recording note")));
+            } else if (action == "wait_for_login") {
+                thoughtLine = "Sign-in needed — handing control to you in the browser pane";
             } else if (action == "done") {
                 thoughtLine = "Finished browsing — summarizing findings";
             } else {
@@ -4434,6 +4441,54 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         }
         console().printThought("Step " + std::to_string(step) + ": " + thoughtLine + "\n");
         console().printToolProgress("browser_browse", thoughtLine);
+
+        if (action == "wait_for_login") {
+            std::string reason = stepNote;
+            if (reason.empty() && cmd.contains("reason") && cmd["reason"].is_string()) {
+                reason = trimBrowseStr(cmd["reason"].get<std::string>());
+            }
+            if (reason.empty() && cmd.contains("summary") && cmd["summary"].is_string()) {
+                reason = trimBrowseStr(cmd["summary"].get<std::string>());
+            }
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now() - stepStartTime)
+                                       .count();
+            appendBrowserBrowseTrace({
+                {"source", "browser_browse"},
+                {"sessionId", browserPane_->sessionId()},
+                {"step", step},
+                {"maxSteps", maxSteps},
+                {"url", lastUrl},
+                {"title", lastTitle},
+                {"action", action},
+                {"ref", ""},
+                {"elementLabel", ""},
+                {"elementRole", ""},
+                {"note", reason},
+                {"feedback", "Sign-in needed; handing off to browser_wait_for_login."},
+                {"ok", true},
+                {"elapsedMs", elapsedMs},
+                {"promptTokens", stepPromptTokens},
+                {"completionTokens", stepCompletionTokens},
+            });
+            console().printToolProgress("browser_browse", "Waiting for sign-in in browser");
+            return {
+                {"status", "ok"},
+                {"done", false},
+                {"login_needed", true},
+                {"browsing_stopped", true},
+                {"url", lastUrl},
+                {"title", lastTitle},
+                {"reason", reason.empty() ? "Sign-in required in GAIA Browser." : reason},
+                {"steps", step},
+                {"steps_taken", step},
+                {"notes", notes},
+                {"urls", collectedUrls},
+                {"final_url", lastUrl},
+                {"final_title", lastTitle},
+                {"note", "Sign-in is required on this page. Call browser_wait_for_login now so the user can sign in directly in the browser pane and click Resume."},
+            };
+        }
 
         if (action == "done") {
             if (!stepNote.empty()) notes.push_back(stepNote);

@@ -7,11 +7,13 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -956,6 +958,148 @@ json BrowserPaneSession::tabs(const std::string& switchTo) {
     };
 }
 
+json BrowserPaneSession::waitForLogin(const std::string& reason, int timeoutSec, int pollIntervalMs) {
+    (void)reason;
+    const std::string sid = requireSessionId();
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        touched_ = true;
+    }
+
+    json pauseReply = postBridge("tabs", {
+        {"sessionId", sid},
+        {"op", "pause_for_login"},
+        {"tabId", nullptr},
+    });
+    const std::string tabId =
+        pauseReply.contains("tabId") && pauseReply["tabId"].is_string()
+            ? pauseReply["tabId"].get<std::string>()
+            : std::string();
+    std::string lastUrl =
+        pauseReply.contains("url") && pauseReply["url"].is_string()
+            ? pauseReply["url"].get<std::string>()
+            : std::string();
+
+    const int effectiveTimeoutSec = std::max(1, timeoutSec);
+    const int effectiveIntervalMs = std::max(10, pollIntervalMs);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(effectiveTimeoutSec);
+
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (cancelCheck_ && cancelCheck_()) {
+            return {
+                {"status", "ok"},
+                {"resumed", false},
+                {"cancelled", true},
+                {"url", lastUrl},
+            };
+        }
+
+        const auto sleepUntil = std::min(
+            deadline,
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(effectiveIntervalMs));
+        while (std::chrono::steady_clock::now() < sleepUntil) {
+            if (cancelCheck_ && cancelCheck_()) {
+                return {
+                    {"status", "ok"},
+                    {"resumed", false},
+                    {"cancelled", true},
+                    {"url", lastUrl},
+                };
+            }
+            const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                sleepUntil - std::chrono::steady_clock::now()).count();
+            if (remainingMs <= 0) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<long long>(50, remainingMs)));
+        }
+        if (cancelCheck_ && cancelCheck_()) {
+            return {
+                {"status", "ok"},
+                {"resumed", false},
+                {"cancelled", true},
+                {"url", lastUrl},
+            };
+        }
+
+        json listing = postBridge("tabs", {{"sessionId", sid}, {"op", "list"}});
+        const json* matchedTab = nullptr;
+        if (listing.contains("tabs") && listing["tabs"].is_array()) {
+            if (!tabId.empty()) {
+                for (const auto& t : listing["tabs"]) {
+                    if (t.is_object() && t.contains("id") && t["id"].is_string() &&
+                        t["id"].get<std::string>() == tabId) {
+                        matchedTab = &t;
+                        break;
+                    }
+                }
+            }
+            if (!matchedTab) {
+                for (const auto& t : listing["tabs"]) {
+                    if (t.is_object() && t.value("active", false)) {
+                        matchedTab = &t;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!matchedTab) continue;
+
+        if (matchedTab->contains("url") && (*matchedTab)["url"].is_string()) {
+            const std::string u = (*matchedTab)["url"].get<std::string>();
+            if (!u.empty()) lastUrl = u;
+        }
+
+        const std::string control =
+            matchedTab->contains("control") && (*matchedTab)["control"].is_string()
+                ? (*matchedTab)["control"].get<std::string>()
+                : std::string();
+        if (control == "shared") {
+            const std::string url =
+                matchedTab->contains("url") && (*matchedTab)["url"].is_string()
+                    ? (*matchedTab)["url"].get<std::string>()
+                    : lastUrl;
+            const std::string title =
+                matchedTab->contains("title") && (*matchedTab)["title"].is_string()
+                    ? (*matchedTab)["title"].get<std::string>()
+                    : std::string();
+            const std::string origin = browserOriginOf(url);
+            json result = {
+                {"status", "ok"},
+                {"resumed", true},
+                {"url", url},
+                {"title", title},
+                {"origin", origin},
+            };
+            if (!origin.empty() && isOriginAllowed(origin)) {
+                try {
+                    json snap = takeSnapshot();
+                    if (snap.is_object()) {
+                        if (snap.contains("snapshot")) result["snapshot"] = snap["snapshot"];
+                        if (snap.contains("url") && snap["url"].is_string() && !snap["url"].get<std::string>().empty()) {
+                            result["url"] = snap["url"];
+                        }
+                        if (snap.contains("title") && snap["title"].is_string() && !snap["title"].get<std::string>().empty()) {
+                            result["title"] = snap["title"];
+                        }
+                    }
+                } catch (...) {
+                }
+            }
+            return result;
+        }
+    }
+
+    return {
+        {"status", "ok"},
+        {"resumed", false},
+        {"timed_out", true},
+        {"url", lastUrl},
+        {"message",
+         "The user has not clicked Resume yet. Let the user know the login page is waiting in the browser pane "
+         "and ask them to sign in and tell you when ready."},
+    };
+}
+
 std::string BrowserPaneSession::currentOrigin() {
     const std::string sid = requireSessionId();
     json reply = postBridge("origin", {{"sessionId", sid}, {"tabId", nullptr}});
@@ -1390,6 +1534,27 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.policy = ToolPolicy::ALLOW;
         info.callback = [session](const json& args) -> json {
             return session->tabs(args.value("switch_to", ""));
+        };
+        registry.registerTool(std::move(info));
+    }
+
+    // 10. browser_wait_for_login
+    {
+        ToolInfo info;
+        info.name = "browser_wait_for_login";
+        info.description =
+            "Pause GAIA Browser and hand control to the user so they can sign in (password, Google/GitHub SSO, "
+            "passkey, or 2FA) in the browser pane, then wait until they click Resume to continue the task.";
+        info.parameters = {
+            {"reason", ToolParamType::STRING, false, "Short note explaining why sign-in is needed"},
+        };
+        info.policy = ToolPolicy::ALLOW;
+        info.callback = [session](const json& args) -> json {
+            const std::string reason =
+                args.contains("reason") && args["reason"].is_string()
+                    ? args["reason"].get<std::string>()
+                    : std::string();
+            return session->waitForLogin(reason);
         };
         registry.registerTool(std::move(info));
     }
