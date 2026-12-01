@@ -1631,6 +1631,54 @@ TEST(GaiaAgentTest, CodeSearchHonorsGitignoreAndFindsCode) {
     ASSERT_EQ(r["status"], "success");
     ASSERT_FALSE(r["results"].empty());
     EXPECT_NE(r["results"][0]["file"].get<std::string>().find("net.py"), std::string::npos);
+
+    json st = agent.toolRegistry().executeTool("get_index_status", json::object());
+    ASSERT_EQ(st["status"], "success");
+    EXPECT_EQ(st["indexed"], true);
+    EXPECT_EQ(st["files_tracked"], 1);
+    EXPECT_GT(st["total_chunks"].get<int>(), 0);
+
+    json cleared = agent.toolRegistry().executeTool("clear_code_index", json::object());
+    ASSERT_EQ(cleared["status"], "success");
+    EXPECT_EQ(cleared["files_cleared"], 1);
+
+    json afterClear = agent.toolRegistry().executeTool("get_index_status", json::object());
+    ASSERT_EQ(afterClear["status"], "success");
+    EXPECT_EQ(afterClear["indexed"], false);
+    EXPECT_EQ(afterClear["files_tracked"], 0);
+    EXPECT_EQ(afterClear["total_chunks"], 0);
+
+    json afterSearch = agent.toolRegistry().executeTool("search_code", json{{"query", "fetch_with_retries"}});
+    EXPECT_EQ(afterSearch["status"], "error");
+}
+
+TEST(GaiaAgentTest, ShellStateAndResetFollowSessionDirectory) {
+    Workdir w;
+    fs::create_directories(w.path / "sub");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options opts = optionsFor(w);
+    opts.shell = std::make_shared<ShellSession>(w.path.string());
+    GaiaAgent agent(cfgFor(mock), opts);
+
+    json initial = agent.toolRegistry().executeTool("get_shell_state", json::object());
+    ASSERT_EQ(initial["status"], "success");
+    EXPECT_EQ(initial["has_errors"], false);
+    const std::string startCwd = initial["cwd"].get<std::string>();
+    EXPECT_EQ(initial["start_cwd"], startCwd);
+
+    ASSERT_TRUE(opts.shell->setCwd((w.path / "sub").string()));
+    opts.shell->setEnv("GAIA_TEST_VAR", "123");
+    json moved = agent.toolRegistry().executeTool("get_shell_state", json::object());
+    ASSERT_EQ(moved["status"], "success");
+    EXPECT_NE(moved["cwd"], startCwd);
+
+    json reset = agent.toolRegistry().executeTool("reset_shell_session", json::object());
+    ASSERT_EQ(reset["status"], "success");
+    EXPECT_EQ(reset["cwd"], startCwd);
+    EXPECT_TRUE(opts.shell->environment().empty());
+
+    json afterReset = agent.toolRegistry().executeTool("get_shell_state", json::object());
+    EXPECT_EQ(afterReset["cwd"], startCwd);
 }
 
 // ---- compact models ----

@@ -33,6 +33,8 @@ NPU = "0x00000000_0x0000f994"
 def no_real_npu(monkeypatch):
     """Keep a PosixProbe off this machine's own NPU unless a test hands it one."""
     monkeypatch.setattr(rm, "linux_npus", lambda root=Path("/"): [])
+    # On a Mac runner a PosixProbe would read the Apple GPU instead of the test's sysfs tree.
+    monkeypatch.setattr(rm, "macos_gpus", None)
 
 
 def engine(pid: int, luid: str, eng: int, kind: str = "3d") -> str:

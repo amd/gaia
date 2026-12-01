@@ -1201,7 +1201,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             hardware.ram_gb != null ? `${hardware.ram_gb} GB the OS can use` : null,
         ].filter(Boolean).join(', ');
         const disk = hardware.disk_free_gb != null ? `${Math.round(hardware.disk_free_gb)} GB free on disk` : null;
-        checkNotes.push(`This PC: ${[hardware.gpu_name, hardware.npu_detected ? 'NPU' : null].filter(Boolean).join(', ') || 'no GPU reported'}`
+        // The GPU and NPU come from the model server; without one they weren't read.
+        const devices = !hardware.lemonade_running
+            ? `GPU and NPU not read (${hardware.lemonade_error ?? 'no model server answered'})`
+            : [hardware.gpu_name, hardware.npu_detected ? 'NPU' : null].filter(Boolean).join(', ') || 'no GPU reported';
+        checkNotes.push(`This PC: ${devices}`
             + [memory, disk].filter(Boolean).map((part) => `; ${part}`).join(''));
     } else if (hardwareError) {
         checkNotes.push(`Couldn't read this PC: ${hardwareError}`);

@@ -417,6 +417,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         agents/gaiacpp/wait_condition.cpp
+        agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
     )
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
@@ -513,6 +514,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_tool_search.cpp
         agents/gaiacpp/wait_condition.cpp
         tests/test_wait_condition.cpp
+        agents/gaiacpp/cli_setup.cpp
+        tests/test_cli_setup.cpp
         tests/test_console.cpp
         tests/test_http_client.cpp
         tests/test_lemonade_client.cpp

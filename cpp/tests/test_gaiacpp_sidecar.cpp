@@ -35,6 +35,7 @@
 #include <unistd.h>
 #endif
 
+#include "../agents/gaiacpp/cli_setup.h"
 #include "gaia/types.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
@@ -656,6 +657,10 @@ TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
     }
     EXPECT_EQ(categories["file_read"], "file_io");
     EXPECT_EQ(categories["bash_execute"], "shell");
+    EXPECT_EQ(categories["get_shell_state"], "shell");
+    EXPECT_EQ(categories["reset_shell_session"], "shell");
+    EXPECT_EQ(categories["get_index_status"], "code_index");
+    EXPECT_EQ(categories["clear_code_index"], "code_index");
     EXPECT_EQ(categories["web_fetch"], "browser");
 
     auto unknown = send("GET", "/v1/gaia/sessions/never-used/tools", bearer());
@@ -1892,7 +1897,7 @@ TEST_F(GaiacppSidecar, ReadingAnAttachedFileThroughTheShellAsksNothingButItsNeig
     const fs::path uploads = scratch.dir / "uploads";
     fs::create_directories(uploads);
     std::ofstream(uploads / "report.txt") << "revenue 4471\n";
-    std::ofstream(uploads / "theirs.txt") << "another chat 9932\n";
+    std::ofstream(uploads / "theirs.txt") << "another chat NEIGHBOUR-SECRET-7Q\n";
     const fs::path report = uploads / "report.txt";
     const std::string write = "echo more >> " + report.string();
     mock().pushResponse(toolReply("bash_execute", {{"command", write}}));
@@ -1930,7 +1935,7 @@ TEST_F(GaiacppSidecar, ReadingAnAttachedFileThroughTheShellAsksNothingButItsNeig
     EXPECT_NE(all.find("1:revenue 4471"), std::string::npos) << t.describe();
     EXPECT_NE(all.find("1 report.txt"), std::string::npos) << "wc ran without a card: " << t.describe();
     EXPECT_TRUE(fs::exists(uploads / "theirs.txt")) << "the denied rm ran";
-    EXPECT_EQ(all.find("9932"), std::string::npos) << "a neighbour was read: " << t.describe();
+    EXPECT_EQ(all.find("NEIGHBOUR-SECRET-7Q"), std::string::npos) << "a neighbour was read: " << t.describe();
     EXPECT_EQ(readFile(report), "revenue 4471\n") << "the denied write ran";
 }
 
@@ -2479,6 +2484,32 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillRefusesAPathOutsideAndNamesFullAccess
     EXPECT_NE(answer.find("--full-access"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("gaia config set"), std::string::npos) << "the flag works here now: " << answer;
     EXPECT_EQ(t.raw().find("outside secret 4471"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, AnInstallNobodyCanApproveNamesTheCommandNotAFlag) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string command = gaia::cliInstallCommand("gh", gaia::realCliSetupHost().platform);
+    const std::vector<std::pair<std::string, json>> runs = {
+        {"run-install-skip", {{"surface", "cli"}, {"skip_permissions", true}}},
+        {"run-install-full", {{"surface", "cli"}, {"full_access", true}}},
+        {"run-install-bg", {{"surface", "agent_ui"}}},
+    };
+    for (const auto& [id, extra] : runs) {
+        // No answer is queued after it: the refusal ends the turn before the model is asked again.
+        mock().pushResponse(toolReply("install_cli", {{"binary", "gh"}, {"command", command}}));
+        Turn t(port_, queryBody(id, "install gh", extra));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+        const auto final = t.waitType("final");
+        ASSERT_TRUE(final) << t.describe();
+        EXPECT_EQ((*final)["failed"], true) << id;
+        EXPECT_EQ(t.raw().find("needs_confirmation"), std::string::npos) << id;
+        const std::string answer = (*final)["answer"].get<std::string>();
+        // No flag can allow an install, so none is offered as the way out.
+        EXPECT_EQ(answer.find("--dangerously-skip-permissions"), std::string::npos) << id << ": " << answer;
+        EXPECT_EQ(answer.find("--full-access"), std::string::npos) << id << ": " << answer;
+        EXPECT_NE(answer.find("installing software needs a person's approval"), std::string::npos) << answer;
+        if (!command.empty()) EXPECT_NE(answer.find(command), std::string::npos) << answer;
+    }
 }
 
 TEST_F(GaiacppSidecar, FullAccessWritesOutsideTheFoldersWithoutAsking) {

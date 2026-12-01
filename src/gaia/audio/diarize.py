@@ -407,7 +407,13 @@ def _download(url: str, destination: Path) -> None:
     partial = destination.with_suffix(destination.suffix + ".part")
     try:
         with requests.get(url, stream=True, timeout=120) as response:
-            response.raise_for_status()
+            # raise_for_status() lets odd codes like GitHub's 618 through.
+            if not 200 <= response.status_code < 300:
+                raise DiarizationError(
+                    f"Could not download {url}: the server answered HTTP "
+                    f"{response.status_code}. Try again; diarization needs "
+                    f"one-time access to github.com. See {DOCS_URL}"
+                )
             with partial.open("wb") as handle:
                 for chunk in response.iter_content(chunk_size=1 << 20):
                     handle.write(chunk)

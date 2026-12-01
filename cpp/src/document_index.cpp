@@ -509,6 +509,15 @@ void DocumentIndex::removeFile(const std::string& path) {
     removeFileLocked(file);
 }
 
+void DocumentIndex::clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    chunks_.clear();
+    termFreq_.clear();
+    lengths_.clear();
+    docFreq_.clear();
+    if (vectors_) vectors_->clear();
+}
+
 void DocumentIndex::removeFileLocked(const std::string& file) {
     std::vector<DocumentChunk> chunks;
     std::vector<std::map<std::string, int>> tf;
