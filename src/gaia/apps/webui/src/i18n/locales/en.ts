@@ -2168,6 +2168,7 @@ export const enMessages = {
     'setup.checks.server': 'Model server',
     'setup.checks.serverFound': 'Lemonade {version} · {whose}',
     'setup.checks.serverChoose': 'Choose below',
+    'setup.checks.memoryNeedsServer': 'Needs the model server',
     'setup.checks.backends': 'Models for this PC',
     'setup.checks.backendsValue': '{models} available, {downloaded} already here',
     'setup.plan.step': 'Your setup',

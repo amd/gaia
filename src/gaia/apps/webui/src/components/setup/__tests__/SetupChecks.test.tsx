@@ -107,10 +107,13 @@ describe('Checking this PC', () => {
         expect(row('Memory for models')).toHaveTextContent('63.6 GB');
     });
 
-    it('marks the memory row failed when the server run failed', () => {
+    it('leaves the memory row unchecked, not failed, when only the server run failed', () => {
         show({ hardware: HARDWARE, plan: DOWN, serverRun: { state: 'failed', server_only: true, steps: [] } });
-        expect(row('Memory for models')).toHaveClass('is-failed');
+        expect(row('Memory for models')).toHaveClass('is-waiting');
+        expect(row('Memory for models')).not.toHaveClass('is-failed');
+        expect(row('Memory for models')).toHaveTextContent('Needs the model server');
         expect(row('Memory for models')).not.toHaveTextContent('GB');
+        expect(row('Model server')).toHaveClass('is-failed');
     });
 
     it('marks the hardware rows failed when they could not be read, inventing no value', () => {

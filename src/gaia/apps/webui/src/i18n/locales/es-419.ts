@@ -2122,6 +2122,7 @@ const messages: Messages = {
     'setup.checks.server': 'Servidor de modelos',
     'setup.checks.serverFound': 'Lemonade {version} · {whose}',
     'setup.checks.serverChoose': 'Elige abajo',
+    'setup.checks.memoryNeedsServer': 'Necesita el servidor de modelos',
     'setup.checks.backends': 'Modelos para esta PC',
     'setup.checks.backendsValue': '{models} disponibles, {downloaded} ya están aquí',
     'setup.plan.step': 'Tu configuración',

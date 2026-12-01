@@ -53,22 +53,21 @@ export function SetupChecks({ hardware, hardwareError, plan, serverRun, awaiting
             // Like the next screen: the OS figure when the server couldn't size memory.
             : serverUp ? totalMemory(plan?.system?.physical_memory, hardware?.ram_gb)
                 : null;
+    // Only a failed hardware read fails this row; a down server leaves it unchecked.
     const memoryState: RowState = hardwareError
         ? 'failed'
         : modelMemory
             ? 'done'
-            : serverFailed
-                ? 'failed'
-                : awaitingChoice
-                    ? 'waiting'
-                    : 'active';
+            : serverFailed || awaitingChoice
+                ? 'waiting'
+                : 'active';
     const rows: Row[] = [
         // A failed read says why on its first row, so the failure isn't a bare red mark.
         { id: 'device', label: t('setup.checks.device'), value: hardwareError ? `${t('setup.system.unread')} ${hardwareError}` : device || null, state: hwState },
         {
             id: 'memory',
             label: t('setup.found.memory'),
-            value: modelMemory,
+            value: modelMemory ?? (serverFailed && !hardwareError ? t('setup.checks.memoryNeedsServer') : null),
             state: memoryState,
         },
         {

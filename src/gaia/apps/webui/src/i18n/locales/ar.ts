@@ -2167,6 +2167,7 @@ const messages: Messages = {
     'setup.checks.server': 'خادم النماذج',
     'setup.checks.serverFound': 'Lemonade {version} · {whose}',
     'setup.checks.serverChoose': 'اختر أدناه',
+    'setup.checks.memoryNeedsServer': 'يحتاج إلى خادم النماذج',
     'setup.checks.backends': 'النماذج المناسبة لهذا الجهاز',
     'setup.checks.backendsValue': '{models} متاحًا، {downloaded} موجود بالفعل',
     'setup.plan.step': 'إعدادك',
