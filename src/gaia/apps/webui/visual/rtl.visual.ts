@@ -2484,10 +2484,18 @@ const withPanelOpen = (page: Page) => page.addInitScript(() => window.localStora
 async function expectClearOfPanel(page: Page): Promise<void> {
     const panel = (await page.locator('.session-panel.is-docked').boundingBox())!;
     // The row break between this PC's stats and the model's is an empty layout element.
+    // A tile, or its ✕, in a row that scrolls sideways is judged by the part the row shows.
+    const row = page.locator('.resource-strip .resource-tiles');
+    const rowBox = (await row.count()) ? await row.boundingBox() : null;
     for (const el of await page.locator('.resource-strip li:not(.resource-break), .resource-strip button').all()) {
         await expect(el).toBeVisible();
-        const box = (await el.boundingBox())!;
-        expect(box.x + box.width <= panel.x || box.x >= panel.x + panel.width).toBe(true);
+        let { x, width } = (await el.boundingBox())!;
+        if (rowBox && (await el.evaluate((e) => !!e.closest('.resource-tiles')))) {
+            const left = Math.max(x, rowBox.x);
+            width = Math.max(0, Math.min(x + width, rowBox.x + rowBox.width) - left);
+            x = left;
+        }
+        expect(x + width <= panel.x || x >= panel.x + panel.width).toBe(true);
     }
 }
 
@@ -2589,6 +2597,27 @@ test('usage panel at phone width', async ({ page }) => {
     const problems = (await audit(page)).filter((p) => p.includes('usage') || p.includes('scrolls sideways'));
     expect(problems).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/usage-en-phone.png', fullPage: true });
+});
+
+test('resource usage strip in a small window is one row that scrolls sideways and keeps every tile', async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await open(page, `#${ANSWER_SESSION}`, 'en', withResourceStrip);
+    const strip = page.getByRole('region', { name: 'Resource usage on this PC' });
+    await expect(strip.locator('li[data-kind]')).toHaveCount(10);
+    // A wrapped strip took four rows (about 230px of 600) from the conversation.
+    expect((await strip.boundingBox())!.height).toBeLessThan(70);
+    const row = strip.locator('.resource-tiles');
+    expect(await row.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    // A tile out of view is reached by scrolling, and its tip still shows below it.
+    const last = strip.locator('li[data-kind]').last();
+    await last.scrollIntoViewIfNeeded();
+    await last.hover();
+    const tip = last.locator('.resource-tip');
+    await expect(tip).toBeVisible();
+    const [tileBox, tipBox] = [(await last.boundingBox())!, (await tip.boundingBox())!];
+    expect(tipBox.y).toBeGreaterThanOrEqual(tileBox.y + tileBox.height);
+    expect(tipBox.x + tipBox.width).toBeLessThanOrEqual(800);
+    await page.screenshot({ path: 'visual/test-results/resource-strip-en-800x600.png' });
 });
 
 test('resource usage strip at phone width', async ({ page }) => {
