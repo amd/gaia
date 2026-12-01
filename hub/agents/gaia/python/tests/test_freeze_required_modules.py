@@ -12,6 +12,7 @@ cover every such module, and the release workflow has to install them.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import sys
@@ -187,6 +188,7 @@ def test_build_bundles_the_tokenizer_plugin_and_data(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "PyInstaller.__main__", pyinstaller_main)
     monkeypatch.setattr(freeze, "HERE", tmp_path)
     monkeypatch.setattr(freeze, "_verify_collect_targets", lambda: None)
+    monkeypatch.setattr(freeze, "system_alsa_only", contextlib.nullcontext)
     monkeypatch.setattr(freeze, "script_hidden_imports", lambda: [])
 
     def fake_stage(dest):

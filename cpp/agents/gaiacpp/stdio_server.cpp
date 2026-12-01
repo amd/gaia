@@ -912,8 +912,8 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     // write's grant covers the one folder it lands in, never every later write.
     const ToolInfo* info = agent_.tools().findTool(tool);
     const bool shell = tool == "bash_execute";
-    // A line of several commands gets no "always": a label for it reads as covering less than it does.
-    // One program's grant (`cmd:`) is the exception: `cd folder && one command`, where cd never asks.
+    // A line of several commands gets "always" only as the programs it names (`cmd:mkdir, cp`):
+    // the line as written would read as covering less than it does. `chained` is a line kept exact.
     const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
     const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                          judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;

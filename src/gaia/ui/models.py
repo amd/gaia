@@ -989,6 +989,19 @@ class QuickLink(BaseModel):
     icon: str = "folder"
 
 
+class FolderRefusal(BaseModel):
+    """Structured reason a chat cannot be given a browsed folder."""
+
+    code: Literal[
+        "filesystem_root",
+        "home_directory",
+        "contains_protected",
+        "inside_protected",
+    ]
+    target: str
+    protected_path: Optional[str] = None
+
+
 class BrowseResponse(BaseModel):
     """Response from the file/folder browse endpoint."""
 
@@ -998,6 +1011,7 @@ class BrowseResponse(BaseModel):
     quick_links: List[QuickLink] = Field(default_factory=list)
     # Why a chat can't be given this folder (home, a drive root, ...); None if it can.
     folder_refusal: Optional[str] = None
+    folder_refusal_detail: Optional[FolderRefusal] = None
 
 
 # ── Folder Indexing ────────────────────────────────────────────────────────

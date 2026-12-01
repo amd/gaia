@@ -47,6 +47,7 @@ from ..models import (
     FileStatusRequest,
     FileStatusResponse,
     FileUploadResponse,
+    FolderRefusal,
     OpenFileRequest,
 )
 from ..turn_summary import is_openable
@@ -345,7 +346,10 @@ async def browse_files(path: Optional[str] = None):
 
     # Security: reject null bytes
     if "\x00" in path:
-        raise HTTPException(status_code=400, detail="Invalid path")
+        raise HTTPException(
+            status_code=400,
+            detail={"status": "invalid_path", "message": "Invalid path"},
+        )
 
     raw_path = Path(path)
 
@@ -360,7 +364,11 @@ async def browse_files(path: Optional[str] = None):
     try:
         if raw_path.is_symlink():
             raise HTTPException(
-                status_code=400, detail="Symbolic links are not supported"
+                status_code=400,
+                detail={
+                    "status": "symlink_not_supported",
+                    "message": "Symbolic links are not supported",
+                },
             )
     except PermissionError:
         raise HTTPException(
@@ -369,7 +377,10 @@ async def browse_files(path: Optional[str] = None):
         )
 
     if not resolved.is_dir():
-        raise HTTPException(status_code=404, detail="Directory not found")
+        raise HTTPException(
+            status_code=404,
+            detail={"status": "directory_not_found", "message": "Directory not found"},
+        )
 
     # Determine parent path (clamped to home directory)
     home = Path.home()
@@ -443,8 +454,18 @@ async def browse_files(path: Optional[str] = None):
     try:
         session_environment.check_folder(str(resolved))
         folder_refusal = None
+        folder_refusal_detail = None
     except session_environment.EnvironmentChangeError as e:
         folder_refusal = str(e)
+        folder_refusal_detail = (
+            FolderRefusal(
+                code=e.code,
+                target=e.target,
+                protected_path=e.protected_path,
+            )
+            if e.code and e.target
+            else None
+        )
 
     return BrowseResponse(
         current_path=str(resolved),
@@ -452,6 +473,7 @@ async def browse_files(path: Optional[str] = None):
         entries=entries,
         quick_links=quick_links,
         folder_refusal=folder_refusal,
+        folder_refusal_detail=folder_refusal_detail,
     )
 
 

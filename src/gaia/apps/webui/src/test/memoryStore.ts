@@ -9,8 +9,8 @@ export const PYTHON_MEMORY_STORE: MemoryStore = {
     supports: { goals: true },
 };
 
-/** The same answer with gaiacpp selected: the same memory, without background goals. */
+/** The same answer with gaiacpp selected: the same memory and goals. */
 export const NATIVE_MEMORY_STORE: MemoryStore = {
     agent: 'gaiacpp',
-    supports: { goals: false },
+    supports: { goals: true },
 };

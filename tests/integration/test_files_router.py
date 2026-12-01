@@ -399,9 +399,36 @@ class TestFileBrowse:
         """The picker learns at browse time what the chat would refuse after Send."""
         home = client.get("/api/files/browse").json()
         assert "your home directory" in home["folder_refusal"]
+        assert home["folder_refusal_detail"] == {
+            "code": "home_directory",
+            "target": str(Path.home().resolve()),
+            "protected_path": None,
+        }
 
         sub = client.get("/api/files/browse", params={"path": str(home_tmp_dir)})
         assert sub.json()["folder_refusal"] is None
+        assert sub.json()["folder_refusal_detail"] is None
+
+    def test_browse_reports_inside_protected_refusal_detail(
+        self, client, home_tmp_dir, monkeypatch
+    ):
+        """Protected directory refusals return structured code and path for localization."""
+        protected = home_tmp_dir / "protected_root"
+        child = protected / "docs"
+        child.mkdir(parents=True)
+        monkeypatch.setattr(
+            "gaia.ui._chat_helpers.BLOCKED_DIRECTORIES", [str(protected)]
+        )
+
+        resp = client.get("/api/files/browse", params={"path": str(child)})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "protected directory" in data["folder_refusal"]
+        assert data["folder_refusal_detail"] == {
+            "code": "inside_protected",
+            "target": str(child.resolve()),
+            "protected_path": str(protected),
+        }
 
     def test_browse_specific_directory(self, client, home_tmp_dir, sample_text_file):
         """Browse a known temp directory and verify the file appears."""
@@ -463,7 +490,10 @@ class TestFileBrowse:
         home = str(Path.home())
         resp = client.get("/api/files/browse", params={"path": home + "\x00evil"})
         assert resp.status_code == 400
-        assert "Invalid path" in resp.json()["detail"]
+        assert resp.json()["detail"] == {
+            "status": "invalid_path",
+            "message": "Invalid path",
+        }
 
     @pytest.mark.skipif(
         platform.system() == "Windows",
@@ -478,14 +508,20 @@ class TestFileBrowse:
 
         resp = client.get("/api/files/browse", params={"path": str(link)})
         assert resp.status_code == 400
-        assert "Symbolic links" in resp.json()["detail"]
+        assert resp.json()["detail"] == {
+            "status": "symlink_not_supported",
+            "message": "Symbolic links are not supported",
+        }
 
     def test_browse_nonexistent_directory(self, client, home_tmp_dir):
         """Browsing a nonexistent directory should return 404."""
         nonexistent = home_tmp_dir / "does_not_exist_xyz"
         resp = client.get("/api/files/browse", params={"path": str(nonexistent)})
         assert resp.status_code == 404
-        assert "not found" in resp.json()["detail"].lower()
+        assert resp.json()["detail"] == {
+            "status": "directory_not_found",
+            "message": "Directory not found",
+        }
 
     def test_browse_outside_home(self, client):
         """Browsing outside home directory should return 403."""

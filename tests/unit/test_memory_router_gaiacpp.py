@@ -50,12 +50,12 @@ def _use(monkeypatch, agent):
     monkeypatch.setattr(fetch, "saved_flagship", lambda: agent)
 
 
-@pytest.mark.parametrize("agent, goals", [("gaiacpp", False), ("gaiapy", True)])
-def test_store_names_the_agent_and_only_goals_differ(client, monkeypatch, agent, goals):
+@pytest.mark.parametrize("agent", ["gaiacpp", "gaiapy"])
+def test_store_names_the_agent_and_both_run_goals(client, monkeypatch, agent):
     _use(monkeypatch, agent)
     assert client.get("/api/memory/store").json() == {
         "agent": agent,
-        "supports": {"goals": goals},
+        "supports": {"goals": True},
     }
 
 

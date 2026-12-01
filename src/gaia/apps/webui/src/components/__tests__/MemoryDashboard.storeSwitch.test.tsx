@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 
 describe('MemoryDashboard agent switch', () => {
-    it('keeps the shared database stats and clears the goal badge after switching to Fast and light', async () => {
+    it('keeps the shared database stats and the goal badge after switching to Fast and light', async () => {
         const { container } = render(<MemoryDashboard />);
         fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
 
@@ -58,8 +58,8 @@ describe('MemoryDashboard agent switch', () => {
         mockedApi.getMemoryStore.mockResolvedValue(NATIVE_MEMORY_STORE);
         act(() => { useChatStore.getState().closeSettings(); });
 
-        await waitFor(() => expect(container.querySelector('.mem-tab-badge')).toBeNull());
-        await waitFor(() => expect(mockedApi.getMemoryStats.mock.calls.length).toBeGreaterThan(statsCallsBefore));
+                await waitFor(() => expect(mockedApi.getMemoryStats.mock.calls.length).toBeGreaterThan(statsCallsBefore));
         expect(container.querySelector('.mem-db-footer')?.textContent).toContain('0.85');
+        expect(container.querySelector('.mem-tab-badge')?.textContent).toBe('2');
     });
 });

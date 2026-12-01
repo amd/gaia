@@ -73,7 +73,7 @@ describe('Memory page with gaiacpp selected', () => {
         expect(screen.getByLabelText('When to remind you')).toBeInTheDocument();
     });
 
-    it('keeps Profile setup and Advanced, and says only that goals need Full-featured', async () => {
+    it('keeps Profile setup, Advanced and Goals on Fast and light', async () => {
         await open();
         expect(mockedApi.getMemoryActivity).toHaveBeenCalled();
 
@@ -86,9 +86,10 @@ describe('Memory page with gaiacpp selected', () => {
         expect(screen.queryByText(/aren't available while Fast and light/)).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('tab', { name: /Goals/ }));
-        expect(screen.getByText("Goals work on Full-featured's memory and aren't available while Fast and light is your agent.")).toBeInTheDocument();
-        expect(mockedApi.listGoals).not.toHaveBeenCalled();
-        expect(mockedApi.getGoalStats).not.toHaveBeenCalled();
+        expect(screen.queryByText("Goals work on Full-featured's memory and aren't available while Fast and light is your agent.")).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /New goal/i })).toBeInTheDocument();
+        expect(mockedApi.listGoals).toHaveBeenCalled();
+        expect(mockedApi.getGoalStats).toHaveBeenCalled();
     });
 
     it('restores a forgotten reminder with its due date', async () => {
@@ -125,6 +126,7 @@ describe('Memory page with the Python agent selected', () => {
         await waitFor(() => expect(mockedApi.getMemoryStore).toHaveBeenCalledTimes(2));
         expect(await screen.findByText('Sister Odalys lives in Trondheim')).toBeInTheDocument();
         expect(screen.queryByText(/separate memory/)).not.toBeInTheDocument();
+        expect(mockedApi.listGoals).toHaveBeenCalledTimes(2);
     });
 });
 

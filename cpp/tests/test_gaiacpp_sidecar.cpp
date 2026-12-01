@@ -1163,6 +1163,31 @@ TEST_F(GaiacppSidecar, ALineOfSeveralCommandsIsNotOfferedAlways) {
     EXPECT_EQ((*single)["always_scope"], "bash_execute:exact:mkdir 'one && two'") << single->dump();
 }
 
+// The desktop card for "mkdir a && cp x a/y" offers every program in it, as Full-featured does.
+TEST_F(GaiacppSidecar, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
+    const std::string w = work_.string();
+    std::ofstream(work_ / "notes.txt") << "milk\n";
+    for (const std::string& command : {"mkdir " + w + "/archive && cp " + w + "/notes.txt " + w + "/archive/b.txt",
+                                       "mkdir " + w + "/again && cp " + w + "/notes.txt " + w + "/again/b.txt",
+                                       "mkdir " + w + "/alone"}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+        mock().pushResponse(answerReply("ok"));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({w});
+
+    auto card = runTurn(*this, port_, "run-pair1", "chat-pair", allowed, "always");
+    ASSERT_TRUE(card);
+    EXPECT_EQ((*card)["always_scope"], "bash_execute:cmd:mkdir, cp") << card->dump();
+    EXPECT_EQ((*card)["always_label"], "Run mkdir, cp commands") << card->dump();
+    EXPECT_TRUE(fs::exists(work_ / "archive" / "b.txt"));
+
+    EXPECT_FALSE(runTurn(*this, port_, "run-pair2", "chat-pair", allowed, "")) << "the granted pair asked again";
+    EXPECT_TRUE(fs::exists(work_ / "again" / "b.txt"));
+    ASSERT_TRUE(runTurn(*this, port_, "run-pair3", "chat-pair", allowed, "deny")) << "mkdir alone ran on the pair's grant";
+    EXPECT_FALSE(fs::exists(work_ / "alone"));
+}
+
 // A command the check can't read carries that warning as the card's risk note.
 TEST_F(GaiacppSidecar, AnUncheckedShellCommandCarriesARiskNote) {
     mock().pushResponse(toolReply("bash_execute", {{"command", "python3 report.py"}}));
@@ -3112,6 +3137,42 @@ TEST_F(GaiacppSidecar, AnswerCheckRetractsStreamedDraftWithoutLeakingReviewPromp
     EXPECT_GT(retractIndex, firstDraftToken) << "answer_check retraction must follow the draft tokens: " << t.describe();
     EXPECT_EQ(afterRetract, "I could not save report.md; here is the summary inline.");
     EXPECT_EQ(events.back()["answer"], "I could not save report.md; here is the summary inline.");
+}
+
+TEST_F(GaiacppSidecar, UnattendedGoalTickCallsSetLoopStateOverSseWithoutConfirmation) {
+    mock().pushResponse(toolReply(
+        "set_loop_state",
+        {{"state", "idle"}, {"goal_outcome", "done"}, {"reason", "14 * 12 = 168"}}));
+    mock().pushResponse(answerReply("14 * 12 = 168. Goal completed."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-goal-tick",
+                            "[Autonomous tick — 1 pending goal(s)]\nCompute 14 * 12 and call set_loop_state.",
+                            {{"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+
+    bool sawCall = false;
+    bool sawResult = false;
+    for (const auto& ev : events) {
+        EXPECT_NE(ev["type"], "needs_confirmation") << "set_loop_state must never ask for approval: " << ev.dump();
+        if (ev["type"] == "tool_call" && ev.value("tool", "") == "set_loop_state") {
+            sawCall = true;
+            EXPECT_EQ(ev["args"]["state"], "idle");
+            EXPECT_EQ(ev["args"]["goal_outcome"], "done");
+            EXPECT_EQ(ev["args"]["reason"], "14 * 12 = 168");
+        } else if (ev["type"] == "tool_result" && ev.value("tool", "") == "set_loop_state") {
+            sawResult = true;
+            EXPECT_EQ(ev["data"]["status"], "ok") << ev.dump();
+            EXPECT_EQ(ev["data"]["goal_outcome"], "done");
+            EXPECT_EQ(ev["data"]["state"], "idle");
+        }
+    }
+    EXPECT_TRUE(sawCall) << t.describe();
+    EXPECT_TRUE(sawResult) << t.describe();
+    EXPECT_FALSE(events.back().value("failed", false)) << events.back().dump();
 }
 
 TEST_F(GaiacppSidecar, FollowupAcceptedDuringSingleStepAnswerAndInjectedOnNextStep) {

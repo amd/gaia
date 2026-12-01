@@ -931,6 +931,16 @@
         ],
         "title": "Folder Refusal"
       },
+      "folder_refusal_detail": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/FolderRefusal"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "parent_path": {
         "anyOf": [
           {
@@ -2305,6 +2315,42 @@
       "file"
     ],
     "title": "FolderFailure",
+    "type": "object"
+  },
+  "FolderRefusal": {
+    "description": "Structured reason a chat cannot be given a browsed folder.",
+    "properties": {
+      "code": {
+        "enum": [
+          "filesystem_root",
+          "home_directory",
+          "contains_protected",
+          "inside_protected"
+        ],
+        "title": "Code",
+        "type": "string"
+      },
+      "protected_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Protected Path"
+      },
+      "target": {
+        "title": "Target",
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "target"
+    ],
+    "title": "FolderRefusal",
     "type": "object"
   },
   "FolderRequest": {

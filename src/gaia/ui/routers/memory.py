@@ -285,7 +285,7 @@ def close_store() -> None:
 # ---------------------------------------------------------------------------
 #
 # Both agents keep one memory (memory.db), so the page always reads it here.
-# Only goals stay with the Python agent, which runs them.
+# Goals run with either agent: gaiacpp through its set_loop_state tool.
 
 _GAIACPP = "gaiacpp"
 _GAIAPY = "gaiapy"
@@ -302,12 +302,11 @@ def _memory_agent() -> str:
 
 @router.get("/api/memory/store")
 def memory_store_info() -> Dict:
-    """The selected agent, and whether it runs goals.
+    """The selected agent, and whether it runs goals (both do).
 
     Reads the saved choice only; it never starts or asks an agent.
     """
-    agent = _memory_agent()
-    return {"agent": agent, "supports": {"goals": agent == _GAIAPY}}
+    return {"agent": _memory_agent(), "supports": {"goals": True}}
 
 
 # ---------------------------------------------------------------------------
