@@ -35,6 +35,7 @@
 #include <unistd.h>
 #endif
 
+#include "../agents/gaiacpp/cli_setup.h"
 #include "gaia/types.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
@@ -2479,6 +2480,32 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillRefusesAPathOutsideAndNamesFullAccess
     EXPECT_NE(answer.find("--full-access"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("gaia config set"), std::string::npos) << "the flag works here now: " << answer;
     EXPECT_EQ(t.raw().find("outside secret 4471"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, AnInstallNobodyCanApproveNamesTheCommandNotAFlag) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string command = gaia::cliInstallCommand("gh", gaia::realCliSetupHost().platform);
+    const std::vector<std::pair<std::string, json>> runs = {
+        {"run-install-skip", {{"surface", "cli"}, {"skip_permissions", true}}},
+        {"run-install-full", {{"surface", "cli"}, {"full_access", true}}},
+        {"run-install-bg", {{"surface", "agent_ui"}}},
+    };
+    for (const auto& [id, extra] : runs) {
+        // No answer is queued after it: the refusal ends the turn before the model is asked again.
+        mock().pushResponse(toolReply("install_cli", {{"binary", "gh"}, {"command", command}}));
+        Turn t(port_, queryBody(id, "install gh", extra));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+        const auto final = t.waitType("final");
+        ASSERT_TRUE(final) << t.describe();
+        EXPECT_EQ((*final)["failed"], true) << id;
+        EXPECT_EQ(t.raw().find("needs_confirmation"), std::string::npos) << id;
+        const std::string answer = (*final)["answer"].get<std::string>();
+        // No flag can allow an install, so none is offered as the way out.
+        EXPECT_EQ(answer.find("--dangerously-skip-permissions"), std::string::npos) << id << ": " << answer;
+        EXPECT_EQ(answer.find("--full-access"), std::string::npos) << id << ": " << answer;
+        EXPECT_NE(answer.find("installing software needs a person's approval"), std::string::npos) << answer;
+        if (!command.empty()) EXPECT_NE(answer.find(command), std::string::npos) << answer;
+    }
 }
 
 TEST_F(GaiacppSidecar, FullAccessWritesOutsideTheFoldersWithoutAsking) {

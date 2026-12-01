@@ -225,6 +225,8 @@ _NARRATION_OVERRIDES = {
     "take_screenshot": "Taking a screenshot",
     "text_to_speech": "Reading aloud",
     "unload_skill": "Putting away skill",
+    "check_cli_setup": "Checking tool setup",
+    "install_cli": "Installing tool",
     "search_tools": "Looking up tools",
     "wait_for_condition": "Waiting for condition",
 }

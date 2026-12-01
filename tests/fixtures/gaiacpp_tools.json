@@ -3,6 +3,7 @@
   "tools": [
     "analyze_image",
     "bash_execute",
+    "check_cli_setup",
     "create_automation",
     "delegate_task",
     "edit_automation",
@@ -21,6 +22,7 @@
     "git_status",
     "index_codebase",
     "index_document",
+    "install_cli",
     "list_automations",
     "list_indexed_documents",
     "list_mcp_prompts",
@@ -53,6 +55,7 @@
     "file_write",
     "forget",
     "generate_image",
+    "install_cli",
     "pause_automation",
     "remove_automation",
     "resume_automation",
