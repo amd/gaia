@@ -2484,3 +2484,28 @@ TEST(AgentReasoningBudget, AStoppedReplysTokensCountTowardUsage) {
     json r = agent.processQuery("go");
     EXPECT_GE(r["usage"].value("completion_tokens", 0), 1000) << r.dump();
 }
+
+
+// From a stress run: a full context shortens long replies, the handed-on note among them; the
+// note must still be retired when the next stop replaces it, or two pile up.
+TEST(AgentReasoningBudget, ANoteShortenedByAFullContextIsStillRetired) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(thinkWithDraftAt(14000, "FIRST_DRAFT\n", 60 * 1024));
+    mock.pushSseError(R"({"error":{"message":"request exceeds the available context size"}})", 400);
+    mock.pushSseStream(thinkWithDraftAt(14000, "SECOND_DRAFT\n", 60 * 1024));
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.reasoningBudget = 4096;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[2].find("middle of this reply removed"), std::string::npos) << "the note was shortened";
+    const auto notes = handedOnNotes(bodies[3]);
+    ASSERT_EQ(notes.size(), 1u) << "the shortened note is retired, not left beside the new one";
+    EXPECT_NE(notes[0].find("SECOND_DRAFT"), std::string::npos);
+}

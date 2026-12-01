@@ -2489,15 +2489,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int cutOffsInARow = 0;  // replies that thought to a limit with no answer, since the last tool that worked
     // A stopped think handed on to the next ask (unattended only): where it sits and what it says.
     // Once acted on, replaced by a stopped think after it, or the turn closes, it is retired to a
-    // line, so its 2-16 KB don't ride along with every later step. Found by index and exact text,
-    // never by position or prefix, so nothing else is ever touched.
+    // line, so its 2-16 KB don't ride along with every later step. Found by its index, which nothing
+    // in a turn moves, and its opening line: a full context may have shortened the rest of it.
     static const std::string kNoteHead = "[My reasoning so far, stopped at the budget; its last part]\n";
     static const std::string kNoteRetired = "[My reasoning here was stopped at the budget; it is no longer needed.]";
     size_t noteAt = std::string::npos;
     std::string noteText;
     auto retireNote = [&] {
         if (noteAt < messages.size() && messages[noteAt].role == MessageRole::ASSISTANT &&
-            messages[noteAt].content == noteText) {
+            messages[noteAt].toolCalls.empty() && messages[noteAt].content.rfind(kNoteHead, 0) == 0) {
             messages[noteAt].content = kNoteRetired;
         }
         noteAt = std::string::npos;
