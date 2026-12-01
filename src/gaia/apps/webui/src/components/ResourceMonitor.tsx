@@ -8,6 +8,7 @@ import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { useT, type Translate } from '../i18n/useT';
 import { displayModelName } from '../stores/modelStore';
+import { liveRate, useLiveSpeedStore } from '../stores/liveSpeedStore';
 import {
     HARDWARE_KINDS,
     tileVisible,
@@ -146,6 +147,8 @@ export interface Tile {
     slots?: number;
     /** Drawn in the warning colour: the PC is slowing down to cool off. */
     warn?: boolean;
+    /** Measured right now, while the answer is written, rather than at its end. */
+    live?: boolean;
 }
 
 const KIND_LABELS = {
@@ -440,12 +443,17 @@ function seconds(n: number): string {
     return n < 10 ? n.toFixed(1) : Math.round(n).toString();
 }
 
-/** The model's tiles: speed, first word, reading (local), cost (cloud). */
-export function buildModelTiles(t: Translate, stats: ModelStats | null): Tile[] {
-    if (!stats) return [];
+/**
+ * The model's tiles: speed, first word, reading (local), cost (cloud).
+ * *live* is the speed of the answer being written, in tokens per second, where one is measured.
+ */
+export function buildModelTiles(t: Translate, stats: ModelStats | null, live: number | null = null): Tile[] {
+    const tiles: Tile[] = [];
+    // Only a model on this PC reports a live speed.
+    if (live != null) tiles.push(liveSpeedTile(t, stats, live));
+    if (!stats) return tiles;
     const tone: Tone = stats.local ? 'local' : 'cloud';
     const model = stats.model ? displayModelName(stats.model) : t('resources.theModel');
-    const tiles: Tile[] = [];
     const updated = t('resources.tip.updated');
     if (stats.chatUsd != null && !stats.local) {
         tiles.push({
@@ -460,7 +468,7 @@ export function buildModelTiles(t: Translate, stats: ModelStats | null): Tile[] 
             slots: ANSWER_SLOTS,
         });
     }
-    if (stats.speed != null) {
+    if (stats.speed != null && live == null) {
         const split = stats.split;
         // The whole wait, so time spent loading the model or starting up is never hidden.
         const where = split && split.model_seconds != null
@@ -517,6 +525,25 @@ export function buildModelTiles(t: Translate, stats: ModelStats | null): Tile[] 
     return tiles;
 }
 
+/** The Speed tile while an answer is written: its live rate, drawn after the chat's last answers. */
+function liveSpeedTile(t: Translate, stats: ModelStats | null, live: number): Tile {
+    // The graph is this PC's answers; a cloud chat's last ones are another model's.
+    const earlier = stats?.local ? stats.history.speed : [];
+    const history = [...earlier, live].slice(-ANSWER_SLOTS);
+    return {
+        key: 'speed',
+        kind: 'speed',
+        tone: 'local',
+        label: t('resources.speed'),
+        value: `${live.toFixed(1)} tok/s`,
+        tip: [t('resources.tip.speedLive')],
+        history,
+        max: Math.max(...history, 1) * 1.15,
+        slots: ANSWER_SLOTS,
+        live: true,
+    };
+}
+
 /** Hardware with sustained activity: busy for the last two samples, or slowing to cool. */
 export function activeHardware(usage: ResourceUsage): TileKind[] {
     const busy = (history: number[], over: number) => history.length >= 2 && history.slice(-2).every((v) => v >= over);
@@ -563,8 +590,14 @@ export function ResourceMonitor({ onClose, sessionId, busy = false }: ResourceMo
 
     const turns = useChatTurns(sessionId, busy);
     const stats = useMemo(() => modelStats(turns), [turns]);
+    const reading = useLiveSpeedStore((s) => s.reading);
+    // When this answer started, so the last one's reading never shows as live, not even for a frame.
+    const [turn, setTurn] = useState(() => ({ busy, since: busy ? Date.now() : 0 }));
+    if (turn.busy !== busy) setTurn({ busy, since: busy ? Date.now() : turn.since });
+    // Re-read on every render: the strip's own sampling re-renders it, so a stale reading lapses.
+    const live = liveRate(reading, sessionId, busy, turn.since);
     const hardware = usage?.ready ? buildTiles(t, usage, prefs.unit) : [];
-    const model = buildModelTiles(t, stats);
+    const model = buildModelTiles(t, stats, live);
 
     // Stats appear the first time they have activity, then stay.
     const { reveal, clearFresh } = prefs;
@@ -576,6 +609,10 @@ export function ResourceMonitor({ onClose, sessionId, busy = false }: ResourceMo
         // Only a new answer can add stats; its id is the change to watch.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [stats?.lastId, reveal]);
+    const writing = live != null;
+    useEffect(() => {
+        if (writing) reveal(['speed']);
+    }, [writing, reveal]);
     useEffect(() => {
         if (prefs.fresh.length === 0) return undefined;
         const timer = window.setTimeout(clearFresh, FRESH_MS);
@@ -596,6 +633,7 @@ export function ResourceMonitor({ onClose, sessionId, busy = false }: ResourceMo
             isModel && i === 0 && hw.length > 0 ? 'is-first-model' : '',
             prefs.fresh.includes(tile.kind) ? 'is-new' : '',
             tile.warn ? 'is-warn' : '',
+            tile.live ? 'is-live' : '',
             // Tips on the row's far half open toward its start, so they stay on screen.
             i >= row.length / 2 && row.length > 1 ? 'tip-end' : '',
         ].filter(Boolean).join(' ');

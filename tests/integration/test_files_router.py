@@ -29,6 +29,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from gaia.ui import session_environment
 from gaia.ui.server import create_app
 from gaia.ui.utils import uploads_dir
 from tests.fixtures.legacy_text import LEGACY_SAMPLES, UNDECODABLE
@@ -1236,6 +1237,94 @@ class TestFileOpen:
         )
         assert resp.status_code == 404
         assert "not found" in resp.json()["detail"].lower()
+
+    @patch("subprocess.Popen")
+    def test_open_in_granted_folder_outside_home(
+        self, mock_popen, client, tmp_path_factory
+    ):
+        """A file in a folder the chat was granted opens, even outside home."""
+        mock_popen.return_value = MagicMock()
+        granted = tmp_path_factory.mktemp("granted")
+        other = tmp_path_factory.mktemp("not_granted")
+        (granted / "groceries.md").write_text("milk", encoding="utf-8")
+        (other / "secret.md").write_text("no", encoding="utf-8")
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        session_environment.grant_folder(client.app.state.db, sid, str(granted))
+
+        ok = client.post(
+            "/api/files/open",
+            json={"path": str(granted / "groceries.md"), "session_id": sid},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["path"] == str((granted / "groceries.md").resolve())
+
+        # Without the chat, or for a folder it was never given, nothing changes.
+        for body in (
+            {"path": str(granted / "groceries.md")},
+            {"path": str(other / "secret.md"), "session_id": sid},
+            {"path": str(granted / "groceries.md"), "session_id": "no-such-chat"},
+        ):
+            denied = client.post("/api/files/open", json=body)
+            assert denied.status_code == 403
+            assert "home directory" in denied.json()["detail"].lower()
+
+    @patch("subprocess.Popen")
+    @patch("os.startfile", create=True)
+    def test_launch_opens_a_document_in_a_granted_folder_outside_home(
+        self, mock_startfile, mock_popen, client, tmp_path_factory
+    ):
+        """Opening in the default app reaches granted folders, with the same file types."""
+        granted = tmp_path_factory.mktemp("granted")
+        (granted / "notes.pdf").write_bytes(b"%PDF-1.4")
+        (granted / "build.py").write_text("x", encoding="utf-8")
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        session_environment.grant_folder(client.app.state.db, sid, str(granted))
+
+        script = client.post(
+            "/api/files/open",
+            json={"path": str(granted / "build.py"), "session_id": sid, "launch": True},
+        )
+        assert script.status_code == 400
+        mock_startfile.assert_not_called()
+        mock_popen.assert_not_called()
+
+        ok = client.post(
+            "/api/files/open",
+            json={
+                "path": str(granted / "notes.pdf"),
+                "session_id": sid,
+                "launch": True,
+            },
+        )
+        assert ok.status_code == 200
+        target = str((granted / "notes.pdf").resolve())
+        if platform.system() == "Windows":
+            mock_startfile.assert_called_once_with(target)
+        else:
+            assert mock_popen.call_args[0][0][-1] == target
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows", reason="symlinks need privileges on Windows"
+    )
+    @patch("subprocess.Popen")
+    def test_symlink_out_of_granted_folder_is_refused(
+        self, mock_popen, client, tmp_path_factory
+    ):
+        """A link inside a granted folder can't reach a file outside it."""
+        granted = tmp_path_factory.mktemp("granted")
+        outside = tmp_path_factory.mktemp("outside")
+        (outside / "secret.md").write_text("no", encoding="utf-8")
+        (granted / "link.md").symlink_to(outside / "secret.md")
+        (granted / "linkdir").symlink_to(outside, target_is_directory=True)
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        session_environment.grant_folder(client.app.state.db, sid, str(granted))
+
+        for link in (granted / "link.md", granted / "linkdir" / "secret.md"):
+            resp = client.post(
+                "/api/files/open", json={"path": str(link), "session_id": sid}
+            )
+            assert resp.status_code == 403
+        mock_popen.assert_not_called()
 
     def test_open_outside_home(self, client):
         """Opening a path outside home directory should return 403."""

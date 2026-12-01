@@ -1298,6 +1298,7 @@ export interface OpenFileRequest {
   launch?: boolean;
   path: string;
   reveal?: boolean;
+  session_id?: string | null;
 }
 /**
  * Request to parse a natural language schedule description.

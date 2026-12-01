@@ -265,6 +265,7 @@ def _translated_events():
             "text": "# Notes",
             "target": "notes.md",
         },
+        {"type": "speed", "tokens": 120, "ms": 3000},
     ]
     events = []
     for event in source:
