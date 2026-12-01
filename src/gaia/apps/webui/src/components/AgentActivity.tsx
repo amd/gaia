@@ -225,6 +225,9 @@ export function toolActionLabel(
 /** Steps GAIA takes itself, not the model: their own label is in the UI's language, unlike a narration. */
 const GAIA_WRITTEN_TOOLS = new Set(['index_documents']);
 
+/** Tools that run a command or script; their rows read "Running command: <it>", then "Ran command: <it>". */
+const COMMAND_TOOLS = new Set(['run_shell_command', 'run_python', 'execute_python_file', 'wait_for_condition']);
+
 /** The fallback line for a tool row that arrived without a narration (older saved turns). */
 function toolFallbackLabel(step: AgentStep, t: Translate): string {
     const meta = getToolMeta(step.tool, step);
@@ -266,9 +269,14 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if ((step.declined || step.timedOut || step.refused || step.autoDeclined) && !step.active) return toolFallbackLabel(step, t);
     // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
     const bare = step.tool?.slice(step.tool.lastIndexOf('/') + 1);
-    if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)
-        && step.narration === tEn(`tool.${bare}.active` as MessageKey)) {
-        return toolFallbackLabel(step, t);
+    if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
+        const present = tEn(`tool.${bare}.active` as MessageKey);
+        if (step.narration === present) return toolFallbackLabel(step, t);
+        // A command row names what it ran, and says "Ran" once it has.
+        if (COMMAND_TOOLS.has(bare) && step.narration?.startsWith(`${present}: `)) {
+            const detail = markStrayDirection(step.narration.slice(present.length + 2));
+            return t.bare('live.toolAction', { action: toolFallbackLabel(step, t), detail: compactDetail(detail) });
+        }
     }
     return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
 }

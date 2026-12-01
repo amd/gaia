@@ -27,6 +27,7 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "delegation.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 
@@ -428,9 +429,9 @@ void GaiaAgent::registerLoopControlTools() {
     ToolInfo info;
     info.name = "set_loop_state";
     info.description =
-        "Signal the autonomous background goal loop what to do next. Call this when you have finished "
-        "working on a goal, need to check back later, or need to pause. Only effective inside the "
-        "background goal loop (safe no-op in interactive chat).";
+        "Report to GAIA's background goal loop on the goal it is running now: finished, check back later, "
+        "or pause. Use it only in a background goal run. It does not create, save or schedule a goal, and "
+        "in a chat it is refused; the user adds goals in the Agent UI under Memory > Goals.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"state",
@@ -454,7 +455,16 @@ void GaiaAgent::registerLoopControlTools() {
          "or \"\" if unfinished.",
          json{{"type", "string"}, {"enum", json::array({"", "done", "failed"})}}},
     };
-    info.callback = [](const json& args) -> json {
+    info.callback = [this](const json& args) -> json {
+        if (!goalRunCheck_ || !goalRunCheck_()) {
+            return json{{"status", "error"},
+                        {"error", "No background goal is running, so nothing was set or marked. set_loop_state "
+                                  "only reports on a goal GAIA's background loop is already running; it does not "
+                                  "create one."},
+                        {"executed", false},
+                        {"hint", "Do not say a goal was set, scheduled or completed. The user adds goals in "
+                                 "the Agent UI under Memory > Goals; if you did the work now, say that instead."}};
+        }
         const std::string state = args.value("state", "");
         if (state != "idle" && state != "scheduled" && state != "paused") {
             return json{{"status", "error"},
@@ -542,8 +552,33 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
     }
 }
 
+std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl) {
+    if (!isHostedModel(modelId, baseUrl)) {
+        // GAIA's own routing only: Lemonade could still send a plainly named model upstream.
+        return "Chat inference runs through Lemonade on this machine, model `" + modelId +
+               "`. GAIA is not sending this conversation to any cloud provider.";
+    }
+    std::string provider = "Fireworks AI";
+    if (modelId.rfind("amd.", 0) == 0) provider = "the AMD LLM Gateway";
+    const bool viaLemonade = modelId.rfind("fireworks.", 0) == 0 || modelId.rfind("amd.", 0) == 0;
+    return "Chat inference runs on " + provider + (viaLemonade ? " via Lemonade" : "") +
+           " — a cloud provider — using model `" + modelId +
+           "`. Everything in this conversation is sent there to be answered, including whatever you read out "
+           "of files, documents or memory. Those are stored and searched on this machine.";
+}
+
 std::string GaiaAgent::getSystemPrompt() const {
-    return R"(You are GAIA, an AI agent running locally on the user's PC. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
+    const AgentConfig cfg = config();
+    const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl);
+    return std::string("You are GAIA, an AI agent ") +
+           (hosted ? "on the user's PC, thinking on a cloud model this session"
+                   : "running locally on the user's PC") +
+           R"(. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
+
+## Where this session is processed
+)" + inferenceLocation(cfg.modelId, cfg.baseUrl) +
+           R"( Your tools (files, shell, documents) run on this machine either way.
+Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 
 ## How to work
 1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.
@@ -562,6 +597,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 - Do not destroy work: no deleting, overwriting or resetting files, uncommitted changes or git history unless the user asked for exactly that. Change a copy when the user asks you to keep the original.
 - A file guarded by a lock or a notice (a `.lock` beside it, a header saying another program owns it or that edits are discarded): do not edit around it, even when the lock looks stale. Tell the user what holds it, quote its documented release step, and ask before editing.
 - Remove personal data completely when asked to redact; check the result.
+- Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. set_loop_state creates nothing; the user adds goals in the Agent UI under Memory > Goals.
 
 ## Final answer
 Lead with the result. Name the files you created or changed. Cite where facts came from (file and page, sheet or line) when the user asked about documents. State plainly anything you could not do or verify. Keep it concise. A summary the user calls brief or short is two to four sentences on what was decided and what happens next, never a list that walks through each section.)" +

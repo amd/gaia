@@ -202,10 +202,12 @@ switch to °F where you choose stats.
 |---|---|---|---|
 | **Power** | The processor's own meter (chip power, below power at the wall) | The AMD graphics driver's sensor, or a laptop's battery draw while unplugged | A MacBook's whole-system power; none on a desktop Mac |
 | **Temp** | The system's thermal zone, a board sensor that reads below the processor's core temperature | The processor's own sensor | A heat level (Normal, Fair, Serious, Critical) rather than degrees |
-| **GPU** | Any GPU | AMD GPUs | Apple GPUs |
+| **GPU** | Any GPU | AMD GPUs, and NVIDIA GPUs running NVIDIA's own driver | Apple GPUs |
 
 None of these need admin rights. A tile GAIA can't read without them doesn't
-appear.
+appear: on Linux that includes Intel GPUs, whose load only programs with admin
+rights can read, and NVIDIA GPUs on the open-source nouveau driver. A GPU that
+has gone to sleep to save power shows as idle and isn't woken to be read.
 
 ### When the strip appears
 

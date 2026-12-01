@@ -902,6 +902,15 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: (page) => expect(page.locator('.setup-failure')).toBeVisible(),
     },
     {
+        // Choose another model leads to Your setup, where the cloud model is offered beside the local one.
+        name: 'test-failed-choose-another',
+        answers: { status: failedTests('stuck', 'The model did not answer in time.') },
+        reach: async (page) => {
+            await page.getByRole('button', { name: /Choose another model|اختيار نموذج آخر/ }).click();
+            await expect(page.locator('.setup-where-card')).toHaveCount(2);
+        },
+    },
+    {
         name: 'test-failed-broken',
         answers: { status: failedTests('broken', 'The model file looks damaged.') },
         // A damaged file: Download it again is the bar's main action.
