@@ -150,14 +150,14 @@ describe("which shell starts", () => {
   test("Windows gets PowerShell with the prompt hook, and PowerShell 7 when installed", () => {
     const env = { SystemRoot: "C:\\Windows", PATH: "C:\\ps7" };
     const builtin = resolveShell({ platform: "win32", env, hookDir: "/h", exists: () => false });
-    expect(builtin.file).toBe(path.join("C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"));
+    expect(builtin.file).toBe(path.win32.join("C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"));
     expect(builtin.args.slice(0, 3)).toEqual(["-NoLogo", "-NoExit", "-EncodedCommand"]);
     const hook = Buffer.from(builtin.args[3], "base64").toString("utf16le");
     expect(hook).toContain("]133;D;$exit");
     expect(builtin).toMatchObject({ shellName: "PowerShell", integrated: true });
 
-    const seven = resolveShell({ platform: "win32", env, hookDir: "/h", exists: exists(path.join("C:\\ps7", "pwsh.exe")) });
-    expect(seven.file).toBe(path.join("C:\\ps7", "pwsh.exe"));
+    const seven = resolveShell({ platform: "win32", env, hookDir: "/h", exists: exists(path.win32.join("C:\\ps7", "pwsh.exe")) });
+    expect(seven.file).toBe(path.win32.join("C:\\ps7", "pwsh.exe"));
   });
 
   test("bash and zsh start with GAIA's hook in front of the user's own startup files", () => {
@@ -681,15 +681,15 @@ describe("GAIA's own commands", () => {
     ]);
   });
 
-  test("a command whose agent never comes back is stopped after its time limit and a grace", async () => {
+  test("a command handed back keeps its time limit, and says it timed out", async () => {
     const ctx = agentSetup();
     await ctx.enable();
     const { runId } = ctx.agent.run("chat-1", spec({ timeoutSeconds: 10 }));
     await ctx.advance(10_000);
     expect(ctx.pty.procs[0].killed).toBe(false);
-    await ctx.advance(LIMITS.ABANDON_GRACE_MS);
+    await ctx.advance(LIMITS.LIMIT_GRACE_MS);
     expect(ctx.pty.procs[0].killed).toBe(true);
-    expect(await ctx.agent.read("chat-1", runId, 0)).toMatchObject({ stopped: true });
+    expect(await ctx.agent.read("chat-1", runId, 0)).toMatchObject({ stopped: true, timedOut: true });
   });
 
   test("quitting stops GAIA's commands and counts them as work in progress", async () => {

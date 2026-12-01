@@ -457,6 +457,8 @@ export interface TerminalAnswer {
   running: boolean;
   stopped: boolean;
   lastLine: string;
+  /** Set when its time limit ran out and the desktop app stopped it. */
+  timedOut?: boolean;
 }
 
 export type BridgeOp = keyof BridgeOps;

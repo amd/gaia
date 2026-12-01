@@ -162,7 +162,7 @@ the prompt. No copy, no paste, no Send.
 | Scenario | What happens |
 |---|---|
 | A long install | GAIA starts it and gets "still running" with the output so far after 30 seconds, then reads more, answers or stops it. |
-| A yes/no question | GAIA types the answer (Ask mode asks first, showing the text). |
+| A yes/no question | The command is handed back to GAIA as soon as it goes quiet on the question (about 2 seconds), not after the 30-second wait, and GAIA types the answer (Ask mode asks first, showing the text). |
 | A password, code or key | GAIA never types it. The panel opens on that line, says the command is waiting for the user, and GAIA tells them. This also holds when the password prompt comes after a question GAIA answered. |
 | A shell, interpreter, pager or remote session (`python`, `bash`, `less`, `ssh`, `psql`, also behind `uv run` or `npx`) | Outside Full access GAIA types only answers there (`y`, `n`, `yes`, `no`, a number, or Enter), since any other line would be a command no rule can check. Pagers are turned off for GAIA's commands. |
 | A command that ends while GAIA is busy elsewhere | Its exit code and last output wait for GAIA's next read, and the chat's next command waits until GAIA has read them. |
@@ -203,7 +203,7 @@ Off by default and not in Settings. In the desktop app's developer console:
 
 ### How it was tested
 
-**Unit tests** cover the agent side (65 tests), the desktop app's terminal service (57)
+**Unit tests** cover the agent side (69 tests), the desktop app's terminal service (57)
 and the bridge's checks, including requests from outside the app and relative program
 paths on each platform.
 
@@ -229,11 +229,19 @@ and two chats at once.
 
 **GAIA's own agent loop, live**, with DeepSeek (`deepseek-v4p1-flash` on Fireworks)
 choosing the tools: run and read a long command, answer a question, stop a command, and
-a script that asks a question and then a password. The model answered the question,
-never typed the password, and told the user it was their turn. The live runs found three
-defects that scripted tests had not, all fixed: a line half printed at a read came back
-twice; GAIA's own Stop was reported as a failure; and a password prompt that followed
-GAIA's answer was not handed to the user.
+a script that asks a question and then a password, each in its own chat with that chat
+on screen. On the final code the model answered the question in the terminal in about
+11 seconds, and never typed a password: it answered the first question, stopped at
+`Password:` and told the user it was their turn. The live runs found four defects that
+scripted tests had not, all fixed: a line half printed at a read came back twice; GAIA's
+own Stop was reported as a failure; a password prompt that followed GAIA's answer was not
+handed to the user; and a command waiting at a question sat for the full 30-second wait
+(or was killed by a shorter time limit) before GAIA saw it.
+
+One thing the model does on its own: asked to watch a command and stop it, it sometimes
+starts it in the background with `run_python` and a log file rather than letting
+`run_shell_command` hand it back. It gets the right answer that way; teaching it the
+terminal route is a tool-description change, which needs the agent evals.
 
 **Two independent code reviews** found the rest, all fixed with a test that fails without
 the fix: a result lost when a command ended between reads or was overwritten by the next
@@ -246,14 +254,20 @@ reported as "not run"; and the agent marker missing from a sidecar's commands.
 inside it, node-pty's native module is unpacked beside it, and the packaged Electron
 starts a real command through it.
 
+**Linux**, in a Debian container: the whole Electron suite (2,202 tests pass; the one
+failure, a dev-server log test, fails the same way on `main`) and the agent-side terminal
+tests (69 pass, with and without `git` installed). It found one more bug, fixed: the
+Windows shell lookup used the host's path rules, so it failed on the Linux CI runner.
+
 What this does not show:
 
 - Each command in the terminal takes about 1.5 seconds longer than hidden: node-pty
   waits a second for the last output after a process exits on Windows.
 - One model. The local models GAIA ships with and the agent evals are untested.
-- Windows only. macOS and Linux are untested, and so is an installer built by the
-  release workflow, which recompiles node-pty (this PC has no compiler, so the build
-  above used node-pty's own prebuilt module).
+- A real terminal on Linux or macOS. The Linux run covers the code with node-pty
+  scripted; macOS is untested. So is an installer built by the release workflow, which
+  recompiles node-pty (this PC has no compiler, so the build above used node-pty's own
+  prebuilt module).
 
 ### Proving it
 

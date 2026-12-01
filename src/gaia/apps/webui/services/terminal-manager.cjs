@@ -62,8 +62,8 @@ const MAX_OUTPUT_LINES = 2000;
 const MAX_READ_WAIT_MS = 5000;
 /** ConPTY can report an exit before the last output arrives. */
 const EXIT_SETTLE_MS = 150;
-/** If the agent that started a command never stops it, this long past its time limit it is stopped here. */
-const ABANDON_GRACE_MS = 60_000;
+/** A command handed back to the agent is stopped here this long past its time limit; the agent's own check comes first. */
+const LIMIT_GRACE_MS = 2000;
 const MAX_INPUT_CHARS = 2000;
 const COMMAND_DONE = /\x1b\]133;D;-?\d+\x07/;
 
@@ -220,10 +220,10 @@ const ZSH_FILES = {
   ),
 };
 
-function findOnPath(name, pathValue, exists) {
-  for (const dir of pathValue.split(path.delimiter)) {
+function findOnPath(name, pathValue, exists, paths = path) {
+  for (const dir of pathValue.split(paths.delimiter)) {
     if (!dir) continue;
-    const candidate = path.join(dir, name);
+    const candidate = paths.join(dir, name);
     if (exists(candidate)) return candidate;
   }
   return null;
@@ -236,10 +236,11 @@ function findOnPath(name, pathValue, exists) {
  */
 function resolveShell({ platform, env, hookDir, exists = fs.existsSync, userShell = () => os.userInfo().shell }) {
   if (platform === "win32") {
-    const pwsh = findOnPath("pwsh.exe", env.PATH || env.Path || "", exists);
+    // Windows' own path rules, whichever system runs this (tests run it on Linux).
+    const pwsh = findOnPath("pwsh.exe", env.PATH || env.Path || "", exists, path.win32);
     const file =
       pwsh ||
-      path.join(env.SystemRoot || env.SYSTEMROOT || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      path.win32.join(env.SystemRoot || env.SYSTEMROOT || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const encoded = Buffer.from(POWERSHELL_HOOK, "utf16le").toString("base64");
     return { file, args: ["-NoLogo", "-NoExit", "-EncodedCommand", encoded], env: {}, shellName: "PowerShell", integrated: true };
   }
@@ -578,6 +579,7 @@ function createTerminalManager({
       running: !run.ended,
       stopped: run.ended ? run.stopped : false,
       lastLine: run.ended ? "" : lastLine(run),
+      ...(run.timedOut ? { timedOut: true } : {}),
     };
     // Its end has been reported; the next command may start.
     if (run.ended && agentRuns.get(run.sessionId) === run) agentRuns.delete(run.sessionId);
@@ -723,8 +725,11 @@ function createTerminalManager({
       env: commandEnv,
     });
     run.id = track(proc, run.sender, { integrated: false, running: true, agent: run });
-    // An agent that dies mid-command never stops it; its time limit still holds.
-    run.abandon = setTimer(() => kill(run.id), spec.timeoutSeconds * 1000 + ABANDON_GRACE_MS);
+    // Its time limit holds after it is handed back, and if the agent never comes back.
+    run.abandon = setTimer(() => {
+      run.timedOut = true;
+      kill(run.id);
+    }, spec.timeoutSeconds * 1000 + LIMIT_GRACE_MS);
     agentRuns.set(sessionId, run);
     send(run.sender, AGENT, { kind: "start", id: run.id, sessionId, display: spec.display });
     return { runId: run.id };
@@ -835,7 +840,7 @@ function createTerminalManager({
 
 module.exports = {
   CHANNELS: { OPEN, WRITE, RESIZE, CLOSE, AGENT_RUNS, DATA, EXIT, AGENT },
-  LIMITS: { MAX_READ_WAIT_MS, MAX_OUTPUT_LINES, MAX_INPUT_CHARS, ABANDON_GRACE_MS, KILL_GRACE_MS },
+  LIMITS: { MAX_READ_WAIT_MS, MAX_OUTPUT_LINES, MAX_INPUT_CHARS, LIMIT_GRACE_MS, KILL_GRACE_MS },
   MAX_TERMINALS,
   SECRET_PROMPT,
   TerminalError,

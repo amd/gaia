@@ -10,6 +10,7 @@ client that reaches the terminal over GAIA desktop's bridge
 import os
 import subprocess
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -95,8 +96,15 @@ class _Host(ShellToolsMixin):
 
 
 @pytest.fixture
-def terminal(monkeypatch):
+def terminal(monkeypatch, tmp_path_factory):
     """The terminal ``DesktopTerminal.find`` returns, and the chats it was asked about."""
+    if os.name != "nt":
+        # A program goes to the terminal as an absolute path, so it must exist: these
+        # tests run `git` whether or not this machine has it.
+        stubs = tmp_path_factory.mktemp("bin")
+        (stubs / "git").write_text("#!/bin/sh\n")
+        (stubs / "git").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}")
     term = _Terminal()
     asked = []
 
@@ -426,6 +434,16 @@ class TestTheToolsForARunningCommand:
             args = ("y",) if name == "send_terminal_input" else ()
             unknown = _tool(name)(*args)
             assert "state of any command running in it is unknown" in unknown["error"]
+
+    def test_a_command_past_its_time_limit_is_reported_as_timed_out(self, terminal):
+        terminal.live = LiveRun("t1", "npm test", 3.0)
+        terminal.read_answers = [
+            TerminalOutcome("last lines\n", None, True, False, "", timed_out=True)
+        ]
+        result = _tool("read_terminal")()
+        assert result["status"] == "error" and result["timed_out"] is True
+        assert "time limit" in result["error"]
+        assert result["stdout"] == "last lines\n"
 
     def test_read_waits_and_reports_running_then_the_exit(self, terminal):
         terminal.live = LiveRun("t1", "npm install", 3.0)
@@ -861,6 +879,46 @@ class TestFindingTheTerminal:
 
 
 class TestTheClient:
+    def test_a_command_waiting_at_a_question_is_handed_back_at_once(
+        self, desktop, monkeypatch
+    ):
+        monkeypatch.setattr(desktop_terminal, "PROMPT_QUIET_SECONDS", 0.05)
+        term = _found(desktop)
+        asking = _Desktop._reply("", None, True, last="Proceed? [y/N]")
+        desktop.script = [asking] * 200
+        started = time.monotonic()
+        outcome = term.start(_spec(), 300, NEVER, background_after=30)
+        # Not the 30 s wait: GAIA gets the question to answer.
+        assert time.monotonic() - started < 5
+        assert outcome.running and outcome.last_line == "Proceed? [y/N]"
+
+    def test_steady_output_is_not_taken_for_a_question(self, desktop, monkeypatch):
+        monkeypatch.setattr(desktop_terminal, "PROMPT_QUIET_SECONDS", 0.05)
+        term = _found(desktop)
+        desktop.script = [
+            _Desktop._reply(f"tick {i}\n", None, True) for i in range(30)
+        ] + [_Desktop._reply("", 0, False)]
+        outcome = term.start(_spec(), 300, NEVER, background_after=30)
+        assert not outcome.running and outcome.output.count("tick") == 30
+
+    def test_a_read_ends_early_only_on_a_new_question(self, desktop, monkeypatch):
+        monkeypatch.setattr(desktop_terminal, "PROMPT_QUIET_SECONDS", 0.05)
+        term = _found(desktop)
+        term.live = LiveRun("t1", "x", 1.0)
+        # The user is typing a password: the same prompt, no output. The read waits it out.
+        desktop.script = [_Desktop._reply("", None, True, last="Password:")] * 40
+        started = time.monotonic()
+        term.read(0.3, NEVER)
+        assert time.monotonic() - started >= 0.25
+        # A new question appears mid-read: it comes back at once.
+        desktop.script = [
+            _Desktop._reply("ok\n", None, True, last="Continue? [y/N]")
+        ] + [_Desktop._reply("", None, True, last="Continue? [y/N]")] * 400
+        started = time.monotonic()
+        outcome = term.read(10, NEVER)
+        assert time.monotonic() - started < 5
+        assert outcome.last_line == "Continue? [y/N]"
+
     def test_a_failure_after_the_start_is_marked_started(self, desktop, monkeypatch):
         term = _found(desktop)
 

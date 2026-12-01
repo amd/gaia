@@ -39,6 +39,9 @@ CALL_TIMEOUT_SECONDS = 15.0
 #: Finding the terminal is two quick local calls; a desktop app this slow is not serving.
 FIND_TIMEOUT_SECONDS = 3.0
 
+#: A command quiet this long on an unfinished line is waiting for an answer: hand it back now.
+PROMPT_QUIET_SECONDS = 2.0
+
 # No proxy, whatever the environment says: the token must never leave this machine.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -86,6 +89,8 @@ class TerminalOutcome:
     running: bool = False
     #: The line the cursor is on, e.g. a question waiting for an answer.
     last_line: str = ""
+    #: Its time limit ran out after it was handed back, and GAIA desktop stopped it.
+    timed_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,6 +109,7 @@ def _outcome(reply: Dict[str, Any], before: str = "") -> TerminalOutcome:
         output=before + str(reply.get("output") or ""),
         exit_code=reply.get("exitCode"),
         stopped=bool(reply.get("stopped")),
+        timed_out=reply.get("timedOut") is True,
         running=reply.get("running") is True,
         last_line=str(reply.get("lastLine") or ""),
     )
@@ -233,6 +239,7 @@ class DesktopTerminal:
     ) -> TerminalOutcome:
         started = time.monotonic()
         output = ""
+        quiet_since, last_line = started, ""
         while True:
             elapsed = time.monotonic() - started
             if cancelled():
@@ -251,10 +258,17 @@ class DesktopTerminal:
             now = _outcome(reply, output)
             if not now.running:
                 return now
+            if now.output != output or now.last_line != last_line:
+                quiet_since, last_line = time.monotonic(), now.last_line
             output = now.output
+            if background_after is None:
+                continue
+            if time.monotonic() - started >= background_after:
+                return now
+            # Quiet on an unfinished line: it is asking something. Hand it back to answer.
             if (
-                background_after is not None
-                and time.monotonic() - started >= background_after
+                now.last_line.strip()
+                and time.monotonic() - quiet_since >= PROMPT_QUIET_SECONDS
             ):
                 return now
 
@@ -300,6 +314,9 @@ class DesktopTerminal:
     ) -> TerminalOutcome:
         started = time.monotonic()
         output = before
+        # Only a question that appears during this read ends it early: one the user is
+        # already answering (a password) stays quiet for as long as they type.
+        changed, quiet_since, last_line = False, started, None
         while True:
             if cancelled():
                 final = self._terminal("stop", runId=run_id)
@@ -312,7 +329,18 @@ class DesktopTerminal:
             )
             if not now.running or left <= self._read_slice:
                 return now
+            if now.output != output or (
+                last_line is not None and now.last_line != last_line
+            ):
+                changed, quiet_since = True, time.monotonic()
+            last_line = now.last_line
             output = now.output
+            if (
+                changed
+                and now.last_line.strip()
+                and time.monotonic() - quiet_since >= PROMPT_QUIET_SECONDS
+            ):
+                return now
 
     def _read(self, run_id: str, seconds: float) -> Dict[str, Any]:
         return self._terminal("read", runId=run_id, waitMs=int(seconds * 1000))

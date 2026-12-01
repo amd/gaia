@@ -6417,6 +6417,8 @@ def _run_step(
         )
         if outcome.running:
             raise _CommandStillRunning(outcome.output, outcome.last_line)
+        if outcome.timed_out:
+            raise subprocess.TimeoutExpired(step.text, timeout, output=outcome.output)
         if outcome.stopped:
             raise _CommandCancelled(outcome.output)
         return subprocess.CompletedProcess(
@@ -8216,6 +8218,14 @@ class ShellToolsMixin:
                 "Still running. read_terminal waits for more output, "
                 "send_terminal_input answers a prompt, stop_terminal_command "
                 "stops it."
+            )
+        elif outcome.timed_out:
+            report.update(
+                status="error",
+                has_errors=True,
+                timed_out=True,
+                error=f"The command ran out of its time limit and was stopped, so "
+                f"its work is incomplete: {command}",
             )
         elif outcome.stopped:
             report.update(
