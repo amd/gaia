@@ -82,6 +82,9 @@ public:
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
 
+    /// The approval line for an automation call, naming the automation an id points to; "" for any other tool.
+    std::string automationConfirmSummary(const std::string& tool, const json& args) const;
+
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
 
