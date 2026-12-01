@@ -2587,6 +2587,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     static const std::string kNoteHead = "[My reasoning so far, stopped at the budget; its last part]\n";
     static const std::string kNoteRetired = "[My reasoning here was stopped at the budget; it is no longer needed.]";
     size_t noteAt = std::string::npos;
+    constexpr int kAfterHandBackBudget = 8192;  // the reasoning budget while a stopped think is handed back
     std::string noteText;
     auto retireNote = [&] {
         if (noteAt < messages.size() && messages[noteAt].role == MessageRole::ASSISTANT &&
@@ -2858,6 +2859,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // never fire (the limit ends the reply first, and nothing is handed back): three quarters of it.
             if (stepCfg.reasoningBudget > 0 && stepCfg.reasoningBudget >= stepCfg.replyTokenLimit()) {
                 stepCfg.reasoningBudget = (std::max)(1024, stepCfg.replyTokenLimit() / 4 * 3);
+            }
+            // With a stopped think handed back, the plan is there to act on: a reply that acts does so
+            // at once, and one that doesn't won't with more. In 10 Terminal-Bench runs, 12 of 20 replies
+            // after a hand-back acted within 4K tokens; the other 8 ran the whole 32K budget and acted
+            // in none. So until a tool works again, 8192 at most.
+            if (cfg.headless && noteAt != std::string::npos && stepCfg.reasoningBudget > kAfterHandBackBudget) {
+                stepCfg.reasoningBudget = kAfterHandBackBudget;
             }
             lastBudget = stepCfg.reasoningBudget;
             lastLimit = stepCfg.replyTokenLimit();

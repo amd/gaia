@@ -2161,8 +2161,8 @@ TEST(AgentReasoningBudget, ElevenStopsInARowEndTheTurnNamingTheBudget) {
     EXPECT_EQ(mock.requestCount(), 11) << "asked again ten times, then stopped";
 }
 
-// The budget stays as set after stops: a derivation that needs 24K tokens can't finish in a
-// quarter of it (Terminal-Bench path-tracing-reverse), and the stopped reasoning is handed back.
+// A first think keeps the whole budget (a derivation that needs 24K tokens can't finish in less);
+// replies after it is handed back get 8192, and no less however many stops follow.
 TEST(AgentReasoningBudget, RepeatedStopsKeepTheBudget) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
@@ -2181,9 +2181,11 @@ TEST(AgentReasoningBudget, RepeatedStopsKeepTheBudget) {
     EXPECT_EQ(r["result"], "Acted.") << r.dump();
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 5u);
-    // Each nudge names the budget its stopped reply ran under: 40000 every time.
-    for (size_t i = 1; i < 5; ++i) {
-        EXPECT_NE(lastUserText(bodies[i]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[i]);
+    // Each nudge names the budget its stopped reply ran under: 40000 for the first think, then 8192
+    // while that stopped think is handed back (and never less: the budget doesn't keep shrinking).
+    EXPECT_NE(lastUserText(bodies[1]).find("ran past 40000 tokens"), std::string::npos) << lastUserText(bodies[1]);
+    for (size_t i = 2; i < 5; ++i) {
+        EXPECT_NE(lastUserText(bodies[i]).find("ran past 8192 tokens"), std::string::npos) << lastUserText(bodies[i]);
     }
     EXPECT_NE(lastUserText(bodies[4]).find("write the file you have been drafting"), std::string::npos);
     // A small budget stays as set too.
@@ -2967,4 +2969,36 @@ TEST(AgentHeadlessChecks, AnAnswerCutOffAtItsLimitIsNotACaveatOnly) {
         EXPECT_EQ(r["status"], "incomplete") << r.dump();
         EXPECT_EQ(r["caveats_only"], false) << "cut off: not a finished turn";
     }
+}
+
+
+// After a stopped think is handed back, the next replies get 8192 tokens at most, until a tool
+// works again; then the full budget is back.
+TEST(AgentReasoningBudget, ARepliesAfterAHandBackGetASmallerBudgetUntilAToolWorks) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));       // stopped at 32768
+    mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));       // stopped at 8192
+    mock.pushSseStream("data: " + delta({{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                       {"function", {{"name", "add"}, {"arguments", R"({"a":1})"}}}}})}}, "tool_calls").dump() +
+                       "\n\ndata: [DONE]\n\n");
+    mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));       // a tool worked: stopped at 32768 again
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    cfg.reasoningBudget = 32768;
+    cfg.featureTier = "full";
+    cfg.maxTokens = 131072;
+    cfg.contextSize = 262144;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u);
+    EXPECT_NE(lastUserText(bodies[1]).find("ran past 32768 tokens"), std::string::npos) << lastUserText(bodies[1]);
+    EXPECT_NE(lastUserText(bodies[2]).find("ran past 8192 tokens"), std::string::npos) << lastUserText(bodies[2]);
+    EXPECT_NE(lastUserText(bodies[4]).find("ran past 32768 tokens"), std::string::npos)
+        << "the full budget once a tool worked: " << lastUserText(bodies[4]);
 }
