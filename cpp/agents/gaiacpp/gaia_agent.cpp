@@ -491,12 +491,14 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "autonomously until the user's full goal is completed (calling browser_browse "
                       "again if needed), then present the finished findings with clickable links and "
                       "offer a concrete follow-up if more work is needed. When a site shows a login or "
-                      "sign-in page (or browser_browse returns login_needed: true) and the user wants "
-                      "to log in or access a logged-in page, call browser_wait_for_login so the user "
-                      "can sign in directly in the browser pane (via password, Google/GitHub SSO, or "
-                      "passkey) and click Resume — never invent placeholder credentials and never ask "
-                      "the user to type passwords into chat. Once browser_wait_for_login returns "
-                      "resumed: true, continue the user's task. Use browser_open "
+                      "sign-in page (or browser_browse returns login_needed: true), or when the user asks "
+                      "to sign in to a website, call browser_wait_for_login (pass url when the login page "
+                      "is not already open in the active tab — never call it on a blank tab without url — "
+                      "and pass a short reason) so the user can sign in directly in the browser pane (via "
+                      "password, Google/GitHub SSO, or passkey). It hands control over and returns immediately "
+                      "while they sign in: never invent placeholder credentials and never ask the user to type "
+                      "passwords into chat; let them know the login page is waiting and resume once they tell "
+                      "you they are signed in (or once wait=true returns resumed: true). Use browser_open "
                       "only to open a single known page or reveal a blank pane (omit url only to open "
                       "a blank pane). Use browser_scroll to page through feeds and browser_batch to "
                       "chain steps on an already-approved site. Never run bash_execute to open a browser.")
@@ -875,9 +877,10 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
             "Keep browsing autonomously until the user's full goal is completed (calling browser_browse again if "
             "needed), then present verified findings with clickable links and note if any follow-up is needed. "
             "Use browser_open only to open a single known page or reveal a blank pane (omit url only when asked to "
-            "show a blank pane). You also have browser_snapshot, browser_click, browser_type, browser_scroll, "
-            "browser_batch, browser_find, browser_back, browser_tabs, and browser_wait_for_login. "
-            "Never use bash_execute to launch an external browser.";
+            "show a blank pane). To hand off for sign-in, call browser_wait_for_login (pass url if the login page "
+            "is not open yet and pass reason; it returns immediately while the user signs in). You also have "
+            "browser_snapshot, browser_click, browser_type, browser_scroll, browser_batch, browser_find, "
+            "browser_back, and browser_tabs. Never use bash_execute to launch an external browser.";
         const std::string prompt = rest.empty() ? std::string("Open the GAIA browser pane.") : rest;
         *textField = notes.empty() ? prompt : notes + "\n\n" + prompt;
         return;
@@ -4486,7 +4489,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 {"urls", collectedUrls},
                 {"final_url", lastUrl},
                 {"final_title", lastTitle},
-                {"note", "Sign-in is required on this page. Call browser_wait_for_login now so the user can sign in directly in the browser pane and click Resume."},
+                {"note", "Sign-in is required on this page. Call browser_wait_for_login now (it hands control to the user immediately so they can sign in in the browser pane)."},
             };
         }
 

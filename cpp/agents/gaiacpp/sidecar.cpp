@@ -814,6 +814,10 @@ private:
             browserSummary = !startUrl.empty()
                                  ? "Browse " + startUrl + " in GAIA Browser"
                                  : (!goal.empty() ? "Browse in GAIA Browser: " + goal : "Browse pages with GAIA Browser");
+        } else if (tool == "browser_wait_for_login") {
+            const std::string url = visible(args.value("url", ""), Shown::Line);
+            browserSummary =
+                url.empty() ? "Wait for sign-in in GAIA Browser" : "Open " + url + " in GAIA Browser for sign-in";
         }
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                           : pathAccess ? pathAccessQuestion(args)

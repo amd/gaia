@@ -59,6 +59,7 @@
     "browser_click",
     "browser_open",
     "browser_type",
+    "browser_wait_for_login",
     "create_automation",
     "edit_automation",
     "file_edit",

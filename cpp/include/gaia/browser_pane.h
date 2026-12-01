@@ -112,8 +112,11 @@ public:
     /// List open tabs in the browser pane, or switch to `switchTo` tab id.
     json tabs(const std::string& switchTo = "");
 
-    /// Pause the active tab for user sign-in and poll until the user clicks Resume, cancels, or times out.
-    json waitForLogin(const std::string& reason = "", int timeoutSec = 180, int pollIntervalMs = 1000);
+    /// Hand the active tab (optionally opening `url` first) to the user for sign-in.
+    /// Returns immediately by default (`wait = false`), or polls until Resume/close/cancel/timeout when `wait = true`.
+    json waitForLogin(const std::string& reason = "", const std::string& url = "", bool wait = false,
+                      int timeoutSec = 180, int pollIntervalMs = 1000);
+    json waitForLogin(const std::string& reason, int timeoutSec, int pollIntervalMs = 1000);
 
     /// Query the active tab's current origin (empty if blank or no page).
     std::string currentOrigin();
@@ -127,7 +130,7 @@ public:
     /// True if clicking `ref` should require fresh confirmation (destructive button/action, never a navigation link).
     bool isDestructiveRef(const std::string& ref) const;
 
-    /// Fast, non-throwing summary of the active open tab ("<title> (<url>)"), or "" if none.
+    /// Fast, non-throwing summary of the active open tab ("<title> (<url>)", or a blank-tab note), or "" if none.
     std::string activeTabSummary() const noexcept;
 
     /// Enforce the chat's internet-off policy for a normalized URL.
