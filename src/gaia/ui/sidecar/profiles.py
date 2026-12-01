@@ -318,6 +318,8 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "index_directory",
         "generate_image",
         "generate_music",
+        "browser_click",
+        "browser_type",
         "generate_sound_effect",
         "write_clipboard",
         "bookmark",
@@ -377,6 +379,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "browser_back": "Going back a page",
     "browser_login": "Waiting for you to sign in",
     "browser_sessions": "Listing saved sign-ins",
+    "browser_tabs": "Checking browser tabs",
     # Code
     "index_codebase": "Indexing codebase",
     "search_code_index": "Searching code index",

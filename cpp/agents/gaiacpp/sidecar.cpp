@@ -352,7 +352,11 @@ std::string toolCategory(const ToolInfo& t) {
     static const std::map<std::string, std::string> known = {
         {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
         {"file_search", "file_search"}, {"bash_execute", "shell"}, {"env_inspect", "shell"},
-        {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
+        {"web_fetch", "browser"}, {"web_search", "browser"},
+        {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_click", "browser"},
+        {"browser_type", "browser"}, {"browser_find", "browser"}, {"browser_back", "browser"},
+        {"browser_tabs", "browser"},
+        {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
@@ -381,7 +385,9 @@ bool sameOrInside(const std::string& path, const std::string& folder) {
 
 std::string toolRisk(const std::string& tool) {
     if (tool == "bash_execute") return "execute";
-    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
+    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot" ||
+        tool == "browser_open" || tool == "browser_snapshot" || tool == "browser_find" ||
+        tool == "browser_back" || tool == "browser_tabs") return "read";
     return "write";
 }
 
@@ -702,6 +708,7 @@ private:
         o.memoryPrivate = s.memoryPrivate;
         if (!s.shell) s.shell = BashTools::newSession();
         o.shell = s.shell;
+        o.sessionId = s.temporary ? "" : s.id;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
@@ -784,8 +791,18 @@ private:
                              judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;
         const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
         const std::string autoSummary = AutomationStore::confirmSummary(tool, args);
+        std::string browserSummary;
+        if (tool == "browser_open") {
+            const std::string url = visible(args.value("url", ""), Shown::Line);
+            browserSummary = url.empty() ? "Open GAIA Browser" : "Open " + url + " in GAIA Browser";
+        } else if (tool == "browser_click") {
+            browserSummary = "Click " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        } else if (tool == "browser_type") {
+            browserSummary = "Type into " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        }
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                           : pathAccess ? pathAccessQuestion(args)
+                                                       : !browserSummary.empty() ? browserSummary
                                                        : !autoSummary.empty() ? autoSummary : "Use " + tool;
         json ev = {{"type", "needs_confirmation"},
                    {"run_id", run->id},

@@ -149,6 +149,8 @@ void GaiaAgent::registerTools() {
     workspace_ = ws;
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_);
+    browserPane_ = std::make_shared<BrowserPaneSession>(options_.sessionId, options_.internetOff);
+    BrowserPaneSession::registerTools(toolRegistry(), browserPane_);
     if (docs_) {
         docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(
                                                       [ws](const std::string& p) { return ws->checkPath(p); })
@@ -468,8 +470,17 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "at, and say. If create_automation notes that Discord is not connected yet, mention that "
                       "automations deliver through Discord under Settings > Messaging.")
                 : std::string()) +
+           (tools().hasTool("browser_open") && tools().isEnabled("browser_open")
+                ? std::string(
+                      "\n\n## GAIA Browser\nYou have a built-in side browser pane in GAIA desktop ("
+                      "browser_open, browser_snapshot, browser_click, browser_type, browser_find, "
+                      "browser_back, browser_tabs). When the user asks to open or launch the preview "
+                      "browser or GAIA browser, call browser_open (pass a url if they named one, or omit "
+                      "url to open the pane). Never run bash_execute to open a browser.")
+                : std::string()) +
            systemContext() +
            turnResearchBrief_ +
+           turnBrowserBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
 }
@@ -729,8 +740,66 @@ std::string GaiaAgent::researchMessage(const std::string& notes, const std::stri
     return notes.empty() ? body : notes + "\n\n" + body;
 }
 
+std::optional<std::pair<std::string, std::string>> GaiaAgent::splitBrowserCommand(const std::string& text) {
+    auto trim = [](std::string s) {
+        const size_t first = s.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::string();
+        const size_t last = s.find_last_not_of(" \t\r\n");
+        return s.substr(first, last - first + 1);
+    };
+    size_t pos = 0;
+    size_t notesEnd = 0;
+    while (pos < text.size()) {
+        size_t p = pos;
+        while (p < text.size() && (text[p] == ' ' || text[p] == '\t' || text[p] == '\r' || text[p] == '\n')) ++p;
+        if (p >= text.size() || text[p] != '[') break;
+        const size_t nl = text.find('\n', p);
+        if (nl == std::string::npos) break;
+        size_t r = nl;
+        while (r > p && (text[r - 1] == ' ' || text[r - 1] == '\t' || text[r - 1] == '\r')) --r;
+        if (r == p || text[r - 1] != ']') break;
+        pos = nl + 1;
+        notesEnd = pos;
+    }
+    const std::string notes = trim(text.substr(0, notesEnd));
+    const std::string body = text.substr(notesEnd);
+    std::string lower = body;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    // Match `/gaia-browser` as a standalone word outside fenced/inline code.
+    constexpr const char* kCmd = "/gaia-browser";
+    constexpr size_t kLen = 13;
+    bool inFence = false;
+    bool inInline = false;
+    for (size_t i = 0; i < lower.size(); ++i) {
+        if (!inInline && i + 2 < lower.size() && lower[i] == '`' && lower[i + 1] == '`' && lower[i + 2] == '`') {
+            inFence = !inFence;
+            i += 2;
+            continue;
+        }
+        if (!inFence && lower[i] == '`') {
+            inInline = !inInline;
+            continue;
+        }
+        if (inFence || inInline) continue;
+        if (lower[i] != '/') continue;
+        const bool startOk = (i == 0 || std::isspace(static_cast<unsigned char>(lower[i - 1])));
+        if (!startOk || i + kLen > lower.size() || lower.compare(i, kLen, kCmd) != 0) continue;
+        size_t end = i + kLen;
+        while (end < lower.size() && std::string(".,!?;:").find(lower[end]) != std::string::npos) ++end;
+        const bool endOk = (end == lower.size() || std::isspace(static_cast<unsigned char>(lower[end])));
+        if (!endOk) continue;
+
+        std::string cleaned = body.substr(0, i) + body.substr(end);
+        return std::make_pair(notes, trim(cleaned));
+    }
+    return std::nullopt;
+}
+
 void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     turnResearchBrief_.clear();
+    turnBrowserBrief_.clear();
     Message* target = nullptr;
     for (auto it = userMessages.rbegin(); it != userMessages.rend(); ++it) {
         if (it->role == MessageRole::USER) {
@@ -753,7 +822,21 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     }
 
     auto split = splitResearchCommand(*textField);
-    if (!split) return;
+    if (!split) {
+        auto browserSplit = splitBrowserCommand(*textField);
+        if (!browserSplit) return;
+        const auto& [notes, rest] = *browserSplit;
+        turnBrowserBrief_ =
+            "\n\n## GAIA Browser command\n"
+            "The user explicitly invoked /gaia-browser to use GAIA's built-in side browser pane. "
+            "Use browser_open (pass the URL if one was given, or omit url to open/show the preview browser pane), "
+            "browser_snapshot, browser_click, browser_type, browser_find, browser_back, and browser_tabs. "
+            "Never use bash_execute to launch an external browser.";
+        const std::string prompt = rest.empty() ? std::string("Open the GAIA browser pane.") : rest;
+        *textField = notes.empty() ? prompt : notes + "\n\n" + prompt;
+        rebuildSystemPrompt();
+        return;
+    }
     const auto& [notes, topic] = *split;
     if (!topic.empty()) {
         std::vector<std::string> missing;
@@ -798,8 +881,10 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onTurnEnd() {
-    if (!turnResearchBrief_.empty()) {
+    if (browserPane_) browserPane_->releaseDialogsIfTouched();
+    if (!turnResearchBrief_.empty() || !turnBrowserBrief_.empty()) {
         turnResearchBrief_.clear();
+        turnBrowserBrief_.clear();
         rebuildSystemPrompt();
     }
 }

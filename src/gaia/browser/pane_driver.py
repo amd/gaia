@@ -171,6 +171,10 @@ class PaneDriver:
 
     # ----------------------------------------------------------------- reading
 
+    def show_pane(self) -> Dict[str, Any]:
+        """Reveal the chat's browser pane without navigating anywhere yet."""
+        return self._call("tabs", {"op": "show"})
+
     def goto(self, url: str) -> Dict[str, Any]:
         """Load ``url`` in the tab the agent opened, or in a new tab.
 

@@ -15,6 +15,7 @@
 
 #include <gaia/agent.h>
 #include <gaia/automation_store.h>
+#include <gaia/browser_pane.h>
 #include <gaia/document_index.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
@@ -67,6 +68,7 @@ public:
         int maxHelpers = -1;
         int helperMaxSteps = 30;         // one helper's step budget
         int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
+        std::string sessionId;           // desktop chat session id for GAIA Browser pane
     };
 
     /// Have a host ask the user before a tool is refused a path outside the
@@ -118,6 +120,9 @@ public:
 
     /// The user message kept in conversation history for a `/research` turn.
     static std::string researchMessage(const std::string& notes, const std::string& topic);
+
+    /// Split a `/gaia-browser` turn into `{notes, rest}` when `/gaia-browser` appears as a command word.
+    static std::optional<std::pair<std::string, std::string>> splitBrowserCommand(const std::string& text);
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -290,6 +295,8 @@ private:
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
+    std::string turnBrowserBrief_;               // active per-turn /gaia-browser instructions, cleared on turn end
+    std::shared_ptr<BrowserPaneSession> browserPane_;
     std::unique_ptr<SkillLibrary> skills_;
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;

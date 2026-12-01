@@ -204,6 +204,7 @@ _NARRATION_OVERRIDES = {
     "browser_open": "Opening a page in the browser",
     "browser_sessions": "Checking browser sign-ins",
     "browser_snapshot": "Reading the page in the browser",
+    "browser_tabs": "Checking browser tabs",
     "browser_type": "Typing in the browser",
     "capture_skill": "Saving a skill",
     "dictate_document": "Turning a document into audio",

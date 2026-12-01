@@ -475,7 +475,7 @@ class TestEveryGaiacppToolHasWords:
 
     def test_every_gated_tool_is_marked_as_a_change_or_a_read(self, listed):
         """A gated call writes or runs something, except the two that only read."""
-        reads = {"web_fetch", "take_screenshot"}
+        reads = {"web_fetch", "take_screenshot", "browser_open"}
         unmarked = [
             tool
             for tool in listed["gated"]
