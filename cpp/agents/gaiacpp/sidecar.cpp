@@ -816,11 +816,20 @@ private:
 
     // Park the agent thread until the UI decides.
     ToolConfirmResult confirm(Session& s, const std::string& tool, const json& args) {
-        if (s.bypass.load() && !needsPersonToApprove(tool)) return ToolConfirmResult::ALLOW_ONCE;
         std::shared_ptr<Run> run;
         {
             std::lock_guard<std::mutex> lock(s.currentMu);
             run = s.current;
+        }
+        if (s.bypass.load() && !needsPersonToApprove(tool)) {
+            // As on the Python agent, the step says no one was asked; the UI words the action.
+            if (run) {
+                run->push({{"type", "status"},
+                           {"level", "warning"},
+                           {"message", "Full access is on, so GAIA didn't ask first."},
+                           {"auto_approved", {{"action", tool}, {"args", args}}}});
+            }
+            return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
         if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool)) {

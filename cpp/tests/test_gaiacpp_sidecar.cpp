@@ -2268,6 +2268,38 @@ TEST_F(GaiacppSidecar, FullAccessOpensAnOutsidePathWithoutAsking) {
     EXPECT_NE(events[result]["data"].dump().find("outside secret 4471"), std::string::npos) << events[result].dump();
 }
 
+// Full-featured notes in the step that full access skipped the question; the UI words the action.
+TEST_F(GaiacppSidecar, FullAccessSaysInTheStepThatNobodyWasAsked) {
+    const fs::path note = work_ / "full-note.txt";
+    mock().pushResponse(answerReply("Hello."));
+    mock().pushResponse(toolReply("file_write", writeArgs(note, "hello")));
+    mock().pushResponse(answerReply("Wrote it."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json chat = {{"session_id", "chat-note"}, {"allowed_paths", json::array({work_.string()})}};
+    {
+        Turn t(port_, queryBody("run-note-1", "hello", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    auto bypass = send("POST", "/v1/gaia/sessions/chat-note/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(bypass);
+    ASSERT_EQ(bypass->status, 200) << bypass->body;
+
+    Turn t(port_, queryBody("run-note-2", "write the note", chat));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << t.describe();
+    const int noted = indexOf(events, "status", 0, [](const json& e) { return e.contains("auto_approved"); });
+    ASSERT_GE(noted, 0) << "full access must say it didn't ask: " << t.describe();
+    EXPECT_EQ(events[noted].value("level", ""), "warning");
+    EXPECT_EQ(events[noted].value("message", ""), "Full access is on, so GAIA didn't ask first.");
+    EXPECT_EQ(events[noted]["auto_approved"].value("action", ""), "file_write");
+    EXPECT_EQ(events[noted]["auto_approved"]["args"].value("content", ""), "hello");
+    EXPECT_LT(indexOf(events, "tool_call"), noted) << "the note belongs to the step it ran in";
+    EXPECT_LT(noted, indexOf(events, "tool_result"));
+    EXPECT_TRUE(fs::exists(note));
+}
+
 TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
     mock().pushResponse(toolReply("web_fetch", {{"url", "https://example.com/"}}));
     mock().pushResponse(answerReply("Offline."));
