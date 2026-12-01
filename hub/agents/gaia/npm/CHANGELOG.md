@@ -10,6 +10,10 @@ Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
 
 ### Added
 
+- **A model server that lost its cloud key says so.** When GAIA's model server
+  had no key for the cloud provider, the turn ended with "the cloud request
+  failed without an error code". It now says the server lost its connection to
+  the provider and how to reconnect it.
 - The agent follows Settings › Features (`harness_mode` and `harness_parts` in
   `~/.gaia/config.json`): a part that is off is not built and its tools are not
   offered. With memory off the memory store never starts, so the embedding
