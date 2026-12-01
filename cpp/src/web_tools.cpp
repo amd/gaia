@@ -24,6 +24,7 @@
 #endif
 
 #include "gaia/http_client.h"
+#include "gaia/local_only.h"
 
 namespace gaia {
 
@@ -673,6 +674,12 @@ std::vector<WebSearchResult> WebTools::parseSearchHtml(const std::string& html, 
 }
 
 json WebTools::doWebSearch(const json& args) {
+    if (localOnly()) {
+        return {{"status", "error"},
+                {"executed", false},
+                {"retryable", false},
+                {"error", kLocalOnlyWebSearchRefusal}};
+    }
     const std::string query = trimAscii(args.value("query", ""));
     if (query.empty()) {
         return {{"status", "error"}, {"error", "Search query must not be empty."}};
