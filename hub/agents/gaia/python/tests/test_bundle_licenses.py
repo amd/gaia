@@ -11,6 +11,7 @@ build if any of it is there anyway.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 from pathlib import Path
 
@@ -108,6 +109,7 @@ def test_the_build_drops_hidden_imports_of_excluded_modules(tmp_path, monkeypatc
     monkeypatch.setitem(sys.modules, "PyInstaller.__main__", pyinstaller_main)
     monkeypatch.setattr(freeze, "HERE", tmp_path)
     monkeypatch.setattr(freeze, "_verify_collect_targets", lambda: None)
+    monkeypatch.setattr(freeze, "system_alsa_only", contextlib.nullcontext)
     monkeypatch.setattr(
         freeze, "script_hidden_imports", lambda: ["readline", "dbm.gnu", "nis", "csv"]
     )
@@ -165,6 +167,8 @@ def test_pymupdf_is_not_a_script_library():
         "pymupdf\\mupdfcpp64.dll",
         "PyMuPDF/_mupdf.pyd",
         "libmupdf.so.26",
+        "sherpa_onnx.libs/libasound-fb5348bf.so.2.0.0",
+        "libasound.so.2",
         "libkeyutils.so.1",
         "libkeyutils.so.1.10",
     ],
@@ -248,7 +252,6 @@ def test_the_release_build_runs_the_check_on_the_frozen_binary():
     [
         "libquadmath-2284e583-a9307bba.so.0.0.0",
         "numpy.libs/libquadmath-2284e583.so.0.0.0",
-        "libasound-fb5348bf.so.2.0.0",
     ],
 )
 def test_reviewed_lgpl_libraries_are_reported(name):
