@@ -37,10 +37,12 @@
     "resume_automation",
     "search_code",
     "search_past_conversations",
+    "search_tools",
     "set_loop_state",
     "take_screenshot",
     "transcribe_audio",
     "update_memory",
+    "wait_for_condition",
     "web_fetch",
     "web_search"
   ],
@@ -56,6 +58,7 @@
     "remove_automation",
     "resume_automation",
     "take_screenshot",
+    "wait_for_condition",
     "web_fetch"
   ]
 }
