@@ -2057,6 +2057,11 @@ TEST_F(GaiacppSidecar, AFetchThatSendsAnAddressToAnotherSiteShowsACard) {
         const std::string summary = (*card)["summary"].get<std::string>();
         EXPECT_NE(summary.find("https://intranet.example/plan"), std::string::npos) << summary;
         EXPECT_NE(summary.find("127.0.0.1"), std::string::npos) << summary;
+        // The Agent UI shows the risk note, not the summary, on a web read's card.
+        ASSERT_TRUE(card->contains("prompt_context")) << card->dump();
+        EXPECT_EQ((*card)["prompt_context"].value("risk_note", ""),
+                  "This sends https://intranet.example/plan to 127.0.0.1:9, another site.")
+            << card->dump();
         auto deny = decide(run, "deny", (*card)["confirm_id"].get<std::string>());
         ASSERT_TRUE(deny);
         ASSERT_EQ(deny->status, 200) << deny->body;

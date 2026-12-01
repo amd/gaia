@@ -382,6 +382,17 @@ std::string forwardingQuestion(const json& args) {
            visible(url, Shown::Name);
 }
 
+// The card's risk line for a fetch that hands another address to a site; "" for a plain read.
+// The Agent UI matches this wording (riskNote.ts) to show it in the user's language.
+std::string forwardingNote(const std::string& url) {
+    const std::string passed = WebTools::forwardedUrl(url);
+    if (passed.empty()) return "";
+    const size_t from = url.find("://") + 3;
+    std::string site = url.substr(from, url.find_first_of("/?#", from) - from);
+    if (const size_t at = site.rfind('@'); at != std::string::npos) site.erase(0, at + 1);
+    return "This sends " + visible(passed, Shown::Name) + " to " + visible(site, Shown::Name) + ", another site.";
+}
+
 bool sameOrInside(const std::string& path, const std::string& folder) {
     if (path.rfind(folder, 0) != 0) return false;
     return path.size() == folder.size() || path[folder.size()] == '/' || path[folder.size()] == '\\';
@@ -816,6 +827,10 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
+        if (tool == "web_fetch") {
+            const std::string note = forwardingNote(args.value("url", ""));
+            if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
+        }
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();

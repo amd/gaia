@@ -1784,6 +1784,7 @@ const messages: Messages = {
     'prompt.unchecked.offline': 'GAIA no puede comprobar dónde lee o escribe este comando: {why}. Puede acceder a archivos fuera de las carpetas que este chat puede usar, y GAIA no puede saber si se conecta a internet.',
     'prompt.unchecked.plain': 'GAIA no puede comprobar dónde lee o escribe este comando. Puede acceder a archivos fuera de las carpetas que este chat puede usar.',
     'prompt.unchecked.plainOffline': 'GAIA no puede comprobar dónde lee o escribe este comando. Puede acceder a archivos fuera de las carpetas que este chat puede usar, y GAIA no puede saber si se conecta a internet.',
+    'prompt.forwarded': 'Esto envía {address} a {site}, otro sitio.',
     'prompt.unchecked.why.runsCode': '{name} ejecuta código, que puede leer y escribir en cualquier lugar donde tú puedas',
     'prompt.unchecked.why.runsScript': '{name} ejecuta un archivo de script, que GAIA no lee',
     'prompt.unchecked.why.noRule': 'GAIA no tiene una regla sobre lo que {name} lee o escribe',

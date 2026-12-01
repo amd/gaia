@@ -26,7 +26,7 @@ import { pluralKey, type MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { MarkedText, markLtr } from './MarkedText';
 import { ChangePreview, fileChange } from './PermissionChangePreview';
-import { riskNoteText } from './riskNote';
+import { isForwardedNote, riskNoteText } from './riskNote';
 import './PermissionPrompt.css';
 
 /** One-line description of a tool call, e.g. `run_shell_command · git status`. */
@@ -390,8 +390,12 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const detail = field.text;
     // A call GAIA's own checks don't cover is approved on its exact text, once:
     // show that text unwrapped, the folder it runs in, and its risk note.
-    const riskNote = typeof args._risk_note === 'string' ? riskNoteText(args._risk_note, t) : '';
-    const folder = riskNote && typeof args.working_directory === 'string' ? args.working_directory : '';
+    const forwarded = typeof args._risk_note === 'string' && isForwardedNote(args._risk_note);
+    const riskNote = typeof args._risk_note === 'string'
+        ? riskNoteText(args._risk_note, t, (s) => markLtr(visibleStrict(s))) : '';
+    // A web read runs in no folder, so its card names none.
+    const folder = riskNote && notification.tool !== 'fetch_page' && typeof args.working_directory === 'string'
+        ? args.working_directory : '';
     // Code is approved as written, so all of it is one click away, never only a summary.
     // A file is approved on its content too: the path alone does not say what runs.
     const script = shownScript(notification.tool, args);
@@ -484,7 +488,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
                     {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}
-                    {riskNote && <p className="perm-card-risk" role="note"><bdi>{visibleText(riskNote, true)}</bdi></p>}
+                    {riskNote && (
+                        <p className="perm-card-risk" role="note">
+                            <bdi>{forwarded ? <MarkedText text={riskNote} /> : visibleText(riskNote, true)}</bdi>
+                        </p>
+                    )}
                     {code && <CodeBlock code={visibleText(code, true)} />}
                     {script?.text != null && !script.text.trim() && (
                         <p className="perm-card-detail" data-testid="perm-script-empty">{t('prompt.scriptEmpty')}</p>
