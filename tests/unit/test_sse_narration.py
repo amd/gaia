@@ -1067,3 +1067,11 @@ def test_public_memory_update_still_shows_its_content_in_args():
     args_ev = [e for e in _drain(handler) if e["type"] == "tool_args"][0]
     assert args_ev["args"]["content"] == "Prefers tea"
     assert args_ev["narration"] == "Updating memory: Prefers tea"
+
+
+def test_a_refused_memory_save_is_recorded_as_skipped_not_failed():
+    from gaia.ui._chat_helpers import _skipped
+
+    assert _skipped({"type": "tool_result", "status": "skipped"})
+    assert _skipped({"type": "tool_result", "data": {"status": "skipped"}})
+    assert not _skipped({"type": "tool_result", "status": "stored"})
