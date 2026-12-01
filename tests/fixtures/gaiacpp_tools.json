@@ -15,6 +15,7 @@
     "forget",
     "generate_image",
     "get_mcp_prompt",
+    "get_system_info",
     "git_diff",
     "git_log",
     "git_show",

@@ -713,6 +713,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: tui/go.mod
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
           cache-dependency-path: tui/go.sum
 
       # Go links no Windows resource unless a .syso sits beside the main

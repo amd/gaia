@@ -32,7 +32,9 @@ import {
     Captions,
     Image as ImageIcon,
     Ban,
+    Bell,
     Calculator,
+    Clock,
     type LucideIcon,
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -137,6 +139,13 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     show_itinerary: BookOpen,
     show_tip_calculator: Calculator,
     show_loan_calculator: Calculator,
+    // Automations
+    list_automations: Clock,
+    create_automation: Bell,
+    edit_automation: Clock,
+    pause_automation: Clock,
+    resume_automation: Clock,
+    remove_automation: Clock,
 };
 
 // A tool added here without its labels would show a raw key; say so at load instead.
@@ -255,6 +264,12 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if (GAIA_WRITTEN_TOOLS.has(step.tool ?? '')) return toolFallbackLabel(step, t);
     // A present-tense narration would read as if a call that never ran had run.
     if ((step.declined || step.timedOut || step.refused || step.autoDeclined) && !step.active) return toolFallbackLabel(step, t);
+    // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
+    const bare = step.tool?.slice(step.tool.lastIndexOf('/') + 1);
+    if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)
+        && step.narration === tEn(`tool.${bare}.active` as MessageKey)) {
+        return toolFallbackLabel(step, t);
+    }
     return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
 }
 
@@ -271,6 +286,9 @@ const FETCH_HTTP_STATUS = /(?:^Error fetching page:\s*|\bHTTP\s+)(\d{3})\b/;
 /** What a failed page fetch shows on its row; the tool's own error stays in the opened step. */
 export function failureText(step: AgentStep, t: Translate): string {
     const result = step.result ?? '';
+    if (step.tool === 'search_web') {
+        return t('tool.failed', { label: ref('tool.search_web.active') });
+    }
     if (step.tool !== 'fetch_page') return result;
     const code = FETCH_HTTP_STATUS.exec(result)?.[1];
     if (code && ['401', '403', '429'].includes(code)) return t('activity.fetchBlocked', { code });

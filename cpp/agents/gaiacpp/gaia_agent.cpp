@@ -146,6 +146,7 @@ void GaiaAgent::registerTools() {
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
     }
+    toolRegistry().registerTool(BashTools::systemInfo());
     workspace_ = ws;
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_);

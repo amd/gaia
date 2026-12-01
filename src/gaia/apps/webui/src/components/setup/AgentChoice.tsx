@@ -9,7 +9,7 @@ import { ref, type MessageKey, type Param } from '../../i18n/registry';
 import * as api from '../../services/api';
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import type { AgentProgram, AgentPrograms, FlagshipAgent } from '../../types';
-import { AgentDownloadRow, useAgentDownload } from './AgentDownload';
+import { agentName, AgentDownloadRow, useAgentDownload } from './AgentDownload';
 import { formatBytes } from './format';
 import './setup.css';
 
@@ -52,7 +52,7 @@ const messageOf = (err: unknown) => (err instanceof Error ? err.message : String
 export function saveErrorParam(err: unknown): Param {
     if (err instanceof api.ApiError && err.reason) {
         const key = SAVE_ERRORS[err.reason];
-        if (key) return ref(key);
+        if (key) return ref(key, { name: agentName('gaiacpp') });
         if (
             err.reason === 'agent_stop_failed'
             && typeof err.body?.agent === 'string'
@@ -275,7 +275,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                             job={job}
                             name="gaiacpp"
                             onRetry={() => void start()}
-                            failedNote={t('setup.agent.stays', { name: listing.current })}
+                            failedNote={t('setup.agent.stays', { name: agentName(listing.current) })}
                             interrupted={interrupted}
                         />
                     )}

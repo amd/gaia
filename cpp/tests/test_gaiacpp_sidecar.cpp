@@ -1164,6 +1164,31 @@ TEST_F(GaiacppSidecar, ALineOfSeveralCommandsIsNotOfferedAlways) {
     EXPECT_EQ((*single)["always_scope"], "bash_execute:exact:mkdir 'one && two'") << single->dump();
 }
 
+// The desktop card for "mkdir a && cp x a/y" offers every program in it, as Full-featured does.
+TEST_F(GaiacppSidecar, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
+    const std::string w = work_.string();
+    std::ofstream(work_ / "notes.txt") << "milk\n";
+    for (const std::string& command : {"mkdir " + w + "/archive && cp " + w + "/notes.txt " + w + "/archive/b.txt",
+                                       "mkdir " + w + "/again && cp " + w + "/notes.txt " + w + "/again/b.txt",
+                                       "mkdir " + w + "/alone"}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+        mock().pushResponse(answerReply("ok"));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({w});
+
+    auto card = runTurn(*this, port_, "run-pair1", "chat-pair", allowed, "always");
+    ASSERT_TRUE(card);
+    EXPECT_EQ((*card)["always_scope"], "bash_execute:cmd:mkdir, cp") << card->dump();
+    EXPECT_EQ((*card)["always_label"], "Run mkdir, cp commands") << card->dump();
+    EXPECT_TRUE(fs::exists(work_ / "archive" / "b.txt"));
+
+    EXPECT_FALSE(runTurn(*this, port_, "run-pair2", "chat-pair", allowed, "")) << "the granted pair asked again";
+    EXPECT_TRUE(fs::exists(work_ / "again" / "b.txt"));
+    ASSERT_TRUE(runTurn(*this, port_, "run-pair3", "chat-pair", allowed, "deny")) << "mkdir alone ran on the pair's grant";
+    EXPECT_FALSE(fs::exists(work_ / "alone"));
+}
+
 // A command the check can't read carries that warning as the card's risk note.
 TEST_F(GaiacppSidecar, AnUncheckedShellCommandCarriesARiskNote) {
     mock().pushResponse(toolReply("bash_execute", {{"command", "python3 report.py"}}));
