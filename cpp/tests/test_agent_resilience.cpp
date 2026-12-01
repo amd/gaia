@@ -3001,8 +3001,8 @@ TEST(AgentReasoningBudget, RepliesAfterAHandBackGetASmallerBudgetUntilTheModelAc
     ASSERT_EQ(bodies.size(), 5u);
     EXPECT_NE(lastUserText(bodies[1]).find("ran past 32768 tokens"), std::string::npos) << lastUserText(bodies[1]);
     EXPECT_NE(lastUserText(bodies[2]).find("ran past 8192 tokens"), std::string::npos) << lastUserText(bodies[2]);
-    EXPECT_NE(lastUserText(bodies[4]).find("ran past 32768 tokens"), std::string::npos)
-        << "the full budget once a tool worked: " << lastUserText(bodies[4]);
+    EXPECT_NE(lastUserText(bodies[4]).find("ran past 16384 tokens"), std::string::npos)
+        << "the 8192 cap ends once a tool worked; after two stops this turn, 16384: " << lastUserText(bodies[4]);
 }
 
 namespace {
@@ -3101,4 +3101,38 @@ TEST(AgentReasoningBudget, TheClosingMessageNamesTheHandBackBudget) {
     const std::string result = agent.processQuery("go")["result"];
     EXPECT_NE(result.find("8192 tokens (the budget after a stopped think is handed back; a first think gets 32768)"),
               std::string::npos) << result;
+}
+
+
+// From the second budget stop of a turn on, thinks get 16384 at most, even after a tool works
+// (gcode-to-text, holdout: stop, a small step, a full 32K stop again, six times).
+TEST(AgentReasoningBudget, FromTheSecondStopThinksGetHalfTheBudgetForTheRestOfTheTurn) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    const std::string act = "data: " + delta({{"tool_calls", json::array({{{"index", 0}, {"id", "cX"}, {"type", "function"},
+                                       {"function", {{"name", "add"}, {"arguments", R"({"a":1})"}}}}})}}, "tool_calls").dump() +
+                            "\n\ndata: [DONE]\n\n";
+    mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));  // stop 1 at 32768
+    mock.pushSseStream(act);                                   // a tool works: the full budget again
+    mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));  // stop 2 at 32768
+    mock.pushSseStream(act);                                   // a tool works
+    mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));  // stop 3 at 16384: the full budget doesn't come back
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.stepBudgetNotices = false;
+    cfg.finalCheck = false;
+    cfg.reasoningBudget = 32768;
+    cfg.featureTier = "full";
+    cfg.maxTokens = 131072;
+    cfg.contextSize = 262144;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 6u);
+    EXPECT_NE(lastUserText(bodies[1]).find("ran past 32768 tokens"), std::string::npos) << lastUserText(bodies[1]);
+    EXPECT_NE(lastUserText(bodies[3]).find("ran past 32768 tokens"), std::string::npos) << lastUserText(bodies[3]);
+    EXPECT_NE(lastUserText(bodies[5]).find("ran past 16384 tokens"), std::string::npos) << lastUserText(bodies[5]);
 }

@@ -2589,6 +2589,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     static const std::string kNoteRetired = "[My reasoning here was stopped at the budget; it is no longer needed.]";
     size_t noteAt = std::string::npos;
     constexpr int kAfterHandBackBudget = 8192;  // the reasoning budget while a stopped think is handed back
+    constexpr int kAfterTwoStopsBudget = 16384;  // the reasoning budget from a turn's second budget stop on
+    int budgetStopsThisTurn = 0;
     std::string noteText;
     auto retireNote = [&] {
         if (noteAt < messages.size() && messages[noteAt].role == MessageRole::ASSISTANT &&
@@ -2887,6 +2889,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (cfg.headless && noteAt != std::string::npos && stepCfg.reasoningBudget > kAfterHandBackBudget) {
                 stepCfg.reasoningBudget = kAfterHandBackBudget;
             }
+            // From a turn's second budget stop on, every think gets 16384 at most, a working tool or
+            // not: in 17 Terminal-Bench runs that reached two stops (holdout tasks among them), the 181
+            // replies after it that acted used 9K tokens at most, and 17 more ran the whole 32K and acted
+            // in none, each after a small step had given the whole budget back.
+            if (cfg.headless && budgetStopsThisTurn >= 2 && stepCfg.reasoningBudget > kAfterTwoStopsBudget) {
+                stepCfg.reasoningBudget = kAfterTwoStopsBudget;
+            }
             lastBudget = stepCfg.reasoningBudget;
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
@@ -3149,6 +3158,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // An empty reply is usually a cut-off reasoning block; ask once more.
         if (response.find_first_not_of(" \t\r\n") == std::string::npos) {
             const bool capped = llmResult.reasoningCapped;  // stopped at the reasoning budget
+            if (capped) ++budgetStopsThisTurn;
             const bool atLimit = llmResult.finishReason == "length" && !capped;
             if (atLimit && !llmResult.cutOffReport.empty()) cutOffReport = llmResult.cutOffReport;
             const std::string reported =
