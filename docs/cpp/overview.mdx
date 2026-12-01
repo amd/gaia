@@ -248,7 +248,7 @@ config.debug = true;
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `baseUrl` | `std::string` | `"http://localhost:13305/api/v1"` | LLM server endpoint ([Lemonade Server](https://lemonade-server.ai) recommended; other OpenAI-compatible servers untested) |
-| `modelId` | `std::string` | `"Qwen3-4B-GGUF"` | Model identifier sent to the server |
+| `modelId` | `std::string` | `"Gemma-4-E4B-it-GGUF"` | Model identifier sent to the server |
 | `maxSteps` | `int` | `50` | Maximum agent loop iterations per query. The model is told at 20, 10 and 5 steps left (sooner on a small limit, never under 8), and at the limit one tool-free call asks for a summary |
 | `maxTokens` | `int` | `4096` | Maximum tokens in one model reply |
 | `llmRetries` | `int` | `3` | Retries, with backoff, after a connection error or HTTP 408, 409, 425, 429 or 5xx |
@@ -293,6 +293,7 @@ cpp/
     process_agent.cpp       # Process Analyst Agent (Win32 + PowerShell tools)
     security_demo.cpp       # Tool-policy / confirmation security demo
     vlm_agent.cpp           # Vision-language (image) demo
+    base_agent_demo.cpp     # Saved conversation, model switch, asking the user, tool scope, cancel
   tests/
     test_agent.cpp
     test_tool_registry.cpp
@@ -322,13 +323,21 @@ cpp/
 |---------|--------|-------|
 | Agent loop (plan, tool, answer) | Yes | Yes |
 | Tool registration | Yes | Yes |
-| MCP client (stdio) | Yes | Yes |
+| MCP client (stdio and HTTP) | Yes | Yes |
 | JSON parsing with fallbacks | Yes | Yes |
 | OpenAI-compatible LLM backend | Yes | Yes |
-| Multiple LLM providers (Claude, OpenAI) | Yes | Planned |
-| Task-specific capabilities via skills and connectors | Yes | — |
-| REST API server | Yes | — |
-| Audio / RAG / Stable Diffusion | Yes | — |
+| Hosted models (`provider`) | Fireworks and AMD gateway through Lemonade, Claude | Fireworks directly, AMD gateway through Lemonade |
+| Claude provider | Yes | — |
+| Failed turn names who serves the model | Yes | Yes |
+| Switch model mid-conversation | `switch_model()` | `switchModel()` |
+| Conversation saved turn by turn | `start_session_history()` | `startSessionHistory()` |
+| Ask the user a question mid-turn | `UserInputToolsMixin` | `setUserInputCallback()` |
+| Tool allow-list | `tool_scope` | `setToolScope()` |
+| Skills | Yes | Yes |
+| Connectors | Yes | — |
+| REST API server | Yes | Yes |
+| Document index and retrieval | Yes | Yes |
+| Audio / Stable Diffusion | Yes | — |
 
 ---
 

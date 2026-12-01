@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-#include "bash_tools.h"
+#include "gaia/bash_tools.h"
 
 #include <algorithm>
 #include <chrono>

@@ -25,11 +25,11 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
-#include "bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "cli_setup.h"
 #include "delegation.h"
-#include "tool_search.h"
-#include "wait_condition.h"
+#include <gaia/tool_search.h>
+#include <gaia/wait_condition.h>
 
 namespace gaia {
 

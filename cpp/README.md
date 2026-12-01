@@ -58,7 +58,7 @@ start one from the repo (this restarts the server and frees its port first):
 .\installer\scripts\ensure-lemonade-running.ps1 -JobScoped -Port 13305 -NoModel
 ```
 
-Default model: `Qwen3-4B-GGUF` (configurable via `AgentConfig::modelId`)
+Default model: `Gemma-4-E4B-it-GGUF` (`gaia::kDefaultChatModel`, the model `gaia init` installs on most PCs; configurable via `AgentConfig::modelId`)
 
 > **Any OpenAI-compatible server works.** The agent talks to a standard `/v1/chat/completions` endpoint. You can use [llama.cpp server](https://github.com/ggerganov/llama.cpp), [Ollama](https://ollama.com/), [vLLM](https://github.com/vllm-project/vllm), or any other OpenAI-compatible backend — just set `AgentConfig::baseUrl` and `AgentConfig::modelId` to match your endpoint. Endpoints that already use `/v1` are preserved as-is; Lemonade-style endpoints continue to use `/api/v1`. See the [Integration Guide](../docs/cpp/integration.mdx) for details.
 
@@ -188,9 +188,14 @@ The agent will:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GAIA_CPP_BASE_URL` | `http://localhost:13305/api/v1` | LLM server base URL. Overrides `AgentConfig::baseUrl`. |
-| `LEMONADE_MODEL` | _(none)_ | Model to load. Overrides `AgentConfig::modelId`. |
-| `GAIA_CPP_CTX_SIZE` | `16384` | LLM context window size in tokens. Overrides `AgentConfig::contextSize`. |
+| `GAIA_BASE_URL` | _(unset)_ | LLM server base URL. Overrides `AgentConfig::baseUrl`. `GAIA_CPP_BASE_URL` is the deprecated name. |
+| `LEMONADE_BASE_URL` | `http://localhost:13305/api/v1` | The default for `AgentConfig::baseUrl` when nothing else sets it. |
+| `GAIA_MODEL_ID` | _(unset)_ | Model to run. Overrides `AgentConfig::modelId`. |
+| `GAIA_CONTEXT_SIZE` | _(unset)_ | Context window in tokens. Overrides `AgentConfig::contextSize` (default 16384). `GAIA_CPP_CTX_SIZE` is the deprecated name. |
+| `GAIA_MAX_STEPS` | _(unset)_ | Overrides `AgentConfig::maxSteps`. |
+| `GAIA_MAX_TOKENS` | _(unset)_ | Overrides `AgentConfig::maxTokens`. |
+| `GAIA_API_KEY` | _(unset)_ | Bearer key for the server, used when `AgentConfig::apiKey` and `apiKeyEnv` are empty. |
+| `FIREWORKS_API_KEY` | _(unset)_ | The key `AgentConfig::provider = "fireworks"` uses unless a key is configured. |
 | `GAIA_STREAMING` | _(unset)_ | Set to `1` to enable token streaming without changing code. Overrides the default for `AgentConfig::streaming`. |
 
 **Example — enable streaming for a single run:**
@@ -200,15 +205,15 @@ GAIA_STREAMING=1 ./build/my_agent
 
 **Example — point to a remote server:**
 ```bash
-GAIA_CPP_BASE_URL=http://192.168.1.50:13305 ./build/my_agent
+GAIA_BASE_URL=http://192.168.1.50:13305 ./build/my_agent
 ```
 
 **Example — point to Ollama's OpenAI-compatible endpoint:**
 ```bash
-GAIA_CPP_BASE_URL=http://localhost:11434/v1 LEMONADE_MODEL=gemma4:e2b ./build/my_agent
+GAIA_BASE_URL=http://localhost:11434/v1 GAIA_MODEL_ID=gemma4:e2b ./build/my_agent
 ```
 
-Code-level config always takes precedence over environment variables when explicitly set, but these variables control the *default* value of each field in `AgentConfig`.
+These variables are read when the `Agent` is constructed and **override** the `AgentConfig` passed to it, so one binary can be pointed at another server or model without a rebuild. A provider set in `AgentConfig::provider` is applied after them. Later calls to `setConfig()` or `setModel()` are not overridden.
 
 ---
 
@@ -405,7 +410,7 @@ private:
     static gaia::AgentConfig makeConfig() {
         gaia::AgentConfig cfg;
         cfg.baseUrl = "http://localhost:13305/api/v1";
-        cfg.modelId = "Qwen3-4B-GGUF";  // or any model on your server
+        cfg.modelId = "Gemma-4-E4B-it-GGUF";  // or any model on your server
         cfg.maxSteps = 20;
         return cfg;
     }
@@ -513,18 +518,25 @@ fails CI when the two drift.
 
 ## Relationship to Python GAIA
 
-This C++ library implements the core agent from `src/gaia/agents/base/` of the [GAIA Python package](https://github.com/amd/gaia), and lives alongside it in the same repository under `cpp/`. It targets the same agent loop semantics and MCP integration, without pulling in Python-only features (audio, RAG, Stable Diffusion, REST API server, etc.).
+This C++ library implements the core agent from `src/gaia/agents/base/` of the [GAIA Python package](https://github.com/amd/gaia), and lives alongside it in the same repository under `cpp/`. It targets the same agent loop semantics and MCP integration. Audio and Stable Diffusion remain Python-only.
 
 | Feature | Python | C++ |
 |---------|--------|-----|
 | Agent loop (plan → tool → answer) | ✓ | ✓ |
 | Tool registration | ✓ | ✓ |
-| MCP client (stdio) | ✓ | ✓ |
+| MCP client (stdio and HTTP) | ✓ | ✓ |
 | JSON parsing with fallbacks | ✓ | ✓ |
 | OpenAI-compatible LLM backend | ✓ | ✓ |
+| Hosted models (`provider`) | ✓ Fireworks and AMD gateway through Lemonade, Claude | ✓ Fireworks directly, AMD gateway through Lemonade |
 | Claude provider | ✓ | Python-only |
+| Failed turn names who serves the model | ✓ | ✓ |
+| Switch model mid-conversation | ✓ `switch_model()` | ✓ `switchModel()` |
+| Conversation saved turn by turn | ✓ `start_session_history()` | ✓ `startSessionHistory()` |
+| Ask the user a question mid-turn | ✓ `UserInputToolsMixin` | ✓ `setUserInputCallback()` |
+| Tool allow-list | ✓ `tool_scope` | ✓ `setToolScope()` |
 | OpenAI-compatible server | ✓ (`gaia api`) | ✓ (`gaiacpp serve`) |
-| Audio / RAG / Stable Diffusion | ✓ | Python-only |
+| Document index and retrieval | ✓ | ✓ |
+| Audio / Stable Diffusion | ✓ | Python-only |
 
 ---
 

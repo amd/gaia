@@ -599,13 +599,6 @@ private:
 
 }  // namespace
 
-std::string cloudProviderOf(const std::string& modelId) {
-    const size_t dot = modelId.find('.');
-    if (dot == std::string::npos || dot + 1 >= modelId.size()) return "";
-    const std::string provider = modelId.substr(0, dot);
-    return provider == "fireworks" || provider == "amd" ? provider : "";
-}
-
 void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode) {
     cfg.modelId = modelId;
     // Cloud models behind Lemonade speak native tool calls.
@@ -983,31 +976,8 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
 }
 
 json StdioServer::switchableModels() {
-    static const std::set<std::string> notChat = {"embeddings", "image", "reranker", "reranking", "transcription",
-                                                  "realtime-transcription", "tts", "audio-generation",
-                                                  "voice-design", "classification", "upscaling", "3d"};
-    const json catalog = agent_.lemonade().listModels(true);
-    if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
-        throw std::runtime_error("its model list had no 'data' array");
-    }
     json ids = json::array();
-    for (const auto& m : catalog["data"]) {
-        if (!m.is_object() || !m.contains("id") || !m["id"].is_string()) continue;
-        const std::string id = m["id"].get<std::string>();
-        const bool cloud = !cloudProviderOf(id).empty() || m.value("recipe", "") == "cloud";
-        if (!cloud && m.contains("downloaded") && m["downloaded"].is_boolean() && !m["downloaded"].get<bool>()) continue;
-        bool chat = true;
-        if (m.contains("labels") && m["labels"].is_array()) {
-            bool saysChat = false, saysOther = false;
-            for (const auto& l : m["labels"]) {
-                if (!l.is_string()) continue;
-                saysChat = saysChat || l.get<std::string>() == "chat";
-                saysOther = saysOther || notChat.count(l.get<std::string>()) > 0;
-            }
-            chat = saysChat || !saysOther;
-        }
-        if (chat) ids.push_back(id);
-    }
+    for (const auto& id : switchableChatModels(agent_.lemonade().listModels(true))) ids.push_back(id);
     return ids;
 }
 

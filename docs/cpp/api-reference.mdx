@@ -322,7 +322,7 @@ set LEMONADE_BASE_URL=http://my-server:8080/api/v1
 my_agent.exe
 ```
 
-All other `AgentConfig` fields are set at construction time. For dynamic configuration, read from a config file or registry in your `makeConfig()` function.
+All other `AgentConfig` fields are set at construction time, where the `GAIA_*` environment variables override them, or later with `setConfig()`, `setModel()`, `setMaxSteps()`, `setMaxTokens()` and `setTemperature()`.
 
 Three fields cover keys, retries and large tool output:
 
@@ -429,6 +429,78 @@ protected:
     void init();  // call at end of subclass constructor
 };
 ```
+
+#### Hosted models
+
+`AgentConfig::provider` picks who serves the model. It is applied when the agent is constructed (`applyProvider()` in `gaia/hosted_models.h`):
+
+| `provider` | Runs on | Key |
+|---|---|---|
+| `""` (default) | Whatever `baseUrl` and `modelId` say | `apiKey` / `apiKeyEnv` |
+| `"lemonade"` | A local model; a cloud model id is refused | None |
+| `"fireworks"` | Fireworks AI directly | `FIREWORKS_API_KEY`, unless `apiKey` or `apiKeyEnv` is set |
+| `"amd"` | The AMD LLM gateway, through Lemonade (the `amd.` id prefix is added) | Held by Lemonade |
+
+```cpp
+gaia::AgentConfig cfg;
+cfg.provider = "fireworks";
+cfg.modelId = "accounts/fireworks/models/glm-4p6";
+MyAgent agent(cfg);  // throws gaia::HostedProviderError when FIREWORKS_API_KEY is unset
+```
+
+An unknown provider, a missing model, or a model id that names another provider throws `std::invalid_argument`. Nothing falls back to a local model. Fireworks needs a build with TLS (OpenSSL).
+
+A failed model call's answer names who serves the model: `Unable to complete task due to LLM error: Fireworks AI: ...`, `Lemonade on this machine: ...`, or `The model server at host:port: ...` for an address you chose. Override `modelServiceLabel()` and return `""` to leave the message unlabelled.
+
+#### Switching models, saved conversations, asking the user
+
+```cpp
+// Move to another model the server can run now; the conversation is kept.
+// Throws std::runtime_error and stays on the old model if it is not listed.
+std::string switchModel(const std::string& target);
+
+// Keep the conversation in a SessionStore: an existing session is loaded,
+// and every finished turn is saved. onCut is told how many old turns left
+// the model's view.
+void startSessionHistory(std::shared_ptr<SessionStore> store, const std::string& sessionId,
+                         HistoryCutCallback onCut = {});
+void stopSessionHistory();
+void setHistoryCutCallback(HistoryCutCallback cb);
+
+// End the running turn with your own last word instead of "[Cancelled after N step(s)]".
+void requestCancel(const std::string& finalMessage);
+
+// Give the model a request_user_input tool. Return std::nullopt when nobody
+// answered: the model is told so, and never gets a default as the answer.
+void setUserInputCallback(UserInputCallback ask);
+
+// Allow only these tools to run; every other registered tool is turned off.
+void setToolScope(const std::vector<std::string>& allowed);
+```
+
+```cpp
+auto store = std::make_shared<gaia::SessionStore>();
+agent.startSessionHistory(store, "support-chat-42");
+agent.processQuery("Find the Q3 report");
+agent.switchModel("Qwen3.5-4B-GGUF");
+agent.processQuery("Summarize its second section");  // still knows the report
+```
+
+`history()`, `setHistory()` and `clearHistory()` are safe to call from any thread between turns.
+
+`cpp/examples/base_agent_demo.cpp` shows all of these in one runnable program.
+
+Set `AgentConfig::toolDocsOnInvalidCall = true` to answer a tool call that has invalid arguments with the tool's full docs as well as the error, once per tool per turn. It is off by default.
+
+#### Tools you can register
+
+These ship in the framework, so a custom agent can register them without copying code:
+
+| Header | What it gives the model |
+|---|---|
+| `gaia/bash_tools.h` | `BashTools`: a confined, approval-gated shell command tool |
+| `gaia/wait_condition.h` | `waitForConditionTool()`: poll a shell command until it succeeds |
+| `gaia/tool_search.h` | `searchToolsTool()`: find a registered tool or skill by what it does |
 
 ### ApiServer
 

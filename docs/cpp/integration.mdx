@@ -248,7 +248,7 @@ private:
     static gaia::AgentConfig makeConfig() {
         gaia::AgentConfig cfg;
         cfg.baseUrl = "http://localhost:13305/api/v1";
-        cfg.modelId = "Qwen3-4B-GGUF";
+        cfg.modelId = "Gemma-4-E4B-it-GGUF";
         cfg.maxSteps = 10;
         return cfg;
     }
@@ -281,7 +281,7 @@ target_link_libraries(time_agent PRIVATE gaia::gaia_core)
 
 ## Using Alternative LLM Backends
 
-The GAIA C++ agent framework is **not tied to [Lemonade](https://lemonade-server.ai) or any specific LLM provider**. It talks to a standard HTTP endpoint that implements the OpenAI chat completions API and accepts requests without additional authentication. Switch backends by changing two fields:
+The GAIA C++ agent framework is **not tied to [Lemonade](https://lemonade-server.ai) or any specific LLM provider**. It talks to a standard HTTP endpoint that implements the OpenAI chat completions API. Switch backends by changing two fields, plus `apiKeyEnv` when the endpoint needs a bearer key:
 
 ```cpp
 gaia::AgentConfig cfg;
@@ -375,7 +375,7 @@ That is the entire API surface. No embeddings endpoint, no streaming (unless `cf
     gaia::AgentConfig cfg;
     // defaults work out of the box
     cfg.baseUrl = "http://localhost:13305/api/v1";
-    cfg.modelId = "Qwen3-4B-GGUF";
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
     ```
   </Tab>
 </Tabs>
@@ -400,9 +400,15 @@ If OpenSSL isn't found, the build still succeeds but falls back to HTTP only.
     cfg.modelId = "gpt-4o";
     ```
 
-    <Warning>
-    The C++ framework does not currently read `OPENAI_API_KEY`, expose an API-key field, or send an `Authorization` header. OpenAI's hosted API therefore cannot be used directly with this configuration. Use an OpenAI-compatible endpoint that accepts unauthenticated requests, or patch the `gaia_core` C++ transport in your integration to configure authentication.
-    </Warning>
+    Name the environment variable that holds the key and the framework sends it as `Authorization: Bearer <key>`:
+
+    ```cpp
+    cfg.apiKeyEnv = "OPENAI_API_KEY";
+    ```
+
+    <Note>
+    A named variable that is unset stops the agent at construction; it never sends an anonymous request. GAIA tests its agent against Lemonade and Fireworks, not against OpenAI's hosted API.
+    </Note>
   </Tab>
 
   <Tab title="Azure OpenAI">
@@ -413,12 +419,12 @@ If OpenSSL isn't found, the build still succeeds but falls back to HTTP only.
     ```
 
     <Warning>
-    Azure OpenAI requires an `api-key` header, which the C++ framework does not currently send. This configuration will be rejected until authentication support is added to the transport.
+    Azure OpenAI requires an `api-key` header. The C++ framework sends a key only as `Authorization: Bearer`, so this configuration is rejected by Azure.
     </Warning>
   </Tab>
 
   <Tab title="Any OpenAI-compatible API">
-    Any hosted service that exposes a `/chat/completions` endpoint and accepts unauthenticated requests works:
+    Any hosted service that exposes a `/chat/completions` endpoint works. Set `apiKeyEnv` when it needs a bearer key:
 
     ```cpp
     gaia::AgentConfig cfg;

@@ -33,7 +33,7 @@
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
 
-#include "bash_tools.h"
+#include <gaia/bash_tools.h>
 #include "cli_setup.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"

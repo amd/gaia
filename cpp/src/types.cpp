@@ -365,6 +365,8 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.skillSet              = j.value("skillSet",              c.skillSet);
     c.skillManifest         = j.value("skillManifest",         c.skillManifest);
     c.apiKeyEnv             = j.value("apiKeyEnv",             c.apiKeyEnv);
+    c.provider              = j.value("provider",              c.provider);
+    c.toolDocsOnInvalidCall = j.value("toolDocsOnInvalidCall", c.toolDocsOnInvalidCall);
     c.llmRetries            = j.value("llmRetries",            c.llmRetries);
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
@@ -423,6 +425,8 @@ json AgentConfig::toJson() const {
         {"skillSet",              skillSet},
         {"skillManifest",         skillManifest},
         {"apiKeyEnv",             apiKeyEnv},
+        {"provider",              provider},
+        {"toolDocsOnInvalidCall", toolDocsOnInvalidCall},
         {"llmRetries",            llmRetries},
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},

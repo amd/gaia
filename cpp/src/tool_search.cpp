@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-#include "tool_search.h"
+#include "gaia/tool_search.h"
 
 #include <algorithm>
 #include <cctype>
@@ -53,18 +53,6 @@ int score(const std::set<std::string>& query, const std::string& name, const std
     return total;
 }
 
-std::string formatDocs(const ToolInfo& tool) {
-    std::ostringstream out;
-    out << "[Tool docs: " << tool.name << "]\n" << tool.description;
-    if (!tool.parameters.empty()) out << "\nParameters:";
-    for (const auto& p : tool.parameters) {
-        out << "\n- " << p.name << " (" << (p.type == ToolParamType::UNKNOWN ? "string" : paramTypeToString(p.type))
-            << ", " << (p.required ? "required" : "optional") << ")";
-        if (!p.description.empty()) out << ": " << p.description;
-    }
-    return out.str();
-}
-
 std::vector<std::pair<std::string, int>> top(const std::vector<std::pair<std::string, int>>& scored, size_t limit) {
     std::vector<std::pair<std::string, int>> hits;
     for (const auto& s : scored) {
@@ -78,6 +66,18 @@ std::vector<std::pair<std::string, int>> top(const std::vector<std::pair<std::st
 }
 
 }  // namespace
+
+std::string formatToolDocs(const ToolInfo& tool) {
+    std::ostringstream out;
+    out << "[Tool docs: " << tool.name << "]\n" << tool.description;
+    if (!tool.parameters.empty()) out << "\nParameters:";
+    for (const auto& p : tool.parameters) {
+        out << "\n- " << p.name << " (" << (p.type == ToolParamType::UNKNOWN ? "string" : paramTypeToString(p.type))
+            << ", " << (p.required ? "required" : "optional") << ")";
+        if (!p.description.empty()) out << ": " << p.description;
+    }
+    return out.str();
+}
 
 json searchTools(const ToolRegistry& registry, const std::map<std::string, std::string>& skills,
                  const std::string& rawQuery) {
@@ -114,7 +114,7 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
     for (size_t i = 0; i < tools.size(); ++i) {
         toolNames.push_back(tools[i].first);
         if (i < kToolDocs) {
-            docs += (docs.empty() ? "" : "\n\n") + formatDocs(*registry.findTool(tools[i].first));
+            docs += (docs.empty() ? "" : "\n\n") + formatToolDocs(*registry.findTool(tools[i].first));
         }
     }
     json skillList = json::array();
