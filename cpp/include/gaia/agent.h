@@ -603,6 +603,10 @@ private:
     int turnStep_ = 0;
     /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
     std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
+    /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which
+    /// only tests set (to run a 15-minute limit in a second).
+    std::chrono::steady_clock::duration clockSkew_{};
+    std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;

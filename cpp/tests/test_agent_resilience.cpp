@@ -2504,6 +2504,14 @@ public:
 protected:
     void registerTools() override {
         ResilienceAgent::registerTools();
+        // Moves the agent's clock on by `s` seconds, as a long command would.
+        toolRegistry().registerTool(
+            "advance", "Let time pass",
+            [this](const json& args) -> json {
+                clockSkew_ += std::chrono::seconds(args.value("s", 0));
+                return json{{"status", "ok"}};
+            },
+            {{"s", ToolParamType::INTEGER, true, "Seconds"}});
         for (const char* name : {"bash_execute", "wait_for_condition", "other_tool"}) {
             toolRegistry().registerTool(
                 name, "Records its arguments",
@@ -2639,4 +2647,32 @@ TEST(AgentHeadlessChecks, ATimeLimitRoundTripsAndIsNeverNegative) {
     c.timeLimitSec = 900;
     EXPECT_EQ(AgentConfig::fromJson(c.toJson()).timeLimitSec, 900);
     EXPECT_THROW(AgentConfig::fromJson(json{{"timeLimitSec", -1}}), std::invalid_argument);
+}
+
+// A 100 s limit: at half the time a notice says to get a valid answer in place, at 80% to stop
+// improving, and with less than the closing answer's room left the turn stops for one.
+TEST(AgentHeadlessChecks, TheModelHearsAtHalfAndEightyPercentAndIsStoppedBeforeTheEnd) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "advance", R"({"s":55})"));
+    mock.pushResponse(call("c2", "advance", R"({"s":30})"));
+    mock.pushResponse(call("c3", "advance", R"({"s":10})"));
+    mock.pushResponse(answerReply("What I have."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 100;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("tune it");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u) << r.dump();
+    EXPECT_EQ(bodies[0].find("[Time]"), std::string::npos) << "nothing at the start";
+    const std::string half = lastUserText(bodies[1]);
+    EXPECT_NE(half.find("[Time] about 45 seconds left"), std::string::npos) << "(55 s used of 100): " << half;
+    EXPECT_NE(half.find("If no complete, valid answer is in place yet"), std::string::npos) << half;
+    const std::string late = lastUserText(bodies[2]);
+    EXPECT_NE(late.find("Stop improving"), std::string::npos) << late;
+    EXPECT_NE(lastUserText(bodies[3]).find("[Time limit nearly reached]"), std::string::npos) << lastUserText(bodies[3]);
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    EXPECT_EQ(r["result"], "What I have.");
+    // The notices are this turn's only: none is kept for the next.
+    for (const auto& m : agent.history()) EXPECT_EQ(m.content.find("[Time]"), std::string::npos) << m.content;
 }

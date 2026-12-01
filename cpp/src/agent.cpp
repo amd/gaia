@@ -1626,13 +1626,14 @@ namespace {
 // timeout in seconds (default 120 s). A default counts as given, so a tool left at its default
 // can't run past the limit either. Any other tool's arguments are untouched.
 json withinTimeLimit(const std::string& tool, const json& args,
-                     std::optional<std::chrono::steady_clock::time_point> deadline, double reserveSec) {
+                     std::optional<std::chrono::steady_clock::time_point> deadline, double reserveSec,
+                     std::chrono::steady_clock::time_point now) {
     if (!deadline || !args.is_object()) return args;
     const bool shell = tool == "bash_execute";
     const bool wait = tool == "wait_for_condition";
     if (!shell && !wait) return args;
     const double left =
-        std::chrono::duration<double>(*deadline - std::chrono::steady_clock::now()).count() - reserveSec;
+        std::chrono::duration<double>(*deadline - now).count() - reserveSec;
     const double leftSec = (std::max)(1.0, left);
     json out = args;
     if (shell) {
@@ -1650,7 +1651,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs) {
     const int limitSec = turnDeadline_ ? config().timeLimitSec : 0;
     const std::string named = tools_.resolveName(toolName);
     const json toolArgs = withinTimeLimit(named.empty() ? toolName : named, rawToolArgs, turnDeadline_,
-                                          (std::max)(30.0, 0.08 * limitSec) + 5.0);
+                                          (std::max)(30.0, 0.08 * limitSec) + 5.0, turnClock());
     const auto started = std::chrono::steady_clock::now();
     const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     toolApprovalWait_ = 0.0;
@@ -2632,7 +2633,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             stepsTaken + 5 > stepsLimit) {
             return std::nullopt;
         }
-        if (turnDeadline_ && std::chrono::steady_clock::now() >
+        if (turnDeadline_ && turnClock() >
                                  *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
             return std::nullopt;
         }
@@ -2674,7 +2675,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
     // stops for a closing answer shortly before it.
-    const auto turnStarted = std::chrono::steady_clock::now();
+    const auto turnStarted = turnClock();
     turnDeadline_.reset();
     if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
     struct ClearDeadline {
@@ -2683,8 +2684,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     } clearDeadline{turnDeadline_};
     int timeLevelSent = 0;  // 1: half the time gone, 2: 80% gone
     const auto minutes = [](double sec) {
-        const long m = static_cast<long>(sec / 60.0 + 0.5);
-        return m < 1 ? std::string("under a minute") : "about " + std::to_string(m) + " minute" + (m == 1 ? "" : "s");
+        if (sec < 120) return "about " + std::to_string(static_cast<long>(sec + 0.5)) + " seconds";
+        return "about " + std::to_string(static_cast<long>(sec / 60.0 + 0.5)) + " minutes";
     };
 
     while (stepsTaken < stepsLimit && finalAnswer.empty()) {
@@ -2753,7 +2754,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         if (turnDeadline_) {
             const double limit = cfg.timeLimitSec;
-            const double used = std::chrono::duration<double>(std::chrono::steady_clock::now() - turnStarted).count();
+            const double used = std::chrono::duration<double>(turnClock() - turnStarted).count();
             const double left = limit - used;
             // Room for the closing answer: 8% of the limit, at least 30 s.
             if (left <= (std::max)(30.0, 0.08 * limit)) {
