@@ -802,6 +802,21 @@ class PaneHost {
     return this.listTabs(sessionId);
   }
 
+  /** Reveal the chat's browser pane without navigating anywhere yet. */
+  agentShow(sessionId) {
+    this.requireSession(sessionId);
+    const visible = this.chatTabs(sessionId).filter(({ state }) => state.control !== "private");
+    if (visible.length === 0) {
+      const id = this.addTab(sessionId);
+      const tab = this.requireTab(id);
+      tab.state.openedBy = sessionId;
+      this.activeByChat.set(sessionId, id);
+      this.syncViews();
+    }
+    this.deps.onShowRequest(sessionId);
+    return this.listTabs(sessionId);
+  }
+
   /**
    * @param {string} sessionId
    * @param {TabId | null} id

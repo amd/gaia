@@ -233,7 +233,7 @@ describe("parsing", () => {
     ["evaluate", { tabId: null, script: "x", frames: "main", allowedOrigins: [] }, /"args" is required/],
     ["logs", { ...requests.logs, limit: 0 }, /"limit"/],
     ["screenshot", { ...requests.screenshot, maxWidth: 99999 }, /"maxWidth"/],
-    ["tabs", { sessionId: "c", op: "close", tabId: "tab-1" }, /"op" must be one of list, open, select/],
+    ["tabs", { sessionId: "c", op: "close", tabId: "tab-1" }, /"op" must be one of list, open, select, show/],
     ["navigate", { sessionId: "c", tabId: 3, to: "back", allowedOrigins: [] }, /"tabId"/],
     ["origin", { tabId: null }, /"sessionId"/],
   ])("a bad %s body names what is wrong", (op, body, message) => {
@@ -540,6 +540,20 @@ describe("agent ops", () => {
     const err = await host.agentNavigate("chat-1", null, "reload", ["http://localhost:5173"]).catch((e) => e);
     expect(err).toMatchObject({ code: "off_scope", data: { origin: "https://other.example" } });
     expect(err.message).not.toMatch(/secret-path|Title of/);
+  });
+
+  test("tabs show reveals the pane without navigating and refuses another chat", async () => {
+    const { host } = makeHost();
+    const handlers = createHandlers({ getHost: () => host, devServers: { list: () => [] }, appVersion: "1.0.0" });
+    const parsed = parseRequest("tabs", { sessionId: "chat-1", op: "show" });
+    const res = await handlers.tabs(parsed.req);
+    expect(host.deps.onShowRequest).toHaveBeenCalledWith("chat-1");
+    expect(res.tabs.length).toBeGreaterThanOrEqual(1);
+    expect(res.activeTabId).toBeTruthy();
+
+    await expect(handlers.tabs(parseRequest("tabs", { sessionId: "other-chat", op: "show" }).req)).rejects.toMatchObject({
+      code: "not_in_desktop",
+    });
   });
 
   test("the agent can't open a name that resolves to one of GAIA's own ports", async () => {

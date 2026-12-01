@@ -185,7 +185,7 @@ const PARSERS = {
   attach: (b) => ({ sessionId: str(b, "sessionId", { max: 200 }) }),
   tabs: (b) => {
     const sessionId = session(b);
-    const op = oneOf(b, "op", ["list", "open", "select"]);
+    const op = oneOf(b, "op", ["list", "open", "select", "show"]);
     if (op === "open") return { sessionId, op, url: str(b, "url"), allowedOrigins: origins(b) };
     if (op === "select") return { sessionId, op, tabId: str(b, "tabId", { max: 100 }) };
     return { sessionId, op };
@@ -321,6 +321,7 @@ function createHandlers({ getHost, devServers, appVersion }) {
       const h = host(req.sessionId);
       if (req.op === "open") return h.agentOpen(req.sessionId, req.url, scope(req));
       if (req.op === "select") return h.agentSelect(req.sessionId, req.tabId);
+      if (req.op === "show") return h.agentShow(req.sessionId);
       return h.listTabs(req.sessionId);
     },
     navigate: async (req) => host(req.sessionId).agentNavigate(req.sessionId, req.tabId, req.to, scope(req)),

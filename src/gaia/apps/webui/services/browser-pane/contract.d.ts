@@ -335,7 +335,8 @@ export interface BridgeOps {
     req:
       | { sessionId: string; op: "list" }
       | { sessionId: string; op: "open"; url: string; allowedOrigins: AllowedOrigins }
-      | { sessionId: string; op: "select"; tabId: TabId };
+      | { sessionId: string; op: "select"; tabId: TabId }
+      | { sessionId: string; op: "show" };
     res: TabsReply;
   };
   navigate: {
