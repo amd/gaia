@@ -607,8 +607,10 @@ const char* ToolRegistry::declinedHint() {
            "repeat it or reword it: the same command, script, or change to the same "
            "file through another tool is the same call. Carry on with the task by a "
            "different, legitimate means (another tool, a loaded skill's tool, reading "
-           "the files directly), and say in your answer what you could not do. If "
-           "nothing else can do the job, tell the user what you need and why. "
+           "the files directly), and say in your answer what you could not do. A "
+           "different means never sends the declined address, file or data to another "
+           "site or service. If nothing else can do the job, tell the user what you "
+           "need and why. "
            "Describe the declined action in plain words without naming internal tool IDs.";
 }
 

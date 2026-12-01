@@ -32,6 +32,7 @@
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/web_tools.h>
 
 #include "bash_tools.h"
 #include "gaia_agent.h"
@@ -373,6 +374,12 @@ std::string pathAccessQuestion(const json& args) {
     if (kind == "folder") return "Allow GAIA to use the folder " + path + " and everything in it for this session?";
     if (kind == "file") return "Allow GAIA to use the file " + path + " for this session?";
     return "Allow GAIA to use " + path + " for this session?";
+}
+
+std::string forwardingQuestion(const json& args) {
+    const std::string url = args.value("url", "");
+    return "Send " + visible(WebTools::forwardedUrl(url), Shown::Name) + " to another site? GAIA would fetch " +
+           visible(url, Shown::Name);
 }
 
 bool sameOrInside(const std::string& path, const std::string& folder) {
@@ -787,6 +794,7 @@ private:
         const std::string autoSummary = AutomationStore::confirmSummary(tool, args);
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                           : pathAccess ? pathAccessQuestion(args)
+                                          : tool == "web_fetch" ? forwardingQuestion(args)
                                                        : !autoSummary.empty() ? autoSummary : "Use " + tool;
         json ev = {{"type", "needs_confirmation"},
                    {"run_id", run->id},

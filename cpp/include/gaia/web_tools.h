@@ -65,9 +65,15 @@ public:
     /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1. Bodies past 8 MB are cut. A long page is
     /// returned a part at a time: `offset` reads on, `find` returns the passages
     /// around a word, and a cut part names the offset of the next one.
-    /// Policy: ALLOW, as the Python agent's fetch_page: it runs without a card.
-    /// The agent refuses it beforehand when the internet is off.
+    /// Policy: a plain read runs without a card, as the Python agent's fetch_page.
+    /// A URL that carries another web address (forwardedUrl) asks first, since it
+    /// hands that address to a third party. The agent refuses it beforehand when
+    /// the internet is off.
     static ToolInfo webFetch(std::shared_ptr<WebPageCache> cache = nullptr);
+
+    /// The http(s) address `url` passes on in its path or query (a metadata or
+    /// proxy service's `?url=https://...`, percent-encoded or not); "" if none.
+    static std::string forwardedUrl(const std::string& url);
 
     /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
     /// rate-limit/bot-check responses) and return structured results
