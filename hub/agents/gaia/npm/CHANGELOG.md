@@ -7,6 +7,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
+
 ### Changed
 
 - **The `linux-x64` sidecar no longer ships ALSA (LGPL).** Speaker labelling

@@ -261,13 +261,20 @@ def _alsa_linked_libraries() -> list[Path]:
     return libraries
 
 
+PATCHELF_TIMEOUT_S = 60
+
+
 def _needed(patchelf: str, library: Path) -> list[str]:
-    result = subprocess.run(
-        [patchelf, "--print-needed", str(library)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            [patchelf, "--print-needed", str(library)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PATCHELF_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise SystemExit(f"freeze: patchelf timed out reading {library}.") from exc
     if result.returncode != 0:
         raise SystemExit(
             f"freeze: patchelf could not read {library}: "
@@ -287,10 +294,16 @@ def point_at_system_alsa(patchelf: str, libraries: list[Path]) -> list[Path]:
         for name in _needed(patchelf, library):
             if not VENDORED_ALSA.match(name):
                 continue
-            subprocess.run(
-                [patchelf, "--replace-needed", name, SYSTEM_ALSA, str(library)],
-                check=True,
-            )
+            try:
+                subprocess.run(
+                    [patchelf, "--replace-needed", name, SYSTEM_ALSA, str(library)],
+                    check=True,
+                    timeout=PATCHELF_TIMEOUT_S,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise SystemExit(
+                    f"freeze: patchelf timed out relinking {library}."
+                ) from exc
             if name in _needed(patchelf, library):
                 raise SystemExit(
                     f"freeze: patchelf left {name} in {library}'s dependencies."

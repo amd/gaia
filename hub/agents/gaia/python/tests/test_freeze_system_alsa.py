@@ -216,7 +216,9 @@ def test_a_real_elf_is_relinked_to_the_system_soname(tmp_path):
     ext = tmp_path / source.name
     shutil.copy2(source, ext)
     patchelf = shutil.which("patchelf")
-    subprocess.run([patchelf, "--add-needed", VENDORED, str(ext)], check=True)
+    subprocess.run(
+        [patchelf, "--add-needed", VENDORED, str(ext)], check=True, timeout=60
+    )
 
     assert freeze.point_at_system_alsa(patchelf, [ext]) == [ext]
     needed = freeze._needed(patchelf, ext)
