@@ -3161,6 +3161,26 @@ TEST(GaiaAgentTest, PrivateChatDisablesMemoryWriteToolsWhileKeepingRecall) {
     EXPECT_NE(systemMessageText(bodies[0]).find("This chat is private"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, PrivateChatTellsTheModelToSayNothingIsSavedInsteadOfHunting) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("This chat is private, so nothing from it is saved."));
+
+    GaiaAgent::Options o = optionsFor(w);
+    o.memoryPrivate = std::make_shared<std::atomic<bool>>(true);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, o);
+
+    agent.processQuery("Remember that my gym locker code is 7731.");
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string system = systemMessageText(bodies[0]);
+    EXPECT_NE(system.find("tell them this chat is private, so nothing from it is saved"), std::string::npos);
+    EXPECT_NE(system.find("Do not look for tools, skills or files to save it another way"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, ReenablingMemoryOnCompactModelKeepsCompactWithheldMemoryToolsOff) {
     Workdir w;
     bench::MockLlmServer mock;
