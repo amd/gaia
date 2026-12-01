@@ -6127,6 +6127,17 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         request.session_id,
                         exc,
                     )
+            # Timed here, not from the rows: a follow-up added mid-turn is the last user row.
+            inference_stats = dict(inference_stats or {})
+            inference_stats["seconds"] = round(
+                max(
+                    _time.monotonic()
+                    - turn_started
+                    - (inference_stats.get("waiting_seconds") or 0),
+                    0.0,
+                ),
+                1,
+            )
             if turn_place:
                 inference_stats = {**(inference_stats or {}), "place": turn_place}
             if route:
