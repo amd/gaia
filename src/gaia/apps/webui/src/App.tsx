@@ -57,6 +57,7 @@ import { shouldShowStartupScreen } from './utils/startupGate';
 import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
 import { MOBILE_MAX_PX } from './utils/constants';
+import { startAgentTerminal } from './terminal/terminalActions';
 import type { SetupCheck, StartCard } from './types';
 
 // Heavy, occasional screens load on first use.
@@ -176,6 +177,11 @@ function App() {
     const initialized = useChatStore((s) => s.systemStatus?.initialized === true);
     const mainUiShownRef = useRef(false);
     const setShowNotificationPanel = useNotificationStore((s) => s.setShowPanel);
+
+    // Tells the desktop app whether GAIA may run its commands in the terminal (once per window).
+    useEffect(() => {
+        startAgentTerminal();
+    }, []);
 
     // A successful restore is news for a moment; a failed one waits for the user to pick a model.
     useEffect(() => {

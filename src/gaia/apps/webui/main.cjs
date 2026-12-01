@@ -123,6 +123,7 @@ const { createEngineInstall } = require("./services/engine-install.cjs");
 const autoUpdater = require("./services/auto-updater.cjs");
 const agentSeeder = require("./services/agent-seeder.cjs");
 const folderDialog = require("./services/folder-dialog.cjs");
+const { createTerminalManager } = require("./services/terminal-manager.cjs");
 const {
   isAllowedExternalUrl,
   isInAppNavigation,
@@ -319,6 +320,8 @@ let devServers = null;
 function paneDiscoveryFile() {
   return paneDiscoveryPath({ devQa: Boolean(devQa), userDataDir: app.getPath("userData"), gaiaDir: _GAIA_DIR });
 }
+/** @type {ReturnType<typeof createTerminalManager> | null} */
+let terminalManager = null;
 
 /** @type {PortManager} */
 const portManager = new PortManager({
@@ -1079,16 +1082,33 @@ function initializeServices() {
   });
   browserPane.attach(mainWindow);
 
-  // The agent reaches the pane through this loopback bridge, in-process or from a sidecar.
+  // Before the bridge: the agent runs its commands in the terminal through it.
+  terminalManager = createTerminalManager({
+    pty: require("node-pty"),
+    ipcMain,
+    isTrustedSender: (sender) =>
+      Boolean(mainWindow) && !mainWindow.isDestroyed() && sender === mainWindow.webContents,
+    hookDir: path.join(app.getPath("userData"), "terminal"),
+    HeadlessTerminal: require("@xterm/headless").Terminal,
+    windowContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+  });
+  terminalManager.registerIpcHandlers();
+
+  // The agent reaches the pane and the terminal through this loopback bridge, in-process or from a sidecar.
   startPaneBridge({
     discoveryFile: paneDiscoveryFile(),
-    handlers: createPaneBridgeHandlers({ getHost: () => browserPane.getHost(), devServers, appVersion: app.getVersion() }),
+    handlers: createPaneBridgeHandlers({
+      getHost: () => browserPane.getHost(),
+      devServers,
+      appVersion: app.getVersion(),
+      getTerminals: () => (terminalManager ? terminalManager.agent : null),
+    }),
   })
     .then((bridge) => {
       paneBridge = bridge;
     })
     .catch((err) => {
-      console.error(`[main] The browser pane bridge did not start, so the agent can't use the pane: ${err.message}`);
+      console.error(`[main] The desktop bridge did not start, so the agent can't use the pane or the terminal: ${err.message}`);
     });
 
   console.log("[main] Services initialized");
@@ -1413,11 +1433,21 @@ function workCanBeLost() {
   return Boolean(trayManager && backendProcess);
 }
 
+function busyTerminals() {
+  return terminalManager ? terminalManager.busyCount() : 0;
+}
+
+/** The backend's running work, plus terminal tabs with a command still running. */
+async function workInProgress() {
+  const work = workCanBeLost() ? await fetchWorkInProgress(backendPort) : { answers: [], indexing: [] };
+  return { ...work, terminals: busyTerminals() };
+}
+
 /** Ask about losing work in front of the window, even when it was hidden or minimized. */
 function askAboutRunningWork(action) {
   return confirmQuit({
     action,
-    getWork: () => fetchWorkInProgress(backendPort),
+    getWork: workInProgress,
     showMessageBox: (opts) => {
       if (!mainWindow || mainWindow.isDestroyed()) return dialog.showMessageBox(opts);
       const wasMinimized = mainWindow.isMinimized();
@@ -1434,7 +1464,9 @@ function askAboutRunningWork(action) {
 
 /** Restarting into an update: the installer starts at once, so ask first. */
 function confirmUpdateRestart() {
-  return workCanBeLost() ? askAboutRunningWork(RESTART_FOR_UPDATE) : Promise.resolve(true);
+  return workCanBeLost() || busyTerminals() > 0
+    ? askAboutRunningWork(RESTART_FOR_UPDATE)
+    : Promise.resolve(true);
 }
 
 // Every quit asks first while an answer or index job would be lost; an
@@ -1442,7 +1474,7 @@ function confirmUpdateRestart() {
 const quitGuard = installQuitGuard({
   app,
   updater: electronAutoUpdater,
-  shouldAsk: () => !fatalQuitting && workCanBeLost(),
+  shouldAsk: () => !fatalQuitting && (workCanBeLost() || busyTerminals() > 0),
   confirm: () => askAboutRunningWork(QUIT),
   onQuitting: () => {
     isQuitting = true;
@@ -1499,6 +1531,11 @@ async function cleanup() {
   if (keepAwake) {
     keepAwake.destroy();
     keepAwake = null;
+  }
+
+  if (terminalManager) {
+    terminalManager.destroy();
+    terminalManager = null;
   }
 
   if (paneBridge) {

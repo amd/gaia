@@ -58,7 +58,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app › Everything the app does › The app itself",
-        "| Feature | What it does |\n|---|---|\n| Tray icon | GAIA keeps running in the tray and shows what it is doing. |\n| Browser pane | Browse beside the chat, send parts of a page to GAIA, and watch GAIA read, act and preview its dev servers there. |\n| Updates | Update when it suits you, pin a version, or go back to the last one. |\n| Settings | Every Settings tab, and where each option is explained. |\n| Ask about the app | Ask GAIA how to do something in the app; it answers from this guide and shows the setting or a button that opens it. |\n| Logs and troubleshooting | Read every log in the app and save a report to share. |",
+        "| Feature | What it does |\n|---|---|\n| Tray icon | GAIA keeps running in the tray and shows what it is doing. |\n| Browser pane | Browse beside the chat, send parts of a page to GAIA, and watch GAIA read, act and preview its dev servers there. |\n| Terminal | A real terminal beside the chat. Run a command GAIA shows you with one click, then send GAIA the result. |\n| Updates | Update when it suits you, pin a version, or go back to the last one. |\n| Settings | Every Settings tab, and where each option is explained. |\n| Ask about the app | Ask GAIA how to do something in the app; it answers from this guide and shows the setting or a button that opens it. |\n| Logs and troubleshooting | Read every log in the app and save a report to share. |",
     ),
     (
         "agent_ui",
@@ -448,7 +448,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Shortcuts",
-        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there.",
+        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there.",
     ),
     (
         "agent_ui",
@@ -719,6 +719,16 @@ SECTIONS = (
         "agent_ui",
         "The desktop app › Browser pane › Dev servers",
         "  approves nothing. Asking for a server that is already running exactly as\n  written reuses it without asking.\n- **One at a time per name.** Asking again for a running server returns it; a\n  changed configuration restarts it. If the server exits before its port\n  answers, GAIA shows its last 30 log lines.\n- **Logs.** Each server's output goes to one log file of at most 1 MB in the\n  app's data folder. Ask \"any errors in the dev server?\" and GAIA reads the\n  error lines, or lines holding some text.\n- **The project and `cwd` must be in folders this chat may use.**\n- **Servers start only this way.** A shell command or Python script that\n  starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)\n  is refused, because those tools wait for the command to finish and would\n  hang the turn. GAIA is told to use the dev server instead, or, outside the\n  desktop app, to ask you to run it in your own terminal. The browser does not\n  open `file://` pages; GAIA serves the file's folder instead.\n- **Servers belong to the app, not one chat.** Any chat's GAIA can use a\n  running server. **Dev servers** names the chat that started each one, and\n  deleting a chat stops the servers no other chat has asked for. GAIA in one\n  chat sees, stops and reads the logs of only the servers it started or reused\n  in that chat.\n- **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch\n  stops the servers it left running, checking each process is still the one\n  it started.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Terminal",
+        "The desktop app has a terminal built in, for commands GAIA shows you to run\nyourself: a sign-in that asks questions, a step you declined earlier, or anything\nyou would rather run by hand. It is a real shell (PowerShell on Windows, your own\nshell on macOS and Linux). A browser tab and the phone link don't have it.\n\n- **Open it** with the terminal button in the chat header or `` Ctrl+` ``. It sits\n  between the conversation and the message box. Drag its top edge to resize it,\n  use **+** for another tab, and the arrow at the end of its bar to hide it. A\n  hidden terminal keeps running; the header button shows a dot while a command runs.\n- **Run in terminal** appears beside **Copy** on a one-line command in an answer.\n  It opens the terminal and types the command at the prompt. Nothing runs until\n  you press Enter, and you can edit the command first. A block of several lines\n  keeps **Copy** only.\n- **Send result to GAIA** appears when a command ends, next to **Finished** or\n  **Failed** and how long it took. It attaches the command and the end of its\n  output (up to 200 lines) to your next message, so GAIA can carry on. After a\n  failure the button reads **Ask GAIA about this error**.\n\nGAIA never presses Enter in your terminal and sees nothing you do there unless you\nsend it. What you run there is yours: it is not limited by the chat's permission\nmode or its Internet switch, and Undo\ncan't restore files a terminal command changed.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Terminal",
+        "Each new tab starts in your home folder and finds programs installed since GAIA\nstarted. Quitting while a command runs asks first. PowerShell, bash and zsh report\nwhen a command ends; with another shell the terminal shows no Finished or Failed\nline and offers **Send what's on screen to GAIA** instead.",
     ),
     (
         "agent_ui",
