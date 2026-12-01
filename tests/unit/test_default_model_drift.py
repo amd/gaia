@@ -25,8 +25,10 @@ MODEL_COPIES = [
         r"export const DEFAULT_MODEL_NAME = '([^']+)';",
     ),
     ("tui/internal/lemonade/serverinfo.go", r'const DefaultChatModel = "([^"]+)"'),
-    ("cpp/agents/gaiacpp/main.cpp", r'\{"modelId", "([^"]+)"\}'),
-    ("cpp/agents/gaiacpp/sidecar.cpp", r'defaultModel\.empty\(\) \? "([^"]+)"'),
+    (
+        "cpp/agents/gaiacpp/gaia_setup.h",
+        r'constexpr const char\* kGaiaFallbackModel = "([^"]+)";',
+    ),
 ]
 
 
