@@ -155,7 +155,8 @@ TEST(TypesTest, ReasoningEffortMustBeOneWord) {
     for (const char* ok : {"", "low", "medium", "high", "xhigh", "max", "very_high", "level-2"}) {
         EXPECT_TRUE(validReasoningEffort(ok)) << ok;
     }
-    for (const char* bad : {"High", "very high", "low;", "\"high\"", "lowwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"}) {
+    for (const char* bad : {"High", "very high", "low;", "\"high\"", "lowwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+                            "-", "_", "---", "5", "-high", " high", "high\n", "h\xc3\xa9"}) {
         EXPECT_FALSE(validReasoningEffort(bad)) << bad;
     }
     EXPECT_THROW(AgentConfig::fromJson(json{{"reasoningEffort", "very high"}}), std::invalid_argument);

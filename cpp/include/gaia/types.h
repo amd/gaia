@@ -444,8 +444,8 @@ GAIA_API NativeToolCalls nativeToolCallsFromString(const std::string& s);
 /// 32K window's 8192, and never more than half a window under 16K.
 GAIA_API int localMaxOutputTokens(int contextSize);
 
-/// True for an empty effort (none sent) or one word of lowercase letters,
-/// digits, '-' or '_' up to 32 characters: low, medium, high, xhigh, ...
+/// True for an empty effort (none sent) or one word up to 32 characters that starts
+/// with a lowercase letter, then lowercase letters, digits, '-' or '_': low, high, xhigh, ...
 /// Which words an endpoint accepts is its own business.
 GAIA_API bool validReasoningEffort(const std::string& effort);
 

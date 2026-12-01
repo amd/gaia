@@ -501,6 +501,23 @@ TEST_F(GaiacppCli, EveryFailureAfterParsingEndsStdoutWithAnErrorRecord) {
     expectRecord(run(mock, ""), "model failure");
 }
 
+// A default settings file is read by every mode: its "yolo"/"bare" must not quietly take the
+// approvals out of serve, the terminal UI or the interactive session.
+TEST_F(GaiacppCli, SettingsFileYoloAndBareApplyToHeadlessRunsOnly) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const fs::path file = dir_ / "yolo-bare.json";
+    std::ofstream(file) << json{{"yolo", true}, {"bare", true}}.dump();
+    const gaia::ProcessResult r = gaia::ProcessRunner::run(
+        bin + " serve --host 127.0.0.1 --port 0 -m mock-model --base-url " + mock.baseUrl(), 30000,
+        (dir_ / "work").string(), {{"GAIACPP_CONFIG", file.string()}});
+    EXPECT_EQ(r.exitCode, 2) << r.stderr_output;  // no --server-key-env: it stops before serving
+    EXPECT_NE(r.stderr_output.find("\"yolo\": true in"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("\"bare\": true in"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("headless -p runs only"), std::string::npos) << r.stderr_output;
+}
+
 TEST_F(GaiacppCli, ServeWithoutAKeyDoesNotStart) {
     bench::MockLlmServer mock;
     std::string bin = GAIACPP_BIN;
@@ -960,6 +977,8 @@ TEST_F(GaiacppCli, EffortIsSentOnEveryRequestOnlyWhenOneIsGiven) {
     EXPECT_EQ(effortsSent(" --effort high", {}), (Sent{"high", "high"}));
     EXPECT_EQ(effortsSent(" --reasoning-effort low", {}), (Sent{"low", "low"}));
     EXPECT_EQ(effortsSent("", {{"GAIA_REASONING_EFFORT", "medium"}}), (Sent{"medium", "medium"}));
+    EXPECT_EQ(effortsSent("", {{"GAIA_REASONING_EFFORT", " high\n"}}), (Sent{"high", "high"}))
+        << "a stray space or newline from a shell script is not a different level";
     EXPECT_EQ(effortsSent(" --effort low", {{"GAIA_REASONING_EFFORT", "high"}}), (Sent{"low", "low"}))
         << "the flag beats the variable";
 
@@ -1034,9 +1053,8 @@ TEST_F(GaiacppCli, AHeadlessRunTalksOnlyToChatCompletionsOnAPlainEndpoint) {
     const std::string cmd = bin + " -p \"what does note.txt say\" -m some-org/some-model"
                                   " --base-url http://127.0.0.1:" + std::to_string(port) + "/v1"
                                   " --api-key-env BENCH_KEY --effort high --ctx-size 131072 --max-tokens 8192"
-                                  " --native-tools always --output-format json"
-                                  " --dangerously-skip-permissions --full-access"
-                                  " --no-web --no-memory --no-documents --no-skills --no-vision";
+                                  " --native-tools always --output-format json --max-steps 0"
+                                  " --yolo --bare";
     const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
     server.stop();
     listener.join();
@@ -1060,7 +1078,8 @@ TEST_F(GaiacppCli, AStepLimitOfZeroIsNoLimit) {
         pushReads(mock, dir_ / "work", 5);
         const gaia::ProcessResult r = run(mock, "", args, env);
         const json out = json::parse(r.stdout_output, nullptr, false);
-        return r.exitCode == 0 && out.is_object() && out["status"] == "success" && out["num_steps"] == 6;
+        return r.exitCode == 0 && out.is_object() && out["status"] == "success" && out["num_steps"] == 6 &&
+               out.contains("max_steps") && out["max_steps"].is_null() && out["step_limit_reached"] == false;
     };
     const fs::path zero = dir_ / "zero-steps.json";
     std::ofstream(zero) << json{{"maxSteps", 0}}.dump();
@@ -1070,6 +1089,20 @@ TEST_F(GaiacppCli, AStepLimitOfZeroIsNoLimit) {
     EXPECT_TRUE(finishes(" --max-steps 0", {}));
     EXPECT_TRUE(finishes(" --max-steps 0", {{"GAIA_MAX_STEPS", "3"}}));
     EXPECT_FALSE(finishes(" --max-steps 3", {})) << "a limit still stops the turn";
+    {
+        bench::MockLlmServer mock;
+        pushReads(mock, dir_ / "work", 5);
+        const json out = json::parse(run(mock, "", " --max-steps 3").stdout_output);
+        EXPECT_EQ(out["max_steps"], 3);
+        EXPECT_EQ(out["step_limit_reached"], true) << out.dump();
+    }
+    {
+        bench::MockLlmServer mock;
+        pushReads(mock, dir_ / "work", 1);
+        const json out = json::parse(run(mock, "").stdout_output);
+        EXPECT_EQ(out["max_steps"], 1000) << "the default";
+        EXPECT_EQ(out["step_limit_reached"], false);
+    }
 }
 
 // --bare leaves out the tools that reach past the model, the files and the shell (web tools,
@@ -1120,6 +1153,7 @@ TEST_F(GaiacppCli, BareLeavesOutWebVisionMemoryDocumentsAndSkillsButNotTheShells
     EXPECT_EQ(bodies[0].find("Web access is off for this run"), std::string::npos) << "no rule against the web";
     EXPECT_EQ(bodies[1].find("Web access is off for this run, so GAIA didn't run"), std::string::npos)
         << "the fetch was refused: " << bodies[1];
+    EXPECT_NE(bodies[1].find("exit_code"), std::string::npos) << "the command ran: " << bodies[1];
 }
 
 // --yolo is --full-access plus --dangerously-skip-permissions: a write outside the working

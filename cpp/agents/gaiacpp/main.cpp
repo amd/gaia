@@ -168,7 +168,7 @@ void printUsage() {
         "  --max-tokens N            Max tokens per reply (default: sized from the\n"
         "                            window the model is loaded with)\n"
         "  --temperature T           Sampling temperature\n"
-        "  --effort LEVEL            Reasoning effort sent with every request as\n"
+        "  --effort LEVEL            Reasoning effort sent with every agent request as\n"
         "                            reasoning_effort: low, medium, high, or another\n"
         "                            word the endpoint takes (env GAIA_REASONING_EFFORT;\n"
         "                            default: not sent, the server decides)\n"
@@ -212,13 +212,15 @@ void printUsage() {
         "                            Without it, headless runs deny them. A shell command\n"
         "                            GAIA can't check still needs --full-access.\n"
         "  --yolo                    --full-access and --dangerously-skip-permissions:\n"
-        "                            nothing asks and nothing is confined (settings file\n"
-        "                            \"yolo\": true). Only in a sandbox you can throw away\n"
+        "                            nothing asks and nothing is confined (with --stdio:\n"
+        "                            nothing asks; the tools stay in the folder). Only in a\n"
+        "                            sandbox you can throw away. Settings file \"yolo\": true\n"
+        "                            does the same for -p runs\n"
         "  --bare                    No web tools, --no-vision, --no-memory, --no-documents,\n"
         "                            --no-skills: only the model, files and the shell, as an\n"
         "                            unattended benchmark run wants. Shell commands keep the\n"
-        "                            network; add --no-web to refuse it (settings file\n"
-        "                            \"bare\": true)\n"
+        "                            network; add --no-web to refuse it. Settings file\n"
+        "                            \"bare\": true does the same for -p runs\n"
         "Serve:\n"
         "  --host H                  Bind address (default 127.0.0.1)\n"
         "  --port N                  Port (default 8200; 0 = any free port)\n"
@@ -302,6 +304,12 @@ double toTemperature(const std::string& flag, const std::string& v) {
     }
     if (!validTemperature(t)) usageError(flag + " needs a number from 0 to 2, got '" + v + "'");
     return t;
+}
+
+std::string trimmed(const std::string& s) {
+    const size_t first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
 }
 
 std::string toEffort(const std::string& flag, const std::string& v) {
@@ -513,8 +521,9 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
 }
 
 // "yolo": true and "bare": true in the settings file switch on what the flags do (false
-// leaves the flags as given). A file that can't be read or parsed is left to
-// buildSettings, which reports it.
+// leaves the flags as given), for a headless -p run only: a default settings file is read by
+// every mode, and approvals must not quietly vanish from the terminal UI, serve or the
+// interactive session. A file that can't be read or parsed is left to buildSettings.
 void applySettingsFileSwitches(Cli& cli) {
     const fs::path file = cli.configFile.empty() ? defaultConfigPath() : fs::path(cli.configFile);
     std::error_code ec;
@@ -522,8 +531,18 @@ void applySettingsFileSwitches(Cli& cli) {
     std::ifstream in(file);
     const gaia::json j = gaia::json::parse(in, nullptr, false);
     if (!j.is_object()) return;
-    if (const auto it = j.find("yolo"); it != j.end() && it->is_boolean() && it->get<bool>()) applyYolo(cli);
-    if (const auto it = j.find("bare"); it != j.end() && it->is_boolean() && it->get<bool>()) applyBare(cli);
+    for (const char* key : {"yolo", "bare"}) {
+        const auto it = j.find(key);
+        if (it == j.end() || !it->is_boolean() || !it->get<bool>()) continue;
+        if (cli.mode != Cli::Mode::Print) {
+            std::cerr << "gaiacpp: \"" << key << "\": true in " << file.string()
+                      << " applies to headless -p runs only; ignored here. Pass --" << key
+                      << " to use it.\n";
+            continue;
+        }
+        if (std::string(key) == "yolo") applyYolo(cli);
+        else applyBare(cli);
+    }
 }
 
 // Settings precedence: built-in defaults < settings file < environment < flags.
@@ -602,7 +621,7 @@ Settings buildSettings(const Cli& cli) {
         merged[field] = std::string(field) == "maxSteps" ? toStepLimit(var, v) : toPositiveInt(var, v);
     }
 
-    if (const std::string v = gaia::getEnvVar("GAIA_REASONING_EFFORT"); !v.empty()) {
+    if (const std::string v = trimmed(gaia::getEnvVar("GAIA_REASONING_EFFORT")); !v.empty()) {
         merged["reasoningEffort"] = toEffort("GAIA_REASONING_EFFORT", v);
     }
 
@@ -1004,6 +1023,12 @@ int runPrint(const Cli& cli) {
                       {"cached_tokens", usage.value("cached_tokens", 0)},
                       {"output_tokens", usage.value("completion_tokens", 0)},
                       {"peak_context_tokens", usage.value("peak_context_tokens", 0)}};
+    // The limit the turn ran under (null: none), and whether it is what ended the turn.
+    if (result.contains("steps_limit") && result["steps_limit"].is_number_integer()) {
+        const int stepsLimit = result["steps_limit"].get<int>();
+        out["max_steps"] = stepsLimit == (std::numeric_limits<int>::max)() ? gaia::json(nullptr) : gaia::json(stepsLimit);
+        out["step_limit_reached"] = status != "success" && result.value("steps_taken", 0) >= stepsLimit;
+    }
     if (result.contains("usage")) out["usage"] = usage;
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
     if (turnLog.is_open()) {

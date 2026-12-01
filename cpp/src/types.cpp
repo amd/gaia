@@ -266,7 +266,8 @@ int AgentConfig::toolResultCharLimit() const {
 }
 
 bool validReasoningEffort(const std::string& effort) {
-    if (effort.size() > 32) return false;
+    if (effort.empty()) return true;
+    if (effort.size() > 32 || !std::islower(static_cast<unsigned char>(effort[0]))) return false;
     for (const char ch : effort) {
         const unsigned char c = static_cast<unsigned char>(ch);
         if (!std::islower(c) && !std::isdigit(c) && c != '-' && c != '_') return false;

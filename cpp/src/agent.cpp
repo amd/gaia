@@ -257,6 +257,8 @@ Agent::Agent(const AgentConfig& config)
 
     // GAIA_REASONING_EFFORT
     std::string envEffort = getEnvVar("GAIA_REASONING_EFFORT");
+    envEffort.erase(0, envEffort.find_first_not_of(" \t\r\n"));
+    envEffort.erase(envEffort.find_last_not_of(" \t\r\n") + 1);
     if (!envEffort.empty()) {
         if (validReasoningEffort(envEffort)) { config_.reasoningEffort = envEffort; }
         else { std::cerr << "[GAIA] GAIA_REASONING_EFFORT='" << envEffort << "' is not one word such as low or high; ignoring\n"; }
