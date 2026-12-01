@@ -137,6 +137,11 @@ class TestDeriveNarration:
             ),
             (
                 "forget",
+                {"knowledge_id": "mc46ac16e8fd97649"},
+                "Deleting from memory",
+            ),
+            (
+                "forget",
                 {"knowledge_id": "allergic to shellfish"},
                 "Deleting from memory: allergic to shellfish",
             ),
@@ -932,6 +937,20 @@ def test_relay_strips_uuid_from_sidecar_forget_narration():
             "args": {"knowledge_id": uid},
             "narration": f"Deleting from memory: {uid}",
         },
+        GAIA_PROFILE,
+    )
+    events = _drain(handler)
+    assert events[0]["narration"] == "Deleting from memory"
+
+
+def test_relay_hides_gaiacpp_memory_id_from_forget_narration():
+    from gaia.ui.sidecar import relay
+    from gaia.ui.sidecar.profiles import GAIA_PROFILE
+
+    handler = SSEOutputHandler()
+    relay._dispatch_one(
+        handler,
+        {"type": "tool_call", "tool": "forget", "args": {"id": "mc46ac16e8fd97649"}},
         GAIA_PROFILE,
     )
     events = _drain(handler)
