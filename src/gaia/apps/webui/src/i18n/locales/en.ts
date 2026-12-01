@@ -4607,6 +4607,7 @@ export const enMessages = {
     'resources.tip.cost': 'This chat at {model} list price, estimated.',
     'resources.tip.costFloor': 'Some answers have no known price or usage, so the total is at least this.',
     'resources.tip.updated': 'Updated after each answer.',
+    'resources.tip.speedLive': 'How fast the model is writing this answer, right now. Once it ends, the answer\'s measured speed takes its place.',
     'resources.hideTile': 'Hide {label}',
     'resources.tileHidden': '{label} hidden until GAIA restarts.',
     'resources.undo': 'Undo',

@@ -24,6 +24,7 @@ import {
 import { RETRY_MS } from '../../hooks/useResourceUsage';
 import { tEn } from '../../i18n/useT';
 import { tileVisible, useResourceMonitorStore } from '../../stores/resourceMonitorStore';
+import { LIVE_FRESH_MS, liveRate, useLiveSpeedStore } from '../../stores/liveSpeedStore';
 import type { ChatPerformance, Message, ResourceUsage, TurnPerformance } from '../../types';
 
 const GIB = 1024 ** 3;
@@ -77,6 +78,7 @@ function stripTurnedOn(): void {
 beforeEach(() => {
     responses = [json(USAGE)];
     chatPerformance = null;
+    useLiveSpeedStore.setState({ reading: null });
     fetchMock.mockClear();
     vi.stubGlobal('fetch', fetchMock);
     stripTurnedOn();
@@ -536,6 +538,57 @@ describe('model stats', () => {
         const kinds = [...document.querySelectorAll('.resource-tiles > li')].map((li) => li.getAttribute('data-kind') ?? 'break');
         expect(kinds).toEqual(['cpu', 'gpu', 'npu', 'memory', 'network', 'power', 'temp', 'break', 'speed', 'first', 'reading']);
         expect(reading(tile('Speed'))).toBe('Speed 48.6 tok/s');
+    });
+
+    it('shows the speed of the answer being written, after the chat’s last answers', () => {
+        const stats = modelStats([turn(1, perf({ generation_tokens_per_second: 40 })), turn(2, perf())]);
+        const tiles = buildModelTiles(tEn, stats, 37.25);
+        expect(tiles.map((t) => `${t.label} ${t.value}`)).toEqual(['Speed 37.3 tok/s', 'First word 1.4 s', 'Reading 812 tok/s']);
+        expect(tiles[0].live).toBe(true);
+        expect(tiles[0].history).toEqual([40, 48.6, 37.25]);
+        expect(tiles[0].tip).toEqual(['How fast the model is writing this answer, right now. Once it ends, the answer\'s measured speed takes its place.']);
+    });
+
+    it('shows a live speed on a chat’s first answer, and never graphs a cloud model’s answers with it', () => {
+        expect(buildModelTiles(tEn, null, 20).map((t) => [t.kind, t.value, t.history])).toEqual([['speed', '20.0 tok/s', [20]]]);
+        const cloud = modelStats([turn(1, perf({ generation_tokens_per_second: 130, cost: { kind: 'estimate', usd: 0.01 } }))]);
+        expect(buildModelTiles(tEn, cloud, 20).find((t) => t.kind === 'speed')!.history).toEqual([20]);
+    });
+
+    it('takes a live reading only for this chat and this answer, while it answers', () => {
+        const at = 1_000_000;
+        const r = { sessionId: 's1', tokens: 150, ms: 3000, at };
+        expect(liveRate(r, 's1', true, at - 50, at + 100)).toBe(50);
+        expect(liveRate(r, 's1', false, at - 50, at + 100)).toBeNull();
+        expect(liveRate(r, 's2', true, at - 50, at + 100)).toBeNull();
+        // A reading from the answer before this one.
+        expect(liveRate(r, 's1', true, at + 10, at + 100)).toBeNull();
+        // The model stopped writing, e.g. to call a tool.
+        expect(liveRate(r, 's1', true, at - 50, at + LIVE_FRESH_MS + 1)).toBeNull();
+        expect(liveRate(null, 's1', true, 0, at)).toBeNull();
+    });
+
+    it('keeps the last reading through a step’s first, too-early half second', () => {
+        const store = useLiveSpeedStore.getState();
+        store.take('s1', 90, 3000);
+        store.take('s1', 3, 400);
+        expect(useLiveSpeedStore.getState().reading).toMatchObject({ tokens: 90, ms: 3000 });
+    });
+
+    it('marks the Speed tile live while the answer is written, then shows the measured one', async () => {
+        chatPerformance = chat([turn(7, perf())]);
+        const { rerender } = render(<ResourceMonitor onClose={() => {}} sessionId="s1" busy />);
+        await stripReady();
+        act(() => useLiveSpeedStore.getState().take('s1', 90, 3000));
+        await waitFor(() => expect(reading(tile('Speed'))).toBe('Speed 30.0 tok/s'));
+        expect(document.querySelector('.kind-speed')!.classList).toContain('is-live');
+        rerender(<ResourceMonitor onClose={() => {}} sessionId="s1" busy={false} />);
+        await waitFor(() => expect(reading(tile('Speed'))).toBe('Speed 48.6 tok/s'));
+        expect(document.querySelector('.kind-speed')!.classList).not.toContain('is-live');
+        // The next answer starts with no live reading of its own yet.
+        rerender(<ResourceMonitor onClose={() => {}} sessionId="s1" busy />);
+        expect(reading(tile('Speed'))).toBe('Speed 48.6 tok/s');
+        expect(document.querySelector('.kind-speed')!.classList).not.toContain('is-live');
     });
 
     it('reads where the newest answer ran from its footer', () => {

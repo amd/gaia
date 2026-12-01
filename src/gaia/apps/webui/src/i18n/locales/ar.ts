@@ -4603,6 +4603,7 @@ const messages: Messages = {
     'resources.tip.cost': 'تكلفة هذه المحادثة بسعر {model} المعلن، تقديرًا.',
     'resources.tip.costFloor': 'بعض الإجابات بلا سعر أو استخدام معروف، فالمجموع لا يقل عن هذا.',
     'resources.tip.updated': 'يُحدَّث بعد كل إجابة.',
+    'resources.tip.speedLive': 'سرعة كتابة النموذج لهذه الإجابة الآن. عند انتهائها تحل محلها السرعة المقيسة للإجابة.',
     'resources.hideTile': 'إخفاء {label}',
     'resources.tileHidden': 'أُخفي {label} حتى إعادة تشغيل GAIA.',
     'resources.undo': 'تراجع',

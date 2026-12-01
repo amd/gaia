@@ -59,6 +59,7 @@ import { OfflineNotice } from './session-panel/OfflineNotice';
 import { ExportErrorBar } from './ExportErrorBar';
 import { useSessionPanelStore } from '../stores/sessionPanelStore';
 import { useResourceMonitorStore } from '../stores/resourceMonitorStore';
+import { useLiveSpeedStore } from '../stores/liveSpeedStore';
 import { useAttachments } from '../hooks/useAttachments';
 import { useAnswerComparison } from '../hooks/useAnswerComparison';
 import { useContextUsage } from '../hooks/useContextUsage';
@@ -841,6 +842,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 if (isStale()) return;
                 if (event.type === 'context_usage') {
                     showContextUsage(event as unknown as ContextUsage);
+                    return;
+                }
+                if (event.type === 'speed') {
+                    if (event.tokens != null && event.ms != null) useLiveSpeedStore.getState().take(sessionId, event.tokens, event.ms);
                     return;
                 }
                 // The agent emits nothing while it blocks on the user, so the next event ends the wait.

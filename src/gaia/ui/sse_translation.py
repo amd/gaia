@@ -262,7 +262,8 @@ class CanonicalTranslator:
         must still emit — it is what fills the long silence while a local model
         composes its answer.
         """
-        if any(e.get("type") != "status" for e in out):
+        # A speed meter is not progress a repeated status line should follow.
+        if any(e.get("type") not in ("status", "speed") for e in out):
             self._last_status = None
         return out
 
@@ -728,6 +729,16 @@ class CanonicalTranslator:
         """
         return [dict(event)]
 
+    def _on_speed(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """How fast the model is writing: tokens after its first, ms since it."""
+        tokens, ms = event.get("tokens"), event.get("ms")
+        if not all(
+            isinstance(v, int) and not isinstance(v, bool) and v >= 0
+            for v in (tokens, ms)
+        ):
+            raise ValueError(f"speed event needs whole tokens and ms, got {event!r}")
+        return [{"type": "speed", "tokens": tokens, "ms": ms}]
+
     # -- confirmation summary ----------------------------------------------
 
     def _render_args_summary(self, tool: str, args: Dict[str, Any]) -> str:
@@ -790,6 +801,7 @@ class CanonicalTranslator:
         "agent_created": _on_agent_created,
         "skill_use": _on_skill_use,
         "context_usage": _on_context_usage,
+        "speed": _on_speed,
         # tool_args is handled before dispatch (merges into the pending tool_call).
     }
 
