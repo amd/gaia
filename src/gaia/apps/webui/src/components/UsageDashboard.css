@@ -1,0 +1,197 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/* Laid out like Memory: a full page, a header, one centred column. */
+.usage-page {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    background: var(--bg-primary);
+    overflow: hidden;
+    font-variant-numeric: tabular-nums;
+}
+.usage-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 24px;
+    border-bottom: 1px solid var(--border-light);
+    flex-shrink: 0;
+}
+.usage-header-left { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.usage-header h1 { margin: 0; font-size: 18px; font-weight: 600; color: var(--text-primary); }
+.usage-private { font-size: 12px; color: var(--text-muted); }
+
+.usage-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 20px 24px 40px; }
+@media (max-width: 600px) { .usage-body { padding-inline: 16px; } }
+/* One column that never grows past the window: a wide table scrolls in its own box. */
+.usage-inner { max-width: 1080px; margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+
+.usage-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.usage-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg-input); }
+.usage-seg button { padding: 6px 12px; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13px; cursor: pointer; }
+.usage-seg button + button { border-inline-start: 1px solid var(--border); }
+.usage-seg button.is-on { background: var(--accent-fill); color: var(--accent-fill-text); font-weight: 600; }
+.usage-seg button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: -2px; }
+.usage-price-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; font-size: 13px; color: var(--text-secondary); }
+.usage-price-pick select {
+    /* A select is as wide as its longest option; on a phone it shrinks to fit. */
+    min-width: 0;
+    max-width: 100%;
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 13px;
+}
+
+.usage-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 760px) { .usage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.usage-kpi {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--border-light);
+    border-radius: 10px;
+    background: var(--bg-card);
+}
+.usage-kpi-label { font-size: 12px; color: var(--text-secondary); }
+.usage-kpi-value { font-size: 24px; font-weight: 650; color: var(--text-primary); justify-self: start; }
+.usage-kpi-sub { font-size: 12px; color: var(--text-muted); }
+.usage-kpi.is-saved .usage-kpi-value { color: var(--accent-green); }
+
+.usage-panel {
+    display: grid;
+    align-content: start;
+    gap: 10px;
+    min-width: 0;
+    padding: 14px 14px 12px;
+    border: 1px solid var(--border-light);
+    border-radius: 10px;
+    background: var(--bg-card);
+}
+.usage-panel-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
+.usage-panel h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.usage-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-secondary); }
+.usage-dot { display: inline-block; width: 8px; height: 8px; margin-inline-end: 6px; border-radius: 2px; }
+.usage-two { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 14px; }
+@media (max-width: 860px) { .usage-two { grid-template-columns: 1fr; } }
+
+/* Time runs left to right on a chart in every language, so its labels keep their anchors. */
+.usage-chart { display: block; width: 100%; height: auto; direction: ltr; }
+.usage-chart text { fill: var(--text-muted); font-size: 8.5px; font-family: var(--font-sans); }
+.usage-chart.is-wide text { font-size: 8px; }
+.usage-axis { stroke: var(--border); stroke-width: 1; }
+.usage-grid { stroke: var(--border-light); stroke-width: 1; }
+.usage-bar-local { fill: var(--accent-cyan); background: var(--accent-cyan); }
+.usage-bar-cloud { fill: var(--accent-solid); background: var(--accent-solid); }
+.usage-series path { fill: none; stroke: currentColor; stroke-width: 2; }
+.usage-series circle { fill: currentColor; }
+.usage-series.tone-cyan { color: var(--accent-cyan); }
+.usage-series.tone-green { color: var(--accent-green); }
+.usage-series.tone-blue { color: var(--accent-blue); }
+.usage-series.tone-purple { color: var(--accent-purple); }
+.usage-dot.tone-cyan { background: var(--accent-cyan); }
+.usage-dot.tone-green { background: var(--accent-green); }
+.usage-dot.tone-blue { background: var(--accent-blue); }
+.usage-dot.tone-purple { background: var(--accent-purple); }
+.usage-slower { fill: var(--accent-yellow-dim); }
+.usage-chart .usage-slower-label { fill: var(--accent-yellow); font-weight: 600; }
+
+.usage-split { display: grid; gap: 10px; }
+.usage-split-row { display: grid; grid-template-columns: minmax(0, 17em) minmax(0, 1fr) 4.5em; align-items: center; gap: 10px; font-size: 13px; color: var(--text-primary); }
+@media (max-width: 620px) {
+    .usage-split-row { grid-template-columns: 1fr 4.5em; }
+    .usage-split-row .usage-split-bar { grid-column: 1 / -1; grid-row: 2; }
+}
+/* A long model id wraps rather than losing where it runs. */
+.usage-split-name { overflow-wrap: anywhere; }
+.usage-split-bar { display: flex; height: 14px; border-radius: 4px; overflow: hidden; background: var(--bg-tertiary); }
+.usage-split-bar span { display: block; height: 100%; }
+.usage-split-total { justify-self: end; color: var(--text-secondary); }
+.usage-part-loading { background: var(--text-muted); }
+.usage-part-model { background: var(--accent-cyan); }
+.usage-part-tools { background: var(--accent-yellow); }
+.usage-part-other { background: var(--accent-purple); }
+
+.usage-math { display: grid; gap: 4px; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-tertiary); font-family: var(--font-mono); font-size: 12.5px; }
+.usage-math div { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 8px; }
+.usage-math dt { color: var(--text-secondary); }
+.usage-math dd { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+.usage-math-total { padding-top: 4px; border-top: 1px solid var(--border-light); font-weight: 600; }
+
+.usage-table-wrap { overflow-x: auto; border: 1px solid var(--border-light); border-radius: 10px; background: var(--bg-card); }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 13px; color: var(--text-primary); }
+.usage-table th, .usage-table td { padding: 9px 12px; border-top: 1px solid var(--border-light); text-align: start; white-space: nowrap; }
+.usage-table thead th { border-top: 0; font-size: 12px; font-weight: 600; color: var(--text-muted); background: var(--bg-secondary); }
+.usage-table .num { text-align: end; }
+
+.usage-info {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    margin-inline-start: 6px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: none;
+    color: var(--text-muted);
+    font: 600 10px var(--font-sans);
+    vertical-align: 2px;
+    cursor: help;
+}
+.usage-tip {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 6px);
+    inset-inline-start: 0;
+    display: none;
+    width: max-content;
+    max-width: min(300px, 70vw);
+    padding: 6px 9px;
+    border-radius: 6px;
+    background: var(--text-primary);
+    color: var(--bg-primary);
+    font: 400 12px/1.4 var(--font-sans);
+    text-align: start;
+    white-space: normal;
+}
+.usage-info:hover .usage-tip,
+.usage-info:focus-visible .usage-tip { display: block; }
+
+.usage-note { margin: 0; font-size: 12px; color: var(--text-muted); }
+.usage-empty { margin: 0; padding: 40px 0; font-size: 14px; color: var(--text-secondary); text-align: center; }
+.usage-error { display: grid; justify-items: start; gap: 8px; color: var(--text-primary); }
+.usage-error p { margin: 0; }
+.usage-footer { display: flex; justify-content: flex-end; }
+.usage-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 13px; color: var(--text-secondary); }
+.usage-clear-error { flex-basis: 100%; margin: 0; color: var(--text-primary); }
+/* The floating sidebar button sits in this corner on a narrow window. */
+@media (max-width: 768px) {
+    .usage-header {
+        padding-inline-start: var(--sidebar-toggle-clearance);
+    }
+}
+
+/* On a phone the wide chart is drawn at under half size: keep its dates, drop the scale. */
+@media (max-width: 600px) {
+    .usage-chart.is-wide text { font-size: 18px; }
+    .usage-chart.is-wide .usage-ytick { display: none; }
+}
+
+.usage-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    text-decoration: underline;
+    cursor: pointer;
+}

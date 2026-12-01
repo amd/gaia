@@ -35,6 +35,7 @@
 #include <unistd.h>
 #endif
 
+#include "../agents/gaiacpp/cli_setup.h"
 #include "gaia/types.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
@@ -656,6 +657,10 @@ TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
     }
     EXPECT_EQ(categories["file_read"], "file_io");
     EXPECT_EQ(categories["bash_execute"], "shell");
+    EXPECT_EQ(categories["get_shell_state"], "shell");
+    EXPECT_EQ(categories["reset_shell_session"], "shell");
+    EXPECT_EQ(categories["get_index_status"], "code_index");
+    EXPECT_EQ(categories["clear_code_index"], "code_index");
     EXPECT_EQ(categories["web_fetch"], "browser");
 
     auto unknown = send("GET", "/v1/gaia/sessions/never-used/tools", bearer());
@@ -2161,7 +2166,7 @@ TEST_F(GaiacppSidecar, ReadingAnAttachedFileThroughTheShellAsksNothingButItsNeig
     const fs::path uploads = scratch.dir / "uploads";
     fs::create_directories(uploads);
     std::ofstream(uploads / "report.txt") << "revenue 4471\n";
-    std::ofstream(uploads / "theirs.txt") << "another chat 9932\n";
+    std::ofstream(uploads / "theirs.txt") << "another chat NEIGHBOUR-SECRET-7Q\n";
     const fs::path report = uploads / "report.txt";
     const std::string write = "echo more >> " + report.string();
     mock().pushResponse(toolReply("bash_execute", {{"command", write}}));
@@ -2199,7 +2204,7 @@ TEST_F(GaiacppSidecar, ReadingAnAttachedFileThroughTheShellAsksNothingButItsNeig
     EXPECT_NE(all.find("1:revenue 4471"), std::string::npos) << t.describe();
     EXPECT_NE(all.find("1 report.txt"), std::string::npos) << "wc ran without a card: " << t.describe();
     EXPECT_TRUE(fs::exists(uploads / "theirs.txt")) << "the denied rm ran";
-    EXPECT_EQ(all.find("9932"), std::string::npos) << "a neighbour was read: " << t.describe();
+    EXPECT_EQ(all.find("NEIGHBOUR-SECRET-7Q"), std::string::npos) << "a neighbour was read: " << t.describe();
     EXPECT_EQ(readFile(report), "revenue 4471\n") << "the denied write ran";
 }
 
@@ -2750,6 +2755,32 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillRefusesAPathOutsideAndNamesFullAccess
     EXPECT_EQ(t.raw().find("outside secret 4471"), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, AnInstallNobodyCanApproveNamesTheCommandNotAFlag) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string command = gaia::cliInstallCommand("gh", gaia::realCliSetupHost().platform);
+    const std::vector<std::pair<std::string, json>> runs = {
+        {"run-install-skip", {{"surface", "cli"}, {"skip_permissions", true}}},
+        {"run-install-full", {{"surface", "cli"}, {"full_access", true}}},
+        {"run-install-bg", {{"surface", "agent_ui"}}},
+    };
+    for (const auto& [id, extra] : runs) {
+        // No answer is queued after it: the refusal ends the turn before the model is asked again.
+        mock().pushResponse(toolReply("install_cli", {{"binary", "gh"}, {"command", command}}));
+        Turn t(port_, queryBody(id, "install gh", extra));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+        const auto final = t.waitType("final");
+        ASSERT_TRUE(final) << t.describe();
+        EXPECT_EQ((*final)["failed"], true) << id;
+        EXPECT_EQ(t.raw().find("needs_confirmation"), std::string::npos) << id;
+        const std::string answer = (*final)["answer"].get<std::string>();
+        // No flag can allow an install, so none is offered as the way out.
+        EXPECT_EQ(answer.find("--dangerously-skip-permissions"), std::string::npos) << id << ": " << answer;
+        EXPECT_EQ(answer.find("--full-access"), std::string::npos) << id << ": " << answer;
+        EXPECT_NE(answer.find("installing software needs a person's approval"), std::string::npos) << answer;
+        if (!command.empty()) EXPECT_NE(answer.find(command), std::string::npos) << answer;
+    }
+}
+
 TEST_F(GaiacppSidecar, FullAccessWritesOutsideTheFoldersWithoutAsking) {
     const fs::path target = root_ / "outside" / "out.md";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "far away")));
@@ -3215,6 +3246,49 @@ TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
     }
 }
 
+TEST_F(GaiacppSidecar, DetachingADocumentDropsItsPassagesFromEarlierTurns) {
+    const fs::path plan = root_ / "outside" / "plan.txt";
+    const fs::path policy = root_ / "outside" / "policy.txt";
+    std::ofstream(plan) << "Hiring plan code HP-2291: we will hire 7 engineers in Q3.\n";
+    std::ofstream(policy) << "Refund contact code RF-5521.\n";
+
+    mock().pushResponse(toolReply("query_documents", {{"query", "contact code"}}));
+    mock().pushResponse(answerReply("RF-5521."));
+    mock().pushResponse(answerReply("plan.txt isn't attached anymore."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json firstTurn;
+    {
+        Turn t(port_, queryBody("run-pass-1", "refund contact code?",
+                                {{"session_id", "chat-passages"},
+                                 {"turns", json::array()},
+                                 {"allowed_paths", json::array({work_.string(), plan.string(), policy.string()})},
+                                 {"documents", json::array({plan.string(), policy.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        firstTurn = events.back()["model_messages"];
+        ASSERT_NE(firstTurn.dump().find("7 engineers"), std::string::npos) << "the search must reach both files";
+    }
+
+    const size_t sent = mock().receivedBodies().size();
+    {
+        Turn t(port_, queryBody("run-pass-2", "how many hires in Q3?",
+                                {{"session_id", "chat-passages"},
+                                 {"turns", json::array({firstTurn})},
+                                 {"allowed_paths", json::array({work_.string(), policy.string()})},
+                                 {"documents", json::array({policy.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto bodies = mock().receivedBodies();
+    ASSERT_GT(bodies.size(), sent);
+    const std::string request = bodies[sent];
+    EXPECT_EQ(request.find("7 engineers"), std::string::npos) << "removed plan.txt must not reach the model";
+    EXPECT_NE(request.find("RF-5521"), std::string::npos) << "policy.txt is still attached";
+    EXPECT_NE(request.find("No longer attached to this chat: plan.txt"), std::string::npos) << request;
+}
+
 TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
     const fs::path doc = root_ / "outside" / "only.txt";
     std::ofstream(doc) << "Attached only 5512";
@@ -3442,6 +3516,31 @@ TEST_F(GaiacppSidecar, UnattendedGoalTickCallsSetLoopStateOverSseWithoutConfirma
     EXPECT_TRUE(sawCall) << t.describe();
     EXPECT_TRUE(sawResult) << t.describe();
     EXPECT_FALSE(events.back().value("failed", false)) << events.back().dump();
+}
+
+TEST_F(GaiacppSidecar, ChatTurnSetLoopStateIsRefusedBecauseNoGoalIsRunning) {
+    mock().pushResponse(toolReply(
+        "set_loop_state", {{"state", "idle"}, {"goal_outcome", "done"}, {"reason", "Wrote haiku.md"}}));
+    mock().pushResponse(answerReply("I wrote haiku.md now; no background goal was created."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-chat-goal", "Set this up as a background goal: write haiku.md.",
+                            {{"session_id", "chat-goal-1"}, {"can_answer_questions", true}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+
+    bool sawResult = false;
+    for (const auto& ev : events) {
+        if (ev["type"] == "tool_result" && ev.value("tool", "") == "set_loop_state") {
+            sawResult = true;
+            EXPECT_EQ(ev["data"]["status"], "error") << ev.dump();
+            EXPECT_NE(ev["data"].value("error", "").find("No background goal is running"), std::string::npos)
+                << ev.dump();
+        }
+    }
+    EXPECT_TRUE(sawResult) << t.describe();
 }
 
 TEST_F(GaiacppSidecar, FollowupAcceptedDuringSingleStepAnswerAndInjectedOnNextStep) {

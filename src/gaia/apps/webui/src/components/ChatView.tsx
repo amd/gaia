@@ -54,7 +54,7 @@ import type { QueuedMessage } from '../utils/messageQueue';
 import { SessionPanel, SessionPanelToggle } from './session-panel/SessionPanel';
 import { PrivateChatButton } from './PrivateChatButton';
 import { SessionDocsBar } from './SessionDocsBar';
-import { ResourceMonitor } from './ResourceMonitor';
+import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
 import { OfflineNotice } from './session-panel/OfflineNotice';
 import { ExportErrorBar } from './ExportErrorBar';
 import { useSessionPanelStore } from '../stores/sessionPanelStore';
@@ -442,6 +442,24 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // The close button unmounts with the strip; keep keyboard focus nearby.
         resourcesToggleRef.current?.focus();
     }, [setShowResources]);
+    // The first answer from a local model opens the strip once, with what that answer used.
+    const openResourcesForLocalAnswer = useResourceMonitorStore((s) => s.openForLocalAnswer);
+    const lastAnswer = useMemo(() => lastAnswerPlace(messages), [messages]);
+    const seenAnswer = useRef<{ session: string; id: number | null } | null>(null);
+    useEffect(() => {
+        const id = lastAnswer?.id ?? null;
+        // The answers a chat opens with are history, not a new answer.
+        if (!historyLoaded) return;
+        if (seenAnswer.current?.session !== sessionId) {
+            seenAnswer.current = { session: sessionId, id };
+            return;
+        }
+        if (id === seenAnswer.current.id) return;
+        seenAnswer.current.id = id;
+        if (lastAnswer?.local) {
+            openResourcesForLocalAnswer(['speed', 'first', 'reading', ...lastAnswer.devices]);
+        }
+    }, [lastAnswer, sessionId, historyLoaded, openResourcesForLocalAnswer]);
     useEffect(() => {
         if (!resourcesClosedNote) return undefined;
         if (showResources) { setResourcesClosedNote(false); return undefined; }
@@ -1745,7 +1763,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 </div>
             </header>
 
-            {showResources && <ResourceMonitor onClose={closeResources} />}
+            {showResources && <ResourceMonitor onClose={closeResources} sessionId={sessionId} busy={isStreaming} />}
             {!showResources && resourcesClosedNote && (
                 <div className="resource-strip resource-hidden-note" role="status">
                     <span>{t('resources.hiddenNote')}</span>

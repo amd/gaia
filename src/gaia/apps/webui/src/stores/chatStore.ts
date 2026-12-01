@@ -10,6 +10,7 @@ import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, S
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
+import { MOBILE_MAX_PX } from '../utils/constants';
 import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
 import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
@@ -330,6 +331,7 @@ interface ChatState {
     /** The section Settings was last closed on, so it reopens there this session. */
     lastSettingsSection: SettingsSection;
     showMemoryDashboard: boolean;
+    showUsageDashboard: boolean;
     showSchedules: boolean;
     /** Permission mode picked on the new-chat screen, applied when the chat is created. */
     draftPermissionMode: PermissionMode;
@@ -381,6 +383,7 @@ interface ChatState {
     jumpToSetting: (jump: SettingsJump, provider?: ProviderId) => void;
     closeSettings: () => void;
     setShowMemoryDashboard: (show: boolean) => void;
+    setShowUsageDashboard: (show: boolean) => void;
     setShowSchedules: (show: boolean) => void;
     /** The user's pick on the new-chat chip. */
     setDraftPermissionMode: (mode: PermissionMode) => void;
@@ -416,8 +419,8 @@ export function onSessionRemoved(listener: (id: string) => void): () => void {
     return () => removedListeners.delete(listener);
 }
 
-/** The sidebar's Memory, Scheduled tasks and Documents: opening one closes the others. */
-const NO_DESTINATION = { showMemoryDashboard: false, showSchedules: false, showDocLibrary: false };
+/** The sidebar's Memory, Usage, Scheduled tasks and Documents: opening one closes the others. */
+const NO_DESTINATION = { showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showDocLibrary: false };
 
 /** The key in `research` for the new-chat screen, which has no session yet. */
 export const NEW_CHAT_RESEARCH = '';
@@ -502,7 +505,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         })),
     // Opening a chat leaves Memory and closes Scheduled tasks.
     setCurrentSession: (id) => set(id
-        ? { currentSessionId: id, showMemoryDashboard: false, showSchedules: false }
+        ? { currentSessionId: id, showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false }
         : { currentSessionId: id }),
     addSession: (session) =>
         set((state) => ({ sessions: [session, ...state.sessions] })),
@@ -719,6 +722,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     settingsJump: null,
     lastSettingsSection: 'general',
     showMemoryDashboard: false,
+    showUsageDashboard: false,
     showSchedules: false,
     draftPermissionMode: 'ask',
     draftPermissionModeChosen: false,
@@ -763,7 +767,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         writePref('gaia-chat-palette', 'custom');
         set({ customColors: colors, palette: 'custom' });
     },
-    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > 768 : true,
+    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > MOBILE_MAX_PX : true,
     sidebarCollapsed: readPref('gaia-chat-sidebar-collapsed', 'false') === 'true',
     isLoadingMessages: false,
     pendingPrompt: null,
@@ -802,6 +806,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })),
     setShowMemoryDashboard: (show) =>
         set(show ? { ...NO_DESTINATION, showMemoryDashboard: true } : { showMemoryDashboard: false }),
+    setShowUsageDashboard: (show) =>
+        set(show ? { ...NO_DESTINATION, showUsageDashboard: true } : { showUsageDashboard: false }),
     setShowSchedules: (show) =>
         set(show ? { ...NO_DESTINATION, showSchedules: true } : { showSchedules: false }),
     setDraftPermissionMode: (mode) => set({ draftPermissionMode: mode, draftPermissionModeChosen: true }),

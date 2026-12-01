@@ -74,6 +74,9 @@ public:
     /// Remove a file's chunks and vectors from the index.
     void removeFile(const std::string& path);
 
+    /// Remove every chunk and vector from the index.
+    void clear();
+
     /// Index every supported file under `root`, skipping what .gitignore
     /// ignores, VCS / dependency / build folders and files over 1 MB.
     /// `failures` collects "path: reason" for files that couldn't be read.

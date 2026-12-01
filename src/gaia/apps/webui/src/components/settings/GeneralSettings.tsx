@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { RadioGroup } from '../RadioGroup';
+import { ResourceChoices } from '../ResourceChoices';
 import { useChatStore } from '../../stores/chatStore';
 import { useResourceMonitorStore } from '../../stores/resourceMonitorStore';
 import type { ThemePreference } from '../../utils/theme';
@@ -100,6 +101,9 @@ export function GeneralSettings() {
                 </label>
                 <span className="settings-hint" id="resources-hint">{t('resources.settingsHint')}</span>
             </div>
+            <SettingsDisclosure title={t('resources.choose')} titleId="resource-choices-label">
+                <ResourceChoices />
+            </SettingsDisclosure>
             <SettingsDisclosure title={t('settings.colors')} titleId="palette-label" defaultOpen={palette === 'custom'}>
                 <RadioGroup className="palette-grid" aria-labelledby="palette-label">
                     {PALETTES.map((p) => (
