@@ -1232,6 +1232,41 @@ class TestFileOpen:
             assert denied.status_code == 403
             assert "home directory" in denied.json()["detail"].lower()
 
+    @patch("subprocess.Popen")
+    @patch("os.startfile", create=True)
+    def test_launch_opens_a_document_in_a_granted_folder_outside_home(
+        self, mock_startfile, mock_popen, client, tmp_path_factory
+    ):
+        """Opening in the default app reaches granted folders, with the same file types."""
+        granted = tmp_path_factory.mktemp("granted")
+        (granted / "notes.pdf").write_bytes(b"%PDF-1.4")
+        (granted / "build.py").write_text("x", encoding="utf-8")
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        session_environment.grant_folder(client.app.state.db, sid, str(granted))
+
+        script = client.post(
+            "/api/files/open",
+            json={"path": str(granted / "build.py"), "session_id": sid, "launch": True},
+        )
+        assert script.status_code == 400
+        mock_startfile.assert_not_called()
+        mock_popen.assert_not_called()
+
+        ok = client.post(
+            "/api/files/open",
+            json={
+                "path": str(granted / "notes.pdf"),
+                "session_id": sid,
+                "launch": True,
+            },
+        )
+        assert ok.status_code == 200
+        target = str((granted / "notes.pdf").resolve())
+        if platform.system() == "Windows":
+            mock_startfile.assert_called_once_with(target)
+        else:
+            assert mock_popen.call_args[0][0][-1] == target
+
     @pytest.mark.skipif(
         platform.system() == "Windows", reason="symlinks need privileges on Windows"
     )
