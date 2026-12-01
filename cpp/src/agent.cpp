@@ -2690,7 +2690,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool checkAsked = false;
     std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
     auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
-        if (std::optional<Message> m = reviewCore(answer)) return m;
+        // An answer sent back for review has acted on any handed-back think: it is retired, and the
+        // reply to the review gets the whole budget.
+        if (std::optional<Message> m = reviewCore(answer)) {
+            retireNote();
+            return m;
+        }
         // Room to check and still answer: a few steps, and a quarter of the time (at least a minute).
         // With less, the answer stands rather than risk a check that runs into the step or time limit.
         if (!cfg.headless || !cfg.finalCheck || checkAsked || toolsWorked == 0 || cancelRequested() ||
@@ -2703,6 +2708,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         checkAsked = true;
         answerBeforeCheck = answer;
+        retireNote();
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "check before finishing"}});
         console_->printAnswerRetracted("Answer sent back once to be checked against the task");
         Message m;
@@ -3105,6 +3111,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     lastError = *err;
                     executionState_ = AgentState::ERROR_RECOVERY;
                     lastToolFailed = true;
+                    retireNote();  // it acted: the hand-back has served
                 } else {
                     toolSucceeded(tc.name, toolArgs);
                 }
@@ -3388,6 +3395,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 lastError = *err;
                 executionState_ = AgentState::ERROR_RECOVERY;
                 lastToolFailed = true;
+                retireNote();  // it acted: the hand-back has served
             } else {
                 toolSucceeded(toolName, toolArgs);
             }
@@ -3495,7 +3503,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                           : stopReason == "empty"
                               ? (endedBy == "budget"
                                      ? "Task stopped: the model's reasoning ran past its budget of " +
-                                           std::to_string(lastBudget) + " tokens with no tool call or answer, " +
+                                           std::to_string(lastBudget) + " tokens" +
+                                           (lastBudget == kAfterHandBackBudget && cfg.reasoningBudget > kAfterHandBackBudget
+                                                ? " (the budget after a stopped think is handed back; a first think "
+                                                  "gets " + std::to_string(cfg.reasoningBudget) + ")"
+                                                : std::string()) +
+                                           " with no tool call or answer, " +
                                            std::to_string(cutOffsInARow) + " times in a row. Raise "
                                            "--reasoning-budget (0 turns it off), lower --effort, or pick a model "
                                            "that reasons less."

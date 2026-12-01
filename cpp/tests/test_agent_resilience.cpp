@@ -2163,7 +2163,7 @@ TEST(AgentReasoningBudget, ElevenStopsInARowEndTheTurnNamingTheBudget) {
 
 // A first think keeps the whole budget (a derivation that needs 24K tokens can't finish in less);
 // replies after it is handed back get 8192, and no less however many stops follow.
-TEST(AgentReasoningBudget, RepeatedStopsKeepTheBudget) {
+TEST(AgentReasoningBudget, RepeatedStopsGetTheBudgetThenTheHandBackBudget) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
     for (int i = 0; i < 4; ++i) mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));
@@ -2974,7 +2974,7 @@ TEST(AgentHeadlessChecks, AnAnswerCutOffAtItsLimitIsNotACaveatOnly) {
 
 // After a stopped think is handed back, the next replies get 8192 tokens at most, until a tool
 // works again; then the full budget is back.
-TEST(AgentReasoningBudget, ARepliesAfterAHandBackGetASmallerBudgetUntilAToolWorks) {
+TEST(AgentReasoningBudget, RepliesAfterAHandBackGetASmallerBudgetUntilTheModelActs) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
     mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));       // stopped at 32768
@@ -3051,4 +3051,52 @@ TEST(AgentHeadlessChecks, OnlyNoTestsRunIsACaveatOnly) {
     EXPECT_FALSE(caveatsOnly("The tests ran before the last change, so they don't cover it", ""));
     EXPECT_FALSE(caveatsOnly("No tests were run this turn", "report.md is not in the folder."))
         << "a claimed file that isn't there is never a caveat only";
+}
+
+
+// A tool that fails is an act too: the full budget is back after it.
+TEST(AgentReasoningBudget, AFailedToolEndsTheHandBackBudget) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));  // stopped at 32768: handed back
+    mock.pushSseStream("data: " + delta({{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                       {"function", {{"name", "soft_fail"}, {"arguments", "{}"}}}}})}}, "tool_calls").dump() +
+                       "\n\ndata: [DONE]\n\n");
+    mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));  // the full budget again
+    mock.pushSseStream(reasoningThen(0, "Acted."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    cfg.reasoningBudget = 32768;
+    cfg.featureTier = "full";
+    cfg.maxTokens = 131072;
+    cfg.contextSize = 262144;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("go")["result"], "Acted.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(lastUserText(bodies[3]).find("ran past 32768 tokens"), std::string::npos) << lastUserText(bodies[3]);
+}
+
+// After ten stops all under the hand-back budget, the closing message says which budget it was.
+TEST(AgentReasoningBudget, TheClosingMessageNamesTheHandBackBudget) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 13; ++i) mock.pushSseStream(reasoningThen(200 * 1024, "LEAKED"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.maxSteps = 50;
+    cfg.stepBudgetNotices = false;
+    cfg.reasoningBudget = 32768;
+    cfg.featureTier = "full";
+    cfg.maxTokens = 131072;
+    cfg.contextSize = 262144;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const std::string result = agent.processQuery("go")["result"];
+    EXPECT_NE(result.find("8192 tokens (the budget after a stopped think is handed back; a first think gets 32768)"),
+              std::string::npos) << result;
 }
