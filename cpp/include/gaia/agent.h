@@ -347,6 +347,9 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// Tests only: move the clock the time limit is measured on forward, as a long command would.
+    void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
+
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
     /// This exists because virtual dispatch doesn't work from base constructors in C++.

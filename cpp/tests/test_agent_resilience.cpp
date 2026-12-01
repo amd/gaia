@@ -2508,7 +2508,7 @@ protected:
         toolRegistry().registerTool(
             "advance", "Let time pass",
             [this](const json& args) -> json {
-                clockSkew_ += std::chrono::seconds(args.value("s", 0));
+                advanceClockForTest(std::chrono::seconds(args.value("s", 0)));
                 return json{{"status", "ok"}};
             },
             {{"s", ToolParamType::INTEGER, true, "Seconds"}});
@@ -2649,16 +2649,17 @@ TEST(AgentHeadlessChecks, ATimeLimitRoundTripsAndIsNeverNegative) {
     EXPECT_THROW(AgentConfig::fromJson(json{{"timeLimitSec", -1}}), std::invalid_argument);
 }
 
-// A 100 s limit: at half the time a notice says to get a valid answer in place, at 80% to stop
-// improving, and with less than the closing answer's room left the turn stops for one.
+// A 400 s limit: at half the time a notice says to get a valid answer in place, at 80% to stop
+// improving, and with less than the closing answer's room left (32 s here) the turn stops for one.
+// (Under about 150 s the closing room comes before 80%, so only the half notice is heard.)
 TEST(AgentHeadlessChecks, TheModelHearsAtHalfAndEightyPercentAndIsStoppedBeforeTheEnd) {
     bench::MockLlmServer mock;
-    mock.pushResponse(call("c1", "advance", R"({"s":55})"));
-    mock.pushResponse(call("c2", "advance", R"({"s":30})"));
-    mock.pushResponse(call("c3", "advance", R"({"s":10})"));
+    mock.pushResponse(call("c1", "advance", R"({"s":210})"));
+    mock.pushResponse(call("c2", "advance", R"({"s":120})"));
+    mock.pushResponse(call("c3", "advance", R"({"s":50})"));
     mock.pushResponse(answerReply("What I have."));
     AgentConfig cfg = cfgFor(mock);
-    cfg.timeLimitSec = 100;
+    cfg.timeLimitSec = 400;
     TimedAgent agent(cfg);
     agent.initForTest();
     const json r = agent.processQuery("tune it");
@@ -2666,10 +2667,11 @@ TEST(AgentHeadlessChecks, TheModelHearsAtHalfAndEightyPercentAndIsStoppedBeforeT
     ASSERT_EQ(bodies.size(), 4u) << r.dump();
     EXPECT_EQ(bodies[0].find("[Time]"), std::string::npos) << "nothing at the start";
     const std::string half = lastUserText(bodies[1]);
-    EXPECT_NE(half.find("[Time] about 45 seconds left"), std::string::npos) << "(55 s used of 100): " << half;
+    EXPECT_NE(half.find("[Time] about 3 minutes left"), std::string::npos) << "(210 s used of 400): " << half;
     EXPECT_NE(half.find("If no complete, valid answer is in place yet"), std::string::npos) << half;
     const std::string late = lastUserText(bodies[2]);
     EXPECT_NE(late.find("Stop improving"), std::string::npos) << late;
+    EXPECT_NE(late.find("about 70 seconds left"), std::string::npos) << "(330 s used): " << late;
     EXPECT_NE(lastUserText(bodies[3]).find("[Time limit nearly reached]"), std::string::npos) << lastUserText(bodies[3]);
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_EQ(r["result"], "What I have.");
