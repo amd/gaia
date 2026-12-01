@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 const CARDS: StartCard[] = [
-    { skill: 'document-brief', title: 'Ask about your documents', note: '2 indexed documents', prompt: 'Using my indexed documents, give me the key points.', needs_input: false },
+    { skill: 'document-brief', title: 'Ask about your documents', note: '2 indexed documents', prompt: 'Using my indexed documents, give me the key points and anything I should act on.', needs_input: false },
     { skill: 'research-report', title: 'Research a topic', note: 'A cited report from the web', prompt: 'Research and write a short cited report on: ', needs_input: true },
     { skill: 'coding', title: 'Work on code', note: 'In my-project', prompt: 'Look around my-project and tell me what this project does.', needs_input: false },
 ];
@@ -69,5 +69,39 @@ describe('TryChips', () => {
         const [docs, research] = names();
         expect(docs).toContain('اسأل عن مستنداتك');
         expect(research).toContain('البحث في موضوع');
+    });
+
+    it('localizes task chip prompts, tooltips, and accessible labels in pt-BR', () => {
+        act(() => useChatStore.getState().setLocale('pt-BR'));
+        const onPick = vi.fn();
+        render(<TryChips cards={CARDS} onPick={onPick} />);
+        const docs = screen.getByRole('button', { name: /^Pergunte sobre seus documentos:/ });
+        const research = screen.getByRole('button', { name: /^Pesquisar um assunto:/ });
+        expect(docs.getAttribute('aria-label')).toContain('Usando meus documentos indexados');
+        expect(docs.getAttribute('title')).toContain('Usando meus documentos indexados');
+        expect(docs.getAttribute('title')).not.toContain('Using my indexed documents');
+        expect(research.getAttribute('aria-label')).toContain('Pesquise e escreva um relatório curto com fontes sobre:…');
+        expect(research.getAttribute('title')).toContain('Pesquise e escreva um relatório curto com fontes sobre:…');
+        fireEvent.click(docs);
+        fireEvent.click(research);
+        expect(onPick.mock.calls).toEqual([
+            ['Usando meus documentos indexados, me dê os pontos principais e o que precisa da minha atenção.'],
+            ['Pesquise e escreva um relatório curto com fontes sobre: '],
+        ]);
+    });
+
+    it('localizes task chip prompts in Arabic without English brackets', () => {
+        act(() => useChatStore.getState().setLocale('ar'));
+        const onPick = vi.fn();
+        render(<TryChips cards={CARDS} onPick={onPick} />);
+        const [docs, research] = screen.getAllByRole('button');
+        fireEvent.click(docs);
+        fireEvent.click(research);
+        expect(onPick).toHaveBeenCalledTimes(2);
+        for (const [prompt] of onPick.mock.calls) {
+            expect(prompt).toMatch(/[؀-ۿ]/);
+            expect(prompt).not.toMatch(/[A-Za-z]{2,}/);
+            expect(prompt).not.toContain('(');
+        }
     });
 });

@@ -513,7 +513,7 @@
                 "type": "null"
               }
             ],
-            "description": "The answer: an option's 'value' (or its 'label'), or free text when the question set allow_free_text. The spec §5.1 name, shared with the email agent, the Agent UI and the TUI.",
+            "description": "The answer: an option's 'value' (or its 'label'), or free text when the question set allow_free_text. The spec §5.1 name, shared with the Agent UI and the TUI.",
             "title": "Value"
           }
         },

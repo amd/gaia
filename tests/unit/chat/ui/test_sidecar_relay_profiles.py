@@ -900,6 +900,7 @@ class TestPlainUserCopy:
         errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert [e["content"] for e in errors] == [GAIA_PROFILE.stream_ended_message]
         assert errors[0]["fatal"] is True
+        assert errors[0]["failure"] == "agent_failed"
 
     def test_a_failed_start_shows_plain_words_and_logs_the_detail(
         self, tmp_path, monkeypatch, caplog
@@ -1041,6 +1042,7 @@ class TestPlainUserCopy:
 
         errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert [e["content"] for e in errors] == ["Model not found"]
+        assert "failure" not in errors[0]
 
 
 @pytest.mark.skipif(

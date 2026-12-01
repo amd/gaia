@@ -135,16 +135,16 @@ def test_outbox_drop_format_compatible_with_python_outbox():
 
 
 def test_native_automation_tool_labels_and_summaries():
-    expected_tools = {
-        "list_automations",
-        "create_automation",
-        "edit_automation",
-        "pause_automation",
-        "resume_automation",
-        "remove_automation",
+    expected_labels = {
+        "list_automations": "Listing automations",
+        "create_automation": "Creating automation",
+        "edit_automation": "Editing automation",
+        "pause_automation": "Pausing automation",
+        "resume_automation": "Resuming automation",
+        "remove_automation": "Removing automation",
     }
-    for name in expected_tools:
-        assert name in NATIVE_TOOL_LABELS
+    for name, label in expected_labels.items():
+        assert NATIVE_TOOL_LABELS[name] == label
     assert {
         "create_automation",
         "edit_automation",

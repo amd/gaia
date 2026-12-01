@@ -1403,7 +1403,7 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         }
         return "";
     }
-    if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
+    if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
         !args["command"].is_string()) {
         return "";
     }
@@ -1433,14 +1433,16 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
     const std::string why = "The internet is off for this chat, so GAIA didn't run ";
     if (tool.mcpServer) return why + "the " + *tool.mcpServer + " connector. Turn the internet on to use it.";
     if (name == "web_search") {
-        return why + "web_search. Turn the internet on to search the web.";
+        return "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
     }
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");
-        if (!urlIsLocal(url)) return why + "web_fetch. Turn the internet on to read web pages.";
+        if (!urlIsLocal(url)) {
+            return "The internet is off for this chat, so GAIA didn't open that web page. Turn the internet on to read web pages.";
+        }
         return "";
     }
-    if (name == "bash_execute") {
+    if (isShellTool(name)) {
         const std::string asked = args.value("command", "");
         const std::string unchecked = tooLongToCheck(asked);
         if (!unchecked.empty()) return why + unchecked;

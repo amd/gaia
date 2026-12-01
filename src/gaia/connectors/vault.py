@@ -388,15 +388,6 @@ def _read_legacy_slot(
     return store._kr_legacy_get(username, for_delete=for_delete)
 
 
-def _delete_legacy_slot(username: str, *, keyring_mod=None) -> None:
-    if keyring_mod is not None:
-        _raw_delete(username, keyring_mod=keyring_mod)
-        return
-    from gaia.connectors import store
-
-    store._kr_legacy_delete(username)
-
-
 def _load_or_mint_master_key(
     *, allow_mint: bool, preloaded_key: Optional[bytes] = None, keyring_mod=None
 ) -> Optional[bytes]:

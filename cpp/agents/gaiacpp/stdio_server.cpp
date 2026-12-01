@@ -17,12 +17,14 @@
 #include <vector>
 
 #include <gaia/console.h>
+#include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
+#include "cli_setup.h"
 #include "gaia_agent.h"
 #include "wire_util.h"
 
@@ -47,11 +49,6 @@ constexpr int kStatusProbeSeconds = 3;
 constexpr auto kTokenBatch = std::chrono::milliseconds(30);
 constexpr size_t kMaxEventData = 20000;
 
-std::string lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
 std::string clip(const std::string& s, size_t n) {
     if (s.size() <= n) return s;
     size_t cut = n;
@@ -71,6 +68,9 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "file_edit") return "Editing " + argOf(args, "path");
     if (tool == "file_search") return "Searching files";
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
+    if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
+    if (tool == "get_shell_state") return "Checking the shell session";
+    if (tool == "reset_shell_session") return "Resetting the shell session";
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
@@ -79,6 +79,8 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "query_documents") return "Searching the documents";
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
+    if (tool == "get_index_status") return "Checking code index status";
+    if (tool == "clear_code_index") return "Clearing code index";
     if (tool == "delegate_task") {
         const size_t n = args.is_object() && args.contains("tasks") && args["tasks"].is_array() ? args["tasks"].size() : 0;
         return n > 0 ? "Handing " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " to helpers"
@@ -377,7 +379,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
     }
-    if (tool == "bash_execute") return visible(argOf(args, "command"), Shown::Command);
+    if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
     if (tool == "file_write") {
         return one("path") + "\n\nWhat will be saved:\n" + shownBlock(argOf(args, "content"));
     }
@@ -413,17 +415,23 @@ std::string promptSummary(const std::string& tool, const json& args) {
 
 // Same as sidecar.cpp's toolRisk and grantLabel; this label's text goes through visible().
 std::string toolRisk(const std::string& tool) {
-    if (tool == "bash_execute") return "execute";
+    if (isShellTool(tool)) return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
 
 std::string grantLabel(const std::string& key) {
-    const std::string shell = "bash_execute:";
-    if (key.rfind(shell, 0) == 0) {
+    for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
+        const std::string shell = tool;
+        if (key.rfind(shell, 0) != 0) continue;
         const std::string scope = key.substr(shell.size());
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
+    }
+    const std::string family = std::string(FileIOTools::kFileChangeFamily) + ":";
+    if (key.rfind(family, 0) == 0 && key.size() >= family.size() + 2) {
+        const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
+        return "changes to files in " + visible(fs::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
     return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
 }
@@ -457,25 +465,6 @@ std::vector<std::string> splitList(const std::string& s, char sep) {
     return out;
 }
 
-#ifdef _WIN32
-constexpr char kPathListSep = ';';
-#else
-constexpr char kPathListSep = ':';
-#endif
-
-// Path as a comparable key: the filesystem's own spelling, case-folded on Windows.
-std::string pathKey(const fs::path& p) {
-    std::error_code ec;
-    fs::path real = fs::weakly_canonical(p, ec);
-    if (ec) real = p.lexically_normal();
-    std::string key = real.generic_u8string();
-    while (key.size() > 1 && key.back() == '/' && key[key.size() - 2] != ':') key.pop_back();
-#ifdef _WIN32
-    key = lower(key);
-#endif
-    return key;
-}
-
 bool isHidden(const std::string& part) { return part.size() > 1 && part[0] == '.' && part != ".."; }
 
 // A home folder or a drive root holds everything the user owns.
@@ -486,33 +475,6 @@ bool tooBroad(const fs::path& root) {
     if (!real.has_relative_path()) return true;
     const std::string home = getEnvVar("USERPROFILE", getEnvVar("HOME"));
     return !home.empty() && pathKey(real) == pathKey(fs::u8path(home));
-}
-
-// Writing here can change what runs with no approval.
-bool landsWhereCodeRuns(const fs::path& resolved) {
-    for (const auto& part : resolved) {
-        if (lower(part.u8string()) == ".git") return true;
-    }
-    const std::string parent = pathKey(resolved.parent_path());
-    const std::vector<std::string> pathDirs = splitList(getEnvVar("PATH"), kPathListSep);
-    for (const auto& dir : pathDirs) {
-        if (pathKey(fs::u8path(dir)) == parent) return true;
-    }
-#ifdef _WIN32
-    // cmd.exe runs a git.bat in the current folder before the real git.
-    const std::string ext = lower(resolved.extension().u8string());
-    const std::vector<std::string> exts = splitList(lower(getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD")), ';');
-    if (!ext.empty() && std::find(exts.begin(), exts.end(), ext) != exts.end()) {
-        const std::string stem = resolved.stem().u8string();
-        for (const auto& dir : pathDirs) {
-            for (const auto& e : exts) {
-                std::error_code ec;
-                if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
-            }
-        }
-    }
-#endif
-    return false;
 }
 
 // Agent activity -> canonical events. Tool args and results arrive through
@@ -954,15 +916,15 @@ bool StdioServer::askForPath(const std::string& path) {
 ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args) {
     const bool pathAccess = tool == kPathAccessPrompt;
     // "Always" is only offered where the grant is narrower than the tool: a
-    // write to one file must not approve every later write.
+    // write's grant covers the one folder it lands in, never every later write.
     const ToolInfo* info = agent_.tools().findTool(tool);
-    const bool shell = tool == "bash_execute";
-    // A line of several commands gets no "always": a label for it reads as covering less than it does.
-    // One program's grant (`cmd:`) is the exception: `cd folder && one command`, where cd never asks.
+    const bool shell = isShellTool(tool);
+    // A line of several commands gets "always" only as the programs it names (`cmd:mkdir, cp`):
+    // the line as written would read as covering less than it does. `chained` is a line kept exact.
     const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
     const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                          judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-    const std::string key = info && info->allowAlways && info->grantScope && !chained ? tool + ":" + scope : "";
+    const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
     // Read off the lock: it looks at the files the command names.
     const std::string unchecked = shell ? agent_.shellApprovalNote(argOf(args, "command")) : "";
     const bool edit = tool == "file_write" || tool == "file_edit";
@@ -974,7 +936,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     };
     std::unique_lock<std::mutex> lock(mutex_);
     // Full access here turns tool prompts off; it never opens another folder unasked.
-    if (fullAccess_ && !pathAccess) return ToolConfirmResult::ALLOW_ONCE;
+    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool)) return ToolConfirmResult::ALLOW_ONCE;
     if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
     if (cancelled_ || inputClosed_ || hostGone_) {
         note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));

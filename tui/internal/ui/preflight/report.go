@@ -207,11 +207,6 @@ func shellCommands(command, powerShell string) []ShellCommand {
 	}
 }
 
-// Empty reports whether there is nothing to tell the user.
-func (r Remedy) Empty() bool {
-	return r.Action == "" && r.Command == "" && r.Where == ""
-}
-
 // Row is one precondition.
 type Row struct {
 	// Key is the stable identifier (KeyDaemon, KeySidecar, ...).

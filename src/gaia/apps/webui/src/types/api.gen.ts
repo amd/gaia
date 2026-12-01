@@ -63,6 +63,7 @@ export interface ApiSchemas {
   FileStatusResponse: FileStatusResponse;
   FileUploadResponse: FileUploadResponse;
   FolderFailure: FolderFailure;
+  FolderRefusal: FolderRefusal;
   FolderRequest: FolderRequest;
   FollowUpRequest: FollowUpRequest;
   ForwardConnectionRequest: ForwardConnectionRequest;
@@ -403,6 +404,7 @@ export interface BrowseResponse {
   current_path: string;
   entries: FileEntry[];
   folder_refusal?: string | null;
+  folder_refusal_detail?: FolderRefusal | null;
   parent_path?: string | null;
   quick_links?: QuickLink[];
 }
@@ -419,6 +421,14 @@ export interface FileEntry {
    * Either 'file' or 'folder'
    */
   type: string;
+}
+/**
+ * Structured reason a chat cannot be given a browsed folder.
+ */
+export interface FolderRefusal {
+  code: "filesystem_root" | "home_directory" | "contains_protected" | "inside_protected";
+  protected_path?: string | null;
+  target: string;
 }
 /**
  * A quick-access link to a common filesystem location.
@@ -1531,7 +1541,6 @@ export interface SessionSearchResult {
  */
 export interface SettingsResponse {
   agent_mode?: string;
-  context_size?: number | null;
   custom_model?: string | null;
   developer_coder?: "gaia" | "claude-code";
   developer_coder_claude_code_installed?: boolean;
@@ -1562,10 +1571,6 @@ export interface SettingsUpdateRequest {
    * Agent operating mode. One of: 'manual' (request/response only), 'goal_driven' (execute approved goals). Default: 'goal_driven'. 'autonomous' (observe, infer, and execute own goals) is not implemented yet and is rejected (#2005).
    */
   agent_mode?: string | null;
-  /**
-   * Context window size in tokens for model loading. Must be >= 32768 (the minimum required by GAIA Chat). Set to null to reset to the default (32768).
-   */
-  context_size?: number | null;
   /**
    * HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to empty string or null to clear the override.
    */

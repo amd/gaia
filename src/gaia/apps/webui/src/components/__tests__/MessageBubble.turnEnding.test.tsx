@@ -75,6 +75,23 @@ describe('the server\'s cut-off notice (#6588)', () => {
         expect(splitCutOff('A whole answer.')).toBeNull();
     });
 
+    it('maps internal tool IDs to friendly labels in English instead of leaking raw IDs', () => {
+        const shellTools = 'Before it stopped, it had started these tools: run_shell_command.';
+        render(<MessageBubble message={{ ...base, content: `${shellTools}\n\n${INTERRUPTED}` }} />);
+        const note = document.querySelector('.msg-cut-off')!;
+        expect(note).toHaveTextContent('Before it stopped, it had started these tools: running command.');
+        expect(note).not.toHaveTextContent('run_shell_command');
+    });
+
+    it('humanizes native gaiacpp aliases and unknown snake_case tool names', () => {
+        const mixed = 'Before it stopped, it had started these tools: bash_execute, custom_sync_tool.';
+        render(<MessageBubble message={{ ...base, content: `${mixed}\n\n${INTERRUPTED}` }} />);
+        const note = document.querySelector('.msg-cut-off')!;
+        expect(note).toHaveTextContent('running command, using custom sync tool');
+        expect(note).not.toHaveTextContent('bash_execute');
+        expect(note).not.toHaveTextContent('custom_sync_tool');
+    });
+
     it('is shown in the chosen language, keeping the answer so far', () => {
         useChatStore.setState({ locale: 'ar' });
         try {
@@ -82,7 +99,9 @@ describe('the server\'s cut-off notice (#6588)', () => {
             const note = document.querySelector('.msg-cut-off')!;
             expect(note).toHaveTextContent('انقطعت هذه الإجابة عندما أُغلق GAIA.');
             expect(note).toHaveTextContent('قبل أن تتوقف، كانت قد بدأت تشغيل هذه الأدوات:');
-            expect(note).toHaveTextContent('web_search, write_file');
+            expect(note).toHaveTextContent('البحث في الويب, كتابة ملف');
+            expect(note).not.toHaveTextContent('web_search');
+            expect(note).not.toHaveTextContent('write_file');
             expect(screen.getByText('Partial.')).toBeInTheDocument();
             expect(document.body).not.toHaveTextContent('Send again to retry');
         } finally {

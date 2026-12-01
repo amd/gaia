@@ -26,6 +26,9 @@
 #include <gaia/workspace.h>
 
 #include "bash_tools.h"
+#include "cli_setup.h"
+#include "tool_search.h"
+#include "wait_condition.h"
 
 namespace gaia {
 
@@ -80,11 +83,15 @@ void GaiaAgent::registerTools() {
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
     std::function<std::string()> shellFolder;
+    ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     if (options_.fullAccess) {
         FileIOTools::registerAll(toolRegistry());
         GitTools::registerAll(toolRegistry());
-        toolRegistry().registerTool(BashTools::bashExecute(options_.shell));
+        shellTool = BashTools::bashExecute(options_.shell);
+        toolRegistry().registerTool(shellTool);
         toolRegistry().registerTool(BashTools::envInspect());
+        toolRegistry().registerTool(BashTools::getShellState(options_.shell));
+        toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
     } else {
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
         auto& reg = toolRegistry();
@@ -142,9 +149,14 @@ void GaiaAgent::registerTools() {
             return result;
         };
         sh.needsConfirm = [proven](const json& args) { return !proven(args); };
+        shellTool = sh;
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
+        reg.registerTool(BashTools::getShellState(options_.shell));
+        reg.registerTool(BashTools::resetShellSession(options_.shell));
     }
+    toolRegistry().registerTool(BashTools::systemInfo());
+    toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_);
@@ -158,10 +170,33 @@ void GaiaAgent::registerTools() {
         skillToolsRegistered_ = true;
     }
     if (memory_) memory_->registerTools(toolRegistry());
+    toolRegistry().registerTool(checkCliSetupTool());
+    {
+        CliSetupHost host = realCliSetupHost();
+        host.request = [this] { return turnRequest(); };
+        toolRegistry().registerTool(installCliTool(std::move(host)));
+    }
+    registerLoopControlTools();
     if (automations_) automations_->registerTools(toolRegistry());
+    toolRegistry().registerTool(searchToolsTool(
+        toolRegistry(),
+        [this] {
+            std::map<std::string, std::string> unloaded;
+            if (skills_) {
+                for (const auto& [name, skill] : skills_->skills()) {
+                    if (!skills_->isLoaded(name)) unloaded[name] = skill.description;
+                }
+            }
+            return unloaded;
+        },
+        [this] {
+            int n = 0;
+            for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
+            return n;
+        }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
-        if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
+        if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
             !args["command"].is_string()) {
             return;
         }
@@ -180,6 +215,18 @@ void GaiaAgent::registerTools() {
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
                                                                          const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        // Installing software is a person's call: a switch that answers every prompt does not stand in for one.
+        if (options_.unattended && needsPersonToApprove(tool.name)) {
+            const std::string binary = args.value("binary", "");
+            const std::string command = cliInstallCommand(binary, realCliSetupHost().platform);
+            return json{{"status", "error"},
+                        {"error", "Not run: installing '" + binary + "' needs a person's approval, and nobody can be "
+                                  "asked in this run." + (command.empty() ? "" : " To do it yourself, run: " + command)},
+                        {"has_errors", true},
+                        {"executed", false},
+                        {"hint", "Tell the user what is missing and give them that command. Do not reach the same "
+                                 "result another way."}};
+        }
         if (!ws) return std::nullopt;
         // Asks the user about each outside place the call names; "" once it may run.
         const auto openOutside = [this, &ws](const std::function<Workspace::Outside()>& judge) -> std::string {
@@ -202,15 +249,23 @@ void GaiaAgent::registerTools() {
         };
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
-        if (tool.name == "bash_execute") {
-            if (args.contains("command") && args["command"].is_string() &&
-                !(readStaysInside && readStaysInside(args["command"].get<std::string>()))) {
+        if (isShellTool(tool.name)) {
+            if (tool.name == "wait_for_condition" && args.contains("working_directory") &&
+                args["working_directory"].is_string() && !args["working_directory"].get<std::string>().empty()) {
+                why = openOutside([&] { return ws->judgePath(args["working_directory"].get<std::string>()); });
+            }
+            // A wait's probe runs from its working_directory, so that is where its paths are judged from.
+            const bool hasCommand = args.contains("command") && args["command"].is_string();
+            const std::string asRun = !hasCommand                          ? ""
+                                      : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
+                                                                          : args["command"].get<std::string>();
+            if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
                 // A shell left in an attached file's folder opens nothing else there.
                 const std::string beside = ws->attachedFileFolder(shellFolder ? shellFolder() : "");
                 if (!beside.empty()) why = openOutside([&] { return ws->judgePath(beside); });
                 if (why.empty()) {
                     why = openOutside([&] {
-                        return ws->judgeCommand(args["command"].get<std::string>(), !BashTools::detectShell().empty(),
+                        return ws->judgeCommand(asRun, !BashTools::detectShell().empty(),
                                                 shellFolder ? shellFolder() : "");
                     });
                 }
@@ -220,7 +275,7 @@ void GaiaAgent::registerTools() {
                     returnShellInside(*ws, session);
                     ShellJudgement judged;
                     why = openOutside([&] {
-                        judged = judgeShell(args["command"].get<std::string>());
+                        judged = judgeShell(asRun);
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
                         if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
@@ -367,6 +422,74 @@ void GaiaAgent::registerTools() {
                    : std::function<std::string(const std::string&)>()));
         }
     }
+}
+
+void GaiaAgent::registerLoopControlTools() {
+    ToolInfo info;
+    info.name = "set_loop_state";
+    info.description =
+        "Signal the autonomous background goal loop what to do next. Call this when you have finished "
+        "working on a goal, need to check back later, or need to pause. Only effective inside the "
+        "background goal loop (safe no-op in interactive chat).";
+    info.policy = ToolPolicy::ALLOW;
+    info.parameters = {
+        {"state",
+         ToolParamType::STRING,
+         true,
+         "\"idle\" (nothing more to do right now), \"scheduled\" (wake up in wake_in_seconds seconds), "
+         "or \"paused\" (stop the autonomous loop until the user restarts it).",
+         json{{"type", "string"}, {"enum", json::array({"idle", "scheduled", "paused"})}}},
+        {"reason",
+         ToolParamType::STRING,
+         false,
+         "Human-readable explanation shown in the activity log and goal progress notes."},
+        {"wake_in_seconds",
+         ToolParamType::INTEGER,
+         false,
+         "Seconds until next wakeup when state is \"scheduled\" (clamped to 30..86400)."},
+        {"goal_outcome",
+         ToolParamType::STRING,
+         false,
+         "\"done\" if the goal is achieved, \"failed\" if it cannot be done (explain why in reason), "
+         "or \"\" if unfinished.",
+         json{{"type", "string"}, {"enum", json::array({"", "done", "failed"})}}},
+    };
+    info.callback = [](const json& args) -> json {
+        const std::string state = args.value("state", "");
+        if (state != "idle" && state != "scheduled" && state != "paused") {
+            return json{{"status", "error"},
+                        {"error", "Invalid state '" + state +
+                                      "'. Must be one of: ['idle', 'paused', 'scheduled']"}};
+        }
+        const std::string goalOutcome = args.value("goal_outcome", "");
+        if (goalOutcome != "" && goalOutcome != "done" && goalOutcome != "failed") {
+            return json{{"status", "error"},
+                        {"error", "Invalid goal_outcome '" + goalOutcome +
+                                      "'. Must be one of: ['', 'done', 'failed']"}};
+        }
+        const std::string reason = args.value("reason", "");
+        int64_t wakeInSeconds = 0;
+        if (state == "scheduled") {
+            const int64_t rawWake =
+                args.contains("wake_in_seconds") ? args["wake_in_seconds"].get<int64_t>() : 0;
+            wakeInSeconds = std::clamp<int64_t>(rawWake, 30, 86400);
+        }
+
+        std::string msg = "Loop state set to '" + state + "'.";
+        if (!goalOutcome.empty()) msg += " Goal marked " + goalOutcome + ".";
+        if (!reason.empty()) msg += " Reason: " + reason;
+        if (state == "scheduled") msg += " Next wakeup in " + std::to_string(wakeInSeconds) + "s.";
+
+        return json{
+            {"status", "ok"},
+            {"state", state},
+            {"reason", reason},
+            {"wake_in_seconds", wakeInSeconds},
+            {"goal_outcome", goalOutcome},
+            {"message", msg},
+        };
+    };
+    toolRegistry().registerTool(std::move(info));
 }
 
 std::string GaiaAgent::returnShellInside(const Workspace& ws, ShellSession& session) {
@@ -855,9 +978,34 @@ void GaiaAgent::onTurnStart() {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     turnListing_ = std::move(listing);
     turnTextSize_ = std::move(size);
+    turnStartedAt_ = std::time(nullptr);
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
     turnIndexedDocsPointedAt_.clear();
+}
+
+std::tm GaiaAgent::turnLocalTime() const {
+    std::time_t now = 0;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        now = turnStartedAt_;
+    }
+    if (now == 0) now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    return local;
+}
+
+std::string GaiaAgent::turnContext() const {
+    // Worded as the Python harness words it (memory.py), fixed for the turn's steps.
+    const std::tm local = turnLocalTime();
+    char current[64];
+    std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
+    return std::string("Current time: ") + current;
 }
 
 std::string GaiaAgent::systemContext() const {
@@ -888,10 +1036,16 @@ std::string GaiaAgent::systemContext() const {
         out << "- How much there is to read: " << textSize << ". Your context window holds "
             << config().contextSize << " tokens.\n";
     }
-    const std::time_t now = std::time(nullptr);
+    // Only what holds all day: the time of day goes with each turn (turnContext), so this prompt stays cacheable.
+    const std::tm local = turnLocalTime();
     char date[32];
-    std::strftime(date, sizeof date, "%Y-%m-%d (%A)", std::localtime(&now));
+    char zone[64];
+    char offset[16];
+    std::strftime(date, sizeof date, "%Y-%m-%d (%A)", &local);
+    std::strftime(zone, sizeof zone, "%Z", &local);
+    std::strftime(offset, sizeof offset, "%z", &local);
     out << "- Today: " << date << "\n";
+    out << "- Timezone: " << zone << " (UTC" << offset << ")\n";
     if (!options_.fullAccess) {
         out << "- Folders you may use:";
         if (options_.workspaceRoots.empty()) out << " " << fs::current_path(ec).u8string();
@@ -1014,6 +1168,46 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         return {{"status", "success"}, {"results", results}};
     };
     toolRegistry().registerTool(std::move(search));
+
+    ToolInfo status;
+    status.name = "get_index_status";
+    status.description =
+        "Return the current status of the code index: whether the codebase is indexed, "
+        "total chunks, files tracked, and retrieval mode.";
+    status.parameters = {};
+    status.policy = ToolPolicy::ALLOW;
+    status.callback = [this](const json& /*a*/) -> json {
+        const auto files = code_->files();
+        size_t totalChunks = 0;
+        for (const auto& [_, count] : files) totalChunks += count;
+        json out = {
+            {"status", "success"},
+            {"indexed", !files.empty()},
+            {"files_tracked", files.size()},
+            {"total_chunks", totalChunks},
+            {"mode", code_->usesEmbeddings() ? "hybrid" : "keyword"},
+        };
+        if (!code_->embeddingModel().empty()) out["embedding_model"] = code_->embeddingModel();
+        return out;
+    };
+    toolRegistry().registerTool(std::move(status));
+
+    ToolInfo clear;
+    clear.name = "clear_code_index";
+    clear.description =
+        "Remove the in-memory code index so the next index_codebase call builds a fresh index.";
+    clear.parameters = {};
+    clear.policy = ToolPolicy::ALLOW;
+    clear.callback = [this](const json& /*a*/) -> json {
+        const size_t clearedFiles = code_->files().size();
+        code_->clear();
+        return {
+            {"status", "success"},
+            {"message", clearedFiles ? "Code index cleared." : "Code index was already empty."},
+            {"files_cleared", clearedFiles},
+        };
+    };
+    toolRegistry().registerTool(std::move(clear));
 }
 
 void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
