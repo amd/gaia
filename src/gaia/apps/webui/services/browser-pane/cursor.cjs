@@ -16,8 +16,8 @@ const fs = require("fs");
 const path = require("path");
 
 const WORLD_SOURCE = fs.readFileSync(path.join(__dirname, "cursor-world.js"), "utf8");
-const DEFAULT_GLIDE_MS = 200;
-const DEFAULT_PULSE_MS = 90;
+const DEFAULT_GLIDE_MS = 340;
+const DEFAULT_PULSE_MS = 160;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -142,6 +142,16 @@ class AgentCursor {
     if (!pos) return;
     const ok = await this.invoke("pulse", pos);
     if (ok && this.pulseMs > 0) await sleep(this.pulseMs);
+  }
+
+  /** Update the cursor pill label immediately (and show the cursor if hidden) without gliding. */
+  async setStatus(label, { thinking = false } = {}) {
+    if (this.disposed) return;
+    const ok = await this.invoke("setStatus", {
+      label: label || "GAIA",
+      thinking: Boolean(thinking),
+    });
+    if (ok) this.visible = true;
   }
 
   /** Fade out (default) or immediately hide the cursor overlay. */

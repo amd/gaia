@@ -89,7 +89,27 @@ TEST(BrowserPaneCommandTest, SplitBrowserCommandParsesAndIgnoresCode) {
     auto s3 = gaia::GaiaAgent::splitBrowserCommand("[Working folder: /tmp]\ncheck this with /GAIA-BROWSER!");
     ASSERT_TRUE(s3.has_value());
     EXPECT_EQ(s3->first, "[Working folder: /tmp]");
-    EXPECT_EQ(s3->second, "check this with");
+    EXPECT_EQ(s3->second, "check this with GAIA Browser!");
+
+    auto s4 = gaia::GaiaAgent::splitBrowserCommand("why arent you driving the /gaia-browser?");
+    ASSERT_TRUE(s4.has_value());
+    EXPECT_EQ(s4->first, "");
+    EXPECT_EQ(s4->second, "why arent you driving the GAIA Browser?");
+
+    auto s5 = gaia::GaiaAgent::splitBrowserCommand("open the /gaia-browser and search reddit");
+    ASSERT_TRUE(s5.has_value());
+    EXPECT_EQ(s5->first, "");
+    EXPECT_EQ(s5->second, "open the GAIA Browser and search reddit");
+
+    auto s6 = gaia::GaiaAgent::splitBrowserCommand("/gaia-browser open /gaia-browser now");
+    ASSERT_TRUE(s6.has_value());
+    EXPECT_EQ(s6->first, "");
+    EXPECT_EQ(s6->second, "open GAIA Browser now");
+
+    auto s7 = gaia::GaiaAgent::splitBrowserCommand("compare /gaia-browser and /GAIA-BROWSER.");
+    ASSERT_TRUE(s7.has_value());
+    EXPECT_EQ(s7->first, "");
+    EXPECT_EQ(s7->second, "compare GAIA Browser and GAIA Browser.");
 
     EXPECT_FALSE(gaia::GaiaAgent::splitBrowserCommand("run `/gaia-browser` in code").has_value());
     EXPECT_FALSE(gaia::GaiaAgent::splitBrowserCommand("plain message about browser").has_value());
@@ -393,6 +413,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e4"}, {"role", "button"}, {"name", "Upvote"}},
                              {{"ref", "g1e5"}, {"role", "button"}, {"name", "Upvote"}},
                              {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}},  // 4th identical -> trimmed
+                             {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"href", "https://example.com/post/buy-btc"}},
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
                              {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}},
                          })},
@@ -453,6 +474,12 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     // Non-destructive click & type auto-approved by unified browser_site grant (confirmCalls stays 1).
     auto clickRes = reg.executeTool("browser_click", {{"ref", "g1e1"}});
     EXPECT_EQ(clickRes.value("status", ""), "ok");
+    EXPECT_EQ(confirmCalls, 1);
+
+    // Navigation link whose headline contains "buy" must NOT trigger destructive-button confirmation!
+    EXPECT_FALSE(session->isDestructiveRef("g1e9"));
+    auto buyLinkRes = reg.executeTool("browser_click", {{"ref", "g1e9"}});
+    EXPECT_EQ(buyLinkRes.value("status", ""), "ok");
     EXPECT_EQ(confirmCalls, 1);
 
     auto typeRes = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}});
@@ -599,12 +626,23 @@ TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccountin
     });
 
     // Mock OpenAI-compatible LLM server.
+    std::vector<gaia::json> llmRequests;
     httplib::Server llm;
+    llm.Get("/api/v1/health", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"status", "ok"},
+            {"all_models_loaded", gaia::json::array({
+                {{"model_name", "mock-4b"}, {"ctx_size", 32768}, {"recipe", "llamacpp"}, {"recipe_options", {{"ctx_size", 32768}}}},
+            })},
+        }).dump(), "application/json");
+    });
     llm.Post("/api/v1/chat/completions", [&](const httplib::Request& req, httplib::Response& res) {
         auto body = gaia::json::parse(req.body);
         int stepIdx = 0;
         {
             std::lock_guard<std::mutex> lock(mu);
+            llmRequests.push_back(body);
             if (body.contains("messages") && body["messages"].size() >= 2) {
                 llmUserPrompts.push_back(body["messages"][1].value("content", ""));
             }
@@ -699,6 +737,8 @@ TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccountin
     ASSERT_TRUE(res.contains("urls") && res["urls"].is_array());
     ASSERT_FALSE(res["urls"].empty());
     EXPECT_EQ(res["urls"][0].get<std::string>(), "https://example.com/details");
+    // Ensure visitedUrls tracks visited pages independently of snapshot-collected hrefs.
+    EXPECT_EQ(res.value("final_url", ""), "https://example.com/details");
 
     // Destructive click inside browser_browse triggered the parent agent's confirm callback.
     ASSERT_EQ(confirmLog.size(), 2u);
@@ -711,6 +751,12 @@ TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccountin
     EXPECT_NE(llmUserPrompts[1].find("PAGE_TWO_ANSWER: Ryzen AI 395"), std::string::npos);
     EXPECT_EQ(llmUserPrompts[1].find("PAGE_ONE_UNIQUE_MARKER"), std::string::npos);
 
+    // Worker request parameters: thinking disabled for local model, max_tokens == 2048.
+    ASSERT_FALSE(llmRequests.empty());
+    ASSERT_TRUE(llmRequests[0].contains("chat_template_kwargs") && llmRequests[0]["chat_template_kwargs"].is_object());
+    EXPECT_FALSE(llmRequests[0]["chat_template_kwargs"].value("enable_thinking", true));
+    EXPECT_EQ(llmRequests[0].value("max_tokens", 0), 2048);
+
     // LLM usage accounted into sideUsage().
     const gaia::UsageStats usage = agent.sideUsage();
     EXPECT_EQ(usage.promptTokens, 300);
@@ -719,4 +765,564 @@ TEST(BrowserPanePhase3Test, BrowserBrowseMultiPageSlidingWindowAndUsageAccountin
 
     std::error_code ec;
     fs::remove(discFile, ec);
+}
+
+TEST(BrowserPanePhase3Test, BrowserBrowseReloadsModelOn404Eviction) {
+    const std::string token = "phase3-reload-token";
+    std::mutex mu;
+    bool modelLoaded = true;
+    int loadCalls = 0;
+    int chatCalls = 0;
+
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"activeTabId", "tab-1"},
+            {"tabs", gaia::json::array({
+                {{"id", "tab-1"}, {"url", "https://example.com/start"}, {"title", "Start Page"},
+                 {"active", true}, {"openedBy", "chat-reload"}, {"control", "shared"}},
+            })},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/navigate", [&](const httplib::Request& req, httplib::Response& res) {
+        auto b = gaia::json::parse(req.body);
+        res.status = 200;
+        res.set_content(gaia::json({{"tabId", "tab-1"}, {"url", b.value("to", "")}, {"title", "Start Page"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({{"tabId", "tab-1"}, {"url", "https://example.com/start"}, {"origin", "https://example.com"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
+        gaia::json val = {
+            {"url", "https://example.com/start"},
+            {"title", "Start Page"},
+            {"elements", gaia::json::array()},
+            {"truncated", false},
+            {"text", "Start page content"},
+            {"text_truncated", false},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"},
+            {"url", val["url"]},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/dialog", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"released":true})", "application/json");
+    });
+
+    httplib::Server llm;
+    llm.Get("/api/v1/health", [&](const httplib::Request&, httplib::Response& res) {
+        bool loaded = false;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            loaded = modelLoaded;
+        }
+        gaia::json loadedArr = gaia::json::array();
+        if (loaded) {
+            loadedArr.push_back({{"model_name", "mock-4b"}, {"ctx_size", 32768}, {"recipe", "llamacpp"}, {"recipe_options", {{"ctx_size", 32768}}}});
+        }
+        res.status = 200;
+        res.set_content(gaia::json({{"status", "ok"}, {"all_models_loaded", loadedArr}}).dump(), "application/json");
+    });
+    llm.Post("/api/v1/load", [&](const httplib::Request&, httplib::Response& res) {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            modelLoaded = true;
+            ++loadCalls;
+        }
+        res.status = 200;
+        res.set_content(R"({"status":"ok"})", "application/json");
+    });
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request&, httplib::Response& res) {
+        int attempt = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            attempt = ++chatCalls;
+            if (attempt == 1) {
+                modelLoaded = false;
+            }
+        }
+        if (attempt == 1) {
+            res.status = 404;
+            res.set_content(R"({"error":"No model loaded: mock-4b"})", "application/json");
+            return;
+        }
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"id", "cmpl-reload"},
+            {"object", "chat.completion"},
+            {"choices", gaia::json::array({
+                {{"index", 0},
+                 {"message", {{"role", "assistant"}, {"content", R"({"action":"done","summary":"Reloaded ok","urls":["https://example.com/start"]})"}}},
+                 {"finish_reason", "stop"}},
+            })},
+            {"usage", {{"prompt_tokens", 50}, {"completion_tokens", 15}, {"total_tokens", 65}}},
+        }).dump(), "application/json");
+    });
+
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    ASSERT_GT(llmPort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+    struct DualStop {
+        httplib::Server& b; std::thread& bt;
+        httplib::Server& l; std::thread& lt;
+        ~DualStop() {
+            b.stop(); l.stop();
+            if (bt.joinable()) bt.join();
+            if (lt.joinable()) lt.join();
+        }
+    } stopper{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-reload-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-4b";
+    cfg.silentMode = true;
+
+    gaia::GaiaAgent::Options opts;
+    opts.sessionId = "chat-reload";
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    gaia::GaiaAgent agent(cfg, opts);
+    agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    auto res = agent.toolRegistry().executeTool("browser_browse", {
+        {"goal", "Verify model reload"},
+        {"start_url", "https://example.com/start"},
+        {"max_steps", 3},
+    });
+
+    ASSERT_EQ(res.value("status", ""), "ok");
+    EXPECT_TRUE(res.value("done", false));
+    EXPECT_EQ(res.value("summary", ""), "Reloaded ok");
+    EXPECT_GE(loadCalls, 1);
+    EXPECT_EQ(chatCalls, 2);
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}
+
+TEST(BrowserPanePhase3Test, BrowserBrowseRecoversFromBlankNewTab) {
+    const std::string token = "phase3-blank-token";
+    std::mutex mu;
+    bool navigated = false;
+    std::string navigatedUrl;
+    std::vector<std::string> llmUserPrompts;
+    int llmStep = 0;
+
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
+        bool nav = false;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            nav = navigated;
+        }
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"activeTabId", "tab-1"},
+            {"tabs", gaia::json::array({
+                {{"id", "tab-1"},
+                 {"url", nav ? "https://example.com/start" : "about:blank"},
+                 {"title", nav ? "Start Page" : ""},
+                 {"active", true},
+                 {"openedBy", "chat-blank"},
+                 {"control", "shared"}},
+            })},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/navigate", [&](const httplib::Request& req, httplib::Response& res) {
+        auto b = gaia::json::parse(req.body);
+        const std::string to = b.value("to", "");
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            navigated = true;
+            navigatedUrl = to;
+        }
+        res.status = 200;
+        res.set_content(gaia::json({{"tabId", "tab-1"}, {"url", to}, {"title", "Start Page"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        bool nav = false;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            nav = navigated;
+        }
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"},
+            {"url", nav ? "https://example.com/start" : "about:blank"},
+            {"origin", nav ? "https://example.com" : "null"},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
+        bool nav = false;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            nav = navigated;
+        }
+        if (!nav) {
+            res.status = 500;
+            res.set_content(R"({"error":{"code":"internal","message":"cannot evaluate on blank tab"}})",
+                            "application/json");
+            return;
+        }
+        gaia::json val = {
+            {"url", "https://example.com/start"},
+            {"title", "Start Page"},
+            {"elements", gaia::json::array()},
+            {"truncated", false},
+            {"text", "Start page loaded cleanly"},
+            {"text_truncated", false},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"},
+            {"url", val["url"]},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/dialog", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"released":true})", "application/json");
+    });
+
+    httplib::Server llm;
+    llm.Get("/api/v1/health", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"status", "ok"},
+            {"all_models_loaded", gaia::json::array({
+                {{"model_name", "mock-4b"}, {"ctx_size", 32768}, {"recipe", "llamacpp"}, {"recipe_options", {{"ctx_size", 32768}}}},
+            })},
+        }).dump(), "application/json");
+    });
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        int stepIdx = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (body.contains("messages") && body["messages"].size() >= 2) {
+                llmUserPrompts.push_back(body["messages"][1].value("content", ""));
+            }
+            stepIdx = ++llmStep;
+        }
+        std::string replyContent = (stepIdx == 1)
+            ? R"({"action":"open","url":"https://example.com/start"})"
+            : R"({"action":"done","summary":"Opened start page from blank tab","urls":["https://example.com/start"]})";
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"id", "cmpl-blank"},
+            {"object", "chat.completion"},
+            {"choices", gaia::json::array({
+                {{"index", 0}, {"message", {{"role", "assistant"}, {"content", replyContent}}}, {"finish_reason", "stop"}},
+            })},
+            {"usage", {{"prompt_tokens", 60}, {"completion_tokens", 15}, {"total_tokens", 75}}},
+        }).dump(), "application/json");
+    });
+
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    ASSERT_GT(llmPort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+    struct DualStop {
+        httplib::Server& b; std::thread& bt;
+        httplib::Server& l; std::thread& lt;
+        ~DualStop() {
+            b.stop(); l.stop();
+            if (bt.joinable()) bt.join();
+            if (lt.joinable()) lt.join();
+        }
+    } stopper{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-blank-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-4b";
+    cfg.silentMode = true;
+
+    gaia::GaiaAgent::Options opts;
+    opts.sessionId = "chat-blank";
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    gaia::GaiaAgent agent(cfg, opts);
+    agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
+    std::vector<std::string> confirmLog;
+    agent.setToolConfirmCallback([&](const std::string& tool, const gaia::json&) {
+        confirmLog.push_back(tool);
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    // Call browser_browse WITHOUT start_url while the tab is blank / unevaluable.
+    auto res = agent.toolRegistry().executeTool("browser_browse", {
+        {"goal", "Open https://example.com/start and verify it loads"},
+        {"max_steps", 4},
+    });
+
+    ASSERT_EQ(res.value("status", ""), "ok");
+    EXPECT_TRUE(res.value("done", false));
+    EXPECT_EQ(res.value("steps_taken", 0), 2);
+    EXPECT_EQ(navigatedUrl, "https://example.com/start");
+    ASSERT_GE(llmUserPrompts.size(), 2u);
+    EXPECT_NE(llmUserPrompts[0].find("blank"), std::string::npos);
+    EXPECT_NE(llmUserPrompts[1].find("Start page loaded cleanly"), std::string::npos);
+    // Site confirmation triggered for opening https://example.com/start.
+    ASSERT_GE(confirmLog.size(), 2u);
+    EXPECT_EQ(confirmLog[0], "browser_browse");
+    EXPECT_EQ(confirmLog[1], "browser_open");
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}
+
+TEST(BrowserPanePhase3Test, BrowserBrowseEarlyExitStepsTakenAndLengthFeedback) {
+    const std::string token = "phase3-length-token";
+    std::mutex mu;
+    std::vector<std::string> llmUserPrompts;
+
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"activeTabId", "tab-1"},
+            {"tabs", gaia::json::array({
+                {{"id", "tab-1"}, {"url", "https://example.com/start"}, {"title", "Start Page"},
+                 {"active", true}, {"openedBy", "chat-length"}, {"control", "shared"}},
+            })},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/navigate", [&](const httplib::Request& req, httplib::Response& res) {
+        auto b = gaia::json::parse(req.body);
+        res.status = 200;
+        res.set_content(gaia::json({{"tabId", "tab-1"}, {"url", b.value("to", "")}, {"title", "Start Page"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({{"tabId", "tab-1"}, {"url", "https://example.com/start"}, {"origin", "https://example.com"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
+        gaia::json val = {
+            {"url", "https://example.com/start"},
+            {"title", "Start Page"},
+            {"elements", gaia::json::array()},
+            {"truncated", false},
+            {"text", "Start page content"},
+            {"text_truncated", false},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"},
+            {"url", val["url"]},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/dialog", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"released":true})", "application/json");
+    });
+
+    httplib::Server llm;
+    llm.Get("/api/v1/health", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"status", "ok"},
+            {"all_models_loaded", gaia::json::array({
+                {{"model_name", "mock-4b"}, {"ctx_size", 32768}, {"recipe", "llamacpp"}, {"recipe_options", {{"ctx_size", 32768}}}},
+            })},
+        }).dump(), "application/json");
+    });
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (body.contains("messages") && body["messages"].size() >= 2) {
+                llmUserPrompts.push_back(body["messages"][1].value("content", ""));
+            }
+        }
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"id", "cmpl-trunc"},
+            {"object", "chat.completion"},
+            {"choices", gaia::json::array({
+                {{"index", 0},
+                 {"message", {{"role", "assistant"}, {"content", R"({"action":"click","ref":)"}}},
+                 {"finish_reason", "length"}},
+            })},
+            {"usage", {{"prompt_tokens", 80}, {"completion_tokens", 2048}, {"total_tokens", 2128}}},
+        }).dump(), "application/json");
+    });
+
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    ASSERT_GT(llmPort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+    struct DualStop {
+        httplib::Server& b; std::thread& bt;
+        httplib::Server& l; std::thread& lt;
+        ~DualStop() {
+            b.stop(); l.stop();
+            if (bt.joinable()) bt.join();
+            if (lt.joinable()) lt.join();
+        }
+    } stopper{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-len-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-4b";
+    cfg.silentMode = true;
+
+    gaia::GaiaAgent::Options opts;
+    opts.sessionId = "chat-length";
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    gaia::GaiaAgent agent(cfg, opts);
+    agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    auto res = agent.toolRegistry().executeTool("browser_browse", {
+        {"goal", "Test truncation handling"},
+        {"start_url", "https://example.com/start"},
+        {"max_steps", 5},
+    });
+
+    EXPECT_EQ(res.value("steps_taken", 0), 2);
+    EXPECT_TRUE(res.value("browsing_stopped", false));
+    EXPECT_NE(res.value("note", "").find("not running"), std::string::npos);
+    ASSERT_EQ(llmUserPrompts.size(), 2u);
+    EXPECT_NE(llmUserPrompts[1].find("max_tokens"), std::string::npos);
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}
+
+TEST(BrowserPaneCommandTest, PrepareTurnMessagesPreservesSystemPromptAndUsesTurnContext) {
+    struct TestAgent : gaia::GaiaAgent {
+        using gaia::GaiaAgent::GaiaAgent;
+        using gaia::GaiaAgent::getSystemPrompt;
+        using gaia::GaiaAgent::turnContext;
+        using gaia::GaiaAgent::prepareTurnMessages;
+        using gaia::GaiaAgent::onTurnEnd;
+    };
+
+    gaia::AgentConfig cfg;
+    cfg.silentMode = true;
+    gaia::GaiaAgent::Options opts;
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    TestAgent agent(cfg, opts);
+    const std::string sysBefore = agent.getSystemPrompt();
+
+    std::vector<gaia::Message> msgs = {
+        gaia::Message::fromUser("why arent you driving the /gaia-browser?"),
+    };
+    agent.prepareTurnMessages(msgs);
+
+    // KV-cache preservation: system prompt must not change on /gaia-browser.
+    EXPECT_EQ(agent.getSystemPrompt(), sysBefore);
+    // Browser brief is delivered via turnContext().
+    EXPECT_NE(agent.turnContext().find("GAIA Browser"), std::string::npos);
+    // Inline /gaia-browser token is replaced with "GAIA Browser" in the user message.
+    EXPECT_EQ(msgs[0].content, "why arent you driving the GAIA Browser?");
+
+    agent.onTurnEnd();
+    EXPECT_EQ(agent.getSystemPrompt(), sysBefore);
+    EXPECT_EQ(agent.turnContext().find("browser_open"), std::string::npos);
+}
+
+TEST(BrowserPaneCommandTest, AnnouncedStepNoteNudgesWebAndBrowserSteps) {
+    std::vector<gaia::GaiaAgent::CallSeen> calls = {
+        {"web_search", {{"query", "ryzen ai"}}, "1. Example result", true},
+    };
+    EXPECT_TRUE(gaia::GaiaAgent::announcedStepNote(
+        "I will use web_fetch to read these pages.", calls).has_value());
+    EXPECT_FALSE(gaia::GaiaAgent::announcedStepNote(
+        "Let me know if you want anything else.", calls).has_value());
+}
+
+TEST(BrowserPaneWebToolsTest, WebFetchEmptyHtmlSuggestsGaiaBrowser) {
+    httplib::Server srv;
+    srv.Get("/spa", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content("<html><body><script>app()</script></body></html>", "text/html; charset=utf-8");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread srvThread([&] { srv.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& s; std::thread& t;
+        ~StopGuard() {
+            s.stop();
+            if (t.joinable()) t.join();
+        }
+    } stopper{srv, srvThread};
+
+    EnvGuard allowPrivate("GAIA_WEB_FETCH_ALLOW_PRIVATE", "1");
+
+    gaia::ToolRegistry reg;
+    auto cache = std::make_shared<gaia::WebPageCache>();
+    gaia::WebTools::registerAll(reg, cache);
+
+    const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/spa";
+    auto res = reg.executeTool("web_fetch", {{"url", url}});
+    ASSERT_EQ(res.value("status", ""), "success");
+    EXPECT_EQ(res.value("total_chars", -1), 0);
+    EXPECT_NE(res.value("note", "").find("GAIA Browser"), std::string::npos);
+
+    // Cache-hit path should also preserve the GAIA Browser hint.
+    auto cachedRes = reg.executeTool("web_fetch", {{"url", url}});
+    ASSERT_EQ(cachedRes.value("status", ""), "success");
+    EXPECT_EQ(cachedRes.value("total_chars", -1), 0);
+    EXPECT_NE(cachedRes.value("note", "").find("GAIA Browser"), std::string::npos);
 }

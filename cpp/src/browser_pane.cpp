@@ -173,6 +173,7 @@ constexpr const char* kSnapshotJs = R"JS(
   ]);
   const elements = [];
   const buttonLabelCounts = Object.create(null);
+  const seenLinkKey = new Map();
   let truncated = false;
   let n = 0;
   for (const el of collect(document, [])) {
@@ -193,12 +194,36 @@ constexpr const char* kSnapshotJs = R"JS(
         }
       }
     }
+    if (role === 'link' && !name) continue;
     if (!name && !href && !INPUT_ROLES.has(role)) continue;
     if ((role === 'button' || role === 'clickable') && name) {
       const key = name.toLowerCase();
       const count = (buttonLabelCounts[key] || 0) + 1;
       buttonLabelCounts[key] = count;
       if (count > 3) continue;
+    }
+    if (role === 'link' && name && href) {
+      const linkKey = name.toLowerCase() + '\0' + href;
+      const r = el.getBoundingClientRect();
+      const area = Math.max(1, r.width * r.height);
+      const prev = seenLinkKey.get(linkKey);
+      if (prev) {
+        if (area < prev.area) {
+          prev.el.removeAttribute(attr);
+          el.setAttribute(attr, prev.ref);
+          prev.el = el;
+          prev.area = area;
+        }
+        continue;
+      }
+      if (elements.length >= maxElements) { truncated = true; break; }
+      const ref = 'g' + gen + 'e' + (++n);
+      el.setAttribute(attr, ref);
+      const rec = { ref, role, name, href };
+      if (el.disabled) rec.disabled = true;
+      elements.push(rec);
+      seenLinkKey.set(linkKey, { el, ref, area });
+      continue;
     }
     if (elements.length >= maxElements) { truncated = true; break; }
     const ref = 'g' + gen + 'e' + (++n);
@@ -631,16 +656,16 @@ json BrowserPaneSession::openUrl(const std::string& rawUrl) {
     return takeSnapshot();
 }
 
-json BrowserPaneSession::snapshot() {
+json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
     requireSessionId();
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
     }
-    return takeSnapshot();
+    return takeSnapshot(cursorLabel);
 }
 
-json BrowserPaneSession::takeSnapshot() {
+json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     const std::string sid = sessionId_;
     int gen = 0;
     std::vector<std::string> origins;
@@ -651,14 +676,16 @@ json BrowserPaneSession::takeSnapshot() {
     }
     const json originsJson = origins;
 
-    json res = postBridge("evaluate", {
+    json evalBody = {
         {"sessionId", sid},
         {"tabId", nullptr},
         {"script", kSnapshotJs},
         {"args", {{"attr", kRefAttr}, {"gen", gen}, {"maxElements", 120}, {"maxNameChars", 120}, {"maxTextChars", 4000}}},
         {"frames", "all"},
         {"allowedOrigins", originsJson},
-    });
+    };
+    if (!cursorLabel.empty()) evalBody["label"] = cursorLabel;
+    json res = postBridge("evaluate", evalBody);
 
     if (!res.contains("frames") || !res["frames"].is_array() || res["frames"].empty()) {
         throw std::runtime_error("Could not read the page in the browser pane.");
@@ -670,6 +697,7 @@ json BrowserPaneSession::takeSnapshot() {
 
     std::map<std::string, std::string> nextFrames;
     std::map<std::string, std::string> nextLabels;
+    std::map<std::string, std::string> nextRoles;
     std::map<std::string, int> buttonLabelCounts;
     static const std::set<std::string> kInputRoles = {
         "textbox", "password", "checkbox", "radio", "select",
@@ -697,6 +725,7 @@ json BrowserPaneSession::takeSnapshot() {
             if (!ref.empty()) {
                 nextFrames[ref] = "";
                 nextLabels[ref] = el.value("name", "");
+                nextRoles[ref] = detail::lowerAscii(el.value("role", ""));
             }
             filteredElements.push_back(el);
         }
@@ -717,6 +746,7 @@ json BrowserPaneSession::takeSnapshot() {
                 copy["ref"] = scopedRef;
                 nextFrames[scopedRef] = fid;
                 nextLabels[scopedRef] = el.value("name", "");
+                nextRoles[scopedRef] = detail::lowerAscii(el.value("role", ""));
                 filteredElements.push_back(std::move(copy));
             }
         }
@@ -727,6 +757,7 @@ json BrowserPaneSession::takeSnapshot() {
         std::lock_guard<std::mutex> lock(mu_);
         frameByRef_ = std::move(nextFrames);
         labelByRef_ = std::move(nextLabels);
+        roleByRef_ = std::move(nextRoles);
     }
 
     const std::string url = merged.value("url", "");
@@ -766,7 +797,7 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
     return fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
 }
 
-json BrowserPaneSession::click(const std::string& ref) {
+json BrowserPaneSession::click(const std::string& ref, const std::string& cursorLabel) {
     const std::string sid = requireSessionId();
     if (!isValidRef(ref)) throw std::invalid_argument("Invalid element ref: " + ref);
 
@@ -784,17 +815,20 @@ json BrowserPaneSession::click(const std::string& ref) {
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
     }
 
+    json act = {{"kind", "click"}};
+    if (!cursorLabel.empty()) act["label"] = cursorLabel;
     postBridge("act", {
         {"sessionId", sid},
         {"tabId", nullptr},
-        {"action", {{"kind", "click"}}},
+        {"action", std::move(act)},
         {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
         {"allowedOrigins", json(origins)},
     });
-    return takeSnapshot();
+    return takeSnapshot("Observing page...");
 }
 
-json BrowserPaneSession::type(const std::string& ref, const std::string& text, bool pressEnter) {
+json BrowserPaneSession::type(const std::string& ref, const std::string& text, bool pressEnter,
+                              const std::string& cursorLabel) {
     const std::string sid = requireSessionId();
     if (!isValidRef(ref)) throw std::invalid_argument("Invalid element ref: " + ref);
 
@@ -811,14 +845,16 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
     }
 
+    json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};
+    if (!cursorLabel.empty()) act["label"] = cursorLabel;
     postBridge("act", {
         {"sessionId", sid},
         {"tabId", nullptr},
-        {"action", {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}}},
+        {"action", std::move(act)},
         {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
         {"allowedOrigins", json(origins)},
     });
-    return takeSnapshot();
+    return takeSnapshot("Observing page...");
 }
 
 json BrowserPaneSession::find(const std::string& text) {
@@ -896,6 +932,27 @@ std::string BrowserPaneSession::labelForRef(const std::string& ref) const {
     return it == labelByRef_.end() ? std::string() : it->second;
 }
 
+std::string BrowserPaneSession::roleForRef(const std::string& ref) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = roleByRef_.find(ref);
+    return it == roleByRef_.end() ? std::string() : it->second;
+}
+
+bool BrowserPaneSession::isDestructiveRef(const std::string& ref) const {
+    if (ref.empty()) return false;
+    std::string role;
+    std::string label;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (auto it = roleByRef_.find(ref); it != roleByRef_.end()) role = it->second;
+        if (auto it = labelByRef_.find(ref); it != labelByRef_.end()) label = it->second;
+    }
+    // Ordinary navigation links (<a href>) on an already-approved site are not destructive actions
+    // even when a headline contains words like "buy", "post", or "order".
+    if (role == "link") return false;
+    return isDestructiveBrowserLabel(label);
+}
+
 std::string BrowserPaneSession::activeTabSummary() const noexcept {
     try {
         if (sessionId_.empty()) return "";
@@ -924,7 +981,7 @@ std::string BrowserPaneSession::activeTabSummary() const noexcept {
     return "";
 }
 
-json BrowserPaneSession::scroll(const std::string& direction, double pages) {
+json BrowserPaneSession::scroll(const std::string& direction, double pages, const std::string& cursorLabel) {
     const std::string sid = requireSessionId();
     const std::string dir = detail::lowerAscii(trimCopy(direction));
     int sign = 1;
@@ -946,14 +1003,16 @@ json BrowserPaneSession::scroll(const std::string& direction, double pages) {
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
     }
 
+    json act = {{"kind", "scroll"}, {"deltaY", deltaY}};
+    if (!cursorLabel.empty()) act["label"] = cursorLabel;
     postBridge("act", {
         {"sessionId", sid},
         {"tabId", nullptr},
-        {"action", {{"kind", "scroll"}, {"deltaY", deltaY}}},
+        {"action", std::move(act)},
         {"target", nullptr},
         {"allowedOrigins", json(origins)},
     });
-    return takeSnapshot();
+    return takeSnapshot("Observing page...");
 }
 
 json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::string& origin)> isOriginApproved) {
@@ -1017,7 +1076,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                     break;
                 }
                 const std::string lbl = labelForRef(ref);
-                if (isDestructiveBrowserLabel(lbl)) {
+                if (isDestructiveRef(ref)) {
                     stoppedReason = "Element " + ref + " (\"" + lbl + "\") requires fresh confirmation; call browser_click directly.";
                     stoppedAt = static_cast<int>(i + 1);
                     break;
@@ -1114,10 +1173,13 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         ToolInfo info;
         info.name = "browser_open";
         info.description =
-            "Open GAIA's built-in side browser pane. Pass a URL to load it and read a snapshot, "
-            "or omit url to launch and show the preview browser pane beside the chat.";
+            "Open a URL in GAIA's built-in side browser pane and return a page snapshot. "
+            "Always pass url when visiting a website (e.g. https://www.reddit.com/r/Bitcoin). "
+            "Omit url ONLY when the user explicitly asked to reveal a blank preview pane with no website.";
         info.parameters = {
-            {"url", ToolParamType::STRING, false, "Optional URL to open (e.g. http://localhost:5173 or https://example.com). Omit to just open the preview browser pane."},
+            {"url", ToolParamType::STRING, false,
+             "Full URL to open (e.g. https://www.reddit.com/r/Bitcoin or http://localhost:5173). "
+             "Always provide this when visiting a site; omit only to show a blank pane."},
         };
         info.policy = ToolPolicy::CONFIRM;
         info.grantFamily = kBrowserSiteGrantFamily;
@@ -1162,7 +1224,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.allowAlways = true;
         info.grantScope = [session](const json& args) -> std::string {
             const std::string ref = trimCopy(args.value("ref", ""));
-            if (!ref.empty() && isDestructiveBrowserLabel(session->labelForRef(ref))) {
+            if (!ref.empty() && session->isDestructiveRef(ref)) {
                 return "";
             }
             try {

@@ -86,16 +86,18 @@ public:
     json openUrl(const std::string& url);
 
     /// Read a compact ref-addressable snapshot of the active tab in the browser pane.
-    json snapshot();
+    json snapshot(const std::string& cursorLabel = "");
 
     /// Click an element by snapshot ref ("g1e3") or picked ref ("p1").
-    json click(const std::string& ref);
+    json click(const std::string& ref, const std::string& cursorLabel = "");
 
     /// Fill text into an element by ref, optionally pressing Enter.
-    json type(const std::string& ref, const std::string& text, bool pressEnter = false);
+    json type(const std::string& ref, const std::string& text, bool pressEnter = false,
+              const std::string& cursorLabel = "");
 
     /// Scroll the active page down or up by `pages` viewports and return a fresh snapshot.
-    json scroll(const std::string& direction = "down", double pages = 0.8);
+    json scroll(const std::string& direction = "down", double pages = 0.8,
+                const std::string& cursorLabel = "");
 
     /// Run a sequence of browser steps on already-approved origins, stopping cleanly
     /// before any unapproved origin or destructive button label.
@@ -116,6 +118,12 @@ public:
     /// Accessible label for a ref from the latest snapshot (empty if unknown).
     std::string labelForRef(const std::string& ref) const;
 
+    /// Role for a ref from the latest snapshot (lowercased, empty if unknown).
+    std::string roleForRef(const std::string& ref) const;
+
+    /// True if clicking `ref` should require fresh confirmation (destructive button/action, never a navigation link).
+    bool isDestructiveRef(const std::string& ref) const;
+
     /// Fast, non-throwing summary of the active open tab ("<title> (<url>)"), or "" if none.
     std::string activeTabSummary() const noexcept;
 
@@ -133,7 +141,7 @@ public:
 private:
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
-    json takeSnapshot();
+    json takeSnapshot(const std::string& cursorLabel = "");
     std::string formatSnapshot(const json& merged) const;
 
     std::string sessionId_;
@@ -144,6 +152,7 @@ private:
     int generation_ = 0;
     std::map<std::string, std::string> frameByRef_;  // ref -> frameId ("" for main frame)
     std::map<std::string, std::string> labelByRef_;  // ref -> accessible name from latest snapshot
+    std::map<std::string, std::string> roleByRef_;   // ref -> lowercased role from latest snapshot
     std::set<std::string> approvedOrigins_;
     bool touched_ = false;
 };

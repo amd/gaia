@@ -126,11 +126,13 @@ function action(body) {
   const a = body.action;
   if (typeof a !== "object" || a === null) throw bad('"action" must be { kind, ... }.');
   const kind = oneOf(a, "kind", ["click", "fill", "press", "scroll"]);
-  if (kind === "click") return { kind };
-  if (kind === "press") return { kind, key: oneOf(a, "key", Object.keys(KEYS)) };
-  if (kind === "scroll") return { kind, deltaY: int(a, "deltaY", SCROLL_MIN, SCROLL_MAX) };
+  const label = typeof a.label === "string" && a.label.trim() ? a.label.trim().slice(0, 80) : undefined;
+  const withLabel = (obj) => (label ? { ...obj, label } : obj);
+  if (kind === "click") return withLabel({ kind });
+  if (kind === "press") return withLabel({ kind, key: oneOf(a, "key", Object.keys(KEYS)) });
+  if (kind === "scroll") return withLabel({ kind, deltaY: int(a, "deltaY", SCROLL_MIN, SCROLL_MAX) });
   if (typeof a.text !== "string" || a.text.length > MAX_TYPED_CHARS) throw bad(`"action.text" must be text of at most ${MAX_TYPED_CHARS} characters.`);
-  return { kind, text: a.text, pressEnter: bool(a, "pressEnter") };
+  return withLabel({ kind, text: a.text, pressEnter: bool(a, "pressEnter") });
 }
 
 function viewportSize(body) {
@@ -196,6 +198,7 @@ const PARSERS = {
   navigate: (b) => ({ sessionId: session(b), tabId: tabIdOrActive(b), to: str(b, "to"), allowedOrigins: origins(b) }),
   evaluate: (b) => {
     if (!("args" in b)) throw bad('"args" is required (use null for none).');
+    const label = typeof b.label === "string" && b.label.trim() ? b.label.trim().slice(0, 80) : null;
     return {
       sessionId: session(b),
       tabId: tabIdOrActive(b),
@@ -203,6 +206,7 @@ const PARSERS = {
       args: b.args,
       frames: oneOf(b, "frames", ["main", "all"]),
       allowedOrigins: origins(b),
+      label,
     };
   },
   origin: (b) => ({ sessionId: session(b), tabId: tabIdOrActive(b) }),
@@ -328,7 +332,7 @@ function createHandlers({ getHost, devServers, appVersion }) {
       return h.listTabs(req.sessionId);
     },
     navigate: async (req) => host(req.sessionId).agentNavigate(req.sessionId, req.tabId, req.to, scope(req)),
-    evaluate: async (req) => host(req.sessionId).agentEvaluate(req.sessionId, req.tabId, req.script, req.args, req.frames, scope(req)),
+    evaluate: async (req) => host(req.sessionId).agentEvaluate(req.sessionId, req.tabId, req.script, req.args, req.frames, scope(req), req.label),
     origin: async (req) => host(req.sessionId).agentOrigin(req.sessionId, req.tabId),
     screenshot: async (req) => host(req.sessionId).agentScreenshot(req.sessionId, req.tabId, req.clip, req.maxWidth, scope(req)),
     logs: async (req) =>

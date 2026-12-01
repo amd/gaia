@@ -90,15 +90,63 @@ const PROBE_JS = `async (sel) => {
   if (el.disabled || closestDeep(el, "fieldset[disabled]") || el.getAttribute("aria-disabled") === "true") return { fail: "disabled" };
   const x = r.left + r.width / 2;
   const y = r.top + r.height / 2;
-  const top = deepElementFromPoint(x, y);
-  const mine = (n) => n === el || el.contains(n) || [...(el.labels || [])].some((l) => l.contains(n))
-    || (n.tagName === "SLOT" && typeof n.assignedElements === "function" && n.assignedElements({ flatten: true }).some((a) => a === el || a.contains(el)));
-  if (!top) return { fail: "hidden" };
-  if (!mine(top)) {
-    const label = (top.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 60);
-    return { fail: "covered", by: label ? '"' + label + '"' : "a <" + top.tagName.toLowerCase() + "> element" };
+  const elHref = el.tagName === "A" && el.href ? el.href : "";
+  const mine = (n) => {
+    if (n === el || el.contains(n)) return true;
+    if ([...(el.labels || [])].some((l) => l.contains(n))) return true;
+    if (n.tagName === "SLOT" && typeof n.assignedElements === "function" &&
+        n.assignedElements({ flatten: true }).some((a) => a === el || a.contains(el))) return true;
+    if (elHref) {
+      const topLink = closestDeep(n, "a");
+      if (topLink && topLink.href && topLink.href === elHref) return true;
+    }
+    return false;
+  };
+  const vwMax = typeof window !== "undefined" && window.innerWidth ? window.innerWidth : 0;
+  const vhMax = typeof window !== "undefined" && window.innerHeight ? window.innerHeight : 0;
+  const rRight = typeof r.right === "number" ? r.right : r.left + r.width;
+  const rBottom = typeof r.bottom === "number" ? r.bottom : r.top + r.height;
+  const vl = Math.max(0, r.left);
+  const vt = Math.max(0, r.top);
+  const vr = vwMax > 0 ? Math.min(vwMax, rRight) : rRight;
+  const vb = vhMax > 0 ? Math.min(vhMax, rBottom) : rBottom;
+  const vw = vr - vl;
+  const vh = vb - vt;
+  if (vw < 1 || vh < 1) return { fail: "hidden" };
+  const candidates = [[vl + vw / 2, vt + vh / 2]];
+  if (typeof el.getClientRects === "function") {
+    for (const cr of el.getClientRects()) {
+      const cl = Math.max(0, cr.left);
+      const ct = Math.max(0, cr.top);
+      const crR = vwMax > 0 ? Math.min(vwMax, cr.right) : cr.right;
+      const crB = vhMax > 0 ? Math.min(vhMax, cr.bottom) : cr.bottom;
+      if (crR - cl >= 1 && crB - ct >= 1) {
+        candidates.push([(cl + crR) / 2, (ct + crB) / 2]);
+        break;
+      }
+    }
   }
-  return { x, y, tag: el.tagName.toLowerCase(), type: (el.getAttribute("type") || "").toLowerCase(), editable: el.isContentEditable };
+  candidates.push(
+    [vl + Math.min(24, vw * 0.25), vt + Math.min(16, vh * 0.2)],
+    [vl + vw / 2, vt + Math.min(16, vh * 0.2)],
+    [vl + vw * 0.85, vt + Math.min(16, vh * 0.2)],
+    [vl + Math.min(16, vw * 0.15), vt + vh / 2],
+    [vl + vw / 2, vb - Math.min(16, vh * 0.2)],
+    [x, y],
+  );
+  let firstCovered = null;
+  for (const [px, py] of candidates) {
+    if (px < 0 || py < 0 || (vwMax > 0 && px >= vwMax) || (vhMax > 0 && py >= vhMax)) continue;
+    const top = deepElementFromPoint(px, py);
+    if (!top) continue;
+    if (mine(top)) {
+      return { x: px, y: py, tag: el.tagName.toLowerCase(), type: (el.getAttribute("type") || "").toLowerCase(), editable: el.isContentEditable };
+    }
+    if (!firstCovered) firstCovered = top;
+  }
+  if (!firstCovered) return { fail: "hidden" };
+  const label = (firstCovered.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 60);
+  return { fail: "covered", by: label ? '"' + label + '"' : "a <" + firstCovered.tagName.toLowerCase() + "> element" };
 }`;
 
 // Selects the field's current text, so the typing that follows replaces it.
@@ -331,11 +379,11 @@ async function pressKey(ctx, name) {
   await ctx.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
 }
 
-async function fill(ctx, frame, selector, text, pressEnter) {
+async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
   const at = await locate(ctx, frame, selector);
   if (at.tag === "select") {
     if (ctx.cursor) {
-      await ctx.cursor.moveTo(at.x, at.y, { label: "Clicking" });
+      await ctx.cursor.moveTo(at.x, at.y, { label });
     }
     const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text]));
     if (res && res.fail === "option") {
@@ -354,7 +402,7 @@ async function fill(ctx, frame, selector, text, pressEnter) {
   if (!typeable) {
     throw new BridgeError("not_actionable", "That element doesn't take typing (it is a button, link, checkbox or similar). Use browser_click on it instead.");
   }
-  await clickIn(ctx, frame, at, "Typing");
+  await clickIn(ctx, frame, at, label);
   await ctx.exec(frame, call(SELECT_TEXT_JS, selector));
   if (text) await ctx.send("Input.insertText", { text });
   else await pressKey(ctx, "Backspace");
@@ -431,7 +479,7 @@ async function perform({ ctx, action, frame, selector }) {
           // Fall back to default center if viewport measurement fails.
         }
       }
-      await ctx.cursor.moveTo(center.x, center.y, { label: "Scrolling", showRing: false });
+      await ctx.cursor.moveTo(center.x, center.y, { label: action.label || "Scrolling", showRing: false });
     }
     if (targetFrame) {
       await ctx.exec(targetFrame, call(SCROLL_JS, action.deltaY), "Scrolling the page");
@@ -441,8 +489,8 @@ async function perform({ ctx, action, frame, selector }) {
     return;
   }
   if (!frame) throw new BridgeError("bad_request", `A ${action.kind} needs a target element.`);
-  if (action.kind === "click") await clickIn(ctx, frame, await locate(ctx, frame, selector));
-  else await fill(ctx, frame, selector, action.text, action.pressEnter);
+  if (action.kind === "click") await clickIn(ctx, frame, await locate(ctx, frame, selector), action.label || "Clicking");
+  else await fill(ctx, frame, selector, action.text, action.pressEnter, action.label || "Typing");
 }
 
 module.exports = { BOX_JS, FOCUS_JS, FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, SCROLL_JS, SELECT_TEXT_JS, VIEWPORT_CENTER_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform };

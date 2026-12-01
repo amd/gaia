@@ -76,6 +76,13 @@
       box-shadow:0 2px 8px rgba(0,0,0,.24);
       border:1px solid rgba(255,255,255,.16);
       white-space:nowrap;
+      max-width:240px;
+      overflow:hidden;
+      text-overflow:ellipsis;
+    }
+    .label{
+      overflow:hidden;
+      text-overflow:ellipsis;
     }
     .dot{
       width:6px;
@@ -83,6 +90,14 @@
       border-radius:50%;
       background:#38bdf8;
       flex:none;
+    }
+    @keyframes gaia-cursor-think{
+      0%,100%{opacity:1;transform:scale(1)}
+      50%{opacity:.4;transform:scale(.75)}
+    }
+    .dot.thinking{
+      background:#fbbf24;
+      animation:gaia-cursor-think 1.1s ease-in-out infinite;
     }
   </style>
   <div class="ring"></div>
@@ -97,6 +112,7 @@
   const ring = root.querySelector(".ring");
   const ripple = root.querySelector(".ripple");
   const cursor = root.querySelector(".cursor");
+  const dotEl = root.querySelector(".dot");
   const labelEl = root.querySelector(".label");
 
   (document.documentElement || document).appendChild(host);
@@ -123,6 +139,7 @@
 
     host.style.display = "block";
     labelEl.textContent = label;
+    if (dotEl) dotEl.classList.toggle("thinking", Boolean(opts && opts.thinking));
 
     if (!shown && opts && typeof opts.fromX === "number" && typeof opts.fromY === "number") {
       cursor.classList.add("instant");
@@ -174,6 +191,26 @@
     return true;
   }
 
+  function setStatus(opts) {
+    const label = (opts && typeof opts.label === "string" && opts.label) || "GAIA";
+    const thinking = Boolean(opts && opts.thinking);
+    host.style.display = "block";
+    labelEl.textContent = label;
+    if (dotEl) dotEl.classList.toggle("thinking", thinking);
+    if (!shown) {
+      const x = Math.round((window.innerWidth || 800) * 0.52);
+      const y = Math.round((window.innerHeight || 600) * 0.30);
+      cursor.classList.add("instant");
+      cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      void cursor.offsetWidth;
+      cursor.classList.remove("instant");
+      cursor.classList.add("visible");
+      ring.classList.remove("visible");
+      shown = true;
+    }
+    return true;
+  }
+
   function destroy() {
     shown = false;
     host.remove();
@@ -181,7 +218,7 @@
     return true;
   }
 
-  const api = { move, pulse, hide, setVisible, destroy };
+  const api = { move, pulse, setStatus, hide, setVisible, destroy };
   globalThis.__gaiaAgentCursor = api;
   return true;
 })

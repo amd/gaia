@@ -14,7 +14,7 @@ const { BrowserWindow } = require("electron");
 
 const PANE = path.resolve(__dirname, "..", "..", "src", "gaia", "apps", "webui", "services", "browser-pane");
 const { AgentCursor, WORLD_SOURCE } = require(path.join(PANE, "cursor.cjs"));
-const { PaneHost } = require(path.join(PANE, "pane-host.cjs"));
+const { ACT_LINGER_MS, PaneHost } = require(path.join(PANE, "pane-host.cjs"));
 const { devServerOrigins } = require(path.join(PANE, "bridge-server.cjs"));
 
 const APP = devServerOrigins(5000);
@@ -133,6 +133,7 @@ describe("AgentCursor", () => {
       return {
         add: (c) => set.add(c),
         remove: (c) => set.delete(c),
+        toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : force ? set.add(c) : set.delete(c)),
         has: (c) => set.has(c),
       };
     };
@@ -151,6 +152,7 @@ describe("AgentCursor", () => {
     const ring = makeEl("div");
     const ripple = makeEl("div");
     const cursorEl = makeEl("div");
+    const dotEl = makeEl("span");
     const labelEl = makeEl("span");
     let attachedShadowMode = null;
     let hostAppended = null;
@@ -160,7 +162,7 @@ describe("AgentCursor", () => {
       attachedShadowMode = mode;
       return {
         innerHTML: "",
-        querySelector: (sel) => ({ ".ring": ring, ".ripple": ripple, ".cursor": cursorEl, ".label": labelEl }[sel] || null),
+        querySelector: (sel) => ({ ".ring": ring, ".ripple": ripple, ".cursor": cursorEl, ".dot": dotEl, ".label": labelEl }[sel] || null),
       };
     };
 
@@ -205,10 +207,22 @@ describe("AgentCursor", () => {
     expect(ripple.classList.has("active")).toBe(true);
     expect(ripple.style.left).toBe("140px");
 
+    api.setStatus({ label: "Thinking...", thinking: true });
+    expect(labelEl.textContent).toBe("Thinking...");
+    expect(dotEl.classList.has("thinking")).toBe(true);
+    expect(cursorEl.classList.has("visible")).toBe(true);
+
     api.hide({ immediate: true });
     expect(cursorEl.classList.has("visible")).toBe(false);
     expect(ring.classList.has("visible")).toBe(false);
     expect(host.style.display).toBe("none");
+
+    // Calling setStatus while hidden shows the cursor in the viewport with the thinking pulse.
+    api.setStatus({ label: "Observing page...", thinking: true });
+    expect(labelEl.textContent).toBe("Observing page...");
+    expect(cursorEl.classList.has("visible")).toBe(true);
+    expect(dotEl.classList.has("thinking")).toBe(true);
+    expect(host.style.display).toBe("block");
 
     api.destroy();
     expect(host.removed).toBe(true);
@@ -253,22 +267,37 @@ describe("PaneHost cursor lifecycle", () => {
     return { host, tab, wc, cdp: cdps[0], cursor: cursors[0] };
   }
 
-  test("agentAct glides and pulses before clicking, then fades cursor on finish", async () => {
-    const { host, cdp } = makeHost();
-    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+  test("agentAct glides and pulses before clicking, lingers between steps, then fades cursor after ACT_LINGER_MS", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, cdp } = makeHost();
+      jest.spyOn(host, "settle").mockResolvedValue(undefined);
+      await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
 
-    const calls = cdp.send.mock.calls.map(([m, p]) =>
-      m === "Runtime.evaluate" ? `eval:${p.expression}` : `${m}:${p && p.type}`
-    );
-    const moveIdx = calls.findIndex((c) => c.includes(".move("));
-    const pulseIdx = calls.findIndex((c) => c.includes(".pulse("));
-    const clickIdx = calls.findIndex((c) => c === "Input.dispatchMouseEvent:mousePressed");
-    const hideIdx = calls.findIndex((c) => c.includes(".hide("));
+      const callsBefore = cdp.send.mock.calls.map(([m, p]) =>
+        m === "Runtime.evaluate" ? `eval:${p.expression}` : `${m}:${p && p.type}`
+      );
+      const moveIdx = callsBefore.findIndex((c) => c.includes(".move("));
+      const pulseIdx = callsBefore.findIndex((c) => c.includes(".pulse("));
+      const clickIdx = callsBefore.findIndex((c) => c === "Input.dispatchMouseEvent:mousePressed");
 
-    expect(moveIdx).toBeGreaterThan(-1);
-    expect(pulseIdx).toBeGreaterThan(moveIdx);
-    expect(clickIdx).toBeGreaterThan(pulseIdx);
-    expect(hideIdx).toBeGreaterThan(clickIdx);
+      expect(moveIdx).toBeGreaterThan(-1);
+      expect(pulseIdx).toBeGreaterThan(moveIdx);
+      expect(clickIdx).toBeGreaterThan(pulseIdx);
+      expect(callsBefore.some((c) => c.includes(".hide("))).toBe(false);
+
+      jest.advanceTimersByTime(ACT_LINGER_MS);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const callsAfter = cdp.send.mock.calls.map(([m, p]) =>
+        m === "Runtime.evaluate" ? `eval:${p.expression}` : `${m}:${p && p.type}`
+      );
+      const hideIdx = callsAfter.findIndex((c) => c.includes(".hide("));
+      expect(hideIdx).toBeGreaterThan(clickIdx);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("setControl('user') and setControl('private') immediately hide the cursor", async () => {

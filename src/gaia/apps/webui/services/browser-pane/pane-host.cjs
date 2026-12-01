@@ -62,6 +62,8 @@ const AGENT_ECHO_MS = 100;
 // A page may open one popup within this long of a click or keypress, as Chromium allows.
 const POPUP_GESTURE_MS = 5000;
 const USER_INPUT = new Set(["mouseDown", "rawKeyDown", "keyDown", "touchStart"]);
+const MODIFIER_KEYS = new Set(["Meta", "Shift", "Control", "Alt", "AltGraph", "CapsLock", "Fn", "OS", "Super", "Hyper"]);
+const PASSIVE_MODIFIERS = new Set(["meta", "cmd", "command", "control", "ctrl"]);
 const CONTROLS = new Set(["shared", "user", "private"]);
 // Electron answers a page's alert, confirm and prompt in this internal webContents
 // listener: a native box over the whole window, and prompt() always cancelled.
@@ -769,10 +771,10 @@ class PaneHost {
         tab.busyTimer.unref?.();
       }
       if (acting) {
-        if (tab.cursor) tab.cursor.hide({ immediate: false }).catch(() => {});
         tab.actTimer = setTimeout(() => {
           if (!this.tabs.has(tab.state.id)) return;
           tab.state.agentActing = false;
+          if (tab.cursor) tab.cursor.hide({ immediate: false }).catch(() => {});
           this.publish();
         }, ACT_LINGER_MS);
         tab.actTimer.unref?.();
@@ -934,11 +936,14 @@ class PaneHost {
    * Run a script in the page's frames. The script is Python's own (the
    * snapshot or find script), never text from the model.
    */
-  async agentEvaluate(sessionId, id, script, args, frames, allowedOrigins) {
+  async agentEvaluate(sessionId, id, script, args, frames, allowedOrigins, label = null) {
     const tab = this.agentTab(sessionId, id);
     const wc = this.requirePage(tab, allowedOrigins);
     this.requireNoDialog(tab);
     return this.withAgent(tab, allowedOrigins, async () => {
+      if (tab.cursor && tab.state.control === "shared") {
+        tab.cursor.setStatus(label || "Observing page...", { thinking: true }).catch(() => {});
+      }
       const main = wc.mainFrame;
       const targets = frames === "all" ? [main, ...main.framesInSubtree.filter((f) => f !== main)] : [main];
       const code = `(${script})(${JSON.stringify(args)})`;
@@ -1078,8 +1083,21 @@ class PaneHost {
         this.noteGesture(tab);
         let done;
         try {
+          const baseCtx = input.context(tab.cdp, stop);
           const ctx = {
-            ...input.context(tab.cdp, stop),
+            ...baseCtx,
+            send: (method, params) => {
+              if (method === "Input.dispatchMouseEvent" && params && params.type === "mousePressed") {
+                this.recordAgentEcho(tab, { type: "mouseDown", x: Math.round(params.x), y: Math.round(params.y) });
+              } else if (
+                method === "Input.dispatchKeyEvent" &&
+                params &&
+                (params.type === "keyDown" || params.type === "rawKeyDown")
+              ) {
+                this.recordAgentEcho(tab, { type: params.type });
+              }
+              return baseCtx.send(method, params);
+            },
             // Checked in the browser, not by the page's scripts: where a click lands and where keys go.
             landing: (x, y) => tab.cdp.landingOrigin(x, y),
             frameSite: (f) => (f === wc.mainFrame ? originOf(wc.getURL()) : input.frameOrigin(f)),
@@ -1096,16 +1114,23 @@ class PaneHost {
           };
           const acting = input.perform({ ctx, action, frame, selector: target && target.selector });
           done = await this.raceDialog(tab, withTimeout(acting, ACT_TIMEOUT_MS, "Acting on the page"));
+          // The page waits on the box, so the rest of this action must never land after it is answered.
+          // Keep tab.dispatching true through settle() so delayed CDP input-event echoes from heavy
+          // pages (e.g. modals/re-renders taking >100ms) are not mistaken for user input.
+          if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
+          else {
+            await this.settle(wc);
+            if (tab.cursor && tab.state.control === "shared") {
+              tab.cursor.setStatus("Thinking...", { thinking: true }).catch(() => {});
+            }
+          }
         } catch (err) {
           if (err instanceof BridgeError) throw err;
           throw new BridgeError("internal", `Could not act on the page: ${err.message}`);
         } finally {
           tab.dispatching = false;
-          tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
+          if (!done || done.dialog) tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
         }
-        // The page waits on the box, so the rest of this action must never land after it is answered.
-        if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
-        else await this.settle(wc);
         const reply = { tabId: tab.state.id, url: wc.getURL(), title: wc.getTitle() };
         const after = this.activeByChat.get(sessionId);
         if (after !== before && after !== undefined) reply.adoptedTabId = after;
@@ -1352,6 +1377,51 @@ class PaneHost {
   noteGesture(tab) {
     tab.gestureAt = Date.now();
     tab.popups = 1;
+  }
+
+  /** Remember a CDP input event GAIA just dispatched so its Chromium echo is never mistaken for user input. */
+  recordAgentEcho(tab, entry) {
+    if (!tab.pendingAgentEchoes) tab.pendingAgentEchoes = [];
+    tab.pendingAgentEchoes.push({ ...entry, expiresAt: Date.now() + 3000 });
+  }
+
+  /** Consume a matching pending agent input echo; returns true if the event came from GAIA itself. */
+  consumeAgentEcho(tab, event) {
+    const list = tab.pendingAgentEchoes;
+    if (!list || list.length === 0) return false;
+    const now = Date.now();
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].expiresAt < now) list.splice(i, 1);
+    }
+    const idx = list.findIndex((e) => {
+      if (event.type === "mouseDown") {
+        if (e.type !== "mouseDown") return false;
+        if (typeof event.x === "number" && typeof event.y === "number" && typeof e.x === "number" && typeof e.y === "number") {
+          return Math.abs(event.x - e.x) <= 4 && Math.abs(event.y - e.y) <= 4;
+        }
+        return true;
+      }
+      if (event.type === "keyDown" || event.type === "rawKeyDown") {
+        return e.type === "keyDown" || e.type === "rawKeyDown";
+      }
+      return false;
+    });
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    return true;
+  }
+
+  /** True for bare modifier keys or OS/window shortcuts (Cmd+Tab, Cmd+Shift+4, etc.) that do not mean taking over the page. */
+  isPassiveKeyEvent(tab, event) {
+    if (event.type !== "rawKeyDown" && event.type !== "keyDown") return false;
+    if (Array.isArray(event.modifiers) && event.modifiers.some((m) => PASSIVE_MODIFIERS.has(String(m).toLowerCase()))) {
+      return true;
+    }
+    if (tab.lastBeforeKey && Date.now() - tab.lastBeforeKey.at < 150) {
+      if (MODIFIER_KEYS.has(tab.lastBeforeKey.key)) return true;
+      if (tab.lastBeforeKey.meta || tab.lastBeforeKey.control) return true;
+    }
+    return false;
   }
 
   /** A click or keystroke from the user: the agent waits, and mid-task it hands the tab to the user. */
@@ -1678,11 +1748,32 @@ class PaneHost {
     wc.on("devtools-opened", update(() => { s.devToolsOpen = true; }));
     wc.on("devtools-closed", update(() => { s.devToolsOpen = false; }));
     wc.on("input-event", (_event, event) => {
-      if (USER_INPUT.has(event.type)) this.noteGesture(tab);
-      if (!USER_INPUT.has(event.type) || tab.dispatching || Date.now() < tab.agentEchoUntil) return;
-      if (live()) this.noteUserInput(tab);
+      if (!USER_INPUT.has(event.type)) return;
+      if (this.isPassiveKeyEvent(tab, event)) return;
+      this.noteGesture(tab);
+      if (this.consumeAgentEcho(tab, event)) return;
+      if (tab.dispatching || Date.now() < tab.agentEchoUntil) return;
+      if (live()) {
+        if (process.env.GAIA_BROWSER_DEBUG === "1") {
+          console.error(
+            `[browser-pane] noteUserInput: ${JSON.stringify(event)} beforeKey=${JSON.stringify(tab.lastBeforeKey || null)} acting=${tab.state.agentActing}`
+          );
+        }
+        this.noteUserInput(tab);
+      }
     });
     wc.on("before-input-event", (event, input) => {
+      if (input && input.type === "keyDown") {
+        tab.lastBeforeKey = {
+          at: Date.now(),
+          key: input.key,
+          code: input.code,
+          meta: !!input.meta,
+          control: !!input.control,
+          alt: !!input.alt,
+          shift: !!input.shift,
+        };
+      }
       if (isToggleShortcut(input)) {
         event.preventDefault();
         this.deps.onToggleRequest();

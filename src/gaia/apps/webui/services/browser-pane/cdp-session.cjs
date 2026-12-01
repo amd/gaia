@@ -302,13 +302,21 @@ class TabCdp {
     let sessionId = null;
     for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
       await this.send("DOM.getDocument", { depth: 0 }, sessionId);
-      const hit = await this.send("DOM.getNodeForLocation", { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: true, ignorePointerEventsNone: false }, sessionId);
+      const metrics = await this.send("Page.getLayoutMetrics", {}, sessionId).catch(() => ({}));
+      const vp = (metrics && (metrics.cssLayoutViewport || metrics.layoutViewport)) || {};
+      const docX = x + (Number(vp.pageX) || 0);
+      const docY = y + (Number(vp.pageY) || 0);
+      const hit = await this.send(
+        "DOM.getNodeForLocation",
+        { x: Math.round(docX), y: Math.round(docY), includeUserAgentShadowDOM: true, ignorePointerEventsNone: true },
+        sessionId
+      );
       const { node } = await this.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }, sessionId);
       const inner = node.frameId && node.frameId !== hit.frameId ? frames.get(node.frameId) : null;
       if (!inner || inner.sessionId === sessionId) return siteOf(frames, inner ? node.frameId : hit.frameId);
       const { model } = await this.send("DOM.getBoxModel", { backendNodeId: hit.backendNodeId }, sessionId);
-      x -= model.content[0];
-      y -= model.content[1];
+      x = docX - model.content[0];
+      y = docY - model.content[1];
       sessionId = inner.sessionId;
     }
     return null;

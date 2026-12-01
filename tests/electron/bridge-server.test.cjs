@@ -709,6 +709,25 @@ describe("the browser's own view of the page's frames", () => {
     await expect(cdp.landingOrigin(150, 10)).resolves.toBe(PAGE);
   });
 
+  test("a point on a scrolled page adds layout viewport scroll offsets and ignores pointer-events:none", async () => {
+    const { cdp } = await browserSees({
+      frames: { main: tree("M", `${PAGE}/`) },
+      hits: { main: (x, y) => ({ backendNodeId: 5, frameId: "M", at: [x, y] }) },
+    });
+    const send = cdp.wc.debugger.sendCommand.getMockImplementation();
+    cdp.wc.debugger.sendCommand.mockImplementation((method, params = {}, sid) =>
+      method === "Page.getLayoutMetrics"
+        ? Promise.resolve({ cssLayoutViewport: { pageX: 20, pageY: 1200, clientWidth: 600, clientHeight: 800 } })
+        : send(method, params, sid)
+    );
+    await expect(cdp.landingOrigin(160, 320)).resolves.toBe(PAGE);
+    const located = cdp.wc.debugger.sendCommand.mock.calls.filter(([m]) => m === "DOM.getNodeForLocation");
+    expect(located.at(-1)).toEqual([
+      "DOM.getNodeForLocation",
+      expect.objectContaining({ x: 180, y: 1520, ignorePointerEventsNone: true }),
+    ]);
+  });
+
   test("a point in a data: frame has no site", async () => {
     const { cdp } = await browserSees({
       frames: { main: tree("M", `${PAGE}/`, [tree("D", "data:text/html,x", [], "M")]) },
