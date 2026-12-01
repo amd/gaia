@@ -124,7 +124,8 @@ AGENT_ID = "gaia"
 #: 2.32 added ``/query``'s one-shot ``time_limit``, ``disallowed_tools``,
 #: ``no_web``, ``no_skills``, ``skip_permissions`` and ``full_access`` (the
 #: ``gaia -p`` flags), and ``final.time_limit_reached`` / ``withheld_tools``.
-API_VERSION = "2.32"
+#: 2.33 added the non-terminal ``speed`` event: how fast a local model writes.
+API_VERSION = "2.33"
 
 #: ``/query`` fields that apply to one run only, so a request with a
 #: ``session_id`` may not carry them: they must never outlive that run.
