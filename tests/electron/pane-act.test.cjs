@@ -547,3 +547,82 @@ describe("viewport", () => {
     await expect(host.agentViewport("chat-1", null, mobileDark)).resolves.toMatchObject({ applied: true });
   });
 });
+
+describe("shadow DOM piercing", () => {
+  test("PROBE_JS, SELECT_TEXT_JS, FOCUS_JS, and BOX_JS find and hit-test controls inside nested open shadow roots", async () => {
+    const vm = require("vm");
+    const { BOX_JS, FOCUS_JS, PROBE_JS, SELECT_TEXT_JS } = require("../../src/gaia/apps/webui/services/browser-pane/input.cjs");
+
+    const focused = [];
+    const selected = [];
+    const innerInput = {
+      tagName: "INPUT",
+      disabled: false,
+      isContentEditable: false,
+      labels: [],
+      getAttribute: (k) => (k === "type" ? "search" : null),
+      closest: () => null,
+      getRootNode: () => innerShadow,
+      scrollIntoView: () => {},
+      getBoundingClientRect: () => ({ left: 100, top: 20, width: 200, height: 32 }),
+      contains: (n) => n === innerInput,
+      focus: () => focused.push("input"),
+      select: () => selected.push("input"),
+    };
+    const innerShadow = {
+      host: null,
+      querySelector: (sel) => (sel === '[data-gaia-ref="g1e3"]' ? innerInput : null),
+      querySelectorAll: () => [innerInput],
+      elementFromPoint: () => innerInput,
+    };
+    const innerHost = {
+      tagName: "FACEPLATE-SEARCH-INPUT",
+      shadowRoot: innerShadow,
+      closest: () => null,
+      getRootNode: () => outerShadow,
+    };
+    innerShadow.host = innerHost;
+
+    const outerShadow = {
+      host: null,
+      querySelector: () => null,
+      querySelectorAll: () => [innerHost],
+      elementFromPoint: () => innerHost,
+    };
+    const outerHost = {
+      tagName: "REDDIT-SEARCH-LARGE",
+      shadowRoot: outerShadow,
+      closest: () => null,
+      getRootNode: () => doc,
+    };
+    outerShadow.host = outerHost;
+
+    const doc = {
+      querySelector: () => null,
+      querySelectorAll: () => [outerHost],
+      elementFromPoint: () => outerHost,
+    };
+
+    const sandbox = {
+      document: doc,
+      getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+      requestAnimationFrame: (cb) => setTimeout(cb, 0),
+      setTimeout,
+    };
+
+    const probe = vm.runInNewContext(`(${PROBE_JS})`, sandbox);
+    const hit = await probe('[data-gaia-ref="g1e3"]');
+    expect(hit).toEqual({ x: 200, y: 36, tag: "input", type: "search", editable: false });
+
+    const selectText = vm.runInNewContext(`(${SELECT_TEXT_JS})`, sandbox);
+    expect(selectText('[data-gaia-ref="g1e3"]')).toBe(true);
+    expect(focused).toEqual(["input"]);
+    expect(selected).toEqual(["input"]);
+
+    const focusFn = vm.runInNewContext(`(${FOCUS_JS})`, sandbox);
+    expect(focusFn('[data-gaia-ref="g1e3"]')).toBe(true);
+
+    const boxFn = vm.runInNewContext(`(${BOX_JS})`, sandbox);
+    await expect(boxFn('[data-gaia-ref="g1e3"]')).resolves.toEqual({ x: 100, y: 20, width: 200, height: 32 });
+  });
+});

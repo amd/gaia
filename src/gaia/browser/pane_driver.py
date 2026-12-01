@@ -54,15 +54,29 @@ from gaia.browser.snapshot import (
     snapshot_args,
 )
 
+# Pierces open shadow roots so confirmation labels match controls inside web components.
+_DEEP_QUERY_JS = """const deepQuery = (sel, root = document) => {
+    const hit = root.querySelector(sel);
+    if (hit) return hit;
+    for (const n of root.querySelectorAll("*")) {
+      if (n.shadowRoot) {
+        const inner = deepQuery(sel, n.shadowRoot);
+        if (inner) return inner;
+      }
+    }
+    return null;
+  };"""
+
 # The label the confirmation gate checks before a click on a picked element.
-_PICK_LABEL_JS = """(sel) => {
-  const el = document.querySelector(sel);
+_PICK_LABEL_JS = f"""(sel) => {{
+  {_DEEP_QUERY_JS}
+  const el = deepQuery(sel);
   if (!el) return "";
   const secret = el.tagName === "INPUT" && String(el.type || "").toLowerCase() === "password";
   const parts = [el.getAttribute("aria-label"), el.innerText, secret ? null : el.value, el.getAttribute("title")];
   const label = [...new Set(parts.filter((p) => typeof p === "string" && p.trim()))].join(" / ");
   return String(label).replace(/\\s+/g, " ").trim().slice(0, 120);
-}"""
+}}"""
 
 LogKind = Literal["console", "network"]
 
@@ -106,14 +120,15 @@ class ScriptResult:
 
 # Every label the element carries now (its aria-label and what it shows), or
 # null when it is gone, so the gate never presses what it can't read.
-_LIVE_LABEL_JS = """(sel) => {
-  const el = document.querySelector(sel);
+_LIVE_LABEL_JS = f"""(sel) => {{
+  {_DEEP_QUERY_JS}
+  const el = deepQuery(sel);
   if (!el) return null;
   const secret = el.tagName === "INPUT" && String(el.type || "").toLowerCase() === "password";
   const parts = [el.getAttribute("aria-label"), el.innerText, secret ? null : el.value, el.getAttribute("title")];
   const label = [...new Set(parts.filter((p) => typeof p === "string" && p.trim()))].join(" / ");
   return String(label).replace(/\\s+/g, " ").trim().slice(0, 120);
-}"""
+}}"""
 
 
 @dataclass(frozen=True)

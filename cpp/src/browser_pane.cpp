@@ -151,7 +151,13 @@ constexpr const char* kSnapshotJs = R"JS(
     }
     return out;
   };
-  document.querySelectorAll('[' + attr + ']').forEach((el) => el.removeAttribute(attr));
+  const clearRefs = (root) => {
+    root.querySelectorAll('[' + attr + ']').forEach((el) => el.removeAttribute(attr));
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) clearRefs(el.shadowRoot);
+    }
+  };
+  clearRefs(document);
   const elements = [];
   let truncated = false;
   let n = 0;

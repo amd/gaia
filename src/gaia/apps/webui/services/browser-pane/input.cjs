@@ -41,22 +41,58 @@ const UNTYPED_INPUTS = new Set(["checkbox", "radio", "submit", "button", "reset"
 
 const PROBE_TIMEOUT_MS = 5000;
 
+const DEEP_QUERY_JS = `const deepQuery = (sel, root = document) => {
+    const hit = root.querySelector(sel);
+    if (hit) return hit;
+    for (const n of root.querySelectorAll("*")) {
+      if (n.shadowRoot) {
+        const inner = deepQuery(sel, n.shadowRoot);
+        if (inner) return inner;
+      }
+    }
+    return null;
+  };`;
+
+const DEEP_POINT_JS = `const deepElementFromPoint = (x, y) => {
+    let cur = document.elementFromPoint(x, y);
+    while (cur && cur.shadowRoot && typeof cur.shadowRoot.elementFromPoint === "function") {
+      const inner = cur.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === cur) break;
+      cur = inner;
+    }
+    return cur;
+  };`;
+
+const CLOSEST_DEEP_JS = `const closestDeep = (el, sel) => {
+    for (let cur = el; cur; ) {
+      const hit = typeof cur.closest === "function" ? cur.closest(sel) : null;
+      if (hit) return hit;
+      const root = typeof cur.getRootNode === "function" ? cur.getRootNode() : null;
+      cur = root && root.host ? root.host : null;
+    }
+    return null;
+  };`;
+
 // Runs in the target's frame. Waits two frames after scrolling (or 120 ms when
 // a hidden view does not paint) so the point is where the element settled.
 // The point is in that frame's viewport; toMainFrame moves it to the page's.
 const PROBE_JS = `async (sel) => {
-  const el = document.querySelector(sel);
+  ${DEEP_QUERY_JS}
+  ${DEEP_POINT_JS}
+  ${CLOSEST_DEEP_JS}
+  const el = deepQuery(sel);
   if (!el) return { fail: "gone" };
   el.scrollIntoView({ block: "center", inline: "center" });
   await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 120); });
   const r = el.getBoundingClientRect();
   const st = getComputedStyle(el);
-  if (r.width < 1 || r.height < 1 || st.visibility === "hidden" || st.display === "none" || el.closest("[inert]")) return { fail: "hidden" };
-  if (el.disabled || el.closest("fieldset[disabled]") || el.getAttribute("aria-disabled") === "true") return { fail: "disabled" };
+  if (r.width < 1 || r.height < 1 || st.visibility === "hidden" || st.display === "none" || closestDeep(el, "[inert]")) return { fail: "hidden" };
+  if (el.disabled || closestDeep(el, "fieldset[disabled]") || el.getAttribute("aria-disabled") === "true") return { fail: "disabled" };
   const x = r.left + r.width / 2;
   const y = r.top + r.height / 2;
-  const top = document.elementFromPoint(x, y);
-  const mine = (n) => n === el || el.contains(n) || [...(el.labels || [])].some((l) => l.contains(n));
+  const top = deepElementFromPoint(x, y);
+  const mine = (n) => n === el || el.contains(n) || [...(el.labels || [])].some((l) => l.contains(n))
+    || (n.tagName === "SLOT" && typeof n.assignedElements === "function" && n.assignedElements({ flatten: true }).some((a) => a === el || a.contains(el)));
   if (!top) return { fail: "hidden" };
   if (!mine(top)) {
     const label = (top.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 60);
@@ -67,7 +103,8 @@ const PROBE_JS = `async (sel) => {
 
 // Selects the field's current text, so the typing that follows replaces it.
 const SELECT_TEXT_JS = `(sel) => {
-  const el = document.querySelector(sel);
+  ${DEEP_QUERY_JS}
+  const el = deepQuery(sel);
   if (!el) return false;
   el.focus();
   if (typeof el.select === "function") el.select();
@@ -77,7 +114,8 @@ const SELECT_TEXT_JS = `(sel) => {
 
 // A <select> opens a native popup that input events cannot drive, so the option is set the way a pick would set it.
 const CHOOSE_OPTION_JS = `([sel, label]) => {
-  const el = document.querySelector(sel);
+  ${DEEP_QUERY_JS}
+  const el = deepQuery(sel);
   if (!el) return { fail: "gone" };
   const want = label.trim().toLowerCase();
   const opt = [...el.options].find((o) => (o.label || o.text).trim().toLowerCase() === want);
@@ -88,11 +126,12 @@ const CHOOSE_OPTION_JS = `([sel, label]) => {
   return { chosen: opt.label || opt.text };
 }`;
 
-const FOCUS_JS = `(sel) => { const el = document.querySelector(sel); if (!el) return false; el.focus(); return true; }`;
+const FOCUS_JS = `(sel) => { ${DEEP_QUERY_JS} const el = deepQuery(sel); if (!el) return false; el.focus(); return true; }`;
 
 // Scrolls an element into view in its frame and returns its box there; no actionability checks.
 const BOX_JS = `async (sel) => {
-  const el = document.querySelector(sel);
+  ${DEEP_QUERY_JS}
+  const el = deepQuery(sel);
   if (!el) return null;
   el.scrollIntoView({ block: "center", inline: "center" });
   await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 120); });
@@ -372,4 +411,4 @@ async function perform({ ctx, action, frame, selector }) {
   else await fill(ctx, frame, selector, action.text, action.pressEnter);
 }
 
-module.exports = { FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform };
+module.exports = { BOX_JS, FOCUS_JS, FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, SELECT_TEXT_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform };

@@ -159,8 +159,14 @@ _SNAPSHOT_JS = """
     return out;
   };
 
-  // Clear refs from any previous snapshot so stale ids never resolve.
-  document.querySelectorAll('[' + attr + ']').forEach((el) => el.removeAttribute(attr));
+  // Clear refs from any previous snapshot (including open shadow trees) so stale ids never resolve.
+  const clearRefs = (root) => {
+    root.querySelectorAll('[' + attr + ']').forEach((el) => el.removeAttribute(attr));
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) clearRefs(el.shadowRoot);
+    }
+  };
+  clearRefs(document);
 
   const out = [];
   let truncated = false;
