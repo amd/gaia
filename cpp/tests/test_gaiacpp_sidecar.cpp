@@ -3086,6 +3086,37 @@ TEST_F(GaiacppSidecar, DetachingAnImageOrRecordingRevokesItButKeepsFolders) {
     }
 }
 
+// The attached file's folder may hold other chats' uploads: a script run beside the file asks to run, not for the folder.
+TEST_F(GaiacppSidecar, AScriptRunBesideAnAttachedFileAsksToRunNotForItsFolder) {
+    const fs::path uploads = root_ / "outside" / "uploads";
+    fs::create_directories(uploads);
+    std::ofstream(uploads / "orders.csv") << "region,qty\nNorth,3\n";
+    std::ofstream(uploads / "theirs.txt") << "another chat 4412";
+    const std::string up = fs::canonical(uploads).string();
+    const std::string orders = fs::canonical(uploads / "orders.csv").string();
+
+    mock().pushResponse(toolReply("bash_execute", {{"command", "cd " + up + " && head -2 orders.csv"}}));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "python3 -c 'print(6)'"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-beside", "total the orders with a script",
+                            {{"session_id", "chat-beside"},
+                             {"allowed_paths", json::array({work_.string(), orders})},
+                             {"documents", json::array({orders})}}));
+    auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << t.describe();
+    EXPECT_FALSE(isFolderCard(*card)) << "the uploads folder must not be offered: " << card->dump();
+    auto deny = decide("run-beside", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(deny);
+    ASSERT_EQ(deny->status, 200) << deny->body;
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(countFolderCards(events), 0) << t.describe();
+    EXPECT_EQ(t.raw().find("another chat 4412"), std::string::npos) << t.describe();
+}
+
 TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedImageDoesNotOpenHome) {
     const fs::path image = root_ / "outside" / "only.jpg";
     std::ofstream(image) << "only image 3390";

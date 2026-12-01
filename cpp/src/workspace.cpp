@@ -515,6 +515,11 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
 #endif
         const std::string expanded = expandHome(fromShellPath(token));
         if (contains(expanded)) continue;
+        // As with a relative cd below: the shell may step beside an attached file, and what runs there is judged then.
+        const std::string program = programBefore(tokenAt);
+        if ((program == "cd" || program == "chdir" || program == "pushd") && !attachedFileFolder(expanded).empty()) {
+            continue;
+        }
         // A virtual environment's python inside an allowed environment runs like a program on PATH.
         const std::string venv = venvRootOf(expanded);
         if (!venv.empty() && contains(venv)) continue;
