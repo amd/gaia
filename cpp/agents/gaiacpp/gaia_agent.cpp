@@ -249,6 +249,7 @@ void GaiaAgent::registerTools() {
         };
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
+        bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
         if (isShellTool(tool.name)) {
             if (tool.name == "wait_for_condition" && args.contains("working_directory") &&
                 args["working_directory"].is_string() && !args["working_directory"].get<std::string>().empty()) {
@@ -318,6 +319,7 @@ void GaiaAgent::registerTools() {
                     const std::string table = unreadTable(advised, seen, places);
                     std::lock_guard<std::mutex> lock(turnListingMu_);
                     if (!table.empty() && turnTablesPointedAt_.insert(table).second) {
+                        redirected = true;
                         why = "Not run yet. " + table + " is a small table: read it with file_read first. That "
                               "returns its rows that are not data and totals computed from every row, which is "
                               "often all the request needs. Run a script after that only for what it doesn't give.";
@@ -348,6 +350,7 @@ void GaiaAgent::registerTools() {
                         if (name.empty() || !mentionsFilename(advised, name)) continue;
                         std::lock_guard<std::mutex> lock(turnListingMu_);
                         if (turnIndexedDocsPointedAt_.insert(name).second) {
+                            redirected = true;
                             why = "Not run yet. " + name +
                                   " is already indexed: use query_documents to read it and answer directly from its "
                                   "passages. If the user asked to copy, move, rename, convert or edit the file, or "
@@ -396,6 +399,9 @@ void GaiaAgent::registerTools() {
             }
         }
         if (why.empty()) return std::nullopt;
+        if (redirected) {
+            return json{{"status", "denied"}, {"declined_by", "agent"}, {"error", why}, {"executed", false}};
+        }
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     });
     if (code_) registerCodeTools(ws);

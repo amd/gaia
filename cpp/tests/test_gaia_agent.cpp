@@ -2819,7 +2819,8 @@ TEST(GaiaAgentTest, ShellAttemptOnIndexedPdfRedirectsToQueryDocumentsBeforeAskin
     });
     const json cmd = {{"command", "python3 -c \"print('report.docx')\""}};
     const json first = agent.toolRegistry().executeTool("bash_execute", cmd);
-    EXPECT_EQ(first.value("status", ""), "error") << first.dump();
+    EXPECT_EQ(first.value("status", ""), "denied") << first.dump();
+    EXPECT_EQ(first.value("declined_by", ""), "agent") << "a redirect is a skipped step, not a failure";
     EXPECT_EQ(first.value("executed", true), false) << first.dump();
     EXPECT_NE(first.value("error", "").find("query_documents"), std::string::npos) << first.dump();
     EXPECT_EQ(asked, 0) << "redirect must happen before any approval card";
