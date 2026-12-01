@@ -3,7 +3,7 @@
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { AgentActivity, failureText } from '../AgentActivity';
+import { AgentActivity, failureText, toolRowText } from '../AgentActivity';
 import { translator } from '../../i18n/useT';
 import type { AgentStep } from '../../types';
 
@@ -284,4 +284,16 @@ it('keeps Arabic bracketed glosses unnested on failed search_web rows', () => {
     const text = failureText({ ...step('search_web', false, false), result: 'offline' }, tAr);
     expect(text).toContain('Searching web failed');
     expect(text).not.toMatch(/\([^)]*\(/);
+});
+
+it('reads a finished command in past tense and keeps what it ran', () => {
+    const ran: AgentStep = { ...step('run_shell_command'), narration: 'Running command: echo hello-from-shell', result: 'hello-from-shell' };
+
+    expect(toolRowText(ran)).toBe('Ran command: echo hello-from-shell');
+    expect(toolRowText({ ...ran, active: true, success: undefined, result: undefined })).toBe('Running command: echo hello-from-shell');
+
+    const arabic = toolRowText(ran, translator('ar'));
+    expect(arabic).toContain('نفّذ أمرًا');
+    expect(arabic).toContain('echo hello-from-shell');
+    expect(arabic).not.toContain('Running');
 });
