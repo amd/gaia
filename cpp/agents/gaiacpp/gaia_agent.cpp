@@ -27,6 +27,8 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "tool_search.h"
+#include "wait_condition.h"
 
 namespace gaia {
 
@@ -81,10 +83,12 @@ void GaiaAgent::registerTools() {
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
     std::function<std::string()> shellFolder;
+    ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     if (options_.fullAccess) {
         FileIOTools::registerAll(toolRegistry());
         GitTools::registerAll(toolRegistry());
-        toolRegistry().registerTool(BashTools::bashExecute(options_.shell));
+        shellTool = BashTools::bashExecute(options_.shell);
+        toolRegistry().registerTool(shellTool);
         toolRegistry().registerTool(BashTools::envInspect());
     } else {
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
@@ -143,10 +147,12 @@ void GaiaAgent::registerTools() {
             return result;
         };
         sh.needsConfirm = [proven](const json& args) { return !proven(args); };
+        shellTool = sh;
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
     }
     toolRegistry().registerTool(BashTools::systemInfo());
+    toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_);
@@ -168,9 +174,25 @@ void GaiaAgent::registerTools() {
     }
     registerLoopControlTools();
     if (automations_) automations_->registerTools(toolRegistry());
+    toolRegistry().registerTool(searchToolsTool(
+        toolRegistry(),
+        [this] {
+            std::map<std::string, std::string> unloaded;
+            if (skills_) {
+                for (const auto& [name, skill] : skills_->skills()) {
+                    if (!skills_->isLoaded(name)) unloaded[name] = skill.description;
+                }
+            }
+            return unloaded;
+        },
+        [this] {
+            int n = 0;
+            for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
+            return n;
+        }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
-        if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
+        if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
             !args["command"].is_string()) {
             return;
         }
@@ -223,15 +245,23 @@ void GaiaAgent::registerTools() {
         };
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
-        if (tool.name == "bash_execute") {
-            if (args.contains("command") && args["command"].is_string() &&
-                !(readStaysInside && readStaysInside(args["command"].get<std::string>()))) {
+        if (isShellTool(tool.name)) {
+            if (tool.name == "wait_for_condition" && args.contains("working_directory") &&
+                args["working_directory"].is_string() && !args["working_directory"].get<std::string>().empty()) {
+                why = openOutside([&] { return ws->judgePath(args["working_directory"].get<std::string>()); });
+            }
+            // A wait's probe runs from its working_directory, so that is where its paths are judged from.
+            const bool hasCommand = args.contains("command") && args["command"].is_string();
+            const std::string asRun = !hasCommand                          ? ""
+                                      : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
+                                                                          : args["command"].get<std::string>();
+            if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
                 // A shell left in an attached file's folder opens nothing else there.
                 const std::string beside = ws->attachedFileFolder(shellFolder ? shellFolder() : "");
                 if (!beside.empty()) why = openOutside([&] { return ws->judgePath(beside); });
                 if (why.empty()) {
                     why = openOutside([&] {
-                        return ws->judgeCommand(args["command"].get<std::string>(), !BashTools::detectShell().empty(),
+                        return ws->judgeCommand(asRun, !BashTools::detectShell().empty(),
                                                 shellFolder ? shellFolder() : "");
                     });
                 }
@@ -241,7 +271,7 @@ void GaiaAgent::registerTools() {
                     returnShellInside(*ws, session);
                     ShellJudgement judged;
                     why = openOutside([&] {
-                        judged = judgeShell(args["command"].get<std::string>());
+                        judged = judgeShell(asRun);
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
                         if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),

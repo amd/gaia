@@ -227,7 +227,8 @@ _NARRATION_OVERRIDES = {
     "unload_skill": "Putting away skill",
     "check_cli_setup": "Checking tool setup",
     "install_cli": "Installing tool",
-    "wait_for_condition": "Waiting for a condition",
+    "search_tools": "Looking up tools",
+    "wait_for_condition": "Waiting for condition",
 }
 
 #: Substrings marking a tool that shells out. The narration for these MUST

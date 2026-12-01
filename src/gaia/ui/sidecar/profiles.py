@@ -295,6 +295,7 @@ class RelayProfile:
 _GAIA_MUTATING_TOOLS = frozenset(
     {
         "run_shell_command",
+        "wait_for_condition",
         "write_file",
         "edit_file",
         "remember",

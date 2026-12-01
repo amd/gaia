@@ -82,6 +82,7 @@ var toolPhrases = map[string]toolPhrase{
 	"load_skill":       {With: "Loading the %s skill", Without: "Loading a skill", Arg: "name"},
 	"check_cli_setup":  {With: "Checking whether %s is set up", Without: "Checking a tool's setup", Arg: "binary"},
 	"install_cli":      {With: "Installing %s", Without: "Installing a tool", Arg: "binary"},
+	"search_tools":     {With: "Looking for a tool to %s", Without: "Looking for a tool", Arg: "query"},
 	"unload_skill":     {With: "Unloading the %s skill", Without: "Unloading a skill", Arg: "name"},
 
 	// Documents / RAG
@@ -102,6 +103,7 @@ var toolPhrases = map[string]toolPhrase{
 
 	// gaiacpp's names for its tools
 	"bash_execute":       {With: "%s", Without: "Running a command", Arg: "command"},
+	"wait_for_condition": {With: "Waiting until %s succeeds", Without: "Waiting for a condition", Arg: "command"},
 	"file_read":          {With: "Reading %s", Without: "Reading a file", Arg: "path"},
 	"file_write":         {With: "Writing %s", Without: "Writing a file", Arg: "path"},
 	"file_edit":          {With: "Editing %s", Without: "Editing a file", Arg: "path"},
