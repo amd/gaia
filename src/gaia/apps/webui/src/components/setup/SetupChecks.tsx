@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { useState } from 'react';
-import { Check, ChevronRight, Circle, HelpCircle, Loader2, X } from 'lucide-react';
+import { Check, ChevronRight, Circle, HelpCircle, Loader2, Minus, X } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { PreflightReport, SetupPlan, SetupRunStatus } from '../../types';
 import { formatSize, formatWholeGb, ltrIn, totalMemory } from './format';
 
-/** `question`: waiting on the user, not on work. */
-type RowState = 'done' | 'active' | 'waiting' | 'failed' | 'question';
+/** `question`: waiting on the user, not on work. `unchecked`: needs a model server that isn't answering. */
+type RowState = 'done' | 'active' | 'waiting' | 'failed' | 'question' | 'unchecked';
 
 interface Row {
     id: string;
@@ -22,6 +22,7 @@ function RowIcon({ state }: { state: RowState }) {
     if (state === 'active') return <Loader2 size={13} className="spin" aria-hidden="true" />;
     if (state === 'failed') return <X size={13} aria-hidden="true" />;
     if (state === 'question') return <HelpCircle size={13} aria-hidden="true" />;
+    if (state === 'unchecked') return <Minus size={13} aria-hidden="true" />;
     return <Circle size={13} aria-hidden="true" />;
 }
 
@@ -45,6 +46,14 @@ export function SetupChecks({ hardware, hardwareError, plan, serverRun, awaiting
         ? t('setup.checks.serverFound', { version: plan.system.lemonade_version, whose })
         : whose;
     const hwState: RowState = hardware ? 'done' : hardwareError ? 'failed' : 'active';
+    // The GPU and NPU come from the model server: without one they are unknown, not absent.
+    const devicesRead = !!hardware?.lemonade_running;
+    const unchecked = serverUp ? t('setup.checks.notReported') : t('setup.checks.needsServer');
+    // A read from before the server came up is re-done once it answers: keep working until then.
+    const deviceState: RowState = hwState !== 'done' || devicesRead ? hwState
+        : serverFailed || (serverUp && hardware?.lemonade_error) ? 'unchecked'
+            : awaitingChoice ? 'waiting'
+                : 'active';
     const device = [hardware?.gpu_name, hardware?.npu_detected ? t('setup.checks.npu') : null].filter(Boolean).join(' · ');
     // The setup choice is made from this value. Do not show the OS-visible RAM
     // here: an iGPU carve-out can make it look lower than the next screen.
@@ -58,17 +67,22 @@ export function SetupChecks({ hardware, hardwareError, plan, serverRun, awaiting
         : modelMemory
             ? 'done'
             : serverFailed
-                ? 'failed'
+                ? 'unchecked'
                 : awaitingChoice
                     ? 'waiting'
                     : 'active';
     const rows: Row[] = [
         // A failed read says why on its first row, so the failure isn't a bare red mark.
-        { id: 'device', label: t('setup.checks.device'), value: hardwareError ? `${t('setup.system.unread')} ${hardwareError}` : device || null, state: hwState },
+        {
+            id: 'device',
+            label: t('setup.checks.device'),
+            value: hardwareError ? `${t('setup.system.unread')} ${hardwareError}` : deviceState === 'unchecked' ? unchecked : device || null,
+            state: deviceState,
+        },
         {
             id: 'memory',
             label: t('setup.found.memory'),
-            value: modelMemory,
+            value: memoryState === 'unchecked' ? unchecked : modelMemory,
             state: memoryState,
         },
         {

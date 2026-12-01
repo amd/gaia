@@ -2169,6 +2169,8 @@ const messages: Messages = {
     'setup.checks.serverChoose': 'اختر أدناه',
     'setup.checks.backends': 'النماذج المناسبة لهذا الجهاز',
     'setup.checks.backendsValue': '{models} متاحًا، {downloaded} موجود بالفعل',
+    'setup.checks.needsServer': 'يُفحص عندما يستجيب خادم النماذج',
+    'setup.checks.notReported': 'لم يُبلغ خادم النماذج عنها',
     'setup.plan.step': 'إعدادك',
     'setup.plan.title': 'إعدادك',
     'setup.plan.lede': 'نموذج الذكاء الاصطناعي هو جزء GAIA الذي يجيبك. شغّل نموذجًا على هذا الجهاز، أو استخدم نموذجًا في السحابة.',
