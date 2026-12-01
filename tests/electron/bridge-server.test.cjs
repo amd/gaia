@@ -394,6 +394,29 @@ describe("agent ops", () => {
     expect(redirect.preventDefault).toHaveBeenCalled();
   });
 
+  test("an in-scope redirect that aborts loadURL with ERR_ABORTED (-3) settles and succeeds", async () => {
+    const { host } = makeHost();
+    const id = host.activeTabId;
+    host.navigate(id, "https://www.reddit.com/r/Bitcoin/");
+    const wc = host.tabs.get(id).view.webContents;
+    const held = holdLoad(wc);
+    const op = host.agentNavigate("chat-1", id, "https://www.reddit.com/r/cryptocurrency/", ["https://www.reddit.com"]);
+    // Simulate canonical-case redirect aborting the original loadURL while the replacement load finishes.
+    wc.isLoading = jest.fn(() => true);
+    wc.getURL = jest.fn(() => "https://www.reddit.com/r/CryptoCurrency/");
+    wc.getTitle = jest.fn(() => "r/CryptoCurrency");
+    held.reject(Object.assign(new Error("ERR_ABORTED (-3) loading 'https://www.reddit.com/r/CryptoCurrency/'"), { errno: -3 }));
+    setImmediate(() => {
+      wc.isLoading = jest.fn(() => false);
+      wc.emit("did-stop-loading");
+    });
+    await expect(op).resolves.toMatchObject({
+      tabId: id,
+      url: "https://www.reddit.com/r/CryptoCurrency/",
+      title: "r/CryptoCurrency",
+    });
+  });
+
   test("outside an op the user browses anywhere", () => {
     const { host } = makeHost();
     host.navigate(host.activeTabId, "http://127.0.0.1:5000/");

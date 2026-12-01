@@ -900,9 +900,26 @@ class PaneHost {
       // "Leave this page?" stops the load first; the box is the answer, not the failed load.
       if (tab.state.dialog) throw this.dialogError(tab.state.dialog);
       if (err instanceof BridgeError) throw err;
-      throw new BridgeError("navigation_failed", err.message, { url });
+      // An in-scope client or canonical-URL redirect (e.g. Reddit /r/cryptocurrency -> /r/CryptoCurrency)
+      // aborts the original loadURL() promise with ERR_ABORTED (-3) while the replacement navigation loads.
+      const isAborted =
+        err &&
+        (err.errno === ERR_ABORTED ||
+          err.code === "ERR_ABORTED" ||
+          /ERR_ABORTED\s*\(-3\)/.test(String(err.message || "")));
+      if (isAborted && tab.view) {
+        const wc = tab.view.webContents;
+        if (wc.isLoading()) {
+          const done = await this.raceDialog(tab, this.nextLoad(wc));
+          if (done.dialog) throw this.dialogError(done.dialog);
+        }
+        if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
+      } else {
+        throw new BridgeError("navigation_failed", err.message, { url });
+      }
     }
     await this.settle(tab.view.webContents);
+    if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
   }
 
   /** Resolves when the next navigation in `wc` finishes, or rejects after LOAD_TIMEOUT_MS. */
