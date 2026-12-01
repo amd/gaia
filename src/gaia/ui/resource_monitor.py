@@ -807,7 +807,13 @@ def read_nvidia_gpus(
     if awake:
         run = run or subprocess.run
         try:
-            done = run(list(_NVIDIA_QUERY), capture_output=True, text=True, timeout=3)
+            done = run(
+                list(_NVIDIA_QUERY),
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
         except FileNotFoundError as e:
             raise ResourceProbeError(
                 "nvidia-smi went missing; it comes with NVIDIA's driver"
@@ -1396,7 +1402,6 @@ def open_linux_power(hwmon: Path = _HWMON, supply: Path = _POWER_SUPPLY):
 def _ioreg(*args: str, run: Optional[Callable] = None, timeout: float = 3) -> list:
     """``ioreg -a`` output as a list of property dicts."""
     import plistlib
-    import subprocess
     from xml.parsers.expat import ExpatError
 
     run = run or subprocess.run
