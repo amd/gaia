@@ -4,8 +4,8 @@
 
 This is a *reference example*: a conversational agent with a system prompt and
 no tools. It exists to show the minimum needed to build a GAIA agent that
-plugs into the registry, the CLI, the Agent UI, and the generic REST/MCP
-server.
+plugs into the registry, the CLI (``gaia chat --agent``), and the generic
+REST/MCP server.
 
 Anatomy of a GAIA agent
 -----------------------

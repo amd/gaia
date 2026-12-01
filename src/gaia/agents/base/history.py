@@ -970,6 +970,26 @@ def _locked(method):
     return wrapper
 
 
+#: Ends the stand-in of a turn that was cut short, so a resumed
+#: conversation knows that turn never finished.
+INTERRUPTED_NOTE = "This answer was interrupted when GAIA closed."
+
+
+def with_interrupted_note(messages: list[dict]) -> list[dict]:
+    """*messages* ending with :data:`INTERRUPTED_NOTE`, in the last reply when
+    there is one, so roles still alternate."""
+    last = messages[-1] if messages else None
+    if (
+        last
+        and last.get("role") == "assistant"
+        and isinstance(last.get("content"), str)
+    ):
+        text = last["content"].strip()
+        noted = f"{text}\n\n{INTERRUPTED_NOTE}" if text else INTERRUPTED_NOTE
+        return [*messages[:-1], {**last, "content": noted}]
+    return [*messages, {"role": "assistant", "content": INTERRUPTED_NOTE}]
+
+
 class SessionHistory(list):
     """A bounded model view backed by a complete, optionally durable transcript.
 

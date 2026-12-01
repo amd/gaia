@@ -4109,6 +4109,7 @@ Do NOT wrap conversational replies in JSON.
         context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS,
         tool_scope: Optional[Sequence[str]] = None,
         provider: Optional[str] = None,
+        thin_tool_schemas: bool = False,
     ):
         """
         Initialize the Agent with LLM client.
@@ -4124,6 +4125,11 @@ Do NOT wrap conversational replies in JSON.
                           cloud provider that Lemonade can't use (no key, not
                           registered, local-only mode on) raises
                           ``HostedProviderError`` here, never a fallback.
+            thin_tool_schemas: Send each tool's name, one-line summary and
+                          parameter names in ``tools=``, not its full docs, to
+                          keep a local model's prompt short. The first invalid
+                          call to a tool each turn gets its full docs back.
+                          Must not change while a model is loaded (default: False).
             use_claude: If True, uses Claude API (default: False)
             claude_model: Claude model to use when use_claude=True (default: "claude-sonnet-5")
             base_url: Base URL for local LLM server (default: ``resolve_lemonade_base_url()`` — LEMONADE_BASE_URL, else GAIA's own server)
@@ -4285,6 +4291,7 @@ Do NOT wrap conversational replies in JSON.
         self._history_closed = False
         # Tools whose full docs went to the model this turn (thin schemas).
         self._tool_docs_sent: Set[str] = set()
+        self._thin_tool_schemas_on = bool(thin_tool_schemas)
         # User messages and tool results, for skill tools that check facts (note_seen).
         self._seen_sources: List[Tuple[str, Dict[str, Any], str]] = []
         self.max_steps = max_steps if max_steps is not None else default_max_steps()
@@ -5866,9 +5873,10 @@ Do NOT wrap conversational replies in JSON.
         """True when ``tools=`` carries thin schemas, with full docs on request.
 
         Must not change while a model is loaded: changing it changes ``tools=``,
-        which makes a local model re-read the whole conversation. Default off.
+        which makes a local model re-read the whole conversation. Default: the
+        ``thin_tool_schemas`` constructor argument, off.
         """
-        return False
+        return getattr(self, "_thin_tool_schemas_on", False)
 
     def _conversation_request_kwargs(self) -> Dict[str, Any]:
         """Extra request kwargs for this conversation's own model calls.
@@ -13593,12 +13601,23 @@ Do NOT wrap conversational replies in JSON.
             ):
                 history = self._recording_history(user_input)
                 if history is not None:
+                    from gaia.agents.base.history import with_interrupted_note
+
                     history.prepare(
                         self,
                         str(user_input),
                         on_cut=getattr(self, "_history_on_cut", None),
                     )
-                    history.begin([{"role": "user", "content": str(user_input)}])
+                    # What a resumed conversation shows if this process dies mid-turn.
+                    history.begin(
+                        with_interrupted_note(
+                            [{"role": "user", "content": str(user_input)}]
+                        )
+                    )
+                # A host that wired its own follow-up queue keeps it.
+                own_followups = None
+                if getattr(self, "_followup_queue", None) is None:
+                    own_followups = self._followup_queue = queue.Queue()
                 try:
                     expanded = self._expand_skill_command(user_input)
                     result = self._process_query_impl(
@@ -13608,6 +13627,16 @@ Do NOT wrap conversational replies in JSON.
                     if history is not None:
                         history.discard_pending()
                     raise
+                finally:
+                    unread = []
+                    if own_followups is not None:
+                        if self._followup_queue is own_followups:
+                            self._followup_queue = None
+                        while not own_followups.empty():
+                            unread.append(own_followups.get_nowait())
+                if unread and isinstance(result, dict):
+                    # Arrived after the last step could read them: the caller's to resend.
+                    result["unread_followups"] = unread
                 if history is not None:
                     messages = (
                         result.get("model_messages")
@@ -13864,6 +13893,10 @@ Do NOT wrap conversational replies in JSON.
         Returns whether it was accepted. False means this agent has no run in
         flight that could pick it up — the caller must say so rather than let
         the message disappear, which is the whole failure this exists to avoid.
+
+        Safe to call from another thread while ``process_query`` runs. The
+        turn reads it at its next step boundary. One that arrives after the
+        last step comes back in the result's ``unread_followups``.
         """
         text = (text or "").strip()
         if not text:
