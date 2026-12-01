@@ -87,7 +87,13 @@ func readDeviceConfig(p hostProbe) deviceConfig {
 }
 
 func configPath(p hostProbe) string {
-	return lemonade.ConfigPathFrom(p.getenv, p.homeDir)
+	if p.getenv != nil {
+		return lemonade.ConfigPathFrom(p.getenv, p.homeDir)
+	}
+	if p.lookupEnv != nil {
+		return lemonade.ConfigPathFromLookup(p.lookupEnv, p.homeDir)
+	}
+	return ""
 }
 
 // readSharedConfig reads config.json at path through the probe's locked reader.

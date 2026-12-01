@@ -283,8 +283,10 @@ _CHAT_SCHEMA_COLUMNS = {
         "last_error",
     },
     "messages": {
+        "agent_program",
         "agent_steps",
         "failed",
+        "failure",
         "inference_stats",
         "library_notices",
         "model_messages",
@@ -519,8 +521,11 @@ class ChatDatabase:
         self._add_column("messages", "library_notices", "TEXT")
         # 1 when the user's Stop ended this reply, so a reload still says so.
         self._add_column("messages", "stopped", "INTEGER NOT NULL DEFAULT 0")
+        self._add_column("messages", "agent_program", "TEXT")
         # 1 when a model failure ended this reply's turn; old rows read as not failed.
         self._add_column("messages", "failed", "INTEGER NOT NULL DEFAULT 0")
+        # The named cause of that failure (``model_server_down``), so a reload offers its fix.
+        self._add_column("messages", "failure", "TEXT")
         self._add_column("documents", "indexing_status", "TEXT DEFAULT 'complete'")
         self._add_column("documents", "file_mtime", "REAL")
         self._add_column("documents", "last_error", "TEXT")
@@ -912,15 +917,30 @@ class ChatDatabase:
             updates.append("mail_provider = ?")
             params.append(mail_provider)
 
-        updates.append("updated_at = ?")
-        params.append(self._now())
+        # A rename or title pin isn't activity: the chat keeps its place in the list.
+        changes_more_than_title = any(
+            v is not None
+            for v in (
+                model,
+                system_prompt,
+                private,
+                agent_type,
+                device,
+                mail_provider,
+                document_ids,
+            )
+        )
+        if changes_more_than_title:
+            updates.append("updated_at = ?")
+            params.append(self._now())
         params.append(session_id)
 
         with self._transaction():
-            self._conn.execute(
-                f"UPDATE sessions SET {', '.join(updates)} WHERE id = ?",
-                params,
-            )
+            if updates:
+                self._conn.execute(
+                    f"UPDATE sessions SET {', '.join(updates)} WHERE id = ?",
+                    params,
+                )
             # Update session-document attachments via the join table.
             # Replace the full set: delete all existing links then re-insert
             # so the final state exactly matches the supplied list.
@@ -1000,6 +1020,8 @@ class ChatDatabase:
         ends_turn: bool = False,
         stopped: bool = False,
         failed: bool = False,
+        agent_program: str | None = None,
+        failure: str | None = None,
     ) -> int:
         """Add a message to a session. Returns message ID.
 
@@ -1018,8 +1040,8 @@ class ChatDatabase:
                 """INSERT INTO messages
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
-                    turn_summary, library_notices, stopped, failed)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    turn_summary, library_notices, stopped, failed, agent_program, failure)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1035,6 +1057,8 @@ class ChatDatabase:
                     notices_json,
                     int(stopped),
                     int(failed),
+                    agent_program,
+                    failure if failed else None,
                 ),
             )
 
@@ -1066,6 +1090,8 @@ class ChatDatabase:
         ends_turn: bool = False,
         stopped: bool = False,
         failed: bool = False,
+        agent_program: str | None = None,
+        failure: str | None = None,
     ) -> int:
         """Atomically replace a message with a fresh row. Returns the new ID.
 
@@ -1096,8 +1122,8 @@ class ChatDatabase:
                 """INSERT INTO messages
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
-                    turn_summary, library_notices, stopped, failed)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    turn_summary, library_notices, stopped, failed, agent_program, failure)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1113,6 +1139,8 @@ class ChatDatabase:
                     notices_json,
                     int(stopped),
                     int(failed),
+                    agent_program,
+                    failure if failed else None,
                 ),
             )
 

@@ -117,7 +117,7 @@ class VLMToolsMixin:
 
         Args:
             model: VLM model to use for image analysis; None when reading
-                images is off (chat on the NPU), so the tools say so
+                images is off (an NPU chat model that reads no images), so the tools say so
             base_url: Lemonade Server base URL (default: LEMONADE_BASE_URL,
                 else GAIA's own Lemonade)
 

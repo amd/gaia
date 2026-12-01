@@ -59,6 +59,8 @@ Linux only -- the binary carries its build distro's OpenSSL:
  12. A ``run_python`` script's default SSL context holds CA certificates, so
      HTTPS from a script verifies on a distro other than the one it was
      built on (``rthook_linux_ca.py``).
+ 13. That script completes a certificate-verified HTTPS request to github.com
+     on the binary's own OpenSSL.
 
 The handshake deliberately stops short of a real turn: an answer needs a running
 Lemonade Server and a downloaded model, which the release runners do not have.
@@ -603,6 +605,54 @@ def check_tls_trust(binary: Path) -> bool:
     return True
 
 
+#: GitHub serves every CI runner this harness runs on (checkout needs it).
+HTTPS_HOST = "github.com"
+#: Exit codes of :data:`HTTPS_SCRIPT`: TLS itself failed vs. the network did.
+HTTPS_TLS_FAILED = 7
+HTTPS_UNREACHABLE = 8
+
+#: A verified HTTPS request from a script, on the binary's own OpenSSL.
+HTTPS_SCRIPT = f"""import http.client, ssl, sys
+try:
+    conn = http.client.HTTPSConnection(
+        "{HTTPS_HOST}", timeout=30, context=ssl.create_default_context()
+    )
+    conn.connect()
+    version = conn.sock.version()
+    conn.request("HEAD", "/", headers={{"User-Agent": "gaia-smoke-test"}})
+    status = conn.getresponse().status
+except ssl.SSLError as e:
+    print("HTTPS_TLS_ERROR", repr(e), ssl.OPENSSL_VERSION)
+    sys.exit({HTTPS_TLS_FAILED})
+except OSError as e:
+    print("HTTPS_NETWORK_ERROR", repr(e))
+    sys.exit({HTTPS_UNREACHABLE})
+print("HTTPS", status, version, ssl.OPENSSL_VERSION)
+"""
+
+
+def check_https(binary: Path) -> bool:
+    """A script completes a certificate-verified HTTPS request."""
+    with tempfile.TemporaryDirectory(prefix="gaia-smoke-https-") as tmp:
+        result = _run_script(binary, Path(tmp), HTTPS_SCRIPT)
+        # One retry for a network blip; a TLS failure is never retried.
+        if result.returncode == HTTPS_UNREACHABLE:
+            log(f"https: {result.stdout.strip()[-300:]} -- retrying once")
+            result = _run_script(binary, Path(tmp), HTTPS_SCRIPT)
+    log(f"https: {result.stdout.strip()[-600:]}")
+    if result.returncode != 0:
+        log(
+            f"FAIL: a run_python script could not complete a verified HTTPS "
+            f"request to {HTTPS_HOST} (exit {result.returncode}: "
+            f"{HTTPS_TLS_FAILED} = TLS/certificate error, "
+            f"{HTTPS_UNREACHABLE} = network unreachable). "
+            f"stderr: {result.stderr[-1500:]!r}"
+        )
+        return False
+    log(f"https check PASS -- scripts reach https://{HTTPS_HOST} with TLS verified")
+    return True
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Smoke-test the frozen GAIA agent binary (both transports)."
@@ -691,7 +741,9 @@ def main(argv=None) -> int:
     if sys.platform.startswith("linux"):
         log("checking a script's TLS trust store")
         results["tls_trust"] = check_tls_trust(binary)
-        expected += 1
+        log("checking a script's HTTPS request")
+        results["https"] = check_https(binary)
+        expected += 2
 
     log(f"results: {results}")
     ok = len(results) == expected and all(results.values())

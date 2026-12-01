@@ -81,3 +81,129 @@ def test_a_draft_crosses_the_sidecar_relay_unchanged():
         "tool": "slide-decks/build_deck_from_markdown",
         "text": "# Hi",
     }
+
+
+def test_a_draft_target_needs_a_draft_argument():
+    with pytest.raises(TypeError, match="draft_target"):
+
+        @tool(draft_target=lambda args: args["file_path"], registry={})
+        def write(file_path: str, content: str) -> str:
+            """Write."""
+            return content
+
+
+class _DraftingAgent:
+    """Just what Agent._report_tool_call_draft reads."""
+
+    def __init__(self, registry):
+        from gaia.agents.base.agent import Agent
+
+        self._tools_registry = registry
+        self.console = SSEOutputHandler()
+        self._draft_target = Agent._draft_target
+        self._report = Agent._report_tool_call_draft
+
+    def _report_tool_call_draft(self, tool, arguments):
+        self._report(self, tool, arguments)
+
+
+def _drafting_agent(registry):
+    return _DraftingAgent(registry)
+
+
+def _document_tool():
+    registry = {}
+
+    @tool(
+        draft_argument="content",
+        draft_target=lambda args: "/home/me/" + args["file_path"],
+        registry=registry,
+    )
+    def write_file(file_path: str, content: str, project_dir: str = "") -> str:
+        """Write."""
+        return content
+
+    return registry
+
+
+def test_a_document_draft_names_the_file_it_is_for():
+    agent = _drafting_agent(_document_tool())
+
+    agent._report_tool_call_draft(
+        "write_file", '{"file_path": "plan.md", "content": "# Plan\\n\\nFir'
+    )
+
+    assert agent.console.event_queue.get_nowait() == {
+        "type": "draft",
+        "tool": "write_file",
+        "text": "# Plan\n\nFir",
+        "target": "/home/me/plan.md",
+    }
+
+
+def test_a_path_written_after_the_text_does_not_name_the_draft():
+    agent = _drafting_agent(_document_tool())
+
+    agent._report_tool_call_draft(
+        "write_file", '{"content": "# Plan", "file_path": "pl'
+    )
+
+    assert agent.console.event_queue.get_nowait() == {
+        "type": "draft",
+        "tool": "write_file",
+        "text": "# Plan",
+    }
+
+
+def test_a_draft_target_that_cannot_be_resolved_leaves_the_draft_unnamed():
+    registry = {}
+
+    def refuse(args):
+        raise ValueError("no workspace")
+
+    @tool(draft_argument="content", draft_target=refuse, registry=registry)
+    def write_file(file_path: str, content: str) -> str:
+        """Write."""
+        return content
+
+    agent = _drafting_agent(registry)
+
+    agent._report_tool_call_draft("write_file", '{"file_path": "a.md", "content": "x')
+
+    assert "target" not in agent.console.event_queue.get_nowait()
+
+
+def test_a_draft_target_crosses_the_sidecar_relay():
+    source = SSEOutputHandler()
+    source.report_draft("write_file", "# Plan", target="/home/me/plan.md")
+    canonical = CanonicalTranslator("run", agent_id="gaia").translate(
+        source.event_queue.get_nowait()
+    )
+    ui = SSEOutputHandler()
+    relay._dispatch_one(ui, canonical[0], GAIA_PROFILE, False)
+    assert ui.event_queue.get_nowait() == {
+        "type": "draft",
+        "tool": "write_file",
+        "text": "# Plan",
+        "target": "/home/me/plan.md",
+    }
+
+
+def test_the_document_tools_stream_their_text_as_a_draft():
+    from gaia.agents.tools.file_io_tools import FileIOToolsMixin
+
+    class Host(FileIOToolsMixin):
+        pass
+
+    from gaia.agents.base import tools as tool_registry
+
+    before = dict(tool_registry._TOOL_REGISTRY)
+    try:
+        Host().register_file_io_tools()
+        for name in ("write_file", "write_markdown_file"):
+            entry = tool_registry._TOOL_REGISTRY[name]
+            assert entry["draft_argument"] == "content"
+            assert callable(entry["draft_target"])
+    finally:
+        tool_registry._TOOL_REGISTRY.clear()
+        tool_registry._TOOL_REGISTRY.update(before)

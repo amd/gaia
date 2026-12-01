@@ -384,3 +384,151 @@ def test_platform_has_sidecar_reflects_the_lock(write_lock):
     write_lock(_lock({WIN_KEY: _platform_entry()}))
     assert fetch_gaiapy.platform_has_sidecar("win-x64") is True
     assert fetch_gaiapy.platform_has_sidecar("linux-x64") is False
+
+
+# ---------------------------------------------------------------------------
+# The install record -- what the daemon checks the packaged agent against
+# ---------------------------------------------------------------------------
+
+HOST_KEY = {"win32": "win-x64", "darwin": "darwin-arm64"}.get(sys.platform, "linux-x64")
+
+
+def test_the_record_name_is_the_one_the_daemon_reads():
+    from gaia.daemon.sidecars import fetch
+
+    assert fetch_gaiapy.INSTALL_RECORD_NAME == fetch.INSTALL_RECORD_NAME
+
+
+def test_a_verified_download_is_recorded_with_the_lock_version_and_digest(
+    tmp_path, write_lock, serve, monkeypatch
+):
+    write_lock(_lock({WIN_KEY: _platform_entry()}))
+    serve()
+    out = tmp_path / "payload"
+    assert run_main(monkeypatch, "--platform", "win-x64", "--out", out) == 0
+    record = json.loads((out / fetch_gaiapy.INSTALL_RECORD_NAME).read_text())
+    assert record == {"id": "gaia", "version": VERSION, "sha256": BODY_SHA}
+    assert sorted(p.name for p in out.iterdir()) == [
+        "gaia-agent.exe",
+        fetch_gaiapy.INSTALL_RECORD_NAME,
+    ]
+
+
+def test_a_rejected_download_writes_no_record(tmp_path, write_lock, serve, monkeypatch):
+    write_lock(_lock({WIN_KEY: _platform_entry()}))
+    serve(body=BODY + b"tampered")
+    out = tmp_path / "payload"
+    with pytest.raises(SystemExit, match="SHA-256 mismatch"):
+        run_main(monkeypatch, "--platform", "win-x64", "--out", out)
+    assert not (out / fetch_gaiapy.INSTALL_RECORD_NAME).exists()
+
+
+@pytest.mark.parametrize(
+    "version, sha", [("", BODY_SHA), (VERSION, PLACEHOLDER), (VERSION, BODY_SHA[:63])]
+)
+def test_a_record_is_never_written_without_a_version_and_a_digest(
+    tmp_path, version, sha
+):
+    with pytest.raises(SystemExit):
+        fetch_gaiapy.write_install_record(tmp_path / "gaia-agent", version, sha)
+    assert list(tmp_path.iterdir()) == []
+
+
+def _installed_package(tmp_path, monkeypatch, write_lock, serve, *, on_path):
+    """A terminal package's layout: gaia-agent and its record, the frozen gaia.
+
+    ``on_path``: the .deb/.rpm/.pkg layout (agent in a bin dir on PATH, gaia in
+    lib/); otherwise the Windows setup's (everything in one folder).
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars import platform as plat
+
+    write_lock(_lock({fetch_gaiapy.PLATFORM_KEYS[HOST_KEY]: _platform_entry()}))
+    serve()
+    agent_dir = tmp_path / "pkg" / ("bin" if on_path else "Programs")
+    gaia_dir = tmp_path / "pkg" / "lib" if on_path else agent_dir
+    gaia_dir.mkdir(parents=True, exist_ok=True)
+    name = fetch.flagship_executable_name()
+    assert (
+        run_main(
+            monkeypatch,
+            "--platform",
+            HOST_KEY,
+            "--out",
+            agent_dir,
+            "--name",
+            name,
+        )
+        == 0
+    )
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "fresh-home"))
+    monkeypatch.setenv("PATH", str(agent_dir if on_path else tmp_path / "empty"))
+    monkeypatch.setattr(
+        plat, "default_lock_path", lambda agent_id="email": tmp_path / "no.lock"
+    )
+    monkeypatch.setattr("gaia.frozen.is_frozen", lambda: True)
+    exe = "gaia.exe" if sys.platform == "win32" else "gaia"
+    monkeypatch.setattr(sys, "executable", str(gaia_dir / exe))
+    return agent_dir / name
+
+
+def _daemon_spawn_argv():
+    from gaia.daemon.sidecars.manager import AgentSidecarManager
+    from gaia.daemon.sidecars.spec import builtin_specs
+
+    manager = AgentSidecarManager(builtin_specs()["gaia"], mode="user")
+    argv, _ = manager.build_spawn_command(port=9321)
+    return argv, manager.installed_binary_version
+
+
+@pytest.mark.parametrize("on_path", [True, False], ids=["deb-rpm-pkg", "win-setup"])
+def test_the_daemon_starts_the_agent_a_package_ships(
+    tmp_path, monkeypatch, write_lock, serve, on_path
+):
+    from gaia.installer.init_command import _agent_ready_for_check
+
+    agent = _installed_package(
+        tmp_path, monkeypatch, write_lock, serve, on_path=on_path
+    )
+    argv, version = _daemon_spawn_argv()
+    assert Path(argv[0]) == agent
+    assert version == VERSION
+    assert _agent_ready_for_check("gaia") is True
+
+
+@pytest.mark.parametrize("on_path", [True, False], ids=["deb-rpm-pkg", "win-setup"])
+def test_the_daemon_refuses_a_packaged_agent_changed_after_install(
+    tmp_path, monkeypatch, write_lock, serve, on_path
+):
+    from gaia.daemon.sidecars.errors import SidecarSpawnError
+    from gaia.installer.init_command import _agent_ready_for_check
+
+    agent = _installed_package(
+        tmp_path, monkeypatch, write_lock, serve, on_path=on_path
+    )
+    with agent.open("ab") as f:
+        f.write(b"\0")
+    with pytest.raises(SidecarSpawnError, match="does not match the SHA-256"):
+        _daemon_spawn_argv()
+    assert _agent_ready_for_check("gaia") is False
+
+
+def test_init_check_no_longer_counts_a_packaged_agent_without_a_record(
+    tmp_path, monkeypatch, write_lock, serve
+):
+    """The daemon refuses that copy, so the check must not call it installed."""
+    from gaia.installer.init_command import _agent_ready_for_check
+
+    agent = _installed_package(tmp_path, monkeypatch, write_lock, serve, on_path=True)
+    (agent.parent / fetch_gaiapy.INSTALL_RECORD_NAME).unlink()
+    assert _agent_ready_for_check("gaia") is False
+
+
+def test_a_record_naming_another_build_is_refused(
+    tmp_path, monkeypatch, write_lock, serve
+):
+    from gaia.installer.init_command import _agent_ready_for_check
+
+    agent = _installed_package(tmp_path, monkeypatch, write_lock, serve, on_path=True)
+    fetch_gaiapy.write_install_record(agent, VERSION, DECOY_SHA)
+    assert _agent_ready_for_check("gaia") is False

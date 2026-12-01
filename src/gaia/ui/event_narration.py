@@ -179,6 +179,8 @@ _NARRATION_OVERRIDES = {
     "query_documents": "Searching your documents",
     "search_indexed_chunks": "Searching your documents",
     "web_search": "Searching the web",
+    "fetch_page": "Reading web page",
+    "fetch_webpage": "Reading web page",
     "get_file_preview": "Previewing file",
     "transcribe_media": "Transcribing recording",
     "refine_transcript": "Preparing transcript",
@@ -197,6 +199,7 @@ _NARRATION_OVERRIDES = {
     "browser_click": "Clicking in the browser",
     "browser_find": "Finding on the page",
     "browser_login": "Signing in on a website",
+    "app_help": "Checking the app guide",
     "browser_open": "Opening a page in the browser",
     "browser_sessions": "Checking browser sign-ins",
     "browser_snapshot": "Reading the page in the browser",
@@ -334,6 +337,14 @@ def _clip(text: str, limit: int) -> str:
     return text[: max(1, limit - 1)].rstrip() + "…"
 
 
+def _clip_arg(text: str, limit: int) -> str:
+    """Clip a long argument; a file path keeps its tail, where the file name is."""
+    if len(text) > limit and "://" not in text and re.search(r"[\\/]", text):
+        if not any(ch.isspace() for ch in text):
+            return "…" + text[-(limit - 1) :]
+    return _clip(text, limit)
+
+
 def _is_scalar(value: Any) -> bool:
     # bool is an int subclass; a ``recursive=True`` flag is never the point of a
     # call, so it must not win the salient-argument race against a real value.
@@ -351,10 +362,10 @@ def _salient_arg(args: Mapping[str, Any]) -> Optional[str]:
     for key in _SALIENT_ARG_KEYS:
         value = args.get(key)
         if _is_scalar(value) and _collapse(value):
-            return _clip(_collapse(value), _ARG_MAX_CHARS)
+            return _clip_arg(_collapse(value), _ARG_MAX_CHARS)
     scalars = [v for v in args.values() if _is_scalar(v) and _collapse(v)]
     if len(scalars) == 1:
-        return _clip(_collapse(scalars[0]), _ARG_MAX_CHARS)
+        return _clip_arg(_collapse(scalars[0]), _ARG_MAX_CHARS)
     return None
 
 

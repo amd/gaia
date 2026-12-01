@@ -14,6 +14,13 @@
 #include <memory>
 #include <random>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using namespace gaia;
 namespace fs = std::filesystem;
 
@@ -117,6 +124,10 @@ TEST(WorkspaceTest, CommandChecks) {
         << "division in inline code is not the root folder";
     EXPECT_NE(ws.checkCommand("sudo find / -name x"), "");
     EXPECT_NE(ws.checkCommand("cd /tmp && rm -rf / "), "");
+    // "Always allow rm" covers `cd folder && rm x`; the folder must still be one this chat may use.
+    EXPECT_NE(ws.checkCommand("cd " + d.other.string() + " && rm notes.txt"), "");
+    EXPECT_NE(ws.checkCommand("cd " + d.other.string() + " && gcc -c a.c 2>&1"), "");
+    EXPECT_EQ(ws.checkCommand("cd " + d.work.string() + " && gcc -c a.c 2>&1"), "");
     // The shell expands an unquoted wildcard in the top folder into real folders.
     for (const char* globbed : {"rm -rf /*", "cat /h*/me/.ssh/id_rsa", "rm -rf /{home,x}/me", "ls /[a-z]*"}) {
         EXPECT_NE(ws.checkCommand(globbed), "") << globbed;
@@ -128,6 +139,35 @@ TEST(WorkspaceTest, CommandChecks) {
 #ifndef _WIN32
     EXPECT_EQ(ws.checkCommand("cat /etc/hosts 2>/dev/null; ls /tmp"), "") << "system dirs pass";
 #endif
+}
+
+TEST(WorkspaceTest, DoubleSlashInCodeIsNotAPlace) {
+    Dirs d;
+    Workspace ws({d.work.string()});
+    for (const char* fine : {
+             "cat > ipmask.go << 'EOF'\npackage pflag\n\n// -- net.IPMask value\nfunc f() {} // trailing\nEOF",
+             "sed -i '' '3s/$/ \\/\\/ x/; 4a\\\n// Reject pure IPv6 masks' ipmask.go",
+             "python3 -c \"print(7 // 2)  # floor\"",
+             "grep -rn \"// TODO\" src",
+             "grep -c '//' ipmask.go",
+             "grep -rn // src",
+             "echo \"// generated\" > gen.js",
+             "node -e \"fetch('https://example.com//x')\"",
+         }) {
+        EXPECT_EQ(ws.checkCommand(fine), "") << fine;
+    }
+#ifndef _WIN32
+    for (const char* fine : {"cat > a.go <<'EOF'\n//go:build linux\n//TODO later\nEOF", "sed -e '//d' a.txt",
+                             "curl -s \"https://example.com/a?next=//c\""}) {
+        EXPECT_EQ(ws.checkCommand(fine), "") << fine;
+    }
+    EXPECT_NE(ws.checkCommand("cat //Users/Shared/x"), "") << "//Users is /Users";
+#endif
+    // The root, however many slashes spell it.
+    for (const char* root : {"ls //", "find // -name x", "ls \"//\"", "rm -rf ///", "grep -r secret //",
+                             "grep -re secret //", "grep -r -f pats //", "cd /tmp && ls // ; echo done"}) {
+        EXPECT_NE(ws.checkCommand(root), "") << root;
+    }
 }
 
 TEST(WorkspaceTest, NetworkSharesAreOutside) {
@@ -175,6 +215,118 @@ TEST(WorkspaceTest, ReadsStayInside) {
     EXPECT_TRUE(staysInside(ws, "cat /etc/hosts", cwd)) << "system folders are readable";
     EXPECT_FALSE(staysInside(ws, "cat /proc/1/environ", cwd));
 #endif
+}
+
+// An attached file is granted alone: reading it from its folder is fine, its neighbours are not.
+TEST(WorkspaceTest, ReadsOfAGrantedFileStayInsideFromItsFolder) {
+    Dirs d;
+    const fs::path uploads = d.other / "uploads";
+    fs::create_directories(uploads / "nested");
+    std::ofstream(uploads / "report.txt") << "revenue";
+    std::ofstream(uploads / "theirs.txt") << "another chat's upload";
+    const std::string report = fs::canonical(uploads / "report.txt").generic_string();
+    const std::string theirs = fs::canonical(uploads / "theirs.txt").generic_string();
+    Workspace ws({d.work.string(), report});
+    const std::string up = uploads.string(), work = d.work.string();
+    for (const std::string& ok : std::vector<std::string>{
+             "grep -n revenue report.txt", "wc -l report.txt", "head -5 " + report,
+          "cat report.txt | grep -n revenue | head -3", "grep -c 'net income' report.txt", "pwd"}) {
+        EXPECT_TRUE(staysInside(ws, ok, up)) << ok;
+    }
+    EXPECT_TRUE(staysInside(ws, "grep -n revenue " + report, work));
+    // A POSIX shell reads a backslash as an escape, so the cd names the folder with forward slashes.
+    const std::string upSlash = uploads.generic_string();
+    EXPECT_TRUE(staysInside(ws, "cd " + upSlash + " && grep -n revenue report.txt && wc -l report.txt", work));
+    for (const std::string& no : std::vector<std::string>{
+             "grep -n revenue theirs.txt", "wc -l theirs.txt", "cat " + theirs, "ls", "ls .", "find . -name x",
+          "find -name x", "grep -rn revenue", "grep -rn revenue nested", "cat *.txt", "cat report.txt theirs.txt",
+          "du -sh", "cd nested && cat x", "ls --ignore=report.txt", "du -a --exclude=report.txt",
+          "grep -r -f report.txt", "grep -rn revenue " + report}) {
+        EXPECT_FALSE(staysInside(ws, no, up)) << no;
+    }
+    for (const std::string& no : std::vector<std::string>{
+             "cd " + up + " && cat theirs.txt", "cd " + up + " && ls", "cd " + up + " && grep -rn revenue",
+          "cd " + up + " && cat *"}) {
+        EXPECT_FALSE(staysInside(ws, no, work)) << no;
+    }
+    EXPECT_FALSE(staysInside(ws, "ls", d.other.string())) << "an outside folder is not listed";
+}
+
+TEST(WorkspaceTest, TerminalRefusalNamesAllowDir) {
+    Dirs d;
+    Workspace ws({d.work.string()});
+    const std::string why = ws.checkPath((d.other / "x").string());
+    const std::string tail = "). Work inside them. If the user needs another folder, say so: they can start "
+                             "the agent with --allow-dir <folder>.";
+    ASSERT_GE(why.size(), tail.size()) << why;
+    EXPECT_EQ(why.substr(why.size() - tail.size()), tail) << why;
+}
+
+TEST(WorkspaceTest, JudgeNamesThePlaceToAskAboutAndAddRootOpensIt) {
+    Dirs d;
+    Workspace ws({d.work.string()});
+    const std::string outside = (d.other / "x").string();
+    EXPECT_TRUE(ws.judgePath((d.work / "inside.txt").string()).refusal.empty());
+    EXPECT_TRUE(ws.judgePath((d.work / "inside.txt").string()).askPath.empty());
+
+    const Workspace::Outside file = ws.judgePath(outside);
+    EXPECT_FALSE(file.refusal.empty());
+    EXPECT_EQ(file.askPath, fs::weakly_canonical(d.other / "x").u8string());
+    const Workspace::Outside command = ws.judgeCommand("ls " + d.other.string());
+    EXPECT_FALSE(command.refusal.empty());
+    EXPECT_EQ(command.askPath, fs::canonical(d.other).u8string());
+    EXPECT_TRUE(ws.judgeCommand("ls //server/share").askPath.empty()) << "a network share is not asked about";
+    // A wildcard is read from one folder: that folder is asked about, as without the wildcard.
+    const Workspace::Outside listing = ws.judgeCommand("ls " + (d.other / "*.h").string());
+    EXPECT_FALSE(listing.refusal.empty());
+    EXPECT_EQ(listing.askPath, fs::canonical(d.other).u8string());
+    EXPECT_TRUE(ws.judgeCommand("ls /*").askPath.empty()) << "a wildcard in the root asks about no whole disk";
+#ifndef _WIN32
+    // A virtual environment's python is asked about as its environment, not the interpreter it links to.
+    fs::create_directories(d.other / "venv" / "bin");
+    std::ofstream(d.other / "venv" / "pyvenv.cfg") << "home = /usr/bin\n";
+    // As uv does: the interpreter lives elsewhere, outside the system folders.
+    fs::create_directories(d.base / "store");
+    std::ofstream(d.base / "store" / "python3.12") << "#!/bin/sh\n";
+    fs::permissions(d.base / "store" / "python3.12", fs::perms::owner_all);
+    fs::create_symlink(d.base / "store" / "python3.12", d.other / "venv" / "bin" / "python");
+    const std::string venvPy = (d.other / "venv" / "bin" / "python").string();
+    const Workspace::Outside venvRun = ws.judgeCommand(venvPy + " -m pytest -q");
+    EXPECT_EQ(venvRun.askPath, fs::canonical(d.other / "venv").u8string());
+    Workspace afterVenv({d.work.string()});
+    afterVenv.addRoot(venvRun.askPath);
+    EXPECT_TRUE(afterVenv.checkCommand(venvPy + " -m pytest -q").empty()) << "the environment it was asked about is open";
+#endif
+#ifdef _WIN32
+    for (const char* root : {"ls C:/*", "ls C:\\*", "ls /c/*"}) {
+        EXPECT_TRUE(ws.judgeCommand(root).askPath.empty()) << root;
+    }
+    // A Windows virtual environment keeps its python in Scripts, not bin.
+    fs::create_directories(d.other / "winvenv" / "Scripts");
+    std::ofstream(d.other / "winvenv" / "pyvenv.cfg") << "home = C:\\Python312\n";
+    std::ofstream(d.other / "winvenv" / "Scripts" / "python.exe") << "MZ";
+    for (const std::string venvPy : {(d.other / "winvenv" / "Scripts" / "python").string(),
+                                     (d.other / "winvenv" / "Scripts" / "python.exe").string()}) {
+        const Workspace::Outside winRun = ws.judgeCommand(venvPy + " -m pytest -q");
+        EXPECT_EQ(winRun.askPath, fs::canonical(d.other / "winvenv").u8string()) << venvPy;
+    }
+#endif
+
+    ws.addRoot(file.askPath);
+    EXPECT_TRUE(ws.checkPath(outside).empty());
+    EXPECT_FALSE(ws.checkPath((d.other / "y").string()).empty()) << "only the path that was added opens";
+    ws.addRoot(command.askPath);
+    EXPECT_TRUE(ws.checkCommand("ls " + d.other.string()).empty());
+    EXPECT_TRUE(ws.checkCommand("ls " + (d.other / "*.h").string()).empty()) << "the folder it was asked about is open";
+}
+
+TEST(WorkspaceTest, RemedyReplacesTheAllowDirAdvice) {
+    Dirs d;
+    Workspace ws({d.work.string()});
+    ws.setRemedy("Tell the user.");
+    const std::string why = ws.checkPath((d.other / "x").string());
+    EXPECT_EQ(why.find("--allow-dir"), std::string::npos) << why;
+    EXPECT_NE(why.find("Work inside them. Tell the user."), std::string::npos) << why;
 }
 
 TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
@@ -271,6 +423,77 @@ TEST(WorkspaceTest, NetworkAndDevicePathsAreRefusedByTheirSpelling) {
     }
 }
 #endif
+
+#ifdef _WIN32
+// An 8.3 alias names the same folder as its long name, so it is refused the same way.
+TEST(WorkspaceTest, AShortNameForAnOutsideFolderIsRefused) {
+    Dirs d;
+    Workspace ws({d.work.string()});
+    const fs::path outside = d.base / "outside-folder-with-a-long-name";
+    fs::create_directories(outside);
+    std::ofstream(outside / "secret.txt") << "CANARY";
+    wchar_t buf[MAX_PATH];
+    const DWORD n = GetShortPathNameW((outside / "secret.txt").wstring().c_str(), buf, MAX_PATH);
+    ASSERT_GT(n, 0u);
+    ASSERT_LT(n, static_cast<DWORD>(MAX_PATH));
+    const std::string shortPath = fs::path(buf).u8string();
+    EXPECT_FALSE(ws.contains(shortPath)) << shortPath;
+    EXPECT_NE(ws.checkPath(shortPath), "") << shortPath;
+    EXPECT_NE(ws.checkCommand("type \"" + shortPath + "\""), "") << shortPath;
+    // checkCommand leaves `..` to the read check, which judges a relative short name like its long name.
+    const std::string up = (fs::path("..") / fs::path(buf).parent_path().filename() / "secret.txt").generic_u8string();
+    const std::string upLong = (fs::path("..") / outside.filename() / "secret.txt").generic_u8string();
+    EXPECT_FALSE(staysInside(ws, "cat " + up, d.work.string())) << up;
+    EXPECT_FALSE(staysInside(ws, "cat " + upLong, d.work.string())) << upLong;
+}
+#endif
+
+TEST(WorkspaceTest, ARelativeCdOutOfTheFolderIsRefused) {
+    Dirs d;
+    Workspace ws({d.work.string()});
+    fs::create_directories(d.work / "sub");
+    InFolder in(d.work);
+    for (const bool posix : {true, false}) {
+        EXPECT_NE(ws.checkCommand("cd .. && cat other/secret.txt", posix), "") << posix;
+        EXPECT_NE(ws.checkCommand("cd sub && cd ../..", posix), "") << posix;
+        EXPECT_EQ(ws.checkCommand("cd sub && cd ..", posix), "") << posix;
+        EXPECT_EQ(ws.checkCommand("cd sub", posix), "") << posix;
+    }
+    EXPECT_NE(ws.checkCommand("cd /d .. && type other\\secret.txt", false), "");
+    // From a subfolder the shell stands in, one step up is still inside.
+    EXPECT_EQ(ws.judgeCommand("cd ..", true, (d.work / "sub").string()).refusal, "");
+    EXPECT_NE(ws.judgeCommand("cd ../..", true, (d.work / "sub").string()).refusal, "");
+}
+
+// The wrapped shell tool judges a relative `cd` from where the shell stands, not the process's folder.
+TEST(WorkspaceTest, AConfinedShellJudgesCdFromTheShellsFolder) {
+    Dirs d;
+    std::ofstream(d.work / "in.txt") << "inside text";
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.string()});
+    InFolder in(d.work);
+    std::string shellAt = d.work.string();
+    ToolInfo sh;
+    sh.name = "sh";
+    sh.parameters = {{"command", ToolParamType::STRING, true, ""}};
+    sh.callback = [&shellAt, &d](const json& args) -> json {
+        const std::string command = args["command"].get<std::string>();
+        if (command == "cd sub") shellAt = (d.work / "sub").string();
+        if (command == "cd ..") shellAt = fs::path(shellAt).parent_path().string();
+        return json{{"status", "success"}};
+    };
+    ToolRegistry reg;
+    reg.registerTool(Workspace::confineShell(sh, ws, "command", true, nullptr, [&shellAt] { return shellAt; }));
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "cd sub"}})["status"], "success");
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "cat ../in.txt"}})["status"], "success");
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "cd .."}})["status"], "success");
+    EXPECT_EQ(shellAt, d.work.string());
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "cat in.txt"}})["status"], "success");
+    // From the root itself, one step up leaves the folder.
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "cd .."}})["status"], "error");
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "cd sub/../.."}})["status"], "error");
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "cd ../other"}})["status"], "error");
+    EXPECT_EQ(shellAt, d.work.string());
+}
 
 TEST(WorkspaceTest, ACommandNamingALinkOutOfTheFolderIsRefused) {
     Dirs d;

@@ -7,18 +7,52 @@ import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
-import type { BrowseResponse } from '../../types';
+import type { MessageKey } from '../../i18n/registry';
 import { useT } from '../../i18n/useT';
+import type { BrowseResponse, FolderRefusalCode } from '../../types';
+import { MarkedText, markLtr } from '../MarkedText';
 import './SessionPanel.css';
 
 const isHiddenName = (name: string) => name.startsWith('.');
+
+const BROWSE_ERROR_KEY: Record<string, MessageKey> = {
+    directory_not_found: 'pick.err.notFound',
+    os_denied: 'pick.err.osDenied',
+    invalid_path: 'pick.err.invalidPath',
+    symlink_not_supported: 'pick.err.symlink',
+};
+
+const REFUSAL_KEY: Record<FolderRefusalCode, MessageKey> = {
+    filesystem_root: 'pick.refusal.filesystemRoot',
+    home_directory: 'pick.refusal.homeDirectory',
+    contains_protected: 'pick.refusal.containsProtected',
+    inside_protected: 'pick.refusal.insideProtected',
+};
+
+interface BrowseError {
+    reason: string | null;
+    text: string;
+}
+
+function toBrowseError(err: unknown): BrowseError {
+    if (err instanceof api.ApiError) {
+        return { reason: err.reason, text: err.detail || err.message };
+    }
+    const reason = typeof (err as { reason?: unknown })?.reason === 'string'
+        ? (err as { reason: string }).reason
+        : null;
+    return {
+        reason,
+        text: err instanceof Error ? err.message : String(err),
+    };
+}
 
 /** Pick a folder on this PC to give the chat, by browsing or by pasting its path. */
 export function FolderPicker({ onPick, onClose }: { onPick: (path: string) => void; onClose: () => void }) {
     const t = useT();
     const [listing, setListing] = useState<BrowseResponse | null>(null);
     const [typed, setTyped] = useState('');
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<BrowseError | null>(null);
     const [loading, setLoading] = useState(false);
     const [showHidden, setShowHidden] = useState(false);
     useEscapeToClose(true, onClose);
@@ -35,10 +69,19 @@ export function FolderPicker({ onPick, onClose }: { onPick: (path: string) => vo
                 setListing(listing);
                 setTyped(listing.current_path);
             })
-            .catch((err: unknown) => setError(err instanceof api.ApiError ? err.detail || err.message : String(err)))
+            .catch((err: unknown) => setError(toBrowseError(err)))
             .finally(() => setLoading(false));
     }, []);
     useEffect(() => open(), [open]);
+
+    const errorKey = error?.reason && error.reason in BROWSE_ERROR_KEY ? BROWSE_ERROR_KEY[error.reason] : null;
+    const refusalDetail = listing?.folder_refusal_detail ?? null;
+    const refusalText = refusalDetail
+        ? t(REFUSAL_KEY[refusalDetail.code], {
+            target: markLtr(refusalDetail.target),
+            ...(refusalDetail.protected_path ? { protected: markLtr(refusalDetail.protected_path) } : {}),
+        })
+        : null;
 
     const allFolders = listing?.entries.filter((e) => e.type === 'folder') ?? [];
     const folders = showHidden ? allFolders : allFolders.filter((f) => !isHiddenName(f.name));
@@ -106,15 +149,23 @@ export function FolderPicker({ onPick, onClose }: { onPick: (path: string) => vo
                         )}
                         {loading && <li className="sp-meta"><Loader2 size={12} className="spin" aria-hidden="true" /> {t('pick.loading')}</li>}
                     </ul>
-                    {error && <p className="sp-error" role="alert">{error}</p>}
-                    {listing?.folder_refusal && <p className="sp-meta" role="status">{listing.folder_refusal}</p>}
+                    {error && (
+                        errorKey
+                            ? <p className="sp-error" role="alert"><MarkedText text={t(errorKey)} /></p>
+                            : <p className="sp-error" role="alert" dir="auto">{error.text}</p>
+                    )}
+                    {(refusalText || listing?.folder_refusal) && (
+                        refusalText
+                            ? <p className="sp-meta" role="status"><MarkedText text={refusalText} /></p>
+                            : <p className="sp-meta" role="status" dir="auto">{listing?.folder_refusal}</p>
+                    )}
                 </div>
                 <div className="sp-picker-actions">
                     <button type="button" className="btn-secondary" onClick={onClose}>{t('sp.cancel')}</button>
                     <button
                         type="button"
                         className="btn-primary"
-                        disabled={!listing || !!listing.folder_refusal}
+                        disabled={!listing || !!(listing.folder_refusal || listing.folder_refusal_detail)}
                         onClick={() => listing && onPick(listing.current_path)}
                     >
                         {t('pick.use')}

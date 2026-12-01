@@ -11,10 +11,10 @@ Schema::
       }
     }
 
-Where ``namespaced_agent_id`` is ``builtin:<id>`` for built-in agents,
-``custom:<sha256-prefix>:<id>`` for custom agents under
-``~/.gaia/agents/`` (per plan amendment A9), ``installed:<id>`` for
-wheel-installed agents, and ``native:<id>`` for binary agents.
+Where ``namespaced_agent_id`` is ``installed:<id>`` for installed agents
+(including the flagship ``installed:gaia`` and hub sidecars),
+``native:<id>`` for binary agents, and ``custom:<sha256-prefix>:<id>`` for
+custom agents under ``~/.gaia/agents/`` (per plan amendment A9).
 
 Atomicity guarantees:
 
@@ -48,12 +48,6 @@ from gaia.connectors.errors import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-# Read at import time. Tests monkeypatch ``Path.home`` BEFORE this module is
-# imported (or after — see test conftest); the runtime helper ``_grants_path``
-# evaluates ``Path.home()`` on every call so it sees the latest patched value.
-GRANTS_FILE = Path.home() / ".gaia" / "connectors" / "grants.json"
 
 
 # Per-process write lock. Both an asyncio.Lock and a threading.Lock are

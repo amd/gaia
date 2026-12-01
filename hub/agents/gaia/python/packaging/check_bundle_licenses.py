@@ -54,6 +54,11 @@ FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
+    (
+        "libkeyutils (LGPL-2.1-or-later), reached through the stdlib nis module's "
+        "libtirpc/Kerberos chain",
+        re.compile(r"(?:^|[/\\])libkeyutils[^/\\]*$"),
+    ),
 )
 
 
@@ -69,11 +74,6 @@ REVIEWED_LGPL: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "libasound / ALSA (LGPL-2.1-or-later): vendored by the sherpa-onnx Linux wheel",
         re.compile(r"(?:^|[/\\])libasound[^/\\]*$"),
-    ),
-    (
-        "libkeyutils (LGPL-2.1-or-later): pulled in by the build container's system "
-        "OpenSSL/Kerberos",
-        re.compile(r"(?:^|[/\\])libkeyutils[^/\\]*$"),
     ),
 )
 
