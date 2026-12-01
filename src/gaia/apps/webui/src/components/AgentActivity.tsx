@@ -249,6 +249,18 @@ function nameOnlyNarration(step: AgentStep): { detail?: string } | null {
     return step.narration.startsWith(`${guess}: `) ? { detail: step.narration.slice(guess.length + 2) } : null;
 }
 
+const MEMORY_WRITE_ROWS = new Set(['remember', 'update_memory', 'forget']);
+
+/** "Saving to memory: <fact>" once the save succeeded: "Saved to memory: <fact>". Null for any other row. */
+function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Translate): string | null {
+    if (step.active || step.success !== true || !step.narration || !bare || !MEMORY_WRITE_ROWS.has(bare)) return null;
+    const activeKey = `tool.${bare}.active` as MessageKey;
+    const doneKey = `tool.${bare}.done` as MessageKey;
+    const prefix = `${tEn(activeKey)}: `;
+    if (!step.narration.startsWith(prefix)) return null;
+    return t.bare('live.toolAction', { action: t(doneKey), detail: step.narration.slice(prefix.length) });
+}
+
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     // The server only knew the tool's id; GAIA's own label says it in the chosen language.
@@ -270,6 +282,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         && step.narration === tEn(`tool.${bare}.active` as MessageKey)) {
         return toolFallbackLabel(step, t);
     }
+    const saved = finishedMemoryRow(step, bare, t);
+    if (saved) return saved;
     return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
 }
 
