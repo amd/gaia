@@ -554,13 +554,27 @@ def test_help_flags_are_read_from_the_binary_once(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- the one-time notice
 
 
-def test_a_pc_gaia_put_below_full_is_told_once(client, monkeypatch):
+def test_a_first_launch_is_not_told_and_counts_as_seen(client, monkeypatch):
+    # Nothing records a mode an earlier install ran, so there is no drop to
+    # tell about: a new 16 GB PC starts on Light with the welcome screen.
     monkeypatch.setenv(hm.RAM_ENV, "16")
+    body = client.get("/api/harness").json()
+    assert body["notice"] is False and body["mode"] == "light" and body["auto"]
+    assert GaiaConfig.load().features_notice_seen is True
+    assert GaiaConfig.load().harness_last_mode == "light"
+
+
+def test_a_pc_that_ran_full_is_told_once_when_gaia_drops_below_it(client, monkeypatch):
+    monkeypatch.setenv(hm.RAM_ENV, "64")
+    assert client.get("/api/harness").json()["mode"] == "full"  # the earlier run
+    assert GaiaConfig.load().harness_last_mode == "full"
+    monkeypatch.setenv(hm.RAM_ENV, "16")  # now GAIA picks less for this PC
     assert client.get("/api/harness").json()["notice"] is True
     body = client.post("/api/harness/notice").json()
     assert body["notice"] is False and body["mode"] == "light" and body["auto"]
     assert client.get("/api/harness").json()["notice"] is False
     assert GaiaConfig.load().harness_mode is None
+    assert GaiaConfig.load().harness_last_mode == "light"
 
 
 def test_no_notice_when_everything_runs_or_the_user_chose(client, monkeypatch):
