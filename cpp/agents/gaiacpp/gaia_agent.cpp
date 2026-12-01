@@ -27,6 +27,7 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "delegation.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 
@@ -551,8 +552,33 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
     }
 }
 
+std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl) {
+    if (!isHostedModel(modelId, baseUrl)) {
+        // GAIA's own routing only: Lemonade could still send a plainly named model upstream.
+        return "Chat inference runs through Lemonade on this machine, model `" + modelId +
+               "`. GAIA is not sending this conversation to any cloud provider.";
+    }
+    std::string provider = "Fireworks AI";
+    if (modelId.rfind("amd.", 0) == 0) provider = "the AMD LLM Gateway";
+    const bool viaLemonade = modelId.rfind("fireworks.", 0) == 0 || modelId.rfind("amd.", 0) == 0;
+    return "Chat inference runs on " + provider + (viaLemonade ? " via Lemonade" : "") +
+           " — a cloud provider — using model `" + modelId +
+           "`. Everything in this conversation is sent there to be answered, including whatever you read out "
+           "of files, documents or memory. Those are stored and searched on this machine.";
+}
+
 std::string GaiaAgent::getSystemPrompt() const {
-    return R"(You are GAIA, an AI agent running locally on the user's PC. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
+    const AgentConfig cfg = config();
+    const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl);
+    return std::string("You are GAIA, an AI agent ") +
+           (hosted ? "on the user's PC, thinking on a cloud model this session"
+                   : "running locally on the user's PC") +
+           R"(. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
+
+## Where this session is processed
+)" + inferenceLocation(cfg.modelId, cfg.baseUrl) +
+           R"( Your tools (files, shell, documents) run on this machine either way.
+Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 
 ## How to work
 1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.
