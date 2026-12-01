@@ -256,18 +256,28 @@ starts a real command through it.
 
 **Linux**, in a Debian container: the whole Electron suite (2,202 tests pass; the one
 failure, a dev-server log test, fails the same way on `main`) and the agent-side terminal
-tests (69 pass, with and without `git` installed). It found one more bug, fixed: the
+tests (69 pass, with and without `git` installed), plus the terminal service on a real
+node-pty built from source, under bash and zsh. It found one more bug, fixed: the
 Windows shell lookup used the host's path rules, so it failed on the Linux CI runner.
+
+**The `gaia_shell` agent eval**, on a Windows dev PC with Gemma-4-E4B, on this branch and
+on `main`, one after the other. With no window the terminal tools stay out of the schema,
+so this checks that the changes to the hidden path broke nothing: 12 of 17 passed here
+against 8 of 17 on `main`. The one scenario that passed on `main` and failed here
+(`shell_long_and_noisy_scripts`) passed both re-runs here and failed a re-run on `main`,
+so it was noise. The five failures here are the model's own choices, such as estimating
+a line count instead of counting it.
 
 What this does not show:
 
 - Each command in the terminal takes about 1.5 seconds longer than hidden: node-pty
   waits a second for the last output after a process exits on Windows.
-- One model. The local models GAIA ships with and the agent evals are untested.
-- A real terminal on Linux or macOS. The Linux run covers the code with node-pty
-  scripted; macOS is untested. So is an installer built by the release workflow, which
-  recompiles node-pty (this PC has no compiler, so the build above used node-pty's own
-  prebuilt module).
+- The terminal path under a local model: the evals run with no window, so they cover
+  only the hidden path. The other eval categories wait for the Strix Halo pool.
+- macOS is untested, and so is the Linux desktop app as a whole: the Linux run drove the
+  terminal service, not a window. So is an installer built by the release workflow,
+  which recompiles node-pty (the build above used node-pty's own prebuilt module, as the
+  PC had no compiler).
 
 ### Proving it
 
