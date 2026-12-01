@@ -392,6 +392,15 @@ class AgentSidecarManager:
         # (locked), gaiacpp reads the env var directly so it keeps precedence.
         if tier and not locked:
             argv.extend(["--feature-tier", tier])
+        from gaia import harness_modes
+        from gaia.config import GaiaConfigError
+
+        try:
+            argv.extend(harness_modes.gaiacpp_flags(harness_modes.current()))
+        except (GaiaConfigError, ValueError) as e:
+            raise SidecarSpawnError(
+                f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
+            ) from e
         return argv, {}
 
     def build_spawn_command(self, *, port: int):

@@ -517,6 +517,40 @@ TEST(ApiServerTest, ImagePartBecomesImageContent) {
     EXPECT_NE(h.mock.receivedBodies().front().find("data:image/png;base64,"), std::string::npos);
 }
 
+TEST(ApiServerTest, AnImageIsRefusedWithTheNoticeWhenImagesAreOff) {
+    ServerOptions o;
+    o.imagesOffNotice = "Image reading is turned off. Turn it on under Features.";
+    Harness h(o);
+    const std::string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAAA=";
+    json messages = json::array({{{"role", "user"},
+                                  {"content", json::array({
+                                      {{"type", "text"}, {"text", "describe"}},
+                                      {{"type", "image_url"},
+                                       {"image_url", {{"url", "data:image/png;base64," + png}}}},
+                                  })}}});
+    auto res = h.client().Post("/v1/chat/completions", chatBody(messages), "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 400) << res->body;
+    EXPECT_EQ(json::parse(res->body)["error"]["message"], "Image reading is turned off. Turn it on under Features.");
+    EXPECT_EQ(h.mock.requestCount(), 0) << "the image never reaches the model";
+
+    // Text alone still runs.
+    auto text = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi")), "application/json");
+    ASSERT_TRUE(text);
+    EXPECT_EQ(text->status, 200) << text->body;
+}
+
+TEST(ApiServerTest, ToolRouteAnswersASwitchedOffToolWithItsNotice) {
+    ServerOptions o;
+    o.exposeToolRoutes = true;
+    Harness h(o);
+    h.agent->toolRegistry().setOffNotice("look", "Looking is turned off. Turn it on under Features.");
+    auto res = h.client().Post("/v1/tools/look", "{}", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 403) << res->body;
+    EXPECT_EQ(json::parse(res->body)["error"]["message"], "Looking is turned off. Turn it on under Features.");
+}
+
 TEST(ApiServerTest, BadRequestsFailLoudly) {
     Harness h;
     auto cli = h.client();

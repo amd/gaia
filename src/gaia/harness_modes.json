@@ -1,0 +1,37 @@
+{
+  "comment": "Which parts of the GAIA agent run. Read by src/gaia/harness_modes.py; tui/internal/catalog/harness_modes.json must match it (tests/unit/test_harness_modes.py). saves_mb is measured with Qwen3.5 2B on a Radeon 8060S; see docs/guides/features.mdx. gaiacpp_flags_when_off are the flags gaiacpp gets when the part is off.",
+  "embedder_mb": 780,
+  "auto": {
+    "comment": "The mode used when harness_mode is unset: by installed RAM (GiB, GPU carve-out included where the OS tells), or light when the chat model is one of light_models. unknown_ram_mode applies when the RAM can't be read.",
+    "light_max_ram_gb": 16,
+    "balanced_max_ram_gb": 32,
+    "light_models": ["Qwen3.5-2B-GGUF", "user.Qwen3.5-2B-Text-GGUF"],
+    "unknown_ram_mode": "full"
+  },
+  "text_twins": {
+    "comment": "Chat model -> the same weights registered without the vision projector, used while image_reading is off.",
+    "models": {
+      "Qwen3.5-2B-GGUF": "user.Qwen3.5-2B-Text-GGUF",
+      "Qwen3.5-4B-GGUF": "user.Qwen3.5-4B-Text-GGUF"
+    },
+    "registration": {
+      "user.Qwen3.5-2B-Text-GGUF": {"checkpoint": "unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-UD-Q4_K_XL.gguf", "recipe": "llamacpp", "display_name": "Qwen3.5 2B (text only)"},
+      "user.Qwen3.5-4B-Text-GGUF": {"checkpoint": "unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf", "recipe": "llamacpp", "display_name": "Qwen3.5 4B (text only)"}
+    }
+  },
+  "parts": [
+    {"id": "memory", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": ["gaiapy"], "gaiacpp_flags_when_off": ["--no-memory"]},
+    {"id": "document_search", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": ["gaiapy", "gaiacpp"], "gaiacpp_flags_when_off": ["--no-documents"]},
+    {"id": "image_reading", "saves_mb": 1060, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-vision"]},
+    {"id": "web", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-web"]},
+    {"id": "skills", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-skills"]},
+    {"id": "media", "saves_mb": 0, "applies_to": ["gaiapy"], "loads_embedder_on": [], "gaiacpp_flags_when_off": []},
+    {"id": "helpers", "saves_mb": 0, "applies_to": ["gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--max-helpers", "0"]},
+    {"id": "full_model_server", "saves_mb": 1090, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": []}
+  ],
+  "modes": {
+    "light": {"memory": false, "document_search": false, "image_reading": false, "web": true, "skills": false, "media": false, "helpers": false, "full_model_server": false},
+    "balanced": {"memory": true, "document_search": true, "image_reading": true, "web": true, "skills": true, "media": false, "helpers": false, "full_model_server": false},
+    "full": {"memory": true, "document_search": true, "image_reading": true, "web": true, "skills": true, "media": true, "helpers": true, "full_model_server": true}
+  }
+}

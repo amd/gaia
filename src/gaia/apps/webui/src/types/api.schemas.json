@@ -1928,6 +1928,27 @@
     "title": "EvalMailboxRequest",
     "type": "object"
   },
+  "FeaturesUpdate": {
+    "properties": {
+      "mode": {
+        "title": "Mode",
+        "type": "string"
+      },
+      "overrides": {
+        "additionalProperties": {
+          "type": "boolean"
+        },
+        "default": {},
+        "title": "Overrides",
+        "type": "object"
+      }
+    },
+    "required": [
+      "mode"
+    ],
+    "title": "FeaturesUpdate",
+    "type": "object"
+  },
   "FileEntry": {
     "description": "A single file or folder entry in a directory listing.",
     "properties": {

@@ -915,6 +915,13 @@ func (s *SubprocessClient) FullAccessAtLaunch() bool {
 	return false
 }
 
+// LaunchArgs is the command line the child is started with.
+func (s *SubprocessClient) LaunchArgs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.args...)
+}
+
 // ClaudeAtLaunch reports whether the child was spawned with --use-claude, so
 // the UI's "claude" chip is driven by what actually reached the child's argv
 // rather than by a second bool that could disagree with it.

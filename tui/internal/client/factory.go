@@ -3,6 +3,8 @@ package client
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
@@ -183,6 +185,12 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		}
 		// Before the session flags: gaiacpp doesn't take them and exits on an unknown argument.
 		if agent.Native {
+			// gaiacpp reads no GAIA config, so the parts /features switched off go on its command line.
+			setup, err := harnessSetup()
+			if err != nil {
+				return nil, fmt.Errorf("cannot start agent %q: the saved features cannot be read: %w", agent.ID, err)
+			}
+			args = append(append([]string{}, args...), catalog.GaiacppFlags(setup)...)
 			return NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil
 		}
 		if opts.HistoryFile != "" {
@@ -201,6 +209,25 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			"agent %q declares transport %d, which this build does not know how to reach — "+
 				"upgrade GAIA or fix the catalog entry", agent.ID, int(agent.Transport))
 	}
+}
+
+// harnessSetup is the features config.json asks for; with no saved mode,
+// the automatic one for this PC.
+func harnessSetup() (catalog.HarnessSetup, error) {
+	path := lemonade.ConfigPath()
+	if path == "" {
+		return catalog.HarnessSetupFromConfig(nil)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return catalog.HarnessSetup{}, err
+	}
+	setup, err := catalog.HarnessSetupFromConfig(raw)
+	if err != nil && !errors.Is(err, catalog.ErrHarnessRAMEnv) {
+		return setup, fmt.Errorf("%s: %w. Fix the value, or start over with `gaia config set %s full`",
+			path, err, catalog.HarnessModeKey)
+	}
+	return setup, err
 }
 
 // FullAccessSupported reports whether this agent's transport can carry full access.

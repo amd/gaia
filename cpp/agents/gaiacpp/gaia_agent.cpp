@@ -75,6 +75,28 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 
 GaiaAgent::~GaiaAgent() = default;
 
+const char* GaiaAgent::documentsOffNotice() {
+    return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
+           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+}
+
+const char* GaiaAgent::visionOffNotice() {
+    return "Image reading is turned off (--no-vision), so GAIA can't look at images. "
+           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+}
+
+std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& paths) {
+    static const std::set<std::string> kImage = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"};
+    std::vector<std::string> out;
+    for (const auto& p : paths) {
+        std::string ext = fs::u8path(p).extension().u8string();
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (kImage.count(ext)) out.push_back(p);
+    }
+    return out;
+}
+
 void GaiaAgent::registerTools() {
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
@@ -158,6 +180,13 @@ void GaiaAgent::registerTools() {
         skillToolsRegistered_ = true;
     }
     if (memory_) memory_->registerTools(toolRegistry());
+    if (options_.documentsOff) {
+        for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
+                                 "search_code"}) {
+            toolRegistry().setOffNotice(name, documentsOffNotice());
+        }
+    }
+    if (options_.visionOff) toolRegistry().setOffNotice("analyze_image", visionOffNotice());
     if (automations_) automations_->registerTools(toolRegistry());
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
@@ -420,13 +449,18 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
 }
 
 std::string GaiaAgent::getSystemPrompt() const {
+    // Step 3 names the document tools only while they exist.
+    const std::string documentStep = options_.documentsOff
+        ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+)"
+        : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+)";
     return R"(You are GAIA, an AI agent running locally on the user's PC. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
 
 ## How to work
 1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
-3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
-4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum the user states outright, with no file or data behind it (17 times 23), is not data work: answer it yourself, with no tool.
+)" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum the user states outright, with no file or data behind it (17 times 23), is not data work: answer it yourself, with no tool.
 5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
 6. Keep going until the task is finished or you are truly blocked, then answer.
 
@@ -951,6 +985,16 @@ std::string GaiaAgent::systemContext() const {
             }
             out << ".\n";
         }
+    }
+    if (options_.documentsOff) {
+        out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "
+               "their documents, tell them document search is turned off, and that Settings > Features in the "
+               "app or /features in the terminal UI turns it back on.\n";
+    }
+    if (options_.visionOff) {
+        out << "- Image reading is off for this run: you cannot look at images, photos, screenshots or scans. If "
+               "the user asks about one, do not guess at what it shows: tell them image reading is turned off, "
+               "and that Settings > Features in the app or /features in the terminal UI turns it back on.\n";
     }
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "

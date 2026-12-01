@@ -1,0 +1,509 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+/** Settings › Features: Automatic, pick a mode, switch parts, reset, and the refusals. */
+
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BUSY_POLL_MS, FeatureSettings, formatSavedGb } from '../FeatureSettings';
+import * as api from '../../../services/api';
+import { syncModelAfterSettingChange, useModelStore } from '../../../stores/modelStore';
+import type { ActiveModel, HarnessModeId, HarnessParts, HarnessView } from '../../../types';
+
+vi.mock('../../../services/api', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../../services/api')>();
+    return { ...actual, getHarness: vi.fn(), updateHarness: vi.fn() };
+});
+vi.mock('../../../stores/modelStore', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../stores/modelStore')>()),
+    syncModelAfterSettingChange: vi.fn(async () => {}),
+}));
+
+const mockedApi = vi.mocked(api);
+
+const MODES: Record<HarnessModeId, HarnessParts> = {
+    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
+    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: false, helpers: false, full_model_server: false },
+    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: true, helpers: true, full_model_server: true },
+};
+
+/** What the backend reports per mode: the image-reading saving counts only with a text-only build. */
+const modeSaved = (textBuild: boolean): Record<HarnessModeId, number> =>
+    ({ light: textBuild ? 2930 : 1870, balanced: 1090, full: 0 });
+
+/** A mode the user chose on a 64 GB PC, unless `over` says otherwise. */
+function harnessView(mode: HarnessModeId, overrides: Partial<HarnessParts> = {}, over: Partial<HarnessView> = {}): HarnessView {
+    const saved = modeSaved(over.image_reading_available ?? true);
+    return {
+        mode,
+        auto: false,
+        auto_reason: null,
+        recommended: 'full',
+        recommended_reason: 'ram',
+        ram_gb: 64,
+        chat_model: 'Qwen3.5 4B',
+        image_reading_available: true,
+        embedder_mb: 780,
+        overrides,
+        parts: { ...MODES[mode], ...overrides },
+        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
+        modes: MODES,
+        applies_to: {
+            memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
+            web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
+            media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
+        },
+        harness: 'gaiapy',
+        saved_mb: saved[mode],
+        mode_saved_mb: saved,
+        busy: false,
+        ...over,
+    };
+}
+
+/** GAIA picked `mode` itself. */
+const autoView = (mode: HarnessModeId, over: Partial<HarnessView> = {}, overrides: Partial<HarnessParts> = {}) =>
+    harnessView(mode, overrides, { auto: true, auto_reason: 'ram', recommended: mode, ...over });
+
+const toggle = (name: string | RegExp) => screen.getByRole('switch', { name });
+const radio = (name: RegExp) => screen.getByRole('radio', { name });
+const BUSY = 'A chat is answering. Change features once it finishes.';
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    mockedApi.getHarness.mockResolvedValue(harnessView('full'));
+    useModelStore.setState({ active: { model: 'Qwen3.5-4B-GGUF' } as ActiveModel });
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+describe('FeatureSettings', () => {
+    it('shows the mode in use, what each saves and every part', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('light'));
+        render(<FeatureSettings />);
+        const light = await screen.findByRole('radio', { name: /^Light/ });
+        expect(light).toHaveAttribute('aria-checked', 'true');
+        expect(radio(/^Full/)).toHaveAttribute('aria-checked', 'false');
+        expect(radio(/^Automatic/)).toHaveAttribute('aria-checked', 'false');
+        expect(light).toHaveTextContent('Saves about 2.9 GB');
+        expect(radio(/^Balanced/)).toHaveTextContent('Saves about 1.1 GB');
+        expect(radio(/^Full/)).toHaveTextContent('Uses the most memory');
+        expect(toggle('Memory')).not.toBeChecked();
+        expect(toggle('Web')).toBeChecked();
+        expect(screen.getAllByRole('switch')).toHaveLength(8);
+        expect(screen.getByText(/Compared with Full, this saves about/)).toHaveTextContent('2.9 GB');
+        expect(screen.getByText('Changes apply from the next message, in any chat. The agent restarts in the background.')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Reset to/ })).toBeNull();
+    });
+
+    it('choosing a mode sends it with no overrides', async () => {
+        mockedApi.updateHarness.mockResolvedValue(harnessView('balanced'));
+        render(<FeatureSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /^Balanced/ }));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'balanced', overrides: {} }));
+        await waitFor(() => expect(radio(/^Balanced/)).toHaveAttribute('aria-checked', 'true'));
+    });
+
+    it('switching a part sends the mode in use with that part overridden', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('light'));
+        mockedApi.updateHarness.mockResolvedValue(harnessView('light', { memory: true }));
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Light/ });
+        fireEvent.click(toggle('Memory'));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'light', overrides: { memory: true } }));
+        await waitFor(() => expect(toggle('Memory')).toBeChecked());
+    });
+
+    it('switching a part back to the mode drops its override', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('light', { memory: true, web: false }));
+        mockedApi.updateHarness.mockResolvedValue(harnessView('light', { web: false }));
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Light/ });
+        fireEvent.click(toggle('Memory'));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'light', overrides: { web: false } }));
+    });
+
+    it('arrow keys, Home and End only move focus between modes: nothing is saved until one is pressed', async () => {
+        mockedApi.updateHarness.mockResolvedValue(harnessView('balanced'));
+        render(<FeatureSettings />);
+        const full = await screen.findByRole('radio', { name: /^Full/ });
+        full.focus();
+        for (const key of ['ArrowUp', 'ArrowUp', 'Home', 'End', 'ArrowDown', 'ArrowDown', 'ArrowDown']) {
+            fireEvent.keyDown(document.activeElement!, { key });
+        }
+        const balanced = radio(/^Balanced/);
+        expect(balanced).toHaveFocus();
+        expect(mockedApi.updateHarness).not.toHaveBeenCalled();
+        expect(full).toHaveAttribute('aria-checked', 'true');
+        // The one Tab stop stays on the chosen mode.
+        expect(full.tabIndex).toBe(0);
+        // Space or Enter presses the focused card.
+        fireEvent.click(balanced);
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'balanced', overrides: {} }));
+        await waitFor(() => expect(balanced).toHaveAttribute('aria-checked', 'true'));
+    });
+
+    it('keeps the card enabled and focused while its change saves', async () => {
+        let answer: (v: HarnessView) => void = () => {};
+        mockedApi.updateHarness.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+        render(<FeatureSettings />);
+        const light = await screen.findByRole('radio', { name: /^Light/ });
+        light.focus();
+        fireEvent.click(light);
+        expect(light).toBeEnabled();
+        expect(light).toHaveFocus();
+        await waitFor(() => expect(light).toHaveAttribute('aria-busy', 'true'));
+        answer(harnessView('light'));
+        await waitFor(() => expect(light).toHaveAttribute('aria-checked', 'true'));
+        expect(light).toHaveFocus();
+    });
+
+    it('a customized mode says so and resets to the mode', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('balanced', { media: true }));
+        mockedApi.updateHarness.mockResolvedValue(harnessView('balanced'));
+        render(<FeatureSettings />);
+        expect(await screen.findByText('Customized from Balanced')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Reset to Balanced' }));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'balanced', overrides: {} }));
+        await waitFor(() => expect(screen.queryByText('Customized from Balanced')).toBeNull());
+    });
+
+    it('a refusal while a chat answers is shown in the UI words, not the server sentence', async () => {
+        mockedApi.updateHarness.mockRejectedValue(new api.ApiError(
+            'server sentence', 409, 'server sentence', 'features_chat_busy', [],
+            { status: 'features_chat_busy', message: 'server sentence' },
+        ));
+        render(<FeatureSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /^Light/ }));
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('A chat is answering, so nothing changed.');
+        expect(alert).not.toHaveTextContent('server sentence');
+    });
+
+    it('a change saved but not applied says to restart GAIA, and shows what the server now has', async () => {
+        mockedApi.getHarness.mockResolvedValueOnce(harnessView('full')).mockResolvedValueOnce(harnessView('light'));
+        mockedApi.updateHarness.mockRejectedValue(new api.ApiError(
+            'server sentence', 500, 'server sentence', 'features_restart_failed', [],
+            { status: 'features_restart_failed', message: 'server sentence' },
+        ));
+        render(<FeatureSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /^Light/ }));
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent("Your change was saved, but the agent couldn't be restarted. Restart GAIA for it to take effect.");
+        expect(alert).not.toHaveTextContent('server sentence');
+        await waitFor(() => expect(radio(/^Light/)).toHaveAttribute('aria-checked', 'true'));
+        expect(mockedApi.getHarness).toHaveBeenCalledTimes(2);
+        // The change was saved, so the chat model may have moved with it.
+        await waitFor(() => expect(syncModelAfterSettingChange).toHaveBeenCalledExactlyOnceWith('Qwen3.5-4B-GGUF'));
+    });
+
+    it('a change that never reached GAIA says so, and reads the features again', async () => {
+        mockedApi.updateHarness.mockRejectedValue(new TypeError('Failed to fetch'));
+        render(<FeatureSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /^Light/ }));
+        expect(await screen.findByRole('alert')).toHaveTextContent("GAIA can't be reached right now.");
+        await waitFor(() => expect(mockedApi.getHarness).toHaveBeenCalledTimes(2));
+        expect(radio(/^Full/)).toHaveAttribute('aria-checked', 'true');
+    });
+
+    it('a refusal during setup, and any other refusal, are translated too', async () => {
+        mockedApi.updateHarness.mockRejectedValueOnce(new api.ApiError('x', 409, 'x', 'features_setup_busy'));
+        mockedApi.updateHarness.mockRejectedValueOnce(new api.ApiError('bad mode', 422, 'bad mode', 'features_invalid'));
+        render(<FeatureSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /^Light/ }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('GAIA is still setting up');
+        await waitFor(() => expect(mockedApi.getHarness).toHaveBeenCalledTimes(2));
+        fireEvent.click(radio(/^Balanced/));
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent("Couldn't change features. Try again."));
+        expect(screen.getByRole('alert')).not.toHaveTextContent('bad mode');
+        // Each failure reads the features again.
+        await waitFor(() => expect(mockedApi.getHarness).toHaveBeenCalledTimes(3));
+    });
+
+    it('while a chat answers, every control waits and says why', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, { busy: true }));
+        render(<FeatureSettings />);
+        expect(await screen.findByText(BUSY)).toBeInTheDocument();
+        for (const r of screen.getAllByRole('radio')) expect(r).toBeDisabled();
+        for (const s of screen.getAllByRole('switch')) expect(s).toBeDisabled();
+    });
+
+    it('unlocks once the chat finishes, by asking again while it answers', async () => {
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        mockedApi.getHarness
+            .mockResolvedValueOnce(harnessView('full', {}, { busy: true }))
+            .mockResolvedValueOnce(harnessView('full', {}, { busy: true }))
+            .mockResolvedValue(harnessView('full'));
+        render(<FeatureSettings />);
+        expect(await screen.findByText(BUSY)).toBeInTheDocument();
+        await act(async () => { await vi.advanceTimersByTimeAsync(BUSY_POLL_MS - 1); });
+        expect(mockedApi.getHarness).toHaveBeenCalledTimes(1);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        expect(mockedApi.getHarness).toHaveBeenCalledTimes(2);
+        expect(radio(/^Light/)).toBeDisabled();
+        await act(async () => { await vi.advanceTimersByTimeAsync(BUSY_POLL_MS); });
+        expect(screen.queryByText(BUSY)).toBeNull();
+        expect(radio(/^Light/)).toBeEnabled();
+        expect(toggle('Memory')).toBeEnabled();
+        // Not busy: no more asking.
+        await act(async () => { await vi.advanceTimersByTimeAsync(10 * BUSY_POLL_MS); });
+        expect(mockedApi.getHarness).toHaveBeenCalledTimes(3);
+    });
+
+    it('stops asking when the pane closes', async () => {
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, { busy: true }));
+        const { unmount } = render(<FeatureSettings />);
+        await screen.findByText(BUSY);
+        unmount();
+        await act(async () => { await vi.advanceTimersByTimeAsync(10 * BUSY_POLL_MS); });
+        expect(mockedApi.getHarness).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks the parts that do nothing for the agent in use', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, { harness: 'gaiacpp' }));
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        const noted = [...container.querySelectorAll('[data-part]')]
+            .filter((row) => row.textContent?.includes('Does nothing for Fast and light, the agent in use.'))
+            .map((row) => row.getAttribute('data-part'));
+        // Document search works on both agents.
+        expect(noted).toEqual(['media']);
+        // Only Full-featured's memory shares the search model.
+        expect(container.querySelector('[data-part="memory"]')).not.toHaveTextContent('frees the search model');
+        // So here turning Document search off frees it, Memory or not.
+        expect(container.querySelector('[data-part="document_search"]')).toHaveTextContent('Turning it off frees the search model: 0.8 GB');
+    });
+
+    it('on Full-featured, Helper agents is the part that does nothing', async () => {
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        const noted = [...container.querySelectorAll('[data-part]')]
+            .filter((row) => row.textContent?.includes('Does nothing for Full-featured'))
+            .map((row) => row.getAttribute('data-part'));
+        expect(noted).toEqual(['helpers']);
+        expect(container.querySelector('[data-part="memory"]')).toHaveTextContent('With Document search off too, this frees the search model: 0.8 GB');
+    });
+
+    it('says when some memory waits for a restart, without the server sentences', async () => {
+        mockedApi.updateHarness.mockResolvedValue({ ...harnessView('light'), not_freed: ['Gemma-4 could not be unloaded'] });
+        render(<FeatureSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /^Light/ }));
+        expect(await screen.findByText('Some memory will be freed after GAIA restarts.')).toBeInTheDocument();
+        expect(screen.queryByText(/could not be unloaded/)).toBeNull();
+    });
+
+    it('says which pane is loading before the features arrive', async () => {
+        mockedApi.getHarness.mockImplementation(() => new Promise(() => {}));
+        render(<FeatureSettings />);
+        expect(screen.getByRole('heading', { name: 'Features' })).toBeInTheDocument();
+        expect(screen.getByText(/Loading/)).toBeInTheDocument();
+    });
+
+    it('a failed load offers to try again', async () => {
+        mockedApi.getHarness.mockRejectedValueOnce(new api.ApiError('down', 500, 'down', null));
+        render(<FeatureSettings />);
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load features");
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(await screen.findByRole('radio', { name: /^Full/ })).toBeInTheDocument();
+    });
+});
+
+describe('FeatureSettings: Automatic', () => {
+    it('picked by GAIA on a 16 GB PC: Automatic is chosen, says Light and why, and Light is marked in use', async () => {
+        mockedApi.getHarness.mockResolvedValue(autoView('light', { ram_gb: 15.6 }));
+        const { container } = render(<FeatureSettings />);
+        const auto = await screen.findByRole('radio', { name: /^Automatic/ });
+        expect(auto).toHaveAttribute('aria-checked', 'true');
+        expect(auto).toHaveTextContent('Light on this PC, which has 16 GB of memory.');
+        expect(auto.querySelector('bdi[dir="ltr"]')).toHaveTextContent('16 GB');
+        const light = radio(/^Light/);
+        expect(light).toHaveAttribute('aria-checked', 'false');
+        expect(light).toHaveTextContent('In use');
+        // In use, and recommended: the tag says what the pick is based on.
+        expect(container.querySelectorAll('.features-tag')).toHaveLength(2);
+        expect(light.querySelector('.features-tag.is-recommended')).toHaveTextContent(/^Recommended for this PC \(\d+ GB\)$/);
+        // One group: Automatic and the three modes.
+        expect(screen.getByRole('radiogroup').querySelectorAll('[role="radio"]')).toHaveLength(4);
+    });
+
+    it('says when the chat model chose it, and when the memory could not be read', async () => {
+        mockedApi.getHarness.mockResolvedValueOnce(autoView('light', { auto_reason: 'model', chat_model: 'Qwen3.5 2B' }));
+        const first = render(<FeatureSettings />);
+        expect(await screen.findByRole('radio', { name: /^Automatic/ })).toHaveTextContent('Light, because the chat model is Qwen3.5 2B.');
+        first.unmount();
+        mockedApi.getHarness.mockResolvedValueOnce(autoView('full', { auto_reason: 'unknown_ram', ram_gb: null }));
+        render(<FeatureSettings />);
+        expect(await screen.findByRole('radio', { name: /^Automatic/ })).toHaveTextContent("Full, because GAIA couldn't read this PC's memory.");
+    });
+
+    it('says the recommendation follows the chat model when it does', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, { recommended: 'light', recommended_reason: 'model', chat_model: 'Qwen3.5 2B' }));
+        render(<FeatureSettings />);
+        expect(await screen.findByRole('radio', { name: /^Light/ })).toHaveTextContent('Recommended with Qwen3.5 2B');
+    });
+
+    it('recommends without a reason when the memory could not be read', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('light', {}, { recommended: 'full', recommended_reason: 'unknown_ram', ram_gb: null }));
+        render(<FeatureSettings />);
+        expect((await screen.findByRole('radio', { name: /^Full/ })).querySelector('.features-tag.is-recommended')).toHaveTextContent(/^Recommended for this PC$/);
+    });
+
+    it('a chosen mode tags the one Automatic would pick, and choosing Automatic sends auto', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, { recommended: 'balanced', ram_gb: 32 }));
+        mockedApi.updateHarness.mockResolvedValue(autoView('balanced', { ram_gb: 32 }));
+        render(<FeatureSettings />);
+        const auto = await screen.findByRole('radio', { name: /^Automatic/ });
+        expect(auto).toHaveAttribute('aria-checked', 'false');
+        expect(auto).toHaveTextContent('Let GAIA choose for this PC. It would pick Balanced.');
+        expect(radio(/^Balanced/)).toHaveTextContent('Recommended for this PC (32 GB)');
+        expect(radio(/^Balanced/).querySelector('.features-tag.is-recommended bdi')).toHaveAttribute('dir', 'ltr');
+        expect(radio(/^Full/)).not.toHaveTextContent('Recommended');
+        fireEvent.click(auto);
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'auto', overrides: {} }));
+        await waitFor(() => expect(auto).toHaveAttribute('aria-checked', 'true'));
+        expect(radio(/^Balanced/)).toHaveTextContent('In use');
+    });
+
+    it('choosing Automatic again while it is already chosen sends nothing', async () => {
+        mockedApi.getHarness.mockResolvedValue(autoView('full'));
+        render(<FeatureSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /^Automatic/ }));
+        expect(mockedApi.updateHarness).not.toHaveBeenCalled();
+    });
+
+    it('choosing the mode in use while automatic makes it the user\'s choice', async () => {
+        mockedApi.getHarness.mockResolvedValue(autoView('light'));
+        mockedApi.updateHarness.mockResolvedValue(harnessView('light'));
+        render(<FeatureSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /^Light/ }));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'light', overrides: {} }));
+    });
+
+    it('switching a part while automatic stays automatic, relative to the mode it picked', async () => {
+        mockedApi.getHarness.mockResolvedValue(autoView('light'));
+        mockedApi.updateHarness.mockResolvedValue(autoView('light', {}, { memory: true }));
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Automatic/ });
+        fireEvent.click(toggle('Memory'));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'auto', overrides: { memory: true } }));
+        expect(await screen.findByText('Customized from Automatic')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Reset to Automatic' }));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenLastCalledWith({ mode: 'auto', overrides: {} }));
+    });
+});
+
+describe('FeatureSettings: Image reading and Document search', () => {
+    const NO_TEXT_BUILD = 'Gemma 4 E4B has no text-only build, so turning this off saves no memory. It still stops GAIA reading images.';
+
+    it('Image reading says what it does and what turning it off saves', async () => {
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        const row = container.querySelector('[data-part="image_reading"]')!;
+        expect(row).toHaveTextContent('Let the model read pictures and scans. Off: GAIA uses the text-only build of your chat model, about 1 GB less memory');
+        expect(toggle('Image reading')).toBeEnabled();
+        expect(toggle('Image reading')).toBeChecked();
+    });
+
+    it('a chat model with no text-only build: the switch still works, and says off saves no memory', async () => {
+        const over = { chat_model: 'Gemma 4 E4B', image_reading_available: false };
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, over));
+        mockedApi.updateHarness.mockResolvedValue(harnessView('full', { image_reading: false }, over));
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        expect(toggle('Image reading')).toBeEnabled();
+        expect(toggle('Image reading')).toHaveAccessibleDescription(`Let the model read pictures and scans ${NO_TEXT_BUILD}`);
+        // No promise of a text-only build or of memory saved.
+        expect(container.querySelector('[data-part="image_reading"]')).not.toHaveTextContent('less memory');
+        fireEvent.click(toggle('Image reading'));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'full', overrides: { image_reading: false } }));
+    });
+
+    it('with no text-only build and image reading off, it can be turned back on and keeps the note', async () => {
+        const over = { chat_model: 'Gemma 4 E4B', image_reading_available: false };
+        mockedApi.getHarness.mockResolvedValue(harnessView('light', {}, over));
+        mockedApi.updateHarness.mockResolvedValue(harnessView('light', { image_reading: true }, over));
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Light/ });
+        expect(toggle('Image reading')).not.toBeChecked();
+        expect(toggle('Image reading')).toBeEnabled();
+        expect(screen.getByText(NO_TEXT_BUILD)).toBeInTheDocument();
+        // The saving the server reports leaves the text-only build out.
+        expect(radio(/^Light/)).toHaveTextContent('Saves about 1.8 GB');
+        fireEvent.click(toggle('Image reading'));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'light', overrides: { image_reading: true } }));
+        await waitFor(() => expect(toggle('Image reading')).toBeChecked());
+        expect(screen.getByText(NO_TEXT_BUILD)).toBeInTheDocument();
+    });
+
+    it('with no chat model name it still says why', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, { chat_model: null, image_reading_available: false }));
+        render(<FeatureSettings />);
+        expect(await screen.findByText('This chat model has no text-only build, so turning this off saves no memory. It still stops GAIA reading images.')).toBeInTheDocument();
+    });
+
+    it('after the chat model swaps for its text-only build, one line names it and the app reads the model again', async () => {
+        mockedApi.updateHarness.mockResolvedValue({
+            ...harnessView('full', { image_reading: false }),
+            chat_model_changed: { from: 'Qwen3.5 4B', to: 'Qwen3.5 4B Text' },
+        });
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        expect(screen.queryByText(/Chat model is now/)).toBeNull();
+        fireEvent.click(toggle('Image reading'));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'full', overrides: { image_reading: false } }));
+        expect(await screen.findByText('Chat model is now Qwen3.5 4B Text.')).toBeInTheDocument();
+        // The model chip and pickers re-read it, as after a switch in Settings › Model.
+        expect(syncModelAfterSettingChange).toHaveBeenCalledExactlyOnceWith('Qwen3.5-4B-GGUF');
+    });
+
+    it('no line when the change left the chat model alone', async () => {
+        mockedApi.updateHarness.mockResolvedValue({ ...harnessView('light'), chat_model_changed: null });
+        render(<FeatureSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /^Light/ }));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalled());
+        expect(screen.queryByText(/Chat model is now/)).toBeNull();
+        expect(syncModelAfterSettingChange).not.toHaveBeenCalled();
+    });
+
+    it('Document search says what off does, and with Memory off what it frees, at the size the server reports', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('light', { document_search: true }, { embedder_mb: 1536 }));
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Light/ });
+        const row = container.querySelector('[data-part="document_search"]')!;
+        expect(row).toHaveTextContent("Add documents to your library and search them by meaning. Off: no document library, and GAIA can't search the documents you added");
+        expect(row).toHaveTextContent('Turning it off frees the search model: 1.5 GB');
+        expect(row.querySelector('bdi[dir="ltr"]')).toHaveTextContent('1.5 GB');
+    });
+
+    it('on Full-featured with Memory on, Document search claims to free nothing: Memory keeps the model loaded', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('light', { memory: true }));
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Light/ });
+        const row = container.querySelector('[data-part="document_search"]')!;
+        expect(toggle('Document search')).not.toBeChecked();
+        expect(row).toHaveTextContent('Off: no document library');
+        expect(row).not.toHaveTextContent('frees');
+        expect(row.querySelector('bdi')).toBeNull();
+        expect(container.querySelector('[data-part="memory"]')).toHaveTextContent('With Document search off too, this frees the search model: 0.8 GB');
+    });
+
+    it('Full-size model server says what off does, without promising a window when on', async () => {
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        const row = container.querySelector('[data-part="full_model_server"]')!;
+        expect(row).toHaveTextContent('Off: a smaller model server with a 32K window that uses less memory');
+        expect(row).not.toHaveTextContent('64K');
+    });
+});
+
+describe('formatSavedGb', () => {
+    it('counts 1,024 MB to a GB, to one decimal', () => {
+        expect(formatSavedGb(780)).toBe('0.8 GB');
+        expect(formatSavedGb(1090)).toBe('1.1 GB');
+        expect(formatSavedGb(1024)).toBe('1.0 GB');
+        expect(formatSavedGb(2930)).toBe('2.9 GB');
+    });
+});

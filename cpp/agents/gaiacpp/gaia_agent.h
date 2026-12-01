@@ -45,12 +45,14 @@ public:
         // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
         bool unattended = false;
         bool documents = true;       // index_document / query_documents
+        bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
         bool automations = true;     // scheduled reminders, summaries, alerts and triggers
         std::string automationsPath; // empty = AutomationStore::defaultPath()
         bool vision = true;          // analyze_image
+        bool visionOff = false;      // the user switched image reading off: calls and the prompt say so
         std::string visionModel;     // empty = the agent's own model
         std::string transcribeModel; // empty = no transcribe_audio
         std::string audioBaseUrl;    // empty = the agent's endpoint
@@ -85,6 +87,13 @@ public:
     json helperStats() const;
 
     DocumentIndex* documents() { return docs_.get(); }
+
+    /// What the user is told when document search or image reading is needed while switched off.
+    static const char* documentsOffNotice();
+    static const char* visionOffNotice();
+
+    /// Image files (PNG, JPEG, GIF, WebP, BMP) among `paths`, by extension.
+    static std::vector<std::string> imageFiles(const std::vector<std::string>& paths);
 
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);

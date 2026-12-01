@@ -21,6 +21,7 @@ export type SettingsSection =
     | 'setup'
     | 'mode'
     | 'model'
+    | 'features'
     | 'images'
     | 'permissions'
     | 'skills'

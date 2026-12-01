@@ -7,6 +7,7 @@ import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from '../utils/mediaFiles';
 import type { MessageKey } from '../i18n/types';
 import { useT } from '../i18n/useT';
 import { serverFailureText, serverNotAddedText } from '../utils/documentFailure';
+import { DOCUMENTS_OFF } from '../utils/requestErrors';
 import './UnsupportedFeature.css';
 
 const GITHUB_NEW_ISSUE_URL = 'https://github.com/amd/gaia/issues/new';
@@ -292,8 +293,14 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
 
     const permanentHint = kind ? PERMANENT_FAILURE_HINTS[kind] : undefined;
 
+    if (kind === DOCUMENTS_OFF) {
+        // The sentence already says where to turn it back on.
+        title = t('docs.offInFeatures');
+        detail = '';
+        issueUrl = null;
+        Icon = AlertTriangle;
     // A wrong path, a file outside the readable folders or a damaged file is the user's to fix, not a bug to report.
-    if (permanentHint) {
+    } else if (permanentHint) {
         title = t('docs.cantBeRead', { name: filename });
         detail = t(permanentHint);
         issueUrl = null;
@@ -351,19 +358,21 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
             <Icon size={16} />
             <div className="upload-error-content">
                 <div className="upload-error-title">{title}</div>
-                <div className="upload-error-detail">
-                    {detail}
-                    {issueUrl && ' '}
-                    {issueUrl === null ? null : isFileTypeError ? (
-                        <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            {t('docs.uploadError.requestFeature')}
-                        </a>
-                    ) : (
-                        <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            {t('docs.uploadError.reportIssue')}
-                        </a>
-                    )}
-                </div>
+                {(detail || issueUrl) && (
+                    <div className="upload-error-detail">
+                        {detail}
+                        {issueUrl && ' '}
+                        {issueUrl === null ? null : isFileTypeError ? (
+                            <a href={issueUrl} target="_blank" rel="noopener noreferrer">
+                                {t('docs.uploadError.requestFeature')}
+                            </a>
+                        ) : (
+                            <a href={issueUrl} target="_blank" rel="noopener noreferrer">
+                                {t('docs.uploadError.reportIssue')}
+                            </a>
+                        )}
+                    </div>
+                )}
             </div>
             <button className="upload-error-dismiss" onClick={onDismiss} aria-label={t('docs.dismissError')}>
                 <X size={14} />

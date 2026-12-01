@@ -126,6 +126,7 @@ constexpr auto kConfirmTimeout = std::chrono::minutes(10);
 constexpr size_t kMaxSessions = 256;      // idle chats beyond this are forgotten, oldest first
 constexpr size_t kMaxEarlyCancels = 256;
 constexpr size_t kMaxBodyBytes = 64u * 1024 * 1024;
+constexpr int kDefaultContextSize = 32768;
 
 std::string frame(const json& ev) { return "data: " + dumps(ev) + "\n\n"; }
 
@@ -660,7 +661,7 @@ private:
         AgentConfig cfg;
         cfg.baseUrl = server.baseUrl;
         cfg.modelId = defaultModel();
-        cfg.contextSize = 32768;
+        cfg.contextSize = opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize;
         cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
         cfg.maxTokensFromWindow = true;  // GAIA_MAX_TOKENS still sets it
         cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
@@ -693,9 +694,14 @@ private:
         }
         o.workspaceRoots.insert(o.workspaceRoots.end(), s.approved.begin(), s.approved.end());
         // As gaiacpp -p applies the same flags.
-        o.webTools = !s.noWeb;
-        o.webOff = s.noWeb;
-        o.skills = !s.noSkills;
+        o.webTools = !(s.noWeb || opts_.noWeb);
+        o.webOff = s.noWeb || opts_.noWeb;
+        o.skills = !(s.noSkills || opts_.noSkills);
+        o.memory = !opts_.noMemory;
+        o.documents = !opts_.noDocuments;
+        o.documentsOff = opts_.noDocuments;
+        o.vision = !opts_.noVision;
+        o.visionOff = opts_.noVision;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;
@@ -704,6 +710,13 @@ private:
         o.shell = s.shell;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        // The constructor applies GAIA_CONTEXT_SIZE; the launch flag beats it.
+        if (opts_.ctxSize > 0 && agent->config().contextSize != opts_.ctxSize) {
+            AgentConfig pinned = agent->config();
+            pinned.contextSize = opts_.ctxSize;
+            if (pinned.maxTokensFromWindow) pinned.maxTokens = localMaxOutputTokens(pinned.contextSize);
+            agent->setConfig(pinned);
+        }
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
@@ -893,12 +906,12 @@ private:
         server_.Get("/version", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, false)) return;
             sendJson(res, 200, {{"apiVersion", kApiVersion}, {"agentVersion", GAIACPP_VERSION},
-                                {"capabilities", capabilities()}});
+                                {"capabilities", capabilities()}, {"harness_settings", harnessSettings()}});
         });
         server_.Get("/v1/gaia/version", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, false)) return;
             sendJson(res, 200, {{"apiVersion", kApiVersion}, {"version", GAIACPP_VERSION}, {"agent", "gaia"},
-                                {"capabilities", capabilities()}});
+                                {"capabilities", capabilities()}, {"harness_settings", harnessSettings()}});
         });
         server_.Get("/v1/gaia/init", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -1177,6 +1190,17 @@ private:
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}}; }
+
+    // What every chat's agent is built with, so a launcher can check its flags took.
+    json harnessSettings() const {
+        return {{"memory", !opts_.noMemory},
+                {"web", !opts_.noWeb},
+                {"skills", !opts_.noSkills},
+                {"documents", !opts_.noDocuments},
+                {"vision", !opts_.noVision},
+                {"max_helpers", opts_.maxHelpers >= 0 ? json(opts_.maxHelpers) : json(nullptr)},
+                {"ctx_size", opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize}};
+    }
 
     // A one-shot field: absent or null reads as false; anything but a boolean is the caller's mistake.
     static bool flagField(const json& body, const char* key) {
@@ -1521,7 +1545,10 @@ private:
         }
 
         try {
+        std::vector<std::string> attachedFiles = documents;
+        attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, maxSteps, documents, hasDocuments,
+                     attachedFiles,
                      reasoning, undoRequested, hasTurns, workdir]() mutable {
             // One chat works at a time: the working folder is process-wide. A
             // chat waiting on its user lets go of it (see confirm()).
@@ -1560,10 +1587,17 @@ private:
                 }
                 ensureAgent(*s, server);
                 if (s->temporary) {
-                    if (s->noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search"});
-                    if (s->noSkills && !SkillLibrary().skills().empty()) {
+                    // A launch flag withholds as much as the run's own.
+                    if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search"});
+                    if ((s->noSkills || opts_.noSkills) && !SkillLibrary().skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
+                    if (opts_.noMemory) withheld.insert(withheld.end(), {"forget", "recall", "remember", "update_memory"});
+                    if (opts_.noDocuments) {
+                        withheld.insert(withheld.end(), {"index_codebase", "index_document", "list_indexed_documents",
+                                                         "query_documents", "search_code"});
+                    }
+                    if (opts_.noVision) withheld.push_back("analyze_image");
                     if (!s->disallowedTools.empty()) {
                         for (const auto& n : withholdTools(*s->agent, s->disallowedTools)) {
                             if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
@@ -1581,6 +1615,20 @@ private:
                 if (undoRequested) {
                     s->console->emit({{"type", "status"},
                                       {"message", "Undo may not work for this turn: gaiacpp doesn't record file changes yet."}});
+                }
+                if (opts_.noVision) {
+                    // The UI links a turn's attachments in its text; the chat model here can't take an image.
+                    std::string names;
+                    int count = 0;
+                    for (const auto& image : GaiaAgent::imageFiles(attachedFiles)) {
+                        if (text.find(image) == std::string::npos) continue;
+                        names += (names.empty() ? "" : ", ") + fs::u8path(image).filename().u8string();
+                        ++count;
+                    }
+                    if (count > 0) {
+                        throw UnreadableAttachment(names + (count == 1 ? " was" : " were") + " not read. " +
+                                                   GaiaAgent::visionOffNotice());
+                    }
                 }
                 const std::string unreadable = indexDocuments(*s, documents, hasDocuments);
                 if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
@@ -1844,6 +1892,14 @@ private:
             if (!s.indexed.count(d)) pending.push_back(d);
         }
         if (pending.empty()) return "";
+        if (opts_.noDocuments) {
+            // Still readable as files; said once per document, so it isn't taken for indexed.
+            s.indexed.insert(pending.begin(), pending.end());
+            s.console->emit({{"type", "status"},
+                             {"message", std::string("The attached documents were not indexed. ") +
+                                             GaiaAgent::documentsOffNotice()}});
+            return "";
+        }
         std::string unreadable;
         json names = json::array();
         for (const auto& d : pending) names.push_back(fs::path(d).filename().string());

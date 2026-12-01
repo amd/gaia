@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -253,6 +254,75 @@ TEST_F(GaiacppCli, NoWebRefusesAShellFetchAndTellsTheModelTheRule) {
     EXPECT_NE(bodies[1].find("Web access is off for this run, so GAIA didn't run"), std::string::npos)
         << "the command is refused, not run: " << bodies[1];
     EXPECT_EQ(bodies[1].find("Could not resolve host"), std::string::npos) << "curl ran";
+}
+
+TEST_F(GaiacppCli, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("analyze_image", R"({"path":"chart.png","question":"what is it"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("query_documents", R"({"query":"units"})"), 110, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Both are turned off."), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, "", " --no-documents --no-vision");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    std::set<std::string> offered;
+    const json first = json::parse(bodies[0]);
+    for (const auto& t : first["tools"]) offered.insert(t["function"]["name"].get<std::string>());
+    EXPECT_TRUE(offered.count("file_read"));
+    for (const char* off : {"analyze_image", "index_document", "query_documents", "list_indexed_documents"}) {
+        EXPECT_FALSE(offered.count(off)) << off << " is still offered";
+        EXPECT_EQ(bodies[0].find(off), std::string::npos) << "the first request still names " << off;
+    }
+    EXPECT_NE(bodies[0].find("Image reading is off for this run"), std::string::npos);
+    EXPECT_NE(bodies[0].find("Document search is off for this run"), std::string::npos);
+    EXPECT_NE(bodies[1].find("Image reading is turned off (--no-vision)"), std::string::npos) << bodies[1];
+    EXPECT_NE(bodies[2].find("Document search is turned off (--no-documents)"), std::string::npos) << bodies[2];
+    EXPECT_NE(bodies[2].find("/features"), std::string::npos) << "the refusal says where to turn it back on";
+}
+
+TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
+    const fs::path script = dir_ / "mcp.jsonl";
+    {
+        std::ofstream in(script);
+        in << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}}.dump() << "\n";
+        in << json{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"},
+                   {"params", {{"name", "analyze_image"}, {"arguments", {{"path", "a.png"}, {"question", "?"}}}}}}
+                  .dump()
+           << "\n";
+        in << json{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"},
+                   {"params", {{"name", "query_documents"}, {"arguments", {{"query", "units"}}}}}}
+                  .dump()
+           << "\n";
+    }
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --mcp --no-memory --no-skills --no-web --no-documents --no-vision < \"" +
+                            script.string() + "\"";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    std::map<int, json> replies;
+    std::istringstream lines(r.stdout_output);
+    for (std::string line; std::getline(lines, line);) {
+        const json j = json::parse(line, nullptr, false);
+        if (j.is_object() && j.contains("id")) replies[j["id"].get<int>()] = j;
+    }
+    ASSERT_EQ(replies.size(), 3u) << r.stdout_output;
+    std::set<std::string> listed;
+    for (const auto& t : replies[1]["result"]["tools"]) listed.insert(t["name"].get<std::string>());
+    EXPECT_TRUE(listed.count("file_read")) << r.stdout_output.substr(0, 400);
+    for (const char* off : {"analyze_image", "index_document", "query_documents"}) {
+        EXPECT_FALSE(listed.count(off)) << off << " is still listed";
+    }
+    EXPECT_EQ(replies[2]["result"]["isError"], true);
+    EXPECT_NE(replies[2]["result"]["content"][0]["text"].get<std::string>().find("Image reading is turned off"),
+              std::string::npos)
+        << replies[2].dump();
+    EXPECT_EQ(replies[3]["result"]["isError"], true);
+    EXPECT_NE(replies[3]["result"]["content"][0]["text"].get<std::string>().find("Document search is turned off"),
+              std::string::npos)
+        << replies[3].dump();
 }
 
 TEST_F(GaiacppCli, ATurnThatRanOutOfStepsWithAnAnswerIsIncompleteAndExitsOne) {

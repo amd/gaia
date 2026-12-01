@@ -92,6 +92,7 @@
                     "pages": [
                       "guides/hardware-advisor",
                       "guides/npu",
+                      "guides/features",
                       "guides/llm-gateway"
                     ]
                   },

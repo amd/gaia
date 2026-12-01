@@ -821,6 +821,275 @@ TEST_F(GaiacppSidecar, AChatsAgentHasDelegateTaskByDefault) {
     EXPECT_TRUE(offered);
 }
 
+// ---- launch flags: the harness modes' parts, off for every chat ----
+
+std::set<std::string> toolNames(const json& listed) {
+    std::set<std::string> names;
+    for (const auto& tool : listed["tools"]) names.insert(tool["name"].get<std::string>());
+    return names;
+}
+
+TEST_F(GaiacppSidecar, LaunchFlagsTurnPartsOffInEveryChatAndARequestCannotTurnThemBack) {
+    const fs::path skill = root_ / "home" / "skills" / "demo";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md") << "---\nname: demo\ndescription: A demo skill.\n---\n\nSay hi.\n";
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar({}, "", {"--no-memory", "--no-web", "--no-skills", "--max-helpers", "0"}));
+
+    // Each request asks for what the launch turned off.
+    const json asksForAll = {{"memory", "on"}, {"internet_off", false}};
+    for (const std::string chat : {"chat-light-a", "chat-light-b"}) {
+        json extra = asksForAll;
+        extra["session_id"] = chat;
+        Turn t(port_, queryBody("run-" + chat, "hello", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto r = send("POST", "/v1/gaia/sessions/" + chat + "/internet", bearer(), R"({"internet_off":false})");
+        ASSERT_TRUE(r && r->status == 200);
+        auto tools = send("GET", "/v1/gaia/sessions/" + chat + "/tools", bearer());
+        ASSERT_TRUE(tools && tools->status == 200);
+        const auto names = toolNames(json::parse(tools->body));
+        EXPECT_TRUE(names.count("file_read")) << tools->body.substr(0, 600);
+        for (const char* off : {"remember", "recall", "update_memory", "forget", "web_fetch", "web_search",
+                                "list_skills", "load_skill", "delegate_task"}) {
+            EXPECT_FALSE(names.count(off)) << chat << " still has " << off;
+        }
+    }
+    // A one-shot run gets the same agent.
+    Turn once(port_, queryBody("run-light-once", "hello", asksForAll));
+    ASSERT_TRUE(once.waitDone()) << once.describe();
+
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    for (const auto& b : bodies) {
+        EXPECT_NE(b.find("Web access is off for this run"), std::string::npos);
+        EXPECT_EQ(b.find("- web_fetch("), std::string::npos);
+        EXPECT_EQ(b.find("- remember("), std::string::npos);
+        EXPECT_EQ(b.find("- list_skills("), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, WithoutLaunchFlagsEveryPartStaysOnAsBefore) {
+    const fs::path skill = root_ / "home" / "skills" / "demo";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md") << "---\nname: demo\ndescription: A demo skill.\n---\n\nSay hi.\n";
+    mock().pushResponse(answerReply("hi"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    auto v = client().Get("/version");
+    ASSERT_TRUE(v && v->status == 200);
+    EXPECT_EQ(json::parse(v->body)["harness_settings"],
+              (json{{"memory", true}, {"web", true}, {"skills", true}, {"documents", true}, {"vision", true},
+                    {"max_helpers", nullptr}, {"ctx_size", 32768}}))
+        << v->body;
+
+    Turn t(port_, queryBody("run-full", "hello", {{"session_id", "chat-full"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto tools = send("GET", "/v1/gaia/sessions/chat-full/tools", bearer());
+    ASSERT_TRUE(tools && tools->status == 200);
+    const auto names = toolNames(json::parse(tools->body));
+    for (const char* on : {"remember", "recall", "web_fetch", "web_search", "list_skills", "delegate_task"}) {
+        EXPECT_TRUE(names.count(on)) << "missing " << on << ": " << tools->body.substr(0, 600);
+    }
+    // The mock reports a 16K window, under the 32K default, so the model is reloaded.
+    EXPECT_EQ(mock().loadRequestCount(), 1);
+}
+
+TEST_F(GaiacppSidecar, CtxSizeSetsEveryChatsWindowAndBeatsTheEnvironment) {
+    mock().pushResponse(answerReply("one"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONTEXT_SIZE", std::string("65536")}}, "", {"--ctx-size", "16384"}));
+    Turn t(port_, queryBody("run-ctx", "hi", {{"session_id", "chat-ctx"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    // The mock already serves a 16K window, which a 16K chat needs no reload for.
+    EXPECT_EQ(mock().loadRequestCount(), 0) << t.describe();
+    auto v = client().Get("/v1/gaia/version");
+    ASSERT_TRUE(v && v->status == 200);
+    EXPECT_EQ(json::parse(v->body)["harness_settings"]["ctx_size"], 16384) << v->body;
+}
+
+TEST_F(GaiacppSidecar, VersionReportsWhatTheLaunchFlagsSet) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar(
+        {}, "",
+        {"--no-memory", "--no-web", "--no-skills", "--no-documents", "--no-vision", "--max-helpers", "0", "--ctx-size",
+         "32768"}));
+    const json want = {{"memory", false}, {"web", false}, {"skills", false}, {"documents", false}, {"vision", false},
+                       {"max_helpers", 0}, {"ctx_size", 32768}};
+    for (const char* route : {"/version", "/v1/gaia/version"}) {
+        auto r = client().Get(route);
+        ASSERT_TRUE(r && r->status == 200) << route;
+        const json body = json::parse(r->body);
+        EXPECT_EQ(body["harness_settings"], want) << route << ": " << r->body;
+        EXPECT_EQ(body["apiVersion"], "2.27") << "existing fields stay";
+    }
+}
+
+// Where the refusals send the user to turn a part back on.
+void expectNamesFeatures(const std::string& said) {
+    EXPECT_NE(said.find("Features"), std::string::npos) << said;
+    EXPECT_NE(said.find("/features"), std::string::npos) << said;
+}
+
+TEST_F(GaiacppSidecar, NoDocumentsLeavesOutDocumentSearchAndNeverIndexesAnAttachment) {
+    fs::create_directories(root_ / "home" / "chat" / "uploads");
+    const fs::path attached = root_ / "home" / "chat" / "uploads" / "quarterly_report.txt";
+    std::ofstream(attached) << "Total Active Units: 1,480 robots.";
+    mock().pushResponse(toolReply("query_documents", {{"query", "Total Active Units"}}));
+    mock().pushResponse(answerReply("Document search is off."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-documents"}));
+
+    // The request asks for what the launch turned off.
+    Turn t(port_, queryBody("run-nodocs", "What are the Total Active Units?",
+                            {{"session_id", "chat-nodocs"},
+                             {"documents", json::array({attached.string()})},
+                             {"allowed_paths", json::array({work_.string()})},
+                             {"no_documents", false},
+                             {"harness_settings", {{"documents", true}}}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    for (const auto& e : events) {
+        EXPECT_NE(e.value("tool", ""), "index_documents") << "an attached document is not indexed: " << e.dump();
+    }
+    std::string told;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "status" && e.value("message", "").find("were not indexed") != std::string::npos) {
+            told = e["message"].get<std::string>();
+        }
+    }
+    ASSERT_FALSE(told.empty()) << "the user is told the attachment wasn't indexed: " << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectNamesFeatures(told));
+
+    // The model called the tool anyway: refused, with where to turn it back on.
+    std::string refusal;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "tool_result" && e.value("tool", "") == "query_documents") refusal = e["data"].dump();
+    }
+    EXPECT_NE(refusal.find("Document search is turned off"), std::string::npos) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectNamesFeatures(refusal));
+
+    auto tools = send("GET", "/v1/gaia/sessions/chat-nodocs/tools", bearer());
+    ASSERT_TRUE(tools && tools->status == 200);
+    const auto names = toolNames(json::parse(tools->body));
+    EXPECT_TRUE(names.count("file_read")) << tools->body.substr(0, 600);
+    for (const char* off : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
+                            "search_code"}) {
+        EXPECT_FALSE(names.count(off)) << "still has " << off;
+    }
+    EXPECT_TRUE(names.count("analyze_image")) << "--no-documents leaves image reading alone";
+
+    const auto reqs = modelRequests();
+    ASSERT_FALSE(reqs.empty());
+    const std::string system = reqs.front()["messages"][0]["content"].get<std::string>();
+    EXPECT_EQ(system.find("query_documents"), std::string::npos) << system;
+    EXPECT_EQ(system.find("index_document"), std::string::npos) << system;
+    EXPECT_EQ(system.find("Indexed documents"), std::string::npos) << system;
+    EXPECT_NE(system.find("Document search is off for this run"), std::string::npos) << system;
+}
+
+TEST_F(GaiacppSidecar, NoVisionLeavesOutAnalyzeImageAndRefusesAnAttachedImage) {
+    fs::create_directories(root_ / "home" / "chat" / "uploads");
+    const fs::path image = root_ / "home" / "chat" / "uploads" / "chart.PNG";
+    std::ofstream(image, std::ios::binary) << "not really a picture";
+    mock().pushResponse(toolReply("analyze_image", {{"path", image.string()}, {"question", "What is it?"}}));
+    mock().pushResponse(answerReply("Image reading is off."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-vision"}));
+
+    // A turn that attaches an image ends with the reason, and the model never gets it.
+    {
+        Turn t(port_, queryBody("run-novision-attach", "What does [chart.PNG](" + image.string() + ") show?",
+                                {{"session_id", "chat-novision"},
+                                 {"allowed_paths", json::array({work_.string(), image.string()})},
+                                 {"vision", true},
+                                 {"harness_settings", {{"vision", true}}}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const std::string answer = events.back()["answer"].get<std::string>();
+        EXPECT_NE(answer.find("chart.PNG was not read. Image reading is turned off"), std::string::npos) << answer;
+        ASSERT_NO_FATAL_FAILURE(expectNamesFeatures(answer));
+        EXPECT_TRUE(events.back().value("failed", false)) << t.describe();
+        EXPECT_EQ(mock().requestCount(), 0) << "the image turn never reaches the model";
+    }
+
+    // A later turn of the same chat that doesn't attach it runs; a call to the tool is refused.
+    Turn t(port_, queryBody("run-novision-call", "And the earlier picture?",
+                            {{"session_id", "chat-novision"},
+                             {"allowed_paths", json::array({work_.string(), image.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(events.back()["answer"], "Image reading is off.");
+    std::string refusal;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "tool_result" && e.value("tool", "") == "analyze_image") refusal = e["data"].dump();
+    }
+    EXPECT_NE(refusal.find("Image reading is turned off"), std::string::npos) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectNamesFeatures(refusal));
+
+    auto tools = send("GET", "/v1/gaia/sessions/chat-novision/tools", bearer());
+    ASSERT_TRUE(tools && tools->status == 200);
+    const auto names = toolNames(json::parse(tools->body));
+    EXPECT_FALSE(names.count("analyze_image")) << tools->body.substr(0, 600);
+    EXPECT_TRUE(names.count("query_documents")) << "--no-vision leaves document search alone";
+
+    const auto reqs = modelRequests();
+    ASSERT_FALSE(reqs.empty());
+    const std::string system = reqs.front()["messages"][0]["content"].get<std::string>();
+    EXPECT_EQ(system.find("analyze_image"), std::string::npos) << system;
+    EXPECT_NE(system.find("Image reading is off for this run"), std::string::npos) << system;
+}
+
+TEST_F(GaiacppSidecar, AnAttachedImageIsNotRefusedWhileImageReadingIsOn) {
+    const fs::path image = work_ / "chart.png";
+    std::ofstream(image, std::ios::binary) << "not really a picture";
+    mock().pushResponse(answerReply("A chart."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-vision-on", "What does [chart.png](" + image.string() + ") show?",
+                            {{"session_id", "chat-vision-on"}, {"allowed_paths", json::array({image.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(events.back()["answer"], "A chart.");
+}
+
+TEST_F(GaiacppSidecar, AOneShotNamesTheToolsEveryLaunchFlagWithheld) {
+    const fs::path skill = root_ / "home" / "skills" / "demo";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md") << "---\nname: demo\ndescription: A demo skill.\n---\n\nSay hi.\n";
+    mock().pushResponse(answerReply("Light."));
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar({}, "", {"--no-web", "--no-skills", "--no-memory", "--no-documents", "--no-vision"}));
+    Turn t(port_, queryBody("run-light-withheld", "hello"));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    ASSERT_TRUE(events.back().contains("withheld_tools")) << t.describe();
+    const auto withheld = events.back()["withheld_tools"].get<std::vector<std::string>>();
+    for (const char* off : {"web_fetch", "web_search", "list_skills", "load_skill", "remember", "recall",
+                            "update_memory", "forget", "index_document", "query_documents", "analyze_image"}) {
+        EXPECT_EQ(std::count(withheld.begin(), withheld.end(), std::string(off)), 1) << off << ": " << t.describe();
+    }
+}
+
+TEST_F(GaiacppSidecar, ABadLaunchValueStopsTheSidecarWithAReason) {
+    const auto refused = [&](const testsupport::EnvOverrides& extra, const std::vector<std::string>& flags,
+                             const std::string& named) {
+        auto env = baseEnv(mock().baseUrl());
+        for (const auto& [k, v] : extra) env[k] = v;
+        ASSERT_NO_THROW(spawn(env, flags));
+        ASSERT_TRUE(child_->waitExit(30000)) << named << ": the sidecar served anyway";
+        EXPECT_NE(child_->exitCode(), 0) << named;
+        const std::string log = readFile(root_ / "sidecar.stderr");
+        EXPECT_NE(log.find(named), std::string::npos) << log;
+        EXPECT_NE(log.find("abc"), std::string::npos) << log;
+        EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+    };
+    refused({}, {"--ctx-size", "abc"}, "--ctx-size");
+    refused({{"GAIA_CONTEXT_SIZE", std::string("abc")}}, {}, "GAIA_CONTEXT_SIZE");
+}
+
 // A thinking model on a large window must not spend its whole reply reasoning.
 TEST_F(GaiacppSidecar, TheReplyLimitFollowsTheWindowTheModelIsLoadedWith) {
     const auto loadedAt = [](int ctx) {
