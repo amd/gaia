@@ -3092,10 +3092,12 @@ TEST_F(GaiacppSidecar, AScriptRunBesideAnAttachedFileAsksToRunNotForItsFolder) {
     fs::create_directories(uploads);
     std::ofstream(uploads / "orders.csv") << "region,qty\nNorth,3\n";
     std::ofstream(uploads / "theirs.txt") << "another chat 4412";
-    const std::string up = fs::canonical(uploads).string();
+    // A POSIX shell reads a backslash as an escape, so the cd names the folder with forward slashes.
+    const std::string up = fs::canonical(uploads).generic_string();
     const std::string orders = fs::canonical(uploads / "orders.csv").string();
+    const std::string readAttached = "cd " + up + " && head -2 orders.csv";
 
-    mock().pushResponse(toolReply("bash_execute", {{"command", "cd " + up + " && head -2 orders.csv"}}));
+    mock().pushResponse(toolReply("bash_execute", {{"command", readAttached}}));
     mock().pushResponse(toolReply("bash_execute", {{"command", "python3 -c 'print(6)'"}}));
     mock().pushResponse(answerReply("Done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -3104,7 +3106,7 @@ TEST_F(GaiacppSidecar, AScriptRunBesideAnAttachedFileAsksToRunNotForItsFolder) {
                             {{"session_id", "chat-beside"},
                              {"allowed_paths", json::array({work_.string(), orders})},
                              {"documents", json::array({orders})}}));
-    // Windows asks before the cd as well; every card is denied, and none may be for the folder.
+    // None may be for the folder; a card for reading the attached file is allowed, every other card denied.
     std::set<std::string> answered;
     for (;;) {
         auto e = t.waitEvent([&](const json& ev) {
@@ -3117,12 +3119,21 @@ TEST_F(GaiacppSidecar, AScriptRunBesideAnAttachedFileAsksToRunNotForItsFolder) {
         EXPECT_FALSE(isFolderCard(*e)) << "the uploads folder must not be offered: " << e->dump();
         const std::string id = (*e)["confirm_id"].get<std::string>();
         answered.insert(id);
-        auto deny = decide("run-beside", "deny", id);
+        const bool readsAttached = !isFolderCard(*e) && (*e)["args"].value("command", "") == readAttached;
+        auto deny = decide("run-beside", readsAttached ? "allow" : "deny", id);
         ASSERT_TRUE(deny);
         ASSERT_EQ(deny->status, 200) << deny->body;
     }
     ASSERT_TRUE(t.waitDone()) << t.describe();
     const auto events = t.events();
+    std::vector<json> results;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "tool_result" && e.value("tool", "") == "bash_execute") results.push_back(e["data"]);
+    }
+    ASSERT_EQ(results.size(), 2u) << t.describe();
+    ASSERT_NE(results[0].dump().find("North,3"), std::string::npos)
+        << "the shell never reached the attached file's folder: " << results[0].dump();
+    EXPECT_EQ(results[1].value("status", ""), "denied") << "the script must be asked about: " << results[1].dump();
     EXPECT_GE(answered.size(), 1u) << "the script must be asked about: " << t.describe();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
     EXPECT_EQ(countFolderCards(events), 0) << t.describe();
