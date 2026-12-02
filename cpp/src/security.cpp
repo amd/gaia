@@ -135,26 +135,34 @@ bool isSafeShellArg(const std::string& arg) {
 // makeStdinConfirmCallback
 // ---------------------------------------------------------------------------
 
+ToolConfirmResult promptStdinConfirm(const std::string& toolName, bool allowAlways) {
+    std::cerr << "\n"
+              << "  \"" << toolName << "\" requires confirmation. Allow this tool to run?\n"
+              << color::CYAN
+              << "  ============================================\n"
+              << color::RESET
+              << color::YELLOW << "  [1] " << color::RESET << color::WHITE << "Allow once\n" << color::RESET;
+    if (allowAlways) {
+        std::cerr << color::YELLOW << "  [2] " << color::RESET << color::WHITE << "Always allow\n" << color::RESET
+                  << color::YELLOW << "  [3] " << color::RESET << color::WHITE << "Deny\n" << color::RESET;
+    } else {
+        std::cerr << color::YELLOW << "  [2] " << color::RESET << color::WHITE << "Deny\n" << color::RESET;
+    }
+    std::cerr << color::CYAN
+              << "  ============================================\n"
+              << color::RESET
+              << "  Choice: " << std::flush;
+
+    std::string input;
+    if (!std::getline(std::cin, input)) return ToolConfirmResult::UNATTENDED;
+    if (input == "1" || input == "o" || input == "O") return ToolConfirmResult::ALLOW_ONCE;
+    if (allowAlways && (input == "2" || input == "a" || input == "A")) return ToolConfirmResult::ALWAYS_ALLOW;
+    return ToolConfirmResult::DENY;
+}
+
 ToolConfirmCallback makeStdinConfirmCallback() {
     return [](const std::string& toolName, const json& /*args*/) -> ToolConfirmResult {
-        std::cerr << "\n"
-                  << "  \"" << toolName << "\" requires confirmation. Allow this tool to run?\n"
-                  << color::CYAN
-                  << "  ============================================\n"
-                  << color::RESET
-                  << color::YELLOW << "  [1] " << color::RESET << color::WHITE << "Allow once\n"    << color::RESET
-                  << color::YELLOW << "  [2] " << color::RESET << color::WHITE << "Always allow\n"  << color::RESET
-                  << color::YELLOW << "  [3] " << color::RESET << color::WHITE << "Deny\n"          << color::RESET
-                  << color::CYAN
-                  << "  ============================================\n"
-                  << color::RESET
-                  << "  Choice: " << std::flush;
-
-        std::string input;
-        if (!std::getline(std::cin, input)) return ToolConfirmResult::DENY;
-        if (input == "1" || input == "o" || input == "O") return ToolConfirmResult::ALLOW_ONCE;
-        if (input == "2" || input == "a" || input == "A") return ToolConfirmResult::ALWAYS_ALLOW;
-        return ToolConfirmResult::DENY;  // 3, d, D, or anything else
+        return promptStdinConfirm(toolName, true);
     };
 }
 
@@ -386,10 +394,73 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
 
 // internetRefusal and webFetchRefusal are in internet_refusal.cpp.
 
-std::string shellCommandScope(const std::string& command) {
-    const size_t start = command.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) return "exact:";
-    const std::string cmd = command.substr(start, command.find_last_not_of(" \t\r\n") - start + 1);
+namespace {
+std::string oneCommandScope(const std::string& cmd);
+
+std::string trimmed(const std::string& s) {
+    const size_t start = s.find_first_not_of(" \t\r\n");
+    return start == std::string::npos ? "" : s.substr(start, s.find_last_not_of(" \t\r\n") - start + 1);
+}
+}  // namespace
+
+std::string shellCommandScope(const std::string& command, bool posixShell) {
+    const std::string cmd = trimmed(command);
+    if (cmd.empty()) return "exact:";
+    // A second line is a second command; checked before the words below are rejoined with spaces.
+    if (cmd.find_first_of("\r\n") != std::string::npos) return "exact:" + cmd;
+    // `2>&1` as a word of its own only joins the two outputs; it writes nothing.
+    std::string plain;
+    {
+        std::istringstream words(cmd);
+        bool merged = false;
+        for (std::string w; words >> w;) {
+            if (w == "2>&1") merged = true;
+            else plain += (plain.empty() ? "" : " ") + w;
+        }
+        if (!merged) plain = cmd;  // spacing as written
+    }
+    // Approved only as written: as the user saw it, `2>&1` and all.
+    const std::string exact = "exact:" + cmd;
+    // Split at && || ; |. A quote, & or anything else oneCommandScope refuses leaves a part it rejects.
+    std::vector<std::string> parts(1);
+    for (size_t i = 0; i < plain.size(); ++i) {
+        const char c = plain[i];
+        const bool dbl = i + 1 < plain.size() && plain[i + 1] == c;
+        if (c == ';' || c == '|' || (c == '&' && dbl)) {
+            parts.emplace_back();
+            if (dbl && c != ';') ++i;
+        } else {
+            parts.back() += c;
+        }
+    }
+    // A line grants every program in it, like Full-featured, and a delete in a line is never granted.
+    // cd and a read filter (| head) are left out only where that part would run without asking on its own.
+    static const std::set<std::string> filters = {"cd", "head", "tail", "grep", "wc", "cat", "echo"};
+    static const std::set<std::string> deletes = {"rm",          "del",           "rmdir",     "git clean",
+                                                  "git reset",   "git restore",   "git push",  "git branch",
+                                                  "git stash",   "git checkout"};
+    std::vector<std::string> families, readers;
+    for (const std::string& part : parts) {
+        const std::string scope = oneCommandScope(trimmed(part));
+        if (scope.rfind("cmd:", 0) != 0) return exact;
+        const std::string family = scope.substr(4);
+        if (parts.size() > 1 && deletes.count(family)) return exact;
+        const bool quiet = filters.count(family) && isReadOnlyShellCommand(part, posixShell);
+        if (quiet && family == "cd") continue;
+        auto& list = quiet ? readers : families;
+        if (std::find(list.begin(), list.end(), family) == list.end()) list.push_back(family);
+    }
+    // A line that only reads (`cat a | head`) is granted as its first program.
+    if (families.empty()) families.push_back(readers.empty() ? "cd" : readers.front());
+    std::string joined;
+    for (const auto& family : families) joined += (joined.empty() ? "" : ", ") + family;
+    return "cmd:" + joined;
+}
+
+namespace {
+// The grant one command with no `cd` before it falls under.
+std::string oneCommandScope(const std::string& cmd) {
+    if (cmd.empty()) return "exact:";
     // Anything that runs a second thing or hides a word is approved only as written.
     // cmd.exe expands %VAR% and !VAR! and drops ^ before the program sees its words.
     for (const char* op : {";", "&", "|", "`", "$", ">", "<", "\n", "(", "\\", "\"", "'", "%", "^", "!"}) {
@@ -410,7 +481,13 @@ std::string shellCommandScope(const std::string& command) {
     static const std::set<std::string> plain = {
         "ls", "dir", "cat", "type", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "cd", "which",
         "stat", "du", "df", "tree", "diff", "sort", "uniq", "mkdir", "md", "touch", "cp", "copy",
-        "mv", "move", "ren", "rm", "del", "rmdir", "chmod", "pytest", "ctest", "cmake", "ninja", "tsc"};
+        "mv", "move", "ren", "rm", "del", "rmdir", "chmod", "pytest", "ctest", "cmake", "ninja", "tsc",
+        "gcc", "g++", "cc", "c++", "clang", "clang++"};
+    // They build what they are given; these flags make them run or load something else.
+    static const std::set<std::string> compilers = {"gcc", "g++", "cc", "c++", "clang", "clang++"};
+    static const std::vector<std::string> compilerRuns = {
+        "-wrapper", "-fplugin", "-specs", "--specs", "-B", "-Wl,", "-Wa,", "-Wp,", "-Xlinker", "-Xclang",
+        "-Xassembler", "-Xpreprocessor", "-fuse-ld", "--config", "-load", "-fpass-plugin", "--ld-path"};
     if (withSubcommand.count(program)) {
         // A flag before the subcommand (git -C elsewhere ...) changes what runs.
         if (!(words >> sub) || sub[0] == '-') return "exact:" + cmd;
@@ -431,6 +508,8 @@ std::string shellCommandScope(const std::string& command) {
                 const size_t next = dots + 2;
                 if (starts && (next == w.size() || w[next] == '/' || w[next] == '\\')) return "exact:" + cmd;
             }
+            // A response file holds more flags; -o../x climbs without a path of its own.
+            if (compilers.count(program) && (w[0] == '@' || w.find("..") != std::string::npos)) return "exact:" + cmd;
             if (w.size() < 2) continue;
 #ifdef _WIN32
             if (program == "sort" && w[0] == '/' && (w[1] == 'o' || w[1] == 'O')) return "exact:" + cmd;
@@ -452,6 +531,9 @@ std::string shellCommandScope(const std::string& command) {
                 risky = (!longOpt && w.find('o') != std::string::npos) || abbreviates("--output");
             } else if (program == "cmake") {
                 risky = !longOpt && (w[1] == 'P' || w[1] == 'E' || w[1] == 'C');
+            } else if (compilers.count(program)) {
+                risky = std::any_of(compilerRuns.begin(), compilerRuns.end(),
+                                    [&](const std::string& flag) { return w.rfind(flag, 0) == 0; });
             }
             if (risky) return "exact:" + cmd;
         }
@@ -460,5 +542,6 @@ std::string shellCommandScope(const std::string& command) {
     // Interpreters, wrappers (env, xargs, sudo), a path to a program, VAR=x cmd.
     return "exact:" + cmd;
 }
+}  // namespace
 
 } // namespace gaia

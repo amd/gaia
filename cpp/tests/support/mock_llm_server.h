@@ -86,6 +86,13 @@ public:
         QueuedResponse qr; qr.body = body; qr.status = status; responseQueue_.push_back(std::move(qr));
     }
 
+    /// Overload 3: answer after `delayMs`, as a server does that worked on the reply first.
+    void pushDelayedResponse(const std::string& body, int status, int delayMs) {
+        std::lock_guard<std::mutex> lk(mu_);
+        QueuedResponse qr; qr.body = body; qr.status = status; qr.delayMs = delayMs;
+        responseQueue_.push_back(std::move(qr));
+    }
+
     void pushResponses(const std::string& body, int n) {
         std::lock_guard<std::mutex> lk(mu_);
         for (int i = 0; i < n; ++i) {
@@ -142,6 +149,12 @@ public:
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
 
+    /// Body a refused POST /api/v1/load answers with.
+    void setLoadError(const std::string& body) {
+        std::lock_guard<std::mutex> lk(mu_);
+        loadError_ = body;
+    }
+
     /// All captured request bodies posted to /api/v1/chat/completions, in order.
     std::vector<std::string> receivedBodies() const {
         std::lock_guard<std::mutex> lk(mu_);
@@ -158,6 +171,7 @@ private:
     struct QueuedResponse {
         std::string body;
         int status = 200;
+        int delayMs = 0;  // how long the handler waits before answering
         std::shared_future<void> releaseHold; // when valid(), handler waits
     };
 
@@ -171,7 +185,8 @@ private:
         server_->Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
             ++loadCount_;
             res.status = loadStatus_.load();
-            res.set_content(res.status == 200 ? kLoadOk : R"({"error":"load refused"})", "application/json");
+            std::lock_guard<std::mutex> lk(mu_);
+            res.set_content(res.status == 200 ? kLoadOk : loadError_, "application/json");
         });
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
@@ -223,6 +238,9 @@ private:
                           }
                           if (qr.releaseHold.valid()) {
                               qr.releaseHold.wait();
+                          }
+                          if (qr.delayMs > 0) {
+                              std::this_thread::sleep_for(std::chrono::milliseconds(qr.delayMs));
                           }
                           res.status = qr.status;
                           res.set_content(qr.body, "application/json");
@@ -352,6 +370,7 @@ private:
     std::atomic<int> loadStatus_{200};
     std::string modelsList_ = kModelsList;
     std::string health_;
+    std::string loadError_ = R"({"error":"load refused"})";
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;

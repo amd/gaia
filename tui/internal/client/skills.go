@@ -62,15 +62,19 @@ func (s *SSEClient) ListSkills(ctx context.Context) ([]event.SkillCommand, error
 			s.agentID, errorDetailFromBody(resp.StatusCode, raw))
 	}
 	var body struct {
-		Skills []event.SkillCommand `json:"skills"`
+		Skills []struct {
+			event.SkillCommand
+			AlwaysOn bool `json:"always_on"`
+		} `json:"skills"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, fmt.Errorf("could not decode the '%s' skill list: %w", s.agentID, err)
 	}
+	// An always-on skill is in every turn already, so there is nothing to run.
 	skills := make([]event.SkillCommand, 0, len(body.Skills))
 	for _, sk := range body.Skills {
-		if sk.Name != browserPaneSkill {
-			skills = append(skills, sk)
+		if sk.Name != browserPaneSkill && !sk.AlwaysOn {
+			skills = append(skills, sk.SkillCommand)
 		}
 	}
 	return skills, nil

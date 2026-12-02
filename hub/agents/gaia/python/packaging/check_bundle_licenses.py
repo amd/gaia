@@ -54,6 +54,16 @@ FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
+    (
+        "libasound / ALSA (LGPL-2.1-or-later): speaker labelling loads the "
+        "host's copy; freeze.py's system_alsa_only() keeps it out of the binary",
+        re.compile(r"(?:^|[/\\])libasound[^/\\]*$"),
+    ),
+    (
+        "libkeyutils (LGPL-2.1-or-later), reached through the stdlib nis module's "
+        "libtirpc/Kerberos chain",
+        re.compile(r"(?:^|[/\\])libkeyutils[^/\\]*$"),
+    ),
 )
 
 
@@ -65,15 +75,6 @@ REVIEWED_LGPL: tuple[tuple[str, re.Pattern[str]], ...] = (
         "libquadmath (LGPL-2.1-or-later): GCC quad-precision runtime vendored by the "
         "numpy and faiss-cpu Linux wheels",
         re.compile(r"(?:^|[/\\])libquadmath[^/\\]*$"),
-    ),
-    (
-        "libasound / ALSA (LGPL-2.1-or-later): vendored by the sherpa-onnx Linux wheel",
-        re.compile(r"(?:^|[/\\])libasound[^/\\]*$"),
-    ),
-    (
-        "libkeyutils (LGPL-2.1-or-later): pulled in by the build container's system "
-        "OpenSSL/Kerberos",
-        re.compile(r"(?:^|[/\\])libkeyutils[^/\\]*$"),
     ),
 )
 

@@ -211,8 +211,9 @@
 
 .schedule-card-meta {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 4px 12px;
     margin-top: 6px;
     font-size: 12px;
     color: var(--text-secondary);
@@ -240,6 +241,12 @@
     animation: fade-cut-block both;
     animation-timeline: scroll(self block);
     overflow-wrap: anywhere;
+}
+
+/* A short Arabic prompt in a left-to-right UI sits at the card's left, like its name; its text keeps its own start. */
+:root:not([dir="rtl"]) .schedule-card-prompt:dir(rtl) {
+    inline-size: fit-content;
+    max-inline-size: 100%;
 }
 
 .schedule-card-actions {

@@ -16,6 +16,7 @@ from gaia.agents.base.call_risk import EXACT_TEXT_ARG, RISK_NOTE_ARG
 from gaia.agents.base.person_approval import visible, visible_strict
 from gaia.agents.base.tool_grants import (
     NAME_ARGS,
+    PATH_ACCESS_PROMPT_TOOL,
     PATH_TOOLS,
     GrantScope,
     grant_scope,
@@ -29,6 +30,7 @@ from gaia.agents.base.write_safety import (
 )
 from gaia.env import child_env
 from gaia.llm.surface_hints import surface_wording
+from gaia.utils.sizes import format_size
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +66,8 @@ MAX_DISPLAY_LINE_LENGTH = 120
 ANSI_RESET = "\033[0m"
 ANSI_BOLD = "\033[1m"
 ANSI_DIM = "\033[90m"  # Dark Gray
-ANSI_RED = "\033[91m"
 ANSI_GREEN = "\033[92m"
-ANSI_YELLOW = "\033[93m"
 ANSI_BLUE = "\033[94m"
-ANSI_MAGENTA = "\033[95m"
-ANSI_CYAN = "\033[96m"
 
 
 # === Confirmation-gated tools ===
@@ -117,8 +115,47 @@ def auto_approve_env_enabled() -> bool:
     return (reader(AUTO_APPROVE_ENV_VAR) or "").strip().lower() in _TRUTHY_ENV_VALUES
 
 
-def unattended_denial_message(tool_name: str) -> str:
-    """Actionable denial text for a gated tool with no human to ask."""
+def cli_approval_remedy(tool_name: str) -> str:
+    """The ``gaia -p`` flag that lets *tool_name* run with nobody to ask."""
+    if tool_name == PATH_ACCESS_PROMPT_TOOL:
+        return (
+            "Re-run with --full-access to grant paths outside the current folder "
+            "for this run (it also turns the shell guardrails off)."
+        )
+    return (
+        "Re-run with --dangerously-skip-permissions to let this run use "
+        "gated tools without asking, or --full-access to also turn the shell "
+        "guardrails off."
+    )
+
+
+def cli_refusal_message(tool_name: str) -> str:
+    """How a ``gaia -p`` turn that stopped at an unapprovable tool ends."""
+    return (
+        f"I stopped before running '{tool_name}' because it needs your approval, "
+        f"and gaia -p has nobody to ask. {cli_approval_remedy(tool_name)}"
+    )
+
+
+def cli_skipped_step_note(tool_name: str) -> str:
+    """The line a ``gaia -p`` answer reached after a denied step ends with."""
+    return (
+        f"Note: I skipped '{tool_name}' because it needs your approval, and "
+        f"gaia -p has nobody to ask. {cli_approval_remedy(tool_name)}"
+    )
+
+
+def unattended_denial_message(tool_name: str, surface: str = "") -> str:
+    """Actionable denial text for a gated tool with no human to ask.
+
+    *surface* ``"cli"`` is ``gaia -p``, whose remedy is a flag.
+    """
+    if surface == "cli":
+        return (
+            f"'{tool_name}' requires explicit user approval and cannot run "
+            "unattended: gaia -p has nobody to ask. "
+            f"{cli_approval_remedy(tool_name)}"
+        )
     return (
         f"'{tool_name}' requires explicit user approval and cannot run "
         "unattended: this console has no interactive terminal to ask on. "
@@ -406,6 +443,9 @@ class OutputHandler(ABC):
     that would pre-approve the marked call never sees one.
     """
 
+    approval_surface: str = ""
+    """Whose remedy an unattended denial names; ``"cli"`` is ``gaia -p``."""
+
     _last_denial: Optional[Denial] = None
     _answered_prompt: Optional[str] = None
     """The most recent denial (#2210).
@@ -413,6 +453,9 @@ class OutputHandler(ABC):
     Bound to the tool so a handler that denies without recording a reason can
     never inherit the previous tool's explanation.
     """
+
+    _succeeded_since_denial: bool = False
+    """A tool call ran and succeeded after :attr:`_last_denial` was recorded."""
 
     # === Core Progress/State Methods (Required) ===
 
@@ -512,8 +555,14 @@ class OutputHandler(ABC):
         the same thing in words for clients that only show text. Optional.
         """
 
-    def report_draft(self, tool: str, text: str) -> None:
-        """The text a tool call is being written with, so far. Optional."""
+    def report_draft(self, tool: str, text: str, target: str = "") -> None:
+        """The text a tool call is being written with, so far. Optional.
+
+        ``target`` is the file the text is for, when the tool names one.
+        """
+
+    def report_speed(self, tokens: int, ms: int) -> None:
+        """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
 
     def restart_answer(self, message: str) -> None:
         """The reply streamed so far was cut off and the step starts over.
@@ -674,7 +723,9 @@ class OutputHandler(ABC):
             self.log_auto_approval(tool_name)
             return True
         return self.deny_tool_execution(
-            tool_name, unattended_denial_message(tool_name), unattended=True
+            tool_name,
+            unattended_denial_message(tool_name, self.approval_surface),
+            unattended=True,
         )
 
     def auto_approve_confirmations_enabled(self) -> bool:
@@ -793,7 +844,14 @@ class OutputHandler(ABC):
     ) -> bool:
         """Record and log a denial, then return False for the caller to return."""
         self._last_denial = Denial(tool_name, reason, timed_out, unattended)
-        logger.warning("Denied confirmation-gated tool '%s': %s", tool_name, reason)
+        self._succeeded_since_denial = False
+        # gaia -p ends the turn on this refusal and prints it; stderr says it once.
+        level = (
+            logging.INFO
+            if unattended and self.approval_surface == "cli"
+            else logging.WARNING
+        )
+        logger.log(level, "Denied confirmation-gated tool '%s': %s", tool_name, reason)
         return False
 
     def confirmation_denied_reason(self, tool_name: str) -> str:
@@ -818,6 +876,20 @@ class OutputHandler(ABC):
         """True when this tool's most recent denial had no person to ask."""
         recorded = self._last_denial
         return bool(recorded and recorded.tool == tool_name and recorded.unattended)
+
+    def unattended_denial(self) -> Optional[Denial]:
+        """The most recent denial when nothing could ask a person, else None."""
+        recorded = self._last_denial
+        return recorded if recorded and recorded.unattended else None
+
+    def note_tool_succeeded(self) -> None:
+        """Record that a tool call ran and succeeded (after any denial so far)."""
+        if self._last_denial is not None:
+            self._succeeded_since_denial = True
+
+    def recovered_from_denial(self) -> bool:
+        """True when a tool call succeeded after the most recent denial."""
+        return self._last_denial is not None and self._succeeded_since_denial
 
     def print_policy_alert(
         self,
@@ -1026,7 +1098,7 @@ class TerminalConfirmationMixin:
             return True
 
         if not terminal_is_interactive():
-            reason = unattended_denial_message(tool_name)
+            reason = unattended_denial_message(tool_name, self.approval_surface)
             # A model that keeps retrying the tool would otherwise repeat the
             # whole notice each time; the log still records every denial.
             if tool_name not in self._notified_denials():
@@ -1448,39 +1520,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
                     print(f"  {i+1}. ► {step_text} ◄ (current step)")
                 else:
                     print(f"  {i+1}. {step_text}")
-
-    def print_plan_progress(
-        self, current_step: int, total_steps: int, completed_steps: int = None
-    ):
-        """
-        Print progress in plan execution
-
-        Args:
-            current_step: Current step being executed (1-based)
-            total_steps: Total number of steps in the plan
-            completed_steps: Optional number of already completed steps
-        """
-        if completed_steps is None:
-            completed_steps = current_step - 1
-
-        progress_str = f"[Step {current_step}/{total_steps}]"
-        progress_bar = ""
-
-        # Create a simple progress bar
-        if total_steps > 0:
-            bar_width = 20
-            completed_chars = int((completed_steps / total_steps) * bar_width)
-            current_char = 1 if current_step <= total_steps else 0
-            remaining_chars = bar_width - completed_chars - current_char
-
-            progress_bar = (
-                "█" * completed_chars + "▶" * current_char + "░" * remaining_chars
-            )
-
-        if self.rich_available:
-            self.rprint(f"[cyan]{progress_str}[/cyan] {progress_bar}")
-        else:
-            print(f"{progress_str} {progress_bar}")
 
     def print_checklist(self, items: List[Any], current_idx: int) -> None:
         """Print the checklist with current item highlighted.
@@ -2235,7 +2274,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
             self.console.print(
                 f"\n[bold green]📄 New file detected:[/bold green] [cyan]{filename}[/cyan]"
             )
-            size_str = self._format_file_size(size)
+            size_str = format_size(size)
             self.console.print(f"   [dim]Size:[/dim] {size_str}")
             self.console.print(f"   [dim]Type:[/dim] {extension or 'unknown'}")
         else:
@@ -2286,17 +2325,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
             )
         else:
             print(f"\n📦 File moved: {src_filename} → {dest_filename}")
-
-    def _format_file_size(self, size_bytes: int) -> str:
-        """Format file size in human-readable format."""
-        if size_bytes < 1024:
-            return f"{size_bytes} B"
-        elif size_bytes < 1024 * 1024:
-            return f"{size_bytes / 1024:.1f} KB"
-        elif size_bytes < 1024 * 1024 * 1024:
-            return f"{size_bytes / (1024 * 1024):.1f} MB"
-        else:
-            return f"{size_bytes / (1024 * 1024 * 1024):.1f} GB"
 
     # === VLM/Model Progress Output Methods ===
 

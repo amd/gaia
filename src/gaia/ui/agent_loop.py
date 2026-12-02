@@ -559,9 +559,11 @@ class AgentLoop:
                 agent_type = session.get("agent_type") or "chat"
                 registry = _helpers._agent_registry
                 flagship = registry.get("gaia") if registry is not None else None
-                if flagship is not None and flagship.is_sidecar:
-                    # The agent runs as its own binary, as the apps ship it: the
-                    # tick goes to it through the daemon, as scheduled prompts do.
+                if (
+                    flagship is not None and flagship.is_sidecar
+                ) or _helpers._native_flagship_chosen():
+                    # The agent runs as its own binary (packaged Python flagship or gaiacpp):
+                    # the tick goes to it through the daemon, as scheduled prompts do.
                     # Its set_loop_state call reaches sse_handler through the relay.
                     model_id = db.get_setting("custom_model") or session.get("model")
                     if not _may_spend(model_id):
