@@ -20,6 +20,7 @@ from gaia.chat.prompts import Prompts
 from gaia.daemon.broker_client import LeaseWaitCancelled, lease_cancel_scope
 from gaia.llm import create_client
 from gaia.llm.base_client import LLMClient
+from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
 from gaia.llm.exceptions import NotSupportedError
 from gaia.llm.lemonade_client import (
     GPU_CTX_SIZE,
@@ -109,7 +110,7 @@ class AgentConfig:
     use_local_llm: bool = (
         True  # Use local LLM (computed as not use_claude if not explicitly set)
     )
-    claude_model: str = "claude-sonnet-5"  # Claude model when use_claude=True
+    claude_model: str = DEFAULT_CLAUDE_MODEL  # Claude model when use_claude=True
     base_url: Optional[str] = (
         None  # Lemonade server base URL (None = use LEMONADE_BASE_URL env var)
     )
@@ -1358,7 +1359,7 @@ class AgentSDK:
     def _estimate_tokens(self, text: str) -> int:
         """
         Estimate the number of tokens in text.
-        Uses rough approximation of 4 characters per token.
+        Uses :func:`gaia.rag.text_units.estimate_tokens`.
 
         Args:
             text: The text to estimate tokens for
@@ -1366,9 +1367,10 @@ class AgentSDK:
         Returns:
             Estimated token count
         """
-        # Rough approximation: ~4 characters per token for English text
-        # This is conservative to avoid overrunning context
-        return len(text) // 4
+        # Local: gaia.rag imports this module.
+        from gaia.rag.text_units import estimate_tokens
+
+        return estimate_tokens(text)
 
     def _truncate_rag_context(self, context: str, max_tokens: int) -> str:
         """
@@ -1386,8 +1388,11 @@ class AgentSDK:
         if estimated_tokens <= max_tokens:
             return context
 
-        # Calculate how many characters we can keep
-        target_chars = max_tokens * 4  # Using same 4:1 ratio
+        # Chars per token as estimated: 4 for plain text, fewer for CJK.
+        chars_per_token = 4
+        if estimated_tokens:
+            chars_per_token = min(4, len(context) / estimated_tokens)
+        target_chars = int(max_tokens * chars_per_token)
 
         # Truncate and add ellipsis
         truncated = context[: target_chars - 20]  # Leave room for ellipsis

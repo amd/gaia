@@ -61,6 +61,7 @@ public:
     struct Request {
         std::string toolName;
         json args;
+        bool allowAlways = true;  // false: the modal offers no "always allow"
     };
 
     /// Called when a request arrives, so the UI thread can redraw.
@@ -76,7 +77,7 @@ public:
     /// Agent thread: publish the request and block until resolve() or
     /// shutdown(). Returns DENY once shutdown() has been called — no screen
     /// means nobody can approve.
-    ToolConfirmResult request(const std::string& toolName, const json& args);
+    ToolConfirmResult request(const std::string& toolName, const json& args, bool allowAlways = true);
 
     /// UI thread: the request awaiting a decision, if any.
     bool hasPending() const;

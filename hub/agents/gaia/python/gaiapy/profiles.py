@@ -64,6 +64,7 @@ TOOL_GROUP_REGISTRARS: Dict[str, Tuple[str, ...]] = {
     "full_screenshot": ("register_screenshot_tools",),
     "media_transcribe": ("register_audio_tools",),
     "loop_wait": ("register_wait_tools",),
+    "app_help": ("register_app_help_tools",),
 }
 
 
@@ -165,6 +166,7 @@ PROFILE_SPECS: Dict[str, ProfileSpec] = {
             "full_screenshot",
             "media_transcribe",
             "loop_wait",
+            "app_help",
         ),
         generic_file_ops=True,
         web_tools=True,

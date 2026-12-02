@@ -111,10 +111,10 @@ class TestGoalCRUD:
 
     def test_delete_cascades_to_tasks(self, store):
         goal = _make_goal(store)
-        store.add_task(goal.id, "Task 1")
+        task = store.add_task(goal.id, "Task 1")
         store.delete_goal(goal.id)
         # Tasks should be gone (CASCADE)
-        assert store.get_goal_tasks(goal.id) == []
+        assert store.get_task(task.id) is None
 
 
 # ===========================================================================
@@ -235,12 +235,12 @@ class TestTaskCRUD:
         assert updated.status == "completed"
         assert updated.result == "Written 42 lines."
 
-    def test_get_goal_tasks_ordered_by_index(self, store):
+    def test_goal_tasks_ordered_by_index(self, store):
         goal = _make_goal(store)
         store.add_task(goal.id, "Third", order_index=2)
         store.add_task(goal.id, "First", order_index=0)
         store.add_task(goal.id, "Second", order_index=1)
-        tasks = store.get_goal_tasks(goal.id)
+        tasks = store.get_goal(goal.id).tasks
         assert [t.order_index for t in tasks] == [0, 1, 2]
         assert tasks[0].description == "First"
 
@@ -612,10 +612,52 @@ class TestGoalTransitionsEnforced:
             store.cancel_goal(goal.id)
         assert store.get_goal(goal.id).status == state
 
+    def _failed_goal(self, store):
+        goal = _make_goal(store, source="user")
+        for _ in range(3):
+            store.record_unfinished_run(goal.id, "blocked", max_tries=3, first_wait_s=0)
+        assert store.get_goal(goal.id).status == "failed"
+        return goal
+
+    def test_retry_requeues_a_failed_goal_with_a_fresh_budget(self, store):
+        goal = self._failed_goal(store)
+
+        retried = store.retry_goal(goal.id)
+
+        assert retried.status == "queued"
+        assert retried.attempts == 0 and retried.check_backs == 0
+        assert retried.retry_at is None
+
+    def test_retry_twice_leaves_the_requeued_goal_alone(self, store):
+        goal = self._failed_goal(store)
+        store.retry_goal(goal.id)
+        store.record_unfinished_run(goal.id, "blocked", max_tries=3, first_wait_s=60)
+
+        again = store.retry_goal(goal.id)
+
+        assert again.status == "queued" and again.attempts == 1
+        assert again.retry_at is not None
+
+    @pytest.mark.parametrize(
+        "state", ["in_progress", "completed", "cancelled", "rejected"]
+    )
+    def test_retry_refused_unless_failed(self, store, state):
+        from gaia.agents.base.goal_store import GoalTransitionError
+
+        goal = self._failed_goal(store)
+        store.update_goal_status(goal.id, "queued")
+        store.record_unfinished_run(goal.id, "blocked", max_tries=3, first_wait_s=0)
+        store.update_goal_status(goal.id, state)
+        with pytest.raises(GoalTransitionError):
+            store.retry_goal(goal.id)
+        kept = store.get_goal(goal.id)
+        assert kept.status == state and kept.attempts == 1
+
     def test_missing_goal_still_returns_none(self, store):
         assert store.approve_goal("nope") is None
         assert store.reject_goal("nope") is None
         assert store.cancel_goal("nope") is None
+        assert store.retry_goal("nope") is None
 
     def test_transition_error_is_a_value_error(self):
         from gaia.agents.base.goal_store import GoalTransitionError
