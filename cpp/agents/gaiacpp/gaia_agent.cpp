@@ -2592,8 +2592,13 @@ RunnerSummary readRunnerSummary(const std::string& text, const std::string& comm
     static const std::regex ctest(R"(\d+% tests passed, (\d+) tests failed out of (\d+)[ \t]*)");
     static const std::regex catch2(
         R"(All tests passed \(.*\)[ \t]*|test cases:[ \t]*(\d+)(?:[ \t]*\|[ \t]*\d+ \w+)*[ \t]*)");
-    static const std::regex doctestResults(R"([ \t]*TestResults\(failed=(\d+), attempted=(\d+)\)[ \t]*)");
-    static const std::regex doctestFailed(R"(\*{3}Test Failed\*{3} [1-9]\d* failures?\.?[ \t]*)");
+    // doctest: `TestResults(failed=0, attempted=113)` (with any prefix, and a 3.13 `skipped=`),
+    // `***Test Failed*** 2 failures.` or `… 2 failures and 1 skipped test.`; Sphinx's doctest
+    // builder: `  113 tests` then `    0 failures in tests`.
+    static const std::regex doctestResults(R"(\bTestResults\(failed=(\d+), attempted=(\d+)[^)\n]*\))");
+    static const std::regex doctestFailed(R"(\*{3}Test Failed\*{3} [1-9]\d* failures?)");
+    static const std::regex sphinxTests(R"([ \t]*(\d+) tests?[ \t]*)");
+    static const std::regex sphinxFailures(R"([ \t]*(\d+) failures? in tests[ \t]*)");
     static const std::regex counted(R"(\b[1-9]\d* (?:passed|failed|passing|failing)\b)");
     static const std::regex failure(R"(\b[1-9]\d* (?:subtests? )?(?:failed|error|errors|failing)\b|\bFAILED \()");
 
@@ -2653,10 +2658,17 @@ RunnerSummary readRunnerSummary(const std::string& text, const std::string& comm
             note(m[2].str() != "0", m[1].str() != "0");
         } else if (std::regex_match(line, m, catch2)) {
             note(!m[1].matched || m[1].str() != "0", line.find(" failed") != std::string::npos);
-        } else if (std::regex_match(line, m, doctestResults)) {
+        } else if (std::regex_search(line, m, doctestResults)) {
             note(m[2].str() != "0", m[1].str() != "0");
-        } else if (std::regex_match(line, doctestFailed)) {
+        } else if (std::regex_search(line, doctestFailed)) {
             note(true, true);
+        } else if (std::regex_match(line, m, sphinxTests)) {
+            size_t next = i + 1;
+            while (next < lines.size() && lines[next].find_first_not_of(" \t") == std::string::npos) ++next;
+            std::smatch f;
+            if (next < lines.size() && std::regex_match(lines[next], f, sphinxFailures)) {
+                note(m[1].str() != "0", f[1].str() != "0");
+            }
         }
     }
     // A runner that found nothing to run says so in its own words.
@@ -2676,11 +2688,12 @@ const std::regex& testRunnerWords() {
     static const std::regex runner(
         R"((?:^|[\s;&|(`/\\])(?:pytest|py\.test|tox|nox|ctest|jest|vitest|mocha|nose2|phpunit|rspec)(?:\.exe|\.cmd)?(?=[\s;&|)`]|$))"
         R"(|(?:^|[\s;&|(`/\\])(?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s*(?:pytest|unittest|doctest)\b)"
-        R"(|\bdoctest\.(?:testmod|testfile|DocTestRunner|DocTestSuite)\b)"
+        R"(|\bdoctest\.(?:testmod|testfile|DocTestRunner|DocTestSuite)\s*\()"
+        R"(|\bsphinx(?:-build)?(?:\.exe)?\s+(?:\S+\s+)*?-b\s*doctest\b)"
         R"(|\b(?:npm|yarn|pnpm|bun)(?:\.cmd)?\s+(?:run\s+)?test\b|\bnpx\s+(?:jest|vitest|mocha)\b)"
         R"(|\bnode(?:\.exe)?\s+(?:\S+\s+)*?--test\b)"
         R"(|\b(?:go|cargo|dotnet|deno|swift)\s+test\b|\b(?:mvn|mvnw)\s+(?:\S+\s+)*(?:test|verify)\b)"
-        R"(|\bgradlew?(?:\.bat)?\s+(?:\S+\s+)*(?:test|check)\b|\b(?:make|gmake|ninja)\s+(?:\S+\s+)*(?:tests?|check)\b)"
+        R"(|\bgradlew?(?:\.bat)?\s+(?:\S+\s+)*(?:test|check)\b|\b(?:make|gmake|ninja)\s+(?:\S+\s+)*(?:tests?|check|doctest)\b)"
         R"(|\b(?:uv|poetry|pipenv|hatch|pdm)\s+run\s+(?:\S+\s+)*?(?:pytest|python\s+-m\s+(?:pytest|unittest))\b)"
         R"(|)" + std::string(kTestBinary),
         std::regex::icase);
@@ -2731,35 +2744,44 @@ std::string withoutPrintedText(const std::string& command) {
         // Its arguments, quotes kept whole, up to the next unquoted `;`, `&`, `|` or newline.
         const size_t from = i + len;
         size_t j = from;
-        char quote = 0;
-        int depth = 0;
         bool substitutes = false;  // `echo "$(pytest)"` runs pytest: not only printed
-        for (; j < command.size(); ++j) {
-            const char ch = command[j];
-            if (ch == '`' || (ch == '$' && j + 1 < command.size() && command[j + 1] == '(')) substitutes = true;
-            if (ch == '\\' && quote != '\'') {
-                ++j;  // an escaped character is no quote or separator
-                continue;
+        // A quote never closed (`echo done # it's ok`) isn't one: that character alone is read
+        // as plain text and the scan runs again.
+        std::string text = command;
+        for (int pass = 0;; ++pass) {
+            char quote = 0;
+            size_t quoteAt = 0;
+            int depth = 0;
+            substitutes = false;
+            for (j = from; j < text.size(); ++j) {
+                const char ch = text[j];
+                if (ch == '`' || (ch == '$' && j + 1 < text.size() && text[j + 1] == '(')) substitutes = true;
+                if (ch == '\\' && quote != '\'') {
+                    ++j;  // an escaped character is no quote or separator
+                    continue;
+                }
+                if (quote) {
+                    if (ch == quote) quote = 0;
+                } else if (ch == '"' || ch == '\'') {
+                    quote = ch;
+                    quoteAt = j;
+                } else if (ch == '(') {
+                    ++depth;
+                } else if (ch == ')') {
+                    if (depth == 0) break;  // the end of the substitution the echo is in
+                    --depth;
+                } else if (depth == 0 && (ch == ';' || ch == '&' || ch == '|' || ch == '\n')) {
+                    break;
+                }
             }
-            if (quote) {
-                if (ch == quote) quote = 0;
-            } else if (ch == '"' || ch == '\'') {
-                quote = ch;
-            } else if (ch == '(') {
-                ++depth;
-            } else if (ch == ')') {
-                if (depth == 0) break;  // the end of the substitution the echo is in
-                --depth;
-            } else if (depth == 0 && (ch == ';' || ch == '&' || ch == '|' || ch == '\n')) {
+            j = (std::min)(j, text.size());
+            if (!quote) break;
+            if (pass >= 16) {
+                j = text.find_first_of(";&|\n)", from);
+                if (j == std::string::npos) j = text.size();
                 break;
             }
-        }
-        j = (std::min)(j, command.size());
-        if (quote) {
-            // A quote never closed (`echo done # it's ok`): the shell didn't read it as one, so the
-            // text ends at the first separator.
-            j = command.find_first_of(";&|\n)", from);
-            if (j == std::string::npos) j = command.size();
+            text[quoteAt] = ' ';
         }
         // Piped into a shell, what it prints is run: `echo "pytest -q" | sh`.
         bool runByShell = false;
@@ -2857,36 +2879,37 @@ bool onlySetsUpRunner(const std::string& command) {
 }
 
 // The pieces of a shell command between `;`, `&&`, `||`, `|` and newlines, quotes kept whole.
-// A quote never closed (an apostrophe in a comment, `it\'s`) isn't one: then quotes are ignored.
-std::vector<std::string> shellSegments(const std::string& command, bool quotesCount = true) {
-    std::vector<std::string> segments(1);
-    char quote = 0;
-    bool escaped = false;
-    for (const char ch : command) {
-        if (escaped) {
-            escaped = false;
-        } else if (ch == '\\' && quote != '\'') {
-            escaped = true;
-        } else if (!quotesCount) {
-            const bool redirect = ch == '&' && !segments.back().empty() && segments.back().back() == '>';
-            if (!redirect && (ch == ';' || ch == '&' || ch == '|' || ch == '\n')) {
+// A quote never closed (an apostrophe in a comment) isn't one: that character alone is read as
+// plain text, and the quotes around it still count.
+std::vector<std::string> shellSegments(const std::string& command) {
+    std::string text = command;
+    for (int pass = 0;; ++pass) {
+        std::vector<std::string> segments(1);
+        char quote = 0;
+        size_t quoteAt = 0;
+        bool escaped = false;
+        for (size_t i = 0; i < text.size(); ++i) {
+            const char ch = text[i];
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\' && quote != '\'') {
+                escaped = true;
+            } else if (quote) {
+                if (ch == quote) quote = 0;
+            } else if (ch == '"' || ch == '\'') {
+                quote = ch;
+                quoteAt = i;
+            } else if (ch == '&' && !segments.back().empty() && segments.back().back() == '>') {
+                // `2>&1` is a redirect, not a separator.
+            } else if (ch == ';' || ch == '&' || ch == '|' || ch == '\n') {
                 if (!segments.back().empty()) segments.emplace_back();
                 continue;
             }
-        } else if (quote) {
-            if (ch == quote) quote = 0;
-        } else if (ch == '"' || ch == '\'') {
-            quote = ch;
-        } else if (ch == '&' && !segments.back().empty() && segments.back().back() == '>') {
-            // `2>&1` is a redirect, not a separator.
-        } else if (ch == ';' || ch == '&' || ch == '|' || ch == '\n') {
-            if (!segments.back().empty()) segments.emplace_back();
-            continue;
+            segments.back() += ch;
         }
-        segments.back() += ch;
+        if (!quote || pass >= 16) return segments;
+        text[quoteAt] = ' ';
     }
-    if (quote && quotesCount) return shellSegments(command, false);
-    return segments;
 }
 
 // The command substitutions in a command, `$(…)` and backquoted, as [begin, end) and the text
@@ -4048,7 +4071,7 @@ std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
     static const std::regex packageTable(R"((?:^|\n)[ \t]*\[package\])");
     static const std::regex defaultMembers(R"((?:^|\n)[ \t]*default-members[ \t]*=)");
     static const std::regex movesFolder(R"(^\s*(?:cd|pushd|popd)(?:\s|$))");
-    static const std::regex ownShell(R"(\(|\s-c\s)");
+    static const std::regex ownShell(R"((?:^|[\s;&|(/])(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*-c\s)");
     std::map<std::string, std::string> manifests;
     const auto manifest = [&](const fs::path& dir) -> const std::string& {
         const std::string p = (dir / "Cargo.toml").generic_string();
@@ -4091,7 +4114,16 @@ std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
         const std::vector<std::string> segments = shellSegments(withoutPrintedText(command));
         // The folder the shell reports is where it ended; a plain run is judged by it only when
         // nothing after it, and no subshell, moved somewhere else.
-        const bool ownShellInIt = std::regex_search(command, ownShell);
+        // A subshell `( … )` where a command goes, or `bash -c`; not `$(nproc)`, `$((…))`, a grep
+        // pattern "(a|b)" or `grep -c`.
+        bool ownShellInIt = std::regex_search(command, ownShell);
+        if (!ownShellInIt) {
+            const std::string searched = withoutPrintedText(command);
+            for (size_t k = 0; k < searched.size() && !ownShellInIt; ++k) {
+                ownShellInIt = searched[k] == '(' && (k == 0 || (searched[k - 1] != '$' && searched[k - 1] != '(')) &&
+                               startsCommand(searched, k);
+            }
+        }
         for (size_t si = 0; si < segments.size(); ++si) {
             std::smatch at;
             if (!std::regex_search(segments[si], at, cargoTest)) continue;
