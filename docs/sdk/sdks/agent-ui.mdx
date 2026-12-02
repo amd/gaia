@@ -1060,38 +1060,159 @@ Deleting a chat deletes its copies.
     never finished, or while a turn is running.
   </Accordion>
 
-  <Accordion title="GET /api/sessions/{session_id}/changes/git">
-    The git repositories holding the chat's changed files:
-    `{"available": true, "repos": [{"root", "branch", "remote", "default_branch",
-    "gh", "files", "uncommitted", "ignored", "draft": {"title", "body"},
-    "pr_blocked"}]}`. `ignored` lists the chat's files git ignores; they are
-    left out of `files` and never committed. `draft` is drafted from the chat's requests for the turns that changed those
-    files; `pr_blocked` says why a pull request can't be opened (no `gh`, no
-    remote, or on the default branch), or is null.
+  <Accordion title="GET /api/sessions/{session_id}/git/status">
+    Every git repository the chat works in: the repositories of its folders,
+    then those of files it changed. `{"available": true, "reason": null,
+    "repos": [...], "untrusted": [{"root", "name"}]}`; `available` is false
+    with `reason: "git_missing"` when git is not installed. A repository whose
+    own git config sets anything that can start a program (a filter, an
+    external diff, a signing program, an alias) is listed under `untrusted`,
+    and no git command runs in it until `git/trust` is called. Each repository
+    in `repos` has `root`, `name`, `branch` (the
+    short commit when `detached`), `initial` (no commit yet), `published` (the
+    branch's copy on a remote, or null), `ahead`/`behind` against it, `base`
+    (`{"ref", "branch", "ahead", "behind"}` for the main branch), `on_base`,
+    `remotes` (`[{"name", "slug"}]`, `slug` set for GitHub), `push_remote`,
+    `github`, `gh`, `operation` (`"merge"`, `"rebase"`, ... or null),
+    `worktree` (`{"linked", "main_root", "managed"}`), `last_commit`, `files`,
+    `more` (files past the first 300), `totals` and `pr_seen` (the last pull
+    request read for the branch).
+
+    Each file has `path`, `old_path` (renames), `change` (`modified`, `added`,
+    `deleted`, `renamed`, `untracked`, `conflicted`), `staged`, `unstaged`,
+    `additions`, `deletions` (null for binary files) and `from_chat`. The read
+    takes no index lock and never runs a repository's `core.fsmonitor`
+    command.
   </Accordion>
 
-  <Accordion title="POST /api/sessions/{session_id}/changes/git/commit">
-    **Request:** `{"root": "...", "message": "...", "confirmed": true}`
+  <Accordion title="GET /api/sessions/{session_id}/git/diff">
+    **Query:** `root`, `scope` (`working`, the default, or `branch`).
 
-    Stages only the files the chat changed in `root`, outside any folder removed
-    from the chat (deletions included, names taken literally, never as
-    patterns) and
-    commits them with `message`; other staged or changed files are left alone
-    and hooks run as usual. Files git ignores are left out and returned in
-    `ignored`. Returns `{"root", "commit", "files", "ignored"}`. **400**
-    without `"confirmed": true`, for an empty message, for a repository in a
-    folder removed from the chat, when every changed file is ignored, or when
-    git refuses; **409** while a turn is
-    running.
+    The files that differ: uncommitted work, or everything on the branch that
+    is not in its base, uncommitted work included. Returns `{"root", "scope",
+    "base", "files", "more"}` with files shaped as in `git/status`. **400**
+    for a repository the chat does not work in.
   </Accordion>
 
-  <Accordion title="POST /api/sessions/{session_id}/changes/git/pr">
-    **Request:** `{"root": "...", "title": "...", "body": "...", "confirmed": true}`
+  <Accordion title="GET /api/sessions/{session_id}/git/diff/file">
+    **Query:** `root`, `path`, `scope`, and `old_path` for a rename.
 
-    Pushes the current branch with `--set-upstream` (never forced), then runs
-    `gh pr create`. Returns `{"root", "url"}`. **400** without confirmation,
-    while the chat's internet is off, on the default branch, or without `gh` or
-    a remote.
+    One file's unified diff: `{"path", "unified", "binary", "truncated"}`.
+    Diff drivers and textconv filters configured in the repository are never
+    run. **400** for a path outside the repository, outside the folders the
+    chat was given, or in a folder removed from the chat.
+  </Accordion>
+
+  <Accordion title="POST /api/sessions/{session_id}/git/trust">
+    **Request:** `{"root": "...", "confirmed": true}`
+
+    Lets GAIA run git in a repository listed under `untrusted`. The trust
+    covers the settings in the repository's git config that can start a
+    program, as they stand; adding or changing one lists the repository as
+    untrusted again. Other settings, such as the upstream `git push
+    --set-upstream` records, can change without asking again.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/git/pr">
+    **Query:** `root`.
+
+    The current branch's pull request, read from GitHub with `gh`, with its
+    review feedback and Auto-fix state: `{"available": true, "reason": null,
+    "pr": {...} | null, "feedback": [...], "autofix": {...}}`. Every key is
+    always present. `pr` has `number`, `title`, `url`, `repo`, `state`
+    (`open`, `draft`, `merged`, `closed`), `review`, `conflicts`, `base`,
+    `head`, `head_sha`, `author`, `additions`, `deletions` and `checks`
+    (`{"state", "counts", "items": [{"name", "workflow", "state", "url"}]}`,
+    failures first). Only a pull request whose head belongs to one of the
+    checkout's own remotes counts, and a merged or closed one only while the
+    branch still holds its last commit.
+
+    `feedback` lists what reviewers asked on an open or draft pull request,
+    read with one `gh api graphql` call: `[{"id", "kind", "author",
+    "trusted", "body", "path", "line", "url", "at", "handled"}]`, oldest
+    first, at most 30. `kind` is `comment`, `review` or `thread` (one open
+    review thread, its comments as `login: text` lines). Hidden comments,
+    empty ones, resolved threads and anything the pull request's author wrote
+    last are left out. `trusted` is true for the repository's owner, members,
+    collaborators and bots. Each `body` is cut at 2,000 characters.
+
+    `autofix` is `{"enabled", "next", "paused", "rounds", "limit"}`, kept per
+    chat, repository and branch. While enabled, `next` names the one thing to
+    fix: `{"kind": "conflicts" | "checks" | "comments", "keys": [...]}`, in
+    that order. Conflicts and failed checks count once per head commit
+    (`conflicts:<sha>`, `checks:<sha>`); failed checks wait until no check is
+    still running; `comments` lists unhandled trusted feedback. After `limit`
+    (6) rounds `paused` is `"attempts"` and `next` is null until Auto-fix is
+    turned on again.
+
+    `available` is false, with a `reason`, when there is nothing to ask:
+    `no_branch`, `not_github`, `internet_off`, `gh_missing` or
+    `gh_signed_out`; `feedback` is then empty and `autofix` keeps its stored
+    `enabled` with `next` null. Any other `gh` failure is a **400**.
+  </Accordion>
+
+  <Accordion title="POST /api/sessions/{session_id}/git/autofix">
+    **Request:** `{"root": "...", "enabled": true, "confirmed": true}`
+
+    Turns Auto-fix on or off for the branch checked out in `root`. Turning it
+    on is a standing rule, so it needs `confirmed` and starts over: nothing
+    handled, no rounds used. Turning it off needs no confirmation. Returns
+    `{"enabled"}`. **400** without confirmation, off a branch, or for a
+    repository the chat does not work in or has not trusted; **409** while a
+    turn is running.
+  </Accordion>
+
+  <Accordion title="POST /api/sessions/{session_id}/git/autofix/claim">
+    **Request:** `{"root": "...", "keys": ["conflicts:<sha>", ...]}` (1–50 keys)
+
+    Marks the keys from `autofix.next`, or feedback `id`s, as handled, so
+    they are not offered again; this works whether or not Auto-fix is on.
+    While it is on, each claim uses one round. Returns `{"claimed", "rounds"}`,
+    `claimed` counting keys not already handled. **400** and **409** as for
+    `git/autofix`.
+  </Accordion>
+
+  <Accordion title="POST /api/sessions/{session_id}/git/discard">
+    **Request:** `{"root": "...", "path": "...", "hunk": 0, "expected": "...",
+    "confirmed": true}`
+
+    Puts one hunk of an uncommitted file back as it is in the last commit;
+    cannot be undone. `expected` is the hunk as the user saw it, so a file
+    that changed since is refused. Returns `{"root", "path", "hunks_left"}`.
+    **400** without confirmation, for a new, staged or conflicted file, for a
+    hunk that no longer matches, or while a merge or rebase is in progress;
+    **409** while a turn is running.
+
+    Commits, branches, pushes, pulls and pull requests have no route here:
+    the GAIA agent makes them in the chat.
+  </Accordion>
+
+  <Accordion title="POST /api/sessions/{session_id}/git/worktree/remove">
+    **Request:** `{"root": "...", "confirmed": true}`
+
+    Removes a worktree GAIA created for a chat. Refused for any other
+    worktree and while it has uncommitted files; the branch and its commits
+    are kept.
+  </Accordion>
+
+  <Accordion title="POST /api/git/inspect">
+    Takes `{"path": "..."}` and returns `{"repo": {"root", "name", "branch",
+    "detached", "linked"} | null}`. Reads `.git` directly and never starts
+    git or goes to the network.
+  </Accordion>
+
+  <Accordion title="POST /api/git/summary">
+    Takes `{"session_ids": [...]}` and returns `{"sessions": {id: {"root",
+    "name", "branch", "detached", "linked", "pr"}}}` for chats whose first
+    folder is in a repository. Reads `.git` directly and never starts git or
+    goes to the network.
+
+    To start a chat in its own worktree, pass `"worktree": {"repo": "...",
+    "branch": "..."}` to `POST /api/sessions`: GAIA creates the branch from
+    the repository's current commit in `<repository>.worktrees/<branch>` and
+    gives the chat that folder, or the matching subfolder when `repo` is a
+    folder inside the repository. A chat that cannot be created leaves no
+    worktree behind.
   </Accordion>
 
   <Accordion title="GET /api/settings/undo">

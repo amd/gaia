@@ -5804,7 +5804,7 @@ _GIT_UNASKED_SUBCOMMANDS = frozenset(
 _GIT_PLAIN_CONFIG_KEY = re.compile(
     r"^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates"
     r"|symlinks|ignorecase|precomposeunicode|autocrlf|eol|longpaths)"
-    r"|remote\.[^\n]*\.(?:url|pushurl|fetch|prune|tagopt)"
+    r"|remote\.[^\n]*\.(?:url|pushurl|fetch|prune|tagopt|gh-resolved)"
     r"|branch\.[^\n]*\.(?:remote|merge|rebase|pushremote|description"
     r"|vscode-merge-base)"
     r"|extensions\.worktreeconfig|lfs\.repositoryformatversion|rerere\.enabled"
@@ -5862,35 +5862,49 @@ def _git_dirs(start: str) -> Optional[List[Path]]:
     return []
 
 
-def _git_repo_config_is_plain(start: str) -> bool:
-    """Whether the repository around *start* configures no program for git."""
+def _git_config_not_plain(start: str) -> Optional[List[str]]:
+    """The settings of the repository around *start* that are not plain.
+
+    Each is ``section.key=value`` (the subsection keeps its case), or the whole
+    line with its section when it isn't a ``key = value``; None when git's
+    view of the repository can't be read.
+    """
     dirs = _git_dirs(start)
     if dirs is None:
-        return False
+        return None
+    found = []
     for gitdir in dirs:
         for name in ("config", "config.worktree"):
             path = gitdir / name
             if not path.is_file():
                 continue
             section = ""
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                line = line.split("#", 1)[0].split(";", 1)[0]
+            for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw.split("#", 1)[0].split(";", 1)[0]
                 if not line.strip():
                     continue
                 header = _GIT_CONFIG_SECTION.match(line)
                 if header:
+                    name_, sub = header.group(1).lower(), header.group(2)
+                    section = f"{name_}.{sub}" if sub is not None else name_
                     if line[header.end() :].strip():
                         # `[log] showSignature = true` is one line to git.
-                        return False
-                    name_, sub = header.group(1), header.group(2)
-                    section = f"{name_}.{sub}" if sub is not None else name_
+                        found.append(raw.strip())
                     continue
                 key = _GIT_CONFIG_KEY.match(line)
-                if not key or not _GIT_PLAIN_CONFIG_KEY.match(
-                    f"{section}.{key.group(1)}".lower()
-                ):
-                    return False
-    return True
+                if not key:
+                    found.append(f"[{section}] {raw.strip()}")
+                    continue
+                setting = f"{section}.{key.group(1).lower()}"
+                if not _GIT_PLAIN_CONFIG_KEY.match(setting.lower()):
+                    # The raw value: a `#` inside quotes is part of it to git.
+                    found.append(f"{setting}={raw[key.end():].strip()}")
+    return found
+
+
+def _git_repo_config_is_plain(start: str) -> bool:
+    """Whether the repository around *start* configures no program for git."""
+    return _git_config_not_plain(start) == []
 
 
 _GIT_DIFF_FLAG = re.compile(

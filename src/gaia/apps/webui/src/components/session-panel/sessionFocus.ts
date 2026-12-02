@@ -157,6 +157,10 @@ export interface RanCommand {
     state: CommandState;
     /** The answer whose turn ran it; null while that turn is still running. */
     messageId: number | null;
+    /** How long it took, once it finished and said so. */
+    seconds?: number;
+    /** When a still-running command started, ms since epoch. */
+    startedAt?: number;
 }
 
 const SHELL_TOOL = 'run_shell_command';
@@ -205,7 +209,18 @@ export function commandsRun(messages: Message[], live: AgentStep[]): RanCommand[
         for (const step of steps ?? []) {
             if (step.type !== 'tool' || step.tool !== SHELL_TOOL) continue;
             const command = commandLine(step);
-            if (command) ran.push({ key: `${messageId ?? 'live'}-${step.id}`, command, state: commandState(step), messageId });
+            if (!command) continue;
+            const out = step.commandOutput as (Partial<CommandOutput> & { duration_seconds?: number }) | null | undefined;
+            const seconds = out?.durationSeconds ?? out?.duration_seconds;
+            ran.push({
+                key: `${messageId ?? 'live'}-${step.id}`,
+                command,
+                state: commandState(step),
+                messageId,
+                seconds: typeof seconds === 'number' ? seconds : undefined,
+                // A step's own clock, when it carries one: fixtures and old chats number steps instead.
+                startedAt: step.active && step.timestamp > 1e12 ? step.timestamp : undefined,
+            });
         }
     };
     for (const m of messages) if (m.role === 'assistant') add(m.agentSteps, m.id);
@@ -213,7 +228,34 @@ export function commandsRun(messages: Message[], live: AgentStep[]): RanCommand[
     return ran;
 }
 
-const CODE_EXTENSIONS = /\.(py|pyi|ipynb|ts|tsx|js|jsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|cs|java|kt|kts|swift|rb|php|lua|r|scala|sh|bash|zsh|ps1|psm1|bat|cmd|sql|html|htm|css|scss|vue|svelte|json|jsonc|yaml|yml|toml|ini|cfg|xml|gradle|cmake|mk|lock)$/i;
+const FILE_EDIT_TOOLS = new Set(['write_file', 'edit_file', 'file_write', 'file_edit']);
+/** A command that pushes a branch or acts on a pull request, anywhere in a chained line. */
+const PUBLISHING = /(?:^|[\s"'\\/&|;(])(?:git(?:\.exe)?"?\s+push|gh(?:\.exe)?"?\s+pr)\b/i;
+
+/**
+ * How many of *steps*' shell commands and file edits have finished, and how
+ * many of those commands pushed or touched a pull request. A call that never
+ * ran (declined, refused, timed out) is not counted.
+ */
+export function finishedWork(steps: AgentStep[]): { done: number; published: number } {
+    let done = 0;
+    let published = 0;
+    for (const step of steps) {
+        if (step.type !== 'tool' || step.active || step.declined || step.timedOut || step.refused || step.autoDeclined) continue;
+        if (step.tool && FILE_EDIT_TOOLS.has(step.tool)) {
+            done += 1;
+            continue;
+        }
+        if (step.tool !== SHELL_TOOL) continue;
+        const command = commandLine(step);
+        if (!command) continue;
+        done += 1;
+        if (PUBLISHING.test(command)) published += 1;
+    }
+    return { done, published };
+}
+
+const CODE_EXTENSIONS =/\.(py|pyi|ipynb|ts|tsx|js|jsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|cs|java|kt|kts|swift|rb|php|lua|r|scala|sh|bash|zsh|ps1|psm1|bat|cmd|sql|html|htm|css|scss|vue|svelte|json|jsonc|yaml|yml|toml|ini|cfg|xml|gradle|cmake|mk|lock)$/i;
 const CODE_NAMES = /^(makefile|dockerfile|cmakelists\.txt|requirements[\w.-]*\.txt|\.gitignore|\.env\.example)$/i;
 
 /** Whether *path* is source code or a project file: changing a note or a spreadsheet is not coding. */

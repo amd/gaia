@@ -52,6 +52,7 @@ import { TranscriptRow } from './TranscriptRow';
 import * as messageQueue from '../utils/messageQueue';
 import type { QueuedMessage } from '../utils/messageQueue';
 import { SessionPanel, SessionPanelToggle } from './session-panel/SessionPanel';
+import { GitChip } from './git/GitChip';
 import { PrivateChatButton } from './PrivateChatButton';
 import { SessionDocsBar } from './SessionDocsBar';
 import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
@@ -1743,6 +1744,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             <Edit3 size={12} aria-hidden="true" className="task-title-edit" />
                         </button>
                     )}
+                    <GitChip sessionId={sessionId} busy={isStreaming} />
                 </div>
                 <div className="task-header-right">
                     <button

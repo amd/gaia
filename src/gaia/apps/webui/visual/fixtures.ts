@@ -355,6 +355,9 @@ export async function withHarness(page: Page, view: Record<string, unknown>, put
         route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
 }
 
+/** Auto-fix off and never run, as the pull request read reports it. */
+export const AUTOFIX_OFF = { enabled: false, next: null, paused: null, rounds: 0, limit: 6 };
+
 const ROUTES: Record<string, unknown> = {
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
@@ -399,6 +402,13 @@ const ROUTES: Record<string, unknown> = {
         today: { usd: 0, answers: 0, unpriced_answers: 0, chats: 0, since: NOW.toISOString() },
     },
     [`GET /sessions/${ANSWER_SESSION}/changes`]: { turns: [] },
+    // A chat outside any git repository: no branch chip, no Git section.
+    [`GET /sessions/${ANSWER_SESSION}/git/status`]: { available: true, reason: null, repos: [], untrusted: [] },
+    [`GET /sessions/${ANSWER_SESSION}/git/pr`]: { available: true, reason: null, pr: null, feedback: [], autofix: AUTOFIX_OFF },
+    [`POST /sessions/${ANSWER_SESSION}/git/autofix`]: { enabled: true },
+    [`POST /sessions/${ANSWER_SESSION}/git/autofix/claim`]: { claimed: true, rounds: 1 },
+    'POST /git/summary': { sessions: {} },
+    'POST /git/inspect': { repo: null },
     [`GET /sessions/${ANSWER_SESSION}/changes/total`]: {
         files: [], totals: { files: 0, additions: 0, deletions: 0, uncounted: 0 }, turns: 0, pending: false, untracked: [], incomplete: false,
     },

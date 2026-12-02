@@ -240,26 +240,6 @@ describe('rows that show only when they apply', () => {
         expect(useSessionPanelStore.getState().sections.context).toBe(true);
     });
 
-    it('names the repository and branch once the chat has changed files', async () => {
-        mocked.getSessionGit.mockResolvedValue({
-            available: true,
-            repos: [{
-                root: 'C:\\Users\\me\\project', branch: 'feature/panel', remote: null, default_branch: 'main', gh: false,
-                files: ['a.ts', 'b.ts'], uncommitted: ['a.ts', 'b.ts'], ignored: [], draft: { title: '', body: '' }, pr_blocked: null,
-            }],
-        });
-        render(<EnvironmentSection sessionId={SID} busy={false} />);
-        await screen.findByText('project');
-        expect(screen.queryByText('feature/panel')).not.toBeInTheDocument();
-        expect(mocked.getSessionGit).not.toHaveBeenCalled();
-
-        act(() => useSessionPanelStore.getState().setSignals(SID, { changedFiles: 2 }));
-        expect(await screen.findByText('feature/panel')).toBeInTheDocument();
-        expect(screen.getByText('2 uncommitted')).toBeInTheDocument();
-        // The folder's name, not its whole Windows path.
-        expect(screen.getByText('feature/panel').parentElement).toHaveTextContent(/^project feature\/panel$/);
-    });
-
     it('names the mailbox for an email chat', async () => {
         useChatStore.setState({
             sessions: [{ ...useChatStore.getState().sessions[0], agent_type: 'email', mail_provider: 'google' }],

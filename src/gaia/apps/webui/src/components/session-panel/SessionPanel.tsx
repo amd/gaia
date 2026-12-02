@@ -27,6 +27,8 @@ import { PanelSection } from './PanelSection';
 import { EnvironmentSection } from './EnvironmentSection';
 import { OutputsSection } from './OutputsSection';
 import { ChangesSection } from './ChangesSection';
+import { GitSection } from '../git/GitSection';
+import { primaryRepo, useGitStore } from '../../stores/gitStore';
 import { SlidePreview } from './SlidePreview';
 import { SLIDE_PREVIEW_ENABLED } from '../../stores/slideDraftStore';
 import { BrowserPaneToggle } from '../browser-pane/BrowserPane';
@@ -177,16 +179,18 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
     const t = useT();
     const focus = useSessionFocus(sessionId, messages, busy);
     const settled = useSettled(sessionId);
+    const gitListsFiles = useGitStore((s) => (primaryRepo(s.status[sessionId] ?? null)?.totals.files ?? 0) > 0);
     return (
         <PanelSettled.Provider value={settled}>
             <div className="sp-body">
                 <FocusBar facets={focus.facets} />
                 {SLIDE_PREVIEW_ENABLED && <SlidePreview sessionId={sessionId} />}
                 <EnvironmentSection sessionId={sessionId} busy={busy} usage={usage} hideDocuments />
+                <GitSection sessionId={sessionId} busy={busy} />
                 <PlanSection plan={focus.plan} />
                 <ScheduleSection schedules={focus.schedules} />
                 {/* Coding leads with what changed; other chats with what they read and made. One key, so moving keeps its state. */}
-                {focus.coding && <ChangesSection key="changes" sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />}
+                {focus.coding && <ChangesSection key="changes" sessionId={sessionId} busy={busy} quiet={gitListsFiles} onJumpToMessage={onJumpToMessage} />}
                 <CommandsSection commands={focus.commands} onJumpToMessage={onJumpToMessage} />
                 <DocumentsSection documents={focus.documents} messages={messages} />
                 {focus.showAnswer && (
@@ -195,7 +199,7 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
                     </PanelSection>
                 )}
                 <OutputsSection sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />
-                {!focus.coding && <ChangesSection key="changes" sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />}
+                {!focus.coding && <ChangesSection key="changes" sessionId={sessionId} busy={busy} quiet={gitListsFiles} onJumpToMessage={onJumpToMessage} />}
                 <SkillsSection sessionId={sessionId} busy={busy} />
                 <h3 className="sp-group-title">{t('sp.details')}</h3>
                 <PanelSection id="context" title={t('sp.section.context')}>

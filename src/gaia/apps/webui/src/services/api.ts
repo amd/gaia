@@ -598,7 +598,9 @@ export async function listSessions(): Promise<{ sessions: Session[]; total: numb
     return { sessions: [...byId.values()], total };
 }
 
-export async function createSession(data: Partial<Session> & { folders?: string[] } = {}): Promise<Session> {
+export async function createSession(
+    data: Partial<Session> & { folders?: string[]; worktree?: { repo: string; branch: string } } = {},
+): Promise<Session> {
     return apiFetch('POST', '/sessions', data);
 }
 

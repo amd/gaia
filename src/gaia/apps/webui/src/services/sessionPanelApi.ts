@@ -3,7 +3,7 @@
 
 /** The session panel: a chat's Environment, Outputs and Changes (#5279). */
 
-import type { AgentCapabilities, SessionChanges, SessionEnvironment, SessionGit, SessionOutputs, UndoAllResult } from '../types/sessionPanel';
+import type { AgentCapabilities, SessionChanges, SessionEnvironment, SessionOutputs, UndoAllResult } from '../types/sessionPanel';
 import { apiFetch } from './api';
 
 const sessionPath = (sessionId: string) => `/sessions/${encodeURIComponent(sessionId)}`;
@@ -44,16 +44,4 @@ export async function getSessionChanges(sessionId: string): Promise<SessionChang
 
 export async function undoAllChanges(sessionId: string, force = false): Promise<UndoAllResult> {
     return apiFetch('POST', `${sessionPath(sessionId)}/changes/undo`, { force });
-}
-
-export async function getSessionGit(sessionId: string): Promise<SessionGit> {
-    return apiFetch('GET', `${sessionPath(sessionId)}/changes/git`);
-}
-
-export async function commitChanges(sessionId: string, root: string, message: string): Promise<{ root: string; commit: string; files: string[]; ignored: string[] }> {
-    return apiFetch('POST', `${sessionPath(sessionId)}/changes/git/commit`, { root, message, confirmed: true });
-}
-
-export async function createPullRequest(sessionId: string, root: string, title: string, body: string): Promise<{ root: string; url: string }> {
-    return apiFetch('POST', `${sessionPath(sessionId)}/changes/git/pr`, { root, title, body, confirmed: true });
 }
