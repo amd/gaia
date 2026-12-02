@@ -2329,3 +2329,195 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginFailsFastWhenPausedTabClosedAndTim
     std::error_code ec;
     fs::remove(discFile, ec);
 }
+
+TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFreshSnapshotWhenGoneOrAmbiguous) {
+    const std::string token = "stale-ref-click-tok";
+    int snapPhase = 0;
+    std::vector<std::string> actSelectors;
+
+    httplib::Server bridge;
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"}, {"url", "https://x.com/home"},
+            {"origin", "https://x.com"}, {"hasCookies", true}, {"frameOrigins", gaia::json::array()},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        const int gen = body["args"].value("gen", 1);
+        gaia::json elements = gaia::json::array();
+        if (snapPhase == 0) {
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "link"},
+                                {"name", "Interesting post"}, {"href", "https://x.com/user/status/123"}});
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e2"}, {"role", "button"},
+                                {"name", "Show more"}});
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e3"}, {"role", "button"},
+                                {"name", "Open menu"}});
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e4"}, {"role", "textbox"},
+                                {"name", "Reply"}});
+        } else if (snapPhase == 1) {
+            // Unambiguous re-match: same link moved to e9 in the new generation.
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e9"}, {"role", "link"},
+                                {"name", "Interesting post"}, {"href", "https://x.com/user/status/123"}});
+        } else if (snapPhase == 2) {
+            // Ambiguous: two identical "Show more" buttons — must NOT guess.
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "button"}, {"name", "Show more"}});
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e2"}, {"role", "button"}, {"name", "Show more"}});
+        } else if (snapPhase == 3) {
+            // Destructive safety: only a destructive button exists now, never auto-match a benign ref.
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "button"}, {"name", "Delete account"}});
+        } else if (snapPhase == 4) {
+            // Textbox moved to e7 in the new generation.
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e7"}, {"role", "textbox"}, {"name", "Reply"}});
+        } else {
+            // Element genuinely gone.
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "link"},
+                                {"name", "Completely different post"}, {"href", "https://x.com/other/status/999"}});
+        }
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"},
+            {"url", "https://x.com/home"},
+            {"frames", gaia::json::array({
+                {{"frameId", nullptr}, {"url", "https://x.com/home"}, {"ok", true},
+                 {"value", {
+                     {"url", "https://x.com/home"},
+                     {"title", "Home / X"},
+                     {"elements", elements},
+                     {"truncated", false},
+                     {"text", "Feed text"},
+                     {"text_truncated", false},
+                 }}},
+            })},
+        }).dump(), "application/json");
+    });
+
+    int actFailCount = 0;
+    std::string actErrorCode = "element_not_found";
+    bridge.Post("/v1/act", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        actSelectors.push_back(body["target"].value("selector", ""));
+        if (actFailCount > 0) {
+            --actFailCount;
+            res.status = 409;
+            res.set_content(gaia::json({
+                {"error", {{"code", actErrorCode},
+                           {"message", "That element is not on the page any more. Call browser_snapshot() to get current refs, then retry."}}},
+            }).dump(), "application/json");
+            return;
+        }
+        res.status = 200;
+        res.set_content(gaia::json({{"tabId", "tab-1"}, {"url", "https://x.com/home"}, {"title", "Home / X"}}).dump(),
+                        "application/json");
+    });
+
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serverThread([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& srv;
+        std::thread& t;
+        ~StopGuard() { srv.stop(); if (t.joinable()) t.join(); }
+    } stopGuard{bridge, serverThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-stale-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-stale");
+    session->allowOrigin("https://x.com");
+
+    // 1. Stale click auto-refreshes and clicks the unambiguously re-matched link.
+    snapPhase = 0;
+    session->snapshot();  // gen 1: g1e1 = "Interesting post"
+    snapPhase = 1;
+    actFailCount = 1;
+    actSelectors.clear();
+    const gaia::json rematchRes = session->click("g1e1");
+    EXPECT_EQ(rematchRes.value("status", ""), "ok");
+    EXPECT_TRUE(rematchRes.value("acted", true));
+    ASSERT_EQ(actSelectors.size(), 2u);
+    EXPECT_EQ(actSelectors[0], "[data-gaia-ref=\"g1e1\"]");
+    EXPECT_EQ(actSelectors[1], "[data-gaia-ref=\"g2e9\"]");
+
+    // 2. Ambiguous re-match (two "Show more" buttons) must NOT guess; returns fresh snapshot without jargon.
+    snapPhase = 0;
+    session->snapshot();  // gen 4: g4e2 = "Show more"
+    snapPhase = 2;
+    actFailCount = 1;
+    actSelectors.clear();
+    const gaia::json ambigRes = session->click("g4e2");
+    EXPECT_EQ(ambigRes.value("status", ""), "ok");
+    EXPECT_FALSE(ambigRes.value("acted", true));
+    EXPECT_TRUE(ambigRes.value("page_changed", false));
+    EXPECT_EQ(actSelectors.size(), 1u);
+    EXPECT_EQ(ambigRes.value("message", "").find("browser_snapshot"), std::string::npos);
+    EXPECT_EQ(ambigRes.value("message", "").find("refs"), std::string::npos);
+    EXPECT_NE(ambigRes.value("snapshot", "").find("Show more"), std::string::npos);
+
+    // 3. Destructive safety: benign stale ref never auto-clicks a destructive button.
+    snapPhase = 0;
+    session->snapshot();  // gen 6: g6e3 = "Open menu"
+    snapPhase = 3;
+    actFailCount = 1;
+    actSelectors.clear();
+    const gaia::json safeRes = session->click("g6e3");
+    EXPECT_EQ(safeRes.value("status", ""), "ok");
+    EXPECT_FALSE(safeRes.value("acted", true));
+    EXPECT_EQ(actSelectors.size(), 1u);
+
+    // 4. Stale type() auto-refreshes and types into the uniquely matched textbox.
+    snapPhase = 0;
+    session->snapshot();  // gen 8: g8e4 = textbox "Reply"
+    snapPhase = 4;
+    actFailCount = 1;
+    actSelectors.clear();
+    const gaia::json typeRematchRes = session->type("g8e4", "Great point!");
+    EXPECT_EQ(typeRematchRes.value("status", ""), "ok");
+    EXPECT_TRUE(typeRematchRes.value("acted", true));
+    ASSERT_EQ(actSelectors.size(), 2u);
+    EXPECT_EQ(actSelectors[0], "[data-gaia-ref=\"g8e4\"]");
+    EXPECT_EQ(actSelectors[1], "[data-gaia-ref=\"g9e7\"]");
+
+    // 5. Genuinely gone element on type() returns acted: false + fresh snapshot.
+    snapPhase = 0;
+    session->snapshot();  // gen 11: g11e4 = textbox "Reply"
+    snapPhase = 5;
+    actFailCount = 1;
+    actSelectors.clear();
+    const gaia::json typeGoneRes = session->type("g11e4", "Draft");
+    EXPECT_EQ(typeGoneRes.value("status", ""), "ok");
+    EXPECT_FALSE(typeGoneRes.value("acted", true));
+    EXPECT_TRUE(typeGoneRes.value("page_changed", false));
+    EXPECT_EQ(actSelectors.size(), 1u);
+
+    // 6. batch() stops cleanly at a page_changed click without running subsequent steps.
+    snapPhase = 0;
+    session->snapshot();  // gen 13: g13e1
+    snapPhase = 5;
+    actFailCount = 1;
+    actSelectors.clear();
+    const gaia::json batchRes = session->batch(gaia::json::array({
+        {{"tool", "click"}, {"args", {{"ref", "g13e1"}}}},
+        {{"tool", "scroll"}, {"args", {{"direction", "down"}}}},
+    }));
+    EXPECT_EQ(batchRes.value("status", ""), "ok");
+    EXPECT_EQ(batchRes.value("stopped_at_step", 0), 1);
+    EXPECT_EQ(batchRes["steps"].size(), 1u);
+    EXPECT_EQ(batchRes["steps"][0].value("status", ""), "page_changed");
+    EXPECT_EQ(actSelectors.size(), 1u);
+
+    // 7. Non-element_not_found errors (e.g. not_actionable) still fail loudly.
+    snapPhase = 0;
+    session->snapshot();
+    actErrorCode = "not_actionable";
+    actFailCount = 1;
+    EXPECT_THROW(session->click("g15e1"), std::runtime_error);
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}

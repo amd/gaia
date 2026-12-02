@@ -694,7 +694,12 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "you they are signed in. Use browser_open "
                       "only to open a single known page or reveal a blank pane (omit url only to open "
                       "a blank pane). Use browser_scroll to page through feeds and browser_batch to "
-                      "chain steps on an already-approved site. Never run bash_execute to open a browser.")
+                      "chain steps on an already-approved site. When taking multiple browser steps "
+                      "(reading, scrolling, clicking, typing, or adapting after a page update), call "
+                      "the next browser tool directly without writing mid-task narration, progress "
+                      "updates, or apologies into chat. Never mention internal tool names, element "
+                      "refs, or snapshots to the user; reply only once the task is complete or you "
+                      "need their input. Never run bash_execute to open a browser.")
                 : std::string()) +
            systemContext() +
            turnResearchBrief_ +
@@ -1077,7 +1082,10 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
             "show a blank pane). To hand off for sign-in, call browser_wait_for_login (pass url if the login page "
             "is not open yet and pass reason; it returns immediately while the user signs in). You also have "
             "browser_snapshot, browser_click, browser_type, browser_scroll, browser_batch, browser_find, "
-            "browser_back, and browser_tabs. Never use bash_execute to launch an external browser.";
+            "browser_back, and browser_tabs. When taking multiple browser steps or adapting after a page "
+            "update, call the next browser tool directly without mid-task narration or apologies, and "
+            "never mention internal tool names, element refs, or snapshots to the user. Never use "
+            "bash_execute to launch an external browser.";
         const std::string prompt = rest.empty() ? std::string("Open the GAIA browser pane.") : rest;
         *textField = notes.empty() ? prompt : notes + "\n\n" + prompt;
         return;

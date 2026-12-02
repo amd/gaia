@@ -145,10 +145,19 @@ public:
                               std::function<bool(const std::string& origin)> isOriginApproved = nullptr);
 
 private:
+    struct RefMeta {
+        std::string frameId;
+        std::string label;
+        std::string role;
+        std::string href;
+    };
+
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
     json takeSnapshot(const std::string& cursorLabel = "");
     std::string formatSnapshot(const json& merged) const;
+    std::optional<RefMeta> lookupRefMetaLocked(const std::string& ref) const;
+    std::string findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const;
 
     std::string sessionId_;
     std::shared_ptr<std::atomic<bool>> internetOff_;
@@ -156,9 +165,8 @@ private:
 
     mutable std::mutex mu_;
     int generation_ = 0;
-    std::map<std::string, std::string> frameByRef_;  // ref -> frameId ("" for main frame)
-    std::map<std::string, std::string> labelByRef_;  // ref -> accessible name from latest snapshot
-    std::map<std::string, std::string> roleByRef_;   // ref -> lowercased role from latest snapshot
+    std::map<std::string, RefMeta> refMeta_;      // ref -> metadata from latest snapshot
+    std::map<std::string, RefMeta> prevRefMeta_;  // ref -> metadata from previous snapshot
     std::string lastSnapshotUrl_;
     std::string lastClickUrl_;
     std::string lastClickSlot_;

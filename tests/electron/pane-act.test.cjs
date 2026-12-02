@@ -832,3 +832,27 @@ describe("shadow DOM piercing", () => {
     expect(hit2.y).toBeLessThanOrEqual(100);
   });
 });
+
+describe("settle waits for SPA in-page hydration", () => {
+  test("runs DOM-quiet wait when did-navigate-in-page fires during settle", async () => {
+    const { host, wc } = makeHost();
+    wc.mainFrame.executeJavaScript.mockResolvedValue(true);
+    const settling = host.settle(wc);
+    wc.emit("did-navigate-in-page", {}, "https://app.test/profile", true);
+    await settling;
+    const domQuietCall = wc.mainFrame.executeJavaScript.mock.calls.find(([code]) =>
+      String(code).includes("MutationObserver")
+    );
+    expect(domQuietCall).toBeTruthy();
+  });
+
+  test("skips DOM-quiet script when no in-page navigation occurs", async () => {
+    const { host, wc } = makeHost();
+    wc.mainFrame.executeJavaScript.mockClear();
+    await host.settle(wc);
+    const domQuietCall = wc.mainFrame.executeJavaScript.mock.calls.find(([code]) =>
+      String(code).includes("MutationObserver")
+    );
+    expect(domQuietCall).toBeUndefined();
+  });
+});

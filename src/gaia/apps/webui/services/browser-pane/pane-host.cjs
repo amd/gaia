@@ -60,6 +60,36 @@ const HIDDEN_BOUNDS = { x: 0, y: 0, width: 1024, height: 768 };
 const BUSY_LINGER_MS = 1500;
 // Lets a script redirect fire after load, so the agent reads where the page settled.
 const SETTLE_MS = 400;
+const SPA_DOM_QUIET_MS = 250;
+const SPA_DOM_MAX_WAIT_MS = 1200;
+
+function waitForDomQuietScript(quietMs, maxWaitMs) {
+  return `(() => new Promise((resolve) => {
+    const root = document.body || document.documentElement;
+    if (!root || typeof MutationObserver !== "function") {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    let quietTimer = null;
+    const finish = (quiet) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(quietTimer);
+      clearTimeout(maxTimer);
+      observer.disconnect();
+      resolve(quiet);
+    };
+    const arm = () => {
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => finish(true), ${Number(quietMs)});
+    };
+    const observer = new MutationObserver(() => arm());
+    observer.observe(root, { childList: true, subtree: true });
+    const maxTimer = setTimeout(() => finish(false), ${Number(maxWaitMs)});
+    arm();
+  }))()`;
+}
 const LOAD_TIMEOUT_MS = 30000;
 const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
@@ -1227,16 +1257,36 @@ class PaneHost {
     });
   }
 
-  /** Wait briefly for a script redirect, and for its load if one starts. */
+  /** Wait briefly for a script redirect or SPA route render, and for its load if one starts. */
   async settle(wc) {
     let started = false;
+    let spaNavigated = false;
     const onStart = (details) => {
       if (details && details.isMainFrame && !details.isSameDocument) started = true;
     };
+    const onSpaNav = (_event, _url, isMainFrame) => {
+      if (isMainFrame !== false) spaNavigated = true;
+    };
     wc.on("did-start-navigation", onStart);
+    wc.on("did-navigate-in-page", onSpaNav);
     await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
     wc.removeListener("did-start-navigation", onStart);
-    if (started && wc.isLoading()) await this.nextLoad(wc).catch(() => {});
+    wc.removeListener("did-navigate-in-page", onSpaNav);
+    if (started && wc.isLoading()) {
+      await this.nextLoad(wc).catch(() => {});
+    } else if (
+      spaNavigated &&
+      wc &&
+      (!wc.isDestroyed || !wc.isDestroyed()) &&
+      wc.mainFrame &&
+      typeof wc.mainFrame.executeJavaScript === "function"
+    ) {
+      await withTimeout(
+        wc.mainFrame.executeJavaScript(waitForDomQuietScript(SPA_DOM_QUIET_MS, SPA_DOM_MAX_WAIT_MS), false),
+        SPA_DOM_MAX_WAIT_MS + 300,
+        "Waiting for page update"
+      ).catch(() => {});
+    }
   }
 
   /**
