@@ -32,7 +32,14 @@ logger = get_logger(__name__)
 # No file-watcher command or diff driver a repository configures may run on a
 # read, and a read never takes the index lock from the agent's own git.
 _READ = ["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"]
-_SAFE_DIFF = ["--no-ext-diff", "--no-textconv"]
+# The user's color and prefix settings would change the text parsed and re-applied.
+_SAFE_DIFF = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+]
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 _WORK_SOURCES = {"added", "working_folder", "approved", "allowed_paths"}
 _MAX_FILES = 300
@@ -47,6 +54,10 @@ _AUTOFIX_HANDLED_MAX = 500
 _FEEDBACK_MAX = 30
 _FEEDBACK_BODY_MAX = 2000
 _TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+# Any app can comment as a bot; only these may direct work unattended.
+_TRUSTED_BOTS = {"github-actions"}
+_INCLUDE_DEPTH = 5
+_INCLUDE_MISSING = b"\x00missing\x00"
 # A pull request read longer ago than this says nothing about now.
 _PR_SEEN_MAX_AGE_S = 30 * 60
 _GITHUB = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", re.I)
@@ -100,12 +111,34 @@ def _config_print(root: str) -> Optional[str]:
 
     Plain ones, such as the upstream `git push --set-upstream` records, can
     change without asking again. None when git's view of the repository can't
-    be read.
+    be read. Files the config includes count by their content.
     """
     not_plain = shell_tools._git_config_not_plain(root)
-    if not_plain is None:
+    files = shell_tools._git_config_files(root)
+    if not_plain is None or files is None:
         return None
-    return hashlib.sha256(_NUL.join(sorted(not_plain)).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(_NUL.join(sorted(not_plain)).encode("utf-8"))
+    for config in files:
+        _hash_includes(digest, config, 1)
+    return digest.hexdigest()
+
+
+def _hash_includes(digest: Any, config: Path, depth: int) -> None:
+    """Add the bytes of every file *config* includes, followed to a few levels."""
+    if depth > _INCLUDE_DEPTH:
+        return
+    for value in shell_tools._git_config_includes(config):
+        target = Path(os.path.expanduser(value))
+        if not target.is_absolute():
+            target = config.parent / target
+        digest.update(f"{_NUL}{target}{_NUL}".encode("utf-8", "surrogateescape"))
+        try:
+            digest.update(target.read_bytes())
+        except OSError:
+            # Missing or unreadable now; its appearing later changes the print.
+            digest.update(_INCLUDE_MISSING)
+            continue
+        _hash_includes(digest, target, depth + 1)
 
 
 def _trusted(db: ChatDatabase) -> Dict[str, str]:
@@ -741,7 +774,8 @@ def _check_state(item: Dict[str, Any]) -> str:
         return "pass"
     if conclusion == "SKIPPED":
         return "skipped"
-    if conclusion in ("NEUTRAL", "STALE"):
+    # Cancelled by a concurrency rule or awaiting approval: nothing to fix.
+    if conclusion in ("NEUTRAL", "STALE", "CANCELLED", "ACTION_REQUIRED"):
         return "neutral"
     return "fail"
 
@@ -886,11 +920,10 @@ def _author(node: Dict[str, Any]) -> Tuple[str, bool]:
     """Who wrote *node*, and whether they may direct work on the repository."""
     who = node.get("author") or {}
     login = who.get("login") or "ghost"
-    trusted = (
-        node.get("authorAssociation") in _TRUSTED_ASSOCIATIONS
-        or who.get("__typename") == "Bot"
-    )
-    return login, trusted
+    if who.get("__typename") == "Bot":
+        # GraphQL names a bot without the `[bot]` suffix the REST API adds.
+        return login, login.lower().removesuffix("[bot]") in _TRUSTED_BOTS
+    return login, node.get("authorAssociation") in _TRUSTED_ASSOCIATIONS
 
 
 def _capped(text: str) -> str:
@@ -907,8 +940,11 @@ def _feedback_item(
     path: Optional[str] = None,
     line: Optional[int] = None,
     item_id: Optional[str] = None,
+    trusted: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    login, trusted = _author(node)
+    login, by_author = _author(node)
+    if trusted is None:
+        trusted = by_author
     return {
         "id": item_id or node["id"],
         "kind": kind,
@@ -972,11 +1008,8 @@ def _feedback(root: str, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
             continue
         items.append(_feedback_item("review", node, body, node.get("submittedAt")))
     for thread in (data.get("reviewThreads") or {}).get("nodes") or []:
-        comments = [
-            c
-            for c in ((thread.get("comments") or {}).get("nodes") or [])
-            if (c.get("body") or "").strip()
-        ]
+        nodes = (thread.get("comments") or {}).get("nodes") or []
+        comments = [c for c in nodes if (c.get("body") or "").strip()]
         if thread.get("isResolved") or not comments or answered(comments[-1]):
             continue
         body = "\n".join(
@@ -991,7 +1024,10 @@ def _feedback(root: str, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
                 first.get("createdAt"),
                 path=thread.get("path"),
                 line=thread.get("line"),
-                item_id=thread["id"],
+                # A new reply is new feedback, so it is not covered by an old claim.
+                item_id=f"{thread['id']}:{comments[-1]['id']}",
+                # Any reply is part of what GAIA is sent, so each must be trusted.
+                trusted=all(_author(c)[1] for c in nodes),
             )
         )
     items.sort(key=lambda i: i["at"] or "")
@@ -1124,7 +1160,29 @@ def claim_autofix(
     if entry.get("enabled"):
         entry["rounds"] += 1
     _save_autofix(db, entries)
-    return {"claimed": len(new), "rounds": entry["rounds"]}
+    return {"claimed": len(new), "keys": new, "rounds": entry["rounds"]}
+
+
+def release_autofix(
+    db: ChatDatabase, session: Dict[str, Any], root: str, keys: List[str]
+) -> Dict[str, Any]:
+    """Undo a claim whose work was never sent, giving Auto-fix its round back."""
+    what = "Nothing was released"
+    root, _info = _require_repo(db, session, root)
+    key = _autofix_key(session["id"], root, _current_branch(root, what))
+    entries = _autofix_entries(db)
+    entry = entries.get(key)
+    if entry is None:
+        return {"released": 0, "rounds": 0}
+    handled = list(entry.get("handled") or [])
+    drop = set(keys)
+    entry["handled"] = [k for k in handled if k not in drop]
+    released = len(handled) - len(entry["handled"])
+    entry["rounds"] = int(entry.get("rounds") or 0)
+    if entry.get("enabled") and released:
+        entry["rounds"] = max(0, entry["rounds"] - 1)
+    _save_autofix(db, entries)
+    return {"released": released, "rounds": entry["rounds"]}
 
 
 def _forget_autofix(db: ChatDatabase, root: str) -> None:

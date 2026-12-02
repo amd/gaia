@@ -406,7 +406,8 @@ const ROUTES: Record<string, unknown> = {
     [`GET /sessions/${ANSWER_SESSION}/git/status`]: { available: true, reason: null, repos: [], untrusted: [] },
     [`GET /sessions/${ANSWER_SESSION}/git/pr`]: { available: true, reason: null, pr: null, feedback: [], autofix: AUTOFIX_OFF },
     [`POST /sessions/${ANSWER_SESSION}/git/autofix`]: { enabled: true },
-    [`POST /sessions/${ANSWER_SESSION}/git/autofix/claim`]: { claimed: true, rounds: 1 },
+    [`POST /sessions/${ANSWER_SESSION}/git/autofix/claim`]: { claimed: true, rounds: 1, keys: [] },
+    [`POST /sessions/${ANSWER_SESSION}/git/autofix/release`]: { released: [], rounds: 0 },
     'POST /git/summary': { sessions: {} },
     'POST /git/inspect': { repo: null },
     [`GET /sessions/${ANSWER_SESSION}/changes/total`]: {

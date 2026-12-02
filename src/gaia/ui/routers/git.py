@@ -181,6 +181,25 @@ async def git_autofix_claim(
     )
 
 
+@router.post("/api/sessions/{session_id}/git/autofix/release")
+async def git_autofix_release(
+    session_id: str,
+    body: AutofixClaimRequest,
+    http_request: Request,
+    db: ChatDatabase = Depends(get_db),
+):
+    """Undo a claim whose work was never sent to GAIA; gives Auto-fix its round back."""
+    return await _act(
+        http_request,
+        session_id,
+        session_repo.release_autofix,
+        db,
+        _session(db, session_id),
+        body.root,
+        body.keys,
+    )
+
+
 @router.post("/api/sessions/{session_id}/git/discard")
 async def git_discard_hunk(
     session_id: str,

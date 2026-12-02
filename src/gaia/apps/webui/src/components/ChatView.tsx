@@ -82,6 +82,7 @@ import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED } from '../st
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn } from '../stores/artifactStore';
 import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
+import { SEND_MESSAGE_EVENT, type SendMessageDetail } from '../utils/sendToChat';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
 
@@ -1334,17 +1335,21 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // components. Wired as a window-level CustomEvent rather than prop
     // drilling so any embedded component can reach the active session
     // without ChatView having to know about it ahead of time.
+    const refusalRef = useRef<string | undefined>(undefined);
+    refusalRef.current = retiredAgent ? t('queue.errorRetiredAgent', { agent: retiredAgent }) : undefined;
     useEffect(() => {
         const handler = (evt: Event) => {
-            const ce = evt as CustomEvent<{ text?: string }>;
-            const text = ce.detail?.text;
-            if (typeof text === 'string' && text.trim()) {
-                sendMessageRef.current(text);
-            }
+            const detail = (evt as CustomEvent<SendMessageDetail>).detail;
+            if (detail?.sessionId !== sessionId || typeof detail.text !== 'string' || !detail.text.trim()) return;
+            detail.taken = true;
+            sendMessageRef.current(detail.text).then(
+                (ok) => detail.done(ok, ok ? undefined : refusalRef.current),
+                (err: unknown) => detail.done(false, err instanceof Error ? err.message : String(err)),
+            );
         };
-        window.addEventListener('gaia:send-message', handler);
-        return () => window.removeEventListener('gaia:send-message', handler);
-    }, []);
+        window.addEventListener(SEND_MESSAGE_EVENT, handler);
+        return () => window.removeEventListener(SEND_MESSAGE_EVENT, handler);
+    }, [sessionId]);
 
     // Refocus input when streaming ends (textarea is disabled during streaming,
     // which causes the browser to drop focus — restore it so the user can

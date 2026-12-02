@@ -26,7 +26,7 @@ import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from gaia import package_manager_errors, program_lookup
 from gaia.agents.base.call_risk import (
@@ -5862,6 +5862,42 @@ def _git_dirs(start: str) -> Optional[List[Path]]:
     return []
 
 
+def _git_config_files(start: str) -> Optional[List[Path]]:
+    """The repository config files a git run in *start* reads, or None if odd."""
+    dirs = _git_dirs(start)
+    if dirs is None:
+        return None
+    return [
+        gitdir / name
+        for gitdir in dirs
+        for name in ("config", "config.worktree")
+        if (gitdir / name).is_file()
+    ]
+
+
+def _git_config_settings(path: Path) -> Iterator[Tuple[str, Any, str, str, bool]]:
+    """Each setting line of the config file *path*.
+
+    Yields (section, key match or None, the text after any section header with
+    comments kept, the raw line, whether the line also opened the section).
+    """
+    section = ""
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.split("#", 1)[0].split(";", 1)[0]
+        if not line.strip():
+            continue
+        text, opened = raw, False
+        header = _GIT_CONFIG_SECTION.match(line)
+        if header:
+            name_, sub = header.group(1).lower(), header.group(2)
+            section = f"{name_}.{sub}" if sub is not None else name_
+            if not line[header.end() :].strip():
+                continue
+            # `[log] showSignature = true` is one line to git.
+            text, line, opened = raw[header.end() :], line[header.end() :], True
+        yield section, _GIT_CONFIG_KEY.match(line), text, raw, opened
+
+
 def _git_config_not_plain(start: str) -> Optional[List[str]]:
     """The settings of the repository around *start* that are not plain.
 
@@ -5869,37 +5905,41 @@ def _git_config_not_plain(start: str) -> Optional[List[str]]:
     line with its section when it isn't a ``key = value``; None when git's
     view of the repository can't be read.
     """
-    dirs = _git_dirs(start)
-    if dirs is None:
+    files = _git_config_files(start)
+    if files is None:
         return None
     found = []
-    for gitdir in dirs:
-        for name in ("config", "config.worktree"):
-            path = gitdir / name
-            if not path.is_file():
+    for path in files:
+        for section, key, text, raw, opened in _git_config_settings(path):
+            if opened:
+                found.append(raw.strip())
                 continue
-            section = ""
-            for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                line = raw.split("#", 1)[0].split(";", 1)[0]
-                if not line.strip():
-                    continue
-                header = _GIT_CONFIG_SECTION.match(line)
-                if header:
-                    name_, sub = header.group(1).lower(), header.group(2)
-                    section = f"{name_}.{sub}" if sub is not None else name_
-                    if line[header.end() :].strip():
-                        # `[log] showSignature = true` is one line to git.
-                        found.append(raw.strip())
-                    continue
-                key = _GIT_CONFIG_KEY.match(line)
-                if not key:
-                    found.append(f"[{section}] {raw.strip()}")
-                    continue
-                setting = f"{section}.{key.group(1).lower()}"
-                if not _GIT_PLAIN_CONFIG_KEY.match(setting.lower()):
-                    # The raw value: a `#` inside quotes is part of it to git.
-                    found.append(f"{setting}={raw[key.end():].strip()}")
+            if not key:
+                found.append(f"[{section}] {raw.strip()}")
+                continue
+            setting = f"{section}.{key.group(1).lower()}"
+            if not _GIT_PLAIN_CONFIG_KEY.match(setting.lower()):
+                # The raw value: a `#` inside quotes is part of it to git.
+                found.append(f"{setting}={text[key.end():].strip()}")
     return found
+
+
+def _git_config_includes(path: Path) -> List[str]:
+    """The ``include.path`` and ``includeIf.<cond>.path`` values in *path*, as written."""
+    values = []
+    for section, key, text, _raw, _opened in _git_config_settings(path):
+        if not key or key.group(1).lower() != "path":
+            continue
+        if section != "include" and not section.startswith("includeif."):
+            continue
+        value = text[key.end() :].strip()
+        if value.startswith('"'):
+            value = value[1:].split('"', 1)[0]
+        else:
+            value = value.split("#", 1)[0].split(";", 1)[0].strip()
+        if value:
+            values.append(value)
+    return values
 
 
 def _git_repo_config_is_plain(start: str) -> bool:

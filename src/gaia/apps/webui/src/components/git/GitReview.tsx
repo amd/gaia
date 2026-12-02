@@ -176,9 +176,13 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
     // Closing with comments written asks first: they exist nowhere else.
     const close = () => (unsent > 0 ? setLeaving(true) : onClose());
 
-    const send = () => {
-        askGaia(reviewMessage(repo, scope, allNotes));
-        onClose();
+    const [sendError, setSendError] = useState<string | null>(null);
+    const send = async () => {
+        setSendError(null);
+        const res = await askGaia(sessionId, reviewMessage(repo, scope, allNotes));
+        // Not sent: the comments stay here, since they exist nowhere else.
+        if (!res.ok) setSendError(res.reason ?? t('git.notSent'));
+        else onClose();
     };
 
     closeRef.current = close;
@@ -297,6 +301,8 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
                             <button type="button" className="sp-action is-danger" onClick={onClose}>{t('git.review.discardRun')}</button>
                             <button type="button" className="sp-action" onClick={() => setLeaving(false)}>{t('git.review.keep')}</button>
                         </span>
+                    ) : sendError ? (
+                        <span className="sp-error" role="alert" dir="auto">{sendError}</span>
                     ) : (
                         <span className="sp-meta">
                             {allNotes.length === 0 ? t('git.review.hint') : t.plural('git.review.nNotes', allNotes.length)}
@@ -307,7 +313,7 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
                         className="btn-primary"
                         disabled={allNotes.length === 0 || busy}
                         title={busy ? t('git.busy') : undefined}
-                        onClick={send}
+                        onClick={() => void send()}
                     >
                         <Send size={13} aria-hidden="true" /> {t('git.review.send')}
                     </button>

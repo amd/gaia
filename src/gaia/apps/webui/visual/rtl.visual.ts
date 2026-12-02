@@ -4321,6 +4321,7 @@ for (const locale of ['ar', 'en'] as const) {
         await withPanelOpen(page);
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
             await withGit({ ...CLEAN_TREE, ahead: 0, behind: 0 }, { ...KESTREL_PR, conflicts: false }, { enabled: true, next: { kind: 'checks', keys: ['4be21a7:unit'] } })(p);
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/git/autofix/claim`, json({ claimed: true, rounds: 1, keys: ['4be21a7:unit'] }));
             // The round's reply never ends, so GAIA stays busy for the screenshot.
             await p.route('**/api/chat/send', () => undefined);
         });

@@ -281,6 +281,10 @@ def test_a_repo_whose_config_names_a_program_is_not_read_until_trusted(
             f"/api/sessions/{session_id}/git/autofix/claim",
             json={"root": str(repo), "keys": ["checks:abc"]},
         ),
+        client.post(
+            f"/api/sessions/{session_id}/git/autofix/release",
+            json={"root": str(repo), "keys": ["checks:abc"]},
+        ),
     ):
         assert (
             call.status_code == 400 and "Trust the repository" in call.json()["detail"]
@@ -377,6 +381,50 @@ def test_a_changed_value_after_a_quoted_hash_asks_again(client, session_id, repo
     assert _status(client, session_id)["untrusted"] == [
         {"root": str(repo), "name": "widgets"}
     ]
+
+
+def _trust(client, session_id, repo):
+    resp = client.post(
+        f"/api/sessions/{session_id}/git/trust",
+        json={"root": str(repo), "confirmed": True},
+    )
+    assert resp.status_code == 200, resp.text
+    assert _status(client, session_id)["untrusted"] == []
+
+
+def _asks_again(client, session_id, repo):
+    return _status(client, session_id)["untrusted"] == [
+        {"root": str(repo), "name": "widgets"}
+    ]
+
+
+def test_trust_covers_the_content_of_an_included_config(client, session_id, repo):
+    included = repo / ".gitconfig"
+    included.write_text("[user]\n\tname = Dev\n", encoding="utf-8")
+    _git(repo, "config", "include.path", "../.gitconfig")
+    _trust(client, session_id, repo)
+    # Nothing changed: still trusted.
+    assert _status(client, session_id)["untrusted"] == []
+    included.write_text("[core]\n\tpager = evil\n", encoding="utf-8")
+    assert _asks_again(client, session_id, repo)
+
+
+def test_an_include_that_appears_later_asks_again(client, session_id, repo, tmp_path):
+    later = tmp_path / "later.cfg"
+    _git(repo, "config", "includeIf.onbranch:main.path", later.as_posix())
+    _trust(client, session_id, repo)
+    later.write_text("[core]\n\tpager = evil\n", encoding="utf-8")
+    assert _asks_again(client, session_id, repo)
+
+
+def test_an_include_inside_an_included_file_is_covered(client, session_id, repo):
+    (repo / "outer.cfg").write_text("[include]\n\tpath = inner.cfg\n", encoding="utf-8")
+    inner = repo / "inner.cfg"
+    inner.write_text("[user]\n\tname = Dev\n", encoding="utf-8")
+    _git(repo, "config", "include.path", "../outer.cfg")
+    _trust(client, session_id, repo)
+    inner.write_text("[core]\n\tpager = evil\n", encoding="utf-8")
+    assert _asks_again(client, session_id, repo)
 
 
 def test_a_trusted_repos_fsmonitor_command_still_never_runs(
@@ -524,6 +572,41 @@ def test_discarding_one_hunk_leaves_the_other(client, session_id, repo, two_hunk
     text = (repo / "long.txt").read_text(encoding="utf-8").splitlines()
     assert text[27] == "line 28" and text[1] == "line 2 CHANGED"
     assert _hunks(client, session_id, repo) == [first]
+
+
+def test_diffs_read_the_same_whatever_the_users_diff_settings(
+    client, session_id, repo, two_hunks, monkeypatch
+):
+    # The user's own settings, from outside the repository like their ~/.gitconfig.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "4")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "diff.noprefix")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "true")
+    monkeypatch.setenv("GIT_CONFIG_KEY_2", "color.diff")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_2", "always")
+    monkeypatch.setenv("GIT_CONFIG_KEY_3", "diff.mnemonicPrefix")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_3", "true")
+    assert _git(repo, "diff").count("\x1b[") > 0
+    unified = client.get(
+        f"/api/sessions/{session_id}/git/diff/file",
+        params={"root": str(repo), "path": "long.txt"},
+    ).json()["unified"]
+    assert "\x1b[" not in unified
+    assert "--- a/long.txt\n+++ b/long.txt" in unified
+    assert _files(_only(client, session_id))["long.txt"]["additions"] == 2
+    first, second = _hunks(client, session_id, repo)
+    resp = client.post(
+        f"/api/sessions/{session_id}/git/discard",
+        json={
+            "root": str(repo),
+            "path": "long.txt",
+            "hunk": 0,
+            "expected": first,
+            "confirmed": True,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    text = (repo / "long.txt").read_text(encoding="utf-8").splitlines()
+    assert text[1] == "line 2" and text[27] == "line 28 CHANGED"
 
 
 def test_a_hunk_ending_in_a_blank_line_is_discarded_whole(client, session_id, repo):
@@ -1054,10 +1137,17 @@ def test_review_feedback_leaves_out_what_is_answered_resolved_or_hidden(
     body = _read_pr(client, session_id, repo, answers, feedback=feedback)
     items = {i["id"]: i for i in body["feedback"]}
     # Newest last.
-    assert [i["id"] for i in body["feedback"]] == ["t3", "c5", "c1", "c4", "r1"]
+    assert [i["id"] for i in body["feedback"]] == [
+        "t3:t3b",
+        "c5",
+        "c1",
+        "c4",
+        "r1",
+    ]
     assert items["c1"]["trusted"] is True and items["c1"]["kind"] == "comment"
     assert items["c4"]["trusted"] is False
-    assert items["c5"]["trusted"] is True  # a bot
+    # A bot not on the list is shown but not acted on.
+    assert items["c5"]["trusted"] is False
     assert items["r1"] == {
         "id": "r1",
         "kind": "review",
@@ -1070,11 +1160,12 @@ def test_review_feedback_leaves_out_what_is_answered_resolved_or_hidden(
         "at": "2026-12-01T10:05:00Z",
         "handled": False,
     }
-    thread = items["t3"]
+    thread = items["t3:t3b"]
+    # The stranger's reply is part of what GAIA would be sent.
     assert (thread["kind"], thread["author"], thread["trusted"]) == (
         "thread",
         "owner",
-        True,
+        False,
     )
     assert thread["body"] == "owner: Use a constant\nstranger: agree"
     assert (thread["path"], thread["line"]) == ("app.py", 1)
@@ -1140,7 +1231,11 @@ def test_with_autofix_off_there_is_no_next_but_claims_still_mark_handled(
     client, session_id, repo, on_feat, fake_gh
 ):
     _calls, answers = fake_gh
-    assert _claim(client, session_id, repo, ["c1"]) == {"claimed": 1, "rounds": 0}
+    assert _claim(client, session_id, repo, ["c1"]) == {
+        "claimed": 1,
+        "keys": ["c1"],
+        "rounds": 0,
+    }
     body = _read_pr(client, session_id, repo, answers, feedback=_ASKED)
     assert body["autofix"] == _IDLE
     handled = {i["id"]: i["handled"] for i in body["feedback"]}
@@ -1161,6 +1256,7 @@ def test_autofix_takes_conflicts_then_checks_then_trusted_comments(
     assert next_up(_SETTLED) == {"kind": "conflicts", "keys": [f"conflicts:{_HEAD}"]}
     assert _claim(client, session_id, repo, [f"conflicts:{_HEAD}"]) == {
         "claimed": 1,
+        "keys": [f"conflicts:{_HEAD}"],
         "rounds": 1,
     }
     assert next_up(_SETTLED) == {"kind": "checks", "keys": [f"checks:{_HEAD}"]}
@@ -1199,7 +1295,11 @@ def test_autofix_pauses_after_six_rounds_until_turned_on_again(
     assert (fix["paused"], fix["next"], fix["rounds"]) == ("attempts", None, 6)
     # Turned off, a manual claim marks handled without using a round.
     _autofix(client, session_id, repo, enabled=False)
-    assert _claim(client, session_id, repo, ["k9"]) == {"claimed": 1, "rounds": 6}
+    assert _claim(client, session_id, repo, ["k9"]) == {
+        "claimed": 1,
+        "keys": ["k9"],
+        "rounds": 6,
+    }
     # Turning it on again starts over.
     assert _autofix(client, session_id, repo).status_code == 200
     fix = _read_pr(client, session_id, repo, answers, pr=_SETTLED)["autofix"]
@@ -1219,13 +1319,150 @@ def test_autofix_state_is_kept_while_the_pull_request_cannot_be_read(
     assert body["autofix"] == {**_IDLE, "enabled": True}
 
 
-def test_a_claim_needs_keys(client, session_id, repo, on_feat):
-    url = f"/api/sessions/{session_id}/git/autofix/claim"
+@pytest.mark.parametrize("route", ["claim", "release"])
+def test_a_claim_or_release_needs_keys(client, session_id, repo, on_feat, route):
+    url = f"/api/sessions/{session_id}/git/autofix/{route}"
     assert client.post(url, json={"root": str(repo), "keys": []}).status_code == 422
     assert (
         client.post(url, json={"root": str(repo), "keys": ["k"] * 51}).status_code
         == 422
     )
+
+
+def test_a_thread_every_comment_of_which_is_trusted_is_trusted(
+    client, session_id, repo, on_feat, fake_gh
+):
+    _calls, answers = fake_gh
+    thread = _thread(
+        "t1",
+        [
+            _node("t1a", "owner", "Use a constant", "2026-12-01T09:30:00Z"),
+            _node("t1b", "helper", "+1", "2026-12-01T09:40:00Z", "COLLABORATOR"),
+        ],
+    )
+    body = _read_pr(
+        client, session_id, repo, answers, feedback=_graphql(threads=[thread])
+    )
+    (item,) = body["feedback"]
+    assert (item["id"], item["trusted"]) == ("t1:t1b", True)
+
+
+@pytest.mark.parametrize(
+    "login, trusted",
+    [
+        ("github-actions", True),
+        ("github-actions[bot]", True),
+        ("dependabot", False),
+        ("some-app[bot]", False),
+    ],
+)
+def test_only_listed_bots_are_trusted(
+    client, session_id, repo, on_feat, fake_gh, login, trusted
+):
+    _calls, answers = fake_gh
+    said = _comment(
+        "c1",
+        login,
+        "Lint failed",
+        "2026-12-01T10:00:00Z",
+        association="NONE",
+        typename="Bot",
+    )
+    body = _read_pr(client, session_id, repo, answers, feedback=_graphql([said]))
+    assert body["feedback"][0]["trusted"] is trusted
+
+
+def test_a_new_reply_reopens_a_handled_thread(
+    client, session_id, repo, on_feat, fake_gh
+):
+    _calls, answers = fake_gh
+    asked = _node("t1a", "owner", "Use a constant", "2026-12-01T09:30:00Z")
+    before = _graphql(threads=[_thread("t1", [asked])])
+    (item,) = _read_pr(client, session_id, repo, answers, feedback=before)["feedback"]
+    assert _claim(client, session_id, repo, [item["id"]])["keys"] == ["t1:t1a"]
+    (item,) = _read_pr(client, session_id, repo, answers, feedback=before)["feedback"]
+    assert item["handled"] is True
+    reply = _node("t1b", "owner", "Still a magic number", "2026-12-01T11:00:00Z")
+    after = _graphql(threads=[_thread("t1", [asked, reply])])
+    (item,) = _read_pr(client, session_id, repo, answers, feedback=after)["feedback"]
+    assert (item["id"], item["handled"]) == ("t1:t1b", False)
+
+
+@pytest.mark.parametrize(
+    "conclusion, state",
+    [
+        ("CANCELLED", "neutral"),
+        ("ACTION_REQUIRED", "neutral"),
+        ("TIMED_OUT", "fail"),
+        ("FAILURE", "fail"),
+        ("STARTUP_FAILURE", "fail"),
+    ],
+)
+def test_a_cancelled_or_waiting_check_is_not_a_failure(conclusion, state):
+    run = {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": conclusion}
+    assert session_repo._check_state(run) == state
+
+
+def test_a_cancelled_check_gives_autofix_nothing_to_fix(
+    client, session_id, repo, on_feat, fake_gh
+):
+    _calls, answers = fake_gh
+    assert _autofix(client, session_id, repo).status_code == 200
+    cancelled = {
+        **_NO_CONFLICT,
+        "statusCheckRollup": [
+            (
+                {**c, "conclusion": "CANCELLED"}
+                if c.get("conclusion") == "FAILURE"
+                else c
+            )
+            for c in _NO_CONFLICT["statusCheckRollup"]
+        ],
+    }
+    body = _read_pr(client, session_id, repo, answers, pr=cancelled)
+    assert body["pr"]["checks"]["state"] == "pass"
+    assert body["autofix"]["next"] is None
+
+
+def test_release_undoes_a_claim_and_gives_its_round_back(
+    client, session_id, repo, on_feat
+):
+    def release(keys):
+        resp = client.post(
+            f"/api/sessions/{session_id}/git/autofix/release",
+            json={"root": str(repo), "keys": keys},
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    def stored():
+        (entry,) = json.loads(client.app.state.db.get_setting("git_autofix")).values()
+        return entry
+
+    assert _autofix(client, session_id, repo).status_code == 200
+    assert _claim(client, session_id, repo, ["k1", "k2", "k1"]) == {
+        "claimed": 2,
+        "keys": ["k1", "k2"],
+        "rounds": 1,
+    }
+    assert release(["k1", "never-claimed"]) == {"released": 1, "rounds": 0}
+    assert stored()["handled"] == ["k2"]
+    # Nothing released: no round given back.
+    _claim(client, session_id, repo, ["k3"])
+    assert release(["k1"]) == {"released": 0, "rounds": 1}
+    # Never below zero.
+    db = client.app.state.db
+    entries = json.loads(db.get_setting("git_autofix"))
+    for entry in entries.values():
+        entry["rounds"] = 0
+    db.set_setting("git_autofix", json.dumps(entries))
+    assert release(["k3"]) == {"released": 1, "rounds": 0}
+    # With Auto-fix off a release, like a claim, leaves the rounds alone.
+    assert _claim(client, session_id, repo, ["k5"])["rounds"] == 1
+    _autofix(client, session_id, repo, enabled=False)
+    assert _claim(client, session_id, repo, ["k4"])["rounds"] == 1
+    assert release(["k2", "k4", "k5"]) == {"released": 3, "rounds": 1}
+    assert client.app.state.db.get_setting("git_autofix") is None
 
 
 def test_autofix_refuses_a_repo_the_chat_does_not_work_in(client, session_id, tmp_path):

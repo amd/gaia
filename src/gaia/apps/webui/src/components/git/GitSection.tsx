@@ -199,7 +199,7 @@ function RepoView({ sessionId, repo, busy, sole }: { sessionId: string; repo: Gi
     const read = entry?.read ?? null;
     const pr = read?.pr ?? null;
     const livePr = pr && (pr.state === 'open' || pr.state === 'draft') ? pr : null;
-    const { sent, working, hand } = useHandoff(busy);
+    const { sent, working, hand } = useHandoff(sessionId, busy);
 
     // The header chip keeps the main repository's pull request current; another one is read here.
     useEffect(() => {
@@ -273,12 +273,16 @@ function RepoView({ sessionId, repo, busy, sole }: { sessionId: string; repo: Gi
             icon: <Wrench size={13} aria-hidden="true" />,
             run: async () => {
                 // Claimed first, so Auto-fix never sends the same comments again.
+                let taken: string[];
                 try {
-                    await gitApi.claimAutoFix(sessionId, repo.root, unhandled.map((f) => f.id));
+                    taken = (await gitApi.claimAutoFix(sessionId, repo.root, unhandled.map((f) => f.id))).keys;
+                    if (!Array.isArray(taken)) throw new Error('The claim reply has no keys; the GAIA server is older than this app.');
                 } catch (err) {
                     throw new Error(t('git.fb.claimError', { error: requestErrorText(err) }));
                 }
-                hand('comments', addressFeedbackPrompt(livePr, repo, unhandled, sole));
+                const items = unhandled.filter((f) => taken.includes(f.id));
+                if (items.length === 0) throw new Error(t('git.fb.allTaken'));
+                await hand('comments', addressFeedbackPrompt(livePr, repo, items, sole), () => gitApi.releaseAutoFix(sessionId, repo.root, taken));
             },
         });
     }
@@ -397,7 +401,7 @@ function RepoView({ sessionId, repo, busy, sole }: { sessionId: string; repo: Gi
                     <span className="sp-warn-text"><AlertTriangle size={12} aria-hidden="true" /> {t('git.operation', { op: repo.operation })}</span>
                     {repo.totals.conflicted > 0 && (
                         <span className="sp-actions-row">
-                            <button type="button" className="sp-action" disabled={busy} title={busy ? t('git.busy') : undefined} onClick={() => hand('operation', resolveOperationPrompt(repo, sole))}>
+                            <button type="button" className="sp-action" disabled={busy} title={busy ? t('git.busy') : undefined} onClick={() => { setActionError(null); hand('operation', resolveOperationPrompt(repo, sole)).catch((err: Error) => setActionError(err.message)); }}>
                                 <Wrench size={12} aria-hidden="true" /> {t('git.askResolve')}
                             </button>
                         </span>

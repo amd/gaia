@@ -1108,8 +1108,10 @@ Deleting a chat deletes its copies.
 
     Lets GAIA run git in a repository listed under `untrusted`. The trust
     covers the settings in the repository's git config that can start a
-    program, as they stand; adding or changing one lists the repository as
-    untrusted again. Other settings, such as the upstream `git push
+    program, as they stand, and the content of every file the config includes
+    (`include.path`, `includeIf.<cond>.path`, five levels deep); adding or
+    changing one, or an included file appearing or changing, lists the
+    repository as untrusted again. Other settings, such as the upstream `git push
     --set-upstream` records, can change without asking again.
   </Accordion>
 
@@ -1123,7 +1125,8 @@ Deleting a chat deletes its copies.
     (`open`, `draft`, `merged`, `closed`), `review`, `conflicts`, `base`,
     `head`, `head_sha`, `author`, `additions`, `deletions` and `checks`
     (`{"state", "counts", "items": [{"name", "workflow", "state", "url"}]}`,
-    failures first). Only a pull request whose head belongs to one of the
+    failures first; a cancelled run or one awaiting approval is `neutral`,
+    not a failure). Only a pull request whose head belongs to one of the
     checkout's own remotes counts, and a merged or closed one only while the
     branch still holds its last commit.
 
@@ -1133,8 +1136,11 @@ Deleting a chat deletes its copies.
     first, at most 30. `kind` is `comment`, `review` or `thread` (one open
     review thread, its comments as `login: text` lines). Hidden comments,
     empty ones, resolved threads and anything the pull request's author wrote
-    last are left out. `trusted` is true for the repository's owner, members,
-    collaborators and bots. Each `body` is cut at 2,000 characters.
+    last are left out. `trusted` is true for the repository's owner, members
+    and collaborators, and for the `github-actions` bot; other bots are listed
+    but not trusted. A thread is trusted only when every comment in it is, and
+    its `id` is `<thread id>:<last comment id>`, so a new reply makes a handled
+    thread unhandled again. Each `body` is cut at 2,000 characters.
 
     `autofix` is `{"enabled", "next", "paused", "rounds", "limit"}`, kept per
     chat, repository and branch. While enabled, `next` names the one thing to
@@ -1167,9 +1173,19 @@ Deleting a chat deletes its copies.
 
     Marks the keys from `autofix.next`, or feedback `id`s, as handled, so
     they are not offered again; this works whether or not Auto-fix is on.
-    While it is on, each claim uses one round. Returns `{"claimed", "rounds"}`,
-    `claimed` counting keys not already handled. **400** and **409** as for
+    While it is on, each claim uses one round. Returns `{"claimed", "keys",
+    "rounds"}`: `keys` are the ones this call newly marked handled, in the
+    order sent, and `claimed` is their count. **400** and **409** as for
     `git/autofix`.
+  </Accordion>
+
+  <Accordion title="POST /api/sessions/{session_id}/git/autofix/release">
+    **Request:** `{"root": "...", "keys": ["checks:<sha>", ...]}` (1–50 keys)
+
+    Undoes a claim whose work was never sent to GAIA: the keys are no longer
+    handled, and while Auto-fix is on and at least one key was released, the
+    round the claim used is given back (never below 0). Returns
+    `{"released", "rounds"}`. **400** and **409** as for `git/autofix`.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/git/discard">
