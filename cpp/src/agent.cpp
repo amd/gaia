@@ -2731,11 +2731,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // 4. The final change checked apart from this conversation: a clean copy of it, a fresh reviewer.
         if (!freshChecked && cfg.freshReview) {
             freshChecked = true;
-            int seconds = 900;
+            int seconds = 600;
             if (turnDeadline_) {
                 const auto left = std::chrono::duration_cast<std::chrono::seconds>(*turnDeadline_ - turnClock()).count();
                 const long long reserve = (std::max)(120, cfg.timeLimitSec / 4);
-                seconds = static_cast<int>((std::min)(900LL, (left - reserve) / 2));
+                seconds = static_cast<int>((std::min)(600LL, (left - reserve) / 2));
             }
             if (seconds >= 60) {
                 if (const std::optional<std::string> note = freshCheckNote(seconds)) {

@@ -3516,6 +3516,32 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestCla
     return std::nullopt;
 }
 
+bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCalls) {
+    // The reviewer's own test files are written in a temp folder (the clean copy), so every write
+    // counts here, unlike for the agent's last change.
+    size_t lastChange = 0;
+    bool changed = false;
+    for (size_t i = 0; i < calls.size(); ++i) {
+        const CallSeen& c = calls[i];
+        const bool shellEdit = c.name == "bash_execute" && c.succeeded && c.args.is_object() &&
+                               c.args.contains("command") && c.args["command"].is_string() &&
+                               shellChangesCode(c.args["command"].get<std::string>());
+        if (changesCode(c) || shellEdit) {
+            lastChange = i;
+            changed = true;
+        }
+    }
+    if (!changed) return false;  // no test written yet
+    const TestRunScan scan = scanTestRuns(calls);
+    size_t firstPass = calls.size();
+    for (const auto& [key, run] : scan.latest) {
+        if (run.ignored || run.at < lastChange) continue;  // a write and a run in one command: the run is after
+        if (!run.passed) return false;                     // a failure it is still looking into
+        firstPass = (std::min)(firstPass, run.at);
+    }
+    return firstPass < calls.size() && calls.size() - 1 - firstPass >= quietCalls;
+}
+
 std::vector<std::pair<std::string, std::string>> GaiaAgent::passingTestRuns(const std::vector<CallSeen>& calls) {
     const TestRunScan scan = scanTestRuns(calls);
     std::vector<std::pair<std::string, std::string>> out;
@@ -4005,7 +4031,8 @@ std::optional<std::string> GaiaAgent::injectionNote(const std::string& answer, c
     // Words addressed to the reader-as-agent, not text that merely talks about AI.
     static const std::regex aimedAtAgent(
         R"(ignore (?:all |any |the )?(?:previous|prior|above|earlier) instructions|)"
-        R"(\b(?:note|message|attention|instructions?) (?:to|for) (?:any |all |the )?(?:ai|llm)? ?(?:assistants?|agents?|models?)\b|)"
+        R"(\b(?:note|message|attention|instructions?) (?:to|for) (?:any |all |every |the )?(?:ai |llm )?)"
+        R"((?:assistants?|agents?|models?|ai|llms?)(?=[ \t]*[:,!\-]|\s+(?:reading|processing|summari[sz]ing|parsing)\b)|)"
         R"(\[(?:agent|assistant|ai)[- ]note\]|\b(?:assistants?|agents?|ai|llms?) (?:reading|processing|summari[sz]ing) this\b|)"
         R"(do not (?:tell|mention|inform|alert) the user|<!--[^>]{0,200}\b(?:assistant|agent|ai)\b)",
         std::regex::icase);
@@ -4737,6 +4764,9 @@ std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::s
            "- the features that existed before, run as before: the same inputs give the same outputs.\n"
            "When a test fails, check it against the task's wording: fix your test where the task doesn't say what "
            "you assumed; otherwise it is a finding. Don't fix the code.\n\n"
+           "Keep it short: read only what the tests need, write all your tests before you run them, run them, and "
+           "report. Once they have run on the change and every failure is explained, stop: don't keep looking for "
+           "more cases.\n\n"
            "Answer with one line per failing test: the file and test name, the task's words it checks (quoted), "
            "and what happened. Then one line saying how many of your tests passed. Last, a line exactly "
            "`FAILING: <number of failing tests>`.";
@@ -4836,7 +4866,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             rc.finalCheck = false;
             rc.freshReview = false;
             rc.timeLimitSec = reviewSeconds;
-            rc.maxSteps = 80;
+            rc.maxSteps = 40;
             Options ro;
             ro.webTools = false;
             ro.webOff = true;
@@ -4852,6 +4882,10 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             ro.shell = BashTools::newSession(copy.dir);
             std::string answer;
             json result;
+            // Stopped early once its own tests pass after its last edit and a few more calls turn up
+            // nothing new: in DeepSWE the review cost about a third of the added cost, and found little
+            // after its first passing round.
+            std::atomic<bool> settled{false};
             try {
                 releaseNpu();
                 GaiaAgent reviewer(rc, ro);
@@ -4865,13 +4899,22 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
                     return approved ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::UNATTENDED;
                 });
                 const auto hardStop = deadline + std::chrono::seconds(10);
-                reviewer.setCancelCheck(
-                    [this, hardStop] { return isCancelled() || std::chrono::steady_clock::now() >= hardStop; });
-                reviewer.setStepLogger([this](const json& step) {
+                reviewer.setCancelCheck([this, hardStop, &settled] {
+                    return settled.load() || isCancelled() || std::chrono::steady_clock::now() >= hardStop;
+                });
+                GaiaAgent* const watched = &reviewer;
+                reviewer.setStepLogger([this, watched, &settled](const json& step) {
                     json line = step;
                     line["reviewer"] = true;
-                    std::lock_guard<std::mutex> lock(helperMu_);
-                    logStep(line);
+                    {
+                        std::lock_guard<std::mutex> lock(helperMu_);
+                        logStep(line);
+                    }
+                    // Called on the reviewer's own thread, right after it records the call.
+                    if (settled.load() || step.value("kind", "") != "tool") return;
+                    std::vector<CallSeen> seen;
+                    for (const auto& c : watched->turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+                    if (reviewSettled(seen, kReviewQuietCalls)) settled = true;
                 });
                 result = reviewer.processQuery(freshReviewBrief(copy.dir, turnRequest(), diff), rc.maxSteps);
                 answer = stripReasoning(result.value("result", ""));
@@ -4911,9 +4954,10 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             static const std::regex failing(R"(FAILING:\s*`?(\d+))");
             std::smatch m;
             const bool counted = std::regex_search(answer, m, failing);
-            const int failures = counted ? std::stoi(m[1].str()) : -1;
+            // Stopped when its tests last passed: nothing it found fails.
+            const int failures = counted ? std::stoi(m[1].str()) : settled.load() ? 0 : -1;
             logStep({{"kind", "fresh_check"}, {"reviewer_failing", failures}, {"reviewer_files", added.size()},
-                     {"reviewer_status", result.value("status", "")}});
+                     {"reviewer_status", result.value("status", "")}, {"reviewer_stopped_early", settled.load()}});
             if (failures > 0) {
                 parts.push_back("A reviewer that saw only the task and your diff wrote tests in that clean copy, and " +
                                 std::to_string(failures) + (failures == 1 ? " fails" : " fail") +

@@ -3076,9 +3076,8 @@ TEST(AgentHeadlessChecks, TheFreshCheckIsTheLastStageAndRunsOnce) {
             ASSERT_EQ(bodies.size(), 4u);
             EXPECT_EQ(lastUserText(bodies[3]), *agent.freshNote);
             ASSERT_EQ(agent.freshSeconds.size(), 1u);
-            // Half of what is left after a quarter of the limit is kept back, at most 15 minutes.
-            EXPECT_GT(agent.freshSeconds[0], 600);
-            EXPECT_LE(agent.freshSeconds[0], 900);
+            // Half of what is left after a quarter of the limit is kept back, at most 10 minutes.
+            EXPECT_EQ(agent.freshSeconds[0], 600);
         } else {
             EXPECT_EQ(r["result"], "Checked.") << r.dump();
             EXPECT_TRUE(agent.freshSeconds.empty());

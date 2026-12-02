@@ -190,6 +190,10 @@ public:
     /// The latest run of each test command that passed after the last code change, as
     /// {command, folder it ran in}: what a clean copy of the change should pass too.
     static std::vector<std::pair<std::string, std::string>> passingTestRuns(const std::vector<CallSeen>& calls);
+    /// The fresh reviewer has nothing new: after its last edit its tests ran and all passed, and
+    /// `quietCalls` more calls changed nothing. It is stopped then, its tests counted as passing.
+    static bool reviewSettled(const std::vector<CallSeen>& calls, size_t quietCalls);
+    static constexpr size_t kReviewQuietCalls = 6;
 
     /// Why the turn's record doesn't back the answer's report that tests passed: no test
     /// ran, the latest run of each failed, the latest run of some test command after the
