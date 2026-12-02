@@ -368,7 +368,9 @@ def test_canary_judges_each_account_on_its_own_log():
     assert ids.index("primary") < ids.index("primary_log") < ids.index("secondary")
     keep = steps[ids.index("primary_log")]
     assert keep["env"]["LOG"] == "${{ steps.primary.outputs.execution_file }}"
-    assert 'cp "$LOG"' in keep["run"]
+    assert (
+        'mv "$LOG"' in keep["run"]
+    ), "a copy leaves a stale log the secondary could be judged on"
     assert_env = steps[ids.index("assert")]["env"]
     assert assert_env["PRIMARY_LOG"] == "${{ steps.primary_log.outputs.path }}"
     assert (

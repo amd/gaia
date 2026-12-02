@@ -91,7 +91,7 @@ jobs:
           set -euo pipefail
           if [ -n "$LOG" ] && [ -f "$LOG" ]; then
             kept="$RUNNER_TEMP/claude-probe-primary.json"
-            cp "$LOG" "$kept"
+            mv "$LOG" "$kept"
             echo "path=$kept" >> "$GITHUB_OUTPUT"
           fi
 
