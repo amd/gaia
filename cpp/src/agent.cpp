@@ -1464,6 +1464,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             if (attempt >= retries || !transient) throw;
             ++attempt;
             const int waitSec = std::min(30, 2 << std::min(attempt - 1, 4));
+            // Under a time limit, a retry that would wait past it is not made: the backoff alone
+            // (2, 4, 8, 16, 30 s) once ran a 45 s task to 106 s while its closing answer kept failing.
+            if (turnDeadline_ && turnClock() + std::chrono::seconds(waitSec) >= *turnDeadline_) throw;
+            
             console_->printWarning(std::string("Model call failed (") + e.what() +
                                    "); retry " + std::to_string(attempt) + "/" +
                                    std::to_string(retries) + " in " +
@@ -2671,7 +2675,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "package of a workspace or monorepo (cargo test --workspace, not -p one package), not only the "
             "parts you changed or tests you wrote; confirm every output file the task names exists where it "
             "says; time the commands "
-            "the task says will be run, and make them fast if they are slow; compare every stated limit "
+            "the task says will be run, and make each finish within a few seconds (graders often allow "
+            "little more); compare every stated limit "
             "against the actual output. Hidden tests check what the task states, so test it from the task's "
             "words, not from your code: each expected value written from the task's wording before you run the "
             "code, never copied from what it returns, and every example the task gives as a test exactly as "
@@ -2688,7 +2693,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "task "
             "gives an exact command, tool, flags or formula for a measurement, run exactly that on the final "
             "result and compare each number it prints with the stated limit: a requirement is checked only by "
-            "such output. A failure a check reports is real until the task's own wording shows "
+            "such output. Read what you measure from the final output files themselves, finding each part "
+            "the task defines (such as the part of a sequence that matches another) in them again, not from "
+            "your own design's variables. A failure a check reports is real until the task's own wording shows "
             "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
             "missing. Test files you added only to check your work: remove them unless the task asks for "
             "tests (hidden tests may replace files of the same name), and any you keep must build on their "

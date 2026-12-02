@@ -2567,6 +2567,10 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             EXPECT_NE(ask.find("one test for each case, type or value it names"), std::string::npos) << ask;
             // dna-insert: the task's own measuring command, on the final result, against each limit.
             EXPECT_NE(ask.find("run exactly that on the final"), std::string::npos) << ask;
+            // dna-insert on fixed12: its check measured the 18 nt it designed, not what the written
+            // primer matches; adaptive-rejection-sampler: the grader's run timed out at 15 s.
+            EXPECT_NE(ask.find("from the final output files themselves"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("within a few seconds"), std::string::npos) << ask;
             // etree: the agent's test file leaned on a helper in another it wrote, which the hidden
             // tests replaced; and the last build must be of what is left.
             EXPECT_NE(ask.find("remove them unless the task asks"), std::string::npos) << ask;
@@ -2637,6 +2641,24 @@ TEST(AgentHeadlessChecks, ATimeLimitNearlyUpStopsForAClosingAnswer) {
     EXPECT_NE(lastUserText(mock.receivedBodies()[0]).find("[Time limit nearly reached]"), std::string::npos);
     const json closing = json::parse(mock.receivedBodies()[0]);
     EXPECT_TRUE(closing.count("tools") == 0 || closing.value("tool_choice", "") == "none") << "no tools to call";
+}
+
+// Retries of a failing model call never wait past the time limit (stress run: a 45 s task's closing
+// answer kept failing and the 2, 4, 8, 16, 30 s backoff ran it to 106 s).
+TEST(AgentHeadlessChecks, RetriesNeverWaitPastTheTimeLimit) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 10; ++i) mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 5;
+    cfg.timeLimitSec = 5;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("tune it");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_LT(took, 8.0) << r.dump();
+    EXPECT_LE(mock.requestCount(), 3) << "2 s then 4 s: the second wait would pass the 5 s limit";
 }
 
 // A tool's own deadline is cut to the time left less the closing answer's room (35 s for a 100 s
