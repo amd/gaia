@@ -322,7 +322,9 @@ export function ChromeLoginImportModal({
                                     >
                                         {activePreview.profiles.map((profile) => (
                                             <option key={profile.dir} value={profile.dir}>
-                                                {profile.name}
+                                                {profile.emails && profile.emails.length > 0
+                                                    ? `${profile.name} (${profile.emails.join(', ')})`
+                                                    : profile.name}
                                             </option>
                                         ))}
                                     </select>

@@ -86,6 +86,35 @@ function isRegularFile(filePath) {
   }
 }
 
+function readProfileEmails(userDataDir, profileDir, cachedInfo) {
+  const seen = new Set();
+  const emails = [];
+  const add = (raw) => {
+    if (typeof raw !== "string") return;
+    const trimmed = raw.trim();
+    if (!trimmed || !trimmed.includes("@")) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    emails.push(trimmed);
+  };
+  if (cachedInfo && typeof cachedInfo.user_name === "string") {
+    add(cachedInfo.user_name);
+  }
+  const prefsPath = path.join(userDataDir, profileDir, "Preferences");
+  try {
+    const parsed = JSON.parse(fs.readFileSync(prefsPath, "utf8"));
+    if (Array.isArray(parsed && parsed.account_info)) {
+      for (const acct of parsed.account_info) {
+        if (acct && typeof acct.email === "string") add(acct.email);
+      }
+    }
+  } catch {
+    // Missing or unreadable Preferences still leaves Local State metadata intact.
+  }
+  return emails;
+}
+
 function listChromeProfiles({ platform = process.platform, homeDir = os.homedir() } = {}) {
   if (platform !== "darwin") {
     return { supported: false, profiles: [] };
@@ -111,10 +140,14 @@ function listChromeProfiles({ platform = process.platform, homeDir = os.homedir(
       cached && typeof cached.name === "string" && cached.name.trim()
         ? cached.name.trim()
         : entry.name;
-    profiles.push({ dir: entry.name, name: displayName });
+    const emails = readProfileEmails(userDataDir, entry.name, cached);
+    profiles.push(emails.length > 0 ? { dir: entry.name, name: displayName, emails } : { dir: entry.name, name: displayName });
   }
 
   profiles.sort((a, b) => {
+    const aHasEmails = Array.isArray(a.emails) && a.emails.length > 0 ? 1 : 0;
+    const bHasEmails = Array.isArray(b.emails) && b.emails.length > 0 ? 1 : 0;
+    if (aHasEmails !== bHasEmails) return bHasEmails - aHasEmails;
     if (a.dir === "Default") return -1;
     if (b.dir === "Default") return 1;
     return a.dir.localeCompare(b.dir, undefined, { numeric: true });

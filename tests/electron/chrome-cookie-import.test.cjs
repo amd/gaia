@@ -800,4 +800,45 @@ describe("PaneHost and IPC Chrome import wiring", () => {
       fs.rmSync(userDataDir, { recursive: true, force: true });
     }
   });
+
+  test("prefers Chrome profiles with signed-in Google account emails over empty Default", () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-chrome-profile-rank-"));
+    try {
+      const chromeRoot = path.join(tmpHome, "Library", "Application Support", "Google", "Chrome");
+      const defaultDir = path.join(chromeRoot, "Default");
+      const profile1Dir = path.join(chromeRoot, "Profile 1");
+      fs.mkdirSync(defaultDir, { recursive: true });
+      fs.mkdirSync(profile1Dir, { recursive: true });
+      fs.writeFileSync(path.join(defaultDir, "Cookies"), "");
+      fs.writeFileSync(path.join(profile1Dir, "Cookies"), "");
+      fs.writeFileSync(
+        path.join(chromeRoot, "Local State"),
+        JSON.stringify({
+          profile: {
+            info_cache: {
+              Default: { name: "Person 1", user_name: "" },
+              "Profile 1": { name: "Work", user_name: "primary@gmail.com" },
+            },
+          },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(profile1Dir, "Preferences"),
+        JSON.stringify({
+          account_info: [{ email: "primary@gmail.com" }, { email: "personal@gmail.com" }],
+        }),
+      );
+
+      const res = listChromeProfiles({ platform: "darwin", homeDir: tmpHome });
+      expect(res.supported).toBe(true);
+      expect(res.profiles.map((p) => p.dir)).toEqual(["Profile 1", "Default"]);
+      expect(res.profiles[0]).toEqual({
+        dir: "Profile 1",
+        name: "Work",
+        emails: ["primary@gmail.com", "personal@gmail.com"],
+      });
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
 });

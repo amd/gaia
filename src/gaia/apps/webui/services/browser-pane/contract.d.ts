@@ -38,6 +38,8 @@ export interface ChromeProfileInfo {
   dir: string;
   /** Display name from Chrome's Local State, or the directory name when unavailable. */
   name: string;
+  /** Signed-in Google account emails discovered in Chrome's profile metadata, if any. */
+  emails?: string[];
 }
 
 /** A site whose cookies can be imported from a local Chrome profile. */
