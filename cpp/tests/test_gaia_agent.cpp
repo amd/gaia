@@ -4140,3 +4140,37 @@ TEST(GaiaAgentTest, WordsAnEchoPrintsAreNotATestRun) {
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo `make check`", 1, "FAIL: 2\n")})),
               "the tests run this turn didn't pass");
 }
+
+// DeepSWE pest: `cargo test -p pest_meta` and `-p pest_vm` a dozen times, never the workspace, and
+// the pest_grammars test the change broke never ran. The record, not the answer, sends it back.
+TEST(GaiaAgentTest, TestsOfOnePackageInACargoWorkspaceAreSentBackForTheWhole) {
+    const auto readFrom = [](std::map<std::string, std::string> files) {
+        return [files](const std::string& p) {
+            const auto it = files.find(p);
+            return it == files.end() ? std::string() : it->second;
+        };
+    };
+    const auto ran = [](const std::string& command, const std::string& cwd) {
+        const json out = {{"cwd", cwd}, {"exit_code", 0}, {"stdout", "test result: ok. 3 passed"}, {"stderr", ""}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, out.dump(), true};
+    };
+    const GaiaAgent::CallSeen edited{"file_edit", {{"path", "/app/meta/src/a.rs"}}, R"({"success":true})", true};
+    const auto ws = readFrom({{"/app/Cargo.toml", "[workspace]\nmembers = [\"meta\", \"grammars\"]\n"}});
+    const auto note = GaiaAgent::partialWorkspaceTestNote(
+        {edited, ran("cargo test -p pest_meta --offline", "/app"), ran("cargo test --package pest_vm", "/app")}, ws);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("cd /app && cargo test --workspace --offline"), std::string::npos) << *note;
+    EXPECT_NE(note->find("pest_meta, pest_vm"), std::string::npos) << *note;
+    // Run from a member folder, the workspace above it is found.
+    EXPECT_TRUE(GaiaAgent::partialWorkspaceTestNote({edited, ran("cargo test -p meta", "/app/meta")}, ws));
+    // Nothing to say: the whole workspace ran; no -p; no workspace; nothing changed; no cargo test.
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote(
+        {edited, ran("cargo test -p pest_meta", "/app"), ran("cargo test --workspace --offline", "/app")}, ws));
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote({edited, ran("cargo test --all", "/app")}, ws));
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote({edited, ran("cargo test", "/app")}, ws));
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote(
+        {edited, ran("cargo test -p one", "/app")}, readFrom({{"/app/Cargo.toml", "[package]\nname=\"one\"\n"}})));
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote({ran("cargo test -p pest_meta", "/app")}, ws)) << "no change";
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote({edited, ran("echo \"cargo test -p x\"", "/app")}, ws))
+        << "printed text is no test run";
+}
