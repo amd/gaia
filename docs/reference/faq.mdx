@@ -26,8 +26,9 @@ icon: "circle-question"
     <Tabs>
       <Tab title="Windows">
         ```powershell
-        & "$env:LOCALAPPDATA\Programs\gaia-desktop\resources\core\gaia.exe" uninstall --purge
+        & "$env:LOCALAPPDATA\Programs\gaia-ui\resources\core\gaia.exe" uninstall --purge
         ```
+        An install updated from a version that named the app `gaia-desktop` keeps that folder: use `Programs\gaia-desktop` in the path instead.
       </Tab>
       <Tab title="macOS">
         ```bash

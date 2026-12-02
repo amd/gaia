@@ -5,7 +5,7 @@
 
     python launch_isolated.py fetch v0.25.4-rc3 TEST_ROOT          # download + unpack, no install
     python launch_isolated.py fetch TEST_ROOT --run 123456789      # a build-installers.yml run's artifacts
-    python launch_isolated.py start --app TEST_ROOT/app/gaia-desktop.exe --home TEST_ROOT/home-rc3
+    python launch_isolated.py start --app TEST_ROOT/app/gaia-ui.exe --home TEST_ROOT/home-rc3
     python launch_isolated.py start --app ... --home ... --lemonade http://127.0.0.1:59999   # no model server
     python launch_isolated.py start --home ... --app WT/src/gaia/apps/webui/node_modules/electron/dist/electron.exe \
         --electron-app WT/src/gaia/apps/webui --wheel WT/dist/amd_gaia-X.whl   # a source checkout (WT)
@@ -45,6 +45,13 @@ WATCH = [
     REAL_HOME / ".gaia",
     Path(os.environ.get("APPDATA", REAL_HOME / "AppData/Roaming")) / "GAIA",
 ]
+# The desktop app's exe; releases before the rename call it gaia-desktop.exe.
+APP_EXES = ("gaia-ui.exe", "gaia-desktop.exe")
+
+
+def app_exe(folder: Path) -> Path | None:
+    """The desktop app's exe in folder under either name, else None."""
+    return next((folder / n for n in APP_EXES if (folder / n).exists()), None)
 
 
 def sh(*cmd: str, **kw) -> subprocess.CompletedProcess:
@@ -98,13 +105,13 @@ def cmd_fetch(a) -> None:
     setup = next(dl.rglob("gaia-agent-ui-*-x64-setup.exe"), None)
     if not setup:
         sys.exit(f"No gaia-agent-ui-*-x64-setup.exe in {name}'s downloads ({dl}).")
-    if (app / "gaia-desktop.exe").exists():
-        print(f"Already unpacked: {app / 'gaia-desktop.exe'}")
+    if app_exe(app):
+        print(f"Already unpacked: {app_exe(app)}")
         return
     unpack(setup, app)
-    exe = app / "gaia-desktop.exe"
-    if not exe.exists():
-        sys.exit(f"Unpacked {setup.name} but found no gaia-desktop.exe in {app}.")
+    exe = app_exe(app)
+    if not exe:
+        sys.exit(f"Unpacked {setup.name} but found no {' or '.join(APP_EXES)} in {app}.")
     wheel = next(dl.rglob("amd_gaia-*.whl"), None)
     print(f"app   {exe}\nwheel {wheel or '-'}")
 
@@ -143,7 +150,7 @@ def unpack(setup: Path, dest: Path) -> None:
     for m in re.finditer(re.escape(b"7z\xbc\xaf\x27\x1c"), blob):
         try:
             with py7zr.SevenZipFile(io.BytesIO(blob[m.start() :])) as z:
-                if any(n.endswith("gaia-desktop.exe") for n in z.getnames()):
+                if any(n.endswith(APP_EXES) for n in z.getnames()):
                     z.extractall(dest)
                     return
         except (
@@ -198,7 +205,8 @@ def cmd_start(a) -> None:
     if not exe.exists():
         sys.exit(
             f"No app at {exe}. `fetch` unpacks one; the installed app is "
-            f"%LOCALAPPDATA%\\Programs\\gaia-desktop\\gaia-desktop.exe."
+            f"%LOCALAPPDATA%\\Programs\\gaia-ui\\gaia-ui.exe "
+            f"(Programs\\gaia-desktop\\gaia-desktop.exe before the rename)."
         )
     if home.resolve() == REAL_HOME.resolve():
         sys.exit("--home is the real profile. Pick an empty folder.")

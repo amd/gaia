@@ -12,15 +12,15 @@
 
 appId: ai.amd.gaia
 productName: GAIA                   # User-facing display name (Applications folder, Start Menu, dock, title bar)
-executableName: gaia-desktop       # Actual binary name — must NOT collide with the Python
-                                   # CLI `gaia` (console_scripts entry in setup.py). Using
-                                   # `gaia-desktop` avoids a recursive-launch risk on Linux
-                                   # where findGaiaBin()'s commandExists("gaia") fallback
-                                   # could find /usr/bin/gaia-desktop instead of the venv's
-                                   # Python gaia binary.
-                                   # Affects: .app/Contents/MacOS/gaia-desktop, gaia-desktop.exe,
-                                   # /usr/bin/gaia-desktop, and the AppImage binary name.
-                                   # The Debian package name is configured separately below.
+executableName: gaia-ui            # Actual binary name — must NOT collide with the Python
+                                   # CLI `gaia`, or findGaiaBin()'s commandExists("gaia")
+                                   # fallback could find the desktop app instead of the
+                                   # venv's Python gaia binary.
+                                   # Affects: gaia-ui.exe, a new Windows install's folder,
+                                   # /opt/GAIA/gaia-ui, /usr/bin/gaia-ui and the AppImage
+                                   # binary. macOS keeps gaia-desktop (mac: below), and so do
+                                   # the Debian package name (deb.packageName) and the Linux
+                                   # .desktop id (desktopName in package.json).
 copyright: Copyright © 2026 Advanced Micro Devices, Inc.
 
 directories:
@@ -150,6 +150,9 @@ nsis:
 
 # ─── macOS (DMG + ZIP) ──────────────────────────────────────────────────
 mac:
+  # The bundle is named after the executable: gaia-ui.app beside an installed
+  # gaia-desktop.app would leave two GAIAs in /Applications after a DMG update.
+  executableName: gaia-desktop
   target:
     - target: dmg
       arch:
@@ -207,6 +210,9 @@ linux:
       arch:
         - x64
   icon: ../../../../installer/linux/gaia-agent-ui.png
+  # Names the .desktop file after desktopName, not the executable: docks pin
+  # apps by that id, so it must outlive a rename of the binary.
+  syncDesktopName: true
   category: Development
   # Lowercase hyphenated artifact name — matches gaia-agent-ui binary
   # and the .deb package name Debian will register.
@@ -223,7 +229,7 @@ linux:
   #
   # This is scoped at the `linux:` level (not `appImage:`) so the DEB's
   # .desktop entry also gets --no-sandbox. DEB CLI launches of the bare
-  # /opt/GAIA/gaia-desktop binary on hardened kernels still need explicit
+  # /opt/GAIA/gaia-ui binary on hardened kernels still need explicit
   # --no-sandbox; see docs/reference/troubleshooting.mdx.
   executableArgs:
     - --no-sandbox
@@ -240,7 +246,7 @@ linux:
       Categories: Development;Utility;
       # Electron takes the window's app_id / WM_CLASS from package.json's
       # desktopName ("gaia-desktop.desktop"); this and the .desktop file name
-      # (from executableName) must match it, or docks can't tie the window to GAIA.
+      # (syncDesktopName) must match it, or docks can't tie the window to GAIA.
       StartupWMClass: gaia-desktop
 
 deb:

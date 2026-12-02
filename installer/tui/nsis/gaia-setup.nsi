@@ -181,6 +181,8 @@ Var LaunchExe
 Var LaunchArgs
 ; Where the desktop app landed, read back from electron-builder's own key.
 Var UiDir
+; Its exe: the published app a PR's setup embeds can still be the legacy name.
+Var UiExe
 ; 1 once a chosen component failed, so the exit code says so after the rest ran.
 Var Failed
 ; The folder an earlier setup installed the terminal to under the legacy ids,
@@ -432,8 +434,13 @@ Section "GAIA Agent UI (desktop app)" SecUI
   Delete "$PLUGINSDIR\${UI_SETUP_NAME}"
 
   ReadRegStr $UiDir HKCU "${UI_INSTALL_KEY}" "InstallLocation"
+  StrCpy $UiExe "${UI_EXE}"
+  ${IfNot} ${FileExists} "$UiDir\${UI_EXE}"
+  ${AndIf} ${FileExists} "$UiDir\${LEGACY_UI_EXE}"
+    StrCpy $UiExe "${LEGACY_UI_EXE}"
+  ${EndIf}
   ${If} $0 == 0
-  ${AndIf} ${FileExists} "$UiDir\${UI_EXE}"
+  ${AndIf} ${FileExists} "$UiDir\$UiExe"
     DetailPrint "Installed the GAIA desktop app to $UiDir."
     Return
   ${EndIf}
@@ -738,7 +745,7 @@ FunctionEnd
 
 Function LaunchDesktopApp
   ${If} $UiDir != ""
-    Exec '"$UiDir\${UI_EXE}"'
+    Exec '"$UiDir\$UiExe"'
   ${EndIf}
 FunctionEnd
 

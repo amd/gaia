@@ -336,7 +336,7 @@ PRs.
    Before then, a packaged build of the integration branch is close enough to catch
    packaging-only bugs. Run
    `cd src/gaia/apps/webui && npx electron-builder --win dir --config electron-builder.yml --publish never`
-   to get an unsigned `dist-app/win-unpacked/gaia-desktop.exe`, with no installer, version
+   to get an unsigned `dist-app/win-unpacked/gaia-ui.exe`, with no installer, version
    file or signing needed. Launch it with `--wheel` set to the integration wheel. Computer
    use is often denied for unsigned or dev executables, so plan to drive it with
    `cdp.py` and take native captures with `capture_window.py --pid`, and say so in the report.

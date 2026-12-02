@@ -354,8 +354,9 @@ Each part you installed has its own entry in **Settings → Apps → Installed a
 
 Each uninstaller shows the cleanup prompt above; decline it and `~/.gaia/` is left alone. For tiered cleanup instead of deleting the whole shared folder, open PowerShell before you uninstall and run the `gaia` inside the desktop app (with the terminal installed, plain `gaia uninstall --purge` does the same):
 ```powershell
-& "$env:LOCALAPPDATA\Programs\gaia-desktop\resources\core\gaia.exe" uninstall --purge
+& "$env:LOCALAPPDATA\Programs\gaia-ui\resources\core\gaia.exe" uninstall --purge
 ```
+An install updated from a version that named the app `gaia-desktop` keeps that folder: use `Programs\gaia-desktop` in the path instead.
 
 ### macOS
 Drag the **GAIA** app from Applications to the Trash. Empty the Trash.

@@ -20,9 +20,14 @@ case "$1" in
         fi
         # Our custom after-install replaces electron-builder's, which created this link.
         # Like postrm, leave a file or link that is not ours in place.
-        if { [ ! -e /usr/bin/gaia-desktop ] && [ ! -L /usr/bin/gaia-desktop ]; } ||
-           [ "$(readlink /usr/bin/gaia-desktop 2>/dev/null)" = "/opt/GAIA/gaia-desktop" ]; then
-            ln -sf /opt/GAIA/gaia-desktop /usr/bin/gaia-desktop
+        if { [ ! -e /usr/bin/gaia-ui ] && [ ! -L /usr/bin/gaia-ui ]; } ||
+           [ "$(readlink /usr/bin/gaia-ui 2>/dev/null)" = "/opt/GAIA/gaia-ui" ]; then
+            ln -sf /opt/GAIA/gaia-ui /usr/bin/gaia-ui
+        fi
+        # The binary was gaia-desktop before; an upgrade leaves that link dangling.
+        if [ -L /usr/bin/gaia-desktop ] &&
+           [ "$(readlink /usr/bin/gaia-desktop)" = "/opt/GAIA/gaia-desktop" ]; then
+            rm -f /usr/bin/gaia-desktop
         fi
         # A Ryzen AI NPU runs FastFlowLM, which pins its model in locked
         # memory; a desktop session's default 8 MB stops it (amd/gaia#6632).
