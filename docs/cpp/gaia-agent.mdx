@@ -8,7 +8,7 @@ icon: "sparkles"
   **First time here?** Complete the [C++ Framework Setup](/cpp/setup) guide first.
 </Info>
 
-`gaiacpp` is the general-purpose GAIA agent as one native binary: it reads and writes files, works through documents and data with the programs on the PC, runs shell commands, edits code, searches the web and fetches web pages. It needs no Python runtime, starts instantly, and stays around 15 MB of memory through a multi-step task.
+`gaiacpp` is the general-purpose GAIA agent as one native binary: it reads and writes files, works through documents and data with the programs on the PC, runs shell commands, edits code, searches the web and fetches web pages. It needs no Python runtime and starts instantly. Across 388 multi-step coding tasks on Linux (a median of 36 steps each, up to 297), its peak memory was 17 MB at the median, 28 MB at the 90th percentile and never more than 47 MB, as reported by the `peak_rss_mb` field of its own JSON output.
 
 It is one of the GAIA agent's [two harnesses](/reference/harnesses); the other, `gaiapy`, is the Python one and the default.
 

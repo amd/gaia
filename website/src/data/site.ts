@@ -143,8 +143,8 @@ export const CAPABILITIES: Bullet[] = [
 // GPU and opt-in NPU path through Lemonade, the Light/Balanced/Full modes
 // chosen from installed RAM, the Local/Cloud run mode and the local_ai_only
 // policy, runtime-loaded signed skills, the shared tool-mixin registry, and
-// the gaiacpp harness (its memory figure is the one docs/cpp/gaia-agent.mdx
-// states; change both together).
+// the gaiacpp harness. Its memory figures are the agent's own peak_rss_mb over
+// 388 benchmark trials on Linux; docs/cpp/gaia-agent.mdx states the same ones.
 export const ARCHITECTURE: Bullet[] = [
   {
     title: 'Your PC does the work',
@@ -169,7 +169,7 @@ export const ARCHITECTURE: Bullet[] = [
   },
   {
     title: 'A native agent too',
-    body: 'The same agent as one native binary: no Python runtime, and around 15 MB of memory through a multi-step task. In beta as',
+    body: 'The same agent as one native binary with no Python runtime. Across 388 long coding tasks its memory peaked at a median of 17 MB and never passed 47 MB. In beta as',
     link: { label: 'gaiacpp', href: `${DOCS}/cpp/gaia-agent` },
   },
 ];
