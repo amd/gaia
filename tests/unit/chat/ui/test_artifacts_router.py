@@ -124,8 +124,13 @@ def test_another_chats_document_is_not_served(client, session_id, home):
 
 
 def test_a_document_in_a_folder_granted_outside_home_opens_and_saves(
-    client, session_id, tmp_path
+    client, session_id, tmp_path, monkeypatch
 ):
+    # The OS temp dir sits inside the real home on Windows runners.
+    user_home = tmp_path / "user-home"
+    user_home.mkdir()
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))
     granted = tmp_path / "external-drive"
     granted.mkdir()
     plan = granted / "plan.md"
