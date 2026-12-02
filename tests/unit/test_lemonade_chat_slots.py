@@ -26,6 +26,8 @@ from gaia.llm.lemonade_client import (
     LemonadeAuthError,
     LemonadeClient,
     LemonadeClientError,
+    users_llamacpp_args,
+    with_gpu_token_embd,
 )
 from gaia.llm.providers.lemonade import LemonadeProvider
 
@@ -68,6 +70,51 @@ def test_the_load_limits_context_checkpoints():
     # 0.6 GB (Gemma-4-E4B) to 2 GB (Qwen3.6-35B) of host RAM.
     flags = CHAT_LLAMACPP_ARGS.split()
     assert 0 < int(flags[flags.index("--ctx-checkpoints") + 1]) < 32
+
+
+@pytest.mark.parametrize(
+    "backend, placed",
+    [
+        ("vulkan", True),
+        ("cpu", False),
+        ("rocm", False),
+        ("metal", False),
+        (None, False),
+    ],
+)
+def test_a_vulkan_chat_load_keeps_the_embedding_tables_on_the_gpu(
+    client, backend, placed
+):
+    # llama.cpp otherwise holds them in host RAM as well: 2.2 GB for Gemma-4-E4B.
+    # Any other backend has no Vulkan0 buffer, and llama-server would not start.
+    with patch.object(client, "_default_llamacpp_backend", return_value=backend):
+        sent = _sent_load(client, "Qwen3-30B-A3B-Instruct-2507-GGUF", ctx_size=65536)
+    expected = with_gpu_token_embd(CHAT_LLAMACPP_ARGS) if placed else CHAT_LLAMACPP_ARGS
+    assert sent["llamacpp_args"] == expected
+
+
+def test_the_users_backend_choice_decides_the_placement(client, monkeypatch):
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.preferred_llamacpp_backend", lambda: "vulkan"
+    )
+    with patch.object(client, "_default_llamacpp_backend", return_value="cpu"):
+        sent = _sent_load(client, "Qwen3-30B-A3B-Instruct-2507-GGUF", ctx_size=65536)
+    assert sent["llamacpp_backend"] == "vulkan"
+    assert sent["llamacpp_args"] == with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
+
+
+def test_gaias_saved_flags_with_the_placement_are_not_the_users():
+    # Read as the user's, they would stop every later GAIA flag update.
+    saved = {
+        "recipe_options": {"llamacpp_args": with_gpu_token_embd(CHAT_LLAMACPP_ARGS)}
+    }
+    assert users_llamacpp_args(saved) is None
+
+
+def test_the_placement_is_added_once_and_never_over_a_users_override():
+    once = with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
+    assert with_gpu_token_embd(once) == once
+    assert with_gpu_token_embd("-ot blk=CPU") == "-ot blk=CPU"
 
 
 def test_the_load_has_a_slot_for_every_pinned_request():
@@ -158,7 +205,9 @@ def test_a_known_recipe_reads_the_catalog_once_for_saved_args(client):
             client.load_model(
                 "Qwen3-30B-A3B-Instruct-2507-GGUF", ctx_size=65536, prompt=False
             )
-        assert len(rsps.calls) == 1
+        assert [c.request.url for c in rsps.calls if "/models" in c.request.url] == [
+            f"{BASE}/models?show_all=true"
+        ]
     assert post.call_args.args[1]["llamacpp_args"] == CHAT_LLAMACPP_ARGS
 
 

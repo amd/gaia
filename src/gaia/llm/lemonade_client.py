@@ -956,6 +956,24 @@ def full_model_server_on() -> bool:
     return harness_modes.current().on("full_model_server")
 
 
+#: llama.cpp also holds token-embedding tables in host RAM (2.2 GB for Gemma-4-E4B);
+#: on Vulkan they live on the GPU alone, which the fit check already charges.
+GPU_TOKEN_EMBD_ARGS = "--override-tensor token_embd=Vulkan0"
+
+
+def with_gpu_token_embd(args: str) -> str:
+    """*args* with the token-embedding tables placed on the Vulkan GPU."""
+    flags = args.split()
+    if "--override-tensor" in flags or "-ot" in flags:
+        return args
+    return f"{args} {GPU_TOKEN_EMBD_ARGS}".strip()
+
+
+def without_gpu_token_embd(args: str) -> str:
+    """*args* without GAIA's Vulkan placement, for a load on another backend."""
+    return " ".join(args.replace(GPU_TOKEN_EMBD_ARGS, " ").split())
+
+
 def chat_llamacpp_args() -> str:
     """GAIA's llama.cpp flags for a chat model: compact when Settings › Features says so."""
     return CHAT_LLAMACPP_ARGS if full_model_server_on() else COMPACT_LLAMACPP_ARGS
@@ -968,6 +986,8 @@ _GAIA_SAVED_CHAT_ARGS = frozenset(
     {
         CHAT_LLAMACPP_ARGS,
         COMPACT_LLAMACPP_ARGS,
+        with_gpu_token_embd(CHAT_LLAMACPP_ARGS),
+        with_gpu_token_embd(COMPACT_LLAMACPP_ARGS),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
@@ -6775,7 +6795,8 @@ class LemonadeClient:
     def _default_llamacpp_backend(self) -> Optional[str]:
         """The llama.cpp backend Lemonade picks for this machine (``vulkan``...).
 
-        Named explicitly in an embedder load so it replaces a saved CPU pin.
+        Named explicitly in an embedder load so it replaces a saved CPU pin, and
+        read for a chat load to know whether its tables can sit on the GPU.
         None when the server does not say; the load then omits the backend.
         """
         try:
@@ -6784,8 +6805,9 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             self.log.warning(
-                f"Could not read {self.base_url}/system-info to pick the embedding "
-                f"model's llama.cpp backend ({e}); letting Lemonade choose it."
+                f"Could not read {self.base_url}/system-info for this machine's "
+                f"llama.cpp backend ({e}); letting Lemonade choose it and keeping "
+                "llama.cpp's default placement of the token-embedding tables."
             )
             return None
         llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
@@ -6825,6 +6847,10 @@ class LemonadeClient:
             with _PINNED_BACKENDS_LOCK:
                 _CPU_FALLBACK_EMBEDDERS.add((self.base_url, model_name))
             request_data["llamacpp_backend"] = "cpu"
+            if request_data.get("llamacpp_args"):
+                request_data["llamacpp_args"] = without_gpu_token_embd(
+                    request_data["llamacpp_args"]
+                )
             return self._post_load_with_transient_retry(
                 url, request_data, timeout, model_name, load_retries
             )
@@ -10480,6 +10506,7 @@ class LemonadeClient:
 
         managed_embedder = manages_embedder_backend(model_name)
         users_args: Optional[str] = None
+        gaia_chat_args = False
         # An embedder load saves its options; never save the chat flags.
         if (
             llamacpp_args is None
@@ -10512,6 +10539,7 @@ class LemonadeClient:
                     )
                 else:
                     llamacpp_args = chat_llamacpp_args()
+                    gaia_chat_args = True
         # Saved args are left for Lemonade to apply, exactly as a load the user
         # runs: request args would replace them and the architecture defaults.
         if llamacpp_args is None and not users_args and model_name in EMBEDDER_MODELS:
@@ -10554,6 +10582,15 @@ class LemonadeClient:
             # A save replaces the model's whole entry, so one the user
             # configured is left alone whatever the caller asked for.
             save_options = False
+        # Only GAIA's own flag sets: a caller's explicit args are sent unchanged.
+        if not users_args and (
+            gaia_chat_args or llamacpp_args == EMBEDDER_LLAMACPP_ARGS
+        ):
+            backend = request_data.get("llamacpp_backend")
+            if backend is None and gaia_chat_args:
+                backend = self._default_llamacpp_backend()
+            if backend == "vulkan":
+                llamacpp_args = with_gpu_token_embd(llamacpp_args)
         if llamacpp_args:
             request_data["llamacpp_args"] = llamacpp_args
         if ctx_size is not None:
