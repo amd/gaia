@@ -462,6 +462,12 @@
             "description": "Earlier turns as the model saw them, oldest first (contract >= 2.25): each is that turn's `final.model_messages`, tool calls and results included, or a user/assistant text pair for a turn that recorded none. Replaces `context` when sent, and `[]` means no earlier turns and clears a retained session's history; the agent keeps the newest whole turns that fit its context window. Sent, even as `[]`, it makes `final` carry `model_messages`.",
             "title": "Turns"
           },
+          "turns_complete": {
+            "default": false,
+            "description": "`turns` is the whole chat, its first turn first, not a window of it (contract >= 2.34). With `GAIA_HISTORY_COMPACTION=on` and a `session_id`, the agent then summarizes older turns that no longer fit instead of dropping them, and keeps that summary for later turns. Needs `turns`.",
+            "title": "Turns Complete",
+            "type": "boolean"
+          },
           "working_directory": {
             "anyOf": [
               {
@@ -720,7 +726,7 @@
   "info": {
     "description": "REST surface for the GAIA flagship agent sidecar (/v1/gaia/*). Cross-implementation contract for embedders and typed clients.",
     "title": "GAIA Agent API",
-    "version": "2.33"
+    "version": "2.34"
   },
   "openapi": "3.1.0",
   "paths": {

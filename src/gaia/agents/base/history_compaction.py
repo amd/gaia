@@ -1,0 +1,890 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Fold a chat's older turns into one summary instead of dropping them.
+
+When the replayed history passes its budget, the oldest whole turns are folded
+into a summary that opens the oldest turn still replayed, until the view is at
+most half the budget. The summary's bytes then stay the same until the next
+fold, so every turn in between only appends and the prompt cache holds.
+
+Only the process that holds a chat's whole transcript folds
+(:func:`compact_turns`): the TUI's ``SessionHistory``, the Agent UI's
+in-process path, and the sidecar when the UI says it sent every turn. Any
+later re-fit of that view (the agent's own, once the turn's memory and tools
+are known) keeps the summary in place and never folds (:func:`pin_turns`).
+
+A summary is stored per chat under ``<gaia home>/history_summaries`` with the
+chained hash of the last turn it covers, each turn's hash covering every turn
+before it. It applies only at that exact position, so an edit, Resend or
+delete anywhere in the covered turns retires it.
+
+The summary has two parts: each folded turn's question in the user's own
+words, quoted by code, and the model's account of what happened. A fold
+writes the new summary from the previous one plus the newly folded turns.
+
+Off unless ``GAIA_HISTORY_COMPACTION=on``, and only for a history budget of at
+least :data:`MIN_BUDGET` tokens; smaller windows drop old turns as before.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from gaia.agents.base.turn_metrics import count_tokens
+from gaia.logger import get_logger
+
+logger = get_logger(__name__)
+
+COMPACTION_ENV_VAR = "GAIA_HISTORY_COMPACTION"
+COMPACTION_MODES = ("on", "off")
+
+#: Below this history budget a fold would recur within a turn or two.
+MIN_BUDGET = 16384
+#: A fold leaves the history at most this share of its budget.
+TARGET_FRACTION = 0.5
+#: Fold once the view passes this share, leaving room for the memory context and
+#: tools the agent's own re-fit adds once the turn starts.
+FOLD_FRACTION = 0.9
+#: After a turn, fold in the background once the next view passes this share.
+PRECOMPACT_FRACTION = 0.8
+SUMMARY_MIN_TOKENS = 512
+SUMMARY_MAX_TOKENS = 2048
+#: Share of the summary cap the quoted requests may take.
+REQUESTS_SHARE = 0.4
+#: Characters of one user request quoted in the summary.
+REQUEST_CHARS = 300
+#: Characters of one message a summary call reads, head and tail.
+MESSAGE_EXCERPT_CHARS = 2000
+MIN_EXCERPT_CHARS = 300
+#: One summary call's transcript may take at most this share of the window.
+SUMMARY_INPUT_SHARE = 0.35
+#: Reply room for a model that reasons before it writes.
+REPLY_HEADROOM = 2048
+RECORDS_KEPT = 4
+RETENTION_DAYS = 30
+
+SUMMARY_OPEN = (
+    "[GAIA summary of earlier turns in this chat. They were condensed to fit "
+    "the context window, so details may be missing: if asked about something "
+    "this summary does not cover, say you no longer have it rather than guess.]"
+)
+SUMMARY_CLOSE = "[End GAIA summary — the rest of this message is from the user]"
+_SUMMARY_BREAK = SUMMARY_CLOSE + "\n\n"
+_SEP = r"(?:[^\S\n]|[-_‐-―−])*"
+_CLOSE_LIKE_LINE = re.compile(
+    rf"^.*\bend{_SEP}gaia{_SEP}summary\b.*(?:\n|$)", re.IGNORECASE | re.MULTILINE
+)
+
+_SUMMARY_SYSTEM = (
+    "You keep the running notes of a chat between a user and GAIA, an AI "
+    "assistant, so the chat can continue after its older turns leave the "
+    "context window. Write plain text bullet lines and nothing else."
+)
+
+
+class CompactionError(RuntimeError):
+    """A fold could not produce a summary; the caller falls back loudly."""
+
+
+def compaction_enabled() -> bool:
+    """``GAIA_HISTORY_COMPACTION`` as a switch; malformed fails loudly."""
+    raw = os.getenv(COMPACTION_ENV_VAR)
+    if raw is None or not raw.strip():
+        return False
+    value = raw.strip().lower()
+    if value not in COMPACTION_MODES:
+        raise ValueError(
+            f"{COMPACTION_ENV_VAR} must be one of {', '.join(COMPACTION_MODES)}, "
+            f"got {raw!r}"
+        )
+    return value == "on"
+
+
+def history_scope(agent: Any) -> Optional[str]:
+    """The chat a transport told *agent* it is answering, if any."""
+    scope = getattr(agent, "_history_scope", None)
+    return scope if isinstance(scope, str) and scope else None
+
+
+# ---------------------------------------------------------------- the block
+
+
+def _first_question(turn: List[Dict[str, Any]]) -> Optional[int]:
+    from gaia.agents.base.history import _RECORDED_RESULT_PREFIX
+
+    for index, message in enumerate(turn):
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.startswith(_RECORDED_RESULT_PREFIX):
+            continue
+        if isinstance(content, (str, list)):
+            return index
+    return None
+
+
+def _strip_block(content: Any) -> Any:
+    """*content* without a summary block or hidden-turns note at its start."""
+    from gaia.agents.base.history import HIDDEN_TURNS_NOTE
+
+    if isinstance(content, str):
+        if content.startswith(SUMMARY_OPEN) and _SUMMARY_BREAK in content:
+            content = content.partition(_SUMMARY_BREAK)[2]
+        if content.startswith(HIDDEN_TURNS_NOTE):
+            content = content[len(HIDDEN_TURNS_NOTE) :].lstrip("\n")
+        return content
+    if isinstance(content, list) and content:
+        first = content[0]
+        if isinstance(first, dict) and first.get("type") == "text":
+            text = first.get("text", "")
+            if text.startswith(SUMMARY_OPEN) or text == HIDDEN_TURNS_NOTE:
+                return list(content[1:])
+    return content
+
+
+def strip_summary(turn: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """*turn* as recorded: no summary block or hidden-turns note it was given."""
+    index = _first_question(turn)
+    if index is None:
+        return turn
+    content = turn[index].get("content")
+    stripped = _strip_block(content)
+    if stripped is content:
+        return turn
+    copy = list(turn)
+    copy[index] = {**turn[index], "content": stripped}
+    return copy
+
+
+def _clean(summary: str) -> str:
+    return _CLOSE_LIKE_LINE.sub("", summary).strip()
+
+
+def render_block(summary: str) -> str:
+    return f"{SUMMARY_OPEN}\n{_clean(summary)}\n{_SUMMARY_BREAK}"
+
+
+def placed_summary(turns: List[List[Dict[str, Any]]]) -> bool:
+    """Whether the oldest question in *turns* opens with a summary block."""
+    for turn in turns:
+        index = _first_question(turn)
+        if index is None:
+            continue
+        content = turn[index].get("content")
+        if isinstance(content, list) and content and isinstance(content[0], dict):
+            content = content[0].get("text", "") + "\n\n"
+        return (
+            isinstance(content, str)
+            and content.startswith(SUMMARY_OPEN + "\n")
+            and _SUMMARY_BREAK in content
+        )
+    return False
+
+
+def with_summary(
+    turns: List[List[Dict[str, Any]]], summary: str
+) -> List[List[Dict[str, Any]]]:
+    """*turns* with *summary* opening the oldest question; the rest untouched."""
+    block = render_block(summary)
+    for at, turn in enumerate(turns):
+        index = _first_question(turn)
+        if index is None:
+            continue
+        content = turn[index]["content"]
+        if isinstance(content, str):
+            framed: Any = block + content
+        else:
+            framed = [{"type": "text", "text": block.rstrip("\n")}, *content]
+        copy = list(turn)
+        copy[index] = {**turn[index], "content": framed}
+        return [*turns[:at], copy, *turns[at + 1 :]]
+    raise CompactionError("no user message is left in view to carry the summary")
+
+
+def turn_key(turn: List[Dict[str, Any]]) -> str:
+    """Content hash of *turn* as recorded, ignoring notes GAIA framed into it."""
+    canonical = json.dumps(
+        strip_summary(turn), ensure_ascii=False, sort_keys=True, default=str
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def chain_keys(turns: List[List[Dict[str, Any]]]) -> List[str]:
+    """Each turn's hash over itself and every turn before it."""
+    chain: List[str] = []
+    previous = ""
+    for turn in turns:
+        previous = hashlib.sha256(
+            (previous + turn_key(turn)).encode("ascii")
+        ).hexdigest()
+        chain.append(previous)
+    return chain
+
+
+# ---------------------------------------------------------------- the store
+
+
+@dataclass
+class SummaryRecord:
+    """One fold: where it ends in the chat and what it says about what came before."""
+
+    #: How many of the chat's first turns it covers.
+    boundary: int
+    #: ``chain_keys(turns)[boundary - 1]`` when it was written.
+    chain: str
+    requests: List[str]
+    notes: str
+    #: The summary exactly as replayed; fixed at the fold so its bytes never move.
+    text: str
+    tokens_before: int
+    model: str = ""
+    created: float = field(default_factory=time.time)
+    #: Whether the user was told; a background fold is announced by the next turn.
+    announced: bool = False
+
+
+def summaries_dir() -> Path:
+    from gaia.home import gaia_home
+
+    return gaia_home() / "history_summaries"
+
+
+class SummaryStore:
+    """Fold records of one chat, newest last, in one JSON file."""
+
+    def __init__(self, scope: str, root: Optional[Path] = None):
+        self.root = Path(root) if root is not None else summaries_dir()
+        digest = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:32]
+        self.path = self.root / f"{digest}.json"
+
+    def records(self) -> List[SummaryRecord]:
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        except (OSError, UnicodeDecodeError) as e:
+            raise CompactionError(
+                f"cannot read the chat summary file {self.path}: {e}"
+            ) from e
+        try:
+            return [SummaryRecord(**item) for item in json.loads(text)]
+        except (ValueError, TypeError) as e:
+            raise CompactionError(
+                f"the chat summary file {self.path} is damaged ({e}); delete it "
+                "and GAIA will summarize the chat again"
+            ) from e
+
+    def add(self, record: SummaryRecord) -> None:
+        from gaia.utils.file_lock import FileLockError, file_lock, write_text_atomic
+
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            with file_lock(self.path):
+                kept = [*self.records(), record][-RECORDS_KEPT:]
+                write_text_atomic(
+                    self.path,
+                    json.dumps([asdict(r) for r in kept], ensure_ascii=False),
+                )
+        except (OSError, FileLockError) as e:
+            raise CompactionError(
+                f"cannot save the chat summary to {self.path}: {e}"
+            ) from e
+        self._prune()
+
+    def mark_announced(self, record: SummaryRecord) -> None:
+        from gaia.utils.file_lock import FileLockError, file_lock, write_text_atomic
+
+        try:
+            with file_lock(self.path):
+                records = self.records()
+                for stored in records:
+                    if (
+                        stored.chain == record.chain
+                        and stored.boundary == record.boundary
+                    ):
+                        stored.announced = True
+                write_text_atomic(
+                    self.path,
+                    json.dumps([asdict(r) for r in records], ensure_ascii=False),
+                )
+        except (OSError, FileLockError) as e:
+            raise CompactionError(
+                f"cannot update the chat summary at {self.path}: {e}"
+            ) from e
+        record.announced = True
+
+    def delete(self) -> None:
+        """Forget this chat's summaries: the chat was deleted or cleared."""
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+    def _prune(self) -> None:
+        cutoff = time.time() - RETENTION_DAYS * 86400
+        for path in self.root.glob("*.json"):
+            try:
+                if path != self.path and path.stat().st_mtime < cutoff:
+                    path.unlink()
+            except OSError as e:
+                logger.warning("Could not prune old chat summary %s: %s", path, e)
+
+
+def forget_chat(scope: str) -> None:
+    """Delete a chat's stored summaries when the chat itself is deleted."""
+    SummaryStore(scope).delete()
+
+
+def matching(records: List[SummaryRecord], chain: List[str]) -> Optional[SummaryRecord]:
+    """The record covering the most of this chat, matched at its exact position.
+
+    A record covering every turn has nothing after it to carry it, so it waits
+    for the next turn: a Resend of the newest turn never leaves an empty view.
+    """
+    best: Optional[SummaryRecord] = None
+    for record in records:
+        if 0 < record.boundary < len(chain) and chain[record.boundary - 1] == (
+            record.chain
+        ):
+            if best is None or record.boundary >= best.boundary:
+                best = record
+    return best
+
+
+# ---------------------------------------------------------------- the summary
+
+
+def _clip_middle(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    half = max(limit // 2, 1)
+    left = len(text) - 2 * half
+    return f"{text[:half]}\n[… {left:,} characters left out …]\n{text[-half:]}"
+
+
+def _text_of(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    if content is None:
+        return ""
+    return json.dumps(content, ensure_ascii=False)
+
+
+def _question(turn: List[Dict[str, Any]]) -> Optional[str]:
+    """The turn's question in the user's own words, without GAIA's framing."""
+    from gaia.agents.base.history import user_text_of
+
+    turn = strip_summary(turn)
+    index = _first_question(turn)
+    if index is None:
+        return None
+    text = user_text_of(_text_of(turn[index].get("content"))).strip()
+    return text or None
+
+
+def _request_line(text: str) -> str:
+    text = " ".join(text.split())
+    if len(text) > REQUEST_CHARS:
+        text = text[: REQUEST_CHARS - 1].rstrip() + "…"
+    return text
+
+
+def compose_summary(requests: List[str], notes: str, cap: int) -> str:
+    """The summary text: quoted requests (newest kept first), then the notes."""
+    budget = int(cap * REQUESTS_SHARE)
+    shown: List[str] = []
+    used = 0
+    for request in reversed(requests):
+        line = f'- "{request}"'
+        cost = count_tokens(line)
+        if shown and used + cost > budget:
+            break
+        shown.append(line)
+        used += cost
+    shown.reverse()
+    lines = ["What the user asked, in their own words (oldest first):"]
+    if len(requests) > len(shown):
+        lines.append(f"- ({len(requests) - len(shown)} earlier request(s) not shown)")
+    lines.extend(shown)
+    lines += ["", "What happened:", notes.strip() or "- (nothing recorded)"]
+    return _clean("\n".join(lines))
+
+
+def _transcript(turns: List[List[Dict[str, Any]]], excerpt: int) -> str:
+    from gaia.agents.base.history import _RECORDED_RESULT_PREFIX, user_text_of
+
+    lines = []
+    for turn in turns:
+        turn = strip_summary(turn)
+        question = _first_question(turn)
+        for index, message in enumerate(turn):
+            role = message.get("role")
+            text = _text_of(message.get("content"))
+            if role == "user" and text.startswith(_RECORDED_RESULT_PREFIX):
+                lines.append(f"Tool result: {_clip_middle(text, excerpt)}")
+            elif role == "user" and index == question:
+                lines.append(f"User: {_clip_middle(user_text_of(text), excerpt)}")
+            elif role == "user":
+                lines.append(f"(GAIA note to itself: {_clip_middle(text, 300)})")
+            elif role == "tool":
+                name = message.get("name", "tool")
+                lines.append(f"Result of {name}: {_clip_middle(text, excerpt)}")
+            elif role == "assistant":
+                for call in message.get("tool_calls") or []:
+                    function = call.get("function", {})
+                    arguments = _clip_middle(str(function.get("arguments", "")), 300)
+                    lines.append(f"GAIA called {function.get('name')}({arguments})")
+                if text.strip():
+                    lines.append(f"GAIA: {_clip_middle(text, excerpt)}")
+    return "\n".join(lines)
+
+
+def _summary_prompt(previous_notes: str, transcript: str, words: int) -> str:
+    return (
+        "Notes so far (empty at the start):\n"
+        f"{previous_notes.strip() or '(none)'}\n\n"
+        "Newer turns to fold into the notes:\n"
+        f"{transcript}\n\n"
+        f"Write the updated notes, at most {words} words, as short bullet lines. "
+        "Keep facts and figures found, decisions made, names of files, folders, "
+        "documents, URLs and commands with their outcomes, what GAIA created or "
+        "changed, and what is still open or was promised. Keep exact numbers, "
+        "names and paths. Drop greetings and anything later corrected or "
+        "superseded. Never add anything the text does not say. The user's "
+        "requests are recorded separately, so don't restate them."
+    )
+
+
+def summary_cap(budget: int) -> int:
+    return max(SUMMARY_MIN_TOKENS, min(SUMMARY_MAX_TOKENS, budget // 8))
+
+
+def _chunks(
+    folded: List[List[Dict[str, Any]]], room: int
+) -> List[Tuple[List[List[Dict[str, Any]]], int]]:
+    """*folded* split into runs whose transcript fits *room*, with the excerpt used."""
+    chunks: List[Tuple[List[List[Dict[str, Any]]], int]] = []
+    start = 0
+    while start < len(folded):
+        end = len(folded)
+        excerpt = MESSAGE_EXCERPT_CHARS
+        # Fewer turns per call before shorter excerpts: more calls, less lost.
+        while count_tokens(_transcript(folded[start:end], excerpt)) > room:
+            if end - start > 1:
+                end = start + (end - start) // 2
+            elif excerpt > MIN_EXCERPT_CHARS:
+                excerpt = max(MIN_EXCERPT_CHARS, excerpt // 2)
+            else:
+                break  # one turn at the smallest excerpt; clipped below
+        chunks.append((folded[start:end], excerpt))
+        start = end
+    return chunks
+
+
+def _summarize(
+    agent: Any,
+    previous: Optional[SummaryRecord],
+    folded: List[List[Dict[str, Any]]],
+    cap: int,
+) -> Tuple[List[str], str]:
+    """New quoted requests and model-written notes for *previous* plus *folded*."""
+    from gaia.agents.base.history import context_window
+
+    chat = getattr(agent, "chat", None)
+    if chat is None or not callable(getattr(chat, "send_messages", None)):
+        raise CompactionError(f"{type(agent).__name__} has no model to summarize with")
+    requests = list(previous.requests) if previous else []
+    for turn in folded:
+        question = _question(turn)
+        if question:
+            requests.append(_request_line(question))
+
+    notes_cap = cap - int(cap * REQUESTS_SHARE)
+    room = int(context_window(agent) * SUMMARY_INPUT_SHARE) - notes_cap
+    notes = previous.notes if previous else ""
+    model = getattr(chat, "effective_model", None)
+    side = getattr(chat, "side_request", None)
+    with side() if callable(side) else contextlib.nullcontext():
+        return requests, _write_notes(chat, model, notes, folded, room, notes_cap)
+
+
+def _write_notes(
+    chat: Any,
+    model: Optional[str],
+    notes: str,
+    folded: List[List[Dict[str, Any]]],
+    room: int,
+    notes_cap: int,
+) -> str:
+    from gaia.llm.lemonade_client import no_thinking_kwargs
+    from gaia.llm.reasoning import strip_reasoning
+
+    for chunk, excerpt in _chunks(folded, room):
+        transcript = _transcript(chunk, excerpt)
+        if count_tokens(transcript) > room:
+            transcript = _clip_middle(transcript, room * 3)
+        prompt = _summary_prompt(notes, transcript, int(notes_cap * 0.7))
+        try:
+            # The chat's own slot: the fold re-reads the whole prompt anyway.
+            response = chat.send_messages(
+                messages=[{"role": "user", "content": prompt}],
+                system_prompt=_SUMMARY_SYSTEM,
+                max_tokens=notes_cap + REPLY_HEADROOM,
+                temperature=0.2,
+                **no_thinking_kwargs(model),
+            )
+        except Exception as e:  # each provider raises its own types; re-raised typed
+            raise CompactionError(f"the summary call failed: {e}") from e
+        raw = getattr(response, "text", response)
+        written = strip_reasoning(raw if isinstance(raw, str) else str(raw)).strip()
+        if not written:
+            raise CompactionError("the model returned an empty summary")
+        notes = _fit_notes(written, notes_cap)
+    return notes
+
+
+def _fit_notes(notes: str, cap: int) -> str:
+    if count_tokens(notes) <= cap:
+        return notes
+    kept: List[str] = []
+    for line in notes.splitlines():
+        if count_tokens("\n".join([*kept, line])) > cap:
+            break
+        kept.append(line)
+    return "\n".join(kept) + "\n- (notes cut to fit)"
+
+
+# ---------------------------------------------------------------- reporting
+
+
+@dataclass(frozen=True)
+class HistorySummarized:
+    """A fold that just happened; has ``HistoryCut``'s shape for status relays."""
+
+    turns: int
+    tokens: int
+    summary_tokens: int
+
+    @property
+    def notice(self) -> str:
+        noun = "turn" if self.turns == 1 else "turns"
+        return (
+            f"Summarized {self.turns} earlier {noun} so this conversation can "
+            "keep going; the full messages are still saved."
+        )
+
+
+@dataclass(frozen=True)
+class SummaryFailed:
+    """A fold that failed, so older turns were dropped instead."""
+
+    turns: int
+    tokens: int
+    reason: str
+
+    @property
+    def notice(self) -> str:
+        noun = "turn" if self.turns == 1 else "turns"
+        return (
+            f"Couldn't summarize earlier messages ({self.reason}), so {self.turns} "
+            f"older {noun} are out of the model's view. Ask me to recall them if "
+            "you need them."
+        )
+
+
+def _note_state(agent: Any, record: Optional[SummaryRecord]) -> None:
+    agent._history_summary_state = (
+        None
+        if record is None
+        else {
+            "turns": record.boundary,
+            "tokens": record.tokens_before,
+            "summary_tokens": count_tokens(render_block(record.text)),
+        }
+    )
+
+
+def _warn_no_scope(agent: Any) -> None:
+    if not getattr(agent, "_compaction_scope_warned", False):
+        logger.warning(
+            "%s is on, but this chat has no id to keep its summary under, so "
+            "older turns are dropped instead. Update the GAIA app and agent "
+            "together so the chat's id reaches the agent.",
+            COMPACTION_ENV_VAR,
+        )
+        try:
+            agent._compaction_scope_warned = True
+        except AttributeError:
+            pass
+
+
+# ---------------------------------------------------------------- folding
+
+_scope_locks: Dict[str, threading.Lock] = {}
+_scope_locks_guard = threading.Lock()
+_background: Dict[str, threading.Thread] = {}
+
+
+def _scope_lock(scope: str) -> threading.Lock:
+    with _scope_locks_guard:
+        return _scope_locks.setdefault(scope, threading.Lock())
+
+
+def _cost(turns: List[List[Dict[str, Any]]]) -> int:
+    from gaia.agents.base.history import turn_cost
+
+    return sum(turn_cost(t) for t in turns)
+
+
+def _block_cost(record: Optional[SummaryRecord]) -> int:
+    return count_tokens(render_block(record.text)) if record is not None else 0
+
+
+def _keep_from(turns: List[List[Dict[str, Any]]], start: int, goal: float) -> int:
+    """Index of the oldest turn kept whole so the kept turns cost at most *goal*."""
+    from gaia.agents.base.history import turn_cost
+
+    keep = len(turns)
+    used = 0
+    for index in range(len(turns) - 1, start - 1, -1):
+        cost = turn_cost(turns[index])
+        if keep < len(turns) and used + cost > goal:
+            break
+        used += cost
+        keep = index
+    return keep
+
+
+def _fold(
+    agent: Any,
+    turns: List[List[Dict[str, Any]]],
+    chain: List[str],
+    record: Optional[SummaryRecord],
+    budget: int,
+    store: SummaryStore,
+) -> Optional[SummaryRecord]:
+    """Fold the turns past *record* that leave the view over half the budget."""
+    cap = summary_cap(budget)
+    start = record.boundary if record else 0
+    keep = _keep_from(turns, start, budget * TARGET_FRACTION - cap)
+    if keep <= start:
+        return None
+    folded = turns[start:keep]
+    requests, notes = _summarize(agent, record, folded, cap)
+    model = getattr(getattr(agent, "chat", None), "effective_model", None) or ""
+    new = SummaryRecord(
+        boundary=keep,
+        chain=chain[keep - 1],
+        requests=requests,
+        notes=notes,
+        text=compose_summary(requests, notes, cap),
+        tokens_before=(record.tokens_before if record else 0) + _cost(folded),
+        model=str(model),
+    )
+    store.add(new)
+    logger.info(
+        "Summarized %d older turn(s) (%d tokens) into %d tokens of chat summary",
+        len(folded),
+        _cost(folded),
+        count_tokens(new.text),
+    )
+    return new
+
+
+def _compose(
+    turns: List[List[Dict[str, Any]]],
+    record: Optional[SummaryRecord],
+    budget: int,
+    on_cut: Optional[Callable[[Any], None]],
+) -> List[List[Dict[str, Any]]]:
+    """The summary, then the turns after it, newest kept if they alone don't fit."""
+    from gaia.agents.base.history import fit_turns
+
+    if record is None:
+        return fit_turns(turns, budget, on_cut, None)
+    rest = turns[record.boundary :]
+    room = budget - _block_cost(record)
+    if _cost(rest) > room:
+        rest = fit_turns(rest, room, on_cut, None)
+    return with_summary(rest, record.text) if rest else []
+
+
+def compact_turns(
+    agent: Any,
+    turns: List[List[Dict[str, Any]]],
+    budget: int,
+    on_cut: Optional[Callable[[Any], None]] = None,
+    reporter: Any = None,
+) -> List[List[Dict[str, Any]]]:
+    """The turns to replay within *budget*, older ones summarized when they don't fit.
+
+    *turns* must be the chat's whole transcript, first turn first: only the
+    process holding it may fold. With compaction off, no chat id, or a budget
+    under :data:`MIN_BUDGET`, this is ``fit_turns``. A stored summary that
+    still matches is reused byte for byte; a new fold runs only when the view
+    would pass *budget*. A failed fold warns, tells the user through *on_cut*
+    and drops the oldest turns instead.
+    """
+    from gaia.agents.base.history import CutReporter, fit_turns
+
+    _note_state(agent, None)
+    if not compaction_enabled() or budget < MIN_BUDGET or not turns:
+        return fit_turns(turns, budget, on_cut, reporter)
+    scope = history_scope(agent)
+    if scope is None:
+        _warn_no_scope(agent)
+        return fit_turns(turns, budget, on_cut, reporter)
+    turns = [strip_summary(t) for t in turns]
+    try:
+        with _scope_lock(scope):
+            store = SummaryStore(scope)
+            chain = chain_keys(turns)
+            record = matching(store.records(), chain)
+            rest_cost = _cost(turns[record.boundary :] if record else turns)
+            if rest_cost + _block_cost(record) > budget * FOLD_FRACTION:
+                new = _fold(agent, turns, chain, record, budget, store)
+                if new is not None:
+                    record = new
+            if record is not None and not record.announced:
+                # Also a fold the background ran after the last turn.
+                if on_cut is not None:
+                    on_cut(
+                        HistorySummarized(
+                            record.boundary,
+                            record.tokens_before,
+                            _block_cost(record),
+                        )
+                    )
+                store.mark_announced(record)
+            composed = _compose(turns, record, budget, on_cut)
+    except CompactionError as e:
+        logger.warning(
+            "Chat summary failed for %s: %s. Dropping the oldest turns instead.",
+            scope,
+            e,
+        )
+        _note_state(agent, None)
+        told = CutReporter()
+        told.hidden = 0
+        reason = str(e)
+
+        def failed(cut: Any) -> None:
+            if on_cut is not None:
+                on_cut(SummaryFailed(cut.turns, cut.tokens, reason))
+
+        kept = fit_turns(turns, budget, failed, told)
+        if reporter is not None:
+            reporter.hidden = told.hidden
+        return kept
+    if reporter is not None:
+        reporter.hidden = 0
+    _note_state(agent, record)
+    return composed
+
+
+def pin_turns(
+    _agent: Any,
+    turns: List[List[Dict[str, Any]]],
+    budget: int,
+    on_cut: Optional[Callable[[Any], None]] = None,
+    reporter: Any = None,
+) -> List[List[Dict[str, Any]]]:
+    """Re-fit a view another fit composed: its summary stays, nothing is folded.
+
+    Without a summary in view this is ``fit_turns``. With one, the turn
+    carrying it is kept and only the turns after it can drop. Takes the agent
+    only to share :func:`compact_turns`'s signature.
+    """
+    from gaia.agents.base.history import fit_turns
+
+    if not turns or not placed_summary(turns[:1]):
+        return fit_turns(turns, budget, on_cut, reporter)
+    head, rest = turns[:1], turns[1:]
+    room = budget - _cost(head)
+    kept = list(rest)
+    while kept and _cost(kept) > room:
+        kept.pop(0)
+    if len(kept) < len(rest):
+        logger.warning(
+            "The chat summary is kept, but %d newer turn(s) no longer fit beside it",
+            len(rest) - len(kept),
+        )
+        from gaia.agents.base.history import HistoryCut, _note_hidden_turns
+
+        dropped = rest[: len(rest) - len(kept)]
+        if on_cut is not None:
+            on_cut(HistoryCut(turns=len(dropped), tokens=_cost(dropped)))
+        kept = _note_hidden_turns(kept)
+    return head + kept
+
+
+def precompact(
+    agent: Any, turns: List[List[Dict[str, Any]]], budget: int
+) -> Optional[threading.Thread]:
+    """After a turn, fold in the background if the next turn would come close.
+
+    *turns* is the chat's whole transcript as the next turn will see it.
+    Returns the started thread, or None when nothing needs folding yet. The
+    next turn's :func:`compact_turns` waits for it and reuses what it stored.
+    """
+    if not compaction_enabled() or budget < MIN_BUDGET or not turns:
+        return None
+    scope = history_scope(agent)
+    if scope is None:
+        return None
+    running = _background.get(scope)
+    if running is not None and running.is_alive():
+        return running
+    snapshot = [strip_summary(t) for t in deepcopy(turns)]
+
+    def needs_fold(store: SummaryStore) -> Tuple[bool, List[str], Any]:
+        chain = chain_keys(snapshot)
+        record = matching(store.records(), chain)
+        rest = snapshot[record.boundary :] if record else snapshot
+        over = _cost(rest) + _block_cost(record) > budget * PRECOMPACT_FRACTION
+        return over, chain, record
+
+    try:
+        if not needs_fold(SummaryStore(scope))[0]:
+            return None
+    except CompactionError as e:
+        logger.warning("Chat summary not prepared for %s: %s", scope, e)
+        return None
+
+    def run() -> None:
+        try:
+            with _scope_lock(scope):
+                store = SummaryStore(scope)
+                over, chain, record = needs_fold(store)
+                if over:
+                    _fold(agent, snapshot, chain, record, budget, store)
+        except CompactionError as e:
+            logger.warning(
+                "Background chat summary for %s failed: %s; the next turn tries "
+                "again",
+                scope,
+                e,
+            )
+        finally:
+            _background.pop(scope, None)
+
+    thread = threading.Thread(target=run, name="gaia-history-compaction", daemon=True)
+    _background[scope] = thread
+    thread.start()
+    return thread

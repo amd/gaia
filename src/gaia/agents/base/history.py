@@ -694,7 +694,12 @@ def fit_pushed_history(
     """
     if not messages:
         return []
-    return select_history(pushed_turns(messages), history_budget(agent, query), on_cut)
+    from gaia.agents.base.history_compaction import pin_turns
+
+    turns = pin_turns(
+        agent, pushed_turns(messages), history_budget(agent, query), on_cut
+    )
+    return [message for turn in turns for message in turn]
 
 
 def fit_history_to_turn(
@@ -712,7 +717,26 @@ def fit_history_to_turn(
     budget = history_budget(agent, query)
     if sum(_turn_cost(turn) for turn in turns) <= budget:
         return messages
-    return select_history(turns, budget)
+    from gaia.agents.base.history_compaction import pin_turns
+
+    return [m for turn in pin_turns(agent, turns, budget) for m in turn]
+
+
+def fit_agent_turns(
+    agent: Any,
+    turns: list[list[dict[str, Any]]],
+    budget: int,
+    on_cut: Optional[Callable[[Any], None]] = None,
+    reporter: Optional[CutReporter] = None,
+) -> list[list[dict[str, Any]]]:
+    """``fit_turns`` over a chat's whole transcript, summarizing when that is on.
+
+    Only a caller holding every turn, first turn first, may use this; a
+    re-fit of a view already chosen uses ``pin_turns``.
+    """
+    from gaia.agents.base.history_compaction import compact_turns
+
+    return compact_turns(agent, turns, budget, on_cut, reporter)
 
 
 def pushed_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -1002,6 +1026,10 @@ class SessionHistory(list):
         from pathlib import Path
 
         super().__init__()
+        #: Names this transcript's conversation for its stored chat summaries.
+        self.scope: Optional[str] = (
+            f"transcript:{Path(path).resolve()}" if path is not None else None
+        )
         if path is not None:
             path = Path(path)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1097,13 +1125,19 @@ class SessionHistory(list):
     ) -> None:
         """Rebuild the bounded view for the currently selected model."""
         turns = self.turns(agent)
+        agent._history_scope = self.scope
         # Only a reporting rebuild moves the baseline; the others tell nobody.
-        self[:] = select_history(
-            turns,
-            history_budget(agent, query),
-            on_cut,
-            self._cuts if on_cut is not None else None,
-        )
+        self[:] = [
+            message
+            for turn in fit_agent_turns(
+                agent,
+                turns,
+                history_budget(agent, query),
+                on_cut,
+                self._cuts if on_cut is not None else None,
+            )
+            for message in turn
+        ]
 
     @_locked
     def turns(self, agent: Any) -> list[list[dict]]:
@@ -1130,6 +1164,10 @@ class SessionHistory(list):
     def clear(self) -> None:
         with self._db:
             self._db.execute("DELETE FROM turns")
+        if self.scope is not None:
+            from gaia.agents.base.history_compaction import forget_chat
+
+            forget_chat(self.scope)
         super().clear()
         self._cuts = CutReporter()
         self._pending = None

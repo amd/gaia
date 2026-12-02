@@ -4330,6 +4330,10 @@ Do NOT wrap conversational replies in JSON.
         # Set by start_session_history: process_query then records each turn.
         self._owned_history: Optional[SessionHistory] = None
         self._history_on_cut: Optional[Callable[[Any], None]] = None
+        # The chat a transport is answering, which keys its stored summaries.
+        self._history_scope: Optional[str] = None
+        # Turns folded into the chat summary now in view (history_compaction).
+        self._history_summary_state: Optional[Dict[str, int]] = None
         # close() closed a history this agent had been given.
         self._history_closed = False
         # Tools whose full docs went to the model this turn (thin schemas).
@@ -12354,6 +12358,13 @@ Do NOT wrap conversational replies in JSON.
             kwargs["chat_template_kwargs"] = template
         self._first_reply_done = True
         return kwargs
+
+    def context_state(self) -> Optional[Dict[str, Any]]:
+        """What was moved out of the window to keep going, for the Context panel."""
+        summarized = getattr(self, "_history_summary_state", None)
+        if summarized is None:
+            return None
+        return {"put_away": None, "summarized": dict(summarized)}
 
     def _history_for_request(self) -> List[Dict[str, Any]]:
         """``conversation_history``, with earlier requests' reasoning stripped.

@@ -261,13 +261,13 @@ def test_budget_follows_device_and_reserves_overhead(monkeypatch, device, expect
         chat=SimpleNamespace(config=SimpleNamespace(max_tokens=8192)),
     )
     selection = MagicMock(return_value=[])
-    monkeypatch.setattr("gaia.agents.base.history.select_history", selection)
+    monkeypatch.setattr("gaia.agents.base.history.fit_agent_turns", selection)
     helpers._restore_model_history(agent, db, session, "query")
-    assert selection.call_args.args[1] == expected
+    assert selection.call_args.args[2] == expected
     agent.system_prompt = "very large system prompt"
     monkeypatch.setattr("gaia.agents.base.history.count_tokens", lambda _: 20000)
     helpers._restore_model_history(agent, db, session, "query")
-    assert selection.call_args.args[1] == min(
+    assert selection.call_args.args[2] == min(
         expected, (32768 if device == "npu" else 65536) - 30240
     )
     db.close()
