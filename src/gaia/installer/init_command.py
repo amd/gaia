@@ -2217,6 +2217,10 @@ class InitCommand:
 
         return external_mode_active()
 
+    def _on_users_server(self) -> bool:
+        """A Lemonade the user runs, where GAIA installs and changes nothing."""
+        return self._uses_saved_server() or bool(self._lemonade_base_url)
+
     def _ensure_lemonade_ready(self) -> bool:
         """Get a Lemonade Server answering: the configured one, or GAIA's own.
 
@@ -2456,6 +2460,13 @@ class InitCommand:
         if not (isinstance(npu, dict) and npu.get("available")):
             return
         self._print(f"   NPU detected: {npu.get('name', 'AMD NPU')}")
+        if self._on_users_server():
+            self._print(
+                "   Your Lemonade Server is yours to set up, so GAIA does not install "
+                "its NPU backend. To use the NPU models, install the 'flm:npu' "
+                "backend in Lemonade."
+            )
+            return
         if not self._install_backend("flm:npu", "flm"):
             self._print_warning(
                 "The NPU models will not be offered until Lemonade's NPU backend "
@@ -2547,7 +2558,7 @@ class InitCommand:
         from gaia.llm.lemonade_client import LemonadeClient
         from gaia.llm.model_server_info import available_llamacpp_backends
 
-        if self.skip_models or self._uses_saved_server() or self._lemonade_base_url:
+        if self.skip_models or self._on_users_server():
             return True
         client = LemonadeClient(verbose=self.verbose)
         # Vulkan is the GPU backend GAIA has tested: fetch it, and make it GAIA's choice.

@@ -228,15 +228,36 @@ class Scenario:
     ) -> subprocess.CompletedProcess:
         env = {**self.env, **(extra_env or {})}
         print(f"$ {' '.join(argv)}", flush=True)
-        result = subprocess.run(
+        proc = subprocess.Popen(
             argv,
             env=env,
             cwd=str(self.home),
-            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
-            check=False,
         )
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Say where it stalled: what it printed, and what it was running.
+            running = []
+            for child in psutil.Process(proc.pid).children(recursive=True):
+                try:
+                    running.append(f"  pid {child.pid}: {' '.join(child.cmdline())}")
+                    child.kill()
+                except psutil.Error as e:
+                    running.append(f"  pid {child.pid}: gone before it was read ({e})")
+            proc.kill()
+            stdout, stderr = proc.communicate()
+            output = (stdout or "") + (stderr or "")
+            print(output, flush=True)
+            raise AssertionError(
+                f"`{' '.join(argv)}` still running after {timeout:.0f} s. It was "
+                f"running:\n{chr(10).join(running) or '  (no child processes)'}\n"
+                f"Its last output:\n{output[-4000:]}"
+            ) from None
+        result = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
         output = (result.stdout or "") + (result.stderr or "")
         print(output, flush=True)
         if check and result.returncode != 0:
