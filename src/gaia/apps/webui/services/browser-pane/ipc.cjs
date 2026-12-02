@@ -15,6 +15,7 @@ const { PaneHost, PANE_PARTITION } = require("./pane-host.cjs");
 const { installSessionPolicy } = require("./navigation-policy.cjs");
 
 /** @typedef {import("./contract").RecentPage} RecentPage */
+/** @typedef {import("./contract").HistoryEntry} HistoryEntry */
 /** @typedef {import("./contract").ChatKey} ChatKey */
 
 const CHANNELS = Object.freeze({
@@ -38,6 +39,7 @@ const CHANNELS = Object.freeze({
   signedInSitesChanged: "pane:signed-in-sites-changed",
   previewChromeLogins: "pane:preview-chrome-logins",
   importChromeLogins: "pane:import-chrome-logins",
+  searchHistory: "pane:search-history",
   openExternal: "pane:open-external",
   setControl: "pane:set-control",
   setViewport: "pane:set-viewport",
@@ -48,6 +50,7 @@ const CHANNELS = Object.freeze({
 });
 
 const HISTORY_ACTIONS = new Set(["back", "forward", "reload", "stop"]);
+const HISTORY_STORE_LIMIT = 500;
 
 // The new-chat screen's pages, under a key no chat id can be.
 const DRAFT_KEY = "";
@@ -91,6 +94,68 @@ function fileRecentStore(filePath) {
         fs.renameSync(tmp, filePath);
       } catch (err) {
         console.error(`[browser-pane] Could not save recent pages to ${filePath}: ${err.message}`);
+      }
+    },
+  };
+}
+
+/** Imported browsing history entries, kept as a capped JSON array with owner-only permissions. */
+function fileHistoryStore(filePath) {
+  return {
+    /** @returns {HistoryEntry[]} */
+    load() {
+      let raw;
+      try {
+        raw = fs.readFileSync(filePath, "utf8");
+      } catch (err) {
+        if (err.code === "ENOENT") return [];
+        console.error(`[browser-pane] Could not read browsing history from ${filePath}: ${err.message}`);
+        return [];
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          throw new Error("expected browsing history array");
+        }
+        const valid = [];
+        for (const entry of parsed) {
+          if (
+            entry &&
+            typeof entry === "object" &&
+            typeof entry.url === "string" &&
+            entry.url.length > 0 &&
+            typeof entry.title === "string" &&
+            typeof entry.visitCount === "number" &&
+            Number.isFinite(entry.visitCount) &&
+            entry.visitCount >= 0 &&
+            typeof entry.lastVisitedAt === "number" &&
+            Number.isFinite(entry.lastVisitedAt) &&
+            entry.lastVisitedAt >= 0
+          ) {
+            valid.push({
+              url: entry.url,
+              title: entry.title,
+              visitCount: entry.visitCount,
+              lastVisitedAt: entry.lastVisitedAt,
+            });
+          }
+        }
+        return valid.slice(0, HISTORY_STORE_LIMIT);
+      } catch (err) {
+        console.error(`[browser-pane] Ignoring unreadable browsing history in ${filePath}: ${err.message}`);
+        return [];
+      }
+    },
+    /** @param {HistoryEntry[]} entries */
+    save(entries) {
+      const capped = Array.isArray(entries) ? entries.slice(0, HISTORY_STORE_LIMIT) : [];
+      const tmp = `${filePath}.tmp`;
+      try {
+        fs.writeFileSync(tmp, JSON.stringify(capped), { mode: 0o600 });
+        fs.chmodSync(tmp, 0o600);
+        fs.renameSync(tmp, filePath);
+      } catch (err) {
+        console.error(`[browser-pane] Could not save browsing history to ${filePath}: ${err.message}`);
       }
     },
   };
@@ -150,6 +215,7 @@ function createBrowserPaneService({ ipcMain, session, shell, userDataDir, savePa
   /** Deleted chats, for every window this run: a window made later must refuse them too. */
   const goneChats = new Set();
   const recentStore = fileRecentStore(path.join(userDataDir, "browser-pane-recent.json"));
+  const historyStore = fileHistoryStore(path.join(userDataDir, "browser-pane-history.json"));
 
   installSessionPolicy(session, {
     blockedPorts,
@@ -191,11 +257,41 @@ function createBrowserPaneService({ ipcMain, session, shell, userDataDir, savePa
   handle(CHANNELS.previewChromeLogins, (h, profileDir) =>
     h.previewChromeLogins(optionalString(profileDir, "profileDir"))
   );
-  handle(CHANNELS.importChromeLogins, (h, sites, profileDir) => {
-    if (!Array.isArray(sites) || sites.length === 0 || !sites.every((s) => typeof s === "string" && s.length > 0)) {
-      throw new Error("Browser pane: sites must be a non-empty array of strings.");
+  handle(CHANNELS.importChromeLogins, (h, sites, profileDir, options) => {
+    const parsedOptions =
+      options && typeof options === "object" && !Array.isArray(options)
+        ? { includeHistory: Boolean(options.includeHistory) }
+        : undefined;
+    const allowEmptySites = Boolean(parsedOptions && parsedOptions.includeHistory === true);
+    if (
+      !Array.isArray(sites) ||
+      (!allowEmptySites && sites.length === 0) ||
+      !sites.every((s) => typeof s === "string" && s.length > 0)
+    ) {
+      throw new Error(
+        allowEmptySites
+          ? "Browser pane: sites must be an array of non-empty strings."
+          : "Browser pane: sites must be a non-empty array of strings."
+      );
     }
-    return h.importChromeLogins(sites, optionalString(profileDir, "profileDir"));
+    return h.importChromeLogins(sites, optionalString(profileDir, "profileDir"), parsedOptions);
+  });
+  handle(CHANNELS.searchHistory, (h, query, limit) => {
+    let parsedQuery = "";
+    if (query !== undefined && query !== null) {
+      if (typeof query !== "string") {
+        throw new Error(`Browser pane: query must be a string, got ${JSON.stringify(query)}`);
+      }
+      parsedQuery = query;
+    }
+    let parsedLimit = 8;
+    if (limit !== undefined && limit !== null) {
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
+        throw new Error(`Browser pane: limit must be a positive integer, got ${JSON.stringify(limit)}`);
+      }
+      parsedLimit = limit;
+    }
+    return h.searchHistory(parsedQuery, parsedLimit);
   });
   handle(CHANNELS.openExternal, (h, id) => h.openExternal(requireString(id, "tab id")));
   handle(CHANNELS.setControl, (h, id, control) => h.setControl(requireString(id, "tab id"), control));
@@ -262,6 +358,7 @@ function createBrowserPaneService({ ipcMain, session, shell, userDataDir, savePa
         window,
         session,
         recentStore,
+        historyStore,
         blockedPorts,
         goneChats,
         publish: (state) => send(CHANNELS.state, withServers(state)),
@@ -285,4 +382,4 @@ function createBrowserPaneService({ ipcMain, session, shell, userDataDir, savePa
   };
 }
 
-module.exports = { CHANNELS, PANE_PARTITION, createBrowserPaneService, fileRecentStore };
+module.exports = { CHANNELS, PANE_PARTITION, createBrowserPaneService, fileHistoryStore, fileRecentStore };

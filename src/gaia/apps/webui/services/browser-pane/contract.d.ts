@@ -44,6 +44,22 @@ export interface ChromeProfileInfo {
   browserName?: string;
   /** macOS Keychain Safe Storage service name for this browser. */
   keychainService?: string;
+  /** Number of importable http(s) browsing history entries in this profile, if inspected. */
+  historyCount?: number;
+}
+
+/** One browsing history entry used for address bar suggestions and New Tab recents. */
+export interface HistoryEntry {
+  url: string;
+  title: string;
+  visitCount: number;
+  lastVisitedAt: number;
+}
+
+/** Optional extra data to include when importing from a local browser profile. */
+export interface ChromeImportOptions {
+  /** Off by default; when true, also imports recent browsing history for address bar suggestions. */
+  includeHistory?: boolean;
 }
 
 /** A site whose cookies can be imported from a local Chrome profile. */
@@ -65,6 +81,8 @@ export interface ChromeImportPreview {
   profiles: ChromeProfileInfo[];
   selectedProfile: string | null;
   sites: ImportableChromeSite[];
+  /** Number of importable browsing history entries in the selected profile. */
+  historyCount?: number;
 }
 
 /** Summary returned after importing selected sites from Chrome into the pane session. */
@@ -74,6 +92,8 @@ export interface ChromeImportResult {
   importedCookies: number;
   skippedCookies: number;
   hasGoogle: boolean;
+  /** Number of browsing history entries imported when includeHistory was enabled. */
+  importedHistoryCount?: number;
 }
 
 /** A screen to emulate. size null fills the pane; colorScheme null follows the system. */
@@ -289,8 +309,10 @@ export interface GaiaBrowserPaneAPI {
   onSignedInSitesChanged(cb: () => void): () => void;
   /** Lists Chrome profiles and importable sites on macOS without triggering Keychain. */
   previewChromeLogins(profileDir?: string): Promise<ChromeImportPreview>;
-  /** Imports cookies for selected base sites from Chrome into the pane session. */
-  importChromeLogins(sites: string[], profileDir?: string): Promise<ChromeImportResult>;
+  /** Imports cookies for selected base sites (and optionally browsing history) from a local browser into the pane session. */
+  importChromeLogins(sites: string[], profileDir?: string, options?: ChromeImportOptions): Promise<ChromeImportResult>;
+  /** Searches GAIA Browser's recent pages and imported browsing history for address bar suggestions. */
+  searchHistory?(query: string, limit?: number): Promise<HistoryEntry[]>;
   openExternal(tabId: TabId): Promise<void>;
   /** Pause and Resume on the strip, and marking a tab private. */
   setControl(tabId: TabId, control: TabControl): Promise<void>;

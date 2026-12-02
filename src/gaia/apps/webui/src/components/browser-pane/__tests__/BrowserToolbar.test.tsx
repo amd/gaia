@@ -3,12 +3,13 @@
 
 import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentStrip, BrowserToolbar, PickStrip } from '../BrowserToolbar';
+import { useAppOverlayOpen } from '../../../hooks/useAppOverlayOpen';
 import { useChatStore } from '../../../stores/chatStore';
 import type { Session } from '../../../types';
-import type { DevServerState, GaiaBrowserPaneAPI, PaneState, SignedInSite, TabId, TabState } from '../../../../services/browser-pane/contract';
+import type { DevServerState, GaiaBrowserPaneAPI, HistoryEntry, PaneState, SignedInSite, TabId, TabState } from '../../../../services/browser-pane/contract';
 
 const id = (s: string) => s as TabId;
 
@@ -156,6 +157,82 @@ describe('BrowserToolbar', () => {
         const { onClosePane } = renderToolbar(pane([tab()]));
         await userEvent.click(screen.getByRole('button', { name: 'Close browser pane' }));
         expect(onClosePane).toHaveBeenCalled();
+    });
+});
+
+describe('Address bar history suggestions', () => {
+    const entries: HistoryEntry[] = [
+        { url: 'https://github.com/amd/gaia', title: 'AMD GAIA Repository', visitCount: 5, lastVisitedAt: 200 },
+        { url: 'https://gist.github.com/', title: 'GitHub Gist', visitCount: 2, lastVisitedAt: 100 },
+    ];
+
+    it('searches history while typing, joins the overlay registry, and navigates on click', async () => {
+        const { result: overlay } = renderHook(() => useAppOverlayOpen());
+        const api = fakeApi();
+        const searchHistory = vi.fn(() => Promise.resolve(entries));
+        api.searchHistory = searchHistory;
+
+        renderToolbar(pane([tab({ url: null, title: 'New tab' })]), api);
+        const address = screen.getByRole('textbox', { name: 'Address' });
+
+        await userEvent.click(address);
+        expect(searchHistory).not.toHaveBeenCalled();
+
+        await userEvent.type(address, 'git');
+        await waitFor(() => expect(searchHistory).toHaveBeenCalledWith('git', 6));
+
+        const listbox = await screen.findByRole('listbox', { name: 'History suggestions' });
+        expect(overlay.current).toBe(true);
+        const options = within(listbox).getAllByRole('option');
+        expect(options).toHaveLength(2);
+        expect(options[0]).toHaveTextContent('AMD GAIA Repository');
+        expect(options[0]).toHaveTextContent('https://github.com/amd/gaia');
+
+        await userEvent.click(within(options[1]).getByRole('button'));
+        expect(api.navigate).toHaveBeenCalledWith('tab-1', 'https://gist.github.com/');
+        await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+        expect(overlay.current).toBe(false);
+    });
+
+    it('supports ArrowDown/ArrowUp wrapping, Enter to navigate, and Escape to dismiss suggestions first', async () => {
+        const { result: overlay } = renderHook(() => useAppOverlayOpen());
+        const api = fakeApi();
+        api.searchHistory = vi.fn(() => Promise.resolve(entries));
+
+        renderToolbar(pane([tab({ url: null, title: 'New tab' })]), api);
+        const address = screen.getByRole('textbox', { name: 'Address' });
+
+        await userEvent.type(address, 'git');
+        const listbox = await screen.findByRole('listbox', { name: 'History suggestions' });
+        const options = () => within(listbox).getAllByRole('option');
+
+        await userEvent.keyboard('{ArrowDown}');
+        expect(options()[0]).toHaveAttribute('aria-selected', 'true');
+        expect(options()[1]).toHaveAttribute('aria-selected', 'false');
+
+        await userEvent.keyboard('{ArrowDown}');
+        expect(options()[1]).toHaveAttribute('aria-selected', 'true');
+
+        await userEvent.keyboard('{ArrowDown}');
+        expect(options()[0]).toHaveAttribute('aria-selected', 'true');
+
+        await userEvent.keyboard('{ArrowUp}');
+        expect(options()[1]).toHaveAttribute('aria-selected', 'true');
+
+        // First Escape closes the dropdown while keeping focus and the typed draft.
+        await userEvent.keyboard('{Escape}');
+        expect(screen.queryByRole('listbox')).toBeNull();
+        expect(overlay.current).toBe(false);
+        expect(address).toHaveFocus();
+        expect(address).toHaveValue('git');
+
+        // Typing again reopens suggestions; ArrowDown + Enter navigates directly.
+        await userEvent.type(address, 'h');
+        await screen.findByRole('listbox', { name: 'History suggestions' });
+        await userEvent.keyboard('{ArrowDown}{Enter}');
+        expect(api.navigate).toHaveBeenCalledWith('tab-1', 'https://github.com/amd/gaia');
+        expect(screen.queryByRole('listbox')).toBeNull();
+        expect(address).not.toHaveFocus();
     });
 });
 

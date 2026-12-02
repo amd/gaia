@@ -353,6 +353,119 @@ describe('ChromeLoginImportModal', () => {
         await userEvent.click(closeButtons[closeButtons.length - 1]);
         expect(onClose).toHaveBeenCalledTimes(1);
     });
+
+    it('hides the history toggle when historyCount is absent or 0, and shows it unchecked by default when > 0', async () => {
+        const absent = mockPaneApi(makePreview());
+        const first = render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={absent.api} />);
+        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        expect(screen.queryByRole('checkbox', { name: /Also import browsing history/ })).toBeNull();
+        first.unmount();
+
+        const zero = mockPaneApi(makePreview({ historyCount: 0 }));
+        const second = render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={zero.api} />);
+        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        expect(screen.queryByRole('checkbox', { name: /Also import browsing history/ })).toBeNull();
+        second.unmount();
+
+        const withHistory = mockPaneApi(makePreview({ historyCount: 42 }));
+        const view = render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={withHistory.api} />);
+        const historyBox = await screen.findByRole('checkbox', { name: /Also import browsing history/ });
+        expect(historyBox).not.toBeChecked();
+        expect(screen.getByText('For address bar suggestions')).toBeInTheDocument();
+
+        await userEvent.click(historyBox);
+        expect(historyBox).toBeChecked();
+
+        view.rerender(<ChromeLoginImportModal open={false} onClose={vi.fn()} api={withHistory.api} />);
+        view.rerender(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={withHistory.api} />);
+        expect(await screen.findByRole('checkbox', { name: /Also import browsing history/ })).not.toBeChecked();
+    });
+
+    it('passes { includeHistory: true } when checked and renders combined success summary', async () => {
+        const { api, raw } = mockPaneApi(
+            makePreview({ historyCount: 25 }),
+            {
+                ok: true,
+                importedSites: ['google.com', 'github.com'],
+                importedCookies: 12,
+                skippedCookies: 0,
+                hasGoogle: true,
+                importedHistoryCount: 25,
+            },
+        );
+        render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
+
+        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        await userEvent.click(screen.getByRole('checkbox', { name: /slack\.com/ }));
+        await userEvent.click(screen.getByRole('checkbox', { name: /Also import browsing history/ }));
+
+        expect(screen.getByText(/Chrome Safe Storage/)).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', { name: 'Import 2 sites' }));
+
+        expect(raw.importChromeLogins).toHaveBeenCalledWith(
+            ['google.com', 'github.com'],
+            'Default',
+            { includeHistory: true },
+        );
+        expect(await screen.findByText('Imported 2 sites and browsing history into GAIA Browser.')).toBeInTheDocument();
+    });
+
+    it('supports history-only import when all sites are unchecked and hides the Keychain hint', async () => {
+        const { api, raw } = mockPaneApi(
+            makePreview({ historyCount: 42 }),
+            {
+                ok: true,
+                importedSites: [],
+                importedCookies: 0,
+                skippedCookies: 0,
+                hasGoogle: false,
+                importedHistoryCount: 42,
+            },
+        );
+        render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
+
+        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        await userEvent.click(screen.getByRole('button', { name: 'Clear' }));
+        expect(screen.getByRole('button', { name: 'Import 0 sites' })).toBeDisabled();
+
+        await userEvent.click(screen.getByRole('checkbox', { name: /Also import browsing history/ }));
+        expect(screen.queryByText(/Chrome Safe Storage/)).toBeNull();
+
+        const importBtn = screen.getByRole('button', { name: 'Import history' });
+        expect(importBtn).toBeEnabled();
+        await userEvent.click(importBtn);
+
+        expect(raw.importChromeLogins).toHaveBeenCalledWith([], 'Default', { includeHistory: true });
+        expect(await screen.findByText('Imported 42 history entries into GAIA Browser.')).toBeInTheDocument();
+    });
+
+    it('allows history-only import even when a profile has 0 saved login sites', async () => {
+        const { api, raw } = mockPaneApi(
+            makePreview({ sites: [], historyCount: 1 }),
+            {
+                ok: true,
+                importedSites: [],
+                importedCookies: 0,
+                skippedCookies: 0,
+                hasGoogle: false,
+                importedHistoryCount: 1,
+            },
+        );
+        render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
+
+        expect(await screen.findByText('No saved logins were found in this Chrome profile.')).toBeInTheDocument();
+        const historyBox = screen.getByRole('checkbox', { name: /Also import browsing history/ });
+        expect(historyBox).not.toBeChecked();
+        expect(screen.getByRole('button', { name: 'Import history' })).toBeDisabled();
+
+        await userEvent.click(historyBox);
+        const importBtn = screen.getByRole('button', { name: 'Import history' });
+        expect(importBtn).toBeEnabled();
+        await userEvent.click(importBtn);
+
+        expect(raw.importChromeLogins).toHaveBeenCalledWith([], 'Default', { includeHistory: true });
+        expect(await screen.findByText('Imported 1 history entry into GAIA Browser.')).toBeInTheDocument();
+    });
 });
 
 describe('Chrome login import entry points', () => {

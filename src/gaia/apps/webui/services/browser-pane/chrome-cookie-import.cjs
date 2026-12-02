@@ -18,6 +18,10 @@ const {
 } = require("./cookie-sites.cjs");
 
 const CHROME_EPOCH_OFFSET_SEC = 11644473600;
+const CHROME_EPOCH_OFFSET_US = 11644473600000000n;
+const SENSITIVE_HISTORY_PATH_RE = /\/(login|signin|sign-in|sign_in|oauth|auth|sso|callback)(\/|$)/i;
+const SENSITIVE_HISTORY_PARAM_RE =
+  /^(token|access_token|id_token|refresh_token|code|key|api_key|apikey|secret|password|passwd|pwd|auth|session|sid|ticket|sig|signature|state|nonce)$/i;
 const CHROME_AES_SALT = "saltysalt";
 const CHROME_AES_ITERATIONS = 1003;
 const CHROME_AES_KEY_LENGTH = 16;
@@ -176,44 +180,72 @@ function inspectProfileActivity(cookiesPath, nowSec) {
   }
 }
 
-function discoverBrowserProfiles({ platform = process.platform, homeDir = os.homedir() } = {}) {
-  if (platform !== "darwin") {
+function discoverBrowserProfiles({
+  platform = process.platform,
+  homeDir = os.homedir(),
+  userDataDir,
+  browserSpecs,
+  allowHistoryOnly = false,
+} = {}) {
+  const customRoot = typeof userDataDir === "string" && userDataDir.length > 0;
+  if (!customRoot && platform !== "darwin") {
     return { supported: false, entries: [] };
   }
   const nowSec = Math.floor(Date.now() / 1000);
   const discovered = [];
   const browserIdsSeen = new Set();
 
-  for (const browser of MAC_CHROMIUM_BROWSERS) {
-    const userDataDir = browserUserDataDir(browser, homeDir);
+  const targets = customRoot
+    ? [
+        {
+          id: "chrome",
+          name: "Google Chrome",
+          dir: userDataDir,
+          keychainService: "Chrome Safe Storage",
+          keychainAccount: "Chrome",
+        },
+      ]
+    : (Array.isArray(browserSpecs) && browserSpecs.length > 0 ? browserSpecs : MAC_CHROMIUM_BROWSERS).map((b) => ({
+        ...b,
+        dir: b.userDataDir || b.dir || (b.relDir ? browserUserDataDir(b, homeDir) : null),
+      }));
+
+  for (const browser of targets) {
+    const rootDir = browser.dir;
+    if (!rootDir) continue;
     let dirEntries;
     try {
-      dirEntries = fs.readdirSync(userDataDir, { withFileTypes: true });
+      dirEntries = fs.readdirSync(rootDir, { withFileTypes: true });
     } catch (err) {
       if (err.code === "ENOENT" || err.code === "ENOTDIR") continue;
       throw err;
     }
 
-    const infoCache = readChromeProfileNames(userDataDir);
+    const infoCache = readChromeProfileNames(rootDir);
     for (const entry of dirEntries) {
       if (!entry.isDirectory() || !isChromeProfileDirName(entry.name)) continue;
-      const cookiesPath = path.join(userDataDir, entry.name, "Cookies");
-      if (!isRegularFile(cookiesPath)) continue;
+      const profileDirPath = path.join(rootDir, entry.name);
+      const cookiesPath = path.join(profileDirPath, "Cookies");
+      const historyPath = path.join(profileDirPath, "History");
+      const hasCookies = isRegularFile(cookiesPath);
+      const hasHistory = isRegularFile(historyPath);
+      if (!hasCookies && !(allowHistoryOnly && hasHistory)) continue;
       browserIdsSeen.add(browser.id);
       const cached = infoCache[entry.name];
       const rawName =
         cached && typeof cached.name === "string" && cached.name.trim()
           ? cached.name.trim()
           : entry.name;
-      const emails = readProfileEmails(userDataDir, entry.name, cached);
-      const activity = inspectProfileActivity(cookiesPath, nowSec);
+      const emails = readProfileEmails(rootDir, entry.name, cached);
+      const activity = hasCookies ? inspectProfileActivity(cookiesPath, nowSec) : { liveMailCookies: 0, liveCookies: 0 };
       const id = browser.id === "chrome" ? entry.name : `${browser.id}:${entry.name}`;
       discovered.push({
         id,
         rawDir: entry.name,
         rawName,
         browser,
-        cookiesPath,
+        profileDirPath,
+        cookiesPath: hasCookies ? cookiesPath : null,
         emails,
         liveMailCookies: activity.liveMailCookies,
         liveCookies: activity.liveCookies,
@@ -249,6 +281,7 @@ function discoverBrowserProfiles({ platform = process.platform, homeDir = os.hom
     if (item.emails.length > 0) info.emails = item.emails;
     return {
       info,
+      profileDirPath: item.profileDirPath,
       cookiesPath: item.cookiesPath,
       keychainService: item.browser.keychainService,
       keychainAccount: item.browser.keychainAccount,
@@ -266,13 +299,27 @@ function listChromeProfiles({ platform = process.platform, homeDir = os.homedir(
   return { supported: true, profiles: entries.map((e) => e.info) };
 }
 
-function resolveProfileSelection({ platform = process.platform, homeDir = os.homedir(), profileDir } = {}) {
-  const { supported, entries } = discoverBrowserProfiles({ platform, homeDir });
+function resolveProfileSelection({
+  platform = process.platform,
+  homeDir = os.homedir(),
+  userDataDir,
+  browserSpecs,
+  profileDir,
+  allowHistoryOnly = false,
+} = {}) {
+  const { supported, entries } = discoverBrowserProfiles({
+    platform,
+    homeDir,
+    userDataDir,
+    browserSpecs,
+    allowHistoryOnly,
+  });
   if (!supported) {
     return {
       supported: false,
       profiles: [],
       selectedProfile: null,
+      profileDirPath: null,
       cookiesPath: null,
       keychainService: "Chrome Safe Storage",
       keychainAccount: "Chrome",
@@ -297,16 +344,19 @@ function resolveProfileSelection({ platform = process.platform, homeDir = os.hom
     supported: true,
     profiles,
     selectedProfile: chosen ? chosen.info.dir : null,
+    profileDirPath: chosen ? chosen.profileDirPath : null,
     cookiesPath: chosen ? chosen.cookiesPath : null,
     keychainService: chosen ? chosen.keychainService : "Chrome Safe Storage",
     keychainAccount: chosen ? chosen.keychainAccount : "Chrome",
   };
 }
 
-function withCopiedCookiesDb(cookiesPath, fn) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-chrome-cookies-"));
+function withCopiedSqliteDb(sourcePath, dbFilename, fn) {
+  const safeName = path.basename(String(dbFilename || path.basename(sourcePath) || "db"));
+  const prefix = safeName === "Cookies" ? "gaia-chrome-cookies-" : "gaia-chrome-sqlite-";
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   fs.chmodSync(tmpDir, 0o700);
-  const copyPath = path.join(tmpDir, "Cookies");
+  const copyPath = path.join(tmpDir, safeName);
   let db = null;
   let deferredCleanup = false;
   const cleanup = () => {
@@ -317,15 +367,15 @@ function withCopiedCookiesDb(cookiesPath, fn) {
     }
   };
   try {
-    fs.copyFileSync(cookiesPath, copyPath);
-    for (const suffix of ["-wal", "-shm"]) {
+    fs.copyFileSync(sourcePath, copyPath);
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
       try {
-        fs.copyFileSync(`${cookiesPath}${suffix}`, path.join(tmpDir, `Cookies${suffix}`));
+        fs.copyFileSync(`${sourcePath}${suffix}`, path.join(tmpDir, `${safeName}${suffix}`));
       } catch (err) {
         if (err.code !== "ENOENT") throw err;
       }
     }
-    // readBigInts prevents ERR_OUT_OF_RANGE on 64-bit microsecond expires_utc values.
+    // readBigInts prevents ERR_OUT_OF_RANGE on 64-bit microsecond timestamps.
     db = new DatabaseSync(copyPath, { readOnly: true, readBigInts: true });
     const result = fn(db);
     if (result && typeof result.then === "function") {
@@ -335,6 +385,137 @@ function withCopiedCookiesDb(cookiesPath, fn) {
     return result;
   } finally {
     if (!deferredCleanup) cleanup();
+  }
+}
+
+function withCopiedCookiesDb(cookiesPath, fn) {
+  return withCopiedSqliteDb(cookiesPath, "Cookies", fn);
+}
+
+function chromeTimeUsToUnixMs(rawTime) {
+  if (rawTime === null || rawTime === undefined) return 0;
+  try {
+    const us = BigInt(rawTime);
+    return Math.max(0, Number((us - CHROME_EPOCH_OFFSET_US) / 1000n));
+  } catch {
+    return 0;
+  }
+}
+
+function isSensitiveHistoryUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return true;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return true;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return true;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "accounts.google.com") return true;
+  if (SENSITIVE_HISTORY_PATH_RE.test(parsed.pathname)) return true;
+  for (const key of parsed.searchParams.keys()) {
+    if (SENSITIVE_HISTORY_PARAM_RE.test(key)) return true;
+  }
+  return false;
+}
+
+function countImportableHistory(profileDirPath) {
+  if (typeof profileDirPath !== "string" || !profileDirPath) return 0;
+  const historyPath = path.join(profileDirPath, "History");
+  if (!isRegularFile(historyPath)) return 0;
+  try {
+    return withCopiedSqliteDb(historyPath, "History", (db) => {
+      const row = db
+        .prepare("SELECT COUNT(*) AS cnt FROM urls WHERE hidden = 0 AND (url LIKE 'http://%' OR url LIKE 'https://%')")
+        .get();
+      return row && row.cnt !== undefined && row.cnt !== null ? Number(row.cnt) : 0;
+    });
+  } catch {
+    return 0;
+  }
+}
+
+function readImportableHistory({
+  profileDir,
+  userDataDir,
+  browserSpecs,
+  limit = 500,
+  platform = process.platform,
+  homeDir = os.homedir(),
+} = {}) {
+  const { supported, profileDirPath } = resolveProfileSelection({
+    platform,
+    homeDir,
+    userDataDir,
+    browserSpecs,
+    profileDir,
+    allowHistoryOnly: true,
+  });
+  if (!supported || !profileDirPath) return [];
+  const historyPath = path.join(profileDirPath, "History");
+  if (!isRegularFile(historyPath)) return [];
+
+  const numericLimit = Number(limit);
+  const maxEntries = Math.min(
+    Math.max(1, Number.isFinite(numericLimit) ? Math.floor(numericLimit) : 500),
+    1000
+  );
+  const rawLimit = Math.min(maxEntries * 2, 2000);
+
+  try {
+    return withCopiedSqliteDb(historyPath, "History", (db) => {
+      const rows = db
+        .prepare(
+          "SELECT url, title, visit_count, last_visit_time FROM urls WHERE hidden = 0 AND (url LIKE 'http://%' OR url LIKE 'https://%') ORDER BY last_visit_time DESC LIMIT ?"
+        )
+        .all(rawLimit);
+
+      const byUrl = new Map();
+      for (const row of rows) {
+        if (!row || typeof row.url !== "string" || isSensitiveHistoryUrl(row.url)) continue;
+        let parsed;
+        try {
+          parsed = new URL(row.url);
+        } catch {
+          continue;
+        }
+        parsed.hash = "";
+        const normalizedUrl = parsed.href;
+        const title = typeof row.title === "string" && row.title.trim() ? row.title.trim() : normalizedUrl;
+        const visitCount = Math.max(0, Number(row.visit_count || 0));
+        const lastVisitedAt = chromeTimeUsToUnixMs(row.last_visit_time);
+
+        const existing = byUrl.get(normalizedUrl);
+        if (existing) {
+          if (
+            lastVisitedAt >= existing.lastVisitedAt &&
+            typeof row.title === "string" &&
+            row.title.trim()
+          ) {
+            existing.title = row.title.trim();
+          } else if (existing.title === existing.url && title !== normalizedUrl) {
+            existing.title = title;
+          }
+          existing.visitCount = Math.max(existing.visitCount, visitCount);
+          existing.lastVisitedAt = Math.max(existing.lastVisitedAt, lastVisitedAt);
+        } else {
+          byUrl.set(normalizedUrl, {
+            url: normalizedUrl,
+            title,
+            visitCount,
+            lastVisitedAt,
+          });
+        }
+      }
+
+      return [...byUrl.values()]
+        .sort((a, b) => b.lastVisitedAt - a.lastVisitedAt)
+        .slice(0, maxEntries);
+    });
+  } catch (err) {
+    console.warn(`[chrome-import] Could not read browsing history: ${err.message}`);
+    return [];
   }
 }
 
@@ -364,7 +545,7 @@ function isPreservedGoogleAuthCookie(site, name) {
 }
 
 function listImportableChromeSites({ platform = process.platform, homeDir = os.homedir(), profileDir } = {}) {
-  const { supported, profiles, selectedProfile, cookiesPath } = resolveProfileSelection({
+  const { supported, profiles, selectedProfile, profileDirPath, cookiesPath } = resolveProfileSelection({
     platform,
     homeDir,
     profileDir,
@@ -407,7 +588,10 @@ function listImportableChromeSites({ platform = process.platform, homeDir = os.h
     (a, b) => compareGoogleFirst(a.site, b.site) || b.cookieCount - a.cookieCount || a.site.localeCompare(b.site)
   );
 
-  return { supported: true, profiles, selectedProfile, sites };
+  const historyCount = countImportableHistory(profileDirPath);
+  const profilesWithHistory = profiles.map((p) => (p.dir === selectedProfile ? { ...p, historyCount } : p));
+
+  return { supported: true, profiles: profilesWithHistory, selectedProfile, sites, historyCount };
 }
 
 function deriveMacChromeAesKey(password) {
@@ -665,12 +849,16 @@ async function importChromeSites({
 
 module.exports = {
   CHROME_EPOCH_OFFSET_SEC,
+  countImportableHistory,
   decryptChromeCookieValue,
   deriveMacChromeAesKey,
   importChromeSites,
+  isSensitiveHistoryUrl,
   listChromeProfiles,
   listImportableChromeSites,
   mapChromeSameSite,
   readChromeKeychainPassword,
+  readImportableHistory,
   withCopiedCookiesDb,
+  withCopiedSqliteDb,
 };

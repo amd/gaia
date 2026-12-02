@@ -173,6 +173,7 @@
 }
 
 .bp-address {
+    position: relative;
     flex: 1;
     min-width: 0;
     margin: 0 4px;
@@ -198,6 +199,62 @@
 
 .bp-address-input.is-invalid {
     border-color: var(--danger);
+}
+
+.bp-suggestions {
+    position: absolute;
+    top: calc(100% + 6px);
+    inset-inline: 0;
+    z-index: 50;
+    margin: 0;
+    padding: 4px;
+    list-style: none;
+    max-height: 280px;
+    overflow-y: auto;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-lg);
+    background: var(--bg-card);
+    box-shadow: var(--shadow-md);
+}
+
+.bp-suggestion-item {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    text-align: start;
+    cursor: pointer;
+    transition: background var(--duration-fast) var(--ease);
+}
+
+.bp-suggestion-item:hover {
+    background: var(--bg-hover);
+}
+
+.bp-suggestion-item.is-active {
+    background: var(--bg-active);
+}
+
+.bp-suggestion-title,
+.bp-suggestion-url {
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bp-suggestion-title {
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
+    font-weight: 500;
+}
+
+.bp-suggestion-url {
+    color: var(--text-secondary);
+    font-size: var(--fs-caption);
 }
 
 .bp-menu { position: relative; }
@@ -748,6 +805,36 @@
 }
 
 .bp-chrome-import-count {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+}
+
+.bp-chrome-import-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+    cursor: pointer;
+    transition: background var(--duration-fast) var(--ease);
+}
+
+.bp-chrome-import-option:hover {
+    background: var(--bg-hover);
+}
+
+.bp-chrome-import-option-label {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
+    font-weight: 500;
+}
+
+.bp-chrome-import-option-hint {
     flex-shrink: 0;
     color: var(--text-secondary);
     font-size: var(--fs-label);

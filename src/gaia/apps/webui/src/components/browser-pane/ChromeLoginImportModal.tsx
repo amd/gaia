@@ -98,6 +98,7 @@ export function ChromeLoginImportModal({
     const seqRef = useRef(0);
     const [phase, setPhase] = useState<ModalPhase>({ kind: 'loading' });
     const [selectedSites, setSelectedSites] = useState<Set<string>>(() => new Set());
+    const [includeHistory, setIncludeHistory] = useState(false);
     const [search, setSearch] = useState('');
 
     const isImporting = phase.kind === 'importing';
@@ -138,10 +139,12 @@ export function ChromeLoginImportModal({
     useEffect(() => {
         if (!open) {
             seqRef.current += 1;
+            setIncludeHistory(false);
             return;
         }
         setSearch('');
         setSelectedSites(new Set());
+        setIncludeHistory(false);
         void loadPreview(undefined, null);
     }, [open, loadPreview]);
 
@@ -183,14 +186,17 @@ export function ChromeLoginImportModal({
     };
 
     const startImport = async () => {
-        if (!activePreview || activePreview.sites.length === 0) return;
+        if (!activePreview || !activePreview.supported || activePreview.profiles.length === 0) return;
         const ordered = activePreview.sites.filter((s) => selectedSites.has(s.site)).map((s) => s.site);
-        if (ordered.length === 0) return;
+        const withHistory = (activePreview.historyCount ?? 0) > 0 && includeHistory;
+        if (ordered.length === 0 && !withHistory) return;
 
         const callId = ++seqRef.current;
         setPhase({ kind: 'importing', preview: activePreview });
         try {
-            const result = await api.importChromeLogins(ordered, activePreview.selectedProfile ?? undefined);
+            const result = withHistory
+                ? await api.importChromeLogins(ordered, activePreview.selectedProfile ?? undefined, { includeHistory: true })
+                : await api.importChromeLogins(ordered, activePreview.selectedProfile ?? undefined);
             if (seqRef.current !== callId) return;
             const raw: unknown = result;
             if (!raw || typeof raw !== 'object' || !('ok' in raw) || raw.ok !== true) {
@@ -215,6 +221,12 @@ export function ChromeLoginImportModal({
 
     if (!open) return null;
 
+    const availableHistoryCount = activePreview?.historyCount ?? 0;
+    const canImportHistory = Boolean(
+        activePreview && activePreview.supported && activePreview.profiles.length > 0 && availableHistoryCount > 0,
+    );
+    const effectiveIncludeHistory = canImportHistory && includeHistory;
+
     const emptyReason = activePreview
         ? !activePreview.supported
             ? t('browserPane.chromeImport.unsupported')
@@ -227,6 +239,9 @@ export function ChromeLoginImportModal({
 
     const showProfilePicker = Boolean(activePreview && activePreview.supported && activePreview.profiles.length > 1);
     const hasImportableSites = Boolean(activePreview && activePreview.supported && activePreview.sites.length > 0);
+    const canImportAnything = hasImportableSites || canImportHistory;
+    const hasSelection = selectedSites.size > 0 || effectiveIncludeHistory;
+    const historyOnlyMode = selectedSites.size === 0 && effectiveIncludeHistory;
 
     return (
         <div
@@ -269,7 +284,11 @@ export function ChromeLoginImportModal({
                             </div>
                             <h4 className="bp-chrome-import-success-title">{t('browserPane.chromeImport.successTitle')}</h4>
                             <p className="bp-chrome-import-success-summary">
-                                {t.plural('browserPane.chromeImport.successSummary', phase.result.importedSites.length)}
+                                {(phase.result.importedHistoryCount ?? 0) > 0 && phase.result.importedSites.length > 0
+                                    ? t.plural('browserPane.chromeImport.successSummaryWithHistory', phase.result.importedSites.length)
+                                    : (phase.result.importedHistoryCount ?? 0) > 0 && phase.result.importedSites.length === 0
+                                        ? t.plural('browserPane.chromeImport.successHistoryOnly', phase.result.importedHistoryCount ?? 0)
+                                        : t.plural('browserPane.chromeImport.successSummary', phase.result.importedSites.length)}
                             </p>
                             <div className="bp-chrome-import-footer">
                                 <button
@@ -417,31 +436,51 @@ export function ChromeLoginImportModal({
                                             })
                                         )}
                                     </div>
-
-                                    {isImporting ? (
-                                        <div className="bp-chrome-import-waiting" role="status">
-                                            <Loader2 size={14} className="bp-chrome-import-spinner" aria-hidden="true" />
-                                            <span>{t('browserPane.chromeImport.importing')}</span>
-                                        </div>
-                                    ) : (
-                                        <p className="bp-chrome-import-hint">
-                                            {(() => {
-                                                const activeProfile = activePreview?.profiles.find(
-                                                    (p) => p.dir === activePreview.selectedProfile,
-                                                );
-                                                const baseHint = t('browserPane.chromeImport.keychainHint');
-                                                return activeProfile?.keychainService &&
-                                                    activeProfile.keychainService !== 'Chrome Safe Storage'
-                                                    ? baseHint.replace('Chrome Safe Storage', activeProfile.keychainService)
-                                                    : baseHint;
-                                            })()}
-                                        </p>
-                                    )}
                                 </>
                             )}
 
+                            {canImportHistory && (
+                                <label className="bp-chrome-import-option">
+                                    <input
+                                        type="checkbox"
+                                        className="bp-chrome-import-checkbox"
+                                        checked={includeHistory}
+                                        disabled={isImporting}
+                                        onChange={(e) => setIncludeHistory(e.target.checked)}
+                                    />
+                                    <span className="bp-chrome-import-option-label">
+                                        {t('browserPane.chromeImport.historyOption')}
+                                    </span>
+                                    <span className="bp-chrome-import-option-hint">
+                                        {t('browserPane.chromeImport.historyHint')}
+                                    </span>
+                                </label>
+                            )}
+
+                            {hasImportableSites && activePreview && selectedSites.size > 0 && (
+                                isImporting ? (
+                                    <div className="bp-chrome-import-waiting" role="status">
+                                        <Loader2 size={14} className="bp-chrome-import-spinner" aria-hidden="true" />
+                                        <span>{t('browserPane.chromeImport.importing')}</span>
+                                    </div>
+                                ) : (
+                                    <p className="bp-chrome-import-hint">
+                                        {(() => {
+                                            const activeProfile = activePreview?.profiles.find(
+                                                (p) => p.dir === activePreview.selectedProfile,
+                                            );
+                                            const baseHint = t('browserPane.chromeImport.keychainHint');
+                                            return activeProfile?.keychainService &&
+                                                activeProfile.keychainService !== 'Chrome Safe Storage'
+                                                ? baseHint.replace('Chrome Safe Storage', activeProfile.keychainService)
+                                                : baseHint;
+                                        })()}
+                                    </p>
+                                )
+                            )}
+
                             <div className="bp-chrome-import-footer">
-                                {emptyReason && phase.kind !== 'error' ? (
+                                {!canImportAnything && emptyReason && phase.kind !== 'error' ? (
                                     <button type="button" className="btn-primary" onClick={handleClose}>
                                         {t('browserPane.chromeImport.close')}
                                     </button>
@@ -459,22 +498,24 @@ export function ChromeLoginImportModal({
                                             <button
                                                 type="button"
                                                 className="btn-primary"
-                                                disabled={hasImportableSites && selectedSites.size === 0}
+                                                disabled={canImportAnything && !hasSelection}
                                                 onClick={() => {
-                                                    if (hasImportableSites) void startImport();
+                                                    if (canImportAnything) void startImport();
                                                     else void loadPreview(activePreview?.selectedProfile ?? undefined, activePreview);
                                                 }}
                                             >
                                                 {t('browserPane.chromeImport.tryAgain')}
                                             </button>
-                                        ) : hasImportableSites ? (
+                                        ) : canImportAnything ? (
                                             <button
                                                 type="button"
                                                 className="btn-primary"
-                                                disabled={isImporting || selectedSites.size === 0}
+                                                disabled={isImporting || !hasSelection}
                                                 onClick={() => void startImport()}
                                             >
-                                                {t.plural('browserPane.chromeImport.importAction', selectedSites.size)}
+                                                {hasImportableSites && !historyOnlyMode
+                                                    ? t.plural('browserPane.chromeImport.importAction', selectedSites.size)
+                                                    : t('browserPane.chromeImport.importHistoryOnly')}
                                             </button>
                                         ) : null}
                                     </>

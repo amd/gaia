@@ -13,17 +13,21 @@ const { BrowserWindow, ipcMain } = require("electron");
 const WEBUI = path.resolve(__dirname, "..", "..", "src", "gaia", "apps", "webui");
 const {
   CHROME_EPOCH_OFFSET_SEC,
+  countImportableHistory,
   decryptChromeCookieValue,
   deriveMacChromeAesKey,
   importChromeSites,
+  isSensitiveHistoryUrl,
   listChromeProfiles,
   listImportableChromeSites,
   mapChromeSameSite,
   readChromeKeychainPassword,
+  readImportableHistory,
   withCopiedCookiesDb,
+  withCopiedSqliteDb,
 } = require(path.join(WEBUI, "services/browser-pane/chrome-cookie-import.cjs"));
 const { PaneHost } = require(path.join(WEBUI, "services/browser-pane/pane-host.cjs"));
-const { CHANNELS, createBrowserPaneService } = require(path.join(WEBUI, "services/browser-pane/ipc.cjs"));
+const { CHANNELS, createBrowserPaneService, fileHistoryStore } = require(path.join(WEBUI, "services/browser-pane/ipc.cjs"));
 
 const KEYCHAIN_PASSWORD = "super-secret-chrome-safe-storage-pass";
 const AES_IV = Buffer.alloc(16, 0x20);
@@ -111,6 +115,38 @@ function createChromeCookiesDb(dbPath, { metaVersion = 24, cookies = [], walMode
 
   for (const c of cookies) {
     insertChromeCookie(db, c);
+  }
+  return db;
+}
+
+function createChromeHistoryDb(dbPath, { urls = [], walMode = false } = {}) {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  if (walMode) {
+    db.exec("PRAGMA journal_mode = WAL;");
+  }
+  db.exec(`
+    CREATE TABLE urls(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      url LONGVARCHAR,
+      title LONGVARCHAR,
+      visit_count INTEGER DEFAULT 0 NOT NULL,
+      typed_count INTEGER DEFAULT 0 NOT NULL,
+      last_visit_time INTEGER NOT NULL,
+      hidden INTEGER DEFAULT 0 NOT NULL
+    );
+  `);
+  const insert = db.prepare(
+    "INSERT INTO urls (url, title, visit_count, typed_count, last_visit_time, hidden) VALUES (?, ?, ?, 0, ?, ?)"
+  );
+  for (const row of urls) {
+    insert.run(
+      row.url,
+      row.title ?? "",
+      row.visitCount ?? 1,
+      row.lastVisitTime ?? chromeTimestampUs(1700000000),
+      row.hidden ? 1 : 0
+    );
   }
   return db;
 }
@@ -305,8 +341,17 @@ describe("listImportableChromeSites", () => {
       expect(execFileSpy).not.toHaveBeenCalled();
       expect(preview).toEqual({
         supported: true,
-        profiles: [{ dir: "Default", name: "Default", browserName: "Google Chrome", keychainService: "Chrome Safe Storage" }],
+        profiles: [
+          {
+            dir: "Default",
+            name: "Default",
+            browserName: "Google Chrome",
+            keychainService: "Chrome Safe Storage",
+            historyCount: 0,
+          },
+        ],
         selectedProfile: "Default",
+        historyCount: 0,
         sites: [
           {
             site: "google.com",
@@ -841,6 +886,416 @@ describe("PaneHost and IPC Chrome import wiring", () => {
       });
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Browsing history import, search, and clearing", () => {
+  test("isSensitiveHistoryUrl filters auth endpoints, non-http protocols, and token query params", () => {
+    expect(isSensitiveHistoryUrl("https://github.com/amd/gaia")).toBe(false);
+    expect(isSensitiveHistoryUrl("http://docs.example.org/guide?page=2")).toBe(false);
+    expect(isSensitiveHistoryUrl("https://example.com/author/jane")).toBe(false);
+
+    expect(isSensitiveHistoryUrl("chrome://settings")).toBe(true);
+    expect(isSensitiveHistoryUrl("file:///Users/test/secret.html")).toBe(true);
+    expect(isSensitiveHistoryUrl("not a url")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://accounts.google.com/ServiceLogin")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://github.com/login")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://app.example.com/oauth/authorize")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://app.example.com/sign-in/step2")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://app.example.com/sign_in")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://app.example.com/auth/callback")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://app.example.com/sso")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://app.example.com/dashboard?token=abc")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://app.example.com/dashboard?ACCESS_TOKEN=xyz")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://app.example.com/view?api_key=123")).toBe(true);
+    expect(isSensitiveHistoryUrl("https://app.example.com/view?nonce=abc")).toBe(true);
+  });
+
+  test("countImportableHistory and readImportableHistory convert 1601 timestamps, exclude hidden/sensitive rows, strip hashes, and deduplicate", () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-history-read-"));
+    try {
+      const profileDirPath = path.join(tmpRoot, "Default");
+      const historyPath = path.join(profileDirPath, "History");
+      const db = createChromeHistoryDb(historyPath, {
+        urls: [
+          {
+            url: "https://github.com/amd/gaia#readme",
+            title: "GAIA Repo",
+            visitCount: 4,
+            lastVisitTime: chromeTimestampUs(1700000100),
+          },
+          {
+            url: "https://github.com/amd/gaia#install",
+            title: "",
+            visitCount: 9,
+            lastVisitTime: chromeTimestampUs(1700000050),
+          },
+          {
+            url: "https://docs.python.org/3/",
+            title: "Python Docs",
+            visitCount: 6,
+            lastVisitTime: chromeTimestampUs(1700000200),
+          },
+          {
+            url: "https://hidden.example.com/",
+            title: "Hidden",
+            visitCount: 10,
+            lastVisitTime: chromeTimestampUs(1700000300),
+            hidden: true,
+          },
+          {
+            url: "chrome://history",
+            title: "History",
+            visitCount: 2,
+            lastVisitTime: chromeTimestampUs(1700000400),
+          },
+          {
+            url: "https://accounts.google.com/signin/v2",
+            title: "Google Sign-in",
+            visitCount: 15,
+            lastVisitTime: chromeTimestampUs(1700000500),
+          },
+          {
+            url: "https://example.com/oauth/callback?code=secret",
+            title: "OAuth",
+            visitCount: 1,
+            lastVisitTime: chromeTimestampUs(1700000600),
+          },
+          {
+            url: "https://news.ycombinator.com/",
+            title: "Hacker News",
+            visitCount: 3,
+            lastVisitTime: chromeTimestampUs(1700000010),
+          },
+        ],
+      });
+      db.close();
+
+      expect(countImportableHistory(profileDirPath)).toBe(6);
+      expect(countImportableHistory(path.join(tmpRoot, "Missing"))).toBe(0);
+
+      const corruptDir = path.join(tmpRoot, "Corrupt");
+      fs.mkdirSync(corruptDir, { recursive: true });
+      fs.writeFileSync(path.join(corruptDir, "History"), "not-a-sqlite-db");
+      expect(countImportableHistory(corruptDir)).toBe(0);
+
+      const entries = readImportableHistory({ userDataDir: tmpRoot, profileDir: "Default", limit: 10 });
+      expect(entries).toEqual([
+        {
+          url: "https://docs.python.org/3/",
+          title: "Python Docs",
+          visitCount: 6,
+          lastVisitedAt: 1700000200 * 1000,
+        },
+        {
+          url: "https://github.com/amd/gaia",
+          title: "GAIA Repo",
+          visitCount: 9,
+          lastVisitedAt: 1700000100 * 1000,
+        },
+        {
+          url: "https://news.ycombinator.com/",
+          title: "Hacker News",
+          visitCount: 3,
+          lastVisitedAt: 1700000010 * 1000,
+        },
+      ]);
+
+      const limited = readImportableHistory({ userDataDir: tmpRoot, profileDir: "Default", limit: 2 });
+      expect(limited).toHaveLength(2);
+      expect(limited.map((e) => e.url)).toEqual([
+        "https://docs.python.org/3/",
+        "https://github.com/amd/gaia",
+      ]);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("readImportableHistory resolves dia:Default profile and withCopiedSqliteDb reads WAL/journal sidecars", () => {
+    const homeDir = makeTempHome();
+    let openDb;
+    try {
+      const diaDefault = path.join(homeDir, "Library", "Application Support", "Dia", "User Data", "Default");
+      const historyPath = path.join(diaDefault, "History");
+      openDb = createChromeHistoryDb(historyPath, { walMode: true, urls: [] });
+      openDb
+        .prepare("INSERT INTO urls (url, title, visit_count, typed_count, last_visit_time, hidden) VALUES (?, ?, ?, 0, ?, 0)")
+        .run("https://linear.app/gaia", "Linear", 7, chromeTimestampUs(1710000000));
+
+      const entries = readImportableHistory({ homeDir, platform: "darwin", profileDir: "dia:Default" });
+      expect(entries).toEqual([
+        {
+          url: "https://linear.app/gaia",
+          title: "Linear",
+          visitCount: 7,
+          lastVisitedAt: 1710000000 * 1000,
+        },
+      ]);
+
+      withCopiedSqliteDb(historyPath, "History", (db) => {
+        const count = db.prepare("SELECT COUNT(*) AS cnt FROM urls").get();
+        expect(Number(count.cnt)).toBe(1);
+      });
+    } finally {
+      if (openDb) openDb.close();
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("listImportableChromeSites attaches historyCount to preview and selected profile without calling Keychain", () => {
+    const homeDir = makeTempHome();
+    const execFileSpy = jest.spyOn(childProcess, "execFile");
+    try {
+      const chromeDir = chromeDirFor(homeDir);
+      const cookiesDb = createChromeCookiesDb(path.join(chromeDir, "Default", "Cookies"), {
+        cookies: [{ hostKey: ".github.com", name: "user_session", expiresUtc: chromeTimestampUs(Math.floor(Date.now() / 1000) + 3600) }],
+      });
+      cookiesDb.close();
+
+      const historyDb = createChromeHistoryDb(path.join(chromeDir, "Default", "History"), {
+        urls: [
+          { url: "https://github.com/", title: "GitHub", visitCount: 5 },
+          { url: "https://docs.amd.com/", title: "AMD Docs", visitCount: 2 },
+          { url: "chrome://extensions", title: "Extensions", visitCount: 1 },
+        ],
+      });
+      historyDb.close();
+
+      const preview = listImportableChromeSites({ platform: "darwin", homeDir, profileDir: "Default" });
+      expect(execFileSpy).not.toHaveBeenCalled();
+      expect(preview.historyCount).toBe(2);
+      expect(preview.profiles[0].historyCount).toBe(2);
+    } finally {
+      execFileSpy.mockRestore();
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("PaneHost.importChromeLogins keeps history off by default, imports/seeds when enabled, and supports history-only import without Keychain", async () => {
+    const { ses } = makeMockSession();
+    const window = new BrowserWindow();
+    const publish = jest.fn();
+    let savedHistory = [];
+    const historyStore = {
+      load: () => [],
+      save: jest.fn((entries) => {
+        savedHistory = entries;
+      }),
+    };
+    const recentStore = {
+      load: () => new Map(),
+      save: jest.fn(),
+    };
+    const sampleHistory = [
+      { url: "https://news.ycombinator.com/", title: "HN", visitCount: 2, lastVisitedAt: 4000 },
+      { url: "https://github.com/amd/gaia", title: "GAIA", visitCount: 30, lastVisitedAt: 3000 },
+      { url: "https://github.com/amd/gaia/issues", title: "Issues", visitCount: 25, lastVisitedAt: 3500 },
+      { url: "https://mail.google.com/mail/u/0/", title: "Gmail", visitCount: 50, lastVisitedAt: 2000 },
+      { url: "https://docs.python.org/3/", title: "Python", visitCount: 12, lastVisitedAt: 1900 },
+      { url: "https://react.dev/", title: "React", visitCount: 10, lastVisitedAt: 1800 },
+      { url: "https://sqlite.org/", title: "SQLite", visitCount: 8, lastVisitedAt: 1700 },
+      { url: "https://developer.mozilla.org/", title: "MDN", visitCount: 6, lastVisitedAt: 1600 },
+    ];
+    const chromeImporter = {
+      listImportableChromeSites: jest.fn(async () => ({
+        supported: true,
+        profiles: [{ dir: "Default", name: "Default", historyCount: sampleHistory.length }],
+        selectedProfile: "Default",
+        historyCount: sampleHistory.length,
+        sites: [{ site: "github.com", label: "github.com", url: "https://github.com", cookieCount: 1, isGoogle: false }],
+      })),
+      importChromeSites: jest.fn(async () => ({
+        ok: true,
+        importedSites: ["github.com"],
+        importedCookies: 1,
+        skippedCookies: 0,
+        hasGoogle: false,
+      })),
+      readImportableHistory: jest.fn(() => sampleHistory),
+    };
+
+    const host = new PaneHost({
+      window,
+      session: ses,
+      publish,
+      blockedPorts: () => [],
+      recentStore,
+      historyStore,
+      goneChats: new Set(),
+      onToggleRequest: jest.fn(),
+      onShowRequest: jest.fn(),
+      openExternal: jest.fn(),
+      onSignedInSitesChanged: jest.fn(),
+      chromeImporter,
+    });
+
+    const cookiesOnly = await host.importChromeLogins(["github.com"], "Default");
+    expect(cookiesOnly.importedHistoryCount).toBeUndefined();
+    expect(chromeImporter.readImportableHistory).not.toHaveBeenCalled();
+    expect(historyStore.save).not.toHaveBeenCalled();
+    expect(host.state().recent).toEqual([]);
+
+    chromeImporter.importChromeSites.mockClear();
+    publish.mockClear();
+    const historyOnly = await host.importChromeLogins([], "Default", { includeHistory: true });
+    expect(chromeImporter.importChromeSites).not.toHaveBeenCalled();
+    expect(chromeImporter.readImportableHistory).toHaveBeenCalledWith({ profileDir: "Default", limit: 500 });
+    expect(historyOnly).toEqual({
+      ok: true,
+      importedSites: [],
+      importedCookies: 0,
+      skippedCookies: 0,
+      hasGoogle: false,
+      importedHistoryCount: sampleHistory.length,
+    });
+    expect(historyStore.save).toHaveBeenCalledTimes(1);
+    expect(savedHistory).toHaveLength(sampleHistory.length);
+    expect(savedHistory[0].url).toBe("https://news.ycombinator.com/");
+
+    const seeded = host.state().recent;
+    expect(seeded).toHaveLength(6);
+    expect(seeded.map((p) => p.url)).toEqual([
+      "https://mail.google.com/mail/u/0/",
+      "https://github.com/amd/gaia",
+      "https://docs.python.org/3/",
+      "https://react.dev/",
+      "https://sqlite.org/",
+      "https://developer.mozilla.org/",
+    ]);
+    expect(recentStore.save).toHaveBeenCalled();
+    expect(publish).toHaveBeenCalled();
+
+    host.setView("chat-existing", true);
+    host.remember("chat-existing", "https://custom.local/", "Custom");
+    await host.importChromeLogins([], "Default", { includeHistory: true });
+    expect(host.state().recent).toEqual([{ url: "https://custom.local/", title: "Custom" }]);
+  });
+
+  test("PaneHost.searchHistory ranks hostname prefix > hostname contains > URL/title and clearBrowsingData clears history", async () => {
+    const { ses } = makeMockSession();
+    const window = new BrowserWindow();
+    const historyStore = {
+      load: () => [
+        { url: "https://example.com/git-guide", title: "Git Guide", visitCount: 50, lastVisitedAt: 9000 },
+        { url: "https://gist.github.com/tyler", title: "Gists", visitCount: 40, lastVisitedAt: 8000 },
+        { url: "https://github.com/amd/gaia", title: "GAIA", visitCount: 5, lastVisitedAt: 7000 },
+        { url: "https://gitlab.com/org/proj", title: "GitLab", visitCount: 2, lastVisitedAt: 8500 },
+        { url: "https://docs.example.org/manual", title: "Gitbook Manual", visitCount: 10, lastVisitedAt: 6000 },
+      ],
+      save: jest.fn(),
+    };
+    const recentStore = {
+      load: () => new Map([["chat-1", [{ url: "https://github.com/amd/gaia", title: "GAIA" }, { url: "https://gitea.io/", title: "Gitea" }]]]),
+      save: jest.fn(),
+    };
+    const host = new PaneHost({
+      window,
+      session: ses,
+      publish: jest.fn(),
+      blockedPorts: () => [],
+      recentStore,
+      historyStore,
+      goneChats: new Set(),
+      onToggleRequest: jest.fn(),
+      onShowRequest: jest.fn(),
+      openExternal: jest.fn(),
+    });
+
+    const matches = host.searchHistory("git", 10);
+    expect(matches.map((m) => m.url)).toEqual([
+      "https://github.com/amd/gaia",
+      "https://gitlab.com/org/proj",
+      "https://gitea.io/",
+      "https://gist.github.com/tyler",
+      "https://example.com/git-guide",
+      "https://docs.example.org/manual",
+    ]);
+    expect(matches[0]).toEqual({
+      url: "https://github.com/amd/gaia",
+      title: "GAIA",
+      visitCount: 5,
+      lastVisitedAt: 7000,
+    });
+
+    expect(host.searchHistory("", 3)).toHaveLength(3);
+    expect(host.searchHistory("", 99)).toHaveLength(6);
+
+    await host.clearBrowsingData();
+    expect(historyStore.save).toHaveBeenLastCalledWith([]);
+    expect(host.searchHistory("")).toEqual([]);
+  });
+
+  test("fileHistoryStore writes atomically with 0600 mode, caps at 500, and IPC searchHistory/importChromeLogins validate boundaries", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-history-store-"));
+    try {
+      const file = path.join(dir, "browser-pane-history.json");
+      const store = fileHistoryStore(file);
+      expect(store.load()).toEqual([]);
+
+      const many = Array.from({ length: 520 }, (_, i) => ({
+        url: `https://site-${i}.example/`,
+        title: `Site ${i}`,
+        visitCount: i + 1,
+        lastVisitedAt: 1000 + i,
+      }));
+      store.save(many);
+      const mode = fs.statSync(file).mode & 0o777;
+      expect(mode).toBe(0o600);
+      expect(store.load()).toHaveLength(500);
+
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+      fs.writeFileSync(file, "{bad json");
+      expect(store.load()).toEqual([]);
+      expect(errorSpy).toHaveBeenCalled();
+      errorSpy.mockRestore();
+      fs.unlinkSync(file);
+
+      const { ses } = makeMockSession();
+      const window = new BrowserWindow();
+      const service = createBrowserPaneService({
+        ipcMain,
+        session: ses,
+        shell: { openExternal: jest.fn(() => Promise.resolve()) },
+        userDataDir: dir,
+        savePathFor: (name) => path.join("/dl", name),
+        blockedPorts: () => [],
+        devServers: { list: () => [], stop: jest.fn() },
+      });
+      const host = service.attach(window);
+      host.chromeImporter = {
+        listImportableChromeSites: jest.fn(),
+        importChromeSites: jest.fn(),
+        readImportableHistory: jest.fn(() => [
+          { url: "https://amd.com/", title: "AMD", visitCount: 12, lastVisitedAt: 9000 },
+        ]),
+      };
+
+      const invoke = (channel, sender, ...args) => ipcMain._handlers.get(channel)({ sender }, ...args);
+
+      const res = await invoke(CHANNELS.importChromeLogins, window.webContents, [], "Default", { includeHistory: true });
+      expect(res.importedHistoryCount).toBe(1);
+      expect(host.chromeImporter.importChromeSites).not.toHaveBeenCalled();
+      expect(fileHistoryStore(file).load()).toEqual([
+        { url: "https://amd.com/", title: "AMD", visitCount: 12, lastVisitedAt: 9000 },
+      ]);
+
+      expect(await invoke(CHANNELS.searchHistory, window.webContents, "amd", 5)).toEqual([
+        { url: "https://amd.com/", title: "AMD", visitCount: 12, lastVisitedAt: 9000 },
+      ]);
+      expect(await invoke(CHANNELS.searchHistory, window.webContents)).toEqual([
+        { url: "https://amd.com/", title: "AMD", visitCount: 12, lastVisitedAt: 9000 },
+      ]);
+
+      expect(() => invoke(CHANNELS.importChromeLogins, window.webContents, [], "Default", { includeHistory: false })).toThrow(/non-empty array/);
+      expect(() => invoke(CHANNELS.importChromeLogins, window.webContents, [123], "Default", { includeHistory: true })).toThrow(/array of non-empty strings/);
+      expect(() => invoke(CHANNELS.searchHistory, { send: jest.fn() }, "amd")).toThrow(/Only the GAIA window/);
+      expect(() => invoke(CHANNELS.searchHistory, window.webContents, 123)).toThrow(/query must be a string/);
+      expect(() => invoke(CHANNELS.searchHistory, window.webContents, "amd", 0)).toThrow(/positive integer/);
+      expect(() => invoke(CHANNELS.searchHistory, window.webContents, "amd", 1.5)).toThrow(/positive integer/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });
