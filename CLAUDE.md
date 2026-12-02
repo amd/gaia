@@ -422,6 +422,11 @@ skill: run `npm run test:rtl`, then open the screenshots and read them.
 - **New user-facing text goes through `useT`,** including strings from the backend.
   Use logical CSS properties (`margin-inline-start`), and wrap numbers with units in
   `<bdi dir="ltr">`.
+- **Update the user guide in the same change.** Anything a user can now see or do goes
+  into `docs/guides/agent-ui/`, and a new feature also gets a line on its features page,
+  following the [`maintaining-agent-ui-guide`](.claude/skills/maintaining-agent-ui-guide/SKILL.md)
+  skill. GAIA answers users' app questions from these pages, so a missing section is a
+  wrong answer in the product.
 
 v0.25.4's Arabic UI is the canonical miss: it passed 2,100 component tests and a DOM audit
 with filenames floating mid-row, `MB 9.7` backwards and model names cut at the wrong
