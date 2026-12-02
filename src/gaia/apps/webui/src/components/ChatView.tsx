@@ -59,6 +59,7 @@ import { OfflineNotice } from './session-panel/OfflineNotice';
 import { ExportErrorBar } from './ExportErrorBar';
 import { useSessionPanelStore } from '../stores/sessionPanelStore';
 import { useResourceMonitorStore } from '../stores/resourceMonitorStore';
+import { useLiveSpeedStore } from '../stores/liveSpeedStore';
 import { useAttachments } from '../hooks/useAttachments';
 import { useAnswerComparison } from '../hooks/useAnswerComparison';
 import { useContextUsage } from '../hooks/useContextUsage';
@@ -126,7 +127,6 @@ export const RESOURCES_NOTE_MS = 12_000;
 export function ChatView({ sessionId }: ChatViewProps) {
     const t = useT();
     const researchMode = useResearchMode(sessionId);
-    const localOnly = useChatStore((s) => s.localOnly);
     const {
         sessions, messages, setMessages, addMessage, removeMessage, removeMessagesFrom, updateSessionInList,
         isStreaming, streamingContent, setStreaming, setStreamContent, clearStreamContent,
@@ -842,6 +842,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 if (isStale()) return;
                 if (event.type === 'context_usage') {
                     showContextUsage(event as unknown as ContextUsage);
+                    return;
+                }
+                if (event.type === 'speed') {
+                    if (event.tokens != null && event.ms != null) useLiveSpeedStore.getState().take(sessionId, event.tokens, event.ms);
                     return;
                 }
                 // The agent emits nothing while it blocks on the user, so the next event ends the wait.
@@ -1953,7 +1957,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             : researchMode
                             ? t('composer.researchPlaceholder')
                             : messages.length === 0 ? t('composer.placeholder') : t('composer.reply')}
-                        leftControls={<><PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} /><ResearchChip sessionId={sessionId} disabled={!!retiredAgent} localOnly={localOnly} compact /></>}
+                        leftControls={<><PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} /><ResearchChip sessionId={sessionId} disabled={!!retiredAgent} compact /></>}
                         rightControls={(
                             <>
                                 <ContextMeter

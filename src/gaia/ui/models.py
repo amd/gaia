@@ -1136,6 +1136,8 @@ class OpenFileRequest(BaseModel):
     reveal: bool = True
     # Open the file itself in its default app; documents and images only.
     launch: bool = False
+    # The chat asking: a folder it was granted opens even outside the home folder.
+    session_id: Optional[str] = None
 
 
 class FileStatusRequest(BaseModel):

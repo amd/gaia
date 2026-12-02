@@ -168,7 +168,6 @@ function App() {
     const agents = useChatStore((s) => s.agents);
     const setPendingPrompt = useChatStore((s) => s.setPendingPrompt);
     const setDefaultPermissionMode = useChatStore((s) => s.setDefaultPermissionMode);
-    const setLocalOnly = useChatStore((s) => s.setLocalOnly);
     const openSettings = useChatStore((s) => s.openSettings);
     const settingsSection = useChatStore((s) => s.settingsSection);
     const syncSystemTheme = useChatStore((s) => s.syncSystemTheme);
@@ -344,10 +343,6 @@ function App() {
     const loadDefaultPermissionMode = useCallback(async () => {
         setDefaultPermissionMode((await api.listAllPermissions()).default_mode);
     }, [setDefaultPermissionMode]);
-    const loadNetworkPolicy = useCallback(async () => {
-        const settings = await api.getSettings();
-        if (settings?.network_policy) setLocalOnly(settings.network_policy === 'local_ai_only');
-    }, [setLocalOnly]);
 
     // The desktop window loads before the backend listens, so these retry until answered.
     const startupLoads = useRef<Retrier[]>([]);
@@ -361,13 +356,10 @@ function App() {
             retryUntilOk(loadDefaultPermissionMode, {
                 onError: (err, n) => { if (shouldLogRetry(n)) log.api.warn(`Default permission mode unavailable (attempt ${n}); retrying`, err); },
             }),
-            retryUntilOk(loadNetworkPolicy, {
-                onError: (err, n) => { if (shouldLogRetry(n)) log.api.warn(`Network policy unavailable (attempt ${n}); retrying`, err); },
-            }),
         ];
         startupLoads.current = loads;
         return () => loads.forEach((l) => l.stop());
-    }, [checkSetup, loadAgents, loadDefaultPermissionMode, loadNetworkPolicy]);
+    }, [checkSetup, loadAgents, loadDefaultPermissionMode]);
 
     // The backend answered after being unreachable: read now what startup could not.
     const onBackendBack = useCallback(() => {
