@@ -17,7 +17,7 @@ const FEEDBACK_CSS = String.raw`
 .fb-list{max-height:640px;overflow:auto;scrollbar-width:thin}
 .fb-list tr[data-id]{cursor:pointer}.fb-list tr[data-id]:hover td{background:var(--surface2)}
 .fb-list tr[aria-selected=true] td{background:var(--accent-soft)}
-.fb-prev{max-width:220px;overflow:hidden;text-overflow:ellipsis;text-align:start}.fb-list td,.fb-list th{padding:6px 8px}
+.fb-prev{max-width:180px;overflow:hidden;text-overflow:ellipsis;text-align:start}.fb-list td,.fb-list th{padding:6px 8px}
 .fb-detail{padding:16px 18px;position:sticky;top:130px}
 .fb-msg{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.55;margin:10px 0 14px;padding:12px 14px;border-radius:10px;background:var(--surface2)}
 .fb-meta td{white-space:normal;word-break:break-word}.fb-meta td:first-child{color:var(--mute);width:130px}
