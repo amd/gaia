@@ -2577,6 +2577,8 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             // DeepSWE near misses: exact formats and structures, combined features, concurrent use.
             EXPECT_NE(ask.find("one assertion for each exact format"), std::string::npos) << ask;
             EXPECT_NE(ask.find("features it lists used together"), std::string::npos) << ask;
+            // DeepSWE kombu: the new mode tested well, the new API on a plain queue (mode off) never.
+            EXPECT_NE(ask.find("also in its default case"), std::string::npos) << ask;
             // DeepSWE pwntools: both ends opening channels at once, a drained window, closing under a
             // reader; its own tests ran one side at a time.
             EXPECT_NE(ask.find("both ends running at once in threads"), std::string::npos) << ask;
@@ -2935,6 +2937,7 @@ TEST(AgentHeadlessChecks, TheModelHearsAtHalfAndEightyPercentAndIsStoppedBeforeT
     EXPECT_NE(half.find("[Time] about 3 minutes left"), std::string::npos) << "(210 s used of 400): " << half;
     // adaptive-rejection-sampler: the sample files it named were never written before time ran out.
     EXPECT_NE(half.find("write each one now in its simplest working form"), std::string::npos) << half;
+    EXPECT_NE(half.find("if no complete, valid answer is in place yet, make one now from what you have"), std::string::npos) << half;
     const std::string late = lastUserText(bodies[2]);
     EXPECT_NE(late.find("Stop improving"), std::string::npos) << late;
     EXPECT_NE(late.find("about 70 seconds left"), std::string::npos) << "(330 s used): " << late;
@@ -3185,4 +3188,37 @@ TEST(AgentHeadlessChecks, APartialTestRunIsSentBackOnceBeforeTheCheck) {
     EXPECT_NE(lastUserText(bodies[3]).find("[Check before finishing] Nobody can check"), std::string::npos)
         << "then the general check, once: " << lastUserText(bodies[3]);
     EXPECT_EQ(agent.asked, 1);
+}
+
+// Attended, the whole-suite note never goes back; and if the run it asks for uses up the room, the
+// answer it sent back stands.
+TEST(AgentHeadlessChecks, APartialTestRunNoteIsOnlyUnattendedAndKeepsTheAnswer) {
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = false;
+        PartialSuiteAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("fix it")["result"], "Done.");
+        EXPECT_EQ(agent.asked, 0);
+        EXPECT_EQ(mock.receivedBodies().size(), 2u);
+    }
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done: 3 passed."));
+        for (int i = 0; i < 12; ++i) mock.pushResponse(call("w" + std::to_string(i), "add", R"({"a":1})"));
+        mock.pushResponse(answerReply(""));
+        mock.pushResponse(answerReply(""));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 8;
+        PartialSuiteAgent agent(cfg);
+        agent.initForTest();
+        const json out = agent.processQuery("fix it");
+        EXPECT_EQ(agent.asked, 1);
+        EXPECT_EQ(out["result"], "Done: 3 passed.") << out.dump();
+    }
 }

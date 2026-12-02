@@ -11,6 +11,7 @@
 #include <fstream>
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -2688,15 +2689,64 @@ bool runsTestBinary(const std::string& command) {
 // The command with the text that echo and printf only print blanked out, same length so positions
 // still line up: `echo "=== make up-to-date check ==="` names no test runner (Terminal-Bench
 // compile-compcert, where a build that timed out after that echo was taken for a failed test run).
+// Whether a word at `at` starts a command: at the start, after a separator, or after `then`, `do`,
+// `else`, `{` or `!` that themselves start one (`if …; then echo "make check"; fi`).
+bool startsCommand(const std::string& s, size_t at) {
+    size_t i = at;
+    while (i > 0 && (s[i - 1] == ' ' || s[i - 1] == '\t')) --i;
+    if (i == 0) return true;
+    if (std::string(";&|(\n\r").find(s[i - 1]) != std::string::npos) return true;
+    if (i == at) return false;  // a keyword needs a space before the command
+    if (s[i - 1] == '{' || s[i - 1] == '!') return startsCommand(s, i - 1);
+    for (const std::string kw : {"then", "do", "else"}) {
+        const size_t n = kw.size();
+        if (i >= n && s.compare(i - n, n, kw) == 0 &&
+            (i == n || !(std::isalnum(static_cast<unsigned char>(s[i - n - 1])) || s[i - n - 1] == '_'))) {
+            return startsCommand(s, i - n);
+        }
+    }
+    return false;
+}
+
 std::string withoutPrintedText(const std::string& command) {
-    static const std::regex printed(R"((?:^|[;&|(\n])[ \t]*(?:echo|printf)\b([^;&|\n]*))");
     std::string out = command;
-    for (std::sregex_iterator it(command.begin(), command.end(), printed), end; it != end; ++it) {
-        const auto& m = *it;
-        // `echo "$(pytest)"` runs pytest: text with a command substitution in it is not only printed.
-        const std::string text = m.str(1);
-        if (text.find("$(") != std::string::npos || text.find('`') != std::string::npos) continue;
-        for (long i = m.position(1); i < m.position(1) + m.length(1); ++i) out[static_cast<size_t>(i)] = ' ';
+    const auto wordChar = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; };
+    for (size_t i = 0; i < command.size(); ++i) {
+        size_t len = 0;
+        if (command.compare(i, 4, "echo") == 0) len = 4;
+        else if (command.compare(i, 6, "printf") == 0) len = 6;
+        if (!len || (i > 0 && (wordChar(command[i - 1]) || command[i - 1] == '-' || command[i - 1] == '/')) ||
+            (i + len < command.size() && !std::isspace(static_cast<unsigned char>(command[i + len])) &&
+             std::string(";&|)").find(command[i + len]) == std::string::npos) ||
+            !startsCommand(command, i)) {
+            continue;
+        }
+        // Its arguments, quotes kept whole, up to the next unquoted `;`, `&`, `|` or newline.
+        const size_t from = i + len;
+        size_t j = from;
+        char quote = 0;
+        bool substitutes = false;  // `echo "$(pytest)"` runs pytest: not only printed
+        for (; j < command.size(); ++j) {
+            const char ch = command[j];
+            if (ch == '`' || (ch == '$' && j + 1 < command.size() && command[j + 1] == '(')) substitutes = true;
+            if (quote) {
+                if (ch == quote) quote = 0;
+            } else if (ch == '"' || ch == '\'') {
+                quote = ch;
+            } else if (ch == ';' || ch == '&' || ch == '|' || ch == '\n') {
+                break;
+            }
+        }
+        // Piped into a shell, what it prints is run: `echo "pytest -q" | sh`.
+        bool runByShell = false;
+        if (j < command.size() && command[j] == '|' && (j + 1 >= command.size() || command[j + 1] != '|')) {
+            static const std::regex shell(R"(^\|\s*(?:\S*/)?(?:sh|bash|zsh|dash|ksh|xargs|eval|source|python[0-9.]*|perl)\b)");
+            runByShell = std::regex_search(command.substr(j, 64), shell);
+        }
+        if (!substitutes && !runByShell) {
+            for (size_t k = from; k < j; ++k) out[k] = ' ';
+        }
+        i = j;
     }
     return out;
 }
@@ -2802,8 +2852,76 @@ std::vector<std::string> shellSegments(const std::string& command) {
     return segments;
 }
 
+// The command substitutions in a command, `$(…)` and backquoted, as [begin, end) and the text
+// inside; one nested in another is left to the one that holds it. Single quotes hide them.
+struct Substitution {
+    size_t begin = 0, end = 0;
+    std::string inner;
+};
+std::vector<Substitution> substitutions(const std::string& s) {
+    std::vector<Substitution> out;
+    bool single = false, dbl = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const char ch = s[i];
+        if (single) {
+            if (ch == '\'') single = false;
+            continue;
+        }
+        if (ch == '\'' && !dbl) {
+            single = true;
+        } else if (ch == '"') {
+            dbl = !dbl;
+        } else if (ch == '`') {
+            const size_t close = s.find('`', i + 1);
+            const size_t stop = close == std::string::npos ? s.size() : close;
+            out.push_back({i, (std::min)(stop + 1, s.size()), s.substr(i + 1, stop - i - 1)});
+            i = stop;
+        } else if (ch == '$' && i + 1 < s.size() && s[i + 1] == '(') {
+            int depth = 0;
+            char quote = 0;
+            size_t j = i + 1;
+            for (; j < s.size(); ++j) {
+                const char c = s[j];
+                if (quote) {
+                    if (c == quote) quote = 0;
+                } else if (c == '\'' || c == '"') {
+                    quote = c;
+                } else if (c == '(') {
+                    ++depth;
+                } else if (c == ')' && --depth == 0) {
+                    break;
+                }
+            }
+            const size_t stop = (std::min)(j, s.size());
+            out.push_back({i, (std::min)(stop + 1, s.size()), s.substr(i + 2, stop - i - 2)});
+            i = stop;
+        }
+    }
+    return out;
+}
+
+bool onlyShowsText(const std::string& command);
+
+// A command that only finds or shows a file: `ls -t logs/*.log | head -1`, `find . -name x.log`.
+bool onlyFindsOrShows(const std::string& command) {
+    static const std::regex finds(R"(^\s*(?:find|ls|realpath|readlink|basename|dirname)(?:\s|$))");
+    static const std::regex runs(R"(\s-(?:exec|execdir|ok|okdir|delete)\b)");
+    if (std::regex_search(command, runs)) return false;
+    if (command.find("$(") != std::string::npos || command.find('`') != std::string::npos) {
+        return onlyShowsText(command);
+    }
+    bool any = false;
+    for (const std::string& segment : shellSegments(command)) {
+        if (segment.find_first_not_of(" \t\r") == std::string::npos) continue;
+        any = true;
+        if (!std::regex_search(segment, finds) && !onlyShowsText(segment)) return false;
+    }
+    return any;
+}
+
 // Printing text or an old log shows a summary without running anything: `echo "4 passed in 0.1s"`,
-// `cat pytest.log | tail -3`, `echo done && echo "4 passed"`, `python -c "print('4 passed')"`.
+// `cat pytest.log | tail -3`, `echo done && echo "4 passed"`, `python -c "print('4 passed')"`,
+// `tail -50 "$(ls -t logs/*.log | head -1)"`.
 bool onlyShowsText(const std::string& command) {
     static const std::regex show(
         R"(^\s*(?:echo|printf|cat|type|more|less|head|tail|grep|egrep|findstr|sort|wc|true|false|:|cd|pwd|ls|dir|)"
@@ -2812,10 +2930,15 @@ bool onlyShowsText(const std::string& command) {
     static const std::regex inlineCode(R"(^\s*(?:python[0-9.]*|py|node)(?:\.exe)?\s+(?:-\S+\s+)*-[ce]\s)",
                                        std::regex::icase);
     static const std::regex runsTests(R"(\b(?:pytest|unittest|jest|vitest|mocha)\b)", std::regex::icase);
-    // A command substitution runs what is inside it: `echo "$(pytest)"` is a test run, not text shown.
-    if (command.find("$(") != std::string::npos || command.find('`') != std::string::npos) return false;
+    // A command substitution runs what is inside it: `echo "$(pytest)"` is a test run, not text
+    // shown, while one that only finds the file to show (`cat "$(ls -t *.log | head -1)"`) runs nothing.
+    std::string shown = command;
+    for (const Substitution& sub : substitutions(command)) {
+        if (!onlyFindsOrShows(sub.inner)) return false;
+        std::fill(shown.begin() + static_cast<long>(sub.begin), shown.begin() + static_cast<long>(sub.end), ' ');
+    }
     bool any = false;
-    for (const std::string& segment : shellSegments(command)) {
+    for (const std::string& segment : shellSegments(shown)) {
         if (segment.find_first_not_of(" \t\r") == std::string::npos) continue;
         any = true;
         const bool printsCode = std::regex_search(segment, inlineCode) && !std::regex_search(segment, runsTests);
@@ -3865,54 +3988,104 @@ std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answ
 
 std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
     const std::vector<CallSeen>& calls, const std::function<std::string(const std::string&)>& read) {
-    static const std::regex cargoTest(R"((?:^|[\s;&|(])cargo\s+(?:\+\S+\s+)?(?:test|nextest\s+run)\b)");
-    static const std::regex whole(R"(\s--(?:workspace|all)\b)");
-    static const std::regex onePackage(R"(\s(?:-p|--package)[\s=]+([\w.-]+))");
-    static const std::regex keptFlag(R"(\s(--offline|--locked|--frozen|--all-features)\b)");
-    bool changed = false, partial = false;
-    std::string cwd;
-    std::vector<std::string> packages, flags;
+    // `cargo test`, `cargo +nightly --offline test`, `~/.cargo/bin/cargo nextest run`.
+    static const std::regex cargoTest(
+        R"((?:^|[\s(/])cargo(?:\.exe)?(?:\s+(?:\+[\w.-]+|--?[\w-]+(?:=\S+)?))*\s+(?:test|nextest\s+run)(?![\w-]))");
+    static const std::regex whole(R"(\s--(?:workspace|all)(?![\w-]))");
+    static const std::regex onePackage(R"(\s(?:-p|--package)(?:[\s=]+|(?=\w))([\w.-]+))");
+    static const std::regex manifestPath(R"(\s--manifest-path(?:\s+|=)["']?([^\s"']+))");
+    static const std::regex toolchain(R"(cargo(?:\.exe)?\s+\+([\w.-]+))");
+    static const std::regex keptFlag(R"(\s(--offline|--locked|--frozen|--all-features)(?![\w-]))");
+    static const std::regex workspaceTable(R"((?:^|\n)[ \t]*\[workspace\])");
+    static const std::regex packageTable(R"((?:^|\n)[ \t]*\[package\])");
+    static const std::regex defaultMembers(R"((?:^|\n)[ \t]*default-members[ \t]*=)");
+    std::map<std::string, std::string> manifests;
+    const auto manifest = [&](const fs::path& dir) -> const std::string& {
+        const std::string p = (dir / "Cargo.toml").generic_string();
+        auto it = manifests.find(p);
+        if (it == manifests.end()) it = manifests.emplace(p, read(p)).first;
+        return it->second;
+    };
+    // The workspace: the nearest Cargo.toml with [workspace] at or above a folder.
+    const auto workspaceOf = [&](fs::path dir) -> fs::path {
+        for (; !dir.empty(); dir = dir.parent_path()) {
+            if (std::regex_search(manifest(dir), workspaceTable)) return dir;
+            if (dir == dir.parent_path()) break;
+        }
+        return {};
+    };
+    bool changed = false;
+    fs::path root;
+    std::string usedToolchain;
+    std::vector<std::string> parts, flags;
+    const auto add = [](std::vector<std::string>& list, const std::string& item) {
+        if (std::find(list.begin(), list.end(), item) == list.end()) list.push_back(item);
+    };
     for (const CallSeen& c : calls) {
-        if ((c.name == "file_write" || c.name == "file_edit") && c.succeeded) changed = true;
+        if (changesCode(c)) changed = true;
         if (c.name != "bash_execute" || !c.args.is_object() || !c.args.contains("command") ||
             !c.args["command"].is_string()) {
             continue;
         }
         const std::string command = c.args["command"].get<std::string>();
         if (c.succeeded && shellChangesCode(command)) changed = true;
-        const std::string searched = withoutPrintedText(command);
-        if (!std::regex_search(searched, cargoTest)) continue;
-        if (std::regex_search(searched, whole)) return std::nullopt;  // the whole workspace ran
-        for (std::sregex_iterator it(searched.begin(), searched.end(), onePackage), end; it != end; ++it) {
-            partial = true;
-            const std::string p = (*it)[1].str();
-            if (std::find(packages.begin(), packages.end(), p) == packages.end()) packages.push_back(p);
-        }
-        for (std::sregex_iterator it(searched.begin(), searched.end(), keptFlag), end; it != end; ++it) {
-            const std::string f = (*it)[1].str();
-            if (std::find(flags.begin(), flags.end(), f) == flags.end()) flags.push_back(f);
-        }
         const ShellRun run = readShellRun(c.output);
-        if (!run.cwd.empty()) cwd = run.cwd;
-    }
-    if (!changed || !partial || cwd.empty()) return std::nullopt;
-    // The workspace: the nearest Cargo.toml with [workspace] at or above where the tests ran.
-    std::string root;
-    for (fs::path dir = fs::path(cwd); !dir.empty(); dir = dir.parent_path()) {
-        const std::string text = read((dir / "Cargo.toml").generic_string());
-        if (text.find("[workspace]") != std::string::npos) {
-            root = dir.generic_string();
-            break;
+        for (std::string segment : shellSegments(withoutPrintedText(command))) {
+            if (!std::regex_search(segment, cargoTest)) continue;
+            const size_t passed = segment.find(" -- ");  // what follows goes to the test binaries
+            if (passed != std::string::npos) segment.resize(passed);
+            segment = " " + segment;
+            if (std::regex_search(segment, whole)) return std::nullopt;  // the whole workspace ran
+            if (run.cwd.empty()) continue;
+            std::vector<std::string> named;
+            for (std::sregex_iterator it(segment.begin(), segment.end(), onePackage), end; it != end; ++it) {
+                add(named, (*it)[1].str());
+            }
+            fs::path dir = fs::path(run.cwd);
+            std::smatch m;
+            if (std::regex_search(segment, m, manifestPath)) {
+                fs::path p = fs::path(m[1].str());
+                if (p.is_relative()) p = dir / p;
+                dir = p.parent_path();
+            }
+            dir = dir.lexically_normal();
+            if (!dir.empty() && dir.filename().empty()) dir = dir.parent_path();
+            const fs::path here = workspaceOf(dir);
+            if (here.empty()) continue;  // not in a workspace
+            if (named.empty()) {
+                const bool atRoot = comparablePath(dir.generic_string()) == comparablePath(here.generic_string());
+                const std::string& top = manifest(here);
+                // At a virtual workspace's root (or one with default-members), plain `cargo test`
+                // tests the members: the whole of it, as far as the record can tell.
+                if (atRoot && (!std::regex_search(top, packageTable) || std::regex_search(top, defaultMembers))) {
+                    return std::nullopt;
+                }
+                named.push_back(atRoot ? std::string("the root package") : dir.lexically_relative(here).generic_string());
+            }
+            root = here;
+            for (const std::string& p : named) add(parts, p);
+            for (std::sregex_iterator it(segment.begin(), segment.end(), keptFlag), end; it != end; ++it) {
+                add(flags, (*it)[1].str());
+            }
+            if (std::regex_search(segment, m, toolchain)) usedToolchain = m[1].str();
         }
-        if (dir == dir.parent_path()) break;
     }
-    if (root.empty()) return std::nullopt;
+    if (!changed || parts.empty() || root.empty()) return std::nullopt;
+    std::string at = root.generic_string();
+    static const std::regex plainPath(R"(^[\w./:-]+$)");
+    if (!std::regex_match(at, plainPath)) {
+        std::string quoted = "'";
+        for (const char ch : at) quoted += ch == '\'' ? std::string("'\\''") : std::string(1, ch);
+        at = quoted + "'";
+    }
     std::string named, extra;
-    for (size_t i = 0; i < packages.size() && i < 6; ++i) named += (i ? ", " : "") + packages[i];
+    for (size_t i = 0; i < parts.size() && i < 6; ++i) named += (i ? ", " : "") + parts[i];
     for (const std::string& f : flags) extra += " " + f;
-    return "This is a Cargo workspace (" + root + "/Cargo.toml), and every test run this turn named one package (" +
-           named + "). A change can break another package's tests too: run `cd " + root +
-           " && cargo test --workspace" + extra + "`, fix whatever fails, then give your whole final answer again.";
+    return "This is a Cargo workspace (" + root.generic_string() +
+           "/Cargo.toml), and every test run this turn covered only part of it (" + named +
+           "). A change can break another package's tests too: run `cd " + at + " && cargo" +
+           (usedToolchain.empty() ? "" : " +" + usedToolchain) + " test --workspace" + extra +
+           "`, fix whatever fails, then give your whole final answer again.";
 }
 
 std::optional<std::string> GaiaAgent::partialSuiteNote() {
