@@ -2577,12 +2577,19 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             // DeepSWE near misses: exact formats and structures, combined features, concurrent use.
             EXPECT_NE(ask.find("one assertion for each exact format"), std::string::npos) << ask;
             EXPECT_NE(ask.find("features it lists used together"), std::string::npos) << ask;
+            // koota on fixed11: its own AND test expected what its code returned, not what the task said.
+            EXPECT_NE(ask.find("never copied from what it returns"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("every example the task gives as a test exactly as given"), std::string::npos) << ask;
             // DeepSWE kombu: the new mode tested well, the new API on a plain queue (mode off) never.
             EXPECT_NE(ask.find("also in its default case"), std::string::npos) << ask;
             // DeepSWE pwntools: both ends opening channels at once, a drained window, closing under a
             // reader; its own tests ran one side at a time.
             EXPECT_NE(ask.find("both ends running at once in threads"), std::string::npos) << ask;
             EXPECT_NE(ask.find("close one side while the other is still busy"), std::string::npos) << ask;
+            // pwntools on fixed11: 64 KB and 256 KB payloads came back corrupted; its checks sent small ones.
+            EXPECT_NE(ask.find("compare the received bytes exactly"), std::string::npos) << ask;
+            // etree: each run missed a different one of the task's named conflict types.
+            EXPECT_NE(ask.find("one test for each case, type or value it names"), std::string::npos) << ask;
             // dna-insert: the task's own measuring command, on the final result, against each limit.
             EXPECT_NE(ask.find("run exactly that on the final"), std::string::npos) << ask;
             // etree: the agent's test file leaned on a helper in another it wrote, which the hidden
