@@ -369,6 +369,14 @@ To score gaiacpp, run a lane on it; each category's GAIA home then runs it:
 python util/run_eval_lane.py --lane <lane> --harness gaiacpp --harness-binary path/to/gaiacpp
 ```
 
+To A/B a `gaiacpp` PR in CI on the Strix Halo pool, dispatch `eval_flagship.yml` on the PR branch with `harness=gaiacpp` (and optionally `categories` or `tier=smoke`):
+
+```bash
+gh workflow run eval_flagship.yml --ref <branch> -f harness=gaiacpp -f tier=smoke
+```
+
+The workflow builds `gaiacpp` from the dispatched ref, sets `GAIA_GAIACPP_PATH`, pins `flagship_agent` to `gaiacpp` in each category's isolated GAIA home, and compares against the `gaiacpp` baseline directory in `eval/ci_tiers.json` (`harness_baselines`).
+
 | `--compare` exit | Meaning |
 |---|---|
 | 0 | No regression |
