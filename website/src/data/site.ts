@@ -107,15 +107,15 @@ export interface Bullet {
   link?: { label: string; href: string; emoji?: string };
 }
 
-// What the agent does in both apps. The first four and the last hold on every
-// PC GAIA installs on (Light mode keeps chat, files, code, the shell and the
-// web; automations are a daemon feature). Document search needs Balanced mode,
-// which a PC with more than 16 GB gets, and mail, spreadsheets, pictures and
-// transcripts need a larger model or Full mode, so the bullet says so.
+// What the agent does in both apps, each with the limit that applies to it:
+// Light mode (16 GB of RAM or less, local model) keeps chat, files, code, the
+// shell and the web but not document search; automations deliver through
+// Discord; mail, spreadsheets, pictures and transcripts need a larger model or
+// Full mode.
 export const CAPABILITIES: Bullet[] = [
   {
     title: 'Answers from your documents',
-    body: 'PDFs and notes indexed on the machine, never uploaded.',
+    body: 'PDFs and notes indexed on the machine, never uploaded. On by default with more than 16 GB of RAM, or with a cloud model.',
   },
   {
     title: 'Reads and edits your files',
@@ -127,7 +127,7 @@ export const CAPABILITIES: Bullet[] = [
   },
   {
     title: 'Works while you are away',
-    body: 'Reminders, alerts and scheduled jobs it runs on its own, and you can pause or remove any of them.',
+    body: 'Reminders, alerts and scheduled summaries it runs on its own and sends you on Discord. Pause or remove any of them.',
   },
   {
     title: 'Does more on a bigger PC',
@@ -153,7 +153,7 @@ export const ARCHITECTURE: Bullet[] = [
   },
   {
     title: 'Sized to your PC',
-    body: 'Setup picks a model and how much of the agent runs to fit your memory, from a 16 GB laptop up. You can change either.',
+    body: 'Setup picks a model and how much of the agent runs to fit your memory, from 8 GB of RAM up. You can change either.',
   },
   {
     title: 'Local or cloud, your call',
