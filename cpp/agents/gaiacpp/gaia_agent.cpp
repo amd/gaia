@@ -2693,6 +2693,9 @@ std::string withoutPrintedText(const std::string& command) {
     std::string out = command;
     for (std::sregex_iterator it(command.begin(), command.end(), printed), end; it != end; ++it) {
         const auto& m = *it;
+        // `echo "$(pytest)"` runs pytest: text with a command substitution in it is not only printed.
+        const std::string text = m.str(1);
+        if (text.find("$(") != std::string::npos || text.find('`') != std::string::npos) continue;
         for (long i = m.position(1); i < m.position(1) + m.length(1); ++i) out[static_cast<size_t>(i)] = ' ';
     }
     return out;
@@ -2809,6 +2812,8 @@ bool onlyShowsText(const std::string& command) {
     static const std::regex inlineCode(R"(^\s*(?:python[0-9.]*|py|node)(?:\.exe)?\s+(?:-\S+\s+)*-[ce]\s)",
                                        std::regex::icase);
     static const std::regex runsTests(R"(\b(?:pytest|unittest|jest|vitest|mocha)\b)", std::regex::icase);
+    // A command substitution runs what is inside it: `echo "$(pytest)"` is a test run, not text shown.
+    if (command.find("$(") != std::string::npos || command.find('`') != std::string::npos) return false;
     bool any = false;
     for (const std::string& segment : shellSegments(command)) {
         if (segment.find_first_not_of(" \t\r") == std::string::npos) continue;
