@@ -19,6 +19,7 @@ import {
   AUDIENCES,
   CAPABILITIES,
   DOCS,
+  LEDE,
   REPO_URL,
   SITE,
   SUMMARY,
@@ -185,6 +186,7 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 
 - Licence: MIT. Source: ${REPO_URL}
 - Current stable release: ${release.tag} (${REPO_URL}/releases/tag/${release.tag})
+- Nothing else is needed to use it: the desktop app and terminal UI need no account, no cloud service and no other AI tool such as Claude Code.
 - What you get: one general-purpose agent, the GAIA agent, in a desktop app and a terminal UI; and the framework it is built with: skills (SKILL.md files), an eval suite, and Python and C++ SDKs.
 - Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer (Ubuntu 24.04+, Fedora 39 to 44, a current Arch). The desktop app has no build for Intel Macs or Windows on Arm.
 - Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus 2.5 GB to 30 GB for a model, which GAIA picks to fit the PC.
@@ -261,7 +263,7 @@ print(agent.process_query("What's the weather in Austin?"))
 \`\`\`
 
 - \`gaia skill create <name>\` scaffolds a skill: a SKILL.md file that teaches the agent a task, with no code required.
-- \`gaia eval agent\` scores an agent on multi-turn scenarios. It uses Claude to drive and judge the scenarios, so it needs Claude access.`,
+- \`gaia eval agent\` scores an agent on multi-turn scenarios. It is a tool for people developing agents, and needs Claude access to drive and judge the scenarios. Using GAIA itself does not.`,
 
     `### Embed in an app
 
@@ -316,8 +318,7 @@ export function renderIndexMd(input: { release: AgentDocsRelease }): string {
   const parts = [
     '# AMD GAIA: the agent factory for AI PCs',
     `> ${SUMMARY}`,
-    `GAIA uses coding-agent skills, evals and an auto-fix loop to build and improve agent ` +
-      `harnesses. The GAIA agent is the one it built to show what that can do.`,
+    LEDE,
 
     `## Install
 

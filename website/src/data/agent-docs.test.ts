@@ -18,7 +18,7 @@ import {
   renderSitemap,
   sanitizeSkillDescription,
 } from './agent-docs';
-import { AGENT_PROMPT, ARCHITECTURE, AUDIENCES, CAPABILITIES, SUMMARY, UNIX_INSTALL_COMMAND } from './site';
+import { AGENT_PROMPT, ARCHITECTURE, AUDIENCES, CAPABILITIES, LEDE, SUMMARY, UNIX_INSTALL_COMMAND } from './site';
 import { WINDOWS_INSTALL_COMMAND } from '../scripts/download-target';
 
 const DOCS_JSON = fileURLToPath(new URL('../../../docs/docs.json', import.meta.url));
@@ -57,6 +57,12 @@ describe('/llms.txt', () => {
       const body = llms.split(`${heading}\n\n`)[1].split('\n## ')[0];
       expect(body, `${heading} has no links`).toMatch(/^- \[[^\]]+\]\(https:\/\/[^)]+\)/m);
     }
+  });
+
+  it('says the app needs no other AI tool, and the landing page names none', () => {
+    expect(llms).toContain('no other AI tool');
+    const landing = JSON.stringify([LEDE, AUDIENCES, CAPABILITIES, ARCHITECTURE]);
+    expect(landing).not.toMatch(/claude|chatgpt|cursor|copilot/i);
   });
 
   it('fits in an agent context: under 16 KB', () => {

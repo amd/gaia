@@ -4,7 +4,7 @@
 
 // GAIA is an agent factory, and the page serves its two audiences equally:
 // people who want to use an agent harness (install the GAIA agent, top of the
-// page) and people who want to build one (skills, evals, the SDK). Everything
+// page) and people who want to build one (skills, the SDKs). Everything
 // below the fold is what the GAIA agent does and how it is built, then the
 // open-source project behind it.
 
@@ -29,7 +29,7 @@ import {
 } from '../data/github';
 // The page's copy lives in data/site.ts so the Markdown copy (/index.md) and
 // /llms.txt say the same thing.
-import { ARCHITECTURE, AUDIENCES, CAPABILITIES, DOCS, SUMMARY } from '../data/site';
+import { ARCHITECTURE, AUDIENCES, CAPABILITIES, DOCS, LEDE, SUMMARY } from '../data/site';
 
 const repoStats = await getRepoStats();
 const releaseStats = await getReleaseStats();
@@ -101,8 +101,7 @@ const TELEMETRY = [
       </h1>
 
       <p class="g-lede animate-g-rise mt-7 max-w-[600px] text-center" style="animation-delay:0.3s">
-        GAIA uses coding-agent skills, evals and an auto-fix loop to build and improve
-        agent harnesses. The GAIA agent is the one it built to show what that can do.
+        {LEDE}
         Install it below, or <a href="#build" class="prose-link whitespace-nowrap">build your own&nbsp;<span aria-hidden="true">↓</span></a>
       </p>
 
@@ -143,7 +142,7 @@ const TELEMETRY = [
       <h2 class="g-h-section g-reveal mt-4 max-w-[22ch] text-balance">Use the GAIA agent, or build your own.</h2>
       <p class="g-lede-sm g-reveal mt-5 max-w-[640px]">
         Anyone can build an agent harness with GAIA. The GAIA agent is the one the project
-        ships, made with the same skills, evals and SDK you get.
+        ships, made with the same skills and SDKs you get.
       </p>
 
       <div class="mt-10 grid gap-[18px] md:grid-cols-2">
@@ -223,7 +222,7 @@ const TELEMETRY = [
           <p class="g-kicker g-reveal">Open source</p>
           <h2 class="g-h-band g-reveal mt-4">Built in the open.</h2>
           <p class="g-body g-reveal mt-5 max-w-[520px] text-[15px] leading-[1.7]">
-            GAIA is MIT-licensed and developed on GitHub. Skills, evals, bug reports and
+            GAIA is MIT-licensed and developed on GitHub. Skills, bug reports and
             fixes are all welcome, and some issues are tagged for first-time contributors.
           </p>
 

@@ -17,6 +17,12 @@ export const SUMMARY =
   'Windows, macOS (Apple Silicon) and Linux, is tuned for AMD Ryzen AI PCs, and can use ' +
   'cloud models when you opt in.';
 
+// The hero's second line. It names no other AI tool: a mention of one reads as
+// something the app needs.
+export const LEDE =
+  'GAIA is an open-source framework for AI agents that run on your own PC. The GAIA agent ' +
+  'is the one we built with it. It works on its own: no account and no other AI tool needed.';
+
 export const UNIX_INSTALL_COMMAND = 'curl -fsSL https://amd-gaia.ai/install.sh | sh';
 
 // What a visitor pastes into their own AI agent. It asks for an explanation
@@ -42,8 +48,8 @@ export interface Audience {
 
 // The two audiences, side by side and equally weighted: people who want to use
 // an agent harness, and people who want to build one. Every command here is a
-// real entry point (`gaia skill create` is in src/gaia/skills/cli.py, `--fix`
-// in the eval CLI), and every href is a live docs page.
+// real entry point (`gaia skill create` is in src/gaia/skills/cli.py), and
+// every href is a live docs page.
 export const AUDIENCES: Audience[] = [
   {
     id: 'use',
@@ -81,16 +87,15 @@ export const AUDIENCES: Audience[] = [
         href: `${DOCS}/guides/building-skills`,
       },
       {
-        title: 'Evals and auto-fix',
-        body: 'Score an agent on multi-turn scenarios. With --fix, Claude Code patches the failures and re-runs them.',
-        code: 'gaia eval agent --fix',
-        href: `${DOCS}/guides/eval`,
-      },
-      {
         title: 'Python SDK',
         body: 'A base agent class with tool calling, state and error recovery. A minimal harness is a prompt and some tools.',
         code: 'pip install amd-gaia',
         href: `${DOCS}/sdk`,
+      },
+      {
+        title: 'C++ SDK',
+        body: 'A C++17 agent framework for a CMake project: the agent loop, a tool registry and an MCP client.',
+        href: `${DOCS}/cpp/overview`,
       },
     ],
   },
