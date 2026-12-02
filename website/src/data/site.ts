@@ -118,8 +118,8 @@ export const CAPABILITIES: Bullet[] = [
     body: 'PDFs and notes indexed on the machine, never uploaded. On by default with more than 16 GB of RAM, or with a cloud model.',
   },
   {
-    title: 'Reads and edits your files',
-    body: 'Scoped to the folders you allow, with the rest of the disk off limits.',
+    title: 'Works on your files and code',
+    body: 'Reads, edits and runs commands in the folders you allow, with the rest of the disk off limits.',
   },
   {
     title: 'Looks things up on the web',
