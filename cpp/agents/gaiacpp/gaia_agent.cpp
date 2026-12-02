@@ -16,6 +16,7 @@
 #include <sstream>
 
 #include <gaia/file_tools.h>
+#include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
@@ -291,15 +292,9 @@ void GaiaAgent::registerTools() {
                                       : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
                                                                           : args["command"].get<std::string>();
             if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
-                // A shell left in an attached file's folder opens nothing else there.
-                const std::string beside = ws->attachedFileFolder(shellFolder ? shellFolder() : "");
-                if (!beside.empty()) why = openOutside([&] { return ws->judgePath(beside); });
-                if (why.empty()) {
-                    why = openOutside([&] {
-                        return ws->judgeCommand(asRun, !BashTools::detectShell().empty(),
-                                                shellFolder ? shellFolder() : "");
-                    });
-                }
+                why = openOutside([&] {
+                    return ws->judgeCommand(asRun, !BashTools::detectShell().empty(), shellFolder ? shellFolder() : "");
+                });
                 // What the command reaches once the shell has expanded and resolved its words.
                 if (why.empty()) {
                     ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
@@ -1326,31 +1321,151 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         }
         const AgentConfig c = this->config();
         const std::string model = options_.visionModel.empty() ? c.modelId : options_.visionModel;
+        {
+            std::lock_guard<std::mutex> lock(visionOffMu_);
+            if (visionStateModel_ != model) {
+                visionStateModel_ = model;
+                visionOffWhy_.clear();
+                visionFailures_ = 0;
+                visionSuccesses_ = 0;
+            }
+            if (!visionOffWhy_.empty()) {
+                return {{"status", "error"},
+                        {"error", visionOffWhy_ + " analyze_image is off for the rest of this run: don't call it "
+                                  "again. Work from the image's file name, its metadata or other files, or say what "
+                                  "you could not see."}};
+            }
+        }
         visionClient_->setBaseUrl(c.baseUrl);
         visionClient_->setApiKey(c.apiKey);
         Message m = Message::fromUser(args.value("question", ""), {*img});
+        // A reasoning model thinks before it describes: 2048 tokens were all spent thinking about a
+        // chess board in Terminal-Bench. Room up to the agent's own reply limit, capped so one
+        // look at an image can't take minutes.
+        // The agent's own limit fits only the agent's own model: a separate --vision-model keeps 2048.
+        const int limit = model == c.modelId ? (std::max)(2048, (std::min)(c.replyTokenLimit(), 8192)) : 2048;
         json body = {{"model", model},
-                     {"max_tokens", 2048},
+                     {"max_tokens", limit},
                      {"temperature", 0.1},
                      {"messages", json::array({m.toJson()})}};
         // Same per-model choice as the main request and Python's vision path.
         if (const auto thinking = knownThinking(model)) {
             body["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
         }
-        try {
-            const json resp = json::parse(visionClient_->chatCompletions(body));
-            const json& msg = resp.at("choices").at(0).at("message");
-            const std::string text = msg.value("content", "");
-            if (text.empty()) {
+        // A failure, with the run's tally: two with none that worked, or a model that can't take
+        // images at all, turn the tool off so no more time goes into it.
+        // `modelsFault`: the model gave no description. A server that is down, busy or still loading
+        // the model is not the model's failure and never turns the tool off.
+        const auto failed = [&](const std::string& why, bool cannotSeeImages, bool modelsFault = true) -> json {
+            std::lock_guard<std::mutex> lock(visionOffMu_);
+            if (visionStateModel_ != model) return {{"status", "error"}, {"error", why}};  // the model changed meanwhile
+            const int failures = modelsFault ? ++visionFailures_ : visionFailures_;
+            if (cannotSeeImages || (modelsFault && failures >= 2 && visionSuccesses_ == 0)) {
+                if (visionOffWhy_.empty()) visionOffWhy_ = why;
                 return {{"status", "error"},
-                        {"error", "The model " + model + " returned no description; it may not accept "
-                                  "images. Set --vision-model to a model that does."}};
+                        {"error", why + " analyze_image is now off for the rest of this run: don't call it again. "
+                                  "Work from the image's file name, its metadata or other files, or say what you "
+                                  "could not see."}};
             }
-            return {{"status", "success"}, {"model", model}, {"answer", stripReasoning(text)}};
+            return {{"status", "error"}, {"error", why}};
+        };
+        // Why a call failed, from the server's status (-1: an error body sent with HTTP 200, which
+        // Lemonade does) and its words. One reading for every path, so a 500, a 200 and a 400 that
+        // say the same thing are judged the same.
+        const auto classify = [&](int status, const std::string& raw, const std::string& what) -> json {
+            // The server's own message, when the body is JSON: {"error":{"message":..}}, {"error":".."}
+            // or {"message":..}. Else the text as given.
+            std::string said = raw;
+            try {
+                const json j = json::parse(raw);
+                const json* m = nullptr;
+                if (j.is_object() && j.contains("error")) {
+                    const json& err = j["error"];
+                    m = err.is_object() && err.contains("message") ? &err["message"] : &err;
+                } else if (j.is_object() && j.contains("message")) {
+                    m = &j["message"];
+                }
+                if (m && m->is_string()) said = m->get<std::string>();
+            } catch (const std::exception&) {
+            }
+            std::string lower;
+            for (const char ch : said) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+            const std::string clipped = lower.substr(0, 2000);
+            // Lemonade answers 500 (or 200 with an error) with this when a reply had no content: most
+            // likely cut off while reasoning.
+            if (clipped.find("type must be string, but is null") != std::string::npos) {
+                return failed("The model " + model + " gave no description: it probably spent its whole " +
+                                  std::to_string(limit) + "-token reply reasoning about the image (the server "
+                                  "reported a reply with no content).",
+                              false);
+            }
+            // Only wording that says the model takes no images: "image input is not supported",
+            // "does not support images", "text-only model", "modality", "image_url is only supported
+            // by certain models", "missing data required for image input", "At most 0 image(s)". Not a
+            // bad or oversized image ("Supported formats are png...", "exceeds the maximum supported
+            // size"), and not an unknown model name ("model Llama-Vision-X is not supported").
+            static const std::regex noImages(
+                R"((?:image|vision|multimodal|multi-modal)[^.]{0,40}\b(?:is|are)\s+(?:not\s+(?:supported|accepted|allowed)|only\s+supported\s+by))"
+                R"(|(?:does\s+not|doesn't|cannot|can't|do\s+not|don't)\s+(?:support|accept|process|handle|take)\s+(?:\w+\s+){0,2}(?:image|vision|multimodal))"
+                R"(|\btext[- ]only\b|\bonly\s+supports?\s+text\b|\bmodalit(?:y|ies)\b|\bnot\s+a\s+(?:vision|multimodal)\b)"
+                R"(|missing\s+data\s+required\s+for\s+image|\bat\s+most\s+0\s+images?\b)",
+                std::regex::icase);
+            static const std::regex notTheModel(
+                R"(\b(?:formats?|size|exceeds?|too\s+large|resolution|dimensions?|pixels?|corrupt(?:ed)?|decode|decoding|invalid\s+image|bad\s+image)\b)"
+                R"(|\bmodel\s+[`'"]?[\w./:@-]+[`'"]?\s+(?:is\s+not\s+supported|not\s+found|does\s+not\s+exist|is\s+unknown|is\s+invalid))"
+                R"(|\b(?:unknown|invalid|unsupported)\s+model\b)",
+                std::regex::icase);
+            if (std::regex_search(clipped, noImages) && !std::regex_search(clipped, notTheModel)) {
+                return failed("The model " + model + " can't read images: the server said " + said.substr(0, 200) + ".",
+                              true);
+            }
+            if (status == 501) {
+                return failed("The server can't run image input for " + model + " (HTTP 501: " + said.substr(0, 200) +
+                                  ").",
+                              true);
+            }
+            // A reply that never came within the read timeout is the model's: one that thinks that long
+            // about every image would take that long each time.
+            const bool timedOut = status == 0 && (what.find("read timeout") != std::string::npos ||
+                                                  what.find("no data for") != std::string::npos);
+            // A 5xx, 429, no connection, or a server still loading or busy is the server's state, not
+            // the model's, and never turns the tool off.
+            static const std::regex busy(R"(\b(?:loading|busy|overloaded|unavailable|try\s+again|rate\s+limit)\w*)",
+                                         std::regex::icase);
+            const bool serversState = !timedOut && (status == 0 || status == 429 || status >= 500 ||
+                                                    std::regex_search(clipped, busy));
+            const std::string advice = serversState ? " The server may be busy: try again later, or describe what you "
+                                                      "need from the image another way."
+                                                    : " Describe what you need from the image another way.";
+            std::string shown = what.substr(0, 300);
+            while (!shown.empty() && (shown.back() == '.' || shown.back() == ' ')) shown.pop_back();
+            return failed("Image analysis with " + model + " failed: " + shown + "." + advice, false, !serversState);
+        };
+        try {
+            const json resp = json::parse(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
+            const json& choice = resp.at("choices").at(0);
+            const json& msg = choice.at("message");
+            const std::string text = msg.contains("content") && msg["content"].is_string()
+                                         ? stripReasoning(msg["content"].get<std::string>())
+                                         : std::string();
+            if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+                const bool cutOff = choice.contains("finish_reason") && choice["finish_reason"].is_string() &&
+                                    choice["finish_reason"].get<std::string>() == "length";
+                return failed(cutOff ? "The model " + model + " spent its whole " + std::to_string(limit) +
+                                           "-token reply reasoning about the image and gave no description."
+                                     : "The model " + model + " returned no description; it may not accept images.",
+                              false);
+            }
+            {
+                std::lock_guard<std::mutex> lock(visionOffMu_);
+                if (visionStateModel_ == model) ++visionSuccesses_;
+            }
+            return {{"status", "success"}, {"model", model}, {"answer", text}};
+        } catch (const HttpError& e) {
+            return classify(e.status(), e.body(), e.what());
         } catch (const std::exception& e) {
-            return {{"status", "error"},
-                    {"error", "Image analysis with " + model + " failed: " + e.what() +
-                              ". If the model doesn't accept images, set --vision-model."}};
+            // An error body with HTTP 200 (Lemonade) arrives here, as the client's description of it.
+            return classify(-1, e.what(), e.what());
         }
     };
     toolRegistry().registerTool(std::move(info));

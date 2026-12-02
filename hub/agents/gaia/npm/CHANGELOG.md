@@ -10,6 +10,15 @@ Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
 
 ### Added
 
+- **Live writing speed (contract 2.33).** While a local model writes, the
+  stream carries `speed` events, `{ tokens, ms }`, at most twice a second, so
+  a client can show how fast the answer is being written before it ends. Only
+  llama.cpp's GGUF builds send them, since only there is each streamed delta
+  one token; cloud models never do.
+- **A model server that lost its cloud key says so.** When GAIA's model server
+  had no key for the cloud provider, the turn ended with "the cloud request
+  failed without an error code". It now says the server lost its connection to
+  the provider and how to reconnect it.
 - The agent follows Settings › Features (`harness_mode` and `harness_parts` in
   `~/.gaia/config.json`): a part that is off is not built and its tools are not
   offered. With memory off the memory store never starts, so the embedding

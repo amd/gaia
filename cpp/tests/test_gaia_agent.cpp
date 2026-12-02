@@ -3797,3 +3797,286 @@ TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(advice, onlyAFailure)) << advice;
     }
 }
+
+// ---- analyze_image on a model that reasons first, or can't read images at all -----------------
+// From Terminal-Bench (chess-best-move): two calls, 9 s each, both failed with the whole 2048-token
+// reply spent reasoning, and the model kept trying.
+
+namespace {
+json lookAt(GaiaAgent& agent, const fs::path& image) {
+    return agent.toolRegistry().executeTool("analyze_image",
+                                            json{{"path", image.string()}, {"question", "What is this?"}});
+}
+const std::string kCutOff500 = R"({"error":"[json.exception.type_error.302] type must be string, but is null"})";
+}  // namespace
+
+TEST(GaiaAgentTest, AnalyzeImageGivesAReasoningModelRoomToDescribe) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    for (const auto& [maxTokens, want] : std::vector<std::pair<int, int>>{{1024, 2048}, {4096, 4096}, {32768, 8192}}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("A pixel."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.contextSize = 131072;
+        cfg.maxTokens = maxTokens;
+        cfg.featureTier = "full";
+        GaiaAgent agent(cfg, optionsFor(w));
+        ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+        EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], want) << maxTokens;
+    }
+    // A compact model keeps its 4096-token reply cap here too.
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A pixel."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 131072;
+    cfg.maxTokens = 32768;
+    GaiaAgent agent(cfg, optionsFor(w));
+    ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+    EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 4096);
+}
+
+TEST(GaiaAgentTest, AModelThatCantReadImagesTurnsAnalyzeImageOffAtOnce) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":{"message":"Image input is not supported for this model"}})", 400);
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json first = lookAt(agent, w.path / "dot.png");
+    EXPECT_EQ(first["status"], "error");
+    const std::string why = first["error"];
+    EXPECT_NE(why.find("can't read images"), std::string::npos) << why;
+    EXPECT_NE(why.find("Image input is not supported"), std::string::npos) << "the server's words: " << why;
+    EXPECT_NE(why.find("off for the rest of this run"), std::string::npos) << why;
+    const int asked = mock.requestCount();
+    const json again = lookAt(agent, w.path / "dot.png");
+    EXPECT_EQ(mock.requestCount(), asked) << "answered at once, no request";
+    EXPECT_NE(again["error"].get<std::string>().find("don't call it again"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AnImageReplyCutOffWhileReasoningSaysSoAndTwoTurnTheToolOff) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(kCutOff500, 500);
+    mock.pushResponse(R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string first = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(first.find("whole"), std::string::npos) << first;
+    EXPECT_NE(first.find("reasoning about the image"), std::string::npos) << first;
+    EXPECT_EQ(first.find("off for the rest"), std::string::npos) << "one failure is not enough: " << first;
+    const std::string second = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(second.find("reasoning about the image"), std::string::npos) << second;
+    EXPECT_NE(second.find("off for the rest of this run"), std::string::npos) << second;
+    const int asked = mock.requestCount();
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["status"], "error");
+    EXPECT_EQ(mock.requestCount(), asked);
+}
+
+TEST(GaiaAgentTest, AnalyzeImageThatHasWorkedStaysOnAfterAFailure) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"busy"})", 503);
+    mock.pushResponse(answer("A pixel."));
+    mock.pushResponse(R"({"error":"busy"})", 503);
+    mock.pushResponse(R"({"error":"busy"})", 503);
+    mock.pushResponse(answer("Still a pixel."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["status"], "error");
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+    for (int i = 0; i < 2; ++i) {
+        const json r = lookAt(agent, w.path / "dot.png");
+        EXPECT_EQ(r["error"].get<std::string>().find("off for the rest"), std::string::npos) << r.dump();
+    }
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["answer"], "Still a pixel.");
+}
+
+TEST(GaiaAgentTest, AServerErrorNotAboutImagesDoesNotSayTheModelCantSee) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"invalid api key"})", 400);
+    mock.pushResponse(R"({"error":{"message":"image too large: 40 MB, the limit is 20 MB"}})", 400);
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    for (int i = 0; i < 2; ++i) {
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_EQ(why.find("can't read images"), std::string::npos) << why;
+        if (i == 0) EXPECT_EQ(why.find("off for the rest"), std::string::npos) << why;
+    }
+}
+
+TEST(GaiaAgentTest, OnlyWordsAboutTheModelSayItCantReadImages) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    // A bad or oversized image, or a model name the server doesn't know, is not a model without eyes.
+    for (const char* body :
+         {R"({"error":{"message":"Image format is not supported. Supported formats are png, jpeg, gif, webp"}})",
+          R"({"error":{"message":"Images larger than 20 MB are not accepted: this one exceeds the limit"}})",
+          R"({"error":{"message":"model Llama-3.2-11B-Vision-Instructt is not supported"}})",
+          R"({"error":{"message":"model `llava-vision` is not supported"}})",
+          R"({"error":{"message":"Image decoding is not supported for this file"}})",
+          R"({"error":{"message":"Image input is not allowed past 4096 pixels"}})",
+          R"({"error":{"message":"Prompt rejected: use context only"}})"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(body, 400);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_EQ(why.find("can't read images"), std::string::npos) << body << " -> " << why;
+        EXPECT_EQ(why.find("off for the rest"), std::string::npos) << body << " -> " << why;
+    }
+    for (const char* body :
+         {R"({"error":{"message":"This model does not support image input"}})",
+          R"({"error":{"message":"Image inputs are not supported by this model"}})",
+          R"({"error":"deepseek-v4 is a text-only model"})",
+          R"({"error":{"message":"Unsupported modality: image"}})",
+          // OpenAI, Ollama, vLLM.
+          R"({"error":{"message":"Invalid content type. image_url is only supported by certain models."}})",
+          R"({"error":"this model is missing data required for image input"})",
+          R"({"error":{"message":"At most 0 image(s) may be provided in one request."}})"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(body, 400);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_NE(why.find("can't read images"), std::string::npos) << body << " -> " << why;
+    }
+}
+
+// The same words mean the same thing at any status: llama.cpp answers 500 for a model without
+// its image projector, and Lemonade sends some errors with HTTP 200.
+TEST(GaiaAgentTest, AModelWithoutEyesIsFoundAtAnyStatus) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    for (const auto& [status, body] : std::vector<std::pair<int, std::string>>{
+             {500, R"({"error":{"code":500,"message":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj","type":"server_error"}})"},
+             {200, R"({"error":{"message":"image input is not supported by this model"}})"},
+             {501, R"({"error":"not implemented"})"}}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(body, status);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_NE(why.find("off for the rest"), std::string::npos) << status << ": " << why;
+        if (status != 501) EXPECT_NE(why.find("can't read images"), std::string::npos) << status << ": " << why;
+    }
+}
+
+// Lemonade's "still loading" sent with HTTP 200 is the server's state, as a 503 is.
+TEST(GaiaAgentTest, ABusyServerAnsweringWithHttp200NeverTurnsAnalyzeImageOff) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushResponse(R"({"error":{"message":"Model is loading, try again shortly"}})", 200);
+    mock.pushResponse(answer("A pixel."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    for (int i = 0; i < 3; ++i) {
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_EQ(why.find("off for the rest"), std::string::npos) << why;
+        EXPECT_EQ(why.find("can't read images"), std::string::npos) << why;
+        EXPECT_NE(why.find("may be busy"), std::string::npos) << why;
+    }
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+}
+
+// Lemonade's empty-reply error sent with HTTP 200 reads as a reply spent reasoning, as its 500 does.
+TEST(GaiaAgentTest, AnEmptyReplyErrorWithHttp200SaysTheReplyRanOut) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(kCutOff500, 200);
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(why.find("reasoning about the image"), std::string::npos) << why;
+    EXPECT_EQ(why.find("json.exception"), std::string::npos) << why;
+}
+
+// A reply with "finish_reason": null and no content is a model failure, not a parse error.
+TEST(GaiaAgentTest, ANullFinishReasonIsAnEmptyReply) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"choices":[{"finish_reason":null,"message":{"role":"assistant","content":""}}]})");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(why.find("returned no description"), std::string::npos) << why;
+}
+
+// A reply that never comes within the read timeout is the model's failure, not the server's state:
+// a model that thinks that long about one image would do so every time. Two turn the tool off.
+TEST(GaiaAgentTest, AnImageReplyThatTimesOutCountsAndTwoTurnTheToolOff) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    httplib::Server slow;
+    std::atomic<int> asked{0};
+    slow.Post("/api/v1/chat/completions", [&asked](const httplib::Request&, httplib::Response& res) {
+        ++asked;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        res.set_content(answer("Too late."), "application/json");
+    });
+    const int port = slow.bind_to_any_port("127.0.0.1");
+    std::thread serving([&slow] { slow.listen_after_bind(); });
+    AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(port);
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.silentMode = true;
+    GaiaAgent::Options o = optionsFor(w);
+    o.visionTimeoutSec = 1;
+    GaiaAgent agent(cfg, o);
+    const std::string first = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(first.find("read timeout"), std::string::npos) << first;
+    EXPECT_EQ(first.find("off for the rest"), std::string::npos) << first;
+    EXPECT_EQ(first.find("may be busy"), std::string::npos) << "a timeout is not the server's state: " << first;
+    EXPECT_EQ(first.find(".."), std::string::npos) << first;
+    const std::string second = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(second.find("off for the rest"), std::string::npos) << second;
+    const int sent = asked.load();
+    const std::string third = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_EQ(asked.load(), sent) << "answered at once, no request";
+    EXPECT_NE(third.find("don't call it again"), std::string::npos) << third;
+    slow.stop();
+    serving.join();
+}
+
+TEST(GaiaAgentTest, AServerThatIsDownOrBusyNeverTurnsAnalyzeImageOff) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushResponse(R"({"error":"model is loading"})", 503);
+    mock.pushResponse(R"({"error":"rate limited"})", 429);
+    mock.pushResponse(answer("A pixel."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    for (int i = 0; i < 4; ++i) {
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_EQ(why.find("off for the rest"), std::string::npos) << why;
+    }
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["answer"], "A pixel.");
+}
+
+TEST(GaiaAgentTest, AnotherModelStartsAnalyzeImageOver) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":{"message":"This model does not support image input"}})", 400);
+    mock.pushResponse(answer("A pixel."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_NE(lookAt(agent, w.path / "dot.png")["error"].get<std::string>().find("off for the rest"),
+              std::string::npos);
+    AgentConfig other = agent.config();
+    other.modelId = "a-vision-model";
+    agent.setConfig(other);
+    const json r = lookAt(agent, w.path / "dot.png");
+    EXPECT_EQ(r["answer"], "A pixel.") << "the new model is asked: " << r.dump();
+}
+
+TEST(GaiaAgentTest, ASeparateVisionModelKeepsTheSmallerReplyLimit) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A pixel."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 131072;
+    cfg.maxTokens = 32768;
+    GaiaAgent::Options o = optionsFor(w);
+    o.visionModel = "some-small-vlm";
+    GaiaAgent agent(cfg, o);
+    ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+    EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 2048);
+}

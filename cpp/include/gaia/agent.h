@@ -489,6 +489,9 @@ private:
         std::string finishReason;
         /// The reply carried reasoning text, whether or not it answered.
         bool reasoned = false;
+        /// Set when the server reported a reply cut off at the limit as an error instead of a
+        /// "length" finish: what it said, so the user sees the server's own words.
+        std::string cutOffReport;
     };
 
     /// Send messages to the LLM and get a response with usage stats.

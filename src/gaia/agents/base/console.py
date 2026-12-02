@@ -561,6 +561,9 @@ class OutputHandler(ABC):
         ``target`` is the file the text is for, when the tool names one.
         """
 
+    def report_speed(self, tokens: int, ms: int) -> None:
+        """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
+
     def restart_answer(self, message: str) -> None:
         """The reply streamed so far was cut off and the step starts over.
 

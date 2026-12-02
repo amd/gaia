@@ -564,6 +564,11 @@ Settings buildSettings(const Cli& cli) {
                          {"temperature", 0.2},
                          {"responseMode", "conversational"},
                          {"maxSteps", 1000}};
+    // Nobody watches a headless run to send it again: a server that answers with a failure
+    // (5xx, 429, an unreadable reply) gets about a minute and a half (2+4+8+16+30+30 s)
+    // instead of fourteen seconds. One that can't be reached still gets three tries, so a
+    // wrong address fails fast. A settings file's "llmRetries" still wins.
+    if (cli.mode == Cli::Mode::Print) merged["llmRetries"] = 6;
     std::string mcpConfig;
     std::string settingsFrom = "The settings";
     bool fileSetsWindow = false;

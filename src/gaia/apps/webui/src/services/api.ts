@@ -712,7 +712,7 @@ const AGENT_EVENT_TYPES = new Set([
     'status', 'step', 'thinking', 'commentary', 'plan',
     'tool_start', 'tool_end', 'tool_result', 'tool_args', 'tool_confirm', 'skill_use', 'agent_error',
     'permission_request', 'permission_resolved', 'needs_confirmation', 'needs_input', 'policy_alert',
-    'followup_taken', 'followup_returned', 'followup_unavailable', 'context_usage', 'draft',
+    'followup_taken', 'followup_returned', 'followup_unavailable', 'context_usage', 'draft', 'speed',
 ]);
 
 /** What a send carries besides its text and callbacks. */
@@ -1192,13 +1192,13 @@ export async function indexFolder(folderPath: string, recursive: boolean = true)
     return apiFetch('POST', '/documents/index-folder', { folder_path: folderPath, recursive });
 }
 
-export async function openFileOrFolder(path: string, reveal: boolean = true): Promise<{ status: string; path: string }> {
-    return apiFetch('POST', '/files/open', { path, reveal });
+export async function openFileOrFolder(path: string, reveal: boolean = true, sessionId?: string): Promise<{ status: string; path: string }> {
+    return apiFetch('POST', '/files/open', { path, reveal, session_id: sessionId });
 }
 
 /** Open a file in its default app. The server refuses scripts and programs. */
-export async function openFileInApp(path: string): Promise<{ status: string; path: string }> {
-    return apiFetch('POST', '/files/open', { path, launch: true });
+export async function openFileInApp(path: string, sessionId?: string): Promise<{ status: string; path: string }> {
+    return apiFetch('POST', '/files/open', { path, launch: true, session_id: sessionId });
 }
 
 /** Whether each path still exists and when it last changed (unchecked outside home). */

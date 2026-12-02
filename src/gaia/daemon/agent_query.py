@@ -131,6 +131,9 @@ class ConsoleRenderer:
         if message:
             print(f"  … {message}", file=self._err, flush=True)
 
+    def _on_speed(self, event: Dict[str, Any]) -> None:
+        """The Agent UI's live speed meter; a terminal prints the answer, not its pace."""
+
     def _on_token(self, event: Dict[str, Any]) -> None:
         delta = event.get("delta", "")
         if not delta:
