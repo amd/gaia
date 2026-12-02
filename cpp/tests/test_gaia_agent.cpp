@@ -4161,6 +4161,10 @@ TEST(GaiaAgentTest, TestsOfOnePackageInACargoWorkspaceAreSentBackForTheWhole) {
     ASSERT_TRUE(note.has_value());
     EXPECT_NE(note->find("cd /app && cargo test --workspace --offline"), std::string::npos) << *note;
     EXPECT_NE(note->find("pest_meta, pest_vm"), std::string::npos) << *note;
+    // DeepSWE pest on fixed11: offline the workspace didn't build whole, and rustc against cached
+    // rlibs passed the old code.
+    EXPECT_NE(note->find("--exclude <package>` for only the packages that can't build"), std::string::npos) << *note;
+    EXPECT_NE(note->find("never test through hand-run rustc or prebuilt artifacts"), std::string::npos) << *note;
     // Run from a member folder, the workspace above it is found.
     EXPECT_TRUE(GaiaAgent::partialWorkspaceTestNote({edited, ran("cargo test -p meta", "/app/meta")}, ws));
     // Nothing to say: the whole workspace ran; no -p; no workspace; nothing changed; no cargo test.
@@ -4190,23 +4194,52 @@ TEST(GaiaAgentTest, TestsOfOnePackageInACargoWorkspaceAreSentBackForTheWhole) {
     EXPECT_EQ(noteFor({ran("cargo --offline test --workspace", "/app"), ran("cargo test -p a", "/app")}, ws), "");
     EXPECT_EQ(noteFor({ran("~/.cargo/bin/cargo test --workspace", "/app"), ran("cargo test -p a", "/app")}, ws), "");
     // Plain `cargo test` in a member folder, or at a root that is also a package, is part of it.
-    EXPECT_NE(noteFor({ran("cd meta && cargo test", "/app/meta")}, ws).find("(meta)"), std::string::npos);
-    EXPECT_NE(noteFor({ran("cargo test --manifest-path meta/Cargo.toml", "/app")}, ws).find("(meta)"),
+    EXPECT_NE(noteFor({ran("cd meta && cargo test", "/app/meta")}, ws).find("covered: meta)"), std::string::npos);
+    EXPECT_NE(noteFor({ran("cargo test --manifest-path meta/Cargo.toml", "/app")}, ws).find("covered: meta)"),
               std::string::npos);
     const auto rooted = readFrom({{"/app/Cargo.toml", "[package]\nname = \"top\"\n\n[workspace]\nmembers = [\"meta\"]\n"}});
     EXPECT_NE(noteFor({ran("cargo test", "/app")}, rooted).find("the root package"), std::string::npos);
-    EXPECT_EQ(noteFor({ran("cargo test", "/app")},
-                      readFrom({{"/app/Cargo.toml", "[package]\nname=\"t\"\n[workspace]\ndefault-members = [\"meta\"]\n"}})),
+    // default-members is a subset, at a virtual root as at one that is also a package.
+    EXPECT_NE(noteFor({ran("cargo test", "/app")},
+                      readFrom({{"/app/Cargo.toml", "[package]\nname=\"t\"\n[workspace]\ndefault-members = [\"meta\"]\n"}}))
+                  .find("the default members"),
+              std::string::npos);
+    EXPECT_NE(noteFor({ran("cargo test", "/app")},
+                      readFrom({{"/app/Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\ndefault-members = [\"a\"]\n"}})),
               "");
     // The toolchain, -pNAME, arguments for the test binaries, a commented-out table, a path with a space.
     EXPECT_NE(noteFor({ran("cargo +nightly test -p a", "/app")}, ws).find("cargo +nightly test --workspace"),
               std::string::npos);
-    EXPECT_NE(noteFor({ran("cargo test -pfoo", "/app")}, ws).find("(foo)"), std::string::npos);
+    EXPECT_NE(noteFor({ran("cargo test -pfoo", "/app")}, ws).find("covered: foo)"), std::string::npos);
     EXPECT_NE(noteFor({ran("cargo test -p a -- --all", "/app")}, ws), "");
     EXPECT_EQ(noteFor({ran("cargo test -p a", "/app")}, readFrom({{"/app/Cargo.toml", "# [workspace]\n[package]\n"}})), "");
     EXPECT_NE(noteFor({ran("cargo test -p a", "/my app")}, readFrom({{"/my app/Cargo.toml", "[workspace]\n"}}))
                   .find("cd '/my app' && cargo test --workspace"),
               std::string::npos);
+    // An echo inside a substitution ends at its `)`: the cargo run after it still counts.
+    EXPECT_NE(noteFor({ran("[ \"$(echo $X)\" = y ] && cargo test -p a", "/app")}, ws), "");
+    EXPECT_NE(noteFor({ran("echo done # it's ok\ncargo test -p a", "/app")}, ws), "");
+    // A quoted package; `cargo t`; a wrapper's own -p is no package.
+    EXPECT_NE(noteFor({ran("cargo test -p \"a\"", "/app")}, ws).find("(the runs covered: a)"), std::string::npos);
+    EXPECT_NE(noteFor({ran("cargo t --package='b'", "/app")}, ws).find("(the runs covered: b)"), std::string::npos);
+    EXPECT_EQ(noteFor({ran("sudo -p x cargo test", "/app")}, ws), "");
+    // Where the shell ended is not where a plain run ran after a later cd or in a subshell: such a
+    // run neither clears earlier partial runs nor makes a note of its own.
+    EXPECT_NE(noteFor({ran("cargo test -p a", "/app"), ran("(cd meta && cargo test)", "/app")}, ws), "");
+    EXPECT_EQ(noteFor({ran("cargo test && cd meta", "/app/meta")}, ws), "");
+    // A whole run counts only after the last change.
+    EXPECT_NE(GaiaAgent::partialWorkspaceTestNote(
+                  {ran("cargo test --workspace", "/app"), edited, ran("cargo test -p a", "/app")}, ws)
+                  .value_or(""),
+              "");
+    EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote(
+        {edited, ran("cargo test -p a", "/app"), ran("cargo test --workspace", "/app")}, ws));
+    // A quoted manifest path with a space; a long line of flags with no test ends quickly.
+    EXPECT_NE(noteFor({ran("cargo test --manifest-path \"my meta/Cargo.toml\"", "/app")}, ws).find("my meta"),
+              std::string::npos);
+    std::string flagsOnly = "cargo";
+    for (int i = 0; i < 40; ++i) flagsOnly += " --flag-" + std::to_string(i);
+    EXPECT_EQ(noteFor({ran(flagsOnly + " build", "/app")}, ws), "");
     // Only a change to code counts: a README edit alone sends nothing back.
     EXPECT_FALSE(GaiaAgent::partialWorkspaceTestNote(
         {{"file_edit", {{"path", "/app/README.md"}}, R"({"success":true})", true}, ran("cargo test -p a", "/app")}, ws));
@@ -4231,7 +4264,48 @@ TEST(GaiaAgentTest, PrintedTextPipedToAShellRunsAndShownLogsDoNot) {
               "no tests were run this turn");
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("tail -50 $(find . -name pytest.log)", 0, "=== 4 passed in 0.1s ===\n")})),
               "no tests were run this turn");
+    // A nested substitution that only finds is still display-only.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("cat $(find $(pwd) -name x.log)", 0, "=== 4 passed in 0.1s ===\n")})),
+              "no tests were run this turn");
+    // An echo in a substitution doesn't hide the runner after it, nor does an apostrophe in a comment.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("V=$(echo 1) pytest -q", 1, "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo done # it's ok\npytest -q", 1, "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo it\\'s; pytest -q", 1, "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    // With no summary in the output, the runner itself must be seen past the echo's `)`.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("V=$(echo 1) make check", 2, "make: *** [check] Error 1\n")})),
+              "the tests run this turn didn't pass");
+    // A substitution where a command goes runs what it finds.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("cat x.log; $(find . -name t.sh)", 1, "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
     // One that runs something still counts.
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("cat $(find . -name t.py -exec pytest {} +)", 1, "=== 1 failed in 0.2s ===\n")})),
               "the tests run this turn didn't pass");
+}
+
+// DeepSWE pwntools: the project's tests are doctests, run through doctest.DocTestRunner. Its
+// summary is a test run, passing or failing, not "no tests were run".
+TEST(GaiaAgentTest, DoctestRunsCountAsTestRuns) {
+    const std::string answer = "All tests pass: 113 passed.";  // as in the trace
+    const std::string script = "cd /app && python3 - <<'EOF'\nimport doctest\nimport pwnlib.tubes.mux as m\n"
+                               "runner = doctest.DocTestRunner(verbose=False)\nprint(runner.summarize())\nEOF";
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, {shellRun(script, 0, "TestResults(failed=0, attempted=113)\n")}));
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {shellRun(script, 0, "***Test Failed*** 3 failures.\nTestResults(failed=3, attempted=226)\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, {shellRun("python3 -m doctest -v mux.py", 0,
+                                                                   "TestResults(failed=0, attempted=12)\n")}));
+    // doctest.testmod prints nothing when all pass: the runner itself is the run.
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        answer, {shellRun("python3 -c \"import doctest, mux; doctest.testmod(mux)\"", 0, "")}));
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {shellRun("python3 -c \"import doctest, mux; doctest.testmod(mux)\"", 0,
+                                    "***Test Failed*** 2 failures.\n")})),
+              "the tests run this turn didn't pass");
+    // Printed by hand, it is no run.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo 'TestResults(failed=0, attempted=113)'", 0,
+                                                                    "TestResults(failed=0, attempted=113)\n")})),
+              "no tests were run this turn");
 }
