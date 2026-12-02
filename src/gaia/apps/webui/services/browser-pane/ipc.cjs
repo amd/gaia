@@ -36,6 +36,8 @@ const CHANNELS = Object.freeze({
   listSignedInSites: "pane:list-signed-in-sites",
   signOutSite: "pane:sign-out-site",
   signedInSitesChanged: "pane:signed-in-sites-changed",
+  previewChromeLogins: "pane:preview-chrome-logins",
+  importChromeLogins: "pane:import-chrome-logins",
   openExternal: "pane:open-external",
   setControl: "pane:set-control",
   setViewport: "pane:set-viewport",
@@ -101,6 +103,10 @@ function requireString(value, what) {
     throw new Error(`Browser pane: ${what} must be a non-empty string, got ${JSON.stringify(value)}`);
   }
   return value;
+}
+
+function optionalString(value, what) {
+  return value === undefined || value === null ? undefined : requireString(value, what);
 }
 
 function parseRect(rect) {
@@ -182,6 +188,15 @@ function createBrowserPaneService({ ipcMain, session, shell, userDataDir, savePa
   handle(CHANNELS.clearData, (h) => h.clearBrowsingData());
   handle(CHANNELS.listSignedInSites, (h) => h.listSignedInSites());
   handle(CHANNELS.signOutSite, (h, site) => h.signOutSite(requireString(site, "site")));
+  handle(CHANNELS.previewChromeLogins, (h, profileDir) =>
+    h.previewChromeLogins(optionalString(profileDir, "profileDir"))
+  );
+  handle(CHANNELS.importChromeLogins, (h, sites, profileDir) => {
+    if (!Array.isArray(sites) || sites.length === 0 || !sites.every((s) => typeof s === "string" && s.length > 0)) {
+      throw new Error("Browser pane: sites must be a non-empty array of strings.");
+    }
+    return h.importChromeLogins(sites, optionalString(profileDir, "profileDir"));
+  });
   handle(CHANNELS.openExternal, (h, id) => h.openExternal(requireString(id, "tab id")));
   handle(CHANNELS.setControl, (h, id, control) => h.setControl(requireString(id, "tab id"), control));
   handle(CHANNELS.togglePicking, (h) => h.togglePicking());

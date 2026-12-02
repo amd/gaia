@@ -28,6 +28,16 @@ const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
 const { AgentCursor } = require("./cursor.cjs");
 const { PickerSession } = require("./picker.cjs");
+const chromeCookieImport = require("./chrome-cookie-import.cjs");
+const {
+  AUTH_SESSION_COOKIE_NAMES,
+  GOOGLE_AUTH_COOKIE_NAMES,
+  baseDomainOf,
+  isLoggedOutCookie,
+  isLoopbackCookieDomain,
+  isNonAuthCookie,
+  normalizeCookieDomain,
+} = require("./cookie-sites.cjs");
 
 /** @typedef {import("./contract").TabId} TabId */
 /** @typedef {import("./contract").ChatKey} ChatKey */
@@ -232,53 +242,9 @@ function isWebUrl(url) {
   return /^https?:/i.test(url);
 }
 
-const MULTI_LABEL_TLDS = new Set([
-  "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk",
-  "com.au", "net.au", "org.au", "edu.au",
-  "co.jp", "ne.jp", "or.jp", "ac.jp",
-  "co.nz", "co.kr", "co.in", "com.br", "com.cn", "com.mx", "com.sg", "com.tw", "com.hk",
-  "github.io", "vercel.app", "netlify.app", "pages.dev", "appspot.com",
-]);
-
-const NON_AUTH_COOKIE_NAMES = new Set([
-  "nid", "aec", "socs", "enid", "__secure-enid", "1p_jar", "consent", "otz", "dv",
-  "__host-gaps", "gaps", "lsolh", "search_samesite", "uule", "cgic", "smsv",
-  "_ga", "_gid", "_gat", "_gcl_au", "_fbp", "_fbc", "_uetsid", "_uetvid", "_clck", "_clsk",
-  "hubspotutk", "__hstc", "__hssc", "__hssrc",
-  "__cf_bm", "cf_clearance", "_cfuvid", "__cflb", "aws-waf-token", "ak_bmsc", "bm_sz",
-  "_abck", "datadome", "reese84", "__ddg1_", "__ddg2_",
-  "csrftoken", "csrf_token", "_csrf", "xsrf-token",
-  "cookie_consent", "cookieconsent_status", "optanonconsent", "optanonalertboxclosed", "euconsent-v2",
-  "_octo", "_device_id", "color_mode", "preferred_color_mode", "tz",
-]);
-
-const NON_AUTH_COOKIE_PREFIXES = [
-  /^_ga_/,
-  /^_gat_/,
-  /^_gcl_/,
-  /^_hj/,
-  /^_pk_/,
-  /^__utm/,
-  /^ajs_/,
-  /^__hs/,
-  /^_px\d*(?:$|_)/,
-  /^_pxde$/,
-  /^_pxvid$/,
-  /^incap_ses_/,
-  /^visid_incap_/,
-  /^ph_/i,
-];
-
-const AUTH_SESSION_COOKIE_NAMES = new Set([
-  "user_session",
-  "__host-user_session_same_site",
-  "dotcom_user",
-]);
-
-const GOOGLE_AUTH_COOKIE_NAMES = new Set([
-  "sid", "hsid", "ssid", "apisid", "sapisid",
-  "__secure-1psid", "__secure-3psid", "__secure-1papisid", "__secure-3papisid",
-]);
+function profileOpts(profileDir) {
+  return profileDir !== undefined && profileDir !== null ? { profileDir } : {};
+}
 
 const AUTH_PATH_RE = /(?:^|\/)(?:log[_-]?in|sign[_-]?in|sign[_-]?out|log[_-]?out|oauth[^/]*|auth(?:enticate|orize)?|sso|saml|rejected)(?:\.[a-z0-9]+)?(?:\/|$)/i;
 
@@ -298,44 +264,6 @@ function isGoogleSigninRejectedUrl(rawUrl) {
     parsed.pathname === "/signin/rejected" ||
     parsed.pathname.startsWith("/signin/rejected/")
   );
-}
-
-function isNonAuthCookie(cookie) {
-  const name = String(cookie.name || "").trim().toLowerCase();
-  if (!name) return false;
-  if (NON_AUTH_COOKIE_NAMES.has(name)) return true;
-  if (NON_AUTH_COOKIE_PREFIXES.some((re) => re.test(name))) return true;
-  if (
-    /(^|[-_.])(csrf|xsrf)[-_]?token$/i.test(name) ||
-    /(?:csrf|xsrf)token/i.test(name) ||
-    /^__(?:host|secure)-(?:next-auth|authjs)\.(?:csrf-token|callback-url)$/i.test(name)
-  ) {
-    return true;
-  }
-  if (name === "logged_in" && typeof cookie.value === "string") {
-    const val = cookie.value.trim().toLowerCase();
-    if (val === "no" || val === "false" || val === "0") return true;
-  }
-  return false;
-}
-
-function normalizeCookieDomain(raw) {
-  return String(raw || "").trim().toLowerCase().replace(/^\.+/, "").replace(/\.+$/, "");
-}
-
-function isLoopbackCookieDomain(domain) {
-  return domain === "localhost" || domain.endsWith(".localhost") || domain === "127.0.0.1" || domain === "::1" || domain === "[::1]";
-}
-
-function baseDomainOf(host) {
-  if (!host || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":")) return host;
-  const labels = host.split(".").filter(Boolean);
-  if (labels.length <= 2) return labels.join(".");
-  const lastTwo = `${labels[labels.length - 2]}.${labels[labels.length - 1]}`;
-  if (MULTI_LABEL_TLDS.has(lastTwo) && labels.length >= 3) {
-    return labels.slice(-3).join(".");
-  }
-  return labels.slice(-2).join(".");
 }
 
 /**
@@ -361,11 +289,8 @@ function groupSignedInSites(cookies, recentPages = []) {
     const site = baseDomainOf(domain);
     if (!site) continue;
     const name = String(cookie.name || "").trim().toLowerCase();
-    if (name === "logged_in" && typeof cookie.value === "string") {
-      const val = cookie.value.trim().toLowerCase();
-      if (val === "no" || val === "false" || val === "0") {
-        loggedOutSites.add(site);
-      }
+    if (isLoggedOutCookie(cookie)) {
+      loggedOutSites.add(site);
     }
     if (isNonAuthCookie(cookie)) continue;
     let entry = groups.get(site);
@@ -452,10 +377,12 @@ class PaneHost {
    *   onPicked: (event: import("./contract").PickEvent) => void,
    *   createCdp?: (webContents: Electron.WebContents) => TabCdp,
    *   createPicker?: (deps: ConstructorParameters<typeof PickerSession>[0]) => PickerSession,
+   *   chromeImporter?: typeof chromeCookieImport,
    * }} deps
    */
   constructor(deps) {
     this.deps = deps;
+    this.chromeImporter = deps.chromeImporter || chromeCookieImport;
     this.window = deps.window;
     /** Every chat's tabs; each record's `chat` says whose. */
     /** @type {Map<TabId, { chat: ChatKey, state: TabState, view: Electron.WebContentsView | null }>} */
@@ -806,10 +733,8 @@ class PaneHost {
       tab.view.webContents.navigationHistory.clear();
       this.readNavigation(tab);
     }
-    clearTimeout(this._cookieDebounceTimer);
-    this._cookieDebounceTimer = null;
     this.publish();
-    this.notifySignedInSitesChanged();
+    this.flushSignedInSitesChanged();
   }
 
   /** @returns {Promise<import("./contract").SignedInSite[]>} */
@@ -859,25 +784,12 @@ class PaneHost {
 
     const matchingTabs = [];
     const storageOrigins = new Set([...hosts].map((host) => `https://${host}`));
-    for (const tab of this.tabs.values()) {
-      if (!tab.view) continue;
-      const wc = tab.view.webContents;
-      if (typeof wc.isDestroyed === "function" && wc.isDestroyed()) continue;
-      const currentUrl = wc.getURL() || tab.state.url;
-      if (!currentUrl) continue;
-      let parsed;
-      try {
-        parsed = new URL(currentUrl);
-      } catch {
-        continue;
-      }
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
-      const host = normalizeCookieDomain(parsed.hostname);
+    this.forEachLiveHttpTab((_tab, wc, parsed, host) => {
       if (baseDomainOf(host) === target || host === target || host.endsWith(`.${target}`)) {
         storageOrigins.add(parsed.origin);
         matchingTabs.push(wc);
       }
-    }
+    });
 
     if (ses && typeof ses.clearStorageData === "function") {
       await Promise.all(
@@ -889,10 +801,40 @@ class PaneHost {
     for (const wc of matchingTabs) {
       if (typeof wc.reload === "function") wc.reload();
     }
-    clearTimeout(this._cookieDebounceTimer);
-    this._cookieDebounceTimer = null;
-    this.notifySignedInSitesChanged();
+    this.flushSignedInSitesChanged();
     return await this.listSignedInSites();
+  }
+
+  /** @param {string} [profileDir] @returns {Promise<import("./contract").ChromeImportPreview>} */
+  async previewChromeLogins(profileDir) {
+    return await this.chromeImporter.listImportableChromeSites(profileOpts(profileDir));
+  }
+
+  /** @param {string[]} sites @param {string} [profileDir] @returns {Promise<import("./contract").ChromeImportResult>} */
+  async importChromeLogins(sites, profileDir) {
+    const result = await this.chromeImporter.importChromeSites({
+      session: this.deps.session,
+      sites,
+      ...profileOpts(profileDir),
+    });
+    const importedSet = new Set(Array.isArray(result && result.importedSites) ? result.importedSites : []);
+    const hasGoogle = Boolean(result && result.hasGoogle);
+
+    this.forEachLiveHttpTab((tab, wc, _parsed, host) => {
+      if (tab.state.notice && tab.state.notice.kind === "auth-blocked" && hasGoogle) {
+        tab.state.notice = null;
+        Promise.resolve(this.load(tab, "https://mail.google.com")).catch((err) => {
+          console.warn(`[browser-pane] Loading https://mail.google.com after Chrome import failed: ${err.message}`);
+        });
+        return;
+      }
+      if (importedSet.has(baseDomainOf(host)) && typeof wc.reload === "function") {
+        wc.reload();
+      }
+    });
+
+    this.flushSignedInSitesChanged();
+    return result;
   }
 
   /** @param {TabId} id */
@@ -1798,6 +1740,30 @@ class PaneHost {
       tab.state.pauseReason = "user";
       if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
       this.publish();
+    }
+  }
+
+  flushSignedInSitesChanged() {
+    clearTimeout(this._cookieDebounceTimer);
+    this._cookieDebounceTimer = null;
+    this.notifySignedInSitesChanged();
+  }
+
+  forEachLiveHttpTab(fn) {
+    for (const tab of this.tabs.values()) {
+      if (!tab.view) continue;
+      const wc = tab.view.webContents;
+      if (typeof wc.isDestroyed === "function" && wc.isDestroyed()) continue;
+      const currentUrl = wc.getURL() || tab.state.url;
+      if (!currentUrl) continue;
+      let parsed;
+      try {
+        parsed = new URL(currentUrl);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+      fn(tab, wc, parsed, normalizeCookieDomain(parsed.hostname));
     }
   }
 

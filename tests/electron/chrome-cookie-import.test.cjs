@@ -1,0 +1,803 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+const crypto = require("crypto");
+const childProcess = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { EventEmitter } = require("events");
+const { DatabaseSync } = require("node:sqlite");
+const { BrowserWindow, ipcMain } = require("electron");
+
+const WEBUI = path.resolve(__dirname, "..", "..", "src", "gaia", "apps", "webui");
+const {
+  CHROME_EPOCH_OFFSET_SEC,
+  decryptChromeCookieValue,
+  deriveMacChromeAesKey,
+  importChromeSites,
+  listChromeProfiles,
+  listImportableChromeSites,
+  mapChromeSameSite,
+  readChromeKeychainPassword,
+  withCopiedCookiesDb,
+} = require(path.join(WEBUI, "services/browser-pane/chrome-cookie-import.cjs"));
+const { PaneHost } = require(path.join(WEBUI, "services/browser-pane/pane-host.cjs"));
+const { CHANNELS, createBrowserPaneService } = require(path.join(WEBUI, "services/browser-pane/ipc.cjs"));
+
+const KEYCHAIN_PASSWORD = "super-secret-chrome-safe-storage-pass";
+const AES_IV = Buffer.alloc(16, 0x20);
+
+function chromeTimestampUs(unixSeconds) {
+  return BigInt(Math.floor(unixSeconds) + CHROME_EPOCH_OFFSET_SEC) * 1000000n;
+}
+
+function encryptV10Cookie({ plaintext, hostKey, metaVersion = 24, password = KEYCHAIN_PASSWORD }) {
+  const aesKey = deriveMacChromeAesKey(password);
+  const valueBuf = Buffer.from(plaintext, "utf8");
+  const payload =
+    Number(metaVersion) >= 24
+      ? Buffer.concat([crypto.createHash("sha256").update(hostKey, "utf8").digest(), valueBuf])
+      : valueBuf;
+  const cipher = crypto.createCipheriv("aes-128-cbc", aesKey, AES_IV);
+  const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);
+  return Buffer.concat([Buffer.from("v10", "utf8"), ciphertext]);
+}
+
+function insertChromeCookie(db, cookie) {
+  const insert = db.prepare(`
+    INSERT INTO cookies (
+      creation_utc, host_key, top_frame_site_key, name, value, encrypted_value,
+      path, expires_utc, is_secure, is_httponly, last_access_utc, has_expires,
+      is_persistent, priority, samesite, source_scheme, source_port,
+      last_update_utc, source_type, has_cross_site_ancestor
+    ) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, 2, 443, ?, 0, 0)
+  `);
+  const nowUs = chromeTimestampUs(Math.floor(Date.now() / 1000));
+  const expiresUs =
+    cookie.expiresUtc !== undefined
+      ? cookie.expiresUtc
+      : chromeTimestampUs(Math.floor(Date.now() / 1000) + 86400 * 30);
+  const enc = cookie.encryptedValue !== undefined ? cookie.encryptedValue : Buffer.alloc(0);
+  insert.run(
+    nowUs,
+    cookie.hostKey,
+    cookie.name,
+    cookie.value || "",
+    enc,
+    cookie.path !== undefined ? cookie.path : "/",
+    expiresUs,
+    cookie.isSecure !== undefined ? (cookie.isSecure ? 1 : 0) : 1,
+    cookie.isHttpOnly ? 1 : 0,
+    nowUs,
+    expiresUs === 0n || expiresUs === 0 ? 0 : 1,
+    cookie.sameSite !== undefined ? cookie.sameSite : -1,
+    nowUs
+  );
+}
+
+function createChromeCookiesDb(dbPath, { metaVersion = 24, cookies = [], walMode = false } = {}) {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  if (walMode) {
+    db.exec("PRAGMA journal_mode = WAL;");
+  }
+  db.exec(`
+    CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR);
+    CREATE TABLE cookies(
+      creation_utc INTEGER NOT NULL,
+      host_key TEXT NOT NULL,
+      top_frame_site_key TEXT NOT NULL,
+      name TEXT NOT NULL,
+      value TEXT NOT NULL,
+      encrypted_value BLOB NOT NULL,
+      path TEXT NOT NULL,
+      expires_utc INTEGER NOT NULL,
+      is_secure INTEGER NOT NULL,
+      is_httponly INTEGER NOT NULL,
+      last_access_utc INTEGER NOT NULL,
+      has_expires INTEGER NOT NULL,
+      is_persistent INTEGER NOT NULL,
+      priority INTEGER NOT NULL,
+      samesite INTEGER NOT NULL,
+      source_scheme INTEGER NOT NULL,
+      source_port INTEGER NOT NULL,
+      last_update_utc INTEGER NOT NULL,
+      source_type INTEGER NOT NULL,
+      has_cross_site_ancestor INTEGER NOT NULL
+    );
+  `);
+  db.prepare("INSERT INTO meta (key, value) VALUES ('version', ?)").run(String(metaVersion));
+
+  for (const c of cookies) {
+    insertChromeCookie(db, c);
+  }
+  return db;
+}
+
+function makeTempHome() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "gaia-chrome-home-"));
+}
+
+function chromeDirFor(homeDir) {
+  return path.join(homeDir, "Library", "Application Support", "Google", "Chrome");
+}
+
+function makeMockSession({ failCookieNames = new Set() } = {}) {
+  const ses = new EventEmitter();
+  ses.setPermissionRequestHandler = jest.fn();
+  ses.setPermissionCheckHandler = jest.fn();
+  ses.setDevicePermissionHandler = jest.fn();
+  ses.webRequest = { onBeforeRequest: jest.fn() };
+  ses.clearStorageData = jest.fn(() => Promise.resolve());
+  ses.clearCache = jest.fn(() => Promise.resolve());
+  ses.clearAuthCache = jest.fn(() => Promise.resolve());
+  const setCalls = [];
+  ses.cookies = {
+    get: jest.fn(() => Promise.resolve([])),
+    set: jest.fn(async (details) => {
+      if (failCookieNames.has(details.name)) {
+        throw new Error(`Rejected cookie ${details.name}`);
+      }
+      setCalls.push(details);
+    }),
+    flushStore: jest.fn(() => Promise.resolve()),
+    remove: jest.fn(() => Promise.resolve()),
+  };
+  return { ses, setCalls };
+}
+
+describe("mapChromeSameSite", () => {
+  test.each([
+    [-1, "unspecified"],
+    [-1n, "unspecified"],
+    [0, "no_restriction"],
+    [0n, "no_restriction"],
+    [1, "lax"],
+    [1n, "lax"],
+    [2, "strict"],
+    [2n, "strict"],
+    [99, "unspecified"],
+    [null, "unspecified"],
+    [undefined, "unspecified"],
+  ])("maps %p to %s", (input, expected) => {
+    expect(mapChromeSameSite(input)).toBe(expected);
+  });
+});
+
+describe("listChromeProfiles", () => {
+  test("returns unsupported on non-macOS platforms", () => {
+    const homeDir = makeTempHome();
+    try {
+      expect(listChromeProfiles({ platform: "linux", homeDir })).toEqual({ supported: false, profiles: [] });
+      expect(listChromeProfiles({ platform: "win32", homeDir })).toEqual({ supported: false, profiles: [] });
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns empty profiles when Chrome is not installed", () => {
+    const homeDir = makeTempHome();
+    try {
+      expect(listChromeProfiles({ platform: "darwin", homeDir })).toEqual({ supported: true, profiles: [] });
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("scans Default first and reads display names from Local State", () => {
+    const homeDir = makeTempHome();
+    try {
+      const chromeDir = chromeDirFor(homeDir);
+      fs.mkdirSync(path.join(chromeDir, "Default"), { recursive: true });
+      fs.mkdirSync(path.join(chromeDir, "Profile 2"), { recursive: true });
+      fs.mkdirSync(path.join(chromeDir, "Profile 10"), { recursive: true });
+      fs.mkdirSync(path.join(chromeDir, "Profile NoCookies"), { recursive: true });
+      fs.mkdirSync(path.join(chromeDir, "System Profile"), { recursive: true });
+
+      fs.writeFileSync(path.join(chromeDir, "Default", "Cookies"), "");
+      fs.writeFileSync(path.join(chromeDir, "Profile 2", "Cookies"), "");
+      fs.writeFileSync(path.join(chromeDir, "Profile 10", "Cookies"), "");
+      fs.writeFileSync(path.join(chromeDir, "System Profile", "Cookies"), "");
+      fs.writeFileSync(
+        path.join(chromeDir, "Local State"),
+        JSON.stringify({
+          profile: {
+            info_cache: {
+              "Profile 2": { name: "Work Profile" },
+              Default: { name: "Tyler Personal" },
+            },
+          },
+        })
+      );
+
+      expect(listChromeProfiles({ platform: "darwin", homeDir })).toEqual({
+        supported: true,
+        profiles: [
+          { dir: "Default", name: "Tyler Personal" },
+          { dir: "Profile 2", name: "Work Profile" },
+          { dir: "Profile 10", name: "Profile 10" },
+        ],
+      });
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("listImportableChromeSites", () => {
+  test("returns unsupported on non-macOS platforms", () => {
+    const homeDir = makeTempHome();
+    try {
+      expect(listImportableChromeSites({ platform: "linux", homeDir })).toEqual({
+        supported: false,
+        profiles: [],
+        selectedProfile: null,
+        sites: [],
+      });
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("groups sites, preserves Google auth cookies, pins Google & Gmail first, and never calls Keychain", () => {
+    const homeDir = makeTempHome();
+    const execFileSpy = jest.spyOn(childProcess, "execFile");
+    try {
+      const chromeDir = chromeDirFor(homeDir);
+      const cookiesPath = path.join(chromeDir, "Default", "Cookies");
+      const future = chromeTimestampUs(Math.floor(Date.now() / 1000) + 3600 * 24 * 365);
+      const past = chromeTimestampUs(Math.floor(Date.now() / 1000) - 120);
+
+      const googleAuthNames = [
+        ["SID", ".google.com"],
+        ["HSID", ".google.com"],
+        ["SSID", ".google.com"],
+        ["APISID", ".google.com"],
+        ["SAPISID", ".google.com"],
+        ["OSID", "mail.google.com"],
+        ["NID", ".google.com"],
+        ["__Secure-1PSID", ".google.com"],
+        ["__Secure-3PSID", ".google.com"],
+        ["__Secure-1PAPISID", ".google.com"],
+        ["__Secure-3PAPISID", ".google.com"],
+        ["__Secure-1PSIDTS", ".google.com"],
+        ["__Secure-3PSIDTS", ".google.com"],
+        ["__Secure-1PSIDCC", ".google.com"],
+        ["__Secure-3PSIDCC", ".google.com"],
+        ["LSID", "accounts.google.com"],
+        ["__Host-GAPS", "accounts.google.com"],
+        ["ACCOUNT_CHOOSER", "accounts.google.com"],
+      ];
+
+      const cookies = [
+        ...googleAuthNames.map(([name, hostKey]) => ({
+          hostKey,
+          name,
+          encryptedValue: Buffer.from("unreadable-without-keychain"),
+          expiresUtc: future,
+        })),
+        { hostKey: ".google.com", name: "AEC", expiresUtc: future },
+        { hostKey: ".google.com", name: "SOCS", expiresUtc: future },
+        { hostKey: ".google.com", name: "OLD_SID", expiresUtc: past },
+        { hostKey: ".porkbun.com", name: "pb_sess", expiresUtc: future },
+        { hostKey: ".porkbun.com", name: "pb_auth", expiresUtc: future },
+        { hostKey: ".porkbun.com", name: "pb_prefs", expiresUtc: 0n },
+        { hostKey: ".github.com", name: "user_session", expiresUtc: future },
+        { hostKey: ".github.com", name: "_octo", expiresUtc: future },
+        { hostKey: "expired-only.org", name: "sess", expiresUtc: past },
+        { hostKey: "localhost", name: "dev_token", expiresUtc: future },
+      ];
+
+      const db = createChromeCookiesDb(cookiesPath, { cookies });
+      db.close();
+
+      fs.writeFileSync(
+        path.join(chromeDir, "Local State"),
+        JSON.stringify({ profile: { info_cache: { Default: { name: "Default" } } } })
+      );
+
+      const preview = listImportableChromeSites({
+        platform: "darwin",
+        homeDir,
+      });
+
+      expect(execFileSpy).not.toHaveBeenCalled();
+      expect(preview).toEqual({
+        supported: true,
+        profiles: [{ dir: "Default", name: "Default" }],
+        selectedProfile: "Default",
+        sites: [
+          {
+            site: "google.com",
+            label: "Google & Gmail",
+            url: "https://mail.google.com",
+            cookieCount: googleAuthNames.length,
+            isGoogle: true,
+          },
+          {
+            site: "porkbun.com",
+            label: "porkbun.com",
+            url: "https://porkbun.com",
+            cookieCount: 3,
+            isGoogle: false,
+          },
+          {
+            site: "github.com",
+            label: "github.com",
+            url: "https://github.com",
+            cookieCount: 1,
+            isGoogle: false,
+          },
+        ],
+      });
+    } finally {
+      execFileSpy.mockRestore();
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("copies WAL sidecar files when Chrome has uncheckpointed writes and removes temp dir", () => {
+    const homeDir = makeTempHome();
+    let openDb;
+    try {
+      const cookiesPath = path.join(chromeDirFor(homeDir), "Default", "Cookies");
+      openDb = createChromeCookiesDb(cookiesPath, { walMode: true, cookies: [] });
+      const future = chromeTimestampUs(Math.floor(Date.now() / 1000) + 3600);
+      insertChromeCookie(openDb, {
+        hostKey: ".linear.app",
+        name: "lin_sess",
+        encryptedValue: Buffer.from("v10"),
+        expiresUtc: future,
+        isHttpOnly: true,
+        sameSite: 1,
+      });
+
+      expect(fs.existsSync(`${cookiesPath}-wal`)).toBe(true);
+
+      const preview = listImportableChromeSites({ platform: "darwin", homeDir });
+      expect(preview.sites).toEqual([
+        {
+          site: "linear.app",
+          label: "linear.app",
+          url: "https://linear.app",
+          cookieCount: 1,
+          isGoogle: false,
+        },
+      ]);
+
+      const beforeTempDirs = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("gaia-chrome-cookies-"));
+      let seenTempDir = null;
+      withCopiedCookiesDb(cookiesPath, (db) => {
+        const rows = db.prepare("SELECT host_key FROM cookies").all();
+        expect(rows).toHaveLength(1);
+        const nowDirs = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("gaia-chrome-cookies-"));
+        seenTempDir = nowDirs.find((d) => !beforeTempDirs.includes(d));
+        expect(seenTempDir).toBeTruthy();
+        const mode = fs.statSync(path.join(os.tmpdir(), seenTempDir)).mode & 0o777;
+        expect(mode).toBe(0o700);
+      });
+      expect(fs.existsSync(path.join(os.tmpdir(), seenTempDir))).toBe(false);
+    } finally {
+      if (openDb) openDb.close();
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects unknown, empty, or traversal profileDir", () => {
+    const homeDir = makeTempHome();
+    try {
+      const db = createChromeCookiesDb(path.join(chromeDirFor(homeDir), "Default", "Cookies"));
+      db.close();
+      expect(() => listImportableChromeSites({ platform: "darwin", homeDir, profileDir: "../etc" })).toThrow(/not found/);
+      expect(() => listImportableChromeSites({ platform: "darwin", homeDir, profileDir: "" })).toThrow(/not found/);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("decryptChromeCookieValue & importChromeSites", () => {
+  test("decrypts v24 cookies, sets domain/host-only/__Host- cookies, skips invalid ones, and flushes store", async () => {
+    const homeDir = makeTempHome();
+    try {
+      const cookiesPath = path.join(chromeDirFor(homeDir), "Profile 1", "Cookies");
+      const nowSec = Math.floor(Date.now() / 1000);
+      const futureSec = nowSec + 3600 * 24 * 90;
+      const future = chromeTimestampUs(futureSec);
+      const past = chromeTimestampUs(nowSec - 60);
+
+      const cookies = [
+        {
+          hostKey: ".google.com",
+          name: "SID",
+          encryptedValue: encryptV10Cookie({ plaintext: "sid-secret-val", hostKey: ".google.com" }),
+          path: "/",
+          expiresUtc: future,
+          isSecure: true,
+          isHttpOnly: false,
+          sameSite: -1,
+        },
+        {
+          hostKey: "accounts.google.com",
+          name: "LSID",
+          encryptedValue: encryptV10Cookie({ plaintext: "lsid-secret-val", hostKey: "accounts.google.com" }),
+          path: "/o",
+          expiresUtc: future,
+          isSecure: true,
+          isHttpOnly: true,
+          sameSite: 0,
+        },
+        {
+          hostKey: "mail.google.com",
+          name: "OSID",
+          encryptedValue: encryptV10Cookie({ plaintext: "osid-secret-val", hostKey: "mail.google.com" }),
+          path: "/mail",
+          expiresUtc: 0n,
+          isSecure: true,
+          isHttpOnly: true,
+          sameSite: 1,
+        },
+        {
+          hostKey: "accounts.google.com",
+          name: "__Host-GAPS",
+          encryptedValue: encryptV10Cookie({ plaintext: "gaps-secret-val", hostKey: "accounts.google.com" }),
+          path: "/ignored-path",
+          expiresUtc: future,
+          isSecure: false,
+          isHttpOnly: true,
+          sameSite: 2,
+        },
+        {
+          hostKey: ".google.com",
+          name: "TAMPERED_HASH",
+          encryptedValue: encryptV10Cookie({ plaintext: "bad-host", hostKey: ".evil.com" }),
+          expiresUtc: future,
+        },
+        {
+          hostKey: ".google.com",
+          name: "EXPIRED_SID",
+          encryptedValue: encryptV10Cookie({ plaintext: "old-val", hostKey: ".google.com" }),
+          expiresUtc: past,
+        },
+        {
+          hostKey: ".google.com",
+          name: "NON_V10",
+          encryptedValue: Buffer.from("v11ciphertext"),
+          expiresUtc: future,
+        },
+        {
+          hostKey: ".google.com",
+          name: "REJECTED_BY_ELECTRON",
+          encryptedValue: encryptV10Cookie({ plaintext: "val", hostKey: ".google.com" }),
+          expiresUtc: future,
+        },
+        {
+          hostKey: ".github.com",
+          name: "user_session",
+          value: "plain-gh-token",
+          expiresUtc: future,
+          isSecure: true,
+          isHttpOnly: true,
+          sameSite: 1,
+        },
+        {
+          hostKey: ".unselected.com",
+          name: "other_sess",
+          encryptedValue: encryptV10Cookie({ plaintext: "should-not-import", hostKey: ".unselected.com" }),
+          expiresUtc: future,
+        },
+      ];
+
+      const db = createChromeCookiesDb(cookiesPath, { metaVersion: 24, cookies });
+      db.close();
+
+      const execFileMock = jest.fn((_cmd, _args, _opts, cb) => cb(null, `${KEYCHAIN_PASSWORD}\n`, ""));
+      const { ses, setCalls } = makeMockSession({ failCookieNames: new Set(["REJECTED_BY_ELECTRON"]) });
+
+      const result = await importChromeSites({
+        session: ses,
+        sites: ["google.com", "github.com"],
+        profileDir: "Profile 1",
+        platform: "darwin",
+        homeDir,
+        execFileImpl: execFileMock,
+      });
+
+      expect(execFileMock).toHaveBeenCalledTimes(1);
+      expect(execFileMock).toHaveBeenCalledWith(
+        "/usr/bin/security",
+        ["find-generic-password", "-w", "-s", "Chrome Safe Storage", "-a", "Chrome"],
+        expect.objectContaining({ timeout: 60000 }),
+        expect.any(Function)
+      );
+
+      expect(result).toEqual({
+        ok: true,
+        importedSites: ["google.com", "github.com"],
+        importedCookies: 5,
+        skippedCookies: 3,
+        hasGoogle: true,
+      });
+      expect(ses.cookies.flushStore).toHaveBeenCalledTimes(1);
+
+      const byName = Object.fromEntries(setCalls.map((c) => [c.name, c]));
+      expect(byName.SID).toEqual({
+        url: "https://google.com/",
+        domain: ".google.com",
+        name: "SID",
+        value: "sid-secret-val",
+        path: "/",
+        secure: true,
+        httpOnly: false,
+        sameSite: "unspecified",
+        expirationDate: futureSec,
+      });
+      expect(byName.LSID).toEqual({
+        url: "https://accounts.google.com/o",
+        name: "LSID",
+        value: "lsid-secret-val",
+        path: "/o",
+        secure: true,
+        httpOnly: true,
+        sameSite: "no_restriction",
+        expirationDate: futureSec,
+      });
+      expect("domain" in byName.LSID).toBe(false);
+
+      expect(byName.OSID).toEqual({
+        url: "https://mail.google.com/mail",
+        name: "OSID",
+        value: "osid-secret-val",
+        path: "/mail",
+        secure: true,
+        httpOnly: true,
+        sameSite: "lax",
+      });
+      expect("domain" in byName.OSID).toBe(false);
+      expect("expirationDate" in byName.OSID).toBe(false);
+
+      expect(byName["__Host-GAPS"]).toEqual({
+        url: "https://accounts.google.com/",
+        name: "__Host-GAPS",
+        value: "gaps-secret-val",
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        sameSite: "strict",
+        expirationDate: futureSec,
+      });
+      expect("domain" in byName["__Host-GAPS"]).toBe(false);
+
+      expect(byName.user_session).toEqual({
+        url: "https://github.com/",
+        domain: ".github.com",
+        name: "user_session",
+        value: "plain-gh-token",
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        sameSite: "lax",
+        expirationDate: futureSec,
+      });
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("decrypts legacy pre-v24 cookies without 32-byte host hash prefix", () => {
+    const aesKey = deriveMacChromeAesKey(KEYCHAIN_PASSWORD);
+    const enc = encryptV10Cookie({ plaintext: "legacy-cookie", hostKey: ".example.com", metaVersion: 20 });
+    expect(
+      decryptChromeCookieValue({
+        encryptedValue: enc,
+        value: "",
+        hostKey: ".example.com",
+        metaVersion: 20,
+        aesKey,
+      })
+    ).toBe("legacy-cookie");
+  });
+
+  test.each([
+    [Object.assign(new Error("Command failed"), { code: 128 }), ""],
+    [Object.assign(new Error("Command failed"), { code: 36 }), "security: SecKeychainSearchCopyNext: User interaction is not allowed."],
+    [Object.assign(new Error("Command failed"), { code: 1 }), "User canceled the operation."],
+    [Object.assign(new Error("Command failed"), { code: 1 }), "Access denied."],
+  ])("maps Keychain cancellation %p to keychain_denied without secrets", async (err, stderr) => {
+    const execFileMock = jest.fn((_cmd, _args, _opts, cb) => cb(err, KEYCHAIN_PASSWORD, stderr));
+    const caught = await readChromeKeychainPassword({ execFileImpl: execFileMock }).catch((e) => e);
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught).toMatchObject({
+      code: "keychain_denied",
+      message: "macOS Keychain access was cancelled. Nothing was imported.",
+    });
+    expect(caught.message).not.toContain(KEYCHAIN_PASSWORD);
+  });
+
+  test("maps missing Keychain entry to keychain_not_found and never prompts before validating", async () => {
+    const homeDir = makeTempHome();
+    try {
+      const db = createChromeCookiesDb(path.join(chromeDirFor(homeDir), "Default", "Cookies"));
+      db.close();
+      const { ses } = makeMockSession();
+
+      const missingExec = jest.fn((_cmd, _args, _opts, cb) =>
+        cb(Object.assign(new Error("Command failed"), { code: 44 }), "", "The specified item could not be found in the keychain.")
+      );
+      await expect(
+        importChromeSites({
+          session: ses,
+          sites: ["google.com"],
+          platform: "darwin",
+          homeDir,
+          execFileImpl: missingExec,
+        })
+      ).rejects.toMatchObject({ code: "keychain_not_found" });
+
+      const uncalledExec = jest.fn();
+      await expect(
+        importChromeSites({
+          session: ses,
+          sites: [],
+          platform: "darwin",
+          homeDir,
+          execFileImpl: uncalledExec,
+        })
+      ).rejects.toThrow(/Select at least one site/);
+      await expect(
+        importChromeSites({
+          session: ses,
+          sites: ["google.com"],
+          platform: "linux",
+          homeDir,
+          execFileImpl: uncalledExec,
+        })
+      ).rejects.toThrow(/only supported on macOS/);
+      expect(uncalledExec).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("PaneHost and IPC Chrome import wiring", () => {
+  test("PaneHost.importChromeLogins triggers onSignedInSitesChanged, reloads matching tabs, and recovers auth-blocked Google tabs", async () => {
+    const { ses } = makeMockSession();
+    const window = new BrowserWindow();
+    const chromeImporter = {
+      listImportableChromeSites: jest.fn(async () => ({
+        supported: true,
+        profiles: [{ dir: "Default", name: "Default" }],
+        selectedProfile: "Default",
+        sites: [{ site: "google.com", label: "Google & Gmail", url: "https://mail.google.com", cookieCount: 5, isGoogle: true }],
+      })),
+      importChromeSites: jest.fn(async () => ({
+        ok: true,
+        importedSites: ["google.com", "github.com"],
+        importedCookies: 7,
+        skippedCookies: 0,
+        hasGoogle: true,
+      })),
+    };
+
+    const host = new PaneHost({
+      window,
+      session: ses,
+      publish: jest.fn(),
+      blockedPorts: () => [],
+      recentStore: { load: () => new Map(), save: jest.fn() },
+      goneChats: new Set(),
+      onToggleRequest: jest.fn(),
+      onShowRequest: jest.fn(),
+      openExternal: jest.fn(),
+      onSignedInSitesChanged: jest.fn(),
+      chromeImporter,
+    });
+
+    const blockedGoogleTab = host.openTab("https://accounts.google.com/v3/signin/rejected?continue=https://mail.google.com");
+    const gmailTab = host.openTab("https://mail.google.com/mail/u/0/");
+    const githubTab = host.openTab("https://github.com/amd/gaia");
+    const otherTab = host.openTab("https://example.com/");
+
+    host.tabs.get(blockedGoogleTab).state.notice = {
+      kind: "auth-blocked",
+      url: "https://accounts.google.com/v3/signin/rejected",
+    };
+
+    const preview = await host.previewChromeLogins("Default");
+    expect(chromeImporter.listImportableChromeSites).toHaveBeenCalledWith({ profileDir: "Default" });
+    expect(preview.sites[0].site).toBe("google.com");
+
+    const blockedWc = host.tabs.get(blockedGoogleTab).view.webContents;
+    const gmailWc = host.tabs.get(gmailTab).view.webContents;
+    const githubWc = host.tabs.get(githubTab).view.webContents;
+    const otherWc = host.tabs.get(otherTab).view.webContents;
+    blockedWc.loadURL.mockClear();
+
+    const res = await host.importChromeLogins(["google.com", "github.com"], "Default");
+    expect(res.hasGoogle).toBe(true);
+    expect(chromeImporter.importChromeSites).toHaveBeenCalledWith({
+      session: ses,
+      sites: ["google.com", "github.com"],
+      profileDir: "Default",
+    });
+
+    expect(host.tabs.get(blockedGoogleTab).state.notice).toBeNull();
+    expect(blockedWc.loadURL).toHaveBeenCalledWith("https://mail.google.com");
+    expect(blockedWc.reload).not.toHaveBeenCalled();
+
+    expect(gmailWc.reload).toHaveBeenCalledTimes(1);
+    expect(githubWc.reload).toHaveBeenCalledTimes(1);
+    expect(otherWc.reload).not.toHaveBeenCalled();
+    expect(host.deps.onSignedInSitesChanged).toHaveBeenCalledTimes(1);
+
+    chromeImporter.importChromeSites.mockResolvedValueOnce({
+      ok: true,
+      importedSites: ["github.com"],
+      importedCookies: 1,
+      skippedCookies: 0,
+      hasGoogle: false,
+    });
+    host.tabs.get(blockedGoogleTab).state.notice = {
+      kind: "auth-blocked",
+      url: "https://accounts.google.com/v3/signin/rejected",
+    };
+    blockedWc.loadURL.mockClear();
+    await host.importChromeLogins(["github.com"], "Default");
+    expect(host.tabs.get(blockedGoogleTab).state.notice).toEqual({
+      kind: "auth-blocked",
+      url: "https://accounts.google.com/v3/signin/rejected",
+    });
+    expect(blockedWc.loadURL).not.toHaveBeenCalled();
+  });
+
+  test("IPC channels previewChromeLogins and importChromeLogins enforce sender and argument boundaries", async () => {
+    const { ses } = makeMockSession();
+    const window = new BrowserWindow();
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-chrome-ipc-"));
+    try {
+      const service = createBrowserPaneService({
+        ipcMain,
+        session: ses,
+        shell: { openExternal: jest.fn(() => Promise.resolve()) },
+        userDataDir,
+        savePathFor: (name) => path.join("/dl", name),
+        blockedPorts: () => [],
+        devServers: { list: () => [], stop: jest.fn() },
+      });
+      const host = service.attach(window);
+      host.chromeImporter = {
+        listImportableChromeSites: jest.fn(async () => ({
+          supported: true,
+          profiles: [{ dir: "Default", name: "Default" }],
+          selectedProfile: "Default",
+          sites: [],
+        })),
+        importChromeSites: jest.fn(async () => ({
+          ok: true,
+          importedSites: ["github.com"],
+          importedCookies: 2,
+          skippedCookies: 0,
+          hasGoogle: false,
+        })),
+      };
+
+      const invoke = (channel, sender, ...args) => ipcMain._handlers.get(channel)({ sender }, ...args);
+
+      const preview = await invoke(CHANNELS.previewChromeLogins, window.webContents);
+      expect(preview.supported).toBe(true);
+      expect(host.chromeImporter.listImportableChromeSites).toHaveBeenCalledWith({});
+
+      const imported = await invoke(CHANNELS.importChromeLogins, window.webContents, ["github.com"], "Default");
+      expect(imported.importedCookies).toBe(2);
+
+      expect(() => invoke(CHANNELS.previewChromeLogins, { send: jest.fn() })).toThrow(/Only the GAIA window/);
+      expect(() => invoke(CHANNELS.previewChromeLogins, window.webContents, "")).toThrow(/profileDir must be/);
+      expect(() => invoke(CHANNELS.importChromeLogins, window.webContents, [])).toThrow(/non-empty array/);
+      expect(() => invoke(CHANNELS.importChromeLogins, window.webContents, ["github.com"], 42)).toThrow(/profileDir must be/);
+    } finally {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+});

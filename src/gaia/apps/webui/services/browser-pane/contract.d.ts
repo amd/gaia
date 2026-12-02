@@ -32,6 +32,44 @@ export interface SignedInSite {
   cookieCount: number;
 }
 
+/** A local Google Chrome profile discovered on macOS. */
+export interface ChromeProfileInfo {
+  /** Profile directory name under Chrome's user data folder (e.g. "Default", "Profile 1"). */
+  dir: string;
+  /** Display name from Chrome's Local State, or the directory name when unavailable. */
+  name: string;
+}
+
+/** A site whose cookies can be imported from a local Chrome profile. */
+export interface ImportableChromeSite {
+  /** Normalized base host without leading dot (e.g. "google.com", "github.com"). */
+  site: string;
+  /** Friendly label shown in the import picker ("Google & Gmail" for google.com). */
+  label: string;
+  /** Best https URL for opening the site after import. */
+  url: string;
+  /** Number of non-expired, non-junk cookies discovered for this site. */
+  cookieCount: number;
+  isGoogle: boolean;
+}
+
+/** Metadata preview of Chrome profiles and importable sites (no Keychain prompt). */
+export interface ChromeImportPreview {
+  supported: boolean;
+  profiles: ChromeProfileInfo[];
+  selectedProfile: string | null;
+  sites: ImportableChromeSite[];
+}
+
+/** Summary returned after importing selected sites from Chrome into the pane session. */
+export interface ChromeImportResult {
+  ok: true;
+  importedSites: string[];
+  importedCookies: number;
+  skippedCookies: number;
+  hasGoogle: boolean;
+}
+
 /** A screen to emulate. size null fills the pane; colorScheme null follows the system. */
 export interface ViewportChoice {
   size: { width: number; height: number; mobile: boolean } | null;
@@ -243,6 +281,10 @@ export interface GaiaBrowserPaneAPI {
   signOutSite(site: string): Promise<SignedInSite[]>;
   /** Subscribes to signed-in site list changes (cookies or browsing data cleared). */
   onSignedInSitesChanged(cb: () => void): () => void;
+  /** Lists Chrome profiles and importable sites on macOS without triggering Keychain. */
+  previewChromeLogins(profileDir?: string): Promise<ChromeImportPreview>;
+  /** Imports cookies for selected base sites from Chrome into the pane session. */
+  importChromeLogins(sites: string[], profileDir?: string): Promise<ChromeImportResult>;
   openExternal(tabId: TabId): Promise<void>;
   /** Pause and Resume on the strip, and marking a tab private. */
   setControl(tabId: TabId, control: TabControl): Promise<void>;
