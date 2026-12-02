@@ -236,6 +236,51 @@ class LogSourcesResponse(BaseModel):
     sources: List[LogSourceInfo]
 
 
+class FeedbackRequest(BaseModel):
+    """What the Send feedback dialog sends; the backend adds system details."""
+
+    message: str = Field(..., max_length=20000)
+    kind: Optional[Literal["bug", "idea", "praise"]] = None
+    email: Optional[str] = Field(None, max_length=254)
+    #: The chat to include; only read when ``include_transcript`` is true.
+    session_id: Optional[str] = Field(None, max_length=100)
+    include_transcript: bool = False
+    #: The newest lines of GAIA's logs, redacted; ticked when reporting an error.
+    include_logs: bool = False
+    #: The error the user is reporting, as the chat showed it.
+    error: Optional[str] = Field(None, max_length=4000)
+    locale: Optional[str] = Field(None, max_length=35)
+    surface: Literal["desktop", "browser", "mobile"] = "browser"
+
+
+class FeedbackPreview(BaseModel):
+    """Exactly what would be sent besides the message, so the user can check it first."""
+
+    meta: Dict[str, Optional[str]]
+    transcript: Optional[str] = None
+    logs: Optional[str] = None
+    destination: str
+
+
+class FeedbackSent(BaseModel):
+    id: int
+    duplicate: bool = False
+
+
+class FeedbackPromptStatus(BaseModel):
+    """Whether the Agent UI should ask for feedback now: once per version, after real use of it."""
+
+    due: bool
+    asked: bool
+    version: str
+    #: When GAIA first ran this version; its usage counts from here.
+    since: str
+    messages: int
+    days: int
+    min_messages: int
+    min_days: int
+
+
 class ModelServerBackendRequest(BaseModel):
     """Choose the llama.cpp backend for chat models: ``auto`` or a backend name."""
 

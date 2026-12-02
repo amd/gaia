@@ -3,7 +3,7 @@
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
-import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings } from 'lucide-react';
+import { Copy, Check, AlertCircle, AlertTriangle, Bug, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
 import { AttachmentLink } from './AttachmentLink';
@@ -44,6 +44,7 @@ import { dateLocale, useT, type Translate } from '../i18n/useT';
 import type { MessageKey, MessageRef } from '../i18n/registry';
 import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
+import { useFeedbackStore } from '../stores/feedbackStore';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
@@ -645,6 +646,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         && (echo.echoed || message.failed === true || message.stalled === true || isErrorContent(message.content));
     const place = useInferencePlace();
     const showServerLog = useLogsStore((s) => s.show);
+    const reportBug = useFeedbackStore((s) => s.report);
     const openSettings = useChatStore((s) => s.openSettings);
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const failedTurn = useMemo(
@@ -993,6 +995,13 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.serverLog')}
+                        </button>
+                    )}
+                    {message.role === 'assistant' && (isError || endedBy) && !isStreaming && !message.stalled && (
+                        /* One click to tell the team, with the error and logs ticked; nothing is sent until they press Send. */
+                        <button type="button" className="msg-try-again" onClick={() => reportBug((message.failureText || endedBy || message.content).slice(0, 4000))}>
+                            <Bug size={12} aria-hidden="true" />
+                            {t('feedback.report')}
                         </button>
                     )}
                     {message.role === 'assistant' && !isStreaming && (namesFailureRecord(message.content) || namesFailureRecord(message.failureText ?? '')) && (

@@ -7,6 +7,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -440,4 +443,20 @@ func TestChatHelpCommandsBlockEndsAtALabelledRow(t *testing.T) {
 		return
 	}
 	t.Fatalf("no Commands block found in chatHelpText")
+}
+
+// The help panel names the same address `gaia feedback --help` and the Agent
+// UI do; HELP_EMAIL in src/gaia/feedback.py is the one place it is set.
+func TestHelpTextNamesTheHelpEmail(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "src", "gaia", "feedback.py"))
+	if err != nil {
+		t.Fatalf("read src/gaia/feedback.py: %v", err)
+	}
+	m := regexp.MustCompile(`(?m)^HELP_EMAIL = "([^"]+)"`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("HELP_EMAIL not found in src/gaia/feedback.py")
+	}
+	if !strings.Contains(chatHelpText, "Email "+string(m[1])) {
+		t.Errorf("help panel should say %q; it says:\n%s", "Email "+string(m[1]), chatHelpText)
+	}
 }

@@ -8,6 +8,7 @@ import { ChatView } from './components/ChatView';
 import { NewChat } from './components/NewChat';
 import { ModelNeededDialog } from './components/ModelNeededDialog';
 import { LogsDialog } from './components/LogsDialog';
+import { FeedbackDialog } from './components/FeedbackDialog';
 import { ShortcutsDialog } from './components/ShortcutsDialog';
 import { SetupScreen } from './components/SetupScreen';
 import { GoBackOffer } from './components/setup/GoBackOffer';
@@ -965,6 +966,7 @@ function App() {
                     onClose={close}
                 />
                 <ModelNeededDialog />
+                <FeedbackDialog />
                 <UpdateIndicator />
             </div>
         );
@@ -1081,6 +1083,7 @@ function App() {
             {settingsSection && <SettingsDialog onUseSkill={useSkill} />}
             <ModelNeededDialog />
             <LogsDialog />
+            <FeedbackDialog />
             {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
             <UpdateIndicator />
             {createError && (

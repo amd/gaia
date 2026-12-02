@@ -55,6 +55,10 @@ export interface ApiSchemas {
   EmbedderBody: EmbedderBody;
   EvalMailboxRequest: EvalMailboxRequest;
   FeaturesUpdate: FeaturesUpdate;
+  FeedbackPreview: FeedbackPreview;
+  FeedbackPromptStatus: FeedbackPromptStatus;
+  FeedbackRequest: FeedbackRequest;
+  FeedbackSent: FeedbackSent;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
   FilePreviewResponse: FilePreviewResponse;
@@ -743,6 +747,48 @@ export interface FeaturesUpdate {
   overrides?: {
     [k: string]: boolean | undefined;
   };
+}
+/**
+ * Exactly what would be sent besides the message, so the user can check it first.
+ */
+export interface FeedbackPreview {
+  destination: string;
+  logs?: string | null;
+  meta: {
+    [k: string]: string | null | undefined;
+  };
+  transcript?: string | null;
+}
+/**
+ * Whether the Agent UI should ask for feedback now: once per version, after real use of it.
+ */
+export interface FeedbackPromptStatus {
+  asked: boolean;
+  days: number;
+  due: boolean;
+  messages: number;
+  min_days: number;
+  min_messages: number;
+  since: string;
+  version: string;
+}
+/**
+ * What the Send feedback dialog sends; the backend adds system details.
+ */
+export interface FeedbackRequest {
+  email?: string | null;
+  error?: string | null;
+  include_logs?: boolean;
+  include_transcript?: boolean;
+  kind?: ("bug" | "idea" | "praise") | null;
+  locale?: string | null;
+  message: string;
+  session_id?: string | null;
+  surface?: "desktop" | "browser" | "mobile";
+}
+export interface FeedbackSent {
+  duplicate?: boolean;
+  id: number;
 }
 /**
  * Response with file content preview.

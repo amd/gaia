@@ -77,6 +77,7 @@ from .routers import chat as chat_router_mod
 from .routers import connectors as connectors_router_mod
 from .routers import documents as documents_router_mod
 from .routers import environment as environment_router_mod
+from .routers import feedback as feedback_router_mod
 from .routers import files as files_router_mod
 from .routers import goals as goals_router_mod
 from .routers import gpu_memory as gpu_memory_router_mod
@@ -938,6 +939,7 @@ def create_app(
     app.include_router(resources_router_mod.router)
     app.include_router(lemonade_router_mod.router)
     app.include_router(logs_router_mod.router)
+    app.include_router(feedback_router_mod.router)
     app.include_router(providers_router_mod.router)
     app.include_router(run_modes_router_mod.router)
     app.include_router(speech_router_mod.router)

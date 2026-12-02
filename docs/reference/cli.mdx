@@ -877,6 +877,35 @@ On Windows, `--lemonade` also kills orphaned `llama-server.exe` and `lemonade-tr
 `--port` only targets a socket that is *listening* on exactly that port — clients connected to it, and servers on a port that merely shares a prefix, are left alone. Before killing, it checks the owning process: GAIA's servers run under a Python or Node interpreter, so a native service (a database, `svchost`, `nginx`) on a mistyped port gets a refusal message instead of a `kill -9`. Port-listing and forceful termination commands time out after five seconds and report inspection failures. If only some listeners are terminated, the command reports the killed, refused, and failed processes and exits 1. An empty port exits 0 because the requested stopped state already holds. `--lemonade` propagates failures from its port-based stop path. Both stop paths for the API server — `gaia api stop` and `python -m gaia.api.app stop` — use the same targeting.
 </Note>
 
+### Feedback Command
+
+Send a bug report, an idea or praise to the GAIA team at amd-gaia.ai.
+
+```bash
+gaia feedback [MESSAGE] [OPTIONS]
+```
+
+The message goes with the GAIA version, OS and agent program; secrets and your home folder
+are taken out first. No chat or log is included; use **Send feedback** in the
+[Agent UI](/guides/agent-ui/desktop#send-feedback) to attach those. Omit `MESSAGE` to read it
+from stdin.
+
+**Options:**
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `--kind` | `bug`, `idea` or `praise` | What it is |
+| `--email` | string | Where the team may reply |
+| `--dry-run` | flag | Print exactly what would be sent, and send nothing |
+
+```bash
+gaia feedback --kind bug "Setup froze on Checking this PC"
+```
+
+Exits 1 with the reason when it can't be sent (no internet, too many in a short time, or GAIA
+set to Offline). For issues, feature ideas or working together, email
+[gaia@amd.com](mailto:gaia@amd.com).
+
 ### Agent Command
 
 Author, version, validate, and share GAIA agents.

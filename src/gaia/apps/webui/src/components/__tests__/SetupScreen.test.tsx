@@ -155,9 +155,9 @@ describe('SetupScreen: checking this PC', () => {
         renderSetup();
         expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked)$/ })).toBeInTheDocument();
         await waitFor(() => expect(mockedApi.getSetupPlan).toHaveBeenCalled());
-        // While it checks, only "Having trouble?" can be pressed; the logs and report wait behind it.
-        const enabled = () => screen.queryAllByRole('button').filter((b) => !(b as HTMLButtonElement).disabled).map((b) => b.textContent?.trim());
-        expect(enabled()).toEqual(['Having trouble?']);
+        // While it checks, only Send feedback and "Having trouble?" can be pressed; the logs and report wait behind it.
+        const enabled = () => screen.queryAllByRole('button').filter((b) => !(b as HTMLButtonElement).disabled).map((b) => b.textContent?.trim() || b.getAttribute('aria-label'));
+        expect(enabled()).toEqual(['Send feedback', 'Having trouble?']);
         expect(railStep('Check this PC')).toHaveAttribute('aria-current', 'step');
         answer(HARDWARE);
         expect(await screen.findByRole('region', { name: 'What setup found' })).toBeInTheDocument();
@@ -335,7 +335,8 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         mockedApi.startSetup.mockResolvedValue({ state: 'failed', server_only: true, error: 'Lemonade did not start within 20 seconds.', steps: [] });
         renderSetup();
         await screen.findByRole('alert');
-        fireEvent.click(screen.getByRole('button', { name: 'Checks log' }));
+        // "Having trouble?" opens itself a render after the failure shows.
+        fireEvent.click(await screen.findByRole('button', { name: 'Checks log' }));
         const text = document.querySelector('.setup-log-pre')?.textContent ?? '';
         expect(text).toMatch(/^This PC: GPU and NPU not read \(no model server answered\)/);
         expect(text).not.toMatch(/no GPU reported/);

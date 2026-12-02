@@ -308,6 +308,31 @@ the top of the project. When that file exists, GAIA uses it:
   stops the servers it left running, checking each process is still the one
   it started.
 
+## Send feedback
+
+Tell the GAIA team about a bug, an idea, or what you love or hate. Select the speech-bubble
+button at the bottom of the sidebar (it is also at the top of every setup screen), write a
+line or two, and select **Send**. **Ctrl+Enter** sends too.
+
+- **What is sent:** your message, the GAIA version, your system, the model and the agent
+  program. Select **See what's sent** to read every field before you send.
+- **Only if you tick it:** **Include this chat** adds the open chat, and **Include GAIA's
+  recent logs** adds the last lines GAIA wrote. Secrets and your home folder are taken out
+  of both on your PC first, and both are deleted 90 days after they arrive.
+- **Report an error in one click:** an answer that failed shows **Report this**. It opens
+  the same window marked as a bug, with the error and the logs ticked. Nothing is sent until
+  you select **Send**.
+- **Once in a while, GAIA asks.** After you have used a version for a while (30 messages on
+  3 different days), GAIA asks once what you use it for and what would make it better. Each
+  update asks at most once, and never if you already sent feedback on that version, from the
+  app or `gaia feedback`.
+- **Want a reply?** Add your email; it is kept with your feedback until the team deletes it.
+  For issues, feature ideas or working together, you can also email
+  [gaia@amd.com](mailto:gaia@amd.com).
+
+Feedback goes to amd-gaia.ai, so it needs an internet connection; the text you wrote stays in
+the window if sending fails. From a terminal, use [`gaia feedback`](/reference/cli#feedback-command).
+
 ## Keeping the PC awake
 
 GAIA keeps the PC from idle-sleeping while a chat is working; see [Notifications](/guides/agent-ui/control#notifications) for the battery level it stops at. If the PC does sleep mid-reply, see [Long responses](/guides/agent-ui/chat#long-responses).

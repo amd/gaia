@@ -1,0 +1,308 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+// The public feedback intake and the triage API, against real SQLite.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
+import { DAILY_CHARS, LIMITS, RATE, TRANSCRIPT_DAYS, parseEdit, parseSubmission, removeOldTranscripts, senderKey } from "../src/feedback";
+import { memoryD1 } from "./d1";
+
+const NOW = new Date("2026-06-15T12:00:00.000Z");
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+});
+afterEach(() => vi.useRealTimers());
+
+// Production-shaped: Access configured, no dev bypass. The intake must work anyway; /admin must not.
+const prodEnv = (db = memoryD1()) => ({
+  DB: db,
+  GITHUB_REPO: "amd/gaia",
+  NPM_PACKAGE: "x",
+  PYPI_PACKAGE: "y",
+  ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+  ACCESS_AUD: "aud",
+  FEEDBACK_SALT: "test-salt",
+});
+const devEnv = (db = memoryD1()) => ({ ...prodEnv(db), ACCESS_TEAM_DOMAIN: "", ACCESS_AUD: "", ADMIN_DEV_NO_AUTH: "1" });
+
+const send = (env: object, body: unknown, headers: Record<string, string> = {}, ip = "203.0.113.7") =>
+  worker.fetch(
+    new Request("https://amd-gaia.ai/api/feedback", {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": ip, ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }),
+    env as never,
+  );
+const admin = (env: object, path: string, init: RequestInit = {}) => worker.fetch(new Request(`http://localhost:8787/admin${path}`, init), env as never);
+const edit = (env: object, id: number, body: unknown, action = "feedback") =>
+  admin(env, `/api/feedback/${id}`, { method: "POST", headers: { "x-admin-action": action, "content-type": "application/json" }, body: JSON.stringify(body) });
+
+describe("parseSubmission", () => {
+  it("accepts a full submission and strips control characters", () => {
+    const s = parseSubmission({ message: " Crashed\u0000 on start \n", kind: "bug", email: "a@b.co", transcript: "user: hi", meta: { app_version: "0.26.0", os: "Windows" } });
+    expect(s).toMatchObject({ message: "Crashed on start", kind: "bug", email: "a@b.co", transcript: "user: hi" });
+    expect(s.meta).toMatchObject({ app_version: "0.26.0", os: "Windows", model: null });
+  });
+
+  it.each([
+    [{}, /message is required/],
+    [{ message: "   " }, /message is required/],
+    [{ message: 5 }, /message must be a string/],
+    [{ message: "x", kind: "rant" }, /kind must be one of/],
+    [{ message: "x", email: "nope" }, /email does not look/],
+    [{ message: "x", extra: 1 }, /Unknown field\(s\): extra/],
+    [{ message: "x", meta: { ip: "1.2.3.4" } }, /Unknown meta field\(s\): ip/],
+    [{ message: "x", meta: [] }, /meta must be an object/],
+    [{ message: "x".repeat(LIMITS.message + 1) }, /the most accepted is 5000/],
+    [[], /Send a JSON object/],
+  ])("refuses %j", (body, msg) => {
+    expect(() => parseSubmission(body)).toThrow(msg);
+  });
+});
+
+describe("POST /api/feedback (public)", () => {
+  it("stores feedback without any Access sign-in, and never stores the address", async () => {
+    const env = prodEnv();
+    const res = await send(env, { message: "Love the NPU speed", kind: "praise", meta: { app_version: "0.26.0" } });
+    expect(res.status).toBe(201);
+    const { id } = (await res.json()) as { id: number };
+    const row = await env.DB.prepare("SELECT * FROM feedback WHERE id = ?").bind(id).first<Record<string, string>>();
+    expect(row).toMatchObject({ message: "Love the NPU speed", kind: "praise", status: "new", app_version: "0.26.0" });
+    expect(JSON.stringify(row)).not.toContain("203.0.113.7");
+    expect(row!.ip_hash).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("keeps the rest of the Worker behind Access", async () => {
+    const env = prodEnv();
+    const res = await worker.fetch(new Request("https://amd-gaia.ai/admin/api/feedback"), env as never);
+    expect(res.status).toBe(401);
+  });
+
+  it("refuses everything when FEEDBACK_SALT is not set, saying so", async () => {
+    const res = await send({ ...prodEnv(), FEEDBACK_SALT: "" }, { message: "hi" });
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: string }).error).toMatch(/not configured/);
+  });
+
+  it("only accepts a JSON POST (a cross-site form cannot send one without a preflight)", async () => {
+    expect((await send(prodEnv(), "message=hi", { "content-type": "application/x-www-form-urlencoded" })).status).toBe(415);
+    expect((await send(prodEnv(), "message=hi", { "content-type": "text/plain" })).status).toBe(415);
+    const get = await worker.fetch(new Request("https://amd-gaia.ai/api/feedback"), prodEnv() as never);
+    expect(get.status).toBe(405);
+    expect(get.headers.get("allow")).toBe("POST");
+  });
+
+  it("answers bad input with 400 and the reason", async () => {
+    const res = await send(prodEnv(), "{not json");
+    expect(res.status).toBe(400);
+    const res2 = await send(prodEnv(), { message: "" });
+    expect(((await res2.json()) as { error: string }).error).toMatch(/message is required/);
+  });
+
+  it("accepts a request without a client address only on localhost (wrangler dev sends none)", async () => {
+    const res = await worker.fetch(
+      new Request("http://localhost:8787/api/feedback", { method: "POST", headers: { "content-type": "application/json" }, body: '{"message":"x"}' }),
+      prodEnv() as never,
+    );
+    expect(res.status).toBe(201);
+  });
+
+  it("refuses a request without a client address", async () => {
+    const res = await worker.fetch(
+      new Request("https://amd-gaia.ai/api/feedback", { method: "POST", headers: { "content-type": "application/json" }, body: '{"message":"x"}' }),
+      prodEnv() as never,
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it("takes a long chat in a non-Latin script, which costs several bytes a letter", async () => {
+    const res = await send(prodEnv(), { message: "x", transcript: "ع".repeat(LIMITS.transcript), logs: "ل".repeat(LIMITS.logs) });
+    expect(res.status).toBe(201);
+  });
+
+  it("refuses an oversized body before parsing it", async () => {
+    const res = await send(prodEnv(), { message: "x", transcript: "y".repeat(LIMITS.body) });
+    expect(res.status).toBe(413);
+  });
+
+  it("returns the first id when the same sender repeats the same text (a double click)", async () => {
+    const env = prodEnv();
+    const a = (await (await send(env, { message: "same" })).json()) as { id: number };
+    const again = await send(env, { message: "same" });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ id: a.id, duplicate: true });
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback").first<{ n: number }>())!.n).toBe(1);
+  });
+
+  it("rate-limits one sender, with Retry-After, without blocking anyone else", async () => {
+    const env = prodEnv();
+    for (let i = 0; i < RATE.perSender10Min; i++) expect((await send(env, { message: `m${i}` })).status).toBe(201);
+    const limited = await send(env, { message: "one more" });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("600");
+    expect((await send(env, { message: "someone else" }, {}, "198.51.100.1")).status).toBe(201);
+  });
+
+  it("caps a sender per day", async () => {
+    const env = prodEnv();
+    const stmt = env.DB.prepare("INSERT INTO feedback (created_at, message, ip_hash) VALUES (?, ?, (SELECT ip_hash FROM feedback LIMIT 1))");
+    await send(env, { message: "first" });
+    for (let i = 1; i < RATE.perSenderDay; i++) await stmt.bind(new Date(NOW.getTime() - 3600_000).toISOString(), `old${i}`).run();
+    const res = await send(env, { message: "today again" });
+    expect(res.status).toBe(429);
+    expect(((await res.json()) as { error: string }).error).toMatch(/tomorrow/);
+  });
+
+  it("counts characters as Python does, so an emoji is one", () => {
+    expect(() => parseSubmission({ message: "😀".repeat(LIMITS.message) })).not.toThrow();
+    expect(() => parseSubmission({ message: "😀".repeat(LIMITS.message + 1) })).toThrow(/5001 characters/);
+  });
+
+  it("treats one IPv6 /64 network as one sender", async () => {
+    expect(senderKey("203.0.113.7")).toBe("203.0.113.7");
+    expect(senderKey("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1:2::/64");
+    expect(senderKey("2001:0db8:0001:0002:ffff:1:2:3")).toBe("2001:db8:1:2::/64");
+    expect(senderKey("2001:db8::1")).toBe("2001:db8:0:0::/64");
+    const env = prodEnv();
+    for (let i = 0; i < RATE.perSender10Min; i++) expect((await send(env, { message: `v6 ${i}` }, {}, `2001:db8:1:2::${i + 1}`)).status).toBe(201);
+    expect((await send(env, { message: "rotated" }, {}, "2001:db8:1:2:dead:beef:0:1")).status).toBe(429);
+  });
+
+  it("pauses for everyone once a day's stored characters reach the cap", async () => {
+    const env = prodEnv();
+    const at = new Date(NOW.getTime() - 60_000).toISOString();
+    await env.DB.prepare("INSERT INTO feedback (created_at, message, ip_hash) VALUES (?, ?, 'h')").bind(at, "x".repeat(DAILY_CHARS)).run();
+    expect((await send(env, { message: "late" })).status).toBe(503);
+  });
+
+  it("refuses a streamed body past the limit without a length header", async () => {
+    const big = new TextEncoder().encode(JSON.stringify({ message: "x", transcript: "y".repeat(LIMITS.body) }));
+    const body = new ReadableStream({ start(c) { for (let i = 0; i < big.length; i += 65536) c.enqueue(big.slice(i, i + 65536)); c.close(); } });
+    const res = await worker.fetch(
+      new Request("https://amd-gaia.ai/api/feedback", { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.9" }, body, duplex: "half" } as RequestInit),
+      prodEnv() as never,
+    );
+    expect(res.status).toBe(413);
+  });
+
+  it("pauses for everyone past the daily total", async () => {
+    const env = prodEnv();
+    const at = new Date(NOW.getTime() - 60_000).toISOString();
+    await env.DB.batch(Array.from({ length: RATE.perDay }, (_, i) => env.DB.prepare("INSERT INTO feedback (created_at, message, ip_hash) VALUES (?, ?, ?)").bind(at, `x${i}`, `h${i}`)));
+    expect((await send(env, { message: "late" })).status).toBe(503);
+  });
+});
+
+describe("triage API (/admin/api/feedback)", () => {
+  async function seeded() {
+    const env = devEnv();
+    await send(env, { message: "App crashes when I attach a 100% CPU PDF", kind: "bug", transcript: "user: summarize\nassistant: ...", logs: "Error shown:\nModel ran out of context", meta: { app_version: "0.26.0", os: "Windows" } });
+    await send(env, { message: "Please add dark mode to the TUI", kind: "idea" }, {}, "198.51.100.2");
+    await send(env, { message: "Buy cheap watches", email: "spam@x.io" }, {}, "198.51.100.3");
+    await edit(env, 3, { status: "spam" });
+    return env;
+  }
+  const list = async (env: object, q = "") =>
+    (await admin(env, `/api/feedback?${q}`)).json() as Promise<{ items: Record<string, unknown>[]; counts: unknown[]; daily: unknown[]; oldestNewAt: string; newCount: number }>;
+
+  it("lists open items newest first, without transcripts, flagging which have one", async () => {
+    const env = await seeded();
+    const r = await list(env);
+    expect(r.items.map((i) => i.id)).toEqual([2, 1]);
+    expect(r.items[1]).toMatchObject({ kind: "bug", has_transcript: true, has_logs: true, message_length: 40 });
+    expect(r.items[0]).toMatchObject({ has_transcript: false, has_logs: false });
+    expect(r.items[1]).not.toHaveProperty("logs");
+    expect(r.items[1]).not.toHaveProperty("transcript");
+    expect(r.items[1]).not.toHaveProperty("ip_hash");
+    expect(r.oldestNewAt).toBe(NOW.toISOString());
+    expect(r).toMatchObject({ newCount: 2 });
+    expect(r.counts).toContainEqual({ status: "spam", kind: "none", n: 1 });
+    expect(r.daily).not.toContainEqual(expect.objectContaining({ kind: "none" }));
+  });
+
+  it("filters by status, kind and search, treating % and _ literally", async () => {
+    const env = await seeded();
+    expect((await list(env, "status=spam")).items.map((i) => i.id)).toEqual([3]);
+    expect((await list(env, "status=all&kind=idea")).items.map((i) => i.id)).toEqual([2]);
+    expect((await list(env, "status=all&kind=none")).items.map((i) => i.id)).toEqual([3]);
+    expect((await list(env, "q=100%25")).items.map((i) => i.id)).toEqual([1]);
+    expect((await list(env, "q=1_0")).items).toEqual([]);
+    expect((await list(env, "q=1%25%25")).items).toEqual([]);
+    expect((await list(env, "status=all&q=spam%40x")).items.map((i) => i.id)).toEqual([3]);
+  });
+
+  it("refuses unknown filter values with 400", async () => {
+    const env = devEnv();
+    expect((await admin(env, "/api/feedback?status=closed")).status).toBe(400);
+    expect((await admin(env, "/api/feedback?kind=rant")).status).toBe(400);
+    expect((await admin(env, "/api/feedback?range=3")).status).toBe(400);
+  });
+
+  it("returns one item in full with how many its sender sent, never the hash", async () => {
+    const env = await seeded();
+    const r = (await (await admin(env, "/api/feedback/1")).json()) as Record<string, unknown>;
+    expect(r).toMatchObject({ id: 1, transcript: "user: summarize\nassistant: ...", logs: "Error shown:\nModel ran out of context", from_sender: 1 });
+    expect(r).not.toHaveProperty("ip_hash");
+    expect((await admin(env, "/api/feedback/99")).status).toBe(404);
+  });
+
+  it("saves a triage edit and records who made it", async () => {
+    const env = await seeded();
+    const res = await edit(env, 1, { status: "triaged", note: "  repro on 0.26  ", issue_url: "https://github.com/amd/gaia/issues/42", kind: "bug" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "triaged", note: "repro on 0.26", issue_url: "https://github.com/amd/gaia/issues/42", updated_by: "dev@localhost", updated_at: NOW.toISOString() });
+    expect(await (await edit(env, 1, { note: "", issue_url: "" })).json()).toMatchObject({ note: null, issue_url: null, status: "triaged" });
+  });
+
+  it("refuses an edit without the action header, from another site, or with bad values", async () => {
+    const env = await seeded();
+    expect((await admin(env, "/api/feedback/1", { method: "POST", body: '{"status":"triaged"}' })).status).toBe(403);
+    expect((await admin(env, "/api/feedback/1", { method: "POST", headers: { "x-admin-action": "feedback", origin: "https://evil.example" }, body: '{"status":"triaged"}' })).status).toBe(403);
+    expect((await edit(env, 1, { status: "closed" })).status).toBe(400);
+    expect((await edit(env, 1, { issue_url: "https://evil.example/amd/gaia/issues/1" })).status).toBe(400);
+    expect((await edit(env, 1, {})).status).toBe(400);
+    expect((await edit(env, 99, { status: "triaged" })).status).toBe(404);
+  });
+
+  it("deletes an item for good only with its own action header", async () => {
+    const env = await seeded();
+    expect((await admin(env, "/api/feedback/1/delete", { method: "POST", headers: { "x-admin-action": "feedback" } })).status).toBe(403);
+    expect((await admin(env, "/api/feedback/1/delete", { method: "POST", headers: { "x-admin-action": "feedback-delete" } })).status).toBe(200);
+    expect((await admin(env, "/api/feedback/1")).status).toBe(404);
+    expect((await admin(env, "/api/feedback/1/delete", { method: "POST", headers: { "x-admin-action": "feedback-delete" } })).status).toBe(404);
+  });
+
+  it("serves the Feedback page", async () => {
+    const res = await admin(devEnv(), "/feedback");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('var REPO="amd/gaia";');
+  });
+});
+
+describe("parseEdit", () => {
+  it("only links issues and pull requests in this repo", () => {
+    expect(parseEdit({ issue_url: "https://github.com/amd/gaia/pull/7" }, "amd/gaia")).toEqual({ issue_url: "https://github.com/amd/gaia/pull/7" });
+    expect(() => parseEdit({ issue_url: "https://github.com/amdXgaia/issues/7" }, "amd/gaia")).toThrow(/issue_url/);
+    expect(() => parseEdit({ issue_url: "javascript:alert(1)" }, "amd/gaia")).toThrow(/issue_url/);
+  });
+});
+
+describe("removeOldTranscripts", () => {
+  it("deletes transcripts past the retention window and keeps the message", async () => {
+    const db = memoryD1();
+    const old = new Date(NOW.getTime() - (TRANSCRIPT_DAYS + 1) * 86_400_000).toISOString();
+    const recent = new Date(NOW.getTime() - 86_400_000).toISOString();
+    for (const [at, msg] of [[old, "old"], [recent, "new"]]) {
+      await db.prepare("INSERT INTO feedback (created_at, message, transcript, logs, ip_hash) VALUES (?, ?, 'chat', 'log', 'h')").bind(at, msg).run();
+    }
+    expect(await removeOldTranscripts(db)).toBe(1);
+    const rows = (await db.prepare("SELECT message, transcript, logs, transcript_removed_at FROM feedback ORDER BY id").all()).results;
+    expect(rows).toEqual([
+      { message: "old", transcript: null, logs: null, transcript_removed_at: NOW.toISOString() },
+      { message: "new", transcript: "chat", logs: "log", transcript_removed_at: null },
+    ]);
+  });
+});

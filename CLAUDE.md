@@ -212,7 +212,8 @@ Mintlify docs tab serves under `/docs/` and bare paths 404. This is enforced by
 URL literal in `src/gaia/`, plus `scripts/`, `installer/`, `.github/` and this
 file; dropping `/docs/` from a runtime string is a CI failure,
 not a cleanup. Only the site root, `/#install`, `/docs`, and the install scripts
-(`/install.ps1`, `/install.sh`) are allowlisted without the prefix.
+(`/install.ps1`, `/install.sh`) and the feedback intake (`/api/feedback`) are
+allowlisted without the prefix.
 
 #### IMPORTANT: A functional change must update EVERY doc that describes it — not just one
 
@@ -846,6 +847,7 @@ The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups
 - `gaia stats` - Show statistics from the most recent run
 - `gaia memory` - Manage agent memory (onboarding bootstrap, status)
 - `gaia diagnostics` - Bundle logs + system info into a tarball for bug reports
+- `gaia feedback "<text>"` - Send a bug, idea or praise to the GAIA team (triaged at amd-gaia.ai/admin/feedback)
 - `gaia agent {test|configure|health|status|export|import|install}` - Manage agents
 
 `gaia hub` and `gaia agent {init|version|pack|publish|login}` still work for scripts

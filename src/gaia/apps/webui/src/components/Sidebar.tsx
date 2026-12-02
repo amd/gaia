@@ -3,11 +3,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-    BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
+    BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MessageSquareText, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, Trash2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
+import { useFeedbackStore } from '../stores/feedbackStore';
+import { FeedbackPrompt } from './FeedbackPrompt';
 import { ModelStatusPill } from './ModelStatusPill';
 import { DownloadChip } from './setup/DownloadChip';
 import { useNotificationStore, selectUnreadCount, selectPromptingSessionIds } from '../stores/notificationStore';
@@ -343,6 +345,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const addPendingDelete = useChatStore((s) => s.addPendingDelete);
     const removePendingDelete = useChatStore((s) => s.removePendingDelete);
     const openSettings = useChatStore((s) => s.openSettings);
+    const showFeedback = useFeedbackStore((s) => s.show);
+    const feedbackOpen = useFeedbackStore((s) => s.open);
     const skillsOpen = useChatStore((s) => s.settingsSection === 'skills');
     const setShowMemoryDashboard = useChatStore((s) => s.setShowMemoryDashboard);
     const setShowUsageDashboard = useChatStore((s) => s.setShowUsageDashboard);
@@ -741,11 +745,22 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             <Smartphone size={16} />
                         </button>
                     )}
+                    <button
+                        type="button"
+                        className={`sb-icon-btn${feedbackOpen ? ' is-active' : ''}`}
+                        onClick={() => { showFeedback(); closeOnMobile(); }}
+                        aria-label={t('feedback.open')}
+                        aria-haspopup="dialog"
+                        title={t('feedback.open')}
+                    >
+                        <MessageSquareText size={16} />
+                    </button>
                     <button type="button" className="sb-icon-btn" onClick={() => openSettings()} aria-label={t('sidebar.settings')} title={t.hint(t('sidebar.settings'), formatShortcut('Mod+,'))}>
                         <Settings size={16} />
                     </button>
                 </div>
             </div>
+            <FeedbackPrompt />
         </aside>
     );
 }

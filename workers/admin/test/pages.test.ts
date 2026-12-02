@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { renderEvalsPage } from "../src/evalspage";
+import { renderFeedbackPage } from "../src/feedbackpage";
 import { renderGrowthPage } from "../src/growthpage";
 import { renderCiPage, renderDevelopersPage, renderUsersPage } from "../src/page";
 
@@ -16,6 +17,7 @@ describe("page scripts", () => {
     ["developers", renderDevelopersPage({ people: [["alice", "alice-work"], ["bob"]], source: "dashboard", updatedAt: "2026-10-29T00:00:00Z", updatedBy: "a</script>@x" }, "amd/gaia")],
     ["ci", renderCiPage()],
     ["evals", renderEvalsPage()],
+    ["feedback", renderFeedbackPage("amd/gaia")],
   ];
 
   it.each(pages)("%s page script parses", (_name, html) => {

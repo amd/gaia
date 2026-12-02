@@ -15,7 +15,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from gaia.config import GaiaConfig, gaia_home
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
@@ -1377,6 +1377,16 @@ class ChatDatabase:
                 self._end_own_turn(session_id)
 
         return new_id or 0
+
+    def user_activity(self, since: str) -> Tuple[int, int]:
+        """Messages the user has sent since *since* (an ISO time), and on how many different days."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*), COUNT(DISTINCT date(created_at)) FROM messages "
+                "WHERE role = 'user' AND julianday(created_at) >= julianday(?)",
+                (since,),
+            ).fetchone()
+        return int(row[0]), int(row[1])
 
     def get_messages(
         self, session_id: str, limit: int = 100, offset: int = 0

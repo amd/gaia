@@ -323,4 +323,10 @@ const chatHelpText = `  GAIA Chat
   /copy       Pick a message · /copy all: whole chat
   Ctrl+V      Paste — a screenshot pastes as its path
               Ctrl+Y copy answer · Ctrl+B code
-  Drag a file/folder in — pastes as its path`
+  Drag a file/folder in — pastes as its path
+
+  Help and feedback
+  ──────────────────
+  Issues, feature ideas or working together?
+  Email gaia@amd.com
+  From a shell: gaia feedback "what happened"`

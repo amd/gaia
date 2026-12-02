@@ -7,6 +7,8 @@
 #      ACCESS_TEAM_DOMAIN and ACCESS_AUD (vars below).
 #   3. A GITHUB_TOKEN secret (read-only: public repo + Actions read):
 #        wrangler secret put GITHUB_TOKEN
+#   4. A FEEDBACK_SALT secret (any long random string) for the feedback intake:
+#        wrangler secret put FEEDBACK_SALT
 #
 # Local development uses a local D1 and `.dev.vars` (see README.md); nothing
 # here is needed to run it.
@@ -18,7 +20,13 @@ compatibility_date = "2025-01-29"
 # More specific than website-router's amd-gaia.ai/*, so Cloudflare sends /admin
 # here and everything else to the Railway site. No workers.dev hostname: it
 # would be a second way in that the Access policy does not cover.
-routes = [{ pattern = "amd-gaia.ai/admin*", zone_name = "amd-gaia.ai" }]
+# /api/feedback is the one public route: the GAIA apps post feedback there, so it sits
+# outside the Access application (which covers /admin* only). It needs the
+# FEEDBACK_SALT secret: wrangler secret put FEEDBACK_SALT
+routes = [
+  { pattern = "amd-gaia.ai/admin*", zone_name = "amd-gaia.ai" },
+  { pattern = "amd-gaia.ai/api/feedback", zone_name = "amd-gaia.ai" },
+]
 workers_dev = false
 
 [[d1_databases]]
