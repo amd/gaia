@@ -41,33 +41,132 @@ const UNTYPED_INPUTS = new Set(["checkbox", "radio", "submit", "button", "reset"
 
 const PROBE_TIMEOUT_MS = 5000;
 
+const DEEP_QUERY_JS = `const deepQuery = (sel, root = document) => {
+    const hit = root.querySelector(sel);
+    if (hit) return hit;
+    for (const n of root.querySelectorAll("*")) {
+      if (n.shadowRoot) {
+        const inner = deepQuery(sel, n.shadowRoot);
+        if (inner) return inner;
+      }
+    }
+    return null;
+  };`;
+
+const DEEP_POINT_JS = `const deepElementFromPoint = (x, y) => {
+    let cur = document.elementFromPoint(x, y);
+    while (cur && cur.shadowRoot && typeof cur.shadowRoot.elementFromPoint === "function") {
+      const inner = cur.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === cur) break;
+      cur = inner;
+    }
+    return cur;
+  };`;
+
+const CLOSEST_DEEP_JS = `const closestDeep = (el, sel) => {
+    for (let cur = el; cur; ) {
+      const hit = typeof cur.closest === "function" ? cur.closest(sel) : null;
+      if (hit) return hit;
+      const root = typeof cur.getRootNode === "function" ? cur.getRootNode() : null;
+      cur = root && root.host ? root.host : null;
+    }
+    return null;
+  };`;
+
 // Runs in the target's frame. Waits two frames after scrolling (or 120 ms when
 // a hidden view does not paint) so the point is where the element settled.
 // The point is in that frame's viewport; toMainFrame moves it to the page's.
 const PROBE_JS = `async (sel) => {
-  const el = document.querySelector(sel);
+  ${DEEP_QUERY_JS}
+  ${DEEP_POINT_JS}
+  ${CLOSEST_DEEP_JS}
+  const el = deepQuery(sel);
   if (!el) return { fail: "gone" };
   el.scrollIntoView({ block: "center", inline: "center" });
   await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 120); });
   const r = el.getBoundingClientRect();
   const st = getComputedStyle(el);
-  if (r.width < 1 || r.height < 1 || st.visibility === "hidden" || st.display === "none" || el.closest("[inert]")) return { fail: "hidden" };
-  if (el.disabled || el.closest("fieldset[disabled]") || el.getAttribute("aria-disabled") === "true") return { fail: "disabled" };
+  if (r.width < 1 || r.height < 1 || st.visibility === "hidden" || st.display === "none" || closestDeep(el, "[inert]")) return { fail: "hidden" };
+  if (el.disabled || closestDeep(el, "fieldset[disabled]") || el.getAttribute("aria-disabled") === "true") return { fail: "disabled" };
   const x = r.left + r.width / 2;
   const y = r.top + r.height / 2;
-  const top = document.elementFromPoint(x, y);
-  const mine = (n) => n === el || el.contains(n) || [...(el.labels || [])].some((l) => l.contains(n));
-  if (!top) return { fail: "hidden" };
-  if (!mine(top)) {
-    const label = (top.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 60);
-    return { fail: "covered", by: label ? '"' + label + '"' : "a <" + top.tagName.toLowerCase() + "> element" };
+  const elHref = el.tagName === "A" && el.href ? el.href : "";
+  const mine = (n) => {
+    if (n === el || el.contains(n)) return true;
+    if ([...(el.labels || [])].some((l) => l.contains(n))) return true;
+    if (n.tagName === "SLOT" && typeof n.assignedElements === "function" &&
+        n.assignedElements({ flatten: true }).some((a) => a === el || a.contains(el))) return true;
+    if (elHref) {
+      const topLink = closestDeep(n, "a");
+      if (topLink && topLink.href && topLink.href === elHref) return true;
+    }
+    return false;
+  };
+  const vwMax = typeof window !== "undefined" && window.innerWidth ? window.innerWidth : 0;
+  const vhMax = typeof window !== "undefined" && window.innerHeight ? window.innerHeight : 0;
+  const rRight = typeof r.right === "number" ? r.right : r.left + r.width;
+  const rBottom = typeof r.bottom === "number" ? r.bottom : r.top + r.height;
+  const vl = Math.max(0, r.left);
+  const vt = Math.max(0, r.top);
+  const vr = vwMax > 0 ? Math.min(vwMax, rRight) : rRight;
+  const vb = vhMax > 0 ? Math.min(vhMax, rBottom) : rBottom;
+  const vw = vr - vl;
+  const vh = vb - vt;
+  if (vw < 1 || vh < 1) return { fail: "hidden" };
+  const candidates = [[vl + vw / 2, vt + vh / 2]];
+  if (typeof el.getClientRects === "function") {
+    for (const cr of el.getClientRects()) {
+      const cl = Math.max(0, cr.left);
+      const ct = Math.max(0, cr.top);
+      const crR = vwMax > 0 ? Math.min(vwMax, cr.right) : cr.right;
+      const crB = vhMax > 0 ? Math.min(vhMax, cr.bottom) : cr.bottom;
+      if (crR - cl >= 1 && crB - ct >= 1) {
+        candidates.push([(cl + crR) / 2, (ct + crB) / 2]);
+        break;
+      }
+    }
   }
-  return { x, y, tag: el.tagName.toLowerCase(), type: (el.getAttribute("type") || "").toLowerCase(), editable: el.isContentEditable };
+  candidates.push(
+    [vl + Math.min(24, vw * 0.25), vt + Math.min(16, vh * 0.2)],
+    [vl + vw / 2, vt + Math.min(16, vh * 0.2)],
+    [vl + vw * 0.85, vt + Math.min(16, vh * 0.2)],
+    [vl + Math.min(16, vw * 0.15), vt + vh / 2],
+    [vl + vw / 2, vb - Math.min(16, vh * 0.2)],
+    [x, y],
+  );
+  let firstCovered = null;
+  for (const [px, py] of candidates) {
+    if (px < 0 || py < 0 || (vwMax > 0 && px >= vwMax) || (vhMax > 0 && py >= vhMax)) continue;
+    const top = deepElementFromPoint(px, py);
+    if (!top) continue;
+    if (mine(top)) {
+      const tag = el.tagName.toLowerCase();
+      const type = (el.getAttribute("type") || "").toLowerCase();
+      const pwRe = /\\b(pass(word|code|phrase)|current-password|new-password)\\b/i;
+      const labelText = [...(el.labels || [])].map((l) => l.innerText || "").join(" ");
+      const hints = [
+        el.getAttribute("autocomplete") || "",
+        el.getAttribute("name") || "",
+        el.getAttribute("id") || "",
+        el.getAttribute("aria-label") || "",
+        el.getAttribute("placeholder") || "",
+        labelText,
+      ].join(" ");
+      const isPassword = type === "password" || (tag === "input" && pwRe.test(hints));
+      const name = (el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 80);
+      return { x: px, y: py, tag, type, isPassword, name, editable: el.isContentEditable };
+    }
+    if (!firstCovered) firstCovered = top;
+  }
+  if (!firstCovered) return { fail: "hidden" };
+  const label = (firstCovered.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 60);
+  return { fail: "covered", by: label ? '"' + label + '"' : "a <" + firstCovered.tagName.toLowerCase() + "> element" };
 }`;
 
 // Selects the field's current text, so the typing that follows replaces it.
 const SELECT_TEXT_JS = `(sel) => {
-  const el = document.querySelector(sel);
+  ${DEEP_QUERY_JS}
+  const el = deepQuery(sel);
   if (!el) return false;
   el.focus();
   if (typeof el.select === "function") el.select();
@@ -77,7 +176,8 @@ const SELECT_TEXT_JS = `(sel) => {
 
 // A <select> opens a native popup that input events cannot drive, so the option is set the way a pick would set it.
 const CHOOSE_OPTION_JS = `([sel, label]) => {
-  const el = document.querySelector(sel);
+  ${DEEP_QUERY_JS}
+  const el = deepQuery(sel);
   if (!el) return { fail: "gone" };
   const want = label.trim().toLowerCase();
   const opt = [...el.options].find((o) => (o.label || o.text).trim().toLowerCase() === want);
@@ -88,11 +188,16 @@ const CHOOSE_OPTION_JS = `([sel, label]) => {
   return { chosen: opt.label || opt.text };
 }`;
 
-const FOCUS_JS = `(sel) => { const el = document.querySelector(sel); if (!el) return false; el.focus(); return true; }`;
+const FOCUS_JS = `(sel) => { ${DEEP_QUERY_JS} const el = deepQuery(sel); if (!el) return false; el.focus(); return true; }`;
+
+const VIEWPORT_CENTER_JS = `() => ({ x: Math.round((window.innerWidth || 0) / 2), y: Math.round((window.innerHeight || 0) / 2) })`;
+
+const SCROLL_JS = `(deltaY) => { window.scrollBy({ top: deltaY, behavior: "instant" }); return true; }`;
 
 // Scrolls an element into view in its frame and returns its box there; no actionability checks.
 const BOX_JS = `async (sel) => {
-  const el = document.querySelector(sel);
+  ${DEEP_QUERY_JS}
+  const el = deepQuery(sel);
   if (!el) return null;
   el.scrollIntoView({ block: "center", inline: "center" });
   await new Promise((r) => { requestAnimationFrame(() => requestAnimationFrame(r)); setTimeout(r, 120); });
@@ -288,9 +393,12 @@ async function pressKey(ctx, name) {
   await ctx.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
 }
 
-async function fill(ctx, frame, selector, text, pressEnter) {
+async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
   const at = await locate(ctx, frame, selector);
   if (at.tag === "select") {
+    if (ctx.cursor) {
+      await ctx.cursor.moveTo(at.x, at.y, { label });
+    }
     const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text]));
     if (res && res.fail === "option") {
       throw new BridgeError("not_actionable", `That dropdown has no option "${text}". Its options: ${res.options.join(", ")}.`);
@@ -298,7 +406,7 @@ async function fill(ctx, frame, selector, text, pressEnter) {
     if (!res || res.fail) throw new BridgeError("element_not_found", "That dropdown is not on the page any more. Call browser_snapshot() to get current refs.");
     return;
   }
-  if (at.tag === "input" && at.type === "password") {
+  if (at.tag === "input" && (at.type === "password" || at.isPassword)) {
     throw new BridgeError(
       "not_actionable",
       "That is a password field. GAIA never types passwords. Ask the user to sign in by hand in the browser pane, then continue."
@@ -308,7 +416,7 @@ async function fill(ctx, frame, selector, text, pressEnter) {
   if (!typeable) {
     throw new BridgeError("not_actionable", "That element doesn't take typing (it is a button, link, checkbox or similar). Use browser_click on it instead.");
   }
-  await clickIn(ctx, frame, at);
+  await clickIn(ctx, frame, at, label);
   await ctx.exec(frame, call(SELECT_TEXT_JS, selector));
   if (text) await ctx.send("Input.insertText", { text });
   else await pressKey(ctx, "Backspace");
@@ -320,7 +428,7 @@ async function fill(ctx, frame, selector, text, pressEnter) {
  * `frame`'s site. The point comes from scripts the page can tamper with, so
  * it is checked where the page can't reach before any input is sent.
  */
-async function clickIn(ctx, frame, at) {
+async function clickIn(ctx, frame, at, label = "Clicking") {
   if (typeof ctx.landing !== "function" || typeof ctx.frameSite !== "function") {
     throw new BridgeError("internal", "GAIA can't check where a click lands in this tab, so it sends none.");
   }
@@ -331,6 +439,10 @@ async function clickIn(ctx, frame, at) {
       "not_actionable",
       "Nothing was clicked: the spot the page gave for that element is not inside the element's own frame, so the click could land somewhere else. Call browser_snapshot() and try again, or ask the user to do this step."
     );
+  }
+  if (ctx.cursor) {
+    await ctx.cursor.moveTo(at.x, at.y, { label, eyes: "tool", mode: "click" });
+    await ctx.cursor.pulse(at.x, at.y);
   }
   await clickAt(ctx, at);
 }
@@ -367,9 +479,32 @@ async function perform({ ctx, action, frame, selector }) {
     await pressKey(ctx, action.key);
     return;
   }
+  if (action.kind === "scroll") {
+    const targetFrame = frame || ctx.mainFrame || null;
+    if (ctx.cursor) {
+      let center = { x: 512, y: 384 };
+      if (ctx.mainFrame) {
+        try {
+          const measured = await ctx.exec(ctx.mainFrame, `(${VIEWPORT_CENTER_JS})()`, "Measuring the viewport");
+          if (measured && typeof measured.x === "number" && typeof measured.y === "number" && (measured.x > 0 || measured.y > 0)) {
+            center = measured;
+          }
+        } catch {
+          // Fall back to default center if viewport measurement fails.
+        }
+      }
+      await ctx.cursor.moveTo(center.x, center.y, { label: action.label || "Scrolling", showRing: false, eyes: "tool", mode: "scroll" });
+    }
+    if (targetFrame) {
+      await ctx.exec(targetFrame, call(SCROLL_JS, action.deltaY), "Scrolling the page");
+    } else {
+      await ctx.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 512, y: 384, deltaX: 0, deltaY: action.deltaY });
+    }
+    return;
+  }
   if (!frame) throw new BridgeError("bad_request", `A ${action.kind} needs a target element.`);
-  if (action.kind === "click") await clickIn(ctx, frame, await locate(ctx, frame, selector));
-  else await fill(ctx, frame, selector, action.text, action.pressEnter);
+  if (action.kind === "click") await clickIn(ctx, frame, await locate(ctx, frame, selector), action.label || "Clicking");
+  else await fill(ctx, frame, selector, action.text, action.pressEnter, action.label || "Typing");
 }
 
-module.exports = { FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform };
+module.exports = { BOX_JS, FOCUS_JS, FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, SCROLL_JS, SELECT_TEXT_JS, VIEWPORT_CENTER_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform };

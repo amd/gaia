@@ -117,9 +117,14 @@ function consoleEntry(method, params) {
 class TabCdp {
   /**
    * @param {Electron.WebContents} webContents
-   * @param {{ error: (...args: any[]) => void }} [logger]
+   * @param {{ error: (...args: any[]) => void } | { suspendedForAuth?: boolean }} [logger]
+   * @param {{ suspendedForAuth?: boolean }} [options]
    */
-  constructor(webContents, logger = console) {
+  constructor(webContents, logger = console, options = {}) {
+    if (logger && typeof logger.error !== "function") {
+      options = logger;
+      logger = console;
+    }
     this.wc = webContents;
     this.logger = logger;
     this.console = new Ring();
@@ -127,35 +132,87 @@ class TabCdp {
     /** @type {Map<string, { method: string, url: string, resourceType: string, startedAt: number, status: number | null }>} */
     this.pending = new Map();
     this.attached = false;
-    this.detachReason = null;
+    this.suspendedForAuth = Boolean(options && options.suspendedForAuth);
+    this.listenersBound = false;
+    this.attachGen = 0;
+    this.detachReason = this.suspendedForAuth ? "sign-in" : null;
     /** @type {Set<(params: any) => void>} */
     this.bindingListeners = new Set();
     /** Child sessions for out-of-process frames: sessionId -> the session that attached it. */
     this.sessions = new Map();
-    this.ready = this.attach();
+    this._onMessage = (_event, method, params, sessionId) => {
+      if (sessionId) this.onChildMessage(method, params || {}, sessionId);
+      else this.onMessage(method, params || {});
+    };
+    this._onDetach = (_event, reason) => {
+      this.attached = false;
+      this.detachReason = this.suspendedForAuth ? "sign-in" : reason;
+    };
+    this.ready = this.suspendedForAuth ? Promise.resolve() : this.attach();
   }
 
   async attach() {
+    const gen = ++this.attachGen;
+    if (this.suspendedForAuth) return;
     const dbg = this.wc.debugger;
     try {
       dbg.attach(PROTOCOL_VERSION);
+      if (this.suspendedForAuth || gen !== this.attachGen) {
+        if (this.suspendedForAuth) {
+          try {
+            if (typeof dbg.isAttached !== "function" || dbg.isAttached()) dbg.detach();
+          } catch {
+            // Already detached or webContents destroyed.
+          }
+        }
+        return;
+      }
       this.attached = true;
-      dbg.on("message", (_event, method, params, sessionId) => {
-        if (sessionId) this.onChildMessage(method, params || {}, sessionId);
-        else this.onMessage(method, params || {});
-      });
-      dbg.on("detach", (_event, reason) => {
-        this.attached = false;
-        this.detachReason = reason;
-      });
+      if (!this.listenersBound) {
+        dbg.on("message", this._onMessage);
+        dbg.on("detach", this._onDetach);
+        this.listenersBound = true;
+      }
       await Promise.all([dbg.sendCommand("Runtime.enable"), dbg.sendCommand("Log.enable"), dbg.sendCommand("Network.enable")]);
+      if (this.suspendedForAuth || gen !== this.attachGen) return;
       // Out-of-process frames get sessions of their own, so a hit test can follow a point into them.
       await dbg.sendCommand("Target.setAutoAttach", AUTO_ATTACH);
     } catch (err) {
+      if (gen !== this.attachGen) return;
       this.attached = false;
+      if (this.suspendedForAuth) {
+        this.detachReason = "sign-in";
+        return;
+      }
       this.detachReason = err.message;
       this.logger.error(`[browser-pane] Could not attach DevTools protocol to a tab: ${err.message}`);
     }
+  }
+
+  /** Detach CDP while the tab is on an identity-provider sign-in page. */
+  suspendForAuth() {
+    if (this.suspendedForAuth) return;
+    this.attachGen += 1;
+    this.suspendedForAuth = true;
+    this.attached = false;
+    this.detachReason = "sign-in";
+    this.pending.clear();
+    this.sessions.clear();
+    const dbg = this.wc && this.wc.debugger;
+    if (!dbg || typeof dbg.detach !== "function") return;
+    try {
+      if (typeof dbg.isAttached !== "function" || dbg.isAttached()) dbg.detach();
+    } catch {
+      // Already detached or webContents destroyed.
+    }
+  }
+
+  /** Re-attach CDP once the tab navigates away from an identity-provider host. */
+  resumeAfterAuth() {
+    if (!this.suspendedForAuth) return;
+    this.suspendedForAuth = false;
+    this.detachReason = null;
+    this.ready = this.attach();
   }
 
   /** A new page starts with empty logs, as DevTools does without "Preserve log". */
@@ -249,7 +306,13 @@ class TabCdp {
 
   /** One CDP command on this tab, once attached. */
   async send(method, params = {}, sessionId = null) {
+    if (this.suspendedForAuth) {
+      throw new Error("GAIA does not inspect sign-in pages while you authenticate.");
+    }
     await this.ready;
+    if (this.suspendedForAuth) {
+      throw new Error("GAIA does not inspect sign-in pages while you authenticate.");
+    }
     if (!this.attached) {
       throw new Error(`the DevTools protocol is not attached to this tab (${this.detachReason || "unknown reason"})`);
     }
@@ -302,13 +365,21 @@ class TabCdp {
     let sessionId = null;
     for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
       await this.send("DOM.getDocument", { depth: 0 }, sessionId);
-      const hit = await this.send("DOM.getNodeForLocation", { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: true, ignorePointerEventsNone: false }, sessionId);
+      const metrics = await this.send("Page.getLayoutMetrics", {}, sessionId).catch(() => ({}));
+      const vp = (metrics && (metrics.cssLayoutViewport || metrics.layoutViewport)) || {};
+      const docX = x + (Number(vp.pageX) || 0);
+      const docY = y + (Number(vp.pageY) || 0);
+      const hit = await this.send(
+        "DOM.getNodeForLocation",
+        { x: Math.round(docX), y: Math.round(docY), includeUserAgentShadowDOM: true, ignorePointerEventsNone: true },
+        sessionId
+      );
       const { node } = await this.send("DOM.describeNode", { backendNodeId: hit.backendNodeId }, sessionId);
       const inner = node.frameId && node.frameId !== hit.frameId ? frames.get(node.frameId) : null;
       if (!inner || inner.sessionId === sessionId) return siteOf(frames, inner ? node.frameId : hit.frameId);
       const { model } = await this.send("DOM.getBoxModel", { backendNodeId: hit.backendNodeId }, sessionId);
-      x -= model.content[0];
-      y -= model.content[1];
+      x = docX - model.content[0];
+      y = docY - model.content[1];
       sessionId = inner.sessionId;
     }
     return null;

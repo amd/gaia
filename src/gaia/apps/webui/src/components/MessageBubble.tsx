@@ -17,6 +17,8 @@ import { remarkKeepIndent } from '../utils/remarkKeepIndent';
 import { remarkSkillCommand } from '../utils/remarkSkillCommand';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { namesASkill } from '../utils/skillCommand';
+import { mergeWithBuiltinCommands } from '../utils/builtinCommands';
+import { browserPaneApi } from '../stores/browserPaneStore';
 import { SkillMention } from './SkillMention';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
@@ -676,10 +678,13 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         },
         [message.content, userParts, isStreaming, cutOff, endedBy],
     );
-    // What the user typed marks the skill command it ran; an answer is left as written.
+    // What the user typed marks the skill or built-in command it ran; an answer is left as written.
     const namesSkill = userParts !== null && namesASkill(userParts.text);
     const installed = useInstalledSkills(namesSkill);
-    const userSkills = namesSkill ? installed : null;
+    const userSkills = useMemo(
+        () => (namesSkill ? mergeWithBuiltinCommands(installed, !!browserPaneApi(), (key) => t(key)) : null),
+        [namesSkill, installed, t],
+    );
     // What GAIA's eyes settle on once the reply is done: a strong reaction's icon,
     // a question mark when it ends on a question, otherwise the brain.
     const settledMood = useMemo(

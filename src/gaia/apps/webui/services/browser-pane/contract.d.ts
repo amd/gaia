@@ -13,10 +13,24 @@ export type ChatKey = string | null;
 export type PaneNotice =
   | { kind: "blocked"; url: string; message: string }
   | { kind: "load-failed"; url: string; message: string }
-  | { kind: "permission-denied"; permission: string; origin: string };
+  | { kind: "permission-denied"; permission: string; origin: string }
+  | { kind: "auth-blocked"; url: string };
 
 /** Who may drive a tab: shared with the agent, held by the user (the agent is paused), or private (hidden from the agent). */
 export type TabControl = "shared" | "user" | "private";
+
+/** Why the agent is paused on a user-held tab: manual pause or agent-requested sign-in handoff. */
+export type TabPauseReason = "user" | "login";
+
+/** A site with saved cookies in the browser pane session. */
+export interface SignedInSite {
+  /** Normalized base host without leading dot (e.g. "posthog.com", "github.com"). */
+  site: string;
+  /** Best https URL for opening the site in a new tab. */
+  url: string;
+  /** Number of stored cookies for this site in the pane session. */
+  cookieCount: number;
+}
 
 /** A screen to emulate. size null fills the pane; colorScheme null follows the system. */
 export interface ViewportChoice {
@@ -61,6 +75,10 @@ export interface TabState {
   /** True while the agent clicks or types here, and between its steps; drives "GAIA is using this tab". */
   agentActing: boolean;
   control: TabControl;
+  /** Non-null only when control is "user": "login" marks an agent-requested sign-in handoff. */
+  pauseReason: TabPauseReason | null;
+  /** Optional model-supplied explanation shown when paused for login. */
+  loginReason?: string | null;
   /** null when the page fills the pane at the system color scheme. */
   viewport: ViewportState | null;
   /** The box the page waits on, or null. One at a time per tab. */
@@ -219,6 +237,12 @@ export interface GaiaBrowserPaneAPI {
   history(tabId: TabId, action: HistoryAction): Promise<void>;
   toggleDevTools(tabId: TabId): Promise<void>;
   clearBrowsingData(): Promise<void>;
+  /** Sites with saved cookies in the browser pane session. */
+  listSignedInSites(): Promise<SignedInSite[]>;
+  /** Clears cookies and site data for one site and returns the remaining signed-in sites. */
+  signOutSite(site: string): Promise<SignedInSite[]>;
+  /** Subscribes to signed-in site list changes (cookies or browsing data cleared). */
+  onSignedInSitesChanged(cb: () => void): () => void;
   openExternal(tabId: TabId): Promise<void>;
   /** Pause and Resume on the strip, and marking a tab private. */
   setControl(tabId: TabId, control: TabControl): Promise<void>;
@@ -263,6 +287,8 @@ export interface TabSummary {
   active: boolean;
   openedBy: string | null;
   control: "shared" | "user";
+  pauseReason: TabPauseReason | null;
+  loginReason?: string | null;
 }
 
 export interface TabsReply {
@@ -281,7 +307,8 @@ export type AllowedKey =
 export type ActAction =
   | { kind: "click" }
   | { kind: "fill"; text: string; pressEnter: boolean }
-  | { kind: "press"; key: AllowedKey };
+  | { kind: "press"; key: AllowedKey }
+  | { kind: "scroll"; deltaY: number };
 
 /** Built by Python from its snapshot ref table, never from model text. frameId null is the main frame; any frame, cross-site too. */
 export interface ActTarget {
@@ -335,8 +362,10 @@ export interface BridgeOps {
     req:
       | { sessionId: string; op: "list" }
       | { sessionId: string; op: "open"; url: string; allowedOrigins: AllowedOrigins }
-      | { sessionId: string; op: "select"; tabId: TabId };
-    res: TabsReply;
+      | { sessionId: string; op: "select"; tabId: TabId }
+      | { sessionId: string; op: "show" }
+      | { sessionId: string; op: "pause_for_login"; tabId: TabRef; reason?: string | null };
+    res: TabsReply | { tabId: TabId; url: string | null; title: string; control: "user"; pauseReason: "login"; loginReason: string | null };
   };
   navigate: {
     req: { sessionId: string; tabId: TabRef; to: string | "back" | "forward" | "reload"; allowedOrigins: AllowedOrigins };
@@ -369,7 +398,7 @@ export interface BridgeOps {
     };
     res: { entries: (LogEntry | NetworkEntry)[]; lastSeq: number; dropped: number; url: string };
   };
-  /** Refused with user_active in a tab the user holds or touched in the last 4 s. A press may have no target: the focused element gets it. */
+  /** Refused with user_active in a tab the user holds or touched in the last 4 s. press and scroll may have no target. */
   act: {
     req: { sessionId: string; tabId: TabRef; action: ActAction; target: ActTarget | null; allowedOrigins: AllowedOrigins };
     res: { tabId: TabId; url: string; title: string; adoptedTabId?: TabId; dialog?: PageDialog };

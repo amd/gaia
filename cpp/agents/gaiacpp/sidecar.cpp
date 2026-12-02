@@ -348,7 +348,14 @@ std::string grantLabel(const std::string& key) {
     }
     const std::string folder = changedFolder(key);
     if (!folder.empty()) return "changes to files in " + visible(folder, Shown::Name);
-    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
+    const size_t colon = key.find(':');
+    if (colon != std::string::npos) {
+        const std::string scope = key.substr(colon + 1);
+        if (scope.rfind("site:", 0) == 0) {
+            return "Use GAIA Browser on " + visible(scope.substr(5), Shown::Name);
+        }
+    }
+    return "Use " + visible(key.substr(0, colon), Shown::Name);
 }
 
 std::string toolCategory(const ToolInfo& t) {
@@ -358,7 +365,12 @@ std::string toolCategory(const ToolInfo& t) {
         {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
         {"file_search", "file_search"}, {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
-        {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
+        {"web_fetch", "browser"}, {"web_search", "browser"},
+        {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_click", "browser"},
+        {"browser_type", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
+        {"browser_find", "browser"}, {"browser_back", "browser"}, {"browser_tabs", "browser"},
+        {"browser_browse", "browser"}, {"browser_wait_for_login", "browser"},
+        {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"transcribe_audio", "audio"},
@@ -388,7 +400,10 @@ bool sameOrInside(const std::string& path, const std::string& folder) {
 
 std::string toolRisk(const std::string& tool) {
     if (isShellTool(tool)) return "execute";
-    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
+    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot" ||
+        tool == "browser_open" || tool == "browser_snapshot" || tool == "browser_scroll" ||
+        tool == "browser_batch" || tool == "browser_find" || tool == "browser_back" ||
+        tool == "browser_tabs" || tool == "browser_wait_for_login") return "read";
     return "write";
 }
 
@@ -804,6 +819,7 @@ private:
         o.memoryPrivate = s.memoryPrivate;
         if (!s.shell) s.shell = BashTools::newSession();
         o.shell = s.shell;
+        o.sessionId = s.temporary ? "" : s.id;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
         // The constructor applies GAIA_CONTEXT_SIZE; the launch flag beats it.
@@ -913,8 +929,28 @@ private:
         const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
+        std::string browserSummary;
+        if (tool == "browser_open") {
+            const std::string url = visible(args.value("url", ""), Shown::Line);
+            browserSummary = url.empty() ? "Open GAIA Browser" : "Open " + url + " in GAIA Browser";
+        } else if (tool == "browser_click") {
+            browserSummary = "Click " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        } else if (tool == "browser_type") {
+            browserSummary = "Type into " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        } else if (tool == "browser_browse") {
+            const std::string startUrl = visible(args.value("start_url", ""), Shown::Line);
+            const std::string goal = visible(args.value("goal", ""), Shown::Line);
+            browserSummary = !startUrl.empty()
+                                 ? "Browse " + startUrl + " in GAIA Browser"
+                                 : (!goal.empty() ? "Browse in GAIA Browser: " + goal : "Browse pages with GAIA Browser");
+        } else if (tool == "browser_wait_for_login") {
+            const std::string url = visible(args.value("url", ""), Shown::Line);
+            browserSummary =
+                url.empty() ? "Wait for sign-in in GAIA Browser" : "Open " + url + " in GAIA Browser for sign-in";
+        }
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                           : pathAccess ? pathAccessQuestion(args)
+                                                       : !browserSummary.empty() ? browserSummary
                                                        : !autoSummary.empty() ? autoSummary : "Use " + tool;
         json ev = {{"type", "needs_confirmation"},
                    {"run_id", run->id},
@@ -1783,6 +1819,7 @@ private:
                     }
                     dropDetachedReads(history, gone);
                 }
+                compactBrowserSnapshots(history);
                 s->agent->setHistory(history);
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");

@@ -9,7 +9,7 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Globe } from 'lucide-react';
+import { GaiaBrowserIcon } from './GaiaBrowserIcon';
 import { useBrowserPaneStore, useBrowserPaneOpen, browserPaneApi, connectBrowserPane, clampPaneWidth, PANE_DEFAULT_WIDTH, PANE_MAX_WIDTH, PANE_MIN_WIDTH } from '../../stores/browserPaneStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useAppOverlayOpen } from '../../hooks/useAppOverlayOpen';
@@ -178,6 +178,8 @@ function noticeText(notice: PaneNotice, t: Translate): string {
                 origin: notice.origin || { ref: 'browserPane.notice.thisPage' },
             });
         }
+        case 'auth-blocked':
+            return t('browserPane.notice.googleSigninRejected');
     }
 }
 
@@ -229,7 +231,7 @@ export function BrowserPaneToggle() {
             aria-pressed={open}
             title={label}
         >
-            <Globe size={15} />
+            <GaiaBrowserIcon size={15} />
         </button>
     );
 }

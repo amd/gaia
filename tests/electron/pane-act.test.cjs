@@ -16,8 +16,8 @@ const { BrowserWindow } = require("electron");
 
 const PANE = path.resolve(__dirname, "..", "..", "src", "gaia", "apps", "webui", "services", "browser-pane");
 const FIXTURES = path.resolve(__dirname, "..", "fixtures", "browser_pane", "bridge");
-const { PaneHost, USER_PAUSE_MS } = require(path.join(PANE, "pane-host.cjs"));
-const { KEYS, frameFor } = require(path.join(PANE, "input.cjs"));
+const { ACT_LINGER_MS, PaneHost, USER_PAUSE_MS } = require(path.join(PANE, "pane-host.cjs"));
+const { KEYS, frameFor, perform } = require(path.join(PANE, "input.cjs"));
 const { createHandlers, devServerOrigins, parseRequest } = require(path.join(PANE, "bridge-server.cjs"));
 
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(FIXTURES, name), "utf8"));
@@ -120,6 +120,80 @@ describe("trusted input", () => {
     await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
     expect(tab.state.agentActing).toBe(true);
     expect(host.deps.onShowRequest).toHaveBeenCalled();
+  });
+
+  test("the live cursor lingers after agentAct and hides when ACT_LINGER_MS elapses or control switches", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, tab, wc } = makeHost();
+      tab.cursor.glideMs = 0;
+      tab.cursor.pulseMs = 0;
+      jest.spyOn(host, "settle").mockResolvedValue(undefined);
+      const hideSpy = jest.spyOn(tab.cursor, "hide").mockResolvedValue(undefined);
+      pageSays(wc, POINT);
+
+      await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+      expect(tab.state.agentActing).toBe(true);
+      expect(hideSpy).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(ACT_LINGER_MS - 1);
+      expect(hideSpy).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(1);
+      expect(tab.state.agentActing).toBe(false);
+      expect(hideSpy).toHaveBeenCalledWith({ immediate: false });
+
+      hideSpy.mockClear();
+      await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+      expect(hideSpy).not.toHaveBeenCalled();
+
+      host.setControl(tab.state.id, "user");
+      expect(hideSpy).toHaveBeenCalledWith({ immediate: true });
+
+      hideSpy.mockClear();
+      host.setControl(tab.state.id, "shared");
+      await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+      expect(hideSpy).not.toHaveBeenCalled();
+
+      host.setControl(tab.state.id, "private");
+      expect(hideSpy).toHaveBeenCalledWith({ immediate: true });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("scroll moves the cursor to viewport center and scrolls the page by deltaY", async () => {
+    const { host, tab, wc } = makeHost();
+    const moveTo = jest.spyOn(tab.cursor, "moveTo").mockResolvedValue(undefined);
+    wc.mainFrame.executeJavaScript.mockImplementation((code) =>
+      Promise.resolve(code.includes("innerWidth") ? { x: 400, y: 300 } : true)
+    );
+
+    const reply = await host.agentAct("chat-1", null, { kind: "scroll", deltaY: 420 }, null, APP);
+    expect(reply).toMatchObject({ tabId: host.activeTabId, url: "http://127.0.0.1:5000/form.html" });
+    expect(moveTo).toHaveBeenCalledWith(400, 300, { label: "Scrolling", showRing: false, eyes: "tool", mode: "scroll" });
+    const scrollCall = wc.mainFrame.executeJavaScript.mock.calls.find(([code]) => code.includes("window.scrollBy"));
+    expect(scrollCall).toBeTruthy();
+    expect(scrollCall[0]).toContain("(420)");
+  });
+
+  test("scroll with negative deltaY scrolls upward and falls back to CDP mouseWheel when no frame is given", async () => {
+    const send = jest.fn(() => Promise.resolve({}));
+    const cursor = { moveTo: jest.fn(() => Promise.resolve()), pulse: jest.fn(), hide: jest.fn() };
+    await perform({
+      ctx: { send, exec: jest.fn(), cursor },
+      action: { kind: "scroll", deltaY: -300 },
+      frame: null,
+      selector: null,
+    });
+    expect(cursor.moveTo).toHaveBeenCalledWith(512, 384, { label: "Scrolling", showRing: false, eyes: "tool", mode: "scroll" });
+    expect(send).toHaveBeenCalledWith("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: 512,
+      y: 384,
+      deltaX: 0,
+      deltaY: -300,
+    });
   });
 });
 
@@ -484,6 +558,61 @@ describe("the user takes over", () => {
     await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toBeTruthy();
   });
 
+  test("a delayed CDP click echo arriving after settle at the clicked coords is not mistaken for the user", async () => {
+    const { host, tab, wc } = makeHost();
+    pageSays(wc, POINT);
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    // Late echo at the exact clicked coordinates (e.g. heavy Reddit modal stall >400ms) is consumed.
+    wc.emit("input-event", {}, { type: "mouseDown", x: POINT.x, y: POINT.y });
+    expect(tab.state.control).toBe("shared");
+    // A genuine user click elsewhere immediately pauses GAIA.
+    wc.emit("input-event", {}, { type: "mouseDown", x: 10, y: 10 });
+    expect(tab.state.control).toBe("user");
+  });
+
+  test("refuses to type into a password field even when toggled to type=text", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, { x: 140, y: 80, tag: "input", type: "text", isPassword: true, editable: false });
+    await expect(
+      host.agentAct("chat-1", null, { kind: "fill", text: "secret", pressEnter: false }, TARGET, APP)
+    ).rejects.toMatchObject({ code: "not_actionable", message: /GAIA never types passwords/ });
+    expect(inputSent(cdp)).toEqual([]);
+  });
+
+  test("bare modifier keys and Cmd/Ctrl OS shortcuts do not pause GAIA", async () => {
+    const { host, tab, wc } = makeHost();
+    pageSays(wc, POINT);
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    // Bare Meta key
+    wc.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "Meta", meta: true });
+    wc.emit("input-event", {}, { type: "rawKeyDown", modifiers: ["meta"] });
+    expect(tab.state.control).toBe("shared");
+    // Bare Shift key
+    wc.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "Shift", shift: true });
+    wc.emit("input-event", {}, { type: "rawKeyDown", modifiers: ["shift"] });
+    expect(tab.state.control).toBe("shared");
+    // macOS screenshot / app-switch shortcut (Cmd+Shift+4)
+    wc.emit("input-event", {}, { type: "rawKeyDown", modifiers: ["meta", "shift"] });
+    expect(tab.state.control).toBe("shared");
+    // Genuine user typing still pauses GAIA
+    wc.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "a", meta: false, control: false });
+    wc.emit("input-event", {}, { type: "keyDown", modifiers: [] });
+    expect(tab.state.control).toBe("user");
+  });
+
+  test("a delayed CDP click echo arriving during settle is not mistaken for the user", async () => {
+    const { host, tab, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    cdp.send.mockImplementation((method, params) => {
+      if (params && params.type === "mousePressed") {
+        setTimeout(() => wc.emit("input-event", {}, { type: "mouseDown" }), 200);
+      }
+      return Promise.resolve({});
+    });
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    expect(tab.state.control).toBe("shared");
+  });
+
   test("the agent's own input echoing back is not mistaken for the user", async () => {
     const { host, tab, wc, cdp } = makeHost();
     pageSays(wc, POINT);
@@ -545,5 +674,161 @@ describe("viewport", () => {
     await host.setUserViewport(host.activeTabId, null);
     expect(cdp.send).toHaveBeenCalledWith("Emulation.clearDeviceMetricsOverride");
     await expect(host.agentViewport("chat-1", null, mobileDark)).resolves.toMatchObject({ applied: true });
+  });
+});
+
+describe("shadow DOM piercing", () => {
+  test("PROBE_JS, SELECT_TEXT_JS, FOCUS_JS, and BOX_JS find and hit-test controls inside nested open shadow roots", async () => {
+    const vm = require("vm");
+    const { BOX_JS, FOCUS_JS, PROBE_JS, SELECT_TEXT_JS } = require("../../src/gaia/apps/webui/services/browser-pane/input.cjs");
+
+    const focused = [];
+    const selected = [];
+    const innerInput = {
+      tagName: "INPUT",
+      disabled: false,
+      isContentEditable: false,
+      labels: [],
+      getAttribute: (k) => (k === "type" ? "search" : null),
+      closest: () => null,
+      getRootNode: () => innerShadow,
+      scrollIntoView: () => {},
+      getBoundingClientRect: () => ({ left: 100, top: 20, width: 200, height: 32 }),
+      contains: (n) => n === innerInput,
+      focus: () => focused.push("input"),
+      select: () => selected.push("input"),
+    };
+    const innerShadow = {
+      host: null,
+      querySelector: (sel) => (sel === '[data-gaia-ref="g1e3"]' ? innerInput : null),
+      querySelectorAll: () => [innerInput],
+      elementFromPoint: () => innerInput,
+    };
+    const innerHost = {
+      tagName: "FACEPLATE-SEARCH-INPUT",
+      shadowRoot: innerShadow,
+      closest: () => null,
+      getRootNode: () => outerShadow,
+    };
+    innerShadow.host = innerHost;
+
+    const outerShadow = {
+      host: null,
+      querySelector: () => null,
+      querySelectorAll: () => [innerHost],
+      elementFromPoint: () => innerHost,
+    };
+    const outerHost = {
+      tagName: "REDDIT-SEARCH-LARGE",
+      shadowRoot: outerShadow,
+      closest: () => null,
+      getRootNode: () => doc,
+    };
+    outerShadow.host = outerHost;
+
+    const doc = {
+      querySelector: () => null,
+      querySelectorAll: () => [outerHost],
+      elementFromPoint: () => outerHost,
+    };
+
+    const sandbox = {
+      document: doc,
+      getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+      requestAnimationFrame: (cb) => setTimeout(cb, 0),
+      setTimeout,
+    };
+
+    const probe = vm.runInNewContext(`(${PROBE_JS})`, sandbox);
+    const hit = await probe('[data-gaia-ref="g1e3"]');
+    expect(hit).toEqual({ x: 200, y: 36, tag: "input", type: "search", isPassword: false, name: "", editable: false });
+
+    const selectText = vm.runInNewContext(`(${SELECT_TEXT_JS})`, sandbox);
+    expect(selectText('[data-gaia-ref="g1e3"]')).toBe(true);
+    expect(focused).toEqual(["input"]);
+    expect(selected).toEqual(["input"]);
+
+    const focusFn = vm.runInNewContext(`(${FOCUS_JS})`, sandbox);
+    expect(focusFn('[data-gaia-ref="g1e3"]')).toBe(true);
+
+    const boxFn = vm.runInNewContext(`(${BOX_JS})`, sandbox);
+    await expect(boxFn('[data-gaia-ref="g1e3"]')).resolves.toEqual({ x: 100, y: 20, width: 200, height: 32 });
+  });
+
+  test("PROBE_JS accepts same-href overlay links and probes alternate points when center is covered", async () => {
+    const vm = require("vm");
+    const { PROBE_JS } = require(path.join(PANE, "input.cjs"));
+
+    // 1. Title link covered by a stretched overlay <a> pointing to the exact same href.
+    const overlayLink = {
+      tagName: "A",
+      href: "https://www.reddit.com/r/Bitcoin/comments/abc/test/",
+      innerText: "BTC Thread",
+      closest: (sel) => (sel === "a" ? overlayLink : null),
+      getRootNode: () => doc1,
+    };
+    const titleLink = {
+      tagName: "A",
+      href: "https://www.reddit.com/r/Bitcoin/comments/abc/test/",
+      disabled: false,
+      isContentEditable: false,
+      labels: [],
+      scrollIntoView: () => {},
+      getBoundingClientRect: () => ({ left: 16, top: 380, right: 560, bottom: 400, width: 544, height: 20 }),
+      getAttribute: () => null,
+      contains: () => false,
+      closest: (sel) => (sel === "a" ? titleLink : null),
+      getRootNode: () => doc1,
+    };
+    const doc1 = {
+      querySelector: (sel) => (sel === '[data-gaia-ref="g1e23"]' ? titleLink : null),
+      querySelectorAll: () => [],
+      elementFromPoint: () => overlayLink,
+    };
+    const probe1 = vm.runInNewContext(`(${PROBE_JS})`, {
+      document: doc1,
+      window: { innerWidth: 600, innerHeight: 800 },
+      getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+      requestAnimationFrame: (cb) => setTimeout(cb, 0),
+      setTimeout,
+    });
+    const hit1 = await probe1('[data-gaia-ref="g1e23"]');
+    expect(hit1).toMatchObject({ tag: "a", x: 288, y: 390 });
+
+    // 2. Stretched card link whose center (300, 350) is covered by an <img>, but top band is uncovered.
+    const imgCover = {
+      tagName: "IMG",
+      innerText: "",
+      closest: () => null,
+      getRootNode: () => doc2,
+    };
+    const cardLink = {
+      tagName: "A",
+      href: "https://www.reddit.com/r/Bitcoin/comments/xyz/card/",
+      disabled: false,
+      isContentEditable: false,
+      labels: [],
+      scrollIntoView: () => {},
+      getBoundingClientRect: () => ({ left: 0, top: 50, right: 600, bottom: 650, width: 600, height: 600 }),
+      getAttribute: () => null,
+      contains: () => false,
+      closest: (sel) => (sel === "a" ? cardLink : null),
+      getRootNode: () => doc2,
+    };
+    const doc2 = {
+      querySelector: (sel) => (sel === '[data-gaia-ref="g1e20"]' ? cardLink : null),
+      querySelectorAll: () => [],
+      elementFromPoint: (_x, y) => (y > 100 ? imgCover : cardLink),
+    };
+    const probe2 = vm.runInNewContext(`(${PROBE_JS})`, {
+      document: doc2,
+      window: { innerWidth: 600, innerHeight: 800 },
+      getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+      requestAnimationFrame: (cb) => setTimeout(cb, 0),
+      setTimeout,
+    });
+    const hit2 = await probe2('[data-gaia-ref="g1e20"]');
+    expect(hit2.tag).toBe("a");
+    expect(hit2.y).toBeLessThanOrEqual(100);
   });
 });

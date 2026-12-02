@@ -355,6 +355,8 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "index_directory",
         "generate_image",
         "generate_music",
+        "browser_click",
+        "browser_type",
         "generate_sound_effect",
         "write_clipboard",
         "bookmark",

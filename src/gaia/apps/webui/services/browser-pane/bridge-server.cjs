@@ -20,6 +20,9 @@ const http = require("http");
 const path = require("path");
 const { BridgeError } = require("./bridge-error.cjs");
 const { KEYS } = require("./input.cjs");
+const { appendBrowserTrace } = require("./trace-log.cjs");
+
+const TRACED_OPS = new Set(["tabs", "navigate", "act", "evaluate", "screenshot", "dialog", "script"]);
 const { envNameAllowed } = require("./dev-servers.cjs");
 
 /** @typedef {import("./contract").BridgeDiscovery} BridgeDiscovery */
@@ -36,6 +39,8 @@ const MAX_TYPED_CHARS = 10000;
 const MAX_EXPRESSION_CHARS = 2000;
 const VIEWPORT_MIN = 200;
 const VIEWPORT_MAX = 4000;
+const SCROLL_MIN = -5000;
+const SCROLL_MAX = 5000;
 const MAX_ARGV = 64;
 const MAX_READY_MS = 120000;
 
@@ -123,11 +128,14 @@ function element(value, key) {
 function action(body) {
   const a = body.action;
   if (typeof a !== "object" || a === null) throw bad('"action" must be { kind, ... }.');
-  const kind = oneOf(a, "kind", ["click", "fill", "press"]);
-  if (kind === "click") return { kind };
-  if (kind === "press") return { kind, key: oneOf(a, "key", Object.keys(KEYS)) };
+  const kind = oneOf(a, "kind", ["click", "fill", "press", "scroll"]);
+  const label = typeof a.label === "string" && a.label.trim() ? a.label.trim().slice(0, 80) : undefined;
+  const withLabel = (obj) => (label ? { ...obj, label } : obj);
+  if (kind === "click") return withLabel({ kind });
+  if (kind === "press") return withLabel({ kind, key: oneOf(a, "key", Object.keys(KEYS)) });
+  if (kind === "scroll") return withLabel({ kind, deltaY: int(a, "deltaY", SCROLL_MIN, SCROLL_MAX) });
   if (typeof a.text !== "string" || a.text.length > MAX_TYPED_CHARS) throw bad(`"action.text" must be text of at most ${MAX_TYPED_CHARS} characters.`);
-  return { kind, text: a.text, pressEnter: bool(a, "pressEnter") };
+  return withLabel({ kind, text: a.text, pressEnter: bool(a, "pressEnter") });
 }
 
 function viewportSize(body) {
@@ -185,14 +193,23 @@ const PARSERS = {
   attach: (b) => ({ sessionId: str(b, "sessionId", { max: 200 }) }),
   tabs: (b) => {
     const sessionId = session(b);
-    const op = oneOf(b, "op", ["list", "open", "select"]);
+    const op = oneOf(b, "op", ["list", "open", "select", "show", "pause_for_login"]);
     if (op === "open") return { sessionId, op, url: str(b, "url"), allowedOrigins: origins(b) };
     if (op === "select") return { sessionId, op, tabId: str(b, "tabId", { max: 100 }) };
+    if (op === "pause_for_login") {
+      const reason = b.reason;
+      if (reason !== undefined && reason !== null && (typeof reason !== "string" || reason.length > 500)) {
+        throw bad('"reason" must be null or text of at most 500 characters.');
+      }
+      const trimmed = typeof reason === "string" ? reason.trim() : "";
+      return { sessionId, op, tabId: tabIdOrActive(b), reason: trimmed || null };
+    }
     return { sessionId, op };
   },
   navigate: (b) => ({ sessionId: session(b), tabId: tabIdOrActive(b), to: str(b, "to"), allowedOrigins: origins(b) }),
   evaluate: (b) => {
     if (!("args" in b)) throw bad('"args" is required (use null for none).');
+    const label = typeof b.label === "string" && b.label.trim() ? b.label.trim().slice(0, 80) : null;
     return {
       sessionId: session(b),
       tabId: tabIdOrActive(b),
@@ -200,6 +217,7 @@ const PARSERS = {
       args: b.args,
       frames: oneOf(b, "frames", ["main", "all"]),
       allowedOrigins: origins(b),
+      label,
     };
   },
   origin: (b) => ({ sessionId: session(b), tabId: tabIdOrActive(b) }),
@@ -226,7 +244,7 @@ const PARSERS = {
   act: (b) => {
     const act = action(b);
     const target = b.target === null || b.target === undefined ? null : element(b.target, "target");
-    if (target === null && act.kind !== "press") throw bad(`A ${act.kind} needs a "target" element.`);
+    if (target === null && act.kind !== "press" && act.kind !== "scroll") throw bad(`A ${act.kind} needs a "target" element.`);
     return { sessionId: session(b), tabId: tabIdOrActive(b), action: act, target, allowedOrigins: origins(b) };
   },
   devServers: (b) => {
@@ -321,10 +339,12 @@ function createHandlers({ getHost, devServers, appVersion }) {
       const h = host(req.sessionId);
       if (req.op === "open") return h.agentOpen(req.sessionId, req.url, scope(req));
       if (req.op === "select") return h.agentSelect(req.sessionId, req.tabId);
+      if (req.op === "show") return h.agentShow(req.sessionId);
+      if (req.op === "pause_for_login") return h.agentPauseForLogin(req.sessionId, req.tabId, req.reason);
       return h.listTabs(req.sessionId);
     },
     navigate: async (req) => host(req.sessionId).agentNavigate(req.sessionId, req.tabId, req.to, scope(req)),
-    evaluate: async (req) => host(req.sessionId).agentEvaluate(req.sessionId, req.tabId, req.script, req.args, req.frames, scope(req)),
+    evaluate: async (req) => host(req.sessionId).agentEvaluate(req.sessionId, req.tabId, req.script, req.args, req.frames, scope(req), req.label),
     origin: async (req) => host(req.sessionId).agentOrigin(req.sessionId, req.tabId),
     screenshot: async (req) => host(req.sessionId).agentScreenshot(req.sessionId, req.tabId, req.clip, req.maxWidth, scope(req)),
     logs: async (req) =>
@@ -446,7 +466,45 @@ async function startBridge({ discoveryFile, handlers, logger = console }) {
         throw err instanceof BridgeError ? err : bad(`The request body is not JSON: ${err.message}`);
       }
       const { op, req: parsed } = parseRequest(match[1], body);
-      send(res, 200, await handlers[op](parsed));
+      const t0 = Date.now();
+      const traceBase = TRACED_OPS.has(op)
+        ? {
+            source: "electron",
+            op,
+            sessionId: parsed.sessionId || null,
+            tabId: parsed.tabId || null,
+            url: parsed.url || (op === "navigate" ? parsed.to : null) || null,
+            actionKind: parsed.action ? parsed.action.kind : parsed.op || null,
+            label: (parsed.action && parsed.action.label) || parsed.label || null,
+            selector: parsed.target ? parsed.target.selector : null,
+            deltaY: parsed.action && typeof parsed.action.deltaY === "number" ? parsed.action.deltaY : null,
+            textLen: parsed.action && typeof parsed.action.text === "string" ? parsed.action.text.length : null,
+          }
+        : null;
+      try {
+        const result = await handlers[op](parsed);
+        if (traceBase && !(op === "tabs" && parsed.op === "list")) {
+          appendBrowserTrace({
+            ...traceBase,
+            url: (result && result.url) || traceBase.url,
+            tabId: (result && result.tabId) || traceBase.tabId,
+            ok: true,
+            durationMs: Date.now() - t0,
+          });
+        }
+        send(res, 200, result);
+      } catch (handlerErr) {
+        if (traceBase) {
+          appendBrowserTrace({
+            ...traceBase,
+            ok: false,
+            errorCode: handlerErr instanceof BridgeError ? handlerErr.code : "internal",
+            error: String((handlerErr && handlerErr.message) || handlerErr).slice(0, 240),
+            durationMs: Date.now() - t0,
+          });
+        }
+        throw handlerErr;
+      }
     } catch (err) {
       if (err instanceof BridgeError) {
         sendError(res, err);
