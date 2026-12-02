@@ -2685,8 +2685,21 @@ bool runsTestBinary(const std::string& command) {
     return std::regex_search(command, binary);
 }
 
+// The command with the text that echo and printf only print blanked out, same length so positions
+// still line up: `echo "=== make up-to-date check ==="` names no test runner (Terminal-Bench
+// compile-compcert, where a build that timed out after that echo was taken for a failed test run).
+std::string withoutPrintedText(const std::string& command) {
+    static const std::regex printed(R"((?:^|[;&|(\n])[ \t]*(?:echo|printf)\b([^;&|\n]*))");
+    std::string out = command;
+    for (std::sregex_iterator it(command.begin(), command.end(), printed), end; it != end; ++it) {
+        const auto& m = *it;
+        for (long i = m.position(1); i < m.position(1) + m.length(1); ++i) out[static_cast<size_t>(i)] = ' ';
+    }
+    return out;
+}
+
 bool namesTestRunner(const std::string& command) {
-    return std::regex_search(command, testRunnerWords());
+    return std::regex_search(withoutPrintedText(command), testRunnerWords());
 }
 
 // Whether the runner's own result can be lost on the way back: `!` before it, or after it a pipe,
@@ -2694,7 +2707,8 @@ bool namesTestRunner(const std::string& command) {
 // output sent to a file or /dev/null (its summary isn't in what came back). `&&` and `2>&1` keep it.
 bool runnerResultMasked(const std::string& command) {
     std::smatch m;
-    if (!std::regex_search(command, m, testRunnerWords())) return false;
+    const std::string searched = withoutPrintedText(command);
+    if (!std::regex_search(searched, m, testRunnerWords())) return false;
     const size_t at = static_cast<size_t>(m.position(0));
     const std::string matched = m.str(0);
     std::string before = command.substr(0, at);

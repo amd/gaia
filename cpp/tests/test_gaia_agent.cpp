@@ -4125,3 +4125,25 @@ TEST(GaiaAgentTest, ASeparateVisionModelKeepsTheSmallerReplyLimit) {
     ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 2048);
 }
+
+// Terminal-Bench compile-compcert (holdout): `echo "=== make up-to-date check ==="; make -j2` timed
+// out, and the echoed words were read as `make check`, a failed test run; the passing task ended
+// "the tests run this turn didn't pass". Text that echo or printf only prints names no runner.
+TEST(GaiaAgentTest, WordsAnEchoPrintsAreNotATestRun) {
+    std::ifstream in(fs::path(GAIA_TEST_FIXTURES_DIR) / "compcert_calls.json");
+    const json fx = json::parse(in);
+    std::vector<GaiaAgent::CallSeen> calls;
+    for (const auto& c : fx["calls"]) calls.push_back({c["name"], c["args"], c["output"], c["ok"]});
+    const std::string verdict = why(GaiaAgent::unsupportedTestClaim(fx["answer"], calls));
+    EXPECT_EQ(verdict.find("didn't pass"), std::string::npos) << verdict;
+    EXPECT_NE(verdict.find("hid the runner's exit status"), std::string::npos)
+        << "its later runs were piped through grep, so that caveat is the right one: " << verdict;
+    // Printed text is no runner; a runner after the echo, or inside bash -c, still is.
+    const std::string answer = "All tests pass.";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo \"make check now\"; make -j2", 0, "built\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo checking && make check", 1, "FAIL: 2\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("printf 'go\n'; pytest -q", 1, "=== 1 failed, 2 passed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+}

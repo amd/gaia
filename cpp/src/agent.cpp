@@ -2724,7 +2724,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "parts you changed or tests you wrote; confirm every output file the task names exists where it "
             "says; time the commands "
             "the task says will be run, and make them fast if they are slow; compare every stated limit "
-            "against the actual output. A failure a check reports is real until the task's own wording shows "
+            "against the actual output. Hidden tests check what the task states, so test it from the task's "
+            "words, not from your code: one assertion for each exact format, field name, structure and order "
+            "it gives; the features it lists used together, not only one at a time; and, where it mentions "
+            "threads, concurrency or simultaneous use, many operations at once, repeated. A failure a check "
+            "reports is real until the task's own wording shows "
             "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
             "missing. Then give your whole final answer again, with the result itself in it, not only that "
             "it checks out.";
