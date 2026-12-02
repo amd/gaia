@@ -3863,6 +3863,70 @@ std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answ
            "plainly that the file doesn't contain them.";
 }
 
+std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
+    const std::vector<CallSeen>& calls, const std::function<std::string(const std::string&)>& read) {
+    static const std::regex cargoTest(R"((?:^|[\s;&|(])cargo\s+(?:\+\S+\s+)?(?:test|nextest\s+run)\b)");
+    static const std::regex whole(R"(\s--(?:workspace|all)\b)");
+    static const std::regex onePackage(R"(\s(?:-p|--package)[\s=]+([\w.-]+))");
+    static const std::regex keptFlag(R"(\s(--offline|--locked|--frozen|--all-features)\b)");
+    bool changed = false, partial = false;
+    std::string cwd;
+    std::vector<std::string> packages, flags;
+    for (const CallSeen& c : calls) {
+        if ((c.name == "file_write" || c.name == "file_edit") && c.succeeded) changed = true;
+        if (c.name != "bash_execute" || !c.args.is_object() || !c.args.contains("command") ||
+            !c.args["command"].is_string()) {
+            continue;
+        }
+        const std::string command = c.args["command"].get<std::string>();
+        if (c.succeeded && shellChangesCode(command)) changed = true;
+        const std::string searched = withoutPrintedText(command);
+        if (!std::regex_search(searched, cargoTest)) continue;
+        if (std::regex_search(searched, whole)) return std::nullopt;  // the whole workspace ran
+        for (std::sregex_iterator it(searched.begin(), searched.end(), onePackage), end; it != end; ++it) {
+            partial = true;
+            const std::string p = (*it)[1].str();
+            if (std::find(packages.begin(), packages.end(), p) == packages.end()) packages.push_back(p);
+        }
+        for (std::sregex_iterator it(searched.begin(), searched.end(), keptFlag), end; it != end; ++it) {
+            const std::string f = (*it)[1].str();
+            if (std::find(flags.begin(), flags.end(), f) == flags.end()) flags.push_back(f);
+        }
+        const ShellRun run = readShellRun(c.output);
+        if (!run.cwd.empty()) cwd = run.cwd;
+    }
+    if (!changed || !partial || cwd.empty()) return std::nullopt;
+    // The workspace: the nearest Cargo.toml with [workspace] at or above where the tests ran.
+    std::string root;
+    for (fs::path dir = fs::path(cwd); !dir.empty(); dir = dir.parent_path()) {
+        const std::string text = read((dir / "Cargo.toml").generic_string());
+        if (text.find("[workspace]") != std::string::npos) {
+            root = dir.generic_string();
+            break;
+        }
+        if (dir == dir.parent_path()) break;
+    }
+    if (root.empty()) return std::nullopt;
+    std::string named, extra;
+    for (size_t i = 0; i < packages.size() && i < 6; ++i) named += (i ? ", " : "") + packages[i];
+    for (const std::string& f : flags) extra += " " + f;
+    return "This is a Cargo workspace (" + root + "/Cargo.toml), and every test run this turn named one package (" +
+           named + "). A change can break another package's tests too: run `cd " + root +
+           " && cargo test --workspace" + extra + "`, fix whatever fails, then give your whole final answer again.";
+}
+
+std::optional<std::string> GaiaAgent::partialSuiteNote() {
+    if (!config().headless) return std::nullopt;
+    std::vector<CallSeen> seen;
+    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    return partialWorkspaceTestNote(seen, [](const std::string& path) {
+        std::ifstream in(fs::u8path(path), std::ios::binary);
+        if (!in) return std::string();
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return text.size() > 200000 ? text.substr(0, 200000) : text;
+    });
+}
+
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
     return reviewAnswer(reviewedPart(answer), false);
 }

@@ -2690,6 +2690,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // the task: in DeepSWE all five failures ended "success" with tests still failing, and in
     // Terminal-Bench dna-insert the primers broke limits the task stated.
     bool checkAsked = false;
+    bool wholeSuiteAsked = false;
     std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
     auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
         // An answer sent back for review has acted on any handed-back think: it is retired, and the
@@ -2707,6 +2708,20 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (turnDeadline_ && turnClock() >
                                  *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
             return std::nullopt;
+        }
+        // The record, not the answer's word: tests that ran on part of a multi-package project are
+        // sent back once with the command for the whole of it (DeepSWE pest: `cargo test -p` a
+        // dozen times, never the workspace, and the one existing test it broke never ran).
+        if (!wholeSuiteAsked) {
+            wholeSuiteAsked = true;
+            if (const std::optional<std::string> note = partialSuiteNote()) {
+                if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
+                console_->printAnswerRetracted("Answer sent back: " + *note);
+                Message m;
+                m.role = MessageRole::USER;
+                m.content = "[Check before finishing] " + *note;
+                return m;
+            }
         }
         checkAsked = true;
         answerBeforeCheck = answer;
@@ -2727,11 +2742,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "against the actual output. Hidden tests check what the task states, so test it from the task's "
             "words, not from your code: one assertion for each exact format, field name, structure and order "
             "it gives; the features it lists used together, not only one at a time; and, where it mentions "
-            "threads, concurrency or simultaneous use, many operations at once, repeated. A failure a check "
-            "reports is real until the task's own wording shows "
+            "threads, concurrency or simultaneous use, many operations at once, repeated. Where the task "
+            "gives an exact command, tool, flags or formula for a measurement, run exactly that on the final "
+            "result and compare each number it prints with the stated limit: a requirement is checked only by "
+            "such output. A failure a check reports is real until the task's own wording shows "
             "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
-            "missing. Then give your whole final answer again, with the result itself in it, not only that "
-            "it checks out.";
+            "missing. Test files you added only to check your work: remove them unless the task asks for "
+            "tests (hidden tests may replace files of the same name), and any you keep must build on their "
+            "own. Last, after any commit, rename or deletion, build and run the whole suite once more on "
+            "exactly what you leave. Then give your whole final answer again, with the result itself in it, "
+            "not only that it checks out.";
         return m;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
@@ -2861,8 +2881,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         "written where it says, the program runs, the stated checks pass), then finish.";
             } else if (timeLevelSent < 1 && used >= 0.5 * limit) {
                 timeLevelSent = 1;
-                level = "If no complete, valid answer is in place yet, make one now from what you have, "
-                        "then improve it while time remains.";
+                level = "If any file or output the task names isn't written yet, write each one now in its "
+                        "simplest working form (a valid result first, a good one later), then improve them "
+                        "while time remains.";
             }
             if (level) {
                 Message notice;

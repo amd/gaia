@@ -410,6 +410,11 @@ protected:
         return std::nullopt;
     }
 
+    /// Unattended, before the first answer stands: tests this turn that ran only part of a
+    /// multi-package project (one Cargo package of a workspace), as a note naming the command for
+    /// the whole of it; nullopt when the record shows nothing missing.
+    virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
+
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}

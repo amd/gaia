@@ -115,6 +115,7 @@ protected:
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<std::string> unconfirmedClaims(const std::string& answer) override;
+    std::optional<std::string> partialSuiteNote() override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
@@ -171,6 +172,13 @@ public:
 
     /// The files a turn changed and the commands it ran, for the user, or "" when it did neither.
     static std::string describeWork(const std::vector<CallSeen>& calls);
+
+    /// When a turn that changed code ran `cargo test` only with -p/--package inside a Cargo
+    /// workspace (a Cargo.toml with [workspace] in the folder it ran in or above), a note naming
+    /// `cargo test --workspace` with the flags it used; nullopt otherwise. `read` returns a file's
+    /// text, "" when there is none.
+    static std::optional<std::string> partialWorkspaceTestNote(
+        const std::vector<CallSeen>& calls, const std::function<std::string(const std::string&)>& read);
 
     /// Why the turn's record doesn't back the answer's report that tests passed: no test
     /// ran, the latest run of each failed, the latest run of some test command after the

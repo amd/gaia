@@ -2578,6 +2578,12 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             EXPECT_NE(ask.find("one assertion for each exact format"), std::string::npos) << ask;
             EXPECT_NE(ask.find("features it lists used together"), std::string::npos) << ask;
             EXPECT_NE(ask.find("many operations at once"), std::string::npos) << ask;
+            // dna-insert: the task's own measuring command, on the final result, against each limit.
+            EXPECT_NE(ask.find("run exactly that on the final"), std::string::npos) << ask;
+            // etree: the agent's test file leaned on a helper in another it wrote, which the hidden
+            // tests replaced; and the last build must be of what is left.
+            EXPECT_NE(ask.find("remove them unless the task asks"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("exactly what you leave"), std::string::npos) << ask;
             EXPECT_NE(ask.find("time the commands"), std::string::npos) << ask;
             EXPECT_NE(ask.find("don't explain a failing check away"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
@@ -2924,7 +2930,8 @@ TEST(AgentHeadlessChecks, TheModelHearsAtHalfAndEightyPercentAndIsStoppedBeforeT
     EXPECT_EQ(bodies[0].find("[Time]"), std::string::npos) << "nothing at the start";
     const std::string half = lastUserText(bodies[1]);
     EXPECT_NE(half.find("[Time] about 3 minutes left"), std::string::npos) << "(210 s used of 400): " << half;
-    EXPECT_NE(half.find("If no complete, valid answer is in place yet"), std::string::npos) << half;
+    // adaptive-rejection-sampler: the sample files it named were never written before time ran out.
+    EXPECT_NE(half.find("write each one now in its simplest working form"), std::string::npos) << half;
     const std::string late = lastUserText(bodies[2]);
     EXPECT_NE(late.find("Stop improving"), std::string::npos) << late;
     EXPECT_NE(late.find("about 70 seconds left"), std::string::npos) << "(330 s used): " << late;
@@ -3139,4 +3146,40 @@ TEST(AgentReasoningBudget, FromTheSecondStopThinksGetHalfTheBudgetForTheRestOfTh
     EXPECT_NE(lastUserText(bodies[1]).find("ran past 32768 tokens"), std::string::npos) << lastUserText(bodies[1]);
     EXPECT_NE(lastUserText(bodies[3]).find("ran past 32768 tokens"), std::string::npos) << lastUserText(bodies[3]);
     EXPECT_NE(lastUserText(bodies[5]).find("ran past 16384 tokens"), std::string::npos) << lastUserText(bodies[5]);
+}
+
+namespace {
+// Reports a partial test run of a multi-package project, as gaiacpp's check does from the record.
+class PartialSuiteAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    int asked = 0;
+
+protected:
+    std::optional<std::string> partialSuiteNote() override {
+        ++asked;
+        return std::string("run `cargo test --workspace`");
+    }
+};
+}  // namespace
+
+// The whole-suite note goes back once, before the general check, and only unattended.
+TEST(AgentHeadlessChecks, APartialTestRunIsSentBackOnceBeforeTheCheck) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Ran the workspace: done."));
+    mock.pushResponse(answerReply("Checked: done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    PartialSuiteAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Checked: done.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(lastUserText(bodies[2]).find("[Check before finishing] run `cargo test --workspace`"), std::string::npos)
+        << lastUserText(bodies[2]);
+    EXPECT_NE(lastUserText(bodies[3]).find("[Check before finishing] Nobody can check"), std::string::npos)
+        << "then the general check, once: " << lastUserText(bodies[3]);
+    EXPECT_EQ(agent.asked, 1);
 }
