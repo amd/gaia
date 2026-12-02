@@ -14,6 +14,7 @@ const {
   MAX_TERMINALS,
   SECRET_PROMPT,
   createTerminalManager,
+  startTerminalService,
   mergeWindowsPath,
   parseRegPath,
   readWindowsPath,
@@ -811,4 +812,47 @@ test("GAIA's own credentials are recognised the way the Python side does", () =>
   expect(isInternalSecret("GAIA_EMAIL_SIDECAR_TOKEN_FILE")).toBe(true);
   expect(isInternalSecret("GAIA_CTX_SIZE")).toBe(false);
   expect(isInternalSecret("PATH")).toBe(false);
+});
+
+describe("starting the terminal service", () => {
+  const start = (loadPty, loadHeadless = () => function HeadlessTerminal() {}) => {
+    const handlers = {};
+    const logged = [];
+    const manager = startTerminalService({
+      ipcMain: { handle: (c, f) => (handlers[c] = f), on: (c, f) => (handlers[c] = f) },
+      loadPty,
+      loadHeadless,
+      log: (m) => logged.push(m),
+      isTrustedSender: () => true,
+      hookDir: "/hooks",
+      writeHooks: jest.fn(),
+    });
+    return { manager, handlers, logged };
+  };
+
+  test("a native module that won't load leaves the app starting and the panel saying why", async () => {
+    const { manager, handlers, logged } = start(() => {
+      throw new Error("Failed to load native module: pty.node");
+    });
+    expect(manager).toBeNull();
+    expect(logged[0]).toMatch(/terminal can't start on this computer: Failed to load native module: pty\.node/);
+    await expect(handlers[CHANNELS.OPEN]({}, { cols: 80, rows: 24 })).rejects.toThrow(/pty\.node.*github\.com\/amd\/gaia\/issues/);
+    expect(handlers[CHANNELS.AGENT_RUNS]({}, true)).toEqual([]);
+    expect(handlers[CHANNELS.CLOSE]({}, "t1")).toBeUndefined();
+  });
+
+  test("a screen model that won't load is reported the same way", () => {
+    const { manager, logged } = start(fakePty, () => {
+      throw new Error("Cannot find module '@xterm/headless'");
+    });
+    expect(manager).toBeNull();
+    expect(logged[0]).toMatch(/@xterm\/headless/);
+  });
+
+  test("when both load, the real service answers", async () => {
+    const { manager, handlers, logged } = start(fakePty);
+    expect(manager).not.toBeNull();
+    expect(logged).toEqual([]);
+    expect(handlers[CHANNELS.WRITE]).toBeInstanceOf(Function);
+  });
 });

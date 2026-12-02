@@ -123,7 +123,7 @@ const { createEngineInstall } = require("./services/engine-install.cjs");
 const autoUpdater = require("./services/auto-updater.cjs");
 const agentSeeder = require("./services/agent-seeder.cjs");
 const folderDialog = require("./services/folder-dialog.cjs");
-const { createTerminalManager } = require("./services/terminal-manager.cjs");
+const { startTerminalService } = require("./services/terminal-manager.cjs");
 const {
   isAllowedExternalUrl,
   isInAppNavigation,
@@ -320,7 +320,7 @@ let devServers = null;
 function paneDiscoveryFile() {
   return paneDiscoveryPath({ devQa: Boolean(devQa), userDataDir: app.getPath("userData"), gaiaDir: _GAIA_DIR });
 }
-/** @type {ReturnType<typeof createTerminalManager> | null} */
+/** @type {ReturnType<typeof startTerminalService>} */
 let terminalManager = null;
 
 /** @type {PortManager} */
@@ -1018,6 +1018,19 @@ function reopenWindow() {
   return mainWindow;
 }
 
+function startTerminal() {
+  return startTerminalService({
+    ipcMain,
+    loadPty: () => require("node-pty"),
+    loadHeadless: () => require("@xterm/headless").Terminal,
+    log: (message) => console.error(`[main] ${message}`),
+    isTrustedSender: (sender) =>
+      Boolean(mainWindow) && !mainWindow.isDestroyed() && sender === mainWindow.webContents,
+    hookDir: path.join(app.getPath("userData"), "terminal"),
+    windowContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+  });
+}
+
 function initializeServices() {
   console.log("[main] Initializing services...");
 
@@ -1083,16 +1096,7 @@ function initializeServices() {
   browserPane.attach(mainWindow);
 
   // Before the bridge: the agent runs its commands in the terminal through it.
-  terminalManager = createTerminalManager({
-    pty: require("node-pty"),
-    ipcMain,
-    isTrustedSender: (sender) =>
-      Boolean(mainWindow) && !mainWindow.isDestroyed() && sender === mainWindow.webContents,
-    hookDir: path.join(app.getPath("userData"), "terminal"),
-    HeadlessTerminal: require("@xterm/headless").Terminal,
-    windowContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
-  });
-  terminalManager.registerIpcHandlers();
+  terminalManager = startTerminal();
 
   // The agent reaches the pane and the terminal through this loopback bridge, in-process or from a sidecar.
   startPaneBridge({

@@ -838,6 +838,34 @@ function createTerminalManager({
   };
 }
 
+/**
+ * Start the terminal, or return null when its native parts don't load on this computer.
+ * Then opening a tab shows why and GAIA's commands run hidden; the rest of the app starts as usual.
+ * @param {object} options  createTerminalManager's options, with loadPty/loadHeadless in place of pty/HeadlessTerminal
+ * @param {() => object} options.loadPty
+ * @param {() => Function} options.loadHeadless
+ * @param {(message: string) => void} options.log
+ */
+function startTerminalService({ loadPty, loadHeadless, log, ...options }) {
+  const { ipcMain } = options;
+  try {
+    const manager = createTerminalManager({ ...options, pty: loadPty(), HeadlessTerminal: loadHeadless() });
+    manager.registerIpcHandlers();
+    return manager;
+  } catch (err) {
+    const reason =
+      `The terminal can't start on this computer: ${err.message}. ` +
+      "Report it at https://github.com/amd/gaia/issues with this message.";
+    log(reason);
+    ipcMain.handle(OPEN, async () => {
+      throw new Error(reason);
+    });
+    ipcMain.handle(CLOSE, () => undefined);
+    ipcMain.handle(AGENT_RUNS, () => []);
+    return null;
+  }
+}
+
 module.exports = {
   CHANNELS: { OPEN, WRITE, RESIZE, CLOSE, AGENT_RUNS, DATA, EXIT, AGENT },
   LIMITS: { MAX_READ_WAIT_MS, MAX_OUTPUT_LINES, MAX_INPUT_CHARS, LIMIT_GRACE_MS, KILL_GRACE_MS },
@@ -845,6 +873,7 @@ module.exports = {
   SECRET_PROMPT,
   TerminalError,
   createTerminalManager,
+  startTerminalService,
   mergeWindowsPath,
   parseRegPath,
   readWindowsPath,
