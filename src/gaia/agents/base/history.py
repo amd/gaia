@@ -728,15 +728,17 @@ def fit_agent_turns(
     budget: int,
     on_cut: Optional[Callable[[Any], None]] = None,
     reporter: Optional[CutReporter] = None,
+    cancel: Optional[threading.Event] = None,
 ) -> list[list[dict[str, Any]]]:
     """``fit_turns`` over a chat's whole transcript, summarizing when that is on.
 
     Only a caller holding every turn, first turn first, may use this; a
-    re-fit of a view already chosen uses ``pin_turns``.
+    re-fit of a view already chosen uses ``pin_turns``. *cancel* is this
+    turn's Stop, which ends a summary the turn is waiting for.
     """
     from gaia.agents.base.history_compaction import compact_turns
 
-    return compact_turns(agent, turns, budget, on_cut, reporter)
+    return compact_turns(agent, turns, budget, on_cut, reporter, cancel)
 
 
 def pushed_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:

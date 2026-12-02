@@ -506,3 +506,21 @@ def test_local_history_budget_still_reserves_the_reply(monkeypatch):
         chat=SimpleNamespace(config=SimpleNamespace(max_tokens=32768)),
     )
     assert history_budget(agent, "q") == 65536 - 20000 - 32768 - 2048
+
+
+def test_restoring_history_hands_this_turns_stop_to_the_summary(monkeypatch):
+    import threading
+
+    db = ChatDatabase(":memory:")
+    session = db.create_session()["id"]
+    agent = SimpleNamespace(
+        device="gpu",
+        system_prompt="small",
+        chat=SimpleNamespace(config=SimpleNamespace(max_tokens=8192)),
+    )
+    stop = threading.Event()
+    fit = MagicMock(return_value=[])
+    monkeypatch.setattr("gaia.agents.base.history.fit_agent_turns", fit)
+    helpers._restore_model_history(agent, db, session, "query", cancel=stop)
+    assert fit.call_args.kwargs["cancel"] is stop
+    db.close()

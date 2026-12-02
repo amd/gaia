@@ -96,6 +96,10 @@ class CompactionError(RuntimeError):
     """A fold could not produce a summary; the caller falls back loudly."""
 
 
+class CompactionCancelled(CompactionError):
+    """The user pressed Stop while a turn waited for its summary."""
+
+
 def compaction_enabled() -> bool:
     """``GAIA_HISTORY_COMPACTION`` as a switch; malformed fails loudly."""
     raw = os.getenv(COMPACTION_ENV_VAR)
@@ -279,9 +283,17 @@ class SummaryStore:
         try:
             return [SummaryRecord(**item) for item in json.loads(text)]
         except (ValueError, TypeError) as e:
+            aside = self.path.with_suffix(f".damaged-{int(time.time())}")
+            try:
+                self.path.replace(aside)
+            except OSError as move_error:
+                raise CompactionError(
+                    f"the chat summary file {self.path} is damaged ({e}) and could "
+                    f"not be moved aside ({move_error}); delete it"
+                ) from e
             raise CompactionError(
-                f"the chat summary file {self.path} is damaged ({e}); delete it "
-                "and GAIA will summarize the chat again"
+                f"its saved summary was damaged ({e}), so it was moved to "
+                f"{aside.name} and the chat will be summarized again"
             ) from e
 
     def add(self, record: SummaryRecord) -> None:
@@ -502,6 +514,7 @@ def _summarize(
     previous: Optional[SummaryRecord],
     folded: List[List[Dict[str, Any]]],
     cap: int,
+    cancel: Optional[threading.Event] = None,
 ) -> Tuple[List[str], str]:
     """New quoted requests and model-written notes for *previous* plus *folded*."""
     from gaia.agents.base.history import context_window
@@ -521,7 +534,9 @@ def _summarize(
     model = getattr(chat, "effective_model", None)
     side = getattr(chat, "side_request", None)
     with side() if callable(side) else contextlib.nullcontext():
-        return requests, _write_notes(chat, model, notes, folded, room, notes_cap)
+        return requests, _write_notes(
+            chat, model, notes, folded, room, notes_cap, cancel
+        )
 
 
 def _write_notes(
@@ -531,9 +546,13 @@ def _write_notes(
     folded: List[List[Dict[str, Any]]],
     room: int,
     notes_cap: int,
+    cancel: Optional[threading.Event],
 ) -> str:
+    from gaia.chat.sdk import LLMCallCancelled
     from gaia.llm.lemonade_client import no_thinking_kwargs
     from gaia.llm.reasoning import strip_reasoning
+
+    stop = {"cancel": cancel} if cancel is not None else {}
 
     for chunk, excerpt in _chunks(folded, room):
         transcript = _transcript(chunk, excerpt)
@@ -547,8 +566,11 @@ def _write_notes(
                 system_prompt=_SUMMARY_SYSTEM,
                 max_tokens=notes_cap + REPLY_HEADROOM,
                 temperature=0.2,
+                **stop,
                 **no_thinking_kwargs(model),
             )
+        except LLMCallCancelled as e:
+            raise CompactionCancelled("stopped") from e
         except Exception as e:  # each provider raises its own types; re-raised typed
             raise CompactionError(f"the summary call failed: {e}") from e
         raw = getattr(response, "text", response)
@@ -678,6 +700,7 @@ def _fold(
     record: Optional[SummaryRecord],
     budget: int,
     store: SummaryStore,
+    cancel: Optional[threading.Event] = None,
 ) -> Optional[SummaryRecord]:
     """Fold the turns past *record* that leave the view over half the budget."""
     cap = summary_cap(budget)
@@ -686,7 +709,7 @@ def _fold(
     if keep <= start:
         return None
     folded = turns[start:keep]
-    requests, notes = _summarize(agent, record, folded, cap)
+    requests, notes = _summarize(agent, record, folded, cap, cancel)
     model = getattr(getattr(agent, "chat", None), "effective_model", None) or ""
     new = SummaryRecord(
         boundary=keep,
@@ -712,17 +735,20 @@ def _compose(
     record: Optional[SummaryRecord],
     budget: int,
     on_cut: Optional[Callable[[Any], None]],
+    reporter: Any,
 ) -> List[List[Dict[str, Any]]]:
     """The summary, then the turns after it, newest kept if they alone don't fit."""
     from gaia.agents.base.history import fit_turns
 
     if record is None:
-        return fit_turns(turns, budget, on_cut, None)
+        return fit_turns(turns, budget, on_cut, reporter)
     rest = turns[record.boundary :]
     room = budget - _block_cost(record)
-    if _cost(rest) > room:
-        rest = fit_turns(rest, room, on_cut, None)
-    return with_summary(rest, record.text) if rest else []
+    kept = fit_turns(rest, room, on_cut, None) if _cost(rest) > room else rest
+    composed = with_summary(kept, record.text) if kept else []
+    if reporter is not None:
+        reporter.hidden = len(rest) - len(kept)
+    return composed
 
 
 def compact_turns(
@@ -731,6 +757,7 @@ def compact_turns(
     budget: int,
     on_cut: Optional[Callable[[Any], None]] = None,
     reporter: Any = None,
+    cancel: Optional[threading.Event] = None,
 ) -> List[List[Dict[str, Any]]]:
     """The turns to replay within *budget*, older ones summarized when they don't fit.
 
@@ -758,9 +785,10 @@ def compact_turns(
             record = matching(store.records(), chain)
             rest_cost = _cost(turns[record.boundary :] if record else turns)
             if rest_cost + _block_cost(record) > budget * FOLD_FRACTION:
-                new = _fold(agent, turns, chain, record, budget, store)
+                new = _fold(agent, turns, chain, record, budget, store, cancel)
                 if new is not None:
                     record = new
+            composed = _compose(turns, record, budget, on_cut, reporter)
             if record is not None and not record.announced:
                 # Also a fold the background ran after the last turn.
                 if on_cut is not None:
@@ -772,7 +800,10 @@ def compact_turns(
                         )
                     )
                 store.mark_announced(record)
-            composed = _compose(turns, record, budget, on_cut)
+    except CompactionCancelled:
+        # The turn is stopping; the next one summarizes.
+        logger.info("Chat summary for %s stopped with the turn", scope)
+        return fit_turns(turns, budget, None, reporter)
     except CompactionError as e:
         logger.warning(
             "Chat summary failed for %s: %s. Dropping the oldest turns instead.",
@@ -792,8 +823,6 @@ def compact_turns(
         if reporter is not None:
             reporter.hidden = told.hidden
         return kept
-    if reporter is not None:
-        reporter.hidden = 0
     _note_state(agent, record)
     return composed
 

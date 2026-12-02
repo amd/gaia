@@ -464,7 +464,7 @@
           },
           "turns_complete": {
             "default": false,
-            "description": "`turns` is the whole chat, its first turn first, not a window of it (contract >= 2.34). With `GAIA_HISTORY_COMPACTION=on` and a `session_id`, the agent then summarizes older turns that no longer fit instead of dropping them, and keeps that summary for later turns. Needs `turns`.",
+            "description": "`turns` is the whole chat, its first turn first, not a window of it (contract >= 2.34). With `GAIA_HISTORY_COMPACTION=on`, the agent then summarizes older turns that no longer fit instead of dropping them, and keeps that summary for later turns. Needs `turns` and `session_id`, else 422.",
             "title": "Turns Complete",
             "type": "boolean"
           },

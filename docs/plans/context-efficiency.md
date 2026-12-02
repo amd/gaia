@@ -237,12 +237,18 @@ as today.
 - **Only where it pays.** A budget under 16K tokens keeps today's eviction. On a 32K
   window the history budget is ~2.5K, so a fold would recur nearly every turn and pay
   a full re-read each time.
-- **Off the user's clock.** After a turn ends, if the next turn's view would pass 80%
-  of the budget, the fold runs then, in the background, and the next message finds
-  it ready. A turn that starts while one is running waits for it on a per-chat lock,
-  so the two never race. That lock is not the session's run lock, so the next
-  message is never refused with a 409. A turn that arrives over budget with nothing
-  prepared folds first, synchronously.
+- **Off the user's clock (sidecar).** In the sidecar, when the Agent UI sends the
+  whole chat, the fold can run after a turn ends: if the next turn's view would pass
+  80% of the budget, it folds then, in the background, and the next message finds it
+  ready and announces it once.
+  - A turn that starts while a background fold is running waits for it on a
+    per-chat lock, so the two never race. That lock is not the session's run lock,
+    so the next message is never refused with a 409.
+  - A turn that arrives over budget with nothing prepared folds first,
+    synchronously. That is always the case in the Agent UI's in-process path and
+    the TUI's `SessionHistory`, which have no background fold.
+  - Stop ends a summary call the turn is waiting for: the turn ends quietly and
+    the next one summarizes. It does not end a wait behind a background fold.
 - **One summary block, chained.** The new summary is written from the previous
   summary plus the newly folded turns, so it stays bounded, at
   `clamp(budget/8, 512, 2048)` tokens. It has two parts:
@@ -300,8 +306,6 @@ as today.
   `context_retention` and `memory` with no regression elsewhere.
 - **Not covered yet:**
   - gaiacpp, the native C++ agent, still evicts; porting it is a follow-up.
-  - The context meter (`context_usage`) still counts turns by the transcript, so it
-    can show summarized turns as hidden.
   - A single oversized message in a retained turn keeps today's stub-and-clip;
     summarizing it in place is a later tier, measured first.
 
@@ -339,8 +343,34 @@ each is fixed and has a test.
     at 90% of the budget, and the re-fit trims only what doesn't fit, with a notice.
 - **Low:** a reused agent kept another transcript's scope; `turns_complete` without
   `turns` or a `session_id` is now a 422; finished background folds are forgotten.
-- **Left as known limits:** Stop doesn't interrupt a synchronous fold, and the
-  per-chat lock table isn't pruned (one small entry per chat for the process's life).
+- **Left as known limits:** the per-chat lock table isn't pruned (one small entry
+  per chat for the process's life).
+
+**Review (round 3, plan against code).** A final check of this section and the
+package docs against the finished code found one defect and five stale statements;
+each is fixed.
+- **Defect:** in the Agent UI's streaming path, the previous turn's Stop, already
+  set, was still on the agent when the next turn fitted its history, so from the
+  second turn on every summary "stopped" at once and old turns dropped silently.
+  Stop is now passed in by each turn, never read from the agent, and a test starts
+  from a Stop left set by the previous turn.
+- **Smaller fixes:**
+  - A summary is announced only once it is placed.
+  - A damaged summary file is moved aside so the chat can be summarized again.
+  - Turns trimmed beside a summary count as hidden for the cut notices.
+- **Docs:**
+  - The background fold is sidecar-only.
+  - Stop now ends a summary call.
+  - The meter limit was already fixed.
+  - Requests are trimmed, not verbatim.
+  - `turns_complete` needs a `session_id` too.
+
+**Real-model check.** On Qwen3.6-35B on a Strix Halo, with 8 turns of ~3.1K tokens
+at a 16K budget, the fold took 29 s and the next call reused the summary byte for
+byte. Asked about facts planted in the first two turns, the model answered from the
+summary and named them correctly; with today's eviction it said it could no longer
+see those turns. A multi-turn run through the sidecar `/query` path is recorded in
+the PR.
 
 ### What the user sees
 
@@ -512,9 +542,9 @@ phase updates the docs it touches: gaia npm README/SPEC/SKILL/CHANGELOG +
    >   conversations. Agent runs stay append-only, move old tool results behind
    >   retrievable handles, and at each rollover (at most 2 per run) and at exhaustion
    >   write one bounded, code-written state note. Across turns of a chat, older turns
-   >   are folded into one summary in rare batches (user requests quoted verbatim, the
-   >   rest model-written), off by default until a long-chat eval shows it beats
-   >   dropping them.
+   >   are folded into one summary in rare batches (each user request quoted in the
+   >   user's own words, trimmed; the rest model-written), off by default until a
+   >   long-chat eval shows it beats dropping them.
 
    Rejecting it drops rollover and goes straight from reduction to `context_exhausted`.
 4. **Replace the reactive shrink** with `context_exhausted` plus resume as a new run,

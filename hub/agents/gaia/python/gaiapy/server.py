@@ -370,10 +370,10 @@ class QueryRequest(_Strict):
         default=False,
         description=(
             "`turns` is the whole chat, its first turn first, not a window of "
-            "it (contract >= 2.34). With `GAIA_HISTORY_COMPACTION=on` and a "
-            "`session_id`, the agent then summarizes older turns that no longer "
-            "fit instead of dropping them, and keeps that summary for later "
-            "turns. Needs `turns`."
+            "it (contract >= 2.34). With `GAIA_HISTORY_COMPACTION=on`, the agent "
+            "then summarizes older turns that no longer fit instead of dropping "
+            "them, and keeps that summary for later turns. Needs `turns` and "
+            "`session_id`, else 422."
         ),
     )
 
@@ -1892,12 +1892,17 @@ def _history_from_turns(
     from gaia.agents.base.history import fit_agent_turns, history_budget
     from gaia.agents.base.history_compaction import pin_turns
 
-    fit = fit_agent_turns if complete else pin_turns
-    return fit(
-        agent,
-        _as_model_turns(agent, turns),
-        history_budget(agent, query),
-        lambda cut: handler._emit({"type": "status", "message": cut.notice}),
+    model_turns = _as_model_turns(agent, turns)
+    budget = history_budget(agent, query)
+
+    def notify(cut: Any) -> None:
+        handler._emit({"type": "status", "message": cut.notice})
+
+    if not complete:
+        return pin_turns(agent, model_turns, budget, notify)
+    # This run's Stop, set on the agent just before: it ends a summary call.
+    return fit_agent_turns(
+        agent, model_turns, budget, notify, cancel=getattr(agent, "_cancel_event", None)
     )
 
 

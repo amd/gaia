@@ -394,7 +394,10 @@ def test_a_damaged_store_is_named_and_the_chat_continues(twelve):
     seen = []
     view = hc.compact_turns(agent, twelve, BUDGET, seen.append)
     assert view
-    assert str(store.path) in seen[0].notice
+    assert "moved to" in seen[0].notice and ".damaged-" in seen[0].notice
+    assert not store.path.exists(), "moved aside, so the next turn can summarize"
+    hc.compact_turns(agent, twelve, BUDGET)
+    assert store.path.exists()
 
 
 def test_forgetting_a_chat_deletes_its_summaries(twelve):
@@ -603,3 +606,65 @@ def test_a_reused_agent_takes_each_transcripts_own_scope(monkeypatch, tmp_path):
     history.prepare(agent, "q")
     assert agent._history_scope is None
     history.close()
+
+
+def test_stop_ends_a_waiting_summary_without_a_failure_notice(twelve):
+    from gaia.chat.sdk import LLMCallCancelled
+
+    stop = threading.Event()
+    stop.set()
+
+    class StoppableChat(FakeChat):
+        def send_messages(self, messages, system_prompt=None, cancel=None, **kw):
+            self.calls.append({"cancel": cancel})
+            if cancel is not None and cancel.is_set():
+                raise LLMCallCancelled("stopped")
+            return super().send_messages(messages, system_prompt, **kw)
+
+    agent = make_agent(chat=StoppableChat())
+    seen = []
+    view = hc.compact_turns(agent, twelve, BUDGET, seen.append, cancel=stop)
+    assert agent.chat.calls[0]["cancel"] is stop
+    assert not any(isinstance(e, hc.SummaryFailed) for e in seen)
+    assert not hc.SummaryStore("session:abc").path.exists()
+    assert view == fit_turns(twelve, BUDGET)
+
+
+def test_a_background_fold_never_takes_the_finished_turns_stop(monkeypatch):
+    agent = make_agent()
+    agent._cancel_event = threading.Event()
+    agent._cancel_event.set()
+    hc.precompact(agent, chat(6), BUDGET).join(10)
+    assert "cancel" not in agent.chat.calls[0]
+
+
+def test_a_stop_left_set_by_the_previous_turn_is_never_read(twelve):
+    agent = make_agent()
+    agent._cancel_event = threading.Event()
+    agent._cancel_event.set()
+    view = hc.compact_turns(agent, twelve, BUDGET)
+    assert opens_with_summary(view), "only the turn's own Stop, passed in, counts"
+
+
+def test_a_summary_that_cannot_be_placed_is_not_announced(twelve):
+    agent = make_agent()
+    hc.compact_turns(agent, twelve, BUDGET)
+    record = hc.SummaryStore("session:abc").records()[-1]
+    store = hc.SummaryStore("session:abc")
+    store.path.write_text(
+        json.dumps([{**record.__dict__, "announced": False}]), encoding="utf-8"
+    )
+    tail = [[{"role": "assistant", "content": "Continuing on my own."}]]
+    seen = []
+    hc.compact_turns(agent, twelve[: record.boundary] + tail, BUDGET, seen.append)
+    assert [type(e) for e in seen] == [hc.SummaryFailed]
+
+
+def test_a_summarized_view_reports_no_hidden_turns_to_the_cut_baseline(twelve):
+    from gaia.agents.base.history import CutReporter
+
+    agent = make_agent()
+    reporter = CutReporter()
+    reporter.hidden = 5  # a cut from before the chat was summarized
+    hc.compact_turns(agent, twelve, BUDGET, reporter=reporter)
+    assert reporter.hidden == 0, "folded turns are summarized, not hidden"

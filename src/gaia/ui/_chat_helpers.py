@@ -2916,7 +2916,7 @@ def cached_session_agent_of(session_id: str, agent_type: str):
 
 
 def _restore_model_history(
-    agent, db, session_id: str, query: str, sse_handler=None
+    agent, db, session_id: str, query: str, sse_handler=None, cancel=None
 ) -> None:
     """Reserve the current prompt and output before admitting completed turns.
 
@@ -2961,6 +2961,7 @@ def _restore_model_history(
             if sse_handler is not None
             else None
         ),
+        cancel=cancel,
     )
     agent.conversation_history = [message for turn in kept for message in turn]
     if sse_handler is not None and summarizing:
@@ -5036,7 +5037,7 @@ async def _get_chat_response(
             message += "\n\n" + "\n".join(index_failures)
         query = with_folder_note(message, load_environment(db, session_id)["folders"])
 
-        _restore_model_history(agent, db, session_id, query)
+        _restore_model_history(agent, db, session_id, query, cancel=cancel_event)
 
         # Pre-flight on agent's ACTUAL effective model. When model_id kwarg was
         # omitted, the agent's __init__ set model_id via kwargs.setdefault —
@@ -5626,7 +5627,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     session_id, agent, _followup_taken
                 )
 
-                _restore_model_history(agent, db, session_id, query, sse_handler)
+                _restore_model_history(
+                    agent, db, session_id, query, sse_handler, cancel=cancel_event
+                )
 
                 # Early-exit if consumer disconnected
                 if sse_handler.cancelled.is_set():
