@@ -425,7 +425,16 @@ export function ChromeLoginImportModal({
                                         </div>
                                     ) : (
                                         <p className="bp-chrome-import-hint">
-                                            {t('browserPane.chromeImport.keychainHint')}
+                                            {(() => {
+                                                const activeProfile = activePreview?.profiles.find(
+                                                    (p) => p.dir === activePreview.selectedProfile,
+                                                );
+                                                const baseHint = t('browserPane.chromeImport.keychainHint');
+                                                return activeProfile?.keychainService &&
+                                                    activeProfile.keychainService !== 'Chrome Safe Storage'
+                                                    ? baseHint.replace('Chrome Safe Storage', activeProfile.keychainService)
+                                                    : baseHint;
+                                            })()}
                                         </p>
                                     )}
                                 </>

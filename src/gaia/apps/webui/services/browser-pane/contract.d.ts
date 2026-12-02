@@ -34,12 +34,16 @@ export interface SignedInSite {
 
 /** A local Google Chrome profile discovered on macOS. */
 export interface ChromeProfileInfo {
-  /** Profile directory name under Chrome's user data folder (e.g. "Default", "Profile 1"). */
+  /** Profile identifier (e.g. "Default", "Profile 1", or "dia:Default"). */
   dir: string;
-  /** Display name from Chrome's Local State, or the directory name when unavailable. */
+  /** Display name from the browser's Local State, or the directory name when unavailable. */
   name: string;
-  /** Signed-in Google account emails discovered in Chrome's profile metadata, if any. */
+  /** Signed-in Google account emails discovered in profile metadata, if any. */
   emails?: string[];
+  /** Browser display name (e.g. "Google Chrome", "Dia", "Arc"). */
+  browserName?: string;
+  /** macOS Keychain Safe Storage service name for this browser. */
+  keychainService?: string;
 }
 
 /** A site whose cookies can be imported from a local Chrome profile. */

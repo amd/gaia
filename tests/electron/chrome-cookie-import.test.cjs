@@ -214,9 +214,9 @@ describe("listChromeProfiles", () => {
       expect(listChromeProfiles({ platform: "darwin", homeDir })).toEqual({
         supported: true,
         profiles: [
-          { dir: "Default", name: "Tyler Personal" },
-          { dir: "Profile 2", name: "Work Profile" },
-          { dir: "Profile 10", name: "Profile 10" },
+          { dir: "Default", name: "Tyler Personal", browserName: "Google Chrome", keychainService: "Chrome Safe Storage" },
+          { dir: "Profile 2", name: "Work Profile", browserName: "Google Chrome", keychainService: "Chrome Safe Storage" },
+          { dir: "Profile 10", name: "Profile 10", browserName: "Google Chrome", keychainService: "Chrome Safe Storage" },
         ],
       });
     } finally {
@@ -305,7 +305,7 @@ describe("listImportableChromeSites", () => {
       expect(execFileSpy).not.toHaveBeenCalled();
       expect(preview).toEqual({
         supported: true,
-        profiles: [{ dir: "Default", name: "Default" }],
+        profiles: [{ dir: "Default", name: "Default", browserName: "Google Chrome", keychainService: "Chrome Safe Storage" }],
         selectedProfile: "Default",
         sites: [
           {
@@ -835,6 +835,8 @@ describe("PaneHost and IPC Chrome import wiring", () => {
       expect(res.profiles[0]).toEqual({
         dir: "Profile 1",
         name: "Work",
+        browserName: "Google Chrome",
+        keychainService: "Chrome Safe Storage",
         emails: ["primary@gmail.com", "personal@gmail.com"],
       });
     } finally {

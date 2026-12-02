@@ -49,8 +49,50 @@ function mapChromeSameSite(val) {
   return SAMESITE_BY_CODE.get(Number(val)) ?? "unspecified";
 }
 
+const MAC_CHROMIUM_BROWSERS = [
+  {
+    id: "chrome",
+    name: "Google Chrome",
+    relDir: ["Library", "Application Support", "Google", "Chrome"],
+    keychainService: "Chrome Safe Storage",
+    keychainAccount: "Chrome",
+  },
+  {
+    id: "dia",
+    name: "Dia",
+    relDir: ["Library", "Application Support", "Dia", "User Data"],
+    keychainService: "Dia Safe Storage",
+    keychainAccount: "Dia",
+  },
+  {
+    id: "arc",
+    name: "Arc",
+    relDir: ["Library", "Application Support", "Arc", "User Data"],
+    keychainService: "Arc Safe Storage",
+    keychainAccount: "Arc",
+  },
+  {
+    id: "brave",
+    name: "Brave",
+    relDir: ["Library", "Application Support", "BraveSoftware", "Brave-Browser"],
+    keychainService: "Brave Safe Storage",
+    keychainAccount: "Brave",
+  },
+  {
+    id: "edge",
+    name: "Microsoft Edge",
+    relDir: ["Library", "Application Support", "Microsoft Edge"],
+    keychainService: "Microsoft Edge Safe Storage",
+    keychainAccount: "Microsoft Edge",
+  },
+];
+
 function chromeUserDataDir(homeDir = os.homedir()) {
-  return path.join(homeDir, "Library", "Application Support", "Google", "Chrome");
+  return path.join(homeDir, ...MAC_CHROMIUM_BROWSERS[0].relDir);
+}
+
+function browserUserDataDir(browser, homeDir = os.homedir()) {
+  return path.join(homeDir, ...browser.relDir);
 }
 
 function isChromeProfileDirName(name) {
@@ -115,66 +157,149 @@ function readProfileEmails(userDataDir, profileDir, cachedInfo) {
   return emails;
 }
 
-function listChromeProfiles({ platform = process.platform, homeDir = os.homedir() } = {}) {
-  if (platform !== "darwin") {
-    return { supported: false, profiles: [] };
-  }
-  const userDataDir = chromeUserDataDir(homeDir);
-  let entries;
+function inspectProfileActivity(cookiesPath, nowSec) {
   try {
-    entries = fs.readdirSync(userDataDir, { withFileTypes: true });
-  } catch (err) {
-    if (err.code === "ENOENT" || err.code === "ENOTDIR") {
-      return { supported: true, profiles: [] };
+    return withCopiedCookiesDb(cookiesPath, (db) => {
+      const chromeNowUs = BigInt(Math.floor((nowSec + CHROME_EPOCH_OFFSET_SEC) * 1e6));
+      const row = db
+        .prepare(
+          "SELECT SUM(CASE WHEN host_key = 'mail.google.com' THEN 1 ELSE 0 END) AS mail_cnt, COUNT(*) AS live_cnt FROM cookies WHERE expires_utc = 0 OR expires_utc > ?"
+        )
+        .get(chromeNowUs);
+      return {
+        liveMailCookies: row ? Number(row.mail_cnt || 0) : 0,
+        liveCookies: row ? Number(row.live_cnt || 0) : 0,
+      };
+    });
+  } catch {
+    return { liveMailCookies: 0, liveCookies: 0 };
+  }
+}
+
+function discoverBrowserProfiles({ platform = process.platform, homeDir = os.homedir() } = {}) {
+  if (platform !== "darwin") {
+    return { supported: false, entries: [] };
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const discovered = [];
+  const browserIdsSeen = new Set();
+
+  for (const browser of MAC_CHROMIUM_BROWSERS) {
+    const userDataDir = browserUserDataDir(browser, homeDir);
+    let dirEntries;
+    try {
+      dirEntries = fs.readdirSync(userDataDir, { withFileTypes: true });
+    } catch (err) {
+      if (err.code === "ENOENT" || err.code === "ENOTDIR") continue;
+      throw err;
     }
-    throw err;
+
+    const infoCache = readChromeProfileNames(userDataDir);
+    for (const entry of dirEntries) {
+      if (!entry.isDirectory() || !isChromeProfileDirName(entry.name)) continue;
+      const cookiesPath = path.join(userDataDir, entry.name, "Cookies");
+      if (!isRegularFile(cookiesPath)) continue;
+      browserIdsSeen.add(browser.id);
+      const cached = infoCache[entry.name];
+      const rawName =
+        cached && typeof cached.name === "string" && cached.name.trim()
+          ? cached.name.trim()
+          : entry.name;
+      const emails = readProfileEmails(userDataDir, entry.name, cached);
+      const activity = inspectProfileActivity(cookiesPath, nowSec);
+      const id = browser.id === "chrome" ? entry.name : `${browser.id}:${entry.name}`;
+      discovered.push({
+        id,
+        rawDir: entry.name,
+        rawName,
+        browser,
+        cookiesPath,
+        emails,
+        liveMailCookies: activity.liveMailCookies,
+        liveCookies: activity.liveCookies,
+      });
+    }
   }
 
-  const infoCache = readChromeProfileNames(userDataDir);
-  const profiles = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !isChromeProfileDirName(entry.name)) continue;
-    if (!isRegularFile(path.join(userDataDir, entry.name, "Cookies"))) continue;
-    const cached = infoCache[entry.name];
-    const displayName =
-      cached && typeof cached.name === "string" && cached.name.trim()
-        ? cached.name.trim()
-        : entry.name;
-    const emails = readProfileEmails(userDataDir, entry.name, cached);
-    profiles.push(emails.length > 0 ? { dir: entry.name, name: displayName, emails } : { dir: entry.name, name: displayName });
-  }
-
-  profiles.sort((a, b) => {
-    const aHasEmails = Array.isArray(a.emails) && a.emails.length > 0 ? 1 : 0;
-    const bHasEmails = Array.isArray(b.emails) && b.emails.length > 0 ? 1 : 0;
-    if (aHasEmails !== bHasEmails) return bHasEmails - aHasEmails;
-    if (a.dir === "Default") return -1;
-    if (b.dir === "Default") return 1;
-    return a.dir.localeCompare(b.dir, undefined, { numeric: true });
+  const multipleBrowsers = browserIdsSeen.size > 1;
+  discovered.sort((a, b) => {
+    const aMail = a.liveMailCookies > 0 ? 1 : 0;
+    const bMail = b.liveMailCookies > 0 ? 1 : 0;
+    if (aMail !== bMail) return bMail - aMail;
+    const aLive = a.liveCookies > 0 ? 1 : 0;
+    const bLive = b.liveCookies > 0 ? 1 : 0;
+    if (aLive !== bLive) return bLive - aLive;
+    if (a.liveCookies !== b.liveCookies) return b.liveCookies - a.liveCookies;
+    const aEmails = a.emails.length > 0 ? 1 : 0;
+    const bEmails = b.emails.length > 0 ? 1 : 0;
+    if (aEmails !== bEmails) return bEmails - aEmails;
+    if (a.rawDir === "Default" && b.rawDir !== "Default") return -1;
+    if (b.rawDir === "Default" && a.rawDir !== "Default") return 1;
+    return a.id.localeCompare(b.id, undefined, { numeric: true });
   });
 
-  return { supported: true, profiles };
+  const entries = discovered.map((item) => {
+    const displayName = multipleBrowsers ? `${item.browser.name} - ${item.rawName}` : item.rawName;
+    const info = {
+      dir: item.id,
+      name: displayName,
+      browserName: item.browser.name,
+      keychainService: item.browser.keychainService,
+    };
+    if (item.emails.length > 0) info.emails = item.emails;
+    return {
+      info,
+      cookiesPath: item.cookiesPath,
+      keychainService: item.browser.keychainService,
+      keychainAccount: item.browser.keychainAccount,
+    };
+  });
+
+  return { supported: true, entries };
+}
+
+function listChromeProfiles({ platform = process.platform, homeDir = os.homedir() } = {}) {
+  const { supported, entries } = discoverBrowserProfiles({ platform, homeDir });
+  if (!supported) {
+    return { supported: false, profiles: [] };
+  }
+  return { supported: true, profiles: entries.map((e) => e.info) };
 }
 
 function resolveProfileSelection({ platform = process.platform, homeDir = os.homedir(), profileDir } = {}) {
-  const { supported, profiles } = listChromeProfiles({ platform, homeDir });
+  const { supported, entries } = discoverBrowserProfiles({ platform, homeDir });
   if (!supported) {
-    return { supported: false, profiles: [], selectedProfile: null, cookiesPath: null };
+    return {
+      supported: false,
+      profiles: [],
+      selectedProfile: null,
+      cookiesPath: null,
+      keychainService: "Chrome Safe Storage",
+      keychainAccount: "Chrome",
+    };
   }
-  let selectedProfile;
+  const profiles = entries.map((e) => e.info);
+  let chosen;
   if (profileDir !== undefined && profileDir !== null) {
-    if (typeof profileDir !== "string" || !profiles.some((p) => p.dir === profileDir)) {
+    const normalized = typeof profileDir === "string" && profileDir.startsWith("chrome:")
+      ? profileDir.slice("chrome:".length)
+      : profileDir;
+    chosen = typeof normalized === "string"
+      ? entries.find((e) => e.info.dir === normalized || e.info.dir === profileDir)
+      : null;
+    if (!chosen) {
       throw new Error(`Chrome profile "${String(profileDir)}" was not found.`);
     }
-    selectedProfile = profileDir;
   } else {
-    selectedProfile = profiles[0] ? profiles[0].dir : null;
+    chosen = entries[0] || null;
   }
   return {
     supported: true,
     profiles,
-    selectedProfile,
-    cookiesPath: selectedProfile ? path.join(chromeUserDataDir(homeDir), selectedProfile, "Cookies") : null,
+    selectedProfile: chosen ? chosen.info.dir : null,
+    cookiesPath: chosen ? chosen.cookiesPath : null,
+    keychainService: chosen ? chosen.keychainService : "Chrome Safe Storage",
+    keychainAccount: chosen ? chosen.keychainAccount : "Chrome",
   };
 }
 
@@ -367,11 +492,15 @@ function classifyKeychainError(err, stderr) {
   return failed;
 }
 
-function readChromeKeychainPassword({ execFileImpl = execFile } = {}) {
+function readChromeKeychainPassword({
+  execFileImpl = execFile,
+  keychainService = "Chrome Safe Storage",
+  keychainAccount = "Chrome",
+} = {}) {
   return new Promise((resolve, reject) => {
     execFileImpl(
       "/usr/bin/security",
-      ["find-generic-password", "-w", "-s", "Chrome Safe Storage", "-a", "Chrome"],
+      ["find-generic-password", "-w", "-s", keychainService, "-a", keychainAccount],
       { timeout: KEYCHAIN_TIMEOUT_MS, encoding: "utf8" },
       (err, stdout, stderr) => {
         if (err) {
@@ -380,7 +509,7 @@ function readChromeKeychainPassword({ execFileImpl = execFile } = {}) {
         }
         const password = String(stdout || "").replace(/\r?\n$/, "");
         if (!password) {
-          const emptyErr = new Error("macOS Keychain returned an empty Chrome Safe Storage password.");
+          const emptyErr = new Error(`macOS Keychain returned an empty ${keychainService} password.`);
           emptyErr.code = "keychain_empty";
           reject(emptyErr);
           return;
@@ -462,12 +591,12 @@ async function importChromeSites({
     throw new Error("Select at least one valid site to import from Chrome.");
   }
 
-  const { cookiesPath } = resolveProfileSelection({ platform, homeDir, profileDir });
+  const { cookiesPath, keychainService, keychainAccount } = resolveProfileSelection({ platform, homeDir, profileDir });
   if (!cookiesPath) {
-    throw new Error("No Google Chrome profile with saved cookies was found on this Mac.");
+    throw new Error("No browser profile with saved cookies was found on this Mac.");
   }
 
-  const password = await readChromeKeychainPassword({ execFileImpl });
+  const password = await readChromeKeychainPassword({ execFileImpl, keychainService, keychainAccount });
   const aesKey = deriveMacChromeAesKey(password);
   const nowSec = Math.floor(Date.now() / 1000);
 
