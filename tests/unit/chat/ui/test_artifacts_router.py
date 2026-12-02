@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gaia.agents.base import file_snapshots as fs
-from gaia.ui import artifacts
+from gaia.ui import artifacts, session_environment
 from gaia.ui.routers import artifacts as artifacts_router
 from gaia.ui.server import create_app
 
@@ -121,6 +121,26 @@ def test_another_chats_document_is_not_served(client, session_id, home):
     other_chat = client.post("/api/sessions", json={}).json()["id"]
 
     assert _read(client, other_chat, plan).status_code == 404
+
+
+def test_a_document_in_a_folder_granted_outside_home_opens_and_saves(
+    client, session_id, tmp_path
+):
+    granted = tmp_path / "external-drive"
+    granted.mkdir()
+    plan = granted / "plan.md"
+    _wrote(client, session_id, plan)
+
+    assert _read(client, session_id, plan).json()["detail"]["status"] == "outside"
+
+    session_environment.grant_folder(client.app.state.db, session_id, str(granted))
+    read = _read(client, session_id, plan)
+    assert read.status_code == 200, read.text
+    saved = _save(
+        client, session_id, plan, "# Plan\n\nEdited.\n", read.json()["version"]
+    )
+    assert saved.status_code == 200, saved.text
+    assert plan.read_text(encoding="utf-8") == "# Plan\n\nEdited.\n"
 
 
 def test_a_script_is_never_a_document(client, session_id, home):
