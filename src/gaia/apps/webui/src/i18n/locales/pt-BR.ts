@@ -2980,6 +2980,7 @@ const messages: Messages = {
     'harnessNotice.useAll': 'Usar tudo',
     'harnessNotice.keep': 'Manter {mode}',
     'harnessNotice.keepFailed': 'Não foi possível salvar sua escolha. Tente novamente.',
+    'harnessNotice.readFailed': 'O GAIA não conseguiu verificar qual modo de Features este computador pode executar. Abra Configurações para ver o que está ativado.',
     'settings.memory.embedder.label': 'Modelo de embedding',
     'settings.memory.embedder.checking': 'Verificando onde os embeddings de documentos e da memória são gerados…',
     'settings.memory.embedder.npu': 'NPU',
