@@ -478,6 +478,10 @@ struct AgentConfig {
     /// Unattended (headless) only: the first answer of a turn that did work is sent back once, to
     /// be checked against every requirement the task states before it stands.
     bool finalCheck = true;
+    /// With finalCheck, its last stage: the final change is copied, with only what git tracks, to a
+    /// clean folder; the tests that passed are run there again, and a reviewer that sees only the
+    /// task and the diff writes and runs tests from the task's words. What fails is sent back.
+    bool freshReview = true;
 
     /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
     /// again up to ten times instead of once, a streamed one included, and a stream that drops

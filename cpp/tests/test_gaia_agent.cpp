@@ -14,6 +14,7 @@
 #include <set>
 #include <thread>
 
+#include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
@@ -4356,4 +4357,178 @@ TEST(GaiaAgentTest, DoctestRunsCountAsTestRuns) {
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo 'TestResults(failed=0, attempted=113)'", 0,
                                                                     "TestResults(failed=0, attempted=113)\n")})),
               "no tests were run this turn");
+}
+
+
+// ---- Where a test runner ran, scratch files, and what a clean copy reruns -----------------------
+
+TEST(GaiaAgentTest, ARunnersFolderIsWhereItRanNotWhereTheShellEnded) {
+    // DeepSWE clack: the whole suite ran in /app, then the command cd'd into an example.
+    EXPECT_EQ(GaiaAgent::runnerFolder("cd /app && pnpm test 2>&1 | tail -10 && cd examples/basic && npx tsc --noEmit",
+                                      "/app/packages/core", "/app/examples/basic"),
+              "/app");
+    EXPECT_EQ(GaiaAgent::runnerFolder("pytest -q", "/work/proj", "/work/proj"), "/work/proj");
+    EXPECT_EQ(GaiaAgent::runnerFolder("cd tests && pytest -q", "/work/proj", "/work/proj/tests"), "/work/proj/tests");
+    EXPECT_EQ(GaiaAgent::runnerFolder("cd ../lib && cargo test", "/work/proj/app", "/work/proj/lib"), "/work/proj/lib");
+    EXPECT_EQ(GaiaAgent::runnerFolder("(cd /srv/x && go test ./...)", "/work", "/work"), "/srv/x");
+    EXPECT_EQ(GaiaAgent::runnerFolder("cd \"$REPO\" && pytest", "/work", "/repo"), "/repo")
+        << "a cd that can't be followed: where the shell ended";
+    EXPECT_EQ(GaiaAgent::runnerFolder("ls", "/a", "/b"), "/b");
+    EXPECT_EQ(GaiaAgent::runnerFolder("cd /app && pytest", "", "/app/sub"), "/app");
+}
+
+TEST(GaiaAgentTest, AWholeSuiteRunAtTheRootIsNotInADifferentFolder) {
+    const std::string vitestOk = " Test Files  17 passed (17)\n      Tests  537 passed (537)\n";
+    // clack: the change under packages/, the suite from the root, the shell ending in an example.
+    const GaiaAgent::CallSeen rootRun = {
+        "bash_execute",
+        {{"command", "cd /app && pnpm test 2>&1 | grep -E \"Test Files|Tests \" | tail -10 && cd examples/basic && echo ok"}},
+        json{{"cwd", "/app/examples/basic"}, {"exit_code", 0}, {"stderr", ""}, {"stdout", vitestOk}, {"timed_out", false}}
+            .dump(),
+        true};
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("All 537 tests pass.",
+                                                 {edit("/app/packages/core/src/prompts/autocomplete.ts"), rootRun}));
+    // adaptix: the last write was a scratch script in /tmp, after the change in /app.
+    const std::string pytestOk = "2854 passed in 41.2s\n";
+    for (const char* scratch : {"/tmp/verify_aliases_combined.py", "/var/tmp/check.py"}) {
+        EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+            "All 2854 tests pass.",
+            {edit("/app/src/adaptix/_internal/morphing/name_layout/component.py"),
+             shellRunIn("/app", "cd /app && python3 -m pytest tests/ -q 2>&1 | tail -5", 0, pytestOk),
+             {"file_write", {{"path", scratch}}, R"({"success":true})", true}}))
+            << scratch;
+    }
+    // A real change elsewhere still isn't covered by a run in another folder.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All 4 tests pass.", {edit("/work/proj/stats.py"), shellRunIn("/work/other", "pytest", 0, pytestOk)})),
+              "the tests that passed ran in a different folder from the last change");
+}
+
+TEST(GaiaAgentTest, PassingTestRunsAreTheLatestPassesAfterTheLastChange) {
+    const std::string ok = "4 passed in 0.02s\n";
+    const auto runs = GaiaAgent::passingTestRuns({
+        shellRunIn("/p", "pytest -q", 0, ok),                       // before the change: stale
+        edit("/p/stats.py"),
+        shellRunIn("/p", "cd /p && python -m pytest tests/a.py", 1, "1 failed in 0.1s\n"),  // failed
+        shellRunIn("/p", "cargo test", 0, "test result: ok. 3 passed; 0 failed;\n"),
+        shellRunIn("/p", "npx jest", 0, "Tests:       5 passed, 5 total\n"),
+    });
+    ASSERT_EQ(runs.size(), 2u);
+    EXPECT_EQ(runs[0].first, "cargo test");
+    EXPECT_EQ(runs[0].second, "/p");
+    EXPECT_EQ(runs[1].first, "npx jest");
+}
+
+TEST(GaiaAgentTest, TheFreshReviewerSeesOnlyTheTaskAndTheDiff) {
+    const std::string brief = GaiaAgent::freshReviewBrief("/tmp/gaia-clean-1", "Add async options to autocomplete.",
+                                                          "diff --git a/x.ts b/x.ts\n+export const loadError = 1;");
+    EXPECT_NE(brief.find("Work only inside /tmp/gaia-clean-1"), std::string::npos);
+    EXPECT_NE(brief.find("Add async options to autocomplete."), std::string::npos);
+    EXPECT_NE(brief.find("+export const loadError = 1;"), std::string::npos);
+    EXPECT_NE(brief.find("gaia_review_"), std::string::npos);
+    EXPECT_NE(brief.find("never from what the code returns"), std::string::npos);
+    // The gaps the DeepSWE trace analysis found in the agent's own checks.
+    EXPECT_NE(brief.find("and the inverse"), std::string::npos);                       // gql
+    EXPECT_NE(brief.find("error and early-exit paths"), std::string::npos);            // httpx-streaming
+    EXPECT_NE(brief.find("each new state of the core shown where users see it"), std::string::npos);  // clack
+    EXPECT_NE(brief.find("sent through any new branch"), std::string::npos);          // effect
+    EXPECT_NE(brief.find("the loosest way the wording allows"), std::string::npos);  // cliffy
+    EXPECT_NE(brief.find("FAILING: <number of failing tests>"), std::string::npos);
+    EXPECT_NE(brief.find("Don't fix the code."), std::string::npos);
+}
+
+// DeepSWE eicrud, end to end: the tests pass in the project only because the run rebuilt a file git
+// ignores. The fresh check finds the file, reruns the passing tests in a clean copy where they fail,
+// asks a reviewer that sees only the task and the diff, and sends the findings back once.
+TEST(GaiaAgentTest, TheFreshCheckRerunsPassingTestsInACleanCopyAndAsksAReviewer) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the fake runner is a POSIX shell script";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const fs::path repo = fs::temp_directory_path() / testsupport::perProcess("gaia_fresh_e2e");
+    fs::remove_all(repo);
+    fs::create_directories(repo / "bin");
+    fs::create_directories(repo / "gen");
+    std::ofstream(repo / ".gitignore") << "gen/\n";
+    std::ofstream(repo / "calc.sh") << "x=1\n";
+    std::ofstream(repo / "gen" / "out.txt") << "old\n";
+    {
+        std::ofstream runner(repo / "bin" / "pytest");
+        runner << "#!/bin/sh\nif grep -q new gen/out.txt 2>/dev/null; then echo '1 passed in 0.01s'; exit 0; "
+                  "else echo '1 failed in 0.01s'; exit 1; fi\n";
+    }
+    fs::permissions(repo / "bin" / "pytest", fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read);
+    const std::string q = "'" + repo.u8string() + "'";
+    ASSERT_EQ(ProcessRunner::run("git -C " + q + " init -q && git -C " + q +
+                                     " -c user.email=t@t -c user.name=t add -A && git -C " + q +
+                                     " -c user.email=t@t -c user.name=t commit -q -m base",
+                                 30000)
+                  .exitCode,
+              0);
+    fs::last_write_time(repo / "gen" / "out.txt", fs::file_time_type::clock::now() - std::chrono::hours(1));
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(shellCall("cd " + q + " && echo x=2 > calc.sh && printf new > gen/out.txt"));
+    mock.pushResponse(shellCall("cd " + q + " && ./bin/pytest"));
+    mock.pushResponse(answer("Done. All tests pass."));
+    mock.pushResponse(answer("Checked."));                          // after the requirements check
+    mock.pushResponse(answer("Still checked."));                    // after the checklist note
+    mock.pushResponse(answer("Review done.\nFAILING: 0"));          // the reviewer
+    mock.pushResponse(answer("Fixed: the change is in calc.sh."));  // after the fresh check
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 40;
+    GaiaAgent::Options o;
+    o.skills = false;
+    o.webTools = false;
+    o.memoryPath = ":memory:";
+    o.fullAccess = true;
+    o.unattended = true;
+    o.shell = BashTools::newSession(repo.u8string());
+    const fs::path before = fs::current_path();
+    fs::current_path(repo);
+    json r;
+    {
+        GaiaAgent agent(cfg, o);
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        r = agent.processQuery("Make x 2 in calc.sh.");
+    }
+    fs::current_path(before);
+
+    EXPECT_EQ(r["result"], "Fixed: the change is in calc.sh.") << r.dump(-1, ' ', false, json::error_handler_t::replace);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 7u);
+    // The reviewer starts fresh: the task and the diff, in the copy, none of the agent's turn.
+    const json reviewerMessages = json::parse(bodies[5])["messages"];
+    std::string brief;
+    for (const auto& m : reviewerMessages) {
+        if (m.value("role", "") == "user" && m["content"].is_string()) brief = m["content"].get<std::string>();
+    }
+    EXPECT_NE(brief.find("Make x 2 in calc.sh."), std::string::npos) << brief;
+    EXPECT_NE(brief.find("+x=2"), std::string::npos) << brief;
+    EXPECT_NE(brief.find("gaia-clean-"), std::string::npos) << brief;
+    EXPECT_EQ(bodies[5].find("Done. All tests pass."), std::string::npos) << "the reviewer never sees the agent's turn";
+    // What the main agent hears: the ignored file it rebuilt, and the run that fails without it.
+    std::string note;
+    const json lastRequest = json::parse(bodies[6]);
+    for (const auto& msg : lastRequest["messages"]) {
+        if (msg.value("role", "") == "user" && msg["content"].is_string()) note = msg["content"].get<std::string>();
+    }
+    EXPECT_EQ(note.rfind("[Check before finishing: fresh check]", 0), 0u) << note;
+    EXPECT_NE(note.find("gen/out.txt"), std::string::npos) << note;
+    EXPECT_NE(note.find("./bin/pytest` passed in your project, but run again in a clean copy"), std::string::npos)
+        << note;
+    EXPECT_NE(note.find("1 failed"), std::string::npos) << note;
+    EXPECT_EQ(note.find("A reviewer that saw only the task"), std::string::npos) << "the reviewer found nothing";
+    // The copy is gone; the project, and what it ignores, are as the run left them.
+    std::smatch m;
+    ASSERT_TRUE(std::regex_search(note, m, std::regex(R"((/[^\s:()]*gaia-clean-[0-9-]+))"))) << note;
+    EXPECT_FALSE(fs::exists(fs::u8path(m[1].str()))) << m[1].str();
+    std::ifstream out(repo / "gen" / "out.txt");
+    std::string text((std::istreambuf_iterator<char>(out)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(text, "new");
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+#endif
 }

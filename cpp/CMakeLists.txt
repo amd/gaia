@@ -261,6 +261,7 @@ add_library(gaia_core
     src/http_client.cpp
     src/lemonade_client.cpp
     src/agent.cpp
+    src/final_check.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
@@ -412,6 +413,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
+        agents/gaiacpp/fresh_check.cpp
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/bash_tools.cpp
@@ -497,18 +499,21 @@ if(GAIA_BUILD_TESTS)
         tests/test_secrets.cpp
         tests/test_mcp_http.cpp
         tests/test_agent_resilience.cpp
+        tests/test_final_check.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
         tests/test_workspace.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
         tests/test_delegation.cpp
+        tests/test_fresh_check.cpp
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
         tests/test_media_tools.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
+        agents/gaiacpp/fresh_check.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp

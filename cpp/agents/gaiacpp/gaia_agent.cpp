@@ -4,6 +4,7 @@
 #include "gaia_agent.h"
 
 #include <cctype>
+#include <cstdint>
 #include <chrono>
 #include <cstring>
 #include <ctime>
@@ -30,6 +31,7 @@
 #include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
+#include "fresh_check.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 
@@ -1061,6 +1063,30 @@ void GaiaAgent::onTurnStart() {
                            ? textSizeOf(fs::current_path(ec))
                            : std::string();
     std::vector<std::string> hostile = hostileNames(foldersInUse());
+    // The unattended check: a checklist file outside the project, and the project's git state as
+    // the turn began, for the clean copy at the end.
+    turnChecklist_.clear();
+    turnGitRoot_.clear();
+    turnBaseCommit_.clear();
+    if (config().headless && config().finalCheck) {
+        std::error_code tec;
+        const fs::path temp = fs::temp_directory_path(tec);
+        if (!tec) {
+            const fs::path list = temp / ("gaia-checklist-" + std::to_string(static_cast<long long>(std::time(nullptr))) +
+                                          "-" + std::to_string(reinterpret_cast<std::uintptr_t>(this) % 1000003) + ".md");
+            if (!workspace_ || workspace_->checkPath(list.u8string()).empty()) {
+                turnChecklist_ = list.u8string();
+                fs::remove(list, tec);
+            }
+        }
+        if (config().freshReview) {
+            turnGitRoot_ = fresh::gitRoot(fs::current_path(ec).u8string());
+            if (!turnGitRoot_.empty()) {
+                turnBaseCommit_ = fresh::headCommit(turnGitRoot_);
+                turnFileClock_ = fs::file_time_type::clock::now();
+            }
+        }
+    }
     std::lock_guard<std::mutex> lock(turnListingMu_);
     turnListing_ = std::move(listing);
     turnTextSize_ = std::move(size);
@@ -3231,6 +3257,54 @@ std::string checkTarget(const std::string& command) {
 }
 }  // namespace
 
+std::string GaiaAgent::runnerFolder(const std::string& command, const std::string& before, const std::string& after) {
+    static const std::regex cd(R"(^\s*\(?\s*(?:builtin\s+)?(?:cd|pushd)\s+(?:--\s+)?(\S+)\s*\)?\s*$)");
+    const auto unquoted = [](std::string p) {
+        if (p.size() >= 2 && (p.front() == '"' || p.front() == '\'') && p.back() == p.front()) p = p.substr(1, p.size() - 2);
+        return p;
+    };
+    const auto joined = [](const std::string& base, const std::string& rel) {
+        std::vector<std::string> parts;
+        std::string part;
+        std::istringstream in(comparablePath(base) + "/" + rel);
+        const bool rooted = !base.empty() && (base[0] == '/' || base[0] == '\\');
+        while (std::getline(in, part, '/')) {
+            if (part.empty() || part == ".") continue;
+            if (part == "..") {
+                if (!parts.empty()) parts.pop_back();
+                continue;
+            }
+            parts.push_back(part);
+        }
+        std::string out;
+        for (size_t k = 0; k < parts.size(); ++k) out += (k == 0 && !rooted ? "" : "/") + parts[k];
+        return out.empty() ? std::string("/") : out;
+    };
+    // With no cd anywhere in it, the command ran where the shell is: `after` (the shell's folder from
+    // the call before may be out of date). A cd before the runner moves it there; one only after the
+    // runner leaves it where the shell began.
+    const std::vector<std::string> segments = shellSegments(command);
+    std::string at = before;
+    bool moved = false;
+    for (size_t i = 0; i < segments.size(); ++i) {
+        std::smatch m;
+        if (std::regex_match(segments[i], m, cd)) {
+            moved = true;
+            const std::string target = unquoted(m[1].str());
+            if (isAbsolutePath(target)) at = target;
+            else if (!at.empty() && target != "-" && target[0] != '~' && target[0] != '$') at = joined(at, target);
+            else at.clear();
+            continue;
+        }
+        if (!namesTestRunner(segments[i]) || onlySetsUpRunner(segments[i])) continue;
+        if (moved) return at.empty() ? after : at;
+        const bool cdLater = std::any_of(segments.begin() + static_cast<std::ptrdiff_t>(i) + 1, segments.end(),
+                                         [&](const std::string& later) { return std::regex_match(later, cd); });
+        return cdLater && !before.empty() ? before : after;
+    }
+    return after;
+}
+
 std::string GaiaAgent::describeWork(const std::vector<CallSeen>& calls) {
     constexpr size_t kMaxFiles = 12, kMaxCommands = 6, kMaxCommandChars = 100;
     std::vector<std::string> files, commands;
@@ -3305,24 +3379,48 @@ bool hasTestOrCodeContext(const std::string& answer, const std::vector<GaiaAgent
 
 }  // namespace
 
-std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestClaim(
-    const std::string& answer, const std::vector<CallSeen>& calls, const std::string& request) {
-    const std::string claim = passingTestClaim(answer, hasTestOrCodeContext(answer, calls, request));
-    if (claim.empty()) return std::nullopt;
-    struct Run {
-        size_t at;
-        bool passed;
-        std::string cwd;
-        std::string command;
-        bool ignored = false;  // its result was masked and its output shows none
-    };
-    std::vector<std::pair<std::string, Run>> latest;  // by folder and check: a rerun replaces the run before it
+namespace {
+
+struct TestRunSeen {
+    size_t at;
+    bool passed;
+    std::string cwd;  // the folder the runner ran in
+    std::string command;
+    bool ignored = false;  // its result was masked and its output shows none
+};
+
+struct TestRunScan {
+    std::vector<std::pair<std::string, TestRunSeen>> latest;  // by folder and check: a rerun replaces the run before it
     size_t lastChange = 0;
     bool changed = false;
     std::string changedPath;  // "" when the change names no file (a shell edit)
+};
+
+// A file written in a temp folder is a scratch check, not the change: in DeepSWE adaptix the
+// last write was /tmp/verify_aliases_combined.py, and a whole-suite run in /app was then said
+// to be "in a different folder from the last change".
+bool isScratchWrite(const GaiaAgent::CallSeen& c) {
+    if (!c.args.is_object() || !c.args.contains("path") || !c.args["path"].is_string()) return false;
+    const std::string path = comparablePath(c.args["path"].get<std::string>());
+    if (!isAbsolutePath(path)) return false;
+    std::vector<std::string> temps = {"/tmp", "/var/tmp", "/dev/shm"};
+    std::error_code ec;
+    const std::string sysTemp = comparablePath(fs::temp_directory_path(ec).u8string());
+    if (!ec && !sysTemp.empty()) temps.push_back(sysTemp);
+    return std::any_of(temps.begin(), temps.end(), [&](const std::string& t) { return isUnder(path, t); });
+}
+
+TestRunScan scanTestRuns(const std::vector<GaiaAgent::CallSeen>& calls) {
+    TestRunScan scan;
+    auto& latest = scan.latest;
+    size_t& lastChange = scan.lastChange;
+    bool& changed = scan.changed;
+    std::string& changedPath = scan.changedPath;
+    using Run = TestRunSeen;
+    std::string shellAt;  // the shell's folder after the last command that reported one
     for (size_t i = 0; i < calls.size(); ++i) {
-        const CallSeen& c = calls[i];
-        if (changesCode(c)) {
+        const GaiaAgent::CallSeen& c = calls[i];
+        if (changesCode(c) && !isScratchWrite(c)) {
             lastChange = i;
             changed = true;
             changedPath = c.args.is_object() && c.args.contains("path") && c.args["path"].is_string()
@@ -3334,6 +3432,8 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestCla
             continue;
         }
         const ShellRun run = readShellRun(c.output);
+        const std::string before = shellAt;
+        if (!run.cwd.empty()) shellAt = run.cwd;
         if (!run.ran) continue;
         const std::string command = c.args["command"].get<std::string>();
         const RunnerSummary summary = readRunnerSummary(run.text, command);
@@ -3354,11 +3454,29 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestCla
         const RunVerdict verdict = testRunVerdict(command, run, c.succeeded, summary);
         const bool ignored = verdict == RunVerdict::Ignored;
         const bool passed = verdict == RunVerdict::Passed;
-        const std::string key = run.cwd + "\n" + checkTarget(command);
+        // Where the runner ran, not where the shell ended: `cd /app && pnpm test && cd examples/x`
+        // ran the tests in /app (DeepSWE clack).
+        const std::string folder = GaiaAgent::runnerFolder(command, before, run.cwd);
+        const std::string key = folder + "\n" + checkTarget(command);
         auto same = std::find_if(latest.begin(), latest.end(), [&](const auto& e) { return e.first == key; });
-        if (same == latest.end()) latest.push_back({key, {i, passed, run.cwd, command, ignored}});
-        else if (!ignored) same->second = {i, passed, run.cwd, command, false};
+        if (same == latest.end()) latest.push_back({key, {i, passed, folder, command, ignored}});
+        else if (!ignored) same->second = {i, passed, folder, command, false};
     }
+    return scan;
+}
+
+}  // namespace
+
+std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestClaim(
+    const std::string& answer, const std::vector<CallSeen>& calls, const std::string& request) {
+    const std::string claim = passingTestClaim(answer, hasTestOrCodeContext(answer, calls, request));
+    if (claim.empty()) return std::nullopt;
+    const TestRunScan scan = scanTestRuns(calls);
+    const auto& latest = scan.latest;
+    const size_t lastChange = scan.lastChange;
+    const bool changed = scan.changed;
+    const std::string& changedPath = scan.changedPath;
+    using Run = TestRunSeen;
     if (latest.empty()) return std::make_pair(claim, std::string("no tests were run this turn"));
     // "52 tests pass. 3 fail." after a failed run is the run reported honestly.
     const bool failureReported = reportsOutstandingFailure(answer);
@@ -3396,6 +3514,16 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestCla
         return std::make_pair(claim, std::string("the tests ran before the last change, so they don't cover it"));
     }
     return std::nullopt;
+}
+
+std::vector<std::pair<std::string, std::string>> GaiaAgent::passingTestRuns(const std::vector<CallSeen>& calls) {
+    const TestRunScan scan = scanTestRuns(calls);
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& [key, run] : scan.latest) {
+        if (run.ignored || !run.passed || (scan.changed && run.at < scan.lastChange)) continue;
+        out.emplace_back(run.command, run.cwd);
+    }
+    return out;
 }
 
 std::optional<std::string> GaiaAgent::failedScriptNote(const std::string& answer, const std::vector<CallSeen>& calls) {
@@ -4542,6 +4670,281 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     out += " Your next reply replaces this one and is all the user will see: give everything they asked for "
            "again, and do not apologise or mention this note.";
     return out;
+}
+
+// ---- The unattended check's last stage: the change apart from this conversation ----
+
+std::string GaiaAgent::checklistPath() const { return turnChecklist_; }
+
+namespace {
+
+std::string tailOf(const std::string& text, size_t max) {
+    if (text.size() <= max) return text;
+    size_t cut = text.size() - max;
+    while (cut < text.size() && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) ++cut;
+    return "..." + text.substr(cut);
+}
+
+std::string headOf(const std::string& text, size_t max) {
+    if (text.size() <= max) return text;
+    size_t cut = max;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+    return text.substr(0, cut) + "...";
+}
+
+std::string readSome(const fs::path& path, size_t max) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return "";
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return headOf(text, max);
+}
+
+// The path in a `git status --porcelain` line ("?? a/b.py", "R  old -> new").
+std::string statusPath(const std::string& line) {
+    std::string path = line.size() > 3 ? line.substr(3) : "";
+    const size_t arrow = path.find(" -> ");
+    if (arrow != std::string::npos) path = path.substr(arrow + 4);
+    if (path.size() >= 2 && path.front() == '"' && path.back() == '"') path = path.substr(1, path.size() - 2);
+    return path;
+}
+
+}  // namespace
+
+std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff) {
+    return "You are reviewing a change another agent made to a project, copied to " + copyDir +
+           ". You did not write it, and you see only the task and the change, as the hidden tests that grade it "
+           "will.\n\nWork only inside " + copyDir +
+           ": never read or change any other folder. Don't change the project's own code: only add test files.\n\n"
+           "The task, as given to that agent:\n<<<\n" +
+           headOf(request, 30000) + "\n>>>\n\nThe change (git diff against the commit the agent started from):\n<<<\n" +
+           diff + "\n>>>\n\n"
+           "Write the tests a grader would write from the task's words, then run them with the project's own test "
+           "runner. Read one or two existing test files first and follow their helpers and idiom. Put your tests in "
+           "new files whose names start with gaia_review_, next to the project's existing tests. Write every "
+           "expected value from the task's wording before you run anything, never from what the code returns. "
+           "Cover:\n"
+           "- each example, format, name, field and order the task gives, exactly as given;\n"
+           "- each case, error, state or mode it names, in each situation it describes, and the inverse (\"X and Y "
+           "must support Z\" means the others must not);\n"
+           "- error and early-exit paths of every promise it makes (a resource closed, a task cancelled, cleanup "
+           "done), not only the success path;\n"
+           "- each category or kind it defines, triggered from every source that can produce it, in the task's own "
+           "words;\n"
+           "- each new state of the core shown where users see it (the UI or output layer);\n"
+           "- results that existed before the change, sent through any new branch or dispatch it adds;\n"
+           "- the public API called the loosest way the wording allows (\"a plain object\" is any mapping; each "
+           "option given and left out), through the project's type checker if it has one;\n"
+           "- the features that existed before, run as before: the same inputs give the same outputs.\n"
+           "When a test fails, check it against the task's wording: fix your test where the task doesn't say what "
+           "you assumed; otherwise it is a finding. Don't fix the code.\n\n"
+           "Answer with one line per failing test: the file and test name, the task's words it checks (quoted), "
+           "and what happened. Then one line saying how many of your tests passed. Last, a line exactly "
+           "`FAILING: <number of failing tests>`.";
+}
+
+std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
+    if (turnGitRoot_.empty() || seconds < 60) return std::nullopt;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    const auto secondsLeft = [&deadline] {
+        return static_cast<int>(
+            std::chrono::duration_cast<std::chrono::seconds>(deadline - std::chrono::steady_clock::now()).count());
+    };
+    const std::string root = turnGitRoot_;
+    std::vector<std::string> parts;
+
+    // 1. Files git ignores that this run changed: not in the change, and the grader has its own copies.
+    const std::vector<std::string> ignored = fresh::changedIgnoredFiles(root, turnFileClock_);
+    if (!ignored.empty()) {
+        std::string list;
+        for (size_t i = 0; i < ignored.size() && i < 12; ++i) list += "\n- " + ignored[i];
+        if (ignored.size() > 12) list += "\n- and " + std::to_string(ignored.size() - 12) + " more";
+        parts.push_back("These files are ignored by git and changed during this run, so they are not part of your "
+                        "change: whoever runs it next has the versions from before." + list +
+                        "\nIf the code or its tests load them as you changed them (compiled output, generated "
+                        "code, a built copy), put the change where git tracks it (the source the build reads, or "
+                        "code that doesn't need the rebuilt file), or make it work with their old versions.");
+    }
+
+    // 2. A clean copy: HEAD, the uncommitted changes and new files, the ignored files as they were.
+    std::error_code ec;
+    const std::string tag = std::to_string(static_cast<long long>(turnStartedAt_)) + "-" +
+                            std::to_string(reinterpret_cast<std::uintptr_t>(this) % 1000003);
+    const fs::path tempDir = fs::temp_directory_path(ec);
+    if (ec) return parts.empty() ? std::nullopt : std::optional<std::string>("[Check before finishing: fresh check] " + parts[0]);
+    const std::string dest = (tempDir / ("gaia-clean-" + tag)).u8string();
+    const fresh::CleanCopy copy = fresh::makeCleanCopy(root, dest, ignored);
+    struct RemoveCopy {
+        std::string dir;
+        ~RemoveCopy() {
+            std::error_code e;
+            if (!dir.empty()) fs::remove_all(fs::u8path(dir), e);  // links are removed, never what they point to
+        }
+    } removeCopy{dest};
+    logStep({{"kind", "fresh_check"}, {"copy", copy.dir}, {"error", copy.error}, {"ignored_changed", ignored.size()}});
+
+    if (!copy.dir.empty()) {
+        // 3. The tests that passed in the project, run again in the copy.
+        std::vector<CallSeen> seen;
+        for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+        std::vector<std::pair<std::string, std::string>> runs = passingTestRuns(seen);
+        if (runs.size() > 3) runs.erase(runs.begin(), runs.end() - 3);
+        for (const auto& [command, folder] : runs) {
+            const int budget = (std::min)(600, secondsLeft() / 2);
+            if (budget < 30 || isCancelled()) break;
+            const std::string where = folder.empty() ? copy.dir : fresh::movedCommand(folder, root, copy.dir);
+            if (where.rfind(copy.dir, 0) != 0) continue;  // ran outside the project
+            // The agent's shell (bash where there is one), with what it exported, pointed at the copy.
+            const std::shared_ptr<ShellSession> session = BashTools::newSession(where);
+            ShellSession& shell = *session;
+            const ShellSession& agentShell = options_.shell ? *options_.shell : BashTools::defaultSession();
+            for (const auto& [name, value] : agentShell.environment()) {
+                shell.setEnv(name, fresh::movedCommand(value, root, copy.dir));
+            }
+            const std::string moved = fresh::movedCommand(command, root, copy.dir);
+            const ProcessResult r = shell.run(moved, budget * 1000, 400000);
+            const json shown = {{"cwd", shell.cwd()},
+                                {"exit_code", r.exitCode},
+                                {"stdout", r.stdout_output},
+                                {"stderr", r.stderr_output},
+                                {"timed_out", r.timedOut}};
+            const ShellRun run = readShellRun(shown.dump(-1, ' ', false, json::error_handler_t::replace));
+            const RunVerdict verdict = testRunVerdict(moved, run, r.exitCode == 0 && !r.timedOut,
+                                                      readRunnerSummary(run.text, moved));
+            logStep({{"kind", "fresh_check"}, {"rerun", headOf(command, 200)}, {"exit_code", r.exitCode},
+                     {"passed", verdict == RunVerdict::Passed}});
+            if (verdict == RunVerdict::Passed) continue;
+            parts.push_back("`" + headOf(command, 200) +
+                            "` passed in your project, but run again in a clean copy of your change (" + copy.dir +
+                            ": what git tracks, your uncommitted edits and new files, and the ignored files as they "
+                            "were before this run) it " +
+                            (r.timedOut ? std::string("timed out") : "exited " + std::to_string(r.exitCode)) +
+                            ". Its output ends:\n" + tailOf(run.text, 1800));
+        }
+
+        // 4. A reviewer that knows only the task and the diff writes and runs tests in the copy.
+        const int reviewSeconds = secondsLeft() - 15;
+        if (reviewSeconds >= 120 && !isCancelled()) {
+            const std::string diff = fresh::changeDiff(copy, turnBaseCommit_, 40000);
+            const std::vector<std::string> before = fresh::statusLines(copy.dir);
+            const std::vector<std::string> projectBefore = fresh::statusLines(root);
+            AgentConfig rc = config();
+            rc.silentMode = true;
+            rc.debug = false;
+            rc.showPrompts = false;
+            rc.structuredEvents = false;
+            rc.headless = true;
+            rc.finalCheck = false;
+            rc.freshReview = false;
+            rc.timeLimitSec = reviewSeconds;
+            rc.maxSteps = 80;
+            Options ro;
+            ro.webTools = false;
+            ro.webOff = true;
+            ro.skills = false;
+            ro.memory = false;
+            ro.automations = false;
+            ro.documents = false;
+            ro.vision = false;
+            ro.maxHelpers = 0;
+            ro.fullAccess = options_.fullAccess;
+            ro.unattended = true;
+            ro.workspaceRoots = {copy.dir};
+            ro.shell = BashTools::newSession(copy.dir);
+            std::string answer;
+            json result;
+            try {
+                releaseNpu();
+                GaiaAgent reviewer(rc, ro);
+                reviewer.setConfig(rc);
+                reviewer.setOutputHandler(std::make_unique<SilentConsole>(true));
+                reviewer.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+                // Its commands run as the agent's do: approved when the run skips permissions (full
+                // access, unattended), refused otherwise, since nobody can be asked.
+                const bool approved = options_.fullAccess && options_.unattended;
+                reviewer.setToolConfirmCallback([approved](const std::string&, const json&) {
+                    return approved ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::UNATTENDED;
+                });
+                const auto hardStop = deadline + std::chrono::seconds(10);
+                reviewer.setCancelCheck(
+                    [this, hardStop] { return isCancelled() || std::chrono::steady_clock::now() >= hardStop; });
+                reviewer.setStepLogger([this](const json& step) {
+                    json line = step;
+                    line["reviewer"] = true;
+                    std::lock_guard<std::mutex> lock(helperMu_);
+                    logStep(line);
+                });
+                result = reviewer.processQuery(freshReviewBrief(copy.dir, turnRequest(), diff), rc.maxSteps);
+                answer = stripReasoning(result.value("result", ""));
+            } catch (const std::exception& e) {
+                logStep({{"kind", "fresh_check"}, {"reviewer_error", headOf(e.what(), 400)}});
+            }
+            if (result.contains("usage") && result["usage"].is_object()) {
+                UsageStats u;
+                u.promptTokens = result["usage"].value("prompt_tokens", 0);
+                u.completionTokens = result["usage"].value("completion_tokens", 0);
+                u.totalTokens = result["usage"].value("total_tokens", 0);
+                u.cachedTokens = result["usage"].value("cached_tokens", 0);
+                std::lock_guard<std::mutex> lock(helperMu_);
+                helperTotals_.usage += u;
+                ++helperTotals_.runs;
+            }
+            // The tests it wrote, kept outside the project where the agent can read them.
+            std::vector<std::string> added;
+            const std::set<std::string> had(before.begin(), before.end());
+            for (const auto& line : fresh::statusLines(copy.dir)) {
+                if (had.count(line)) continue;
+                const std::string path = statusPath(line);
+                if (path.empty() || fresh::isScratchPath(path)) continue;
+                added.push_back(path);
+            }
+            const fs::path keep = tempDir / ("gaia-review-" + tag);
+            std::string shownTests;
+            for (size_t i = 0; i < added.size() && i < 6; ++i) {
+                const fs::path from = fs::u8path(copy.dir) / fs::u8path(added[i]);
+                if (!fs::is_regular_file(from, ec)) continue;
+                const fs::path to = keep / fs::u8path(added[i]);
+                fs::create_directories(to.parent_path(), ec);
+                fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
+                if (i < 3) shownTests += "\n\n" + to.u8string() + " (" + added[i] + " in the project):\n" +
+                                         readSome(from, 5000);
+            }
+            static const std::regex failing(R"(FAILING:\s*`?(\d+))");
+            std::smatch m;
+            const bool counted = std::regex_search(answer, m, failing);
+            const int failures = counted ? std::stoi(m[1].str()) : -1;
+            logStep({{"kind", "fresh_check"}, {"reviewer_failing", failures}, {"reviewer_files", added.size()},
+                     {"reviewer_status", result.value("status", "")}});
+            if (failures > 0) {
+                parts.push_back("A reviewer that saw only the task and your diff wrote tests in that clean copy, and " +
+                                std::to_string(failures) + (failures == 1 ? " fails" : " fail") +
+                                ". Its report:\n" + headOf(answer, 4000) + shownTests +
+                                "\n\nEach failure is evidence against your reading, not proof: check it against the "
+                                "task's words. Where the task supports the test, change your code (copy the test "
+                                "into the project to run it, and remove it before you finish unless the task asks for "
+                                "tests); where the reviewer assumed what the task doesn't say, leave it.");
+            }
+            // The reviewer was told to stay in the copy; anything it changed in the project is said.
+            const std::vector<std::string> projectAfter = fresh::statusLines(root);
+            if (projectAfter != projectBefore) {
+                const std::set<std::string> was(projectBefore.begin(), projectBefore.end());
+                std::string changedLines;
+                for (const auto& line : projectAfter) {
+                    if (!was.count(line)) changedLines += "\n  " + line;
+                }
+                parts.push_back("The reviewer may have changed files in your project, which it was told not to "
+                                "touch; git status now also shows:" +
+                                (changedLines.empty() ? std::string(" (files gone)") : changedLines) +
+                                "\nCheck them and undo what isn't yours.");
+            }
+        }
+    }
+    if (parts.empty()) return std::nullopt;
+    std::string note = "[Check before finishing: fresh check] Your final change was checked apart from this "
+                       "conversation.";
+    for (const auto& part : parts) note += "\n\n" + part;
+    note += "\n\nFix what is real, run the whole suite again on exactly what you leave, then give your whole final "
+            "answer again.";
+    return note;
 }
 
 } // namespace gaia

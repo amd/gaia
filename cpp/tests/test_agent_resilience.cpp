@@ -8,6 +8,8 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 
 #include <thread>
 
@@ -37,6 +39,7 @@ public:
     std::string bigOutput = std::string(50000, 'x');
 
     void initForTest() { init(); }
+    using Agent::decisionLedger;
 
 protected:
     void registerTools() override {
@@ -2939,5 +2942,208 @@ TEST(AgentHeadlessChecks, APartialTestRunNoteIsOnlyUnattendedAndKeepsTheAnswer) 
         const json out = agent.processQuery("fix it");
         EXPECT_EQ(agent.asked, 1);
         EXPECT_EQ(out["result"], "Done: 3 passed.") << out.dump();
+    }
+}
+
+
+// ---- Unattended check in stages: checklist, open choices, fresh check, an unshown claim ----------
+namespace {
+// Keeps its checklist in a file, and has a fresh check that returns what a test sets.
+class StagedCheckAgent : public CaveatAgent {
+public:
+    using CaveatAgent::CaveatAgent;
+    std::string checklist;
+    std::optional<std::string> freshNote;
+    std::vector<int> freshSeconds;
+
+protected:
+    std::string checklistPath() const override { return checklist; }
+    std::optional<std::string> freshCheckNote(int seconds) override {
+        freshSeconds.push_back(seconds);
+        return freshNote;
+    }
+};
+
+std::string tempChecklist(const std::string& name, const std::string& text) {
+    const std::filesystem::path p = std::filesystem::temp_directory_path() / name;
+    std::ofstream(p, std::ios::binary) << text;
+    return p.u8string();
+}
+}  // namespace
+
+// In DeepSWE v1.1, 12 of 19 failures weighed the passing reading in their own reasoning and dropped
+// it (etree: "<add sel> could point at the parent"). The reasoning is read as it streams, and the
+// choices are replayed once, after the requirements check.
+TEST(AgentHeadlessChecks, TheChoicesItsReasoningWeighedAreReplayedAtTheCheck) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"reasoning_content", "Let me read the RFC. Alternatively, the sel"}}).dump() +
+                       "\n\ndata: " +
+                       delta({{"reasoning_content", "ector could point at the parent element; I'll keep it simple.\n"}})
+                           .dump() +
+                       "\n\n" + sseToolCall("c1", "add", R"({"a":1})"));
+    mock.pushSseStream(sse({delta({{"content", "Done."}}, "stop")}));
+    mock.pushSseStream(sse({delta({{"content", "Checked."}}, "stop")}));
+    mock.pushSseStream(sse({delta({{"content", "Settled: the parent, per RFC 5261."}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("implement XML patch");
+    EXPECT_EQ(r["result"], "Settled: the parent, per RFC 5261.") << r.dump();
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    const std::string first = lastUserText(bodies[2]);
+    EXPECT_EQ(first.rfind("[Check before finishing] Nobody can check", 0), 0u) << first;
+    EXPECT_EQ(first.find("Where the task leaves a choice open"), std::string::npos)
+        << "with choices to replay, the rules come with the replay";
+    const std::string replay = lastUserText(bodies[3]);
+    EXPECT_EQ(replay.rfind("[Check before finishing: open choices]", 0), 0u) << replay;
+    EXPECT_NE(replay.find("Alternatively, the selector could point at the parent element"), std::string::npos) << replay;
+    EXPECT_NE(replay.find("- step "), std::string::npos) << replay;
+    ASSERT_FALSE(agent.decisionLedger().points().empty());
+}
+
+// Attended, nothing is read from the reasoning.
+TEST(AgentHeadlessChecks, NoLedgerIsKeptWithSomeoneWatching) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices", json::array({{{"message",
+                                                      {{"role", "assistant"},
+                                                       {"reasoning_content", "Alternatively, it could raise instead."},
+                                                       {"content", "Done."}}}}})}}
+                          .dump());
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.processQuery("go");
+    EXPECT_TRUE(agent.decisionLedger().points().empty());
+}
+
+// A checklist kept in a file is held to once: items with no passing test go back by id.
+TEST(AgentHeadlessChecks, AChecklistFileWithOpenItemsIsSentBackOnce) {
+    for (const bool complete : {false, true}) {
+        const std::string path =
+            tempChecklist(std::string("gaia-test-checklist-") + (complete ? "1" : "0") + ".md",
+                          complete ? "R1 | \"a\" | test: t1 | status: pass\n"
+                                   : "R1 | \"a\" | test: t1 | status: pass\nR2 | \"b\" | test: t2 | status: fail\n");
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done."));
+        mock.pushResponse(answerReply("Checked."));
+        mock.pushResponse(answerReply("Fixed R2."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        StagedCheckAgent agent(cfg);
+        agent.checklist = path;
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        const auto bodies = mock.receivedBodies();
+        EXPECT_NE(lastUserText(bodies[2]).find("write the checklist to the file " + path), std::string::npos)
+            << lastUserText(bodies[2]);
+        if (complete) {
+            EXPECT_EQ(r["result"], "Checked.") << r.dump();
+            EXPECT_EQ(bodies.size(), 3u);
+        } else {
+            EXPECT_EQ(r["result"], "Fixed R2.") << r.dump();
+            ASSERT_EQ(bodies.size(), 4u);
+            const std::string gaps = lastUserText(bodies[3]);
+            EXPECT_EQ(gaps.rfind("[Check before finishing: checklist]", 0), 0u) << gaps;
+            EXPECT_NE(gaps.find("R2 (status: fail)"), std::string::npos) << gaps;
+        }
+        std::filesystem::remove(path);
+    }
+}
+
+// The fresh check runs last, once, with a share of the time left; without --fresh-review, never.
+TEST(AgentHeadlessChecks, TheFreshCheckIsTheLastStageAndRunsOnce) {
+    for (const bool on : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done."));
+        mock.pushResponse(answerReply("Checked."));
+        mock.pushResponse(answerReply("Fixed what the reviewer found."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.freshReview = on;
+        cfg.timeLimitSec = 3600;
+        StagedCheckAgent agent(cfg);
+        agent.freshNote = "[Check before finishing: fresh check] A reviewer's test fails.";
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        const auto bodies = mock.receivedBodies();
+        if (on) {
+            EXPECT_EQ(r["result"], "Fixed what the reviewer found.") << r.dump();
+            ASSERT_EQ(bodies.size(), 4u);
+            EXPECT_EQ(lastUserText(bodies[3]), *agent.freshNote);
+            ASSERT_EQ(agent.freshSeconds.size(), 1u);
+            // Half of what is left after a quarter of the limit is kept back, at most 15 minutes.
+            EXPECT_GT(agent.freshSeconds[0], 600);
+            EXPECT_LE(agent.freshSeconds[0], 900);
+        } else {
+            EXPECT_EQ(r["result"], "Checked.") << r.dump();
+            EXPECT_TRUE(agent.freshSeconds.empty());
+        }
+    }
+}
+
+// The claim check used to only label the run incomplete (DeepSWE adaptix, clack). Now a claim the
+// record doesn't show gets one more turn to show it; "no tests were run" alone does not.
+TEST(AgentHeadlessChecks, AClaimTheRecordDoesntShowGetsOneMoreTurn) {
+    for (const std::string caveat :
+         {std::string("The tests ran before the last change, so they don't cover it"), std::string("No tests were run this turn")}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("Done."));
+        mock.pushResponse(answerReply("Checked: all tests pass."));
+        mock.pushResponse(answerReply("Ran them again: all pass."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        StagedCheckAgent agent(cfg);
+        agent.caveat = caveat;
+        agent.initForTest();
+        const json r = agent.processQuery("fix it");
+        const auto bodies = mock.receivedBodies();
+        if (caveat.rfind("No tests", 0) == 0) {
+            EXPECT_EQ(bodies.size(), 3u) << "a task with no suite isn't sent back for it";
+            continue;
+        }
+        ASSERT_EQ(bodies.size(), 4u);
+        const std::string ask = lastUserText(bodies[3]);
+        EXPECT_EQ(ask.rfind("[Check before answering] I couldn't confirm all of this", 0), 0u) << ask;
+        EXPECT_NE(ask.find("Run the exact command that shows it now"), std::string::npos) << ask;
+        EXPECT_NE(r.value("result", "").find("Ran them again: all pass."), std::string::npos) << r.dump();
+    }
+}
+
+// Unattended, an answer cut off at the reply limit is asked for again, twice at most (DeepSWE
+// cliffy, effect, expr: the reply after the check thought to the limit).
+TEST(AgentHeadlessChecks, AnAnswerCutOffAtTheLimitIsAskedForAgainUnattended) {
+    const std::string cut =
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"Half an ans"}}]})";
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(cut);
+        mock.pushResponse(answerReply("The whole answer."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("explain");
+        EXPECT_EQ(r["result"], "The whole answer.") << r.dump();
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_EQ(lastUserText(bodies[1]).rfind("[Your reply was cut off at the reply limit", 0), 0u)
+            << lastUserText(bodies[1]);
+    }
+    {
+        bench::MockLlmServer mock;
+        for (int i = 0; i < 3; ++i) mock.pushResponse(cut);
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("explain");
+        EXPECT_EQ(mock.requestCount(), 3) << "asked again twice, then the cut answer stands";
+        EXPECT_EQ(r["status"], "incomplete") << r.dump();
     }
 }

@@ -116,6 +116,8 @@ protected:
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<std::string> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
+    std::string checklistPath() const override;
+    std::optional<std::string> freshCheckNote(int seconds) override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
@@ -176,6 +178,18 @@ public:
     /// text, "" when there is none.
     static std::optional<std::string> partialWorkspaceTestNote(
         const std::vector<CallSeen>& calls, const std::function<std::string(const std::string&)>& read);
+
+    /// The folder a test runner in `command` ran in: the shell's folder before it (`before`),
+    /// moved by any `cd` ahead of the runner in the command; `after` (the shell's folder once the
+    /// command ended) when no runner is named or a `cd` can't be followed.
+    static std::string runnerFolder(const std::string& command, const std::string& before, const std::string& after);
+
+    /// What the fresh reviewer is asked: the task, the diff, the copy it works in, and the tests to write.
+    static std::string freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff);
+
+    /// The latest run of each test command that passed after the last code change, as
+    /// {command, folder it ran in}: what a clean copy of the change should pass too.
+    static std::vector<std::pair<std::string, std::string>> passingTestRuns(const std::vector<CallSeen>& calls);
 
     /// Why the turn's record doesn't back the answer's report that tests passed: no test
     /// ran, the latest run of each failed, the latest run of some test command after the
@@ -324,6 +338,11 @@ private:
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
+    // The unattended check: where the checklist goes, and the project as the turn began.
+    std::string turnChecklist_;
+    std::string turnGitRoot_;                    // "" when the working folder is in no git work tree
+    std::string turnBaseCommit_;                 // HEAD as the turn began
+    std::filesystem::file_time_type turnFileClock_{};  // file time as the turn began
     std::unique_ptr<SkillLibrary> skills_;
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;

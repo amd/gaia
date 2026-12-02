@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "console.h"
+#include "final_check.h"
 #include "json_utils.h"
 #include "lemonade_client.h"
 #include "mcp_client.h"
@@ -415,6 +416,18 @@ protected:
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
+    /// Unattended check: where the model keeps its requirement checklist, a file outside the
+    /// project it can write; "" = the checklist goes in its reply instead.
+    virtual std::string checklistPath() const { return ""; }
+
+    /// Unattended check, last stage: a check of the final change apart from this conversation
+    /// (a clean copy of it, a fresh reviewer) in at most `seconds`, as a note of what failed;
+    /// nullopt when it found nothing or could not run.
+    virtual std::optional<std::string> freshCheckNote(int /*seconds*/) { return std::nullopt; }
+
+    /// The either/or moments of this turn's reasoning, read as it streamed (unattended only).
+    const DecisionLedger& decisionLedger() const { return ledger_; }
+
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
@@ -611,6 +624,8 @@ private:
     int turnStep_ = 0;
     /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
     std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
+    DecisionLedger ledger_;  // either/or moments in this turn's reasoning, for the final check
+    bool ledgerOn_ = false;  // reading reasoning into ledger_ this turn
     /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which
     /// only tests set (to run a 15-minute limit in a second).
     std::chrono::steady_clock::duration clockSkew_{};

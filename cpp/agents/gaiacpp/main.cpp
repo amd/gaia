@@ -119,6 +119,7 @@ struct Cli {
     int reasoningBudget = -1;  // -1 = not given
     int timeLimit = -1;        // -1 = not given
     bool noFinalCheck = false;
+    bool noFreshReview = false;
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
     bool skipPermissions = false;
@@ -180,6 +181,11 @@ void printUsage() {
         "  --no-final-check          With -p, take the first answer as given: don't send it\n"
         "                            back once to be checked against the task (env\n"
         "                            GAIA_FINAL_CHECK=0)\n"
+        "  --no-fresh-review         With -p, end the check without its last stage: the\n"
+        "                            change copied to a clean folder with only what git\n"
+        "                            tracks, the passing tests run there again, and a\n"
+        "                            reviewer writing tests from the task alone (env\n"
+        "                            GAIA_FRESH_REVIEW=0)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
@@ -365,6 +371,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--max-tokens") cli.maxTokens = toPositiveInt(a, need(i, a));
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
         else if (a == "--no-final-check") cli.noFinalCheck = true;
+        else if (a == "--no-fresh-review") cli.noFreshReview = true;
         else if (a == "--time-limit") {
             const std::string v = need(i, a);
             cli.timeLimit = toInt(a, v);
@@ -475,6 +482,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
         fail("reasoningBudget", "a whole number, 0 for no budget");
     }
     if (j.contains("finalCheck") && !j["finalCheck"].is_boolean()) fail("finalCheck", "true or false");
+    if (j.contains("freshReview") && !j["freshReview"].is_boolean()) fail("freshReview", "true or false");
     if (j.contains("timeLimitSec") &&
         !(j["timeLimitSec"].is_number_integer() && j["timeLimitSec"] >= 0 &&
           j["timeLimitSec"] <= (std::numeric_limits<int>::max)())) {
@@ -578,6 +586,10 @@ Settings buildSettings(const Cli& cli) {
         if (v != "0" && v != "1") usageError("GAIA_FINAL_CHECK needs 0 or 1, got '" + v + "'");
         merged["finalCheck"] = v == "1";
     }
+    if (const std::string v = gaia::getEnvVar("GAIA_FRESH_REVIEW"); !v.empty()) {
+        if (v != "0" && v != "1") usageError("GAIA_FRESH_REVIEW needs 0 or 1, got '" + v + "'");
+        merged["freshReview"] = v == "1";
+    }
     if (const std::string v = gaia::getEnvVar("GAIA_TIME_LIMIT"); !v.empty()) {
         const int n = toInt("GAIA_TIME_LIMIT", v);
         if (n < 0) usageError("GAIA_TIME_LIMIT needs a whole number of seconds, 0 for none, got '" + v + "'");
@@ -609,6 +621,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.reasoningBudget >= 0) merged["reasoningBudget"] = cli.reasoningBudget;
     if (cli.timeLimit >= 0) merged["timeLimitSec"] = cli.timeLimit;
     if (cli.noFinalCheck) merged["finalCheck"] = false;
+    if (cli.noFreshReview) merged["freshReview"] = false;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
     if (cli.temperature) merged["temperature"] = *cli.temperature;
     if (cli.temperature) userTemperature = true;
