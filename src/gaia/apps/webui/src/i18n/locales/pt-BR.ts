@@ -2735,6 +2735,7 @@ const messages: Messages = {
     'setup.progress.of': '{done} de {total}',
     'setup.progress.left': 'faltam {eta}',
     'setup.progress.estimating': 'Estimando…',
+    'setup.progress.waitingFor': 'Aguardando {name}',
     'setup.progress.failedCount': 'Falharam: {n}',
     'setup.progress.rowLabel': '{name}, {state}',
     'setup.progress.waitingCheck': 'Baixado. O GAIA verifica se ele carrega quando os outros terminarem.',

@@ -2781,6 +2781,7 @@ const messages: Messages = {
     'setup.progress.of': '{done} من {total}',
     'setup.progress.left': 'يتبقى {eta}',
     'setup.progress.estimating': 'جارٍ التقدير…',
+    'setup.progress.waitingFor': 'بانتظار {name}',
     'setup.progress.failedCount': 'فشل: {n}',
     'setup.progress.rowLabel': '{name}، {state}',
     'setup.progress.waitingCheck': 'اكتمل التنزيل. يتحقق GAIA من تحميله بعد انتهاء البقية.',

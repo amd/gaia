@@ -721,7 +721,8 @@ never touches a Lemonade app you installed yourself.
     `LEMONADE_BASE_URL` for one session (e.g., `http://192.168.1.100:13305/api/v1`).
     `gaia init` then installs and starts nothing: it checks that server and
     downloads models through its API, without unloading your other models or
-    saving its load options there.
+    saving its load options there. It installs no backends there either: on a PC
+    with an NPU, install Lemonade's `flm:npu` backend yourself to use the NPU models.
 
     On a first run with nothing chosen yet, `gaia init` offers a new-enough
     Lemonade it finds on this PC's default ports. `--yes` never accepts that offer
