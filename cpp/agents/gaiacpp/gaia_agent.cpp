@@ -567,6 +567,11 @@ std::vector<std::string> GaiaAgent::foldersInUse() const {
     return folders;
 }
 
+void GaiaAgent::setRemovedDocuments(std::vector<std::string> paths) {
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    removedDocuments_ = std::move(paths);
+}
+
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
     if (ask) {
         ask = [this, ask = std::move(ask)](const std::string& path) {
@@ -1148,6 +1153,15 @@ std::string GaiaAgent::systemContext() const {
                 out << " and " << (indexed.size() - kMaxListedDocs) << " more (search them with query_documents)";
             }
             out << ".\n";
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (!removedDocuments_.empty()) {
+            out << "- The user removed these files from this chat:";
+            for (const auto& p : removedDocuments_) out << " " << fs::u8path(p).filename().u8string();
+            out << ". Don't index, search or read them again. If the user asks about one, say it was removed from "
+                   "the chat and that they can attach it again.\n";
         }
     }
     if (options_.documentsOff) {
