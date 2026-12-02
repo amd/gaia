@@ -2648,6 +2648,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!wholeSuiteAsked) {
             wholeSuiteAsked = true;
             if (const std::optional<std::string> note = partialSuiteNote()) {
+                answerBeforeCheck = answer;  // kept in case the run it asks for uses up the room
                 if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
                 console_->printAnswerRetracted("Answer sent back: " + *note);
                 Message m;
@@ -2673,7 +2674,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "the task says will be run, and make them fast if they are slow; compare every stated limit "
             "against the actual output. Hidden tests check what the task states, so test it from the task's "
             "words, not from your code: one assertion for each exact format, field name, structure and order "
-            "it gives; the features it lists used together, not only one at a time; and, where it mentions "
+            "it gives; the features it lists used together, not only one at a time; each new function, field or option also in its default case (the option "
+            "off or unset, a plain setup, empty input, a single item), not only switched on; and, where it mentions "
             "threads, concurrency, simultaneous use or two ends (a client and a server, two peers), both ends "
             "running at once in threads: act from both sides at the same time, fill every buffer, window or "
             "limit and drain it again, and close one side while the other is still busy, repeated. Where the "
@@ -2817,8 +2819,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             } else if (timeLevelSent < 1 && used >= 0.5 * limit) {
                 timeLevelSent = 1;
                 level = "If any file or output the task names isn't written yet, write each one now in its "
-                        "simplest working form (a valid result first, a good one later), then improve them "
-                        "while time remains.";
+                        "simplest working form (a valid result first, a good one later); if no complete, valid "
+                        "answer is in place yet, make one now from what you have. Then improve them while "
+                        "time remains.";
             }
             if (level) {
                 Message notice;
