@@ -1,0 +1,169 @@
+// Copyright(C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+// What the landing page says, as data. The HTML page (pages/index.astro) and
+// the files written for AI agents (data/agent-docs.ts: /llms.txt, /index.md)
+// both read it, so the two cannot drift apart.
+
+export const SITE = 'https://amd-gaia.ai';
+export const DOCS = `${SITE}/docs`;
+export const REPO_URL = 'https://github.com/amd/gaia';
+
+// The one description of GAIA. The README, setup.py, the docs landing page and
+// the npm package carry the same sentence; change them together.
+export const SUMMARY =
+  "GAIA is AMD's open-source (MIT) agent framework and harness, with Python and C++ SDKs, " +
+  'for building, running and embedding AI agents. It runs models locally by default on ' +
+  'Windows, macOS (Apple Silicon) and Linux, is tuned for AMD Ryzen AI PCs, and can use ' +
+  'cloud models when you opt in.';
+
+export const UNIX_INSTALL_COMMAND = 'curl -fsSL https://amd-gaia.ai/install.sh | sh';
+
+// What a visitor pastes into their own AI agent. It asks for an explanation
+// first and for consent before any command, so "help me" is never read as
+// permission to install.
+export const AGENT_PROMPT =
+  `Read ${SITE}/llms.txt, then tell me what GAIA is and what installing it would ` +
+  'change on this computer. Ask me before running anything.';
+
+export interface Path {
+  title: string;
+  body: string;
+  href: string;
+  code?: string;
+}
+
+export interface Audience {
+  id: string;
+  title: string;
+  lede: string;
+  paths: Path[];
+}
+
+// The two audiences, side by side and equally weighted: people who want to use
+// an agent harness, and people who want to build one. Every command here is a
+// real entry point (`gaia skill create` is in src/gaia/skills/cli.py, `--fix`
+// in the eval CLI), and every href is a live docs page.
+export const AUDIENCES: Audience[] = [
+  {
+    id: 'use',
+    title: 'Use GAIA',
+    lede: 'Install the GAIA agent and give it work over your files, data and code.',
+    paths: [
+      {
+        title: 'GAIA Agent UI',
+        body: 'Chat, documents and files in a window, with every tool call shown as it runs.',
+        href: `${DOCS}/guides/agent-ui`,
+      },
+      {
+        title: 'GAIA Terminal UI',
+        body: 'The same agent in your shell, on every platform GAIA builds for.',
+        code: 'gaia-cli',
+        href: `${DOCS}/guides/tui`,
+      },
+      {
+        title: 'Embed it in your own app',
+        body: 'Run the agent as a local sidecar from Node, or call it over an OpenAI-compatible API.',
+        code: 'npm install @amd-gaia/gaia',
+        href: `${DOCS}/guides/embed`,
+      },
+    ],
+  },
+  {
+    id: 'build',
+    title: 'Build with GAIA',
+    lede: 'Make your own agent harness with the same tools that built the GAIA agent.',
+    paths: [
+      {
+        title: 'Skills',
+        body: 'Teach an agent a new task with a SKILL.md file. No code required.',
+        code: 'gaia skill create <name>',
+        href: `${DOCS}/guides/building-skills`,
+      },
+      {
+        title: 'Evals and auto-fix',
+        body: 'Score an agent on multi-turn scenarios. With --fix, Claude Code patches the failures and re-runs them.',
+        code: 'gaia eval agent --fix',
+        href: `${DOCS}/guides/eval`,
+      },
+      {
+        title: 'Python SDK',
+        body: 'A base agent class with tool calling, state and error recovery. A minimal harness is a prompt and some tools.',
+        code: 'pip install amd-gaia',
+        href: `${DOCS}/sdk`,
+      },
+    ],
+  },
+];
+
+export interface Bullet {
+  title: string;
+  body: string;
+  link?: { label: string; href: string; emoji?: string };
+}
+
+// Only what the flagship agent actually exposes through the TUI today. Its
+// config is prompt_profile="full" — doc_rag + file_fs + data_scratch +
+// web_browse — plus the code index and the skill library. Writes, edits,
+// commands and code go through the approval gate; reads do not. Voice and
+// image generation are NOT in this list on purpose: neither ships in the TUI,
+// and `enable_sd_tools` is off by design (a second resident model would evict
+// the chat model).
+export const CAPABILITIES: Bullet[] = [
+  {
+    title: 'Answers from your documents',
+    body: 'PDFs and notes indexed on the machine, never uploaded.',
+  },
+  {
+    title: 'Reads and edits your files',
+    body: 'Scoped to your home folder, with the rest of the disk off limits.',
+  },
+  {
+    title: 'Searches code by meaning',
+    body: 'A semantic index of the repository, not a grep.',
+  },
+  {
+    title: 'Works your spreadsheets',
+    body: 'CSV and Excel loaded into a local SQL scratchpad it can query.',
+  },
+  {
+    title: 'Looks things up on the web',
+    body: 'Searches and reads pages when a task needs something it does not have.',
+  },
+  {
+    title: 'Asks before it acts',
+    body: 'Writing a file, editing one, running a command or running code waits for your yes until you decide otherwise.',
+  },
+];
+
+// Why it is built this way. Every line is a real property of the system: the
+// NPU path through Lemonade, the single resident model and its per-device
+// context window, memory plus retrieval instead of compaction, runtime-loaded
+// signed skills, the shared tool-mixin registry, and opt-in-only remote models.
+export const ARCHITECTURE: Bullet[] = [
+  {
+    title: 'The AI chip in your PC does the work',
+    body: 'Models run on the NPU and integrated graphics of a Ryzen™ AI machine, served locally by',
+    link: { label: 'Lemonade', href: 'https://lemonade-server.ai/', emoji: '🍋' },
+  },
+  {
+    title: 'One model stays loaded',
+    body: 'Every agent and text skill shares it, so switching between them costs nothing.',
+  },
+  {
+    title: 'It remembers instead of forgetting',
+    body: 'Memory and a local index of your files — not a summary of your history.',
+  },
+  {
+    title: 'Skills, not more installs',
+    body: 'Small signed packages the agent picks up and puts down while it runs.',
+  },
+  {
+    title: 'Tools snap together',
+    body: 'Files, web, SQL and search — one set every agent composes by name.',
+  },
+  {
+    title: 'No silent cloud fallback',
+    body: 'A cloud model is something you pick, never a default and never a fallback.',
+  },
+];

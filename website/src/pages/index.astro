@@ -12,25 +12,31 @@ import Layout from '../layouts/Layout.astro';
 import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
 import InstallCommand from '../components/InstallCommand.astro';
+import AgentPrompt from '../components/AgentPrompt.astro';
 import Downloads from '../components/Downloads.astro';
 import Feature from '../components/Feature.astro';
 import StatBlock from '../components/StatBlock.astro';
 import ReleaseStream from '../components/ReleaseStream.astro';
 import ReleaseCandidate from '../components/ReleaseCandidate.astro';
+import { renderJsonLd } from '../data/agent-docs';
 import {
   formatCount,
   getNpmDownloadStats,
   getReleaseCandidate,
   getReleaseStats,
   getRepoStats,
+  getStableRelease,
 } from '../data/github';
-
-const DOCS = 'https://amd-gaia.ai/docs';
+// The page's copy lives in data/site.ts so the Markdown copy (/index.md) and
+// /llms.txt say the same thing.
+import { ARCHITECTURE, AUDIENCES, CAPABILITIES, DOCS, SUMMARY } from '../data/site';
 
 const repoStats = await getRepoStats();
 const releaseStats = await getReleaseStats();
 const releaseCandidate = await getReleaseCandidate();
 const npmStats = await getNpmDownloadStats();
+const stable = await getStableRelease();
+const jsonLd = renderJsonLd({ release: { tag: stable.tag, version: stable.version } });
 
 // The release count includes the site's own download buttons and the terminal
 // binary install.sh / install.ps1 fetch, all GitHub release assets. It still
@@ -67,142 +73,17 @@ const TELEMETRY = [
   { key: 'Runs', value: 'Local or cloud' },
 ];
 
-// The two audiences, side by side and equally weighted: people who want to use
-// an agent harness, and people who want to build one. Every command here is a
-// real entry point (`gaia skill create` is in src/gaia/skills/cli.py, `--fix`
-// in the eval CLI), and every href is a live docs page.
-interface Path {
-  title: string;
-  body: string;
-  href: string;
-  code?: string;
-}
-
-const AUDIENCES: { id: string; title: string; lede: string; paths: Path[] }[] = [
-  {
-    id: 'use',
-    title: 'Use GAIA',
-    lede: 'Install the GAIA agent and give it work over your files, data and code.',
-    paths: [
-      {
-        title: 'GAIA Agent UI',
-        body: 'Chat, documents and files in a window, with every tool call shown as it runs.',
-        href: `${DOCS}/guides/agent-ui`,
-      },
-      {
-        title: 'GAIA Terminal UI',
-        body: 'The same agent in your shell, on every platform GAIA builds for.',
-        code: 'gaia-cli',
-        href: `${DOCS}/guides/tui`,
-      },
-      {
-        title: 'Inside your own app',
-        body: 'Run the agent as a local sidecar from Node.',
-        code: 'npm install @amd-gaia/gaia',
-        href: 'https://www.npmjs.com/package/@amd-gaia/gaia',
-      },
-    ],
-  },
-  {
-    id: 'build',
-    title: 'Build with GAIA',
-    lede: 'Make your own agent harness with the same tools that built the GAIA agent.',
-    paths: [
-      {
-        title: 'Skills',
-        body: 'Teach an agent a new task with a SKILL.md file. No code required.',
-        code: 'gaia skill create <name>',
-        href: `${DOCS}/guides/building-skills`,
-      },
-      {
-        title: 'Evals and auto-fix',
-        body: 'Score an agent on multi-turn scenarios. With --fix, Claude Code patches the failures and re-runs them.',
-        code: 'gaia eval agent --fix',
-        href: `${DOCS}/guides/eval`,
-      },
-      {
-        title: 'Python SDK',
-        body: 'A base agent class with tool calling, state and error recovery. A minimal harness is a prompt and some tools.',
-        code: 'pip install amd-gaia',
-        href: `${DOCS}/sdk`,
-      },
-    ],
-  },
-];
-
-// Only what the flagship agent actually exposes through the TUI today. Its
-// config is prompt_profile="full" — doc_rag + file_fs + data_scratch +
-// web_browse — plus the code index and the skill library. Writes, edits,
-// commands and code go through the approval gate; reads do not. Voice and
-// image generation are NOT in this list on purpose: neither ships in the TUI,
-// and `enable_sd_tools` is off by design (a second resident model would evict
-// the chat model).
-const CAPABILITIES = [
-  {
-    title: 'Answers from your documents',
-    body: 'PDFs and notes indexed on the machine, never uploaded.',
-  },
-  {
-    title: 'Reads and edits your files',
-    body: 'Scoped to your home folder, with the rest of the disk off limits.',
-  },
-  {
-    title: 'Searches code by meaning',
-    body: 'A semantic index of the repository, not a grep.',
-  },
-  {
-    title: 'Works your spreadsheets',
-    body: 'CSV and Excel loaded into a local SQL scratchpad it can query.',
-  },
-  {
-    title: 'Looks things up on the web',
-    body: 'Searches and reads pages when a task needs something it does not have.',
-  },
-  {
-    title: 'Asks before it acts',
-    body: 'Writing a file, editing one, running a command or running code waits for your yes until you decide otherwise.',
-  },
-];
-
-// Why it is built this way. Every line is a real property of the system: the
-// NPU path through Lemonade, the single resident model and its per-device
-// context window, memory plus retrieval instead of compaction, runtime-loaded
-// signed skills, the shared tool-mixin registry, and opt-in-only remote models.
-const ARCHITECTURE = [
-  {
-    title: 'The AI chip in your PC does the work',
-    body: 'Models run on the NPU and integrated graphics of a Ryzen™ AI machine, served locally by',
-    link: { label: 'Lemonade', href: 'https://lemonade-server.ai/', emoji: '🍋' },
-  },
-  {
-    title: 'One model stays loaded',
-    body: 'Every agent and text skill shares it, so switching between them costs nothing.',
-  },
-  {
-    title: 'It remembers instead of forgetting',
-    body: 'Memory and a local index of your files — not a summary of your history.',
-  },
-  {
-    title: 'Skills, not more installs',
-    body: 'Small signed packages the agent picks up and puts down while it runs.',
-  },
-  {
-    title: 'Tools snap together',
-    body: 'Files, web, SQL and search — one set every agent composes by name.',
-  },
-  {
-    title: 'No silent cloud fallback',
-    body: 'A cloud model is something you pick, never a default and never a fallback.',
-  },
-];
 ---
 
 <Layout
-  title="GAIA — the open agent factory for AI PCs"
-  description="GAIA is AMD's open-source agent factory. Install the GAIA agent to work over your files, data and code locally on your PC, or build your own agent harness with skills, evals and an auto-fix loop."
+  title="AMD GAIA: open-source agent framework and SDK for local AI agents"
+  description={SUMMARY}
+  markdown="/index.md"
 >
   <!-- The scramble's glyphs need this font from its first frame. -->
   <link slot="head" rel="preload" href="/fonts/gaia-scripts.woff2" as="font" type="font/woff2" crossorigin />
+  <!-- renderJsonLd escapes "<", so the block cannot close its own script tag. -->
+  <script slot="head" type="application/ld+json" is:inline set:html={jsonLd} />
   <Header />
   <main id="main-content">
     <!-- 1. Hero — what GAIA is, then the one install. -->
@@ -298,6 +179,9 @@ const ARCHITECTURE = [
           </section>
         ))}
       </div>
+
+      <!-- For visitors who would rather ask their own AI agent about GAIA. -->
+      <AgentPrompt class="g-reveal mt-[18px]" />
     </section>
 
     <!-- 3. What the GAIA agent can do, and why it is built that way. One bullet

@@ -4,6 +4,7 @@
 // Router for amd-gaia.ai: /docs* stays on Mintlify, everything else -> the
 // Railway Astro website. Lets the Astro site own the domain root
 // (/, /hub, /_astro, …) while the existing Mintlify docs stay live at /docs.
+// A client that asks for text/markdown on / or /hub gets the Markdown copy.
 //
 // /docs is served by re-fetching the SAME zone (amd-gaia.ai). Cloudflare does
 // not let a Worker route be the target of a same-zone fetch(), so that
@@ -13,6 +14,13 @@
 // own public hostname (which is also the Host it routes by).
 
 const DOCS_ORIGIN = "amd-gaia.ai";
+
+// Pages the website also builds as Markdown, for AI agents that ask for it.
+const MARKDOWN_COPIES = {
+  "/": "/index.md",
+  "/hub": "/hub.md",
+  "/hub/": "/hub.md",
+};
 
 const ASSET_CACHE_TTL = 31536000;
 const HTML_CACHE_TTL = 60;
@@ -38,6 +46,44 @@ function cacheControlFor(pathname, status) {
   // otherwise pin a broken /_astro/* asset for a year.
   if (status >= 400) return "no-store";
   return null;
+}
+
+// q-value of one media range in an Accept header; null when it is not listed.
+function acceptQuality(accept, mediaType) {
+  for (const part of accept.split(",")) {
+    const [type, ...params] = part.split(";").map((p) => p.trim().toLowerCase());
+    if (type !== mediaType) continue;
+    const q = params.find((p) => p.startsWith("q="));
+    if (!q) return 1;
+    const value = Number(q.slice(2));
+    return Number.isFinite(value) ? Math.min(Math.max(value, 0), 1) : 0;
+  }
+  return null;
+}
+
+// Markdown only when the client names it and ranks it no lower than HTML.
+// A wildcard never asks for Markdown, but it does count as accepting HTML.
+function prefersMarkdown(request) {
+  const accept = request.headers.get("accept");
+  if (!accept) return false;
+  const markdown = acceptQuality(accept, "text/markdown");
+  if (!markdown) return false;
+  const html =
+    acceptQuality(accept, "text/html") ??
+    acceptQuality(accept, "text/*") ??
+    acceptQuality(accept, "*/*") ??
+    0;
+  return markdown >= html;
+}
+
+// Tells caches the page has two forms, and names the one that was served.
+function negotiated(response, contentLocation) {
+  const out = new Response(response.body, response);
+  out.headers.append("vary", "Accept");
+  if (contentLocation && response.status === 200) {
+    out.headers.set("content-location", contentLocation);
+  }
+  return out;
 }
 
 function upstreamError(label, origin, detail, hint) {
@@ -137,26 +183,42 @@ export default {
     target.hostname = websiteOrigin;
     target.port = "";
 
+    // Decided before the cache lookup: the Cache API ignores Vary, so the
+    // Markdown form is fetched and cached under its own .md URL, query dropped.
+    const readsBody = request.method === "GET" || request.method === "HEAD";
+    const negotiable = readsBody && Object.hasOwn(MARKDOWN_COPIES, url.pathname);
+    const markdownPath =
+      negotiable && prefersMarkdown(request) ? MARKDOWN_COPIES[url.pathname] : null;
+    const publicUrl = new URL(url.toString());
+    if (markdownPath) {
+      for (const u of [target, publicUrl]) {
+        u.pathname = markdownPath;
+        u.search = "";
+      }
+    }
+    const finish = (response) =>
+      negotiable ? negotiated(response, markdownPath) : response;
+
     const railway = {
       label: "Railway",
       origin: websiteOrigin,
       hint: "Check the Railway 'website' service in project gaia-agent-hub.",
     };
     if (request.method !== "GET") {
-      return proxy(target.toString(), request, railway);
+      return finish(await proxy(target.toString(), request, railway));
     }
 
     // The Cache API, not fetch()'s cf options: those left HTML uncached at the
     // edge (cf-cache-status: DYNAMIC) on this third-party origin. Keyed on the
     // public URL so a zone purge of amd-gaia.ai clears it.
     const cache = caches.default;
-    const cacheKey = new Request(url.toString(), { method: "GET" });
+    const cacheKey = new Request(publicUrl.toString(), { method: "GET" });
     const cached = await cache.match(cacheKey);
-    if (cached) return cached;
+    if (cached) return finish(cached);
 
     const upstream = await proxy(target.toString(), request, railway);
     const cacheControl = cacheControlFor(url.pathname, upstream.status);
-    if (cacheControl === null) return upstream;
+    if (cacheControl === null) return finish(upstream);
 
     const response = new Response(upstream.body, upstream);
     response.headers.set("cache-control", cacheControl);
@@ -164,6 +226,6 @@ export default {
     if (upstream.status === 200) {
       ctx.waitUntil(cache.put(cacheKey, response.clone()));
     }
-    return response;
+    return finish(response);
   },
 };

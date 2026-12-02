@@ -1,0 +1,244 @@
+---
+title: "Embed GAIA in your app"
+description: "Seven ways to put the GAIA agent inside your own application, with an example and the limits of each, and when GAIA is the wrong choice"
+icon: "puzzle-piece"
+---
+
+GAIA is an agent harness you can run inside your own product, not only an app you
+open. The agent, its tools and the model all run on the user's machine, so the
+data your app hands it stays there unless you choose a cloud model.
+
+This page lists every way in, what each one costs you, and where GAIA does not fit.
+
+## Pick a route
+
+| You are building | Use | Your app talks to it over |
+|---|---|---|
+| A Node, Electron or web-backend app | [The agent as a local sidecar](#the-agent-as-a-local-sidecar) | HTTP on `127.0.0.1`, streamed events |
+| Anything that already speaks the OpenAI API | [The OpenAI-compatible API](#the-openai-compatible-api) or [the native agent](#the-native-agent) | `/v1/chat/completions` |
+| A script, a CI job, a cron task | [One headless run](#one-headless-run) | A command, stdout and an exit code |
+| A Python app | [The Python SDK](#the-python-sdk) | A class in your own process |
+| A C++ app | [The C++ library](#the-c-library) | A CMake target |
+| Another agent or an MCP client | [MCP](#mcp) | The Model Context Protocol |
+
+Every route needs a model server. GAIA sets up [Lemonade](https://lemonade-server.ai/)
+for that; run `gaia init` once on the machine, or see [Install](/guides/install).
+
+## The agent as a local sidecar
+
+The full GAIA agent, every tool included, as a program your app starts and talks
+to over HTTP. This is the route the GAIA desktop app itself uses.
+
+```bash
+npx @amd-gaia/gaia serve --port 8141
+curl http://127.0.0.1:8141/health
+```
+
+From Node, the same package downloads the agent, checks its SHA-256 against a
+manifest shipped in the package, starts it and hands you its address and token:
+
+```ts
+import { randomUUID } from "node:crypto";
+import { fetchAll, startSidecar, shutdown } from "@amd-gaia/gaia";
+
+const { sidecar } = await fetchAll();
+const proc = await startSidecar({ binaryPath: sidecar.binaryPath });
+
+const res = await fetch(`${proc.baseUrl}/v1/gaia/query`, {
+  method: "POST",
+  headers: {
+    "content-type": "application/json",
+    authorization: `Bearer ${proc.authToken}`,
+  },
+  body: JSON.stringify({
+    query: "summarize my notes",
+    run_id: randomUUID(),
+    session_id: randomUUID(), // reuse it for every turn of one conversation
+    context: [],
+  }),
+});
+
+await shutdown(proc);
+```
+
+The answer is a stream of Server-Sent Events that ends with exactly one `final` or
+`error` event. Tool calls that need the user's approval arrive as events your app
+answers, so your UI decides how to ask.
+
+**What to know**
+
+- It binds to `127.0.0.1`, and every `/v1/gaia/*` request needs a bearer token
+  minted fresh at each start.
+- The contract is versioned. `GET /version` reports it; a change in the major
+  number is a breaking change, and a higher minor only adds things. See
+  [Releases and stability](/reference/stability#the-sidecar-contract).
+- Needs Node.js 18 or newer.
+- The agent has builds for Windows x64, macOS (Apple Silicon and Intel) and Linux
+  x64 (glibc 2.34 or newer; GAIA's model server needs 2.38, so a local model
+  means Ubuntu 24.04 or newer). **There is no arm64 Linux or arm64 Windows build.**
+
+The package's
+[README](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/README.md) and
+[SPEC](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/SPEC.md) hold the
+full endpoint and event reference.
+
+## The OpenAI-compatible API
+
+Point any OpenAI client at GAIA and the agent answers, tools and all.
+
+```bash
+gaia api start        # http://localhost:8080
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8080/v1", api_key="dummy")
+reply = client.chat.completions.create(
+    model="gaia",
+    messages=[{"role": "user", "content": "What is in my Downloads folder?"}],
+)
+```
+
+**What to know**
+
+- `gaia api` needs a source install of GAIA (`pip install -e .` from the
+  repository). The `gaia` that the installer ships says so and exits.
+- The OpenAI API has no way to ask the user a question mid-answer, so a tool that
+  needs approval (writing a file, running a command) is **refused**, not run.
+  See [API Server](/sdk/infrastructure/api-server) for the opt-out and its risk.
+- Each request gets a fresh agent loaded with the messages you sent.
+
+## The native agent
+
+`gaiacpp` is the GAIA agent as one small native binary. It serves the same
+OpenAI-compatible endpoint with no Python on the machine.
+
+```bash
+export SERVE_KEY=$(openssl rand -hex 32)
+gaiacpp serve --server-key-env SERVE_KEY
+```
+
+**What to know**
+
+- `--server-key-env` is required, and clients send that key. In this mode **tools
+  run without asking**, so whoever holds the key decides what runs. This is the
+  opposite of `gaia api`, which refuses them.
+- It is in beta and has fewer tools than the Python agent. See
+  [the two harnesses](/reference/harnesses) for the difference.
+- `gaiacpp --mcp` exposes its tools to another program's agent over MCP, with no
+  model of its own. See [gaiacpp](/cpp/gaia-agent).
+
+## One headless run
+
+For a script, one command in and one answer out:
+
+```bash
+gaia -p "List the Python files here" --output-format json
+```
+
+The answer goes to stdout and the exit code is 0 or 1. Tools that need approval
+are refused unless you pass `--dangerously-skip-permissions`. See the
+[CLI reference](/reference/cli).
+
+## The Python SDK
+
+Subclass `Agent` in your own process. You write a system prompt and the tools;
+the base class runs the loop, calls the model, parses tool calls and recovers
+from errors.
+
+```bash
+pip install amd-gaia
+```
+
+```python
+from gaia.agents.base.agent import Agent
+from gaia.agents.base.console import AgentConsole
+
+
+class MinimalAgent(Agent):
+    def _get_system_prompt(self) -> str:
+        return "You are a helpful assistant."
+
+    def _create_console(self):
+        return AgentConsole()
+
+    def _register_tools(self):
+        pass
+
+
+agent = MinimalAgent()
+print(agent.process_query("Hello! What can you help me with?")["result"])
+```
+
+**What to know**
+
+- Needs Python 3.10 or newer.
+- Ready-made tool sets (documents, files, shell, web, SQL) are mixins you add by
+  name. See [Agent System](/sdk/core/agent-system) and the [SDK reference](/sdk).
+
+## The C++ library
+
+A C++17 agent framework you add to a CMake project. Its dependencies are fetched
+for you.
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(
+    gaia
+    GIT_REPOSITORY https://github.com/amd/gaia.git
+    GIT_TAG        v0.27.1   # a release tag, not main
+    SOURCE_SUBDIR  cpp
+)
+FetchContent_MakeAvailable(gaia)
+
+target_link_libraries(my_app PRIVATE gaia::gaia_core)
+```
+
+**What to know**
+
+- Needs CMake 3.14 or newer and a C++17 compiler.
+- Pin `GIT_TAG` to a [release tag](https://github.com/amd/gaia/releases). `main`
+  changes many times a day.
+- See [Integration](/cpp/integration) for submodule, `find_package` and shared
+  library builds.
+
+## MCP
+
+`gaia mcp start` runs a bridge that lets an MCP client use GAIA's agents as tools.
+
+```bash
+gaia mcp start
+```
+
+**What to know**
+
+- The bridge is unauthenticated by default. Keep it on the local machine, or set
+  a token; see the [CLI reference](/reference/cli).
+- GAIA is also an MCP client: the agent can use other MCP servers as tools. See
+  [MCP](/sdk/infrastructure/mcp).
+
+## When GAIA fits, and when it does not
+
+**GAIA fits when**
+
+- The agent has to run on the user's own machine, and their files and prompts
+  should stay there.
+- You want a whole harness, not a model client: the tool loop, an approval gate
+  for risky actions, document search, memory and skills already built and tested.
+- Your users are on Windows, macOS (Apple Silicon) or Linux PCs, and all the more
+  so on AMD Ryzen AI hardware, where the models run on the integrated GPU, or on the NPU when the user
+  chooses it.
+- You need a permissive licence. GAIA is MIT.
+
+**Look elsewhere when**
+
+- You need a hosted, multi-tenant agent service. GAIA runs one user's agent on
+  one machine; it is not a cloud backend.
+- Your target is a phone, a browser tab, or arm64 Linux or arm64 Windows for the
+  full Python agent.
+- The machine has less than 8 GB of RAM and you want a local model. A cloud model
+  you opt into works there; a local one does not.
+- You need a 1.0 API guarantee today. GAIA is on 0.x: stable releases are tested
+  and gated, but a minor release can still change an API. Pin a version and read
+  [Releases and stability](/reference/stability) for exactly what is promised.
