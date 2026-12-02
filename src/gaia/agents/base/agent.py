@@ -5632,9 +5632,10 @@ Do NOT wrap conversational replies in JSON.
         cannot call them.
         """
         build = getattr(self, "terminal_tool_entries", None)
-        if build is None:
+        find = getattr(self, "_desktop_terminal", None)
+        if build is None or find is None:
             return
-        term, problem = self._desktop_terminal()
+        term, problem = find()
         if problem:
             # Not answering is not "gone": a command may still run there, so the tools stay as they are.
             return
