@@ -135,6 +135,12 @@ permissions:
   contents: read
 
 env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
   # `inputs.*` (not github.event.inputs.*) so values propagate for BOTH
   # workflow_dispatch AND workflow_call.
   # gaia_email is not in this serial default (its budget is unsized here);
