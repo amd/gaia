@@ -46,6 +46,11 @@ from typing import (
 import requests
 
 from gaia.env import child_env, load_env
+from gaia.harness_modes import (
+    COMPACT_CONTEXT,
+    COMPACT_LLAMACPP_ARGS,
+    vision_original,
+)
 from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.lazy_openai import OpenAI, loaded_openai_errors, openai
@@ -479,6 +484,10 @@ SMALL_DEFAULT_MODEL_NAME = "Qwen3.5-4B-GGUF"
 # model would leave other apps too little (~3.8 GB at 64K). A Lemonade
 # built-in, pulled by name.
 TINY_DEFAULT_MODEL_NAME = "Qwen3.5-2B-GGUF"
+#: The same weights registered without the vision projector, about 1 GB lighter
+#: once loaded. The chat model while Settings › Features has image reading off.
+SMALL_TEXT_MODEL_NAME = "user.Qwen3.5-4B-Text-GGUF"
+TINY_TEXT_MODEL_NAME = "user.Qwen3.5-2B-Text-GGUF"
 
 # The multimodal big-PC alternative: a 125B MoE with 6B active. Not a
 # Lemonade built-in — registered as a ``user.`` model on first pull (see its
@@ -555,21 +564,22 @@ VISION_CHAT_MODELS = frozenset(
         MUSE_GLIMMER_MODEL_NAME,
         SMALL_DEFAULT_MODEL_NAME,
         TINY_DEFAULT_MODEL_NAME,
+        NPU_DEFAULT_MODEL_NAME,
     }
 )
 
 
-#: Why there is no vision model: GAIA reads no images while chat runs on the NPU.
+#: Why there is no vision model: chat runs on an NPU model that doesn't read images.
 VISION_OFF_ON_NPU = (
-    "GAIA can't read images while it runs on the NPU, because the NPU model "
-    "doesn't read images. To read images, switch the chat model to the GPU in "
-    "Settings > Agent & model."
+    "GAIA can't read images with this chat model: it runs on the NPU and "
+    "doesn't read images. To read images, pick Gemma 4 E4B NPU, or a model on "
+    "the GPU, as the chat model in Settings > Agent & model."
 )
 
 #: Why there is no vision model on the NPU when none that reads images is downloaded.
 VISION_NOT_INSTALLED = (
     "No image-reading model is installed on this PC, and the chat model runs on "
-    "the NPU, which doesn't read images. To read images, pick Gemma 4 E4B as the "
+    "the NPU and doesn't read images. To read images, pick Gemma 4 E4B as the "
     "chat model in Settings > Agent & model (GAIA offers to download it), then ask again."
 )
 
@@ -608,9 +618,10 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     *chat_model* is the model chat runs now, for a session that switched;
     default: the model chat reopens on.
 
-    None while the chat model runs on the NPU: reading images is off there, so
-    no second model is loaded next to it (:func:`vision_off_reason` says why).
-    A cloud chat leaves the NPU idle, so images are read there.
+    While the chat model runs on the NPU no second model is loaded next to it:
+    the chat model reads images itself when it can, else None
+    (:func:`vision_off_reason` says why). A cloud chat leaves the NPU idle, so
+    images are read there.
     Otherwise ``vision_model`` from setup when the user chose one; else the
     model chat reopens on, then the default chat model, whichever reads
     images first, because those are already downloaded; else
@@ -628,7 +639,7 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     # The catalog only changes the answer for an -FLM id, so only that asks it.
     if not cloud and runs_on_npu(current):
         if not is_cloud_model_with_catalog(current):
-            return None
+            return current if current in VISION_CHAT_MODELS else None
         cloud = True
     chosen = config.vision_model
     if chosen:
@@ -937,12 +948,26 @@ CONVERSATION_SLOT = 0
 SIDE_SLOT = 1
 FULL_TOOLS_SLOT = 2
 
+
+def full_model_server_on() -> bool:
+    """Whether Settings › Features runs the full-size model server."""
+    from gaia import harness_modes
+
+    return harness_modes.current().on("full_model_server")
+
+
+def chat_llamacpp_args() -> str:
+    """GAIA's llama.cpp flags for a chat model: compact when Settings › Features says so."""
+    return CHAT_LLAMACPP_ARGS if full_model_server_on() else COMPACT_LLAMACPP_ARGS
+
+
 #: Chat flags GAIA has saved into Lemonade's recipe_options.json itself: the
 #: current set and the ones before it. Saved args outside this set are the
 #: user's, and a chat load keeps them instead of sending GAIA's.
 _GAIA_SAVED_CHAT_ARGS = frozenset(
     {
         CHAT_LLAMACPP_ARGS,
+        COMPACT_LLAMACPP_ARGS,
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
@@ -1772,6 +1797,11 @@ def resolve_ctx_size(
             on_npu = runs_on_npu(model)
             ctx = NPU_CTX_SIZE if on_npu else GPU_CTX_SIZE
             how = "NPU default" if on_npu else "GPU default"
+        # The compact server is llama.cpp's; an NPU model keeps its own window.
+        compact = not runs_on_npu(model) and not full_model_server_on()
+        if chosen is None and not pinned and compact:
+            ctx = min(ctx, COMPACT_CONTEXT)
+            how += ", capped by the compact model server (Settings › Features)"
     else:
         if device is None:
             from gaia.config import GaiaConfig
@@ -1896,7 +1926,7 @@ def split_backend_spec(spec: str) -> Tuple[str, str]:
     """Split a ``recipe:backend`` spec into its two parts.
 
     ``/install`` and ``/uninstall`` take the halves as separate fields and
-    reject a combined one with 400 "Both 'recipe' and 'backend' are required".
+    reject a combined one with a 400 naming the missing ``backend``.
     """
     recipe, _, backend = (spec or "").partition(":")
     if not recipe or not backend:
@@ -2189,6 +2219,33 @@ MODELS = {
         size_gb=2.01,
         # 6 of 24 layers: 2 KV heads x 256 dims x K+V x f16 = 12 KiB/token,
         # 0.8 GB at 64K. Stays at 64K, like the 4B.
+        kv_bytes_per_token=12288,
+        feature_tier="compact",
+    ),
+    # --- Text-only twins: the weights above, no vision projector ---
+    "qwen3.5-4b-text": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=SMALL_TEXT_MODEL_NAME,
+        display_name="Qwen3.5 4B (text only)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        thinking=False,
+        checkpoint="unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf",
+        recipe="llamacpp",
+        size_gb=2.91,
+        kv_bytes_per_token=32768,
+        feature_tier="compact",
+    ),
+    "qwen3.5-2b-text": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=TINY_TEXT_MODEL_NAME,
+        display_name="Qwen3.5 2B (text only)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        thinking=False,
+        checkpoint="unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-UD-Q4_K_XL.gguf",
+        recipe="llamacpp",
+        size_gb=1.34,
         kv_bytes_per_token=12288,
         feature_tier="compact",
     ),
@@ -2628,6 +2685,8 @@ def local_sampling_defaults(
     *enable_thinking* is the request's ``chat_template_kwargs`` switch; ``None``
     means the model runs in its default mode.
     """
+    # A text-only twin samples as the model it shares weights with.
+    model_id = vision_original(model_id) or model_id
     for registered, card in MODEL_SAMPLING_PROFILES.items():
         if _model_ids_match(registered, model_id):
             return card.for_mode(enable_thinking)
@@ -4498,6 +4557,14 @@ def is_provider_context_overflow(status: Optional[int], body: Any) -> bool:
     return False
 
 
+def _provider_key_missing(body: Any) -> bool:
+    """The model server says it holds no key for the cloud provider."""
+    return any(
+        kind == "message" and "no api key for cloud provider" in value.lower()
+        for kind, value in _error_body_fields(body)
+    )
+
+
 #: Said when the model server's own key check refuses GAIA, not a provider.
 OWN_KEY_REFUSED = (
     "GAIA's model server refused GAIA's access key (HTTP 401), so the request "
@@ -4535,6 +4602,10 @@ def _cloud_request_error(
     """
     if is_provider_context_overflow(status, body):
         return CloudContextOverflowError(status)
+    if provider and _provider_key_missing(body):
+        return CloudProviderDisconnectedError(
+            provider, model, "it holds no key for it now"
+        )
     if status in {401, 403}:
         return LemonadeAuthError(
             f"Cloud authentication or access was denied (HTTP {status}). "
@@ -9044,31 +9115,6 @@ class LemonadeClient:
         if backend.get("state") in ("installable", "update_required"):
             self.install_backend(NPU_BACKEND_SPEC, timeout=NPU_BACKEND_INSTALL_TIMEOUT)
 
-    def uninstall_backend(self, spec: str, timeout: int = 120) -> Dict[str, Any]:
-        """Uninstall a Lemonade backend.
-
-        Args:
-            spec: Backend specification (e.g. 'flm:npu', 'llamacpp:vulkan')
-            timeout: Request timeout in seconds
-
-        Returns:
-            Dict containing uninstall status
-
-        Raises:
-            ValueError: If *spec* is not in ``recipe:backend`` form
-            LemonadeClientError: If the uninstall fails
-        """
-        self.log.info(f"Uninstalling backend: {spec}")
-        recipe, backend = split_backend_spec(spec)
-        request_data: Dict[str, Any] = {"recipe": recipe, "backend": backend}
-        url = f"{self.base_url}/uninstall"
-        try:
-            response = self._send_request("post", url, request_data, timeout=timeout)
-            self.log.info(f"Uninstalled backend {spec}: {response}")
-            return response
-        except Exception as e:
-            raise LemonadeClientError(f"Failed to uninstall backend {spec}: {e}") from e
-
     def get_recipe_status(self, recipe: str) -> Optional[Dict[str, Any]]:
         """Get the status of a specific recipe from system-info.
 
@@ -10465,7 +10511,7 @@ class LemonadeClient:
                         "chat flags."
                     )
                 else:
-                    llamacpp_args = CHAT_LLAMACPP_ARGS
+                    llamacpp_args = chat_llamacpp_args()
         # Saved args are left for Lemonade to apply, exactly as a load the user
         # runs: request args would replace them and the architecture defaults.
         if llamacpp_args is None and not users_args and model_name in EMBEDDER_MODELS:

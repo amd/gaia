@@ -286,6 +286,31 @@ def test_a_sidecar_that_cannot_start_is_a_503(client, sidecar, monkeypatch):
     assert "couldn't start" in r.json()["detail"]
 
 
+def test_a_fast_and_light_that_cannot_start_is_named_with_what_it_said(
+    client, sidecar, monkeypatch
+):
+    """#9581: the session panel says which agent failed and what it printed."""
+    from gaia.config import GaiaConfig
+    from gaia.daemon.sidecars.errors import SidecarSpawnError
+    from gaia.ui.sidecar import daemon_client
+
+    GaiaConfig.save_key("flagship_agent", "gaiacpp")
+
+    def fail(_agent_id):
+        raise SidecarSpawnError(
+            "gaia sidecar exited early (code 1) before becoming healthy. "
+            "Last log output:\ngaiacpp: fatal: bad model\n"
+        )
+
+    monkeypatch.setattr(daemon_client, "acquire_handle", fail)
+    sid, _ = _new_session(client, "gaia")
+
+    detail = _get(client, sid).json()["detail"]
+
+    assert detail.startswith("GAIA couldn't start its Fast and light agent.")
+    assert 'The agent said: "gaiacpp: fatal: bad model".' in detail
+
+
 @pytest.mark.parametrize(
     "error",
     [SidecarHTTPError(500, "boom", path="/x"), SidecarError("connection refused")],

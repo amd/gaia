@@ -1087,6 +1087,8 @@ class _ExecutingAgent(_Gated):
     internet_off = _Base.internet_off
     _policy_refusal = _Base._policy_refusal
     _execute_tool = _Base._execute_tool
+    _dispatch_tool = _Base._dispatch_tool
+    _thin_tool_schemas = _Base._thin_tool_schemas
     _write_target_outside_scope = _Base._write_target_outside_scope
     _read_validator = _Base._read_validator
     _path_access_without_asking = _Base._path_access_without_asking
@@ -1696,7 +1698,16 @@ def _run_capturing_subprocess(host, command):
         )
         return _FakeProcess()
 
-    def fake_pipeline(segments, modes, envs, cwd, timeout, waiter=None, marked=True):
+    def fake_pipeline(
+        segments,
+        modes,
+        envs,
+        cwd,
+        timeout,
+        waiter=None,
+        marked=True,
+        absolute_path_only=False,
+    ):
         seen["pipeline"] = segments
         return subprocess_module.CompletedProcess(segments, 0, "", "")
 
@@ -1799,7 +1810,9 @@ TIERS = [
     ("git add src/gaia/cli.py", CONFIRM),
     ("git checkout -b fix/discount", CONFIRM),
     ("git switch main", CONFIRM),
-    ("git restore src/gaia/cli.py", CONFIRM),
+    ("git restore src/gaia/cli.py", REFUSE),
+    ("git restore --staged src/gaia/cli.py", CONFIRM),
+    ("git checkout main -- src/gaia/cli.py", REFUSE),
     ("git stash push -m wip", CONFIRM),
     ("git stash list", ALLOW),
     ("git push origin main", REFUSE),

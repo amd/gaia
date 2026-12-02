@@ -46,8 +46,26 @@ step "first run: choose the small chat model"
 "${GAIA}" config set default_model "${CHAT_MODEL}" || fail "gaia config set failed"
 
 step "gaia init (real Lemonade, real download)"
-"${GAIA}" init --profile gaia --yes --skip-webui-build \
-  || fail "gaia init could not set up the real Lemonade from the frozen gaia"
+# GitHub's release-asset URLs intermittently fail (HTTP 618 jwt:expired),
+# so only a failed download is retried; any other init failure fails at once.
+INIT_ATTEMPTS="${INIT_ATTEMPTS:-3}"
+init_log="${SCRATCH}/gaia-init.log"
+attempt=1
+while :; do
+  if "${GAIA}" init --profile gaia --yes --skip-webui-build 2>&1 | tee "${init_log}"; then
+    break
+  fi
+  if ! grep -Eq "Failed to download|dropped mid-transfer" "${init_log}"; then
+    fail "gaia init could not set up the real Lemonade from the frozen gaia"
+  fi
+  if [ "${attempt}" -ge "${INIT_ATTEMPTS}" ]; then
+    fail "gaia init could not finish its downloads after ${INIT_ATTEMPTS} attempts"
+  fi
+  wait_s=$((attempt * 30))
+  echo "::warning::gaia init download failed (attempt ${attempt}/${INIT_ATTEMPTS}); retrying in ${wait_s}s"
+  sleep "${wait_s}"
+  attempt=$((attempt + 1))
+done
 
 step "embedded Lemonade is running"
 "${GAIA}" lemonade embedded status || fail "gaia lemonade embedded status failed"

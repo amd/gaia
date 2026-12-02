@@ -100,13 +100,23 @@ describe('an open chat whose agent could not start', () => {
     it('offers both fixes under the failed turn', async () => {
         render(<ChatView sessionId={SESSION.id} />);
 
-        expect(await screen.findByText("gaiacpp, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
-        expect(await screen.findByRole('button', { name: 'Download gaiacpp again' })).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
         const turn = document.querySelector('[data-message-id="42"]')!;
         expect(turn.querySelector('.agent-recovery')).not.toBeNull();
         expect(api.updateSettings).not.toHaveBeenCalled();
         expect(sends).toEqual([]);
+    });
+
+    it('shows the card instead of the generic failure, its Try again and its model server log', async () => {
+        render(<ChatView sessionId={SESSION.id} />);
+
+        expect(await screen.findByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
+        expect(screen.queryByText(/GAIA couldn't start its agent/)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+        expect(screen.queryByRole('button', { name: /Model server log/ })).toBeNull();
+        expect(screen.getByText(QUESTION)).toBeInTheDocument();
     });
 
     it('offers nothing when the agent is not why the turn failed', async () => {
@@ -117,6 +127,84 @@ describe('an open chat whose agent could not start', () => {
         await act(async () => {});
         expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
         expect(document.querySelector('.agent-recovery')).toBeNull();
+    });
+
+    it('shows only the two fixes, not the ran-on-Fast-and-light note, when gaiacpp is missing', async () => {
+        server = [question, { ...agentDown, agentProgram: 'gaiacpp' }];
+        useChatStore.setState({ messages: [...server] });
+        render(<ChatView sessionId={SESSION.id} />);
+
+        expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
+        expect(document.querySelector('.native-agent-notice')).toBeNull();
+    });
+
+    it('says the turn ran on Fast and light when gaiacpp started but the agent itself stopped', async () => {
+        server = [question, { ...agentDown, agentProgram: 'gaiacpp', failure: 'agent_failed' }];
+        useChatStore.setState({ messages: [...server] });
+        mockedApi.getStartScreen.mockResolvedValue({ ...MISSING, skills_error: null, agent_problem: null });
+        render(<ChatView sessionId={SESSION.id} />);
+
+        expect(await screen.findByText(/This chat is running on Fast and light \(Beta\)\./)).toBeInTheDocument();
+        expect(document.querySelectorAll('.native-agent-notice')).toHaveLength(1);
+        expect(document.querySelector('.agent-recovery')).toBeNull();
+    });
+
+    it('does not suggest Full-featured for a failure the agent did not cause, such as a model load error', async () => {
+        server = [question, { ...agentDown, agentProgram: 'gaiacpp', content: 'Unable to complete task due to LLM error: Could not load model X' }];
+        useChatStore.setState({ messages: [...server] });
+        mockedApi.getStartScreen.mockResolvedValue({ ...MISSING, skills_error: null, agent_problem: null });
+        render(<ChatView sessionId={SESSION.id} />);
+
+        expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument();
+        await act(async () => {});
+        expect(document.querySelector('.native-agent-notice')).toBeNull();
+    });
+
+    it('does not suggest Full-featured when the model, not the agent, is why the turn failed', async () => {
+        server = [question, { ...agentDown, agentProgram: 'gaiacpp', failure: 'model_unavailable' }];
+        useChatStore.setState({ messages: [...server] });
+        mockedApi.getStartScreen.mockResolvedValue({ ...MISSING, skills_error: null, agent_problem: null });
+        render(<ChatView sessionId={SESSION.id} />);
+
+        expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument();
+        await act(async () => {});
+        expect(document.querySelector('.native-agent-notice')).toBeNull();
+        expect(document.querySelector('.agent-recovery')).toBeNull();
+    });
+
+    it('keeps the Fast and light failure notice after a live failed turn reloads without failed flag', async () => {
+        server = [];
+        useChatStore.setState({ messages: [] });
+        mockedApi.getStartScreen.mockResolvedValue({ ...MISSING, skills_error: null, agent_problem: null });
+        mockedApi.sendMessageStream.mockImplementation((_sid, text, callbacks) => {
+            sends.push(text as string);
+            server = [
+                { ...question, content: text as string },
+                { id: 42, session_id: SESSION.id, role: 'assistant', content: 'The model call failed at step 1.', created_at: '2026-06-10T00:00:01Z', rag_sources: null },
+            ];
+            if (typeof callbacks === 'object' && callbacks) {
+                callbacks.onDone?.({
+                    type: 'done',
+                    message_id: 42,
+                    content: 'The model call failed at step 1.',
+                    failed: true,
+                    failure: 'agent_failed',
+                    agent_program: 'gaiacpp',
+                } as any);
+            }
+            return new AbortController();
+        });
+        render(<ChatView sessionId={SESSION.id} />);
+
+        const box = await screen.findByRole('textbox');
+        fireEvent.change(box, { target: { value: QUESTION } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+
+        expect(await screen.findByText(/This chat is running on Fast and light \(Beta\)\./)).toBeInTheDocument();
+        expect(document.querySelectorAll('.native-agent-notice')).toHaveLength(1);
+        // After the 300ms getMessages refetch returns rows without `failed`, the notice still stays up.
+        await new Promise((r) => setTimeout(r, 400));
+        expect(document.querySelectorAll('.native-agent-notice')).toHaveLength(1);
     });
 
     it('does not ask about the agent for a turn that did not fail', async () => {
@@ -143,7 +231,7 @@ describe('an open chat whose agent could not start', () => {
         mockedApi.startAgentDownload.mockResolvedValue({ state: 'done', bytes_done: 4_000_000, bytes_total: 4_000_000, error: null });
         render(<ChatView sessionId={SESSION.id} />);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Download gaiacpp again' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Download Fast and light again' }));
 
         await waitFor(() => expect(sends).toEqual([QUESTION]));
         expect(api.updateSettings).not.toHaveBeenCalled();
