@@ -214,7 +214,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         (fn: (items: QueuedMessage[]) => QueuedMessage[]) => useChatStore.getState().updateQueue(sessionId, fn),
         [sessionId],
     );
-    const userStoppedRef = useRef(false);
+    const userStopped = useChatStore((s) => !!s.stoppedSessions[sessionId]);
     /** The running reply said up front that it can't take a message mid-turn. */
     const [followupsUnavailable, setFollowupsUnavailable] = useState(false);
     /** This view saw its chat's last turn end, so the queue need not wait for a poll to say so. */
@@ -375,8 +375,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // Focus input
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
 
-    useEffect(() => { userStoppedRef.current = false; }, [sessionId]);
-
     const { contextUsage, refreshContext, showContextUsage } = useContextUsage(sessionId, isStale);
     const { comparison, comparing, comparingRef, handleRetryWith, handleKeepAnswer, handleCloseComparison, closeForNewTurn } =
         useAnswerComparison({ sessionId, isStreaming, isStale, setMessages, refreshContext });
@@ -481,7 +479,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const handleStop = useCallback(() => {
         if (stopRequestedRef.current) return;
         stopRequestedRef.current = true;
-        userStoppedRef.current = true;
+        useChatStore.getState().setSessionStopped(sessionId, true);
         setStopping(true);
         useNotificationStore.getState().dismissSessionPrompts(sessionId);
         useChatStore.getState().closeSessionQuestions(sessionId);
@@ -1489,8 +1487,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const busy = isStreaming || comparing;
     useEffect(() => {
         if (busy) return;
-        if (userStoppedRef.current) {
-            userStoppedRef.current = false;
+        if (userStopped) {
+            useChatStore.getState().setSessionStopped(sessionId, false);
             const texts = queue.map((m) => m.text);
             if (texts.length) {
                 setQueue(() => []);
@@ -1503,7 +1501,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // Only once this chat's turn is over: seen ending here, or reported idle by a poll since.
         if (isStale() || (!observedEndRef.current && !idleHere)) return;
         void dispatchNext(sessionId, sendQueued, () => mountedRef.current && !isStale() && !useChatStore.getState().isStreaming && !comparingRef.current);
-    }, [busy, queue, queueHold, modelSwitching, idleHere, isLoadingMessages, pendingPrompt, retiredAgent, initializing, sessionId, sendQueued, isStale]);
+    }, [busy, userStopped, queue, queueHold, modelSwitching, idleHere, isLoadingMessages, pendingPrompt, retiredAgent, initializing, sessionId, sendQueued, isStale]);
 
     // The meter shows what the next message will carry, so re-measure after each reply.
     const wasBusyRef = useRef(false);

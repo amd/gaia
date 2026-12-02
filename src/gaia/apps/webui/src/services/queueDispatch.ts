@@ -111,7 +111,8 @@ export function requeueRefused(sessionId: string, text: string, err: unknown): b
  */
 export async function dispatchNext(sessionId: string, send: QueuedSend, canSend: () => boolean): Promise<void> {
     const store = useChatStore.getState;
-    if (inFlight.has(sessionId) || store().queueHolds[sessionId]) return;
+    // A stopped chat's queue waits for its view to hand it back to the composer.
+    if (inFlight.has(sessionId) || store().queueHolds[sessionId] || store().stoppedSessions[sessionId]) return;
     const items = store().messageQueues[sessionId] ?? [];
     if (items.some((m) => m.state === 'sending')) return;
     const mustAsk = messageQueue.needsOutcome(items);

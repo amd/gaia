@@ -89,6 +89,7 @@ beforeEach(() => {
         systemStatus: null,
         messageQueues: {},
         queueHolds: {},
+        stoppedSessions: {},
         runningSessionIds: [],
         queuedSessionIds: [],
         activeRunsAt: 0,
@@ -188,6 +189,36 @@ describe('leaving a chat while it answers', () => {
         }
         expect(queueOf(A)).toEqual([['q1', 'queued'], ['q2', 'queued']]);
         expect(sends()).toEqual(['first question']);
+    });
+});
+
+describe('leaving a chat after pressing Stop', () => {
+    it('does not send its queued message in the background, and hands it back on return', async () => {
+        const view = await answerWithQueue('never mind this');
+        await act(async () => { fireEvent.click(screen.getByLabelText('Stop')); });
+        // The user leaves before the stopped turn closes.
+        await switchAway(view);
+        stopDispatcher = startQueueDispatcher();
+        await poll([]);
+        await act(async () => {});
+        expect(sends()).toEqual(['first question']);
+        expect(queueOf(A)).toEqual([['never mind this', 'queued']]);
+
+        await act(async () => { useChatStore.setState({ currentSessionId: A }); });
+        render(<ChatView sessionId={A} />);
+        await act(async () => {});
+        expect(screen.getByLabelText('Message')).toHaveProperty('value', 'never mind this');
+        expect(queueOf(A)).toEqual([]);
+        expect(useChatStore.getState().stoppedSessions[A]).toBeUndefined();
+        expect(sends()).toEqual(['first question']);
+    });
+
+    it('still sends the queue in the background when the user left without stopping', async () => {
+        const view = await answerWithQueue('q1');
+        await switchAway(view);
+        stopDispatcher = startQueueDispatcher();
+        await poll([]);
+        expect(sends()).toEqual(['first question', 'q1']);
     });
 });
 

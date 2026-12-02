@@ -218,6 +218,9 @@ interface ChatState {
     /** Chats whose queued message found the chat busy, waiting a moment before trying again. */
     queueHolds: Record<string, boolean>;
     setQueueHold: (sessionId: string, hold: boolean) => void;
+    /** Chats whose reply the user stopped: their queue goes back to the composer, never out on its own. */
+    stoppedSessions: Record<string, boolean>;
+    setSessionStopped: (sessionId: string, stopped: boolean) => void;
 
     // Messages (for current session)
     messages: Message[];
@@ -494,6 +497,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
             else delete queueHolds[sessionId];
             return { queueHolds };
         }),
+    stoppedSessions: {},
+    setSessionStopped: (sessionId, stopped) =>
+        set((state) => {
+            if (!!state.stoppedSessions[sessionId] === stopped) return state;
+            const stoppedSessions = { ...state.stoppedSessions };
+            if (stopped) stoppedSessions[sessionId] = true;
+            else delete stoppedSessions[sessionId];
+            return { stoppedSessions };
+        }),
     setSessions: (sessions) =>
         set((state) => ({
             // Filter out any sessions that are pending backend deletion so poll
@@ -524,6 +536,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 const queueHolds = { ...state.queueHolds };
                 delete queueHolds[id];
                 next.queueHolds = queueHolds;
+            }
+            if (state.stoppedSessions[id]) {
+                const stoppedSessions = { ...state.stoppedSessions };
+                delete stoppedSessions[id];
+                next.stoppedSessions = stoppedSessions;
             }
             return next;
         });
