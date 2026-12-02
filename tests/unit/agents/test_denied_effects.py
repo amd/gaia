@@ -758,6 +758,30 @@ def test_the_user_is_asked_with_the_exact_command(tmp_path, script):
     assert choices == [Agent.ALLOW_DENIED_EFFECT, Agent.KEEP_DENIED_EFFECT]
 
 
+@pytest.mark.parametrize(
+    "hidden, code",
+    [("\u200d", "[U+200D]"), ("\u202e", "[U+202E]"), ("\u200f", "[U+200F]")],
+)
+def test_the_question_shows_hidden_characters_as_codes(tmp_path, hidden, code):
+    folder = tmp_path / f"a{hidden}b"
+    folder.mkdir()
+    script = folder / "run_tests.py"
+    script.write_text("import pytest\nraise SystemExit(pytest.main(['-q']))\n")
+    console = _AskingConsole("__NO_RESPONSE__")
+    agent = _agent(console, tmp_path)
+    agent._execute_tool("run_shell_command", {"command": f"pytest -q\t-k x{hidden}y"})
+
+    agent._execute_tool("execute_python_file", {"file_path": str(script)})
+
+    [(question, _)] = console.questions
+    assert hidden not in question
+    assert "\t" not in question
+    assert f"`pytest -q[U+0009]-k x{code}y`" in question
+    assert f"a{code}b" in question
+    # The question's own line breaks stay.
+    assert "\n\n" in question
+
+
 def test_allow_once_runs_it_without_asking_twice(tmp_path, script):
     console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
     agent = _agent(console, tmp_path)

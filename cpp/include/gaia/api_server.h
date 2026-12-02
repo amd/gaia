@@ -52,6 +52,10 @@ struct ServerOptions {
     /// they are dropped: the agent owns its system prompt.
     bool rejectSystemMessages = false;
 
+    /// When non-empty, a message carrying an image is refused (400) with this
+    /// text: the model served can't read one.
+    std::string imagesOffNotice;
+
     /// Maximum request body size in bytes (images arrive inline as base64).
     size_t maxRequestBytes = 32u * 1024u * 1024u;
 };

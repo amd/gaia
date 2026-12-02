@@ -10,6 +10,7 @@ import { useNotificationStore, PATH_ACCESS_TOOL } from '../../stores/notificatio
 import { useChatStore } from '../../stores/chatStore';
 import type { GaiaNotification } from '../../types/agent';
 import { stripIsolates } from '../../i18n/registry';
+import permCss from '../PermissionPrompt.css?raw';
 
 const CODE = 'p = r"C:\\Users\\you\\notes.txt"\nt = open(p, encoding="utf-8").read()';
 
@@ -49,6 +50,14 @@ describe('permission prompt in Arabic', () => {
         expect(screen.getByTestId('perm-code')).toHaveAttribute('dir', 'ltr');
         fireEvent.click(screen.getByRole('button', { name: /Details/ }));
         for (const pre of document.querySelectorAll('pre')) expect(pre, pre.outerHTML).toHaveAttribute('dir', 'ltr');
+    });
+
+    it('lines a shell command up on the left, like the details under it', () => {
+        prompt({ tool: 'run_shell_command', toolArgs: { command: 'cd /var/folders/56/work; cat notes.txt' } });
+        const command = document.querySelector('.perm-card-command');
+        expect(command).toHaveAttribute('dir', 'ltr');
+        expect(command).toHaveTextContent('cd /var/folders/56/work; cat notes.txt');
+        expect(permCss).toMatch(/\.perm-card-command\s*{[^}]*display:\s*block;[^}]*text-align:\s*start/);
     });
 
     it('asks in Arabic, the tool kept left to right', () => {
@@ -119,5 +128,51 @@ describe('permission prompt in Arabic', () => {
         const question = card.querySelector('.perm-card-question')!;
         expect(question).toHaveTextContent('يريد GAIA استخدام المجلد');
         expect(question.querySelector('bdi[dir="ltr"]')).toHaveTextContent(/^C:\\data\\reports$/);
+    });
+
+    it('localizes gaiacpp exact shell always-allow scope in Arabic with LTR isolation and no backticks', () => {
+        const command = 'python3 -c "print(42)"';
+        prompt({
+            tool: 'run_shell_command',
+            toolLabel: 'running a command',
+            alwaysScope: `bash_execute:exact:${command}`,
+            alwaysLabel: `Run \`${command}\``,
+            toolArgs: { command },
+        });
+        const always = screen.getByRole('button', { name: /Always allow/ });
+        const arabicOnly = always.cloneNode(true) as HTMLElement;
+        arabicOnly.querySelectorAll('small').forEach((g) => g.remove());
+        expect(stripIsolates(arabicOnly.textContent ?? '').trim()).toBe(
+            `السماح دائمًا بـ تشغيل ${command} في هذه المحادثة`,
+        );
+        expect(always.textContent).not.toContain('`');
+        expect(arabicOnly.textContent).not.toContain('Run');
+        const ltr = [...always.querySelectorAll('bdi[dir="ltr"]')].map((el) => el.textContent);
+        expect(ltr).toContain(command);
+        const gloss = stripIsolates(always.querySelector('.i18n-gloss')?.textContent ?? '');
+        expect(gloss).toBe(`(Always allow running ${command} in this chat)`);
+        expect(always.getAttribute('title')).not.toContain('`');
+        expect(always.getAttribute('title')).not.toMatch(/[\uE000\uE001]/);
+    });
+
+    it('localizes gaiacpp cmd shell always-allow scope in Arabic with LTR isolation', () => {
+        prompt({
+            tool: 'run_shell_command',
+            toolLabel: 'running a command',
+            alwaysScope: 'bash_execute:cmd:git',
+            alwaysLabel: 'Run git commands',
+            toolArgs: { command: 'git status' },
+        });
+        const always = screen.getByRole('button', { name: /Always allow/ });
+        const arabicOnly = always.cloneNode(true) as HTMLElement;
+        arabicOnly.querySelectorAll('small').forEach((g) => g.remove());
+        expect(stripIsolates(arabicOnly.textContent ?? '').trim()).toBe(
+            'السماح دائمًا بـ تشغيل أوامر git في هذه المحادثة',
+        );
+        expect(arabicOnly.textContent).not.toContain('Run');
+        const ltr = [...always.querySelectorAll('bdi[dir="ltr"]')].map((el) => el.textContent);
+        expect(ltr).toContain('git');
+        const gloss = stripIsolates(always.querySelector('.i18n-gloss')?.textContent ?? '');
+        expect(gloss).toBe('(Always allow running git commands in this chat)');
     });
 });

@@ -42,6 +42,7 @@ from typing import (
     MutableMapping,
     Optional,
     Sequence,
+    Set,
     Tuple,
     Union,
 )
@@ -119,6 +120,10 @@ from gaia.agents.base.extraction import (
     extraction_response_format,
     read_snapshot,
 )
+from gaia.agents.base.forbidden_steps import (
+    FORBIDDEN_STEP_UNSAID,
+    undisclosed_forbidden_steps,
+)
 from gaia.agents.base.grounding import (
     LOOK,
     SCRIPT_COMPUTATION_TOOLS,
@@ -136,6 +141,7 @@ from gaia.agents.base.model_features import (
     platform_withheld_tools,
     withheld_tools,
 )
+from gaia.agents.base.person_approval import visible_strict
 from gaia.agents.base.planted_instructions import (
     acted_after,
     flag_tool_result,
@@ -201,6 +207,7 @@ from gaia.agents.base.tools import (
     bare_tool_name,
     describe_registry,
     partial_json_string,
+    reasoning_progress_message,
     tool_build,
     tool_call_progress_message,
 )
@@ -231,6 +238,7 @@ from gaia.agents.base.verification import (
     VERIFY_AFTER_CHANGE_TAG,
     build_verification_scope,
     check_output,
+    check_was_executed,
     observed_text,
     project_has_tests,
     strip_verification_scope,
@@ -247,6 +255,7 @@ from gaia.canonical_path import UncheckablePathError, canonical_path
 from gaia.chat.sdk import AgentConfig, AgentSDK, LLMCallCancelled
 from gaia.credential_shapes import redact_file_content, redact_tool_output
 from gaia.daemon.broker_client import LeaseWaitCancelled, lease_cancel_scope
+from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
 from gaia.llm.lemonade_client import (
     RECONNECTING_MESSAGE,
     budget_for_ctx,
@@ -284,8 +293,9 @@ from gaia.utils.terminal import stdin_is_interactive
 
 if TYPE_CHECKING:
     from gaia.agents.base.goal_store import Goal, Proposal
-    from gaia.agents.base.history import TurnMessages
+    from gaia.agents.base.history import SessionHistory, TurnMessages
     from gaia.connectors.providers.base import ConnectorRequirement
+    from gaia.llm.inference_location import InferenceLocation
     from gaia.skills import Skill, SkillManager, SkillSetResolution, SkillSets
     from gaia.skills.binaries import BinaryGrants
 
@@ -1717,7 +1727,9 @@ _MAX_CUT_OFF_CONTINUATIONS = 2
 _MAX_STREAM_CUT_OFF_RETRIES = 2
 STREAM_CUT_OFF_ERROR = "stream_cut_off"
 # Errors the loop recovered from once a later reply parsed: not a failed turn.
-_RECOVERABLE_ERROR_TYPES = frozenset({"tool_call_parse_error", STREAM_CUT_OFF_ERROR})
+_RECOVERABLE_ERROR_TYPES = frozenset(
+    {"tool_call_parse_error", STREAM_CUT_OFF_ERROR, "output_truncated"}
+)
 _CUT_OFF_CONTINUE_PROMPT = (
     "Your last reply was cut off at the output-token limit before it finished, "
     "so nothing in it was carried out. Continue from where you stopped: keep "
@@ -3475,6 +3487,11 @@ def _judged_path(path: str) -> str:
         return path
 
 
+def _shown_lines(text: str) -> str:
+    """*text* with every hidden or reordering character coded, its lines kept."""
+    return "\n".join(visible_strict(line) for line in str(text).split("\n"))
+
+
 def _record_refused_write(
     agent: Any, tool_name: str, tool_args: Any, result: Any
 ) -> None:
@@ -3620,7 +3637,135 @@ def _resolve_output_handles(agent, value):
     return value
 
 
-class Agent(abc.ABC):
+HOSTED_MODELS_DOCS = "https://amd-gaia.ai/docs/sdk/core/agent-system#hosted-models"
+
+_HOSTED_PROVIDER_REMEDY = {
+    "fireworks": (
+        "Set FIREWORKS_API_KEY before starting the agent (GAIA hands it to the "
+        "Lemonade it runs), or set LEMONADE_FIREWORKS_API_KEY where your own "
+        "Lemonade runs and restart it"
+    ),
+    "amd": "Connect the AMD LLM gateway with /gateway in the TUI",
+}
+
+
+class HostedProviderError(RuntimeError):
+    """A hosted model's provider can't serve this agent, with what to do about it."""
+
+
+def resolve_agent_provider(
+    provider: Optional[str], use_claude: bool, model_id: Optional[str]
+) -> Tuple[bool, Optional[str], Optional[str]]:
+    """``(use_claude, model_id, cloud_provider)`` for an ``Agent(provider=...)``.
+
+    *cloud_provider* is set only for a Lemonade-routed provider, and *model_id*
+    then carries its ``<provider>.`` prefix. Raises ``ValueError`` for an unknown
+    provider, a contradiction with *use_claude*, or a cloud provider with no model.
+    """
+    if provider is None:
+        return use_claude, model_id, None
+    from gaia.llm.cloud_keys import PROVIDERS as CLOUD_PROVIDERS
+    from gaia.llm.factory import REMOVED_PROVIDER_MESSAGE
+
+    name = str(provider).strip().lower()
+    if name in {"openai", "litellm"}:
+        raise ValueError(REMOVED_PROVIDER_MESSAGE)
+    if name == "claude":
+        return True, model_id, None
+    known = ("lemonade", "claude", *CLOUD_PROVIDERS)
+    if name not in known:
+        raise ValueError(
+            f"Unknown provider {provider!r}. Use one of: {', '.join(known)}. "
+            f"See {HOSTED_MODELS_DOCS}"
+        )
+    if use_claude:
+        raise ValueError(
+            f"provider={provider!r} contradicts use_claude=True. Pass "
+            "provider='claude' (or use_claude=True alone) for the Claude API."
+        )
+    prefix, dot, rest = (model_id or "").partition(".")
+    names_cloud = bool(dot and rest and prefix in CLOUD_PROVIDERS)
+    if name == "lemonade":
+        if names_cloud:
+            raise ValueError(
+                f"provider='lemonade' is a local model, but model_id {model_id!r} "
+                f"runs on {prefix}. Pass provider={prefix!r}."
+            )
+        return False, model_id, None
+    if not model_id:
+        raise ValueError(
+            f"provider={name!r} needs model_id, the model to run on {name} "
+            f"(for example model_id='{name}.<model>'). See {HOSTED_MODELS_DOCS}"
+        )
+    if names_cloud:
+        if prefix != name:
+            raise ValueError(
+                f"model_id {model_id!r} names provider {prefix!r}, but "
+                f"provider={name!r} was passed. Drop one of them."
+            )
+        return False, model_id, name
+    return False, f"{name}.{model_id}", name
+
+
+def claude_model_for(
+    provider: Optional[str], model_id: Optional[str], claude_model: str
+) -> str:
+    """The Claude model for ``Agent(provider="claude", model_id="claude-...")``.
+
+    A Claude id passed as *model_id* is the model the caller asked for, so it
+    is used. Any other *model_id* stays the local id it has always been.
+    """
+    if (
+        provider is None
+        or str(provider).strip().lower() != "claude"
+        or not (model_id or "").startswith("claude-")
+    ):
+        return claude_model
+    if claude_model not in (DEFAULT_CLAUDE_MODEL, model_id):
+        raise ValueError(
+            f"model_id={model_id!r} and claude_model={claude_model!r} name two "
+            "Claude models. Pass one of them."
+        )
+    return model_id
+
+
+def connect_hosted_provider(provider: str, model_id: str, client: Any) -> None:
+    """Make sure Lemonade can run *model_id* on *provider*, or raise.
+
+    Registers and keys the provider when GAIA holds a key for it (see
+    :func:`gaia.llm.cloud_keys.reconnect_provider`). Raises
+    ``HostedProviderError`` naming the provider, the server and the fix.
+    """
+    from gaia.llm.cloud_keys import CloudKeyError, reconnect_provider
+    from gaia.llm.gateway import GatewayError
+
+    remedy = _HOSTED_PROVIDER_REMEDY.get(provider, "Connect the provider in Lemonade")
+    try:
+        usable = reconnect_provider(provider, client)
+    except (CloudKeyError, GatewayError) as e:
+        raise HostedProviderError(
+            f"Could not connect {provider} to run {model_id!r}: {e} "
+            f"See {HOSTED_MODELS_DOCS}"
+        ) from e
+    if not usable:
+        raise HostedProviderError(
+            f"{provider} has no working key on the Lemonade server, so "
+            f"{model_id!r} cannot run. {remedy}. See {HOSTED_MODELS_DOCS}"
+        )
+
+
+class _AgentMeta(abc.ABCMeta):
+    """Scopes a whole construction, so tools a subclass registers after
+    ``Agent.__init__`` took its snapshot still reach the agent's own set."""
+
+    def __call__(cls, *args, **kwargs):
+        with tool_build() as late:
+            agent = super().__call__(*args, **kwargs)
+        agent._adopt_late_tools(late)
+        return agent
+
+
+class Agent(metaclass=_AgentMeta):
     """
     Base Agent class that provides core functionality for domain-specific agents.
 
@@ -3860,6 +4005,9 @@ class Agent(abc.ABC):
     # generic shell/file-mutation tools. Empty by default.
     CONFIRMATION_REQUIRED_TOOLS: ClassVar[frozenset] = frozenset()
 
+    # This turn's last request_user_input question, while it went unanswered.
+    _unanswered_question: Optional[str] = None
+
     #: Method names a composed mixin contributes to the confirmation decision.
     #: A static name set cannot express "gate this call only in this state" —
     #: the browser mixin gates a click only when the page is inside a signed-in
@@ -3956,7 +4104,7 @@ Do NOT wrap conversational replies in JSON.
     def __init__(
         self,
         use_claude: bool = False,
-        claude_model: str = "claude-sonnet-5",
+        claude_model: str = DEFAULT_CLAUDE_MODEL,
         base_url: Optional[str] = None,
         model_id: str = None,
         max_steps: Optional[int] = None,
@@ -3981,12 +4129,23 @@ Do NOT wrap conversational replies in JSON.
         context_eviction_keep_steps: int = DEFAULT_EVICT_KEEP_STEPS,
         context_eviction_min_batch_tokens: int = DEFAULT_EVICT_MIN_BATCH_TOKENS,
         tool_scope: Optional[Sequence[str]] = None,
+        provider: Optional[str] = None,
         host: str = HOST_WORKSPACE,
     ):
         """
         Initialize the Agent with LLM client.
 
         Args:
+            provider: Who serves the chat model. ``None`` (default) keeps the
+                          ``use_claude`` switch. ``"lemonade"`` is a local model,
+                          ``"claude"`` the Claude API (same as ``use_claude=True``),
+                          and a Lemonade cloud provider (``"fireworks"``, or
+                          ``"amd"`` for the AMD LLM gateway) runs ``model_id`` on
+                          that provider through Lemonade's cloud routing; the id
+                          gets the ``<provider>.`` prefix when it lacks one. A
+                          cloud provider that Lemonade can't use (no key, not
+                          registered, local-only mode on) raises
+                          ``HostedProviderError`` here, never a fallback.
             use_claude: If True, uses Claude API (default: False)
             claude_model: Claude model to use when use_claude=True (default: "claude-sonnet-5")
             base_url: Base URL for local LLM server (default: ``resolve_lemonade_base_url()`` — LEMONADE_BASE_URL, else GAIA's own server)
@@ -4058,6 +4217,10 @@ Do NOT wrap conversational replies in JSON.
 
         Note: Uses local LLM server by default unless use_claude is True.
         """
+        use_claude, model_id, hosted_provider = resolve_agent_provider(
+            provider, use_claude, model_id
+        )
+        claude_model = claude_model_for(provider, model_id, claude_model)
         if max_output_tokens is not None and (
             isinstance(max_output_tokens, bool)
             or not isinstance(max_output_tokens, int)
@@ -4159,6 +4322,13 @@ Do NOT wrap conversational replies in JSON.
         self.conversation_history = (
             []
         )  # Store conversation history for session persistence
+        # Set by start_session_history: process_query then records each turn.
+        self._owned_history: Optional[SessionHistory] = None
+        self._history_on_cut: Optional[Callable[[Any], None]] = None
+        # close() closed a history this agent had been given.
+        self._history_closed = False
+        # Tools whose full docs went to the model this turn (thin schemas).
+        self._tool_docs_sent: Set[str] = set()
         # User messages and tool results, for skill tools that check facts (note_seen).
         self._seen_sources: List[Tuple[str, Dict[str, Any], str]] = []
         self.max_steps = max_steps if max_steps is not None else default_max_steps()
@@ -4194,7 +4364,10 @@ Do NOT wrap conversational replies in JSON.
         # Optional cooperative cancel signal. When set (e.g. by the Agent UI's
         # stream-timeout/disconnect cleanup), the process_query loop bails at the
         # next step boundary so the producer thread is torn down, not leaked.
-        self._cancel_event: Optional[threading.Event] = None
+        # Kept when a subclass set ``cancel_event`` before calling this.
+        self._cancel_event: Optional[threading.Event] = getattr(
+            self, "_cancel_event", None
+        )
         # System text supplied by an API caller; see set_caller_system_prompt.
         self._caller_system_prompt: Optional[str] = None
         # Optional queue of follow-ups the user sent WHILE this turn was
@@ -4265,6 +4438,10 @@ Do NOT wrap conversational replies in JSON.
                 probe_client.current_base_url()
                 if resolve_after_start:
                     base_url = probe_client.base_url
+                if hosted_provider:
+                    # Keyed before the probe, which learns tool calling from it.
+                    connect_hosted_provider(hosted_provider, model_id, probe_client)
+                    hosted_provider = None
                 try:
                     probe_client.health_check()
                 except LemonadeUnresponsiveError:
@@ -4291,6 +4468,15 @@ Do NOT wrap conversational replies in JSON.
                 # Starting GAIA's own server picks its port, so follow it.
                 if resolve_after_start:
                     base_url = resolve_lemonade_base_url()
+        if hosted_provider:
+            # skip_lemonade: the server is the caller's, but it still routes the call.
+            from gaia.llm.lemonade_client import LemonadeClient
+
+            connect_hosted_provider(
+                hosted_provider,
+                model_id,
+                LemonadeClient(base_url=base_url, verbose=False),
+            )
 
         # Initialize state management
         self.execution_state = self.STATE_PLANNING
@@ -4337,6 +4523,7 @@ Do NOT wrap conversational replies in JSON.
         # Claude always speaks native tool_calls, whatever model_id says — the
         # two tool-capability gates below read this alongside model_id.
         self._use_claude = use_claude
+        self._claude_model = claude_model
 
         # Initialised here (not lazy via getattr) so subclass tests that drive
         # the parsing helpers outside the standard query lifecycle don't see
@@ -4350,6 +4537,9 @@ Do NOT wrap conversational replies in JSON.
         # _response_format_template must be set above before this call).
         with tool_build():
             self._register_tools()
+        # The registry is process-wide: a later agent's build replaces these closures.
+        if self._instance_tools is None:
+            self._snapshot_tools()
         self._install_path_access_prompt()
         from gaia.agents.base.artifacts import ArtifactStore
 
@@ -4592,7 +4782,19 @@ Do NOT wrap conversational replies in JSON.
         if tool_filter is not None and tools_block is not None:
             parts.append(tools_block)
 
+        # Changes with the filter, so it follows everything that does not.
+        if tool_filter is not None:
+            parts.append(self._unlisted_tools_menu())
+
         return "\n\n".join(p for p in parts if p)
+
+    def _unlisted_tools_menu(self) -> str:
+        """Text naming tools a filtered list leaves out, for the prompt's end.
+
+        Default: none. It must depend only on the active filter and the
+        registry, so an unchanged list renders the same bytes.
+        """
+        return ""
 
     # ── per-turn performance recording (dev mode, opt-in) ──────────────────
 
@@ -5468,9 +5670,8 @@ Do NOT wrap conversational replies in JSON.
     def _tools_registry(self) -> MutableMapping[str, Any]:
         """Return this agent's effective tool registry.
 
-        Uses the per-instance snapshot if ``_snapshot_tools()`` was called,
-        otherwise falls back to the global ``_TOOL_REGISTRY`` for backward
-        compatibility with agents that predate the snapshot mechanism.
+        The per-instance snapshot ``Agent.__init__`` takes. The global
+        ``_TOOL_REGISTRY`` fallback only serves objects built without it.
         """
         if self._instance_tools is not None:
             return self._instance_tools
@@ -5498,6 +5699,24 @@ Do NOT wrap conversational replies in JSON.
         }
         if hasattr(self, "_tool_overrides"):
             self._instance_tools.update(self._tool_overrides)
+
+    def _adopt_late_tools(self, names: set[str]) -> None:
+        """Add tools registered after the snapshot, e.g. in a subclass's
+        ``__init__`` past ``super().__init__()``. A name already withheld
+        from the model stays withheld."""
+        if self._instance_tools is None or not names:
+            return
+        withheld = self._withheld_tool_entries
+        for name in names:
+            entry = _TOOL_REGISTRY.get(name)
+            if entry is None:  # unregistered again before construction ended
+                continue
+            if name in withheld:
+                withheld[name] = entry
+            else:
+                self._instance_tools[name] = entry
+        if hasattr(self, "_system_prompt_cache"):
+            del self._system_prompt_cache
 
     def apply_context_eviction(self, model_id: Optional[str], cloud: bool) -> None:
         """Turn context eviction on or off for *model_id*, as a new agent on it would."""
@@ -5535,17 +5754,22 @@ Do NOT wrap conversational replies in JSON.
 
     def _offer_features(self, features: ModelFeatures) -> None:
         """Withhold the tools *features* turns off; give back the rest."""
-        if self._instance_tools is not None:
-            # getattr: tests build agents without running Agent.__init__.
-            self._instance_tools.update(getattr(self, "_withheld_tool_entries", {}))
-            self._withheld_tool_entries = {
-                name: self._instance_tools.pop(name)
-                for name in sorted(
-                    withheld_tools(features) | set(platform_withheld_tools())
-                )
-                if name in self._instance_tools
-            }
-            self._fit_load_skill_hint()
+        tools = self._instance_tools
+        if tools is None:
+            raise RuntimeError(
+                f"{type(self).__name__} has no tool snapshot to withhold tools "
+                "from; Agent.__init__ takes one after _register_tools()."
+            )
+        # getattr: tests build agents without running Agent.__init__.
+        tools.update(getattr(self, "_withheld_tool_entries", {}))
+        self._withheld_tool_entries = {
+            name: tools.pop(name)
+            for name in sorted(
+                withheld_tools(features) | set(platform_withheld_tools())
+            )
+            if name in tools
+        }
+        self._fit_load_skill_hint()
         self.model_features = features
 
     def _fit_load_skill_hint(self) -> None:
@@ -5749,11 +5973,14 @@ Do NOT wrap conversational replies in JSON.
     ) -> None:
         """Hook run at the top of every turn, before the prompt is composed.
 
-        Default: no-op. Mixins that orient the agent in its environment — the
-        project map (#3379) is the first — override this and must call
+        Default: forgets which tools' docs were sent. Mixins that orient the
+        agent in its environment — the project map (#3379) is the first —
+        override this and must call
         ``super()._on_task_start(user_input)``. Anything expensive belongs
         behind a once-per-session guard inside the override, not here.
         """
+        # Docs go again each turn: a history trim may have dropped them.
+        self._tool_docs_sent = set()
 
     def _admit_skill_tools(  # pylint: disable=unused-argument
         self, names: List[str]
@@ -6923,16 +7150,6 @@ Do NOT wrap conversational replies in JSON.
         legacy = type(self).__name__
         return (current,) if legacy == current else (current, legacy)
 
-    def _effective_skill_body(self, skill) -> str:
-        """This agent's view of *skill* with its approved learned changes applied.
-
-        Thin wrapper over :func:`effective_skill_body` so subclasses can
-        override resolution. The render path calls the module-level function
-        directly, so an agent that composes ``get_skills_system_prompt`` without
-        this method still renders its authored skills.
-        """
-        return effective_skill_body(self, skill)
-
     @property
     def overlaid_skills(self) -> Dict[str, List[str]]:
         """Loaded skills currently running with an overlay -> applied delta ids.
@@ -7119,6 +7336,8 @@ Do NOT wrap conversational replies in JSON.
             provider.tool_call_draft = self._report_tool_call_draft
         if provider is not None and hasattr(provider, "reasoning_progress"):
             provider.reasoning_progress = self._report_reasoning_progress
+        if provider is not None and hasattr(provider, "writing_speed"):
+            provider.writing_speed = self._report_writing_speed
         backend = getattr(provider, "_backend", None)
         if backend is not None and hasattr(backend, "model_load_listener"):
             backend.model_load_listener = self._model_load_listener(
@@ -7175,17 +7394,51 @@ Do NOT wrap conversational replies in JSON.
         )
 
     def _report_tool_call_draft(self, tool: str, arguments: str) -> None:
-        field = (self._tools_registry.get(tool) or {}).get("draft_argument")
+        entry = self._tools_registry.get(tool) or {}
+        field = entry.get("draft_argument")
         if not field:
             return
         text = partial_json_string(arguments, field)
-        if text:
+        if not text:
+            return
+        target = self._draft_target(entry, field, arguments)
+        if target:
+            self.console.report_draft(tool, text, target=target)
+        else:
             self.console.report_draft(tool, text)
+
+    @staticmethod
+    def _draft_target(entry: Dict[str, Any], field: str, arguments: str) -> str:
+        """The file a tool call's draft is for, once its path has been written."""
+        resolve = entry.get("draft_target")
+        if resolve is None:
+            return ""
+        # Only an argument written before the draft text is whole.
+        draft_at = arguments.find(f'"{field}"')
+        written = {
+            name: value
+            for name, spec in entry.get("parameters", {}).items()
+            if name != field
+            and spec.get("type") == "string"
+            and -1 < arguments.find(f'"{name}"') < draft_at
+            and (value := partial_json_string(arguments, name)) is not None
+        }
+        if not written:
+            return ""
+        try:
+            return str(resolve(written))
+        except (KeyError, TypeError, ValueError, OSError) as e:
+            # The call itself reports a bad path when it runs; the draft goes unnamed.
+            logger.debug("No target for the draft of %s: %s", entry.get("name"), e)
+            return ""
 
     def _report_reasoning_progress(self, words: int) -> None:
         self.console.report_phase(
-            "reasoning", f"Reasoning — {words:,} words so far", words=words
+            "reasoning", reasoning_progress_message(words), words=words
         )
+
+    def _report_writing_speed(self, tokens: int, seconds: float) -> None:
+        self.console.report_speed(tokens, round(seconds * 1000))
 
     def _tool_call_retry_prompt(self, reason: Exception) -> str:
         """Build the recovery turn sent after a tool-call parse failure.
@@ -9131,14 +9384,17 @@ Do NOT wrap conversational replies in JSON.
         )
         request = " ".join(str(raw or "").split())
         purpose = f" to finish “{request[:160]}”" if request else ""
+        # Names and commands read as the approval card shows them.
+        rendered = _shown_lines(denial.rendered)
         earlier = (
-            f"You declined `{denial.rendered}`"
+            f"You declined `{rendered}`"
             if denial.by_user
-            else f"`{denial.rendered}` was refused"
+            else f"`{rendered}` was refused"
         )
         question = (
             f"{earlier} earlier in this request. My next "
-            f"step{purpose} {effect.describe()} another way:\n\n{command}\n\n"
+            f"step{purpose} {_shown_lines(effect.describe())} another way:"
+            f"\n\n{_shown_lines(command)}\n\n"
             "I stopped instead of running it. Allow it once?"
         )
         timeout = getattr(console, "confirm_timeout_seconds", None) or 300
@@ -9372,6 +9628,8 @@ Do NOT wrap conversational replies in JSON.
         # past the turn's own total.
         if (recorder is None and step_timer is None) or not outermost:
             result = self._execute_tool(tool_name, tool_args)
+            if outermost:
+                self._note_tool_success(result)
             self._note_verification_signal(tool_name, tool_args, result, before=before)
             result = self._with_computation_note(tool_name, result)
             if scope is not None:
@@ -9391,6 +9649,7 @@ Do NOT wrap conversational replies in JSON.
         try:
             result = self._execute_tool(tool_name, tool_args)
             ok = not self._is_error_result(result)
+            self._note_tool_success(result)
             self._note_verification_signal(tool_name, tool_args, result, before=before)
             result = self._with_computation_note(tool_name, result)
             if scope is not None:
@@ -9420,6 +9679,16 @@ Do NOT wrap conversational replies in JSON.
                     )
                 except Exception as e:  # noqa: BLE001 - never displace a tool error
                     logger.warning("could not record tool timing: %s", e)
+
+    def _note_tool_success(self, result: Any) -> None:
+        """Tell the console a call ran and succeeded (gaia -p keeps a recovered answer)."""
+        if tool_result_failed(result, FAILED_STATUSES) or not check_was_executed(
+            result
+        ):
+            return
+        note = getattr(getattr(self, "console", None), "note_tool_succeeded", None)
+        if note is not None:
+            note()
 
     def _note_edit_removals(self, tool_args: Any, result: Any) -> None:
         """Keep the lines a "change nothing else" edit removed unasked."""
@@ -9568,6 +9837,31 @@ Do NOT wrap conversational replies in JSON.
         return restored + list(getattr(self, "_seen_sources", []))
 
     def _execute_tool(self, tool_name: str, tool_args: Dict[str, Any]) -> Any:
+        """Run a tool call; a malformed one gets the tool's full docs back.
+
+        With thin schemas the model has parameter names but not how to fill
+        them in, so the first invalid call to a tool each turn carries its
+        ``[Tool docs: ...]`` block under ``tool_docs``.
+        """
+        result = self._dispatch_tool(tool_name, tool_args)
+        if (
+            self._thin_tool_schemas()
+            and isinstance(result, dict)
+            and result.get("error_type") == "invalid_arguments"
+            and tool_name not in self._tool_docs_sent
+        ):
+            result = {**result, "tool_docs": self._tool_docs([tool_name])}
+        return result
+
+    def _tool_docs(self, names: List[str]) -> str:
+        """Render *names* as ``[Tool docs: ...]`` blocks and note them as sent."""
+        from gaia.agents.base.tool_loader import format_tool_docs
+
+        self._tool_docs_sent.update(names)
+        schemas = self._build_openai_tool_schemas(filter_to=names)
+        return "\n\n".join(format_tool_docs(schema) for schema in schemas)
+
+    def _dispatch_tool(self, tool_name: str, tool_args: Dict[str, Any]) -> Any:
         """
         Execute a tool by name with the provided arguments.
 
@@ -9854,7 +10148,8 @@ Do NOT wrap conversational replies in JSON.
             prompt_args = {
                 **prompt_args,
                 RISK_NOTE_ARG: (
-                    f"{outside} is outside this chat's folders. Allowing this "
+                    f"{visible_strict(str(outside))} is outside this chat's "
+                    "folders. Allowing this "
                     "also lets GAIA use that file for the rest of the chat."
                 ),
             }
@@ -11480,12 +11775,64 @@ Do NOT wrap conversational replies in JSON.
             record_id=record_id,
         )
 
-    def _model_service_label(self) -> Optional[str]:
-        """Who serves the chat model ("Fireworks AI"), for failure messages.
+    def _inference_location(self) -> "InferenceLocation":
+        """Where this agent's chat turns are actually answered.
 
-        ``None`` when this agent cannot tell; subclasses that know override it.
+        Reads the live client when there is one: it holds the catalog, so a
+        cloud provider discovered at runtime is recognised too. Before the
+        client exists (a prompt composed during ``__init__``) it reads the
+        backend choice already stored on the agent.
         """
-        return None
+        from gaia.llm.inference_location import resolve_inference_location
+
+        chat = getattr(self, "chat", None)
+        live_model = getattr(chat, "effective_model", None)
+        chat_config = getattr(chat, "config", None)
+        # A stand-in chat with no model of its own: the agent's choice stands.
+        if isinstance(live_model, str) and chat_config is not None:
+            lookup = getattr(
+                getattr(chat, "llm_client", None), "cloud_model_provider", None
+            )
+            return resolve_inference_location(
+                live_model,
+                use_claude=bool(chat_config.use_claude),
+                cloud_provider_lookup=lookup if callable(lookup) else None,
+            )
+        use_claude = bool(getattr(self, "_use_claude", False))
+        model = (
+            getattr(self, "_claude_model", None)
+            if use_claude
+            else getattr(self, "model_id", None)
+        )
+        return resolve_inference_location(
+            model or resolve_default_chat_model(), use_claude=use_claude
+        )
+
+    def _model_service_label(self) -> Optional[str]:
+        """Names the provider in a failed turn's message: "Fireworks AI: …"."""
+        from gaia.llm.lemonade_client import (
+            _endpoint_label,
+            configured_lemonade_url,
+            resolve_lemonade_base_url,
+        )
+
+        location = self._inference_location()
+        if location.provider != "lemonade" or configured_lemonade_url() is None:
+            return location.display
+        # A base URL the user chose may be any OpenAI-compatible server.
+        live = getattr(
+            getattr(getattr(self, "chat", None), "llm_client", None),
+            "current_base_url",
+            None,
+        )
+        url = live() if callable(live) else None
+        # A stand-in client answers with something that is not an address.
+        if not isinstance(url, str):
+            url = resolve_lemonade_base_url()
+        label = _endpoint_label(url)
+        if not label:
+            return "The configured model server"
+        return f"The model server at {label}"
 
     def _save_failure_record(self, exc: BaseException) -> Optional[str]:
         """Save a local fault record for *exc*; its id, or None when not one.
@@ -12320,11 +12667,17 @@ Do NOT wrap conversational replies in JSON.
 
         The loop sends the problems back once per turn for the model to repair,
         then names any left over in the answer. The base check catches an answer
-        that is only leftover tool-call markup.
+        that is only leftover tool-call markup, and one that leaves out a step
+        the user's request ruled out but this turn ran.
         """
         if _is_markup_debris(answer):
             return [_GARBLED_ANSWER]
-        return []
+        forbidden = undisclosed_forbidden_steps(
+            str(self._request_text(getattr(self, "_current_query", None))),
+            getattr(self, "_turn_tool_executions", None) or [],
+            answer,
+        )
+        return [forbidden] if forbidden else []
 
     def required_calls(self) -> List[Tuple[str, Dict[str, Any]]]:
         """Calls the user's own words asked for that this turn never made.
@@ -12339,9 +12692,16 @@ Do NOT wrap conversational replies in JSON.
 
     def answer_repair_prompt(self, problems: List[str]) -> str:
         """The message that asks the model to repair :meth:`answer_problems`."""
+        disclose = (
+            " Say plainly in the answer what ran and that it went against the "
+            "user's instruction. Do not run anything else."
+            if any(p.endswith(FORBIDDEN_STEP_UNSAID) for p in problems)
+            else ""
+        )
         return (
             "[check:answer] "
             + " ".join(problems)
+            + disclose
             + " This check is internal: answer the user without mentioning it. "
             + _GIVE_ANSWER_AGAIN
         )
@@ -12599,7 +12959,7 @@ Do NOT wrap conversational replies in JSON.
         """
         if not answer or not answer.strip() or self._conversation_host():
             return []
-        roots = [os.getcwd(), self._verification_project_root()]
+        roots = [self._session_folder(), os.getcwd(), self._verification_project_root()]
         return ungrounded(
             strip_verification_scope(answer),
             self._request_text(query),
@@ -12849,7 +13209,11 @@ Do NOT wrap conversational replies in JSON.
                 strip_verification_scope(answer),
                 self._request_text(query),
                 history,
-                [os.getcwd(), self._verification_project_root()],
+                [
+                    self._session_folder(),
+                    os.getcwd(),
+                    self._verification_project_root(),
+                ],
             )
         self._turn_ungrounded = unverified_reasons(findings)
 
@@ -13324,6 +13688,7 @@ Do NOT wrap conversational replies in JSON.
         ns_id = self._namespaced_agent_id()
         # getattr: hosts built with __new__ reach process_query without __init__.
         self._turn_error_start = len(getattr(self, "error_history", ()))
+        self._unanswered_question = None
         # A level the model chose for the last request must not carry into this one.
         reset_effort = getattr(self, "reset_reasoning_effort", None)
         if reset_effort is not None:
@@ -13341,8 +13706,49 @@ Do NOT wrap conversational replies in JSON.
                     self._console_cancelled if stoppable else None,
                 ),
             ):
-                user_input = self._expand_skill_command(user_input)
-                return self._process_query_impl(user_input, max_steps, trace, filename)
+                history = self._recording_history(user_input)
+                if history is not None:
+                    history.prepare(
+                        self,
+                        str(user_input),
+                        on_cut=getattr(self, "_history_on_cut", None),
+                    )
+                    history.begin([{"role": "user", "content": str(user_input)}])
+                try:
+                    expanded = self._expand_skill_command(user_input)
+                    result = self._process_query_impl(
+                        expanded, max_steps, trace, filename
+                    )
+                except BaseException:
+                    if history is not None:
+                        history.discard_pending()
+                    raise
+                if history is not None:
+                    messages = (
+                        result.get("model_messages")
+                        if isinstance(result, dict)
+                        else None
+                    )
+                    if messages is None:
+                        answer = (
+                            result.get("result") if isinstance(result, dict) else ""
+                        )
+                        messages = [
+                            {"role": "user", "content": str(user_input)},
+                            {"role": "assistant", "content": str(answer or "")},
+                        ]
+                    try:
+                        history.record(messages)
+                    except Exception as e:
+                        history.discard_pending()
+                        raise RuntimeError(
+                            "The turn finished but could not be saved to this "
+                            f"agent's session history ({type(e).__name__}: {e}). "
+                            "Its answer is not in later turns' context."
+                        ) from e
+                    # The list itself shows the turn just recorded.
+                    history.prepare(self, "")
+                return result
         finally:
             # The impl re-raises on purpose (the wrong-ctx reload its caller
             # retries). A recorder left attached would fold the next turn's
@@ -13355,12 +13761,158 @@ Do NOT wrap conversational replies in JSON.
             self._pre_turn_spans = None
             self._run_turn_end_hooks()
 
-    def _expand_skill_command(self, user_input: Any) -> Any:
-        """Run ``/<skill-name> request`` on that skill, as Claude Code does.
+    def start_session_history(
+        self,
+        path: Optional[Union[str, os.PathLike]] = None,
+        on_cut: Optional[Callable[[Any], None]] = None,
+    ) -> "SessionHistory":
+        """Give this agent a conversation of its own, recorded turn by turn.
 
-        A message that does not start with an installed skill's name is
-        returned unchanged, so a path like ``/tmp`` still reads as text. Only an
-        agent with the skill library (``activate_skill``) takes commands.
+        From here on each ``process_query`` sends the earlier turns that fit
+        the model's window (tool calls included) and records the finished turn;
+        a turn that raises leaves no trace. *path* keeps the transcript in a
+        SQLite file, so a later agent passing the same path resumes it; ``None``
+        keeps it in memory. One agent per conversation keeps conversations
+        apart. Calling it again starts a new history and closes the one this
+        method started before; ``close()`` closes it.
+
+        *on_cut* is called with a ``HistoryCut(turns, tokens)`` whenever more
+        earlier turns drop out of the model's view than before, so a host can
+        tell the user. The file still holds every turn.
+
+        Turns may run on any thread, one at a time: a tool must not call
+        ``process_query`` on the agent that is running it.
+        """
+        import sqlite3
+
+        from gaia.agents.base.history import SessionHistory
+
+        try:
+            history = SessionHistory(path)
+        except (sqlite3.Error, OSError) as e:
+            raise RuntimeError(
+                f"Could not open a session history at {path}: {e}. Pass a file "
+                "path in a folder you can write to, or None to keep it in memory."
+            ) from e
+        previous = getattr(self, "_owned_history", None)
+        self._owned_history = history
+        self._history_closed = False
+        self._history_on_cut = on_cut
+        self.conversation_history = history
+        if previous is not None:
+            previous.close()
+        history.prepare(self, "")
+        return history
+
+    def switch_model(
+        self, target: str, on_status: Optional[Callable[[str], None]] = None
+    ) -> str:
+        """Move this agent to model *target*, keeping its conversation.
+
+        *target* is a Claude id (``claude-sonnet-5``) or a model the Lemonade
+        server lists: a downloaded local one, or a cloud one such as
+        ``fireworks.<model>``. Returns the name to show for it. The new client
+        is built before anything changes and the change is rolled back as a
+        unit, so a failed switch raises ``RuntimeError`` with the fix and
+        leaves the agent on its old model. *on_status* gets a plain line while
+        the switch waits for GAIA's model server to restart. Call it between
+        turns, not during one.
+        """
+        from gaia.agents.base.model_switch import switch_concrete_model
+
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError(
+                f"switch_model needs a model id, got {target!r}. Pass a Claude id "
+                "or a model your Lemonade server lists."
+            )
+        return switch_concrete_model(self, target.strip(), on_status)
+
+    def _model_switch_config(self) -> Any:
+        """A settings object with ``use_claude``/``model_id``/``claude_model``
+        that a switch must keep in step, or None. Default: None."""
+        return None
+
+    def follow_model_switch(self) -> None:
+        """Hook run after a model switch, before the prompt is rebuilt.
+
+        Default: nothing. Override to re-point whatever this agent chose for
+        the model it was built on (a second client, a per-model setting).
+        """
+
+    def _snapshot_model_followers(self) -> Dict[str, Any]:
+        """State ``follow_model_switch`` may change, kept for a switch's rollback.
+
+        An override adds its own keys to ``super()``'s and undoes them in
+        ``_restore_model_followers``.
+        """
+        from gaia.agents.base.model_switch import snapshot_followers
+
+        return snapshot_followers(self)
+
+    def _restore_model_followers(self, state: Dict[str, Any]) -> None:
+        from gaia.agents.base.model_switch import restore_followers
+
+        restore_followers(self, state)
+
+    @property
+    def cancel_event(self) -> Optional[threading.Event]:
+        """The event that stops a running turn at its next step boundary.
+
+        Set it from another thread to stop ``process_query``; a ``TurnCancel``
+        also sets the answer the turn ends with. ``None`` (default): no stop.
+        """
+        return getattr(self, "_cancel_event", None)
+
+    @cancel_event.setter
+    def cancel_event(self, event: Optional[threading.Event]) -> None:
+        self._cancel_event = event
+
+    def _recording_history(self, user_input: Any) -> Optional["SessionHistory"]:
+        """The history ``start_session_history`` gave this agent, while it's in use."""
+        # A host that assigned its own history since then runs with that one.
+        if getattr(self, "_history_closed", False) and not self.conversation_history:
+            raise RuntimeError(
+                "close() closed this agent's session history, so the turn would "
+                "run with none. Call start_session_history() again, or build a "
+                "new agent."
+            )
+        history = getattr(self, "_owned_history", None)
+        if history is None or self.conversation_history is not history:
+            return None
+        return history if str(user_input).strip() else None
+
+    def close(self) -> None:
+        """Release what this agent holds. Safe to call more than once.
+
+        The base closes the history ``start_session_history`` opened, then
+        runs the ``close()`` of any mixin listed after it. Subclasses that
+        hold more (watchers, database handles, MCP servers) extend this and
+        call ``super().close()``.
+        """
+        history = getattr(self, "_owned_history", None)
+        if history is not None:
+            self._owned_history = None
+            self._history_closed = True
+            if self.conversation_history is history:
+                self.conversation_history = []
+            history.close()
+        # A mixin listed after Agent may hold resources of its own.
+        parent = getattr(super(), "close", None)
+        if callable(parent):
+            parent()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    def _expand_skill_command(self, user_input: Any) -> Any:
+        """Run the skill a message names as ``/<skill-name>``, as Claude Code does.
+
+        A message that names no installed skill is returned unchanged, so a
+        path like ``/tmp`` still reads as text. Only an agent with the skill
+        library (``activate_skill``) takes commands.
         """
         activate = getattr(self, "activate_skill", None)
         if not callable(activate) or not isinstance(user_input, str):
@@ -13369,7 +13921,11 @@ Do NOT wrap conversational replies in JSON.
             MEMORY_CONTEXT_FOOTER,
             MEMORY_CONTEXT_HEADER,
         )
-        from gaia.skills.command import parse_skill_command, skill_command_message
+        from gaia.skills.command import (
+            names_a_skill,
+            parse_skill_command,
+            skill_command_message,
+        )
 
         # MemoryMixin puts its per-turn block before the user's text; keep it.
         memory, typed = "", user_input
@@ -13377,11 +13933,11 @@ Do NOT wrap conversational replies in JSON.
         if user_input.startswith(MEMORY_CONTEXT_HEADER) and fence in user_input:
             head, _, typed = user_input.partition(fence)
             memory = head + fence
-        command = parse_skill_command(typed)
-        if command is None:
+        if not names_a_skill(typed):
             return user_input
         # Rescanned: the user may have added the skill since this chat began.
-        if command.name not in self.skill_manager.discover(force=True):
+        command = parse_skill_command(typed, self.skill_manager.discover(force=True))
+        if command is None:
             return user_input
         # A withheld load_skill covers the typed command too, not just the model.
         if command.name not in self.loaded_skills and not _tool_permitted(
@@ -13920,7 +14476,8 @@ Do NOT wrap conversational replies in JSON.
         )
         self._single_tool_done = False
         self._turn_seq += 1
-        self._denied_effects = DeniedEffects(os.getcwd())
+        session_folder = self._session_folder()
+        self._denied_effects = DeniedEffects(session_folder)
         Agent._lift_declined_calls(
             self, getattr(self, "_original_user_input", None) or user_input
         )
@@ -13931,11 +14488,11 @@ Do NOT wrap conversational replies in JSON.
         self._last_tool_schemas = None
         self._last_tool_filter = None
 
-        # Relative paths resolve against the working directory, as the file tools do.
+        # Relative paths resolve against the chat folder, as the file tools do.
         # Text handed over to translate names no source to inventory.
         self._extraction_ledger = ExtractionLedger(
             "" if self._conversation_host() else instruction_part(user_input),
-            os.getcwd(),
+            session_folder,
             available=self._read_validator() is not None,
         )
         # A test agent built via __new__ never ran Agent.__init__, so it has
@@ -13946,7 +14503,7 @@ Do NOT wrap conversational replies in JSON.
             )
         self._turn_scope.begin_turn(
             user_input,
-            os.getcwd(),
+            session_folder,
             scratch=getattr(self._read_validator(), "scratch_dir", None),
         )
         self._stopped_on_failing_repeats = False
@@ -14127,7 +14684,7 @@ Do NOT wrap conversational replies in JSON.
         self._deliverable_cache = {}
         self._completion_evidence = CompletionEvidence(
             self._request_text(user_input),
-            os.getcwd(),
+            session_folder,
             scratch=getattr(self._read_validator(), "scratch_dir", None),
             validator=self._read_validator(),
             backups=self._session_backups,
@@ -16386,7 +16943,7 @@ Do NOT wrap conversational replies in JSON.
                 ):
                     unlooked = named_workspace_paths(
                         getattr(self, "_original_user_input", None) or user_input,
-                        os.getcwd(),
+                        self._session_folder(),
                     )
                     if unlooked:
                         look_first_reprompted = True

@@ -29,6 +29,7 @@ import { FLAGSHIP_AGENT_ID } from '../../utils/newTask';
 import { useT } from '../../i18n/useT';
 import { log } from '../../utils/logger';
 import { accountRef, middleCut, reconnectOffer } from '../../utils/connectorAccounts';
+import { openAuthUrl } from '../../utils/openAuthUrl';
 import { useConnectorsSSE } from '../../hooks/useConnectorsSSE';
 import type { ConnectorListEntry } from '../../types';
 import { ltrIn } from '../setup/format';
@@ -108,19 +109,6 @@ export function detectProvider(content: string): EmailProvider | 'all' {
         lower.includes('o365');
     if (mentionsGoogle === mentionsMicrosoft) return 'all';
     return mentionsGoogle ? 'google' : 'microsoft';
-}
-
-// ── OAuth helpers (mirror ConnectorsSection.openAuthUrl) ─────────────────────
-
-function openAuthUrl(url: string): void {
-    const anyWindow = window as unknown as {
-        gaia?: { openExternal?: (url: string) => void };
-    };
-    if (anyWindow.gaia?.openExternal) {
-        anyWindow.gaia.openExternal(url);
-    } else {
-        window.open(url, '_blank', 'noopener');
-    }
 }
 
 // ── Single-provider connect button ────────────────────────────────────────────
@@ -210,16 +198,9 @@ function ConnectorWatcher({ onChange }: { onChange: () => void }) {
 
 export function EmailConnectCta({
     content = '',
-    connectorId,
 }: {
     /** The assistant message content — used to detect which provider to surface. */
     content?: string;
-    /**
-     * Optional explicit connector override. When provided, only this connector's
-     * button is shown regardless of content detection. Kept for back-compat with
-     * callers that hardcode ``connectorId="google"``.
-     */
-    connectorId?: string;
 }) {
     const t = useT();
     const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -245,13 +226,8 @@ export function EmailConnectCta({
         [agents],
     );
 
-    // Resolve which provider(s) to surface. Honor an explicit connector
-    // override; any other value (or none) falls back to content detection so we
-    // never render zero connect buttons (no silent dead-end).
-    const provider: EmailProvider | 'all' =
-        connectorId === 'google' || connectorId === 'microsoft'
-            ? connectorId
-            : detectProvider(content);
+    // Content detection answers 'all' when unsure, so there is always a button.
+    const provider: EmailProvider | 'all' = detectProvider(content);
 
     const shown = PROVIDERS.filter(([id]) => provider === id || provider === 'all');
 
