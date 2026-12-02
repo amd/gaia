@@ -211,9 +211,13 @@ The integration test job runs on AMD STX hardware with a real Lemonade Server an
 ```bash
 python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --runs 200
 python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --seed 137   # replay one failing run
+python cpp/tests/chaos/chaos_gaiacpp_hosts.py --binary cpp/build/gaiacpp --runs 60
+python cpp/tests/chaos/chaos_gaiacpp_hosts.py --binary cpp/build/gaiacpp --mode mcp --seed 17
 ```
 
 CI runs 200 seeds on Ubuntu and Windows in Build & Test, and 100 on each release binary (`build_agents.yml`: Windows, Linux, macOS) before it is packaged. A failure prints the seed that reproduces it.
+
+`chaos_gaiacpp_hosts.py` plays the other side: a program driving the binary that misbehaves. It sends garbage and wrong-typed messages on the terminal UI's wire (`--stdio`), bad JSON-RPC to the MCP server (`--mcp`), and malformed HTTP to `serve`, with tool calls that try to write outside the working folder. The binary must not crash or hang, must write only whole JSON lines, must answer each JSON-RPC request once, must keep serving after a bad request, and must leave a canary folder untouched. CI runs 60 seeds per mode in Build & Test.
 
 ---
 

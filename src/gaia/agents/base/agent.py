@@ -1818,6 +1818,50 @@ def _claiming_turn(entry: Callable[..., Any]) -> Callable[..., Any]:
     return process_query
 
 
+def _with_typed_fields(parsed: Any) -> Any:
+    """A decoded reply whose fields hold the types the loop reads them as.
+
+    A model can write any JSON value in any field. Free text that arrives as a
+    number or an object is kept as its text; a tool name or a plan step that is
+    not usable raises ``ValueError``, which the loop answers with a retry.
+    """
+    if not isinstance(parsed, dict):
+        return parsed
+    for key in ("thought", "goal"):
+        if key in parsed and parsed[key] is None:
+            parsed[key] = ""
+        value = parsed.get(key)
+        if value is not None and not isinstance(value, str):
+            parsed[key] = (
+                json.dumps(value, ensure_ascii=False, default=str)
+                if isinstance(value, (dict, list))
+                else str(value)
+            )
+    if "tool" in parsed and parsed["tool"] is None:
+        del parsed["tool"]
+    tool = parsed.get("tool")
+    if tool is not None and not isinstance(tool, str):
+        raise ValueError(
+            f'Malformed tool call: "tool" must be a tool name, got {type(tool).__name__}.'
+        )
+    plan = parsed.get("plan")
+    if isinstance(plan, list):
+        for index, step in enumerate(plan, start=1):
+            if not isinstance(step, dict):
+                continue
+            if "tool" in step and not isinstance(step["tool"], str):
+                raise ValueError(
+                    f'Malformed plan: step {index}\'s "tool" must be a tool name, '
+                    f"got {type(step['tool']).__name__}."
+                )
+            if "tool_args" in step and not isinstance(step["tool_args"], dict):
+                raise ValueError(
+                    f'Malformed plan: step {index}\'s "tool_args" must be a JSON '
+                    f"object, got {type(step['tool_args']).__name__}."
+                )
+    return parsed
+
+
 def _holds_itself(value: Any) -> bool:
     """Whether a tool result reaches itself through its own dicts and lists."""
     open_ids: Set[int] = set()
@@ -8450,17 +8494,25 @@ Do NOT wrap conversational replies in JSON.
         raw_calls = parsed.get("tool_calls")
         if raw_calls and not (
             isinstance(raw_calls, list)
-            and all(isinstance(c, dict) and "tool_args" in c for c in raw_calls)
+            and all(
+                isinstance(c, dict)
+                and "tool_args" in c
+                and isinstance(c.get("name"), str)
+                and c["name"]
+                for c in raw_calls
+            )
         ):
             raise ValueError(
                 "Malformed tool_calls: expected a list of calls, each with a "
                 f"name and tool_args, got {type(raw_calls).__name__}."
             )
-        calls = raw_calls or (
+        single = (
             [{"name": parsed["tool"], "tool_args": parsed.get("tool_args", {})}]
             if parsed.get("tool")
             else []
         )
+        # Both are checked: a reply may carry a "tool" beside its "tool_calls".
+        calls = [*(raw_calls or []), *single]
         for call in calls:
             if not isinstance(call["tool_args"], dict):
                 raise ValueError(
@@ -8484,10 +8536,11 @@ Do NOT wrap conversational replies in JSON.
         ):
             # An "answer" that is a number or an object is data, not the protocol.
             return {"thought": "", "goal": "", "answer": (response or "").strip()}
-        if isinstance(parsed, dict) and "answer" in parsed and parsed["answer"] is None:
-            # "answer": null says there is none yet; the rest of the reply stands.
+        if isinstance(parsed, dict) and not isinstance(parsed.get("answer", ""), str):
+            # null, or a non-text "answer" beside a tool call or a plan: there is
+            # no answer yet, and the rest of the reply stands.
             del parsed["answer"]
-        return parsed
+        return _with_typed_fields(parsed)
 
     def _is_data_not_a_plan(self, parsed: Dict[str, Any]) -> bool:
         """Whether *parsed* only looks like a plan: nothing in it can be run.
@@ -8609,6 +8662,11 @@ Do NOT wrap conversational replies in JSON.
                 raise ValueError(
                     "Malformed native tool_calls envelope: parsed prefix "
                     "lacks __tool_calls__ key."
+                )
+            if not isinstance(raw_tool_calls, list):
+                raise ValueError(
+                    "Malformed native tool_calls envelope: __tool_calls__ must "
+                    f"be a list, got {type(raw_tool_calls).__name__}."
                 )
             finish_reason = envelope.get("finish_reason", "")
             if finish_reason == "length":

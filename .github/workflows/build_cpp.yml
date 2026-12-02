@@ -148,6 +148,19 @@ jobs:
           [ "${RUNNER_OS}" = "macOS" ] && py=python3
           "${py}" cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 200 --jobs 4
 
+      # The same binary against a host that misbehaves: garbage on the
+      # terminal UI's wire, bad JSON-RPC to the MCP server, malformed HTTP to
+      # serve, and tool calls that try to leave the working folder.
+      - name: Chaos test gaiacpp's hosts
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
+          [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
+          py=python
+          [ "${RUNNER_OS}" = "macOS" ] && py=python3
+          "${py}" cpp/tests/chaos/chaos_gaiacpp_hosts.py --binary "${bin}" --runs 60 --jobs 4
+
   # Verify cmake --install + find_package round-trip works
   install-test:
     name: C++ Install Test (${{ matrix.os }})
