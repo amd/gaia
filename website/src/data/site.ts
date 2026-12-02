@@ -107,13 +107,11 @@ export interface Bullet {
   link?: { label: string; href: string; emoji?: string };
 }
 
-// Only what the flagship agent actually exposes through the TUI today. Its
-// config is prompt_profile="full" — doc_rag + file_fs + data_scratch +
-// web_browse — plus the code index and the skill library. Writes, edits,
-// commands and code go through the approval gate; reads do not. Voice and
-// image generation are NOT in this list on purpose: neither ships in the TUI,
-// and `enable_sd_tools` is off by design (a second resident model would evict
-// the chat model).
+// What the agent does in both apps. The first four and the last hold on every
+// PC GAIA installs on (Light mode keeps chat, files, code, the shell and the
+// web; automations are a daemon feature). Document search needs Balanced mode,
+// which a PC with more than 16 GB gets, and mail, spreadsheets, pictures and
+// transcripts need a larger model or Full mode, so the bullet says so.
 export const CAPABILITIES: Bullet[] = [
   {
     title: 'Answers from your documents',
@@ -121,19 +119,19 @@ export const CAPABILITIES: Bullet[] = [
   },
   {
     title: 'Reads and edits your files',
-    body: 'Scoped to your home folder, with the rest of the disk off limits.',
-  },
-  {
-    title: 'Searches code by meaning',
-    body: 'A semantic index of the repository, not a grep.',
-  },
-  {
-    title: 'Works your spreadsheets',
-    body: 'CSV and Excel loaded into a local SQL scratchpad it can query.',
+    body: 'Scoped to the folders you allow, with the rest of the disk off limits.',
   },
   {
     title: 'Looks things up on the web',
     body: 'Searches and reads pages when a task needs something it does not have.',
+  },
+  {
+    title: 'Works while you are away',
+    body: 'Reminders, alerts and scheduled jobs it runs on its own, and you can pause or remove any of them.',
+  },
+  {
+    title: 'Does more on a bigger PC',
+    body: 'Mail and calendar, spreadsheets, pictures and transcripts of recordings, on PCs with the memory for a larger model.',
   },
   {
     title: 'Asks before it acts',
@@ -142,22 +140,24 @@ export const CAPABILITIES: Bullet[] = [
 ];
 
 // Why it is built this way. Every line is a real property of the system: the
-// NPU path through Lemonade, the single resident model and its per-device
-// context window, memory plus retrieval instead of compaction, runtime-loaded
-// signed skills, the shared tool-mixin registry, and opt-in-only remote models.
+// GPU and opt-in NPU path through Lemonade, the Light/Balanced/Full modes
+// chosen from installed RAM, the Local/Cloud run mode and the local_ai_only
+// policy, runtime-loaded signed skills, the shared tool-mixin registry, and
+// the gaiacpp harness (its memory figure is the one docs/cpp/gaia-agent.mdx
+// states; change both together).
 export const ARCHITECTURE: Bullet[] = [
   {
-    title: 'The AI chip in your PC does the work',
-    body: 'Models run on the NPU and integrated graphics of a Ryzen™ AI machine, served locally by',
+    title: 'Your PC does the work',
+    body: 'Models run on the GPU, or on the NPU of a Ryzen™ AI 300-series or newer PC when you choose it, served locally by',
     link: { label: 'Lemonade', href: 'https://lemonade-server.ai/', emoji: '🍋' },
   },
   {
-    title: 'One model stays loaded',
-    body: 'Every agent and text skill shares it, so switching between them costs nothing.',
+    title: 'Sized to your PC',
+    body: 'Setup picks a model and how much of the agent runs to fit your memory, from a 16 GB laptop up. You can change either.',
   },
   {
-    title: 'It remembers instead of forgetting',
-    body: 'Memory and a local index of your files — not a summary of your history.',
+    title: 'Local or cloud, your call',
+    body: 'One control switches between a model on your PC and a cloud one, and one setting blocks cloud entirely. Never a silent fallback.',
   },
   {
     title: 'Skills, not more installs',
@@ -165,10 +165,11 @@ export const ARCHITECTURE: Bullet[] = [
   },
   {
     title: 'Tools snap together',
-    body: 'Files, web, SQL and search — one set every agent composes by name.',
+    body: 'Files, web, SQL and search: one set every agent composes by name.',
   },
   {
-    title: 'No silent cloud fallback',
-    body: 'A cloud model is something you pick, never a default and never a fallback.',
+    title: 'A native agent too',
+    body: 'The same agent as one native binary: no Python runtime, and around 15 MB of memory through a multi-step task. In beta as',
+    link: { label: 'gaiacpp', href: `${DOCS}/cpp/gaia-agent` },
   },
 ];

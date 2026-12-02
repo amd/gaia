@@ -272,7 +272,7 @@ print(agent.process_query("What's the weather in Austin?"))
 - One headless run: \`gaia -p "<prompt>" --output-format json\` answers on stdout and exits 0 or 1, for scripts and CI.
 - Python SDK: subclass \`Agent\` in your own process, as above.
 - C++ library: a C++17 framework added to a CMake project with FetchContent. The docs examples track the main branch; pin \`GIT_TAG\` to a release tag for production.
-- Native agent: \`gaiacpp serve --server-key-env <VAR>\`, a small native binary with an OpenAI-compatible endpoint. It requires a key because tools run without asking in this mode. Beta, with fewer tools than the Python harness.
+- Native agent: \`gaiacpp serve --server-key-env <VAR>\`, the same agent as one native binary with an OpenAI-compatible endpoint. It needs no Python runtime and has builds for Windows x64, Linux x64 and macOS on Apple Silicon. It requires a key because tools run without asking in this mode. Beta, with fewer tools than the Python harness.
 - MCP: \`gaia mcp start\` exposes GAIA to MCP clients.
 
 GAIA suits an app whose agent runs on the user's own machine with their data kept there. It is not a hosted multi-tenant service, and it does not run on phones or in a browser tab.
