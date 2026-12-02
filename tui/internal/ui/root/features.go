@@ -5,6 +5,7 @@ package root
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -45,6 +46,10 @@ var syncChatModel = func() error {
 	return err
 }
 
+// featuresNoticeDue reports whether the one-time notice is still to be shown, and
+// the setup it describes. A var so tests can fail the check.
+var featuresNoticeDue = preflight.FeaturesNoticeDue
+
 // markFeaturesNoticeSeen saves that the one-time notice was shown. A var so tests can fail it.
 var markFeaturesNoticeSeen = func() error {
 	_, err := preflight.MarkFeaturesNoticeSeen()
@@ -59,15 +64,17 @@ var recordHarnessLaunch = func(setup catalog.HarnessSetup) error {
 
 // noteAutomaticFeatures records the mode this launch runs and tells the user,
 // once, when GAIA now runs less than the Full an earlier launch ran. A record
-// that could not be saved lets the notice show again next start.
+// or notice that could not be saved lets the notice show again next start.
+// A failure to check or to save is said in the transcript, not only logged, so
+// the user knows why the notice is missing or came back.
 func (m *FlagshipModel) noteAutomaticFeatures(agent catalog.Agent, c chat.ChatModel) chat.ChatModel {
 	if agent.ID != catalog.FlagshipID || m.featuresNoticeShown {
 		return c
 	}
-	setup, due, err := preflight.FeaturesNoticeDue()
+	setup, due, err := featuresNoticeDue()
 	if err != nil {
 		control.Logf("features: cannot tell whether the features notice is due: %v", err)
-		return c
+		return c.WithNotice(fmt.Sprintf("GAIA couldn't check your Features setting: %v. Open /features to see what's on.", err))
 	}
 	if err := recordHarnessLaunch(setup); err != nil {
 		control.Logf("features: could not save %s, so the features notice may show again next time: %v",
@@ -80,6 +87,8 @@ func (m *FlagshipModel) noteAutomaticFeatures(agent catalog.Agent, c chat.ChatMo
 	if err := markFeaturesNoticeSeen(); err != nil {
 		control.Logf("features: could not save %s, so the features notice will show again next time: %v",
 			catalog.FeaturesNoticeSeenKey, err)
+		return c.WithFeaturesNotice(setup).WithNotice(fmt.Sprintf(
+			"GAIA couldn't save that you've seen this, so it will show again next start: %v. Check that ~/.gaia/config.json is writable.", err))
 	}
 	return c.WithFeaturesNotice(setup)
 }

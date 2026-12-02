@@ -843,7 +843,7 @@ Then, in another terminal, with `TOKEN` read from the file `serve` printed:
 ```bash
 TOKEN=$(cat /path/printed/by/serve/launch-secret)
 curl -s http://127.0.0.1:8141/health          # {"status":"ok","service":"gaia-agent-gaia"}
-curl -s http://127.0.0.1:8141/version         # {"apiVersion":"2.33","agentVersion":"0.3.6"}
+curl -s http://127.0.0.1:8141/version         # {"apiVersion":"2.33","agentVersion":"0.3.8"}
 curl -s -H "authorization: Bearer $TOKEN"   http://127.0.0.1:8141/v1/gaia/init          # 200 + "ready":true, or 503 + a "hint"
 curl -N -X POST http://127.0.0.1:8141/v1/gaia/query \
   -H "authorization: Bearer $TOKEN" \

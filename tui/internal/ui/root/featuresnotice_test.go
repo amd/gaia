@@ -151,3 +151,44 @@ func TestTheFeaturesNoticeShowsEvenWhenItCannotBeSaved(t *testing.T) {
 		t.Errorf("the next start did not show the notice once:\n%s", transcript(again))
 	}
 }
+
+// The two ways the notice can fail are said in the transcript, not only in the
+// log (#9639): the user sees what went wrong and what to do next.
+
+func TestAFailedSaveOfTheFeaturesNoticeIsSaidInTheTranscript(t *testing.T) {
+	orig := markFeaturesNoticeSeen
+	t.Cleanup(func() { markFeaturesNoticeSeen = orig })
+	markFeaturesNoticeSeen = func() error { return errors.New("config.json: disk is full") }
+
+	m, _ := startGaia(t, preflight.FlagshipAgentNative, "16", `{}`)
+	shown := transcript(m)
+	if !strings.Contains(shown, lightNoticeNative) {
+		t.Fatalf("the notice is not in the transcript:\n%s", shown)
+	}
+	if !strings.Contains(shown, "GAIA couldn't save that you've seen this, so it will show again next start: config.json: disk is full.") {
+		t.Errorf("the failed save is not said in the transcript:\n%s", shown)
+	}
+	if !strings.Contains(shown, "Check that ~/.gaia/config.json is writable.") {
+		t.Errorf("the transcript does not say what to check:\n%s", shown)
+	}
+}
+
+func TestAFeaturesNoticeThatCannotBeCheckedIsSaidInTheTranscript(t *testing.T) {
+	// The check itself fails while the config is otherwise readable, which is the
+	// path #9639 is about. (A config.json that is not JSON is stopped earlier, by
+	// the switch to gaia, and said there.)
+	orig := featuresNoticeDue
+	t.Cleanup(func() { featuresNoticeDue = orig })
+	featuresNoticeDue = func() (catalog.HarnessSetup, bool, error) {
+		return catalog.HarnessSetup{}, false, errors.New("cannot read ~/.gaia/config.json: permission denied")
+	}
+
+	m, _ := startGaia(t, preflight.FlagshipAgentNative, "16", `{}`)
+	shown := transcript(m)
+	if strings.Contains(shown, noticeOpening) {
+		t.Errorf("the notice was shown although it could not be checked:\n%s", shown)
+	}
+	if !strings.Contains(shown, "GAIA couldn't check your Features setting: cannot read ~/.gaia/config.json: permission denied. Open /features to see what's on.") {
+		t.Errorf("the failed check is not said in the transcript:\n%s", shown)
+	}
+}
