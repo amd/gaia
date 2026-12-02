@@ -3621,6 +3621,27 @@ afterwards (or `swebench <run_dir>` does, later).
     # Memory status command
     _ = memory_subparsers.add_parser("status", help="Show memory statistics")
 
+    # Memory forget command
+    memory_forget_parser = memory_subparsers.add_parser(
+        "forget",
+        help="Permanently erase learned skill deltas and procedures",
+    )
+    memory_forget_parser.add_argument(
+        "--learned",
+        action="store_true",
+        help="Hard-delete learned records, embeddings, and FAISS vector entries",
+    )
+    memory_forget_parser.add_argument(
+        "--agent",
+        default=None,
+        help="Limit erasure to learned skill deltas for this agent scope",
+    )
+    memory_forget_parser.add_argument(
+        "--skill",
+        default=None,
+        help="Limit erasure to learned records for this skill or procedure name",
+    )
+
     # Memory bootstrap command
     memory_bootstrap_parser = memory_subparsers.add_parser(
         "bootstrap",
@@ -7741,7 +7762,7 @@ def handle_memory_command(args):
     """
     if not hasattr(args, "memory_action") or args.memory_action is None:
         print("❌ Error: No memory action specified")
-        print("Available actions: status, bootstrap")
+        print("Available actions: status, bootstrap, forget")
         print("Run 'gaia memory --help' for more information")
         return
 
@@ -7749,6 +7770,39 @@ def handle_memory_command(args):
         _handle_memory_status()
     elif args.memory_action == "bootstrap":
         _handle_memory_bootstrap(args)
+    elif args.memory_action == "forget":
+        _handle_memory_forget(args)
+
+
+def _handle_memory_forget(args):
+    """Permanently delete learned records, embeddings, and FAISS index state."""
+    from gaia.agents.base.memory_store import MemoryStore
+
+    if not getattr(args, "learned", False):
+        print(
+            "❌ Error: Specify --learned to erase learned skill deltas and procedures"
+        )
+        print("Usage: gaia memory forget --learned [--agent AGENT] [--skill SKILL]")
+        sys.exit(1)
+
+    try:
+        store = MemoryStore()
+    except Exception as e:
+        print(f"❌ Error opening memory database: {e}")
+        sys.exit(1)
+
+    try:
+        counts = store.forget_learned(
+            agent=getattr(args, "agent", None),
+            skill=getattr(args, "skill", None),
+        )
+    finally:
+        store.close()
+
+    print(
+        f"Deleted {counts['skill_deltas']} learned skill delta(s) and "
+        f"{counts['procedures']} learned procedure(s) along with their embeddings."
+    )
 
 
 def _handle_memory_status():

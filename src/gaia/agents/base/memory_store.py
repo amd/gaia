@@ -4618,6 +4618,68 @@ class MemoryStore:
                 self._conn.rollback()
                 raise
 
+    def forget_learned(
+        self,
+        *,
+        agent: str | None = None,
+        skill: str | None = None,
+    ) -> Dict[str, int]:
+        """Hard-delete learned rows and their embeddings for user-initiated erasure.
+
+        Unlike ``archive_delta`` or ``supersede_delta`` (learning retirement,
+        which archives rows for lineage and keeps content on disk), this
+        permanently deletes matching ``skill_deltas`` rows (and ``procedures``
+        rows when *agent* is omitted) along with their stored embedding blobs.
+        """
+        delta_clauses: List[str] = []
+        delta_params: List[Any] = []
+        if agent:
+            delta_clauses.append("scope = ?")
+            delta_params.append(agent)
+        if skill:
+            delta_clauses.append("base_name = ?")
+            delta_params.append(skill)
+        delta_where = f"WHERE {' AND '.join(delta_clauses)}" if delta_clauses else ""
+
+        with self._locked():
+            try:
+                if delta_where:
+                    self._conn.execute(
+                        "UPDATE skill_deltas SET superseded_by = NULL "
+                        f"WHERE superseded_by IN (SELECT id FROM skill_deltas {delta_where})",
+                        delta_params,
+                    )
+                deleted_deltas = self._conn.execute(
+                    f"DELETE FROM skill_deltas {delta_where}",
+                    delta_params,
+                ).rowcount
+
+                deleted_procs = 0
+                if not agent:
+                    if skill:
+                        self._conn.execute(
+                            "UPDATE procedures SET superseded_by = NULL "
+                            "WHERE superseded_by IN (SELECT id FROM procedures WHERE name = ?)",
+                            (skill,),
+                        )
+                        deleted_procs = self._conn.execute(
+                            "DELETE FROM procedures WHERE name = ?",
+                            (skill,),
+                        ).rowcount
+                    else:
+                        deleted_procs = self._conn.execute(
+                            "DELETE FROM procedures"
+                        ).rowcount
+
+                self._conn.commit()
+                return {
+                    "skill_deltas": int(deleted_deltas or 0),
+                    "procedures": int(deleted_procs or 0),
+                }
+            except Exception:
+                self._conn.rollback()
+                raise
+
     def touch_deltas(self, delta_ids: List[str], when: str | None = None) -> int:
         """Stamp ``last_used_at`` on deltas that applied this session."""
         if not delta_ids:

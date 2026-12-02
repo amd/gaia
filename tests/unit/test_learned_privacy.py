@@ -1,0 +1,194 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Unit tests for #2867: privacy, retention, and erasure of learned data."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+
+import numpy as np
+
+from gaia.agents.base.memory_store import MemoryStore
+from gaia.agents.base.procedural_memory import ProceduralMemoryMixin
+from gaia.agents.base.skill_deltas import SkillDelta, parse_sections
+from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.agents.tools.skill_learning_tools import SkillLearningToolsMixin
+from gaia.cli import _handle_memory_forget
+from gaia.skills.manager import Skill
+
+
+class _DummyLearningAgent(SkillLearningToolsMixin):
+    def __init__(self, store: MemoryStore, skill: Skill, *, incognito: bool = False):
+        self._memory_store = store
+        self.loaded_skills = {skill.name: skill}
+        self._incognito = incognito
+        self._incognito_reason = "private" if incognito else None
+        self._provenance = "user_instruction"
+
+    def learned_skills_enabled(self) -> bool:
+        return True
+
+    def learned_skill_scope(self) -> str:
+        return "test-agent"
+
+    def turn_content_provenance(self) -> str:
+        return self._provenance
+
+
+def _sample_skill() -> Skill:
+    body = "## Brief shape\n\nKeep the brief under five lines.\n"
+    return Skill(
+        name="daily-brief",
+        description="Summarize daily mail",
+        body=body,
+        root="bundled",
+        version="1.0.0",
+    )
+
+
+def test_delta_payload_stores_lesson_not_evidence(tmp_path):
+    store = MemoryStore(str(tmp_path / "memory.db"))
+    try:
+        skill = _sample_skill()
+        agent = _DummyLearningAgent(store, skill)
+        agent.register_skill_learning_tools()
+        tool_fn = _TOOL_REGISTRY["remember_skill_lesson"]["function"]
+        res = tool_fn(
+            skill="daily-brief",
+            section="brief-shape",
+            corrected_text="Keep the brief under three bullets.",
+            reason="User prefers compact bullets",
+        )
+        assert res["status"] == "success"
+        rows = store.search_deltas(base_name="daily-brief", scope="test-agent")
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["provenance"]["source"] == "user_instruction"
+        assert "raw_email_body" not in json.dumps(row)
+        assert row["payload"]["body"].endswith("Keep the brief under three bullets.")
+    finally:
+        store.close()
+
+
+def test_incognito_suppresses_delta_writes_honestly(tmp_path):
+    store = MemoryStore(str(tmp_path / "memory.db"))
+    try:
+        skill = _sample_skill()
+        agent = _DummyLearningAgent(store, skill, incognito=True)
+        agent.register_skill_learning_tools()
+        tool_fn = _TOOL_REGISTRY["remember_skill_lesson"]["function"]
+        res = tool_fn(
+            skill="daily-brief",
+            section="brief-shape",
+            corrected_text="Keep the brief under three bullets.",
+            reason="User prefers compact bullets",
+        )
+        assert res["status"] == "error"
+        assert "nothing is saved" in res["message"].lower()
+        assert store.search_deltas(base_name="daily-brief", scope="test-agent") == []
+    finally:
+        store.close()
+
+
+def test_forget_learned_deletes_rows_embeddings_and_purges_faiss(tmp_path):
+    store = MemoryStore(str(tmp_path / "memory.db"))
+    try:
+        skill = _sample_skill()
+        sec = parse_sections(skill.body)[0]
+        digest = sec.digest
+        emb = np.ones(4, dtype=np.float32).tobytes()
+
+        for scope in ("agent-a", "agent-b"):
+            delta_id = store.put_delta(
+                base_name="daily-brief",
+                scope=scope,
+                kind="replace_section",
+                anchor_section=sec.slug,
+                anchor_digest=digest,
+                payload={"body": "## Brief shape\n\nUpdated.\n"},
+                provenance={"source": "user_instruction"},
+                base_root="bundled",
+                base_version="1.0.0",
+            )
+            store._conn.execute(
+                "UPDATE skill_deltas SET embedding = ? WHERE id = ?",
+                (emb, delta_id),
+            )
+            store._conn.commit()
+        proc_id = store.put_skill(
+            name="daily-brief",
+            when_to_use="summarize daily mail",
+            markdown_body="Step 1",
+            embedding=emb,
+        )
+
+        class _ProcHost(ProceduralMemoryMixin):
+            def __init__(self, mem_store):
+                self._memory_store = mem_store
+                self._proc_faiss_index = None
+                self._proc_faiss_id_map = []
+                self._recalled_skill_prompt = "stale"
+
+            def _active_embedding_dim(self) -> int:
+                return 4
+
+        host = _ProcHost(store)
+        host._rebuild_proc_faiss_index()
+        assert host._proc_faiss_id_map == [proc_id]
+
+        # Scoped delete removes only agent-a's delta and leaves agent-b + proc_id.
+        scoped = host.forget_learned(agent="agent-a", skill="daily-brief")
+        assert scoped == {"skill_deltas": 1, "procedures": 0}
+        assert len(store.search_deltas(scope="agent-a")) == 0
+        assert len(store.search_deltas(scope="agent-b")) == 1
+        assert host._proc_faiss_id_map == [proc_id]
+
+        # Unscoped skill delete removes agent-b's delta + proc-1 and purges FAISS.
+        unscoped = host.forget_learned(skill="daily-brief")
+        assert unscoped == {"skill_deltas": 1, "procedures": 1}
+        assert store.search_deltas(base_name="daily-brief") == []
+        assert host._proc_faiss_index.ntotal == 0
+        assert host._proc_faiss_id_map == []
+        assert host._recalled_skill_prompt == ""
+    finally:
+        store.close()
+
+
+def test_cli_memory_forget_learned(tmp_path, monkeypatch, capsys):
+    db_path = tmp_path / "memory.db"
+    store = MemoryStore(str(db_path))
+    try:
+        skill = _sample_skill()
+        sec = parse_sections(skill.body)[0]
+        digest = sec.digest
+        store.put_delta(
+            base_name="daily-brief",
+            scope="cli-agent",
+            kind="replace_section",
+            anchor_section=sec.slug,
+            anchor_digest=digest,
+            payload={"body": "## Brief shape\n\nUpdated.\n"},
+            provenance={"source": "user_instruction"},
+            base_root="bundled",
+            base_version="1.0.0",
+        )
+    finally:
+        store.close()
+
+    monkeypatch.setattr(
+        "gaia.agents.base.memory_store.MemoryStore",
+        lambda: MemoryStore(str(db_path)),
+    )
+    _handle_memory_forget(
+        argparse.Namespace(learned=True, agent="cli-agent", skill="daily-brief")
+    )
+    out = capsys.readouterr().out
+    assert "Deleted 1 learned skill delta(s)" in out
+
+    verify = MemoryStore(str(db_path))
+    try:
+        assert verify.search_deltas(scope="cli-agent") == []
+    finally:
+        verify.close()
