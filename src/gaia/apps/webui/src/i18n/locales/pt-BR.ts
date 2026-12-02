@@ -294,6 +294,8 @@ const messages: Messages = {
     'queue.errorRetiredAgent': 'O agente "{agent}" desta conversa foi desativado, então ela não aceita novas mensagens.',
     'queue.errorInterrupted': 'O GAIA foi fechado durante o envio, então talvez ela não tenha saído. Confira a conversa acima antes de enviar de novo.',
     'queue.errorUnconfirmed': 'O GAIA não conseguiu confirmar que leu esta mensagem.',
+    'queue.restoreDraftFailed': 'Não foi possível salvar o rascunho. Suas mensagens continuam na fila desta conversa e não serão enviadas automaticamente.',
+    'queue.stopNotSaved': 'Não foi possível salvar que você parou a fila. Volte a esta conversa para recuperar o rascunho antes de fechar o aplicativo.',
     'queue.errorFirstNotSent': 'A primeira mensagem não foi enviada.',
     'queue.sendAgain': 'Enviar novamente',
     'queue.sendAgainAria': 'Enviar novamente: {text}',

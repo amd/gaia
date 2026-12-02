@@ -7388,6 +7388,76 @@ function streamThenWait(events: unknown[]): void {
     };
 }
 
+for (const locale of ['en', 'ar']) {
+    test(`Stop keeps the queue as a draft after leaving the chat (${locale})`, async ({ page }) => {
+        const queued = locale === 'ar' ? 'أضف ملاحظات الاجتماع إلى المسودة' : 'Add the meeting notes to the draft';
+        const sent: string[] = [];
+        let active = false;
+        let cancelled = false;
+        await page.exposeFunction('recordQueueTestSend', (message: string) => {
+            sent.push(message);
+            active = sent.length === 1;
+        });
+        await page.addInitScript(() => {
+            const record = (window as unknown as { recordQueueTestSend: (message: string) => Promise<void> }).recordQueueTestSend;
+            const fetchApi = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+                if (typeof input !== 'string' || !input.endsWith('/api/chat/send')) return fetchApi(input, init);
+                await record(JSON.parse(String(init?.body)).message);
+                return new Response(new ReadableStream({
+                    start(controller) {
+                        controller.enqueue(new TextEncoder().encode('data: {"type":"status","phase":"working"}\n\n'));
+                    },
+                }), { headers: { 'Content-Type': 'text/event-stream' } });
+            };
+        });
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/chat/active', (route) => route.fulfill({
+                json: { session_ids: active ? [ANSWER_SESSION] : [], queued: [], awaiting_user: {} },
+            }));
+            await p.route('**/api/chat/cancel', (route) => {
+                cancelled = true;
+                return route.fulfill({ json: { cancelled: true } });
+            });
+            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({
+                json: sent.length < 2 ? MESSAGES : {
+                    messages: [...MESSAGES.messages, { ...MESSAGES.messages[0], id: 3, content: queued }], total: 3,
+                },
+            }));
+        });
+
+        const box = page.getByRole('textbox', { name: translateBare(locale, 'composer.message') });
+        const start = locale === 'ar' ? 'لخّص محضر الاجتماع' : 'Summarize the meeting minutes';
+        await box.fill(start);
+        await box.press('Enter');
+        await expect.poll(() => sent).toEqual([start]);
+        await box.fill(queued);
+        await box.press('Enter');
+        await expect(page.locator('.queued-messages')).toContainText(queued);
+        await page.locator('.composer-send.is-stop').click();
+        await expect.poll(() => cancelled).toBe(true);
+        await page.locator('.sb-nav-item').filter({ hasText: translateBare(locale, 'sidebar.newChat') }).click();
+        await expect(page.locator('.new-chat')).toBeVisible();
+        // The queue is stored across app reloads, so the decision to stop it must be too.
+        if (locale === 'ar') await page.reload();
+
+        const idlePoll = page.waitForResponse((response) => response.url().endsWith('/api/chat/active'));
+        active = false;
+        await idlePoll;
+        await nextFrames(page);
+        await page.locator('.sb-row-main').filter({ hasText: SESSIONS[0].title }).click();
+        await expect(box).toBeVisible();
+        await expect(page.locator('.queued-messages')).toHaveCount(0);
+        try {
+            await expect(box).toHaveValue(queued);
+            expect(sent).toEqual([start]);
+        } finally {
+            await nextFrames(page);
+            await shot(page, `stop-queue-returned-${locale}`);
+        }
+    });
+}
+
 const SPEECH_NPU_PART = [
     { type: 'tool_start', tool: 'transcribe_media', detail: 'standup.wav' },
     { type: 'status', phase: 'speech_model_download', message: "Downloading the speech model's NPU part (0.7 GB), no progress shown" },
