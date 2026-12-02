@@ -337,16 +337,20 @@ class SummaryStore:
 
     def delete(self) -> None:
         """Forget this chat's summaries: the chat was deleted or cleared."""
-        try:
-            self.path.unlink()
-        except FileNotFoundError:
-            pass
+        from gaia.utils.file_lock import lock_path_for
+
+        for path in (self.path, lock_path_for(self.path)):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
 
     def _prune(self) -> None:
         cutoff = time.time() - RETENTION_DAYS * 86400
-        for path in self.root.glob("*.json"):
+        mine = {self.path.name, self.path.name + ".lock"}
+        for path in [*self.root.glob("*.json"), *self.root.glob("*.json.lock")]:
             try:
-                if path != self.path and path.stat().st_mtime < cutoff:
+                if path.name not in mine and path.stat().st_mtime < cutoff:
                     path.unlink()
             except OSError as e:
                 logger.warning("Could not prune old chat summary %s: %s", path, e)

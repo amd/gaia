@@ -406,7 +406,26 @@ def test_forgetting_a_chat_deletes_its_summaries(twelve):
     assert store.path.exists()
     hc.forget_chat("session:abc")
     assert not store.path.exists()
+    assert list(store.root.iterdir()) == [], "its lock file goes too"
     hc.forget_chat("session:abc")  # already gone is not an error
+
+
+def test_old_summaries_and_their_locks_are_pruned(twelve):
+    import os
+    import time as clock
+
+    hc.compact_turns(make_agent("session:old"), twelve, BUDGET)
+    old = hc.SummaryStore("session:old")
+    stale = clock.time() - (hc.RETENTION_DAYS + 1) * 86400
+    for path in (old.path, old.path.with_name(old.path.name + ".lock")):
+        os.utime(path, (stale, stale))
+    hc.compact_turns(make_agent("session:new"), twelve, BUDGET)
+    assert sorted(p.name for p in old.root.iterdir()) == sorted(
+        [
+            hc.SummaryStore("session:new").path.name,
+            hc.SummaryStore("session:new").path.name + ".lock",
+        ]
+    )
 
 
 # ---------------------------------------------------------------- idle time

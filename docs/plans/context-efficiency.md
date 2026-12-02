@@ -365,12 +365,18 @@ each is fixed.
   - Requests are trimmed, not verbatim.
   - `turns_complete` needs a `session_id` too.
 
-**Real-model check.** On Qwen3.6-35B on a Strix Halo, with 8 turns of ~3.1K tokens
-at a 16K budget, the fold took 29 s and the next call reused the summary byte for
-byte. Asked about facts planted in the first two turns, the model answered from the
-summary and named them correctly; with today's eviction it said it could no longer
-see those turns. A multi-turn run through the sidecar `/query` path is recorded in
-the PR.
+**Real-model check (Qwen3.6-35B, Strix Halo).**
+- **Through the sidecar.** A long chat went through `/query` exactly as the Agent UI
+  sends it, with facts planted in the first turn. It folded once it crossed the
+  trigger, and the user was told.
+- **Reuse.** Later turns reused the summary without folding again, and consecutive
+  turns after the fold were served from the server's prompt cache.
+- **Recall.** Asked about the planted facts, the model answered from the summary and
+  named them correctly. Shown today's eviction instead, it said it could no longer
+  see those turns.
+- **Where the cache breaks.** A full re-read happened only after a fold (the summary
+  call shares the chat's slot) and after a request outside the chat's own history,
+  as designed.
 
 ### What the user sees
 
