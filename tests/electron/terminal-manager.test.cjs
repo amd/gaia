@@ -346,7 +346,7 @@ describe("a running terminal", () => {
 });
 
 describe("GAIA's own commands", () => {
-  const { Terminal: HeadlessTerminal } = require(path.join(WEBUI, "node_modules", "@xterm", "headless"));
+  const { Terminal: HeadlessTerminal } = require("@xterm/headless");
   const CMD = "C:\\Windows\\System32\\cmd.exe";
   const spec = (over = {}) => ({
     file: CMD,
