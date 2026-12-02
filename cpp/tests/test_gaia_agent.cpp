@@ -4134,4 +4134,9 @@ TEST(GaiaAgentTest, WordsAnEchoPrintsAreNotATestRun) {
               "the tests run this turn didn't pass");
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("printf 'go\n'; pytest -q", 1, "=== 1 failed, 2 passed in 0.2s ===\n")})),
               "the tests run this turn didn't pass");
+    // A runner inside a command substitution in the echo does run: it still counts.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo \"$(pytest -q)\"", 1, "=== 1 failed, 2 passed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo `make check`", 1, "FAIL: 2\n")})),
+              "the tests run this turn didn't pass");
 }
