@@ -6795,8 +6795,7 @@ class LemonadeClient:
     def _default_llamacpp_backend(self) -> Optional[str]:
         """The llama.cpp backend Lemonade picks for this machine (``vulkan``...).
 
-        Named explicitly in an embedder load so it replaces a saved CPU pin, and
-        read for a chat load to know whether its tables can sit on the GPU.
+        Named explicitly in an embedder load so it replaces a saved CPU pin.
         None when the server does not say; the load then omits the backend.
         """
         try:
@@ -6805,14 +6804,36 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             self.log.warning(
-                f"Could not read {self.base_url}/system-info for this machine's "
-                f"llama.cpp backend ({e}); letting Lemonade choose it and keeping "
-                "llama.cpp's default placement of the token-embedding tables."
+                f"Could not read {self.base_url}/system-info to pick the embedding "
+                f"model's llama.cpp backend ({e}); letting Lemonade choose it."
             )
             return None
         llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
         backend = llamacpp.get("default_backend")
         return backend if isinstance(backend, str) and backend else None
+
+    def _token_tables_go_on_gpu(self, backend: Optional[str]) -> bool:
+        """Whether a load on *backend* (None: Lemonade's default) has a GPU for its tables.
+
+        Without a GPU, Lemonade's Vulkan build runs on the CPU and naming
+        ``Vulkan0`` stops llama-server from starting.
+        """
+        from gaia.llm.model_fit import gpu_available
+
+        try:
+            info = self.get_system_info(timeout=15)
+        except LemonadeAuthError:
+            raise
+        except LemonadeClientError as e:
+            self.log.warning(
+                f"Could not read {self.base_url}/system-info ({e}); loading with "
+                "llama.cpp's own placement of the token-embedding tables, in RAM."
+            )
+            return False
+        if backend is None:
+            llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
+            backend = llamacpp.get("default_backend")
+        return backend == "vulkan" and gpu_available(info.get("devices") or {})
 
     def _post_embedder_load(
         self,
@@ -10587,9 +10608,9 @@ class LemonadeClient:
             gaia_chat_args or llamacpp_args == EMBEDDER_LLAMACPP_ARGS
         ):
             backend = request_data.get("llamacpp_backend")
-            if backend is None and gaia_chat_args:
-                backend = self._default_llamacpp_backend()
-            if backend == "vulkan":
+            if (backend is None or backend == "vulkan") and (
+                self._token_tables_go_on_gpu(backend)
+            ):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
         if llamacpp_args:
             request_data["llamacpp_args"] = llamacpp_args

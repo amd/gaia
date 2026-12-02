@@ -233,6 +233,7 @@ def test_a_load_without_ctx_size_sends_no_args(client):
 def test_the_embedder_keeps_its_own_args(client, monkeypatch):
     monkeypatch.setattr(lc, "manages_embedder_backend", lambda _m: True)
     monkeypatch.setattr(client, "_default_llamacpp_backend", lambda: "vulkan")
+    monkeypatch.setattr(client, "_token_tables_go_on_gpu", lambda _backend: True)
     _, bodies = _load(
         client,
         lc.DEFAULT_EMBEDDING_MODEL,

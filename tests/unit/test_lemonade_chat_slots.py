@@ -72,22 +72,33 @@ def test_the_load_limits_context_checkpoints():
     assert 0 < int(flags[flags.index("--ctx-checkpoints") + 1]) < 32
 
 
+GPU = {"amd_igpu": {"name": "AMD Radeon(TM) 8060S Graphics", "available": True}}
+
+
+def _system(backend, devices=GPU):
+    return {"recipes": {"llamacpp": {"default_backend": backend}}, "devices": devices}
+
+
 @pytest.mark.parametrize(
-    "backend, placed",
+    "backend, devices, placed",
     [
-        ("vulkan", True),
-        ("cpu", False),
-        ("rocm", False),
-        ("metal", False),
-        (None, False),
+        ("vulkan", GPU, True),
+        ("cpu", GPU, False),
+        ("rocm", GPU, False),
+        ("metal", GPU, False),
+        (None, GPU, False),
+        # No GPU: Lemonade's Vulkan build runs on the CPU and has no Vulkan0.
+        ("vulkan", {}, False),
+        ("vulkan", {"amd_igpu": {"available": False}}, False),
     ],
 )
 def test_a_vulkan_chat_load_keeps_the_embedding_tables_on_the_gpu(
-    client, backend, placed
+    client, backend, devices, placed
 ):
-    # llama.cpp otherwise holds them in host RAM as well: 2.2 GB for Gemma-4-E4B.
-    # Any other backend has no Vulkan0 buffer, and llama-server would not start.
-    with patch.object(client, "_default_llamacpp_backend", return_value=backend):
+    # llama.cpp otherwise holds them in host RAM: 2.2 GB for Gemma-4-E4B. Any
+    # other backend has no Vulkan0 buffer, and llama-server would not start.
+    system = _system(backend, devices)
+    with patch.object(client, "get_system_info", return_value=system):
         sent = _sent_load(client, "Qwen3-30B-A3B-Instruct-2507-GGUF", ctx_size=65536)
     expected = with_gpu_token_embd(CHAT_LLAMACPP_ARGS) if placed else CHAT_LLAMACPP_ARGS
     assert sent["llamacpp_args"] == expected
@@ -97,7 +108,7 @@ def test_the_users_backend_choice_decides_the_placement(client, monkeypatch):
     monkeypatch.setattr(
         "gaia.llm.lemonade_client.preferred_llamacpp_backend", lambda: "vulkan"
     )
-    with patch.object(client, "_default_llamacpp_backend", return_value="cpu"):
+    with patch.object(client, "get_system_info", return_value=_system("cpu")):
         sent = _sent_load(client, "Qwen3-30B-A3B-Instruct-2507-GGUF", ctx_size=65536)
     assert sent["llamacpp_backend"] == "vulkan"
     assert sent["llamacpp_args"] == with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
