@@ -1273,7 +1273,6 @@ jobs:
           # it (a human's fix under another branch name). Retried: one API blip is not news.
           open_fix_prs() {
             local attempt branch linked
-            # npm does not retry a download that stalls mid-response, so retry the install.
             for attempt in 1 2 3; do
               if branch=$(gh pr list --repo "$REPO" --head "autofix/issue-$ISSUE_NUMBER" \
                             --state open --json number --jq '.[].number') &&
