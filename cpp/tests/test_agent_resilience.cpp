@@ -2549,6 +2549,10 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             EXPECT_NE(ask.find("output file the task names exists"), std::string::npos) << ask;
             // DeepSWE pest: the model tested the two packages it changed and broke a third.
             EXPECT_NE(ask.find("every package of a workspace"), std::string::npos) << ask;
+            // DeepSWE near misses: exact formats and structures, combined features, concurrent use.
+            EXPECT_NE(ask.find("one assertion for each exact format"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("features it lists used together"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("many operations at once"), std::string::npos) << ask;
             EXPECT_NE(ask.find("time the commands"), std::string::npos) << ask;
             EXPECT_NE(ask.find("don't explain a failing check away"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
