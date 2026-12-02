@@ -802,7 +802,15 @@ def cloud_model_provider(
         return metadata.get("cloud_provider") or provider
     if provider in {"fireworks", "amd"}:
         return provider
-    return None
+    from gaia.config import GaiaConfigError
+    from gaia.llm.cloud_providers import is_added
+
+    try:
+        return provider if is_added(provider) else None
+    except GaiaConfigError as e:
+        # Reported where config.json is read; an error path must keep its own message.
+        log.warning("Classifying %s without added providers: %s", model_id, e)
+        return None
 
 
 #: Lowest ``reasoning_effort`` each cloud model family accepts, matched as a
@@ -5779,11 +5787,15 @@ class LemonadeClient:
         Returns whether the provider is usable afterwards (True when *model*
         needs no kept key).
         """
-        from gaia.llm.cloud_keys import PROVIDERS, CloudKeyError, reconnect_provider
+        from gaia.llm.cloud_keys import (
+            CloudKeyError,
+            known_providers,
+            reconnect_provider,
+        )
         from gaia.llm.gateway import GatewayError
 
         provider = self.cloud_model_provider(model or self.model or "")
-        if provider not in PROVIDERS:
+        if provider not in known_providers():
             return True
         try:
             usable = reconnect_provider(provider, client=self)

@@ -3646,7 +3646,7 @@ def resolve_agent_provider(
     """
     if provider is None:
         return use_claude, model_id, None
-    from gaia.llm.cloud_keys import PROVIDERS as CLOUD_PROVIDERS
+    from gaia.llm.cloud_keys import known_providers
     from gaia.llm.factory import REMOVED_PROVIDER_MESSAGE
 
     name = str(provider).strip().lower()
@@ -3654,7 +3654,8 @@ def resolve_agent_provider(
         raise ValueError(REMOVED_PROVIDER_MESSAGE)
     if name == "claude":
         return True, model_id, None
-    known = ("lemonade", "claude", *CLOUD_PROVIDERS)
+    cloud = known_providers()
+    known = ("lemonade", "claude", *cloud)
     if name not in known:
         raise ValueError(
             f"Unknown provider {provider!r}. Use one of: {', '.join(known)}. "
@@ -3666,7 +3667,7 @@ def resolve_agent_provider(
             "provider='claude' (or use_claude=True alone) for the Claude API."
         )
     prefix, dot, rest = (model_id or "").partition(".")
-    names_cloud = bool(dot and rest and prefix in CLOUD_PROVIDERS)
+    names_cloud = bool(dot and rest and prefix in cloud)
     if name == "lemonade":
         if names_cloud:
             raise ValueError(

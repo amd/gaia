@@ -858,6 +858,10 @@ class GaiaConfig:
             from gaia.llm.custom_models import validate_entries
 
             validate_entries(data["custom_models"], config_file)
+        if "cloud_providers" in data:
+            from gaia.llm.cloud_providers import validate_entries as check_providers
+
+            check_providers(data["cloud_providers"], config_file)
         kwargs = {k: v for k, v in data.items() if k in known}
         if "llamacpp_backend" in kwargs:
             kwargs["llamacpp_backend"] = cls._check_llamacpp_backend(
