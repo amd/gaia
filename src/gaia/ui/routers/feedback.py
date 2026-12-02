@@ -10,6 +10,11 @@ preview exactly what leaves the PC before it does.
 
 from __future__ import annotations
 
+import asyncio
+import secrets
+import threading
+import time
+from collections import OrderedDict
 from typing import Any, Dict, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -35,8 +40,8 @@ router = APIRouter(tags=["feedback"])
 
 def _gather(
     body: FeedbackRequest, db: ChatDatabase
-) -> Tuple[Dict[str, Optional[str]], Optional[str], Optional[str]]:
-    """The system details and, when asked for, the chat's transcript and the logs."""
+) -> Tuple[Dict[str, Optional[str]], Optional[str], Optional[str], Optional[str]]:
+    """The always-sent details and, when asked for, the chat, the logs and the PC's specs."""
     model = None
     transcript = None
     if body.include_transcript and not body.session_id:
@@ -61,11 +66,64 @@ def _gather(
             transcript = feedback.format_transcript(messages, session.get("title"))
     meta = feedback.system_meta(body.surface, locale=body.locale, model=model)
     logs = feedback.recent_logs(body.error) if body.include_logs else None
-    return meta, transcript, logs
+    system = None
+    if body.include_system:
+        from .onboarding import _probe_lemonade_devices
+
+        # Sync routes run in a worker thread, so the async probe gets its own loop.
+        system = feedback.system_details(asyncio.run(_probe_lemonade_devices()))
+    return meta, transcript, logs, system
 
 
 def _refuse(e: feedback.FeedbackError) -> HTTPException:
     return HTTPException(status_code=e.status, detail=str(e))
+
+
+def _assemble(
+    body: FeedbackRequest, db: ChatDatabase, *, require_message: bool
+) -> Dict[str, Any]:
+    """The exact submission for *body*; raises what the caller should answer with."""
+    meta, transcript, logs, system = _gather(body, db)
+    try:
+        return feedback.build_payload(
+            body.message,
+            kind=body.kind,
+            email=body.email,
+            transcript=transcript,
+            logs=logs,
+            system=system,
+            meta=meta,
+            require_message=require_message,
+        )
+    except feedback.FeedbackError as e:
+        raise _refuse(e) from e
+
+
+# What "See what's sent" showed, kept briefly so Send transmits exactly that.
+_PREVIEW_TTL_S = 15 * 60
+_PREVIEW_MAX = 8
+_previews: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_previews_lock = threading.Lock()
+
+
+def _remember_preview(payload: Dict[str, Any]) -> str:
+    token = secrets.token_urlsafe(16)
+    with _previews_lock:
+        _previews[token] = (time.monotonic(), payload)
+        while len(_previews) > _PREVIEW_MAX:
+            _previews.popitem(last=False)
+    return token
+
+
+def _take_preview(token: str) -> Dict[str, Any]:
+    with _previews_lock:
+        found = _previews.pop(token, None)
+    if found is None or time.monotonic() - found[0] > _PREVIEW_TTL_S:
+        raise HTTPException(
+            status_code=410,
+            detail="That preview is no longer current. Look at what's sent again, then send.",
+        )
+    return found[1]
 
 
 @router.post(
@@ -76,18 +134,18 @@ def _refuse(e: feedback.FeedbackError) -> HTTPException:
 def preview_feedback(
     body: FeedbackRequest, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
-    """What would be sent with the message, without sending anything."""
+    """Exactly what would be sent, without sending it.
+
+    The returned ``token`` sends this same snapshot; there is none while the
+    message is still empty.
+    """
     try:
         destination = feedback.feedback_url()
     except feedback.FeedbackError as e:
         raise _refuse(e) from e
-    meta, transcript, logs = _gather(body, db)
-    return {
-        "meta": meta,
-        "transcript": transcript,
-        "logs": logs,
-        "destination": destination,
-    }
+    payload = _assemble(body, db, require_message=False)
+    token = _remember_preview(payload) if "message" in payload else None
+    return {"destination": destination, "payload": payload, "token": token}
 
 
 @router.post(
@@ -98,17 +156,12 @@ def preview_feedback(
 def send_feedback(
     body: FeedbackRequest, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
-    """Send the user's feedback to amd-gaia.ai."""
-    meta, transcript, logs = _gather(body, db)
+    """Send the user's feedback to amd-gaia.ai: the previewed snapshot when there is one."""
+    if body.preview_token:
+        payload = _take_preview(body.preview_token)
+    else:
+        payload = _assemble(body, db, require_message=True)
     try:
-        payload = feedback.build_payload(
-            body.message,
-            kind=body.kind,
-            email=body.email,
-            transcript=transcript,
-            logs=logs,
-            meta=meta,
-        )
         result = feedback.send(payload)
     except feedback.FeedbackError as e:
         log.warning("Feedback not sent: %s", e)
@@ -119,11 +172,11 @@ def send_feedback(
         # It was sent; only the once-per-version ask may come again.
         log.warning("Feedback sent, but the ask could not be settled: %s", e)
     log.info(
-        "Feedback sent as #%s%s (transcript: %s, logs: %s)",
+        "Feedback sent as #%s%s (attached: %s)",
         result.id,
         " (repeat)" if result.duplicate else "",
-        "transcript" in payload,
-        "logs" in payload,
+        ", ".join(k for k in ("transcript", "logs", "system") if k in payload)
+        or "nothing",
     )
     return {"id": result.id, "duplicate": result.duplicate}
 

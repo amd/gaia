@@ -847,7 +847,7 @@ The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups
 - `gaia stats` - Show statistics from the most recent run
 - `gaia memory` - Manage agent memory (onboarding bootstrap, status)
 - `gaia diagnostics` - Bundle logs + system info into a tarball for bug reports
-- `gaia feedback "<text>"` - Send a bug, idea or praise to the GAIA team (triaged at amd-gaia.ai/admin/feedback)
+- `gaia feedback "<text>"` - Send a bug, idea or comment to the GAIA team (triaged at amd-gaia.ai/admin/feedback)
 - `gaia agent {test|configure|health|status|export|import|install}` - Manage agents
 
 `gaia hub` and `gaia agent {init|version|pack|publish|login}` still work for scripts

@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckCircle2, Loader2, X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus';
@@ -23,8 +23,10 @@ export const MAX_FEEDBACK = 5000;
 export const HELP_EMAIL = 'gaia@amd.com';
 /** The counter shows from here, so the limit is never a surprise. */
 const COUNT_FROM = 4000;
+/** The preview follows typing after this pause. */
+export const PREVIEW_DELAY_MS = 400;
 
-const KINDS: FeedbackKind[] = ['bug', 'idea', 'praise'];
+const KINDS: FeedbackKind[] = ['bug', 'idea', 'comment'];
 const META_LABELS: Record<string, MessageKey> = {
     app_version: 'feedback.meta.version',
     os: 'feedback.meta.os',
@@ -34,19 +36,29 @@ const META_LABELS: Record<string, MessageKey> = {
     surface: 'feedback.meta.surface',
     locale: 'feedback.meta.locale',
 };
+/** The text parts of a submission, in the order the preview shows them. */
+const PARTS: [string, MessageKey][] = [
+    ['message', 'feedback.preview.message'],
+    ['transcript', 'feedback.preview.chat'],
+    ['system', 'feedback.preview.system'],
+    ['logs', 'feedback.preview.logs'],
+];
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** The usual reasons a send fails, in the user's language; anything else keeps the server's words. */
 const SEND_FAILURES: Record<number, MessageKey> = {
     409: 'feedback.failed.offlineMode',
+    410: 'feedback.failed.previewExpired',
     429: 'feedback.failed.tooMany',
     502: 'feedback.failed.unreachable',
+    503: 'feedback.failed.paused',
 };
 
 /**
- * Send feedback: a bug, an idea or praise, straight to the GAIA team. Says what
- * leaves the PC before it does, and shows it on request.
+ * Send feedback: a bug, an idea or a comment, straight to the GAIA team. Nothing
+ * personal is attached unless ticked, and "See what's sent" shows the exact
+ * submission, which is then what Send transmits.
  */
 export function FeedbackDialog() {
     const t = useT();
@@ -63,45 +75,48 @@ export function FeedbackDialog() {
     const [sentId, setSentId] = useState<number | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [showDetails, setShowDetails] = useState(false);
-    const [preview, setPreview] = useState<FeedbackPreview | null>(null);
-    const [previewError, setPreviewError] = useState<string | null>(null);
+    // The preview and the request it was made for: Send uses it only while they match.
+    const [preview, setPreview] = useState<{ key: string; data: FeedbackPreview } | null>(null);
+    const [previewError, setPreviewError] = useState<{ key: string; text: string } | null>(null);
+    const [refresh, setRefresh] = useState(0);
 
-    const includeChat = draft.includeChat && !!sessionId;
+    const includeChat = draft.includeChat && !!sessionId && draft.chatId === sessionId;
 
     useEffect(() => {
         if (!open) return;
         setSentId(null);
         setError(null);
         setShowDetails(false);
+        setPreview(null);
+        setPreviewError(null);
     }, [open]);
 
-    const request = useCallback((): FeedbackRequest => ({
+    const request = useMemo((): FeedbackRequest => ({
         message: draft.message,
         kind: draft.kind,
         email: draft.email.trim() || null,
         session_id: sessionId,
         include_transcript: includeChat,
         include_logs: draft.includeLogs,
+        include_system: draft.includeSystem,
         error: draft.includeLogs ? reported : null,
         locale: t.locale,
         surface: feedbackSurface(),
-    }), [draft.message, draft.kind, draft.email, draft.includeLogs, reported, sessionId, includeChat, t.locale]);
+    }), [draft.message, draft.kind, draft.email, draft.includeLogs, draft.includeSystem, reported, sessionId, includeChat, t.locale]);
+    const requestKey = useMemo(() => JSON.stringify(request), [request]);
 
-    // The details depend on what is attached, not on the message being typed.
-    const includeLogs = draft.includeLogs;
     useEffect(() => {
         if (!open || !showDetails) return;
         let live = true;
-        setPreview(null);
-        setPreviewError(null);
-        previewFeedback({
-            message: '', session_id: sessionId, include_transcript: includeChat,
-            include_logs: includeLogs, error: includeLogs ? reported : null, locale: t.locale, surface: feedbackSurface(),
-        })
-            .then((p) => { if (live) setPreview(p); })
-            .catch((err) => { if (live) setPreviewError(errorText(err)); });
-        return () => { live = false; };
-    }, [open, showDetails, sessionId, includeChat, includeLogs, reported, t.locale]);
+        const timer = setTimeout(() => {
+            previewFeedback(request)
+                .then((data) => { if (live) { setPreview({ key: requestKey, data }); setPreviewError(null); } })
+                .catch((err) => { if (live) setPreviewError({ key: requestKey, text: errorText(err) }); });
+        }, PREVIEW_DELAY_MS);
+        return () => { live = false; clearTimeout(timer); };
+        // `request` changes exactly when `requestKey` does.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open, showDetails, requestKey, refresh]);
 
     const close = useCallback(() => hide(), [hide]);
     useEscapeToClose(open, close);
@@ -110,23 +125,31 @@ export function FeedbackDialog() {
 
     const trimmed = draft.message.trim();
     const tooLong = draft.message.length > MAX_FEEDBACK;
-    const canSend = !!trimmed && !tooLong && !sending;
+    const shown = showDetails && preview?.key === requestKey ? preview.data : null;
+    const shownError = showDetails && previewError?.key === requestKey ? previewError.text : null;
+    const previewSettled = !showDetails || shown !== null || shownError !== null;
+    // With the preview open, Send works only on what it shows: no preview, no send.
+    const canSend = !!trimmed && !tooLong && !sending && (!showDetails || !!shown?.token);
 
     const send = useCallback(async () => {
         if (!canSend) return;
         setSending(true);
         setError(null);
         try {
-            const res = await sendFeedback(request());
+            const res = await sendFeedback(shown?.token ? { ...request, preview_token: shown.token } : request);
             setSentId(res.id);
             clear();
         } catch (err) {
-            const known = err instanceof ApiError ? SEND_FAILURES[err.httpStatus] : undefined;
-            setError(known ? t(known) : t('feedback.failed', { error: errorText(err) }));
+            const status = err instanceof ApiError ? err.httpStatus : 0;
+            // A used or expired snapshot can't be sent again: show a fresh one.
+            setPreview(null);
+            setRefresh((n) => n + 1);
+            const known = SEND_FAILURES[status];
+            setError(known ? t(known, { email: HELP_EMAIL }) : t('feedback.failed', { error: errorText(err) }));
         } finally {
             setSending(false);
         }
-    }, [canSend, request, clear, t]);
+    }, [canSend, request, shown, clear, t]);
 
     const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -145,6 +168,7 @@ export function FeedbackDialog() {
                         <CheckCircle2 size={28} className="feedback-done-icon" aria-hidden="true" />
                         <h2 id="feedback-title" className="feedback-title">{t('feedback.sent')}</h2>
                         <p className="feedback-lede">{t('feedback.sentRef')} <bdi dir="ltr">#{sentId}</bdi></p>
+                        <p className="feedback-hint">{t('feedback.sentRefHint', { email: HELP_EMAIL })}</p>
                     </div>
                     <div className="feedback-actions">
                         <button type="button" className="btn-primary" onClick={close} autoFocus>{t('feedback.close')}</button>
@@ -155,16 +179,25 @@ export function FeedbackDialog() {
         );
     }
 
+    const payload = shown?.payload as Record<string, unknown> | undefined;
+    const rows: [string, string][] = payload ? [
+        ...(typeof payload.kind === 'string' ? [[t('feedback.preview.kind'), t(`feedback.kind.${payload.kind as FeedbackKind}`)] as [string, string]] : []),
+        ...(typeof payload.email === 'string' ? [[t('feedback.preview.email'), payload.email] as [string, string]] : []),
+        ...Object.entries((payload.meta ?? {}) as Record<string, string | null>)
+            .filter(([, v]) => v)
+            .map(([k, v]) => [META_LABELS[k] ? t(META_LABELS[k]) : k, String(v)] as [string, string]),
+    ] : [];
+
     return createPortal(
         <div className="feedback-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !sending) close(); }}>
             <div ref={panel} className="feedback" role="dialog" aria-modal="true" aria-labelledby="feedback-title" aria-describedby="feedback-lede">
                 <div className="feedback-head">
-                    <h2 id="feedback-title" className="feedback-title">{t(prompted ? 'feedback.prompt.title' : 'feedback.title')}</h2>
+                    <h2 id="feedback-title" className="feedback-title">{t(prompted ? 'feedback.prompt.title' : reported ? 'feedback.report.title' : 'feedback.title')}</h2>
                     <button type="button" className="feedback-x" onClick={close} aria-label={t('feedback.close')} title={t('feedback.close')}>
                         <X size={16} />
                     </button>
                 </div>
-                <p id="feedback-lede" className="feedback-lede">{t(prompted ? 'feedback.prompt.lede' : 'feedback.lede')}</p>
+                <p id="feedback-lede" className="feedback-lede">{t(prompted ? 'feedback.prompt.lede' : reported ? 'feedback.report.lede' : 'feedback.lede')}</p>
 
                 <div className="feedback-kinds" role="group" aria-label={t('feedback.kind')}>
                     {KINDS.map((k) => (
@@ -185,7 +218,7 @@ export function FeedbackDialog() {
                     value={draft.message}
                     onChange={(e) => edit({ message: e.target.value })}
                     onKeyDown={onKeyDown}
-                    placeholder={t.bare(prompted ? 'feedback.prompt.placeholder' : 'feedback.placeholder')}
+                    placeholder={t.bare(prompted ? 'feedback.prompt.placeholder' : reported ? 'feedback.report.placeholder' : 'feedback.placeholder')}
                     aria-label={t('feedback.message')}
                     aria-invalid={tooLong}
                     rows={5}
@@ -198,23 +231,22 @@ export function FeedbackDialog() {
                     </p>
                 )}
 
-                {sessionId && (
-                    <label className="feedback-check">
-                        <input type="checkbox" checked={includeChat} onChange={(e) => edit({ includeChat: e.target.checked })} />
-                        <span>
-                            {t('feedback.includeChat')}
-                            <span className="feedback-hint">{t('feedback.includeChatHint')}</span>
-                        </span>
+                <div className="feedback-checks">
+                    {sessionId && (
+                        <label className="feedback-check" title={t.bare('feedback.includeChatHint')}>
+                            <input type="checkbox" checked={includeChat} onChange={(e) => edit({ includeChat: e.target.checked, chatId: sessionId })} />
+                            <span>{t('feedback.includeChat')}</span>
+                        </label>
+                    )}
+                    <label className="feedback-check" title={t.bare('feedback.includeLogsHint')}>
+                        <input type="checkbox" checked={draft.includeLogs} onChange={(e) => edit({ includeLogs: e.target.checked })} />
+                        <span>{t(reported ? 'feedback.includeLogsError' : 'feedback.includeLogs')}</span>
                     </label>
-                )}
-
-                <label className="feedback-check">
-                    <input type="checkbox" checked={draft.includeLogs} onChange={(e) => edit({ includeLogs: e.target.checked })} />
-                    <span>
-                        {t(reported ? 'feedback.includeLogsError' : 'feedback.includeLogs')}
-                        <span className="feedback-hint">{t('feedback.includeLogsHint')}</span>
-                    </span>
-                </label>
+                    <label className="feedback-check" title={t.bare('feedback.includeSystemHint')}>
+                        <input type="checkbox" checked={draft.includeSystem} onChange={(e) => edit({ includeSystem: e.target.checked })} />
+                        <span>{t('feedback.includeSystem')}</span>
+                    </label>
+                </div>
 
                 <input
                     className="feedback-email"
@@ -229,50 +261,60 @@ export function FeedbackDialog() {
                 />
 
                 <p className="feedback-note">
-                    {t('feedback.disclosure')}{(includeChat || draft.includeLogs) && <> {t('feedback.disclosureChat')}</>}{' '}
+                    {t('feedback.disclosure')}{' '}
                     <button type="button" className="feedback-link" aria-expanded={showDetails} onClick={() => setShowDetails((v) => !v)}>
                         {showDetails ? t('feedback.hideSent') : t('feedback.showSent')}
                     </button>
                 </p>
                 {showDetails && (
-                    <div className="feedback-details">
-                        {previewError && <p className="setup-error" role="alert">{t('feedback.previewFailed', { error: previewError })}</p>}
-                        {!preview && !previewError && <p className="feedback-hint"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('feedback.preparing')}</p>}
-                        {preview && (
+                    <div className="feedback-details" aria-busy={!previewSettled}>
+                        {shownError && <p className="setup-error" role="alert">{t('feedback.previewFailed', { error: shownError })}</p>}
+                        {!previewSettled && <p className="feedback-hint"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('feedback.preparing')}</p>}
+                        {shown && payload && (
                             <>
+                                {(payload.transcript != null || payload.logs != null || payload.system != null) && <p className="feedback-hint">{t('feedback.disclosureChat')}</p>}
                                 <dl className="feedback-meta">
                                     <div className="feedback-meta-row">
                                         <dt>{t('feedback.meta.destination')}</dt>
-                                        <dd><bdi dir="ltr">{preview.destination}</bdi></dd>
+                                        <dd><bdi dir="ltr">{shown.destination}</bdi></dd>
                                     </div>
-                                    {Object.entries(preview.meta).filter(([, v]) => v).map(([k, v]) => (
-                                        <div key={k} className="feedback-meta-row">
-                                            <dt>{META_LABELS[k] ? t(META_LABELS[k]) : k}</dt>
-                                            <dd><bdi dir="ltr">{v}</bdi></dd>
+                                    {rows.map(([label, value]) => (
+                                        <div key={label} className="feedback-meta-row">
+                                            <dt>{label}</dt>
+                                            <dd><bdi dir="ltr">{value}</bdi></dd>
                                         </div>
                                     ))}
                                 </dl>
-                                {preview.transcript != null && (
-                                    <pre className="feedback-transcript" dir="auto" tabIndex={0} aria-label={t('feedback.includeChat')}>{preview.transcript}</pre>
-                                )}
-                                {preview.logs != null && (
-                                    <pre className="feedback-transcript feedback-logs" dir="ltr" tabIndex={0} aria-label={t('feedback.includeLogs')}>{preview.logs}</pre>
-                                )}
+                                {PARTS.filter(([field]) => typeof payload[field] === 'string').map(([field, label]) => (
+                                    <section key={field} className="feedback-part" aria-label={t.bare(label)}>
+                                        <h3 className="feedback-part-label">{t(label)}</h3>
+                                        <pre
+                                            className={`feedback-transcript${field === 'logs' || field === 'system' ? ' feedback-logs' : ''}`}
+                                            dir={field === 'logs' || field === 'system' ? 'ltr' : 'auto'}
+                                            tabIndex={0}
+                                        >
+                                            {payload[field] as string}
+                                        </pre>
+                                    </section>
+                                ))}
                             </>
                         )}
                     </div>
                 )}
 
-                <p className="feedback-help">
-                    {t('feedback.helpLead')}{' '}
-                    <a href={`mailto:${HELP_EMAIL}`} target="_blank" rel="noopener noreferrer" className="feedback-link">
-                        {t('feedback.helpEmail', { email: HELP_EMAIL })}
-                    </a>
-                </p>
-
                 {error && <p className="setup-error" role="alert">{error}</p>}
 
                 <div className="feedback-actions">
+                    <a
+                        href={`mailto:${HELP_EMAIL}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="feedback-link feedback-mail"
+                        title={t.bare('feedback.helpLead')}
+                        aria-label={t('feedback.helpEmail', { email: HELP_EMAIL })}
+                    >
+                        <bdi dir="ltr">{HELP_EMAIL}</bdi>
+                    </a>
                     <button type="button" className="btn-secondary" onClick={close}>{t(prompted ? 'feedback.prompt.later' : 'feedback.cancel')}</button>
                     <button
                         type="button"

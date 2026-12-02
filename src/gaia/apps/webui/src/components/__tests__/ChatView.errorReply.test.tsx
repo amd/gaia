@@ -279,13 +279,14 @@ describe('Try again on a failed turn', () => {
         expect(useChatStore.getState().backendStalled).toBe(true);
     });
 
-    it('offers Report this on a failed turn, opening feedback as a bug with the error and logs', async () => {
+    it('offers Report this on a failed turn, opening feedback as a bug with nothing attached or prefilled', async () => {
         await sendAndFail(new Error('Lemonade returned 500'));
         act(() => useFeedbackStore.setState({ open: false, error: null }));
         fireEvent.click(screen.getByRole('button', { name: 'Report this' }));
         const fb = useFeedbackStore.getState();
         expect(fb).toMatchObject({ open: true, prompted: false });
-        expect(fb.draft).toMatchObject({ kind: 'bug', includeLogs: true });
+        expect(fb.draft).toMatchObject({ kind: 'bug', includeLogs: false, includeSystem: false, includeChat: false });
+        expect(fb.draft.message).toBe('');
         expect(fb.error).toBeTruthy();
     });
 

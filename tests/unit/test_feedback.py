@@ -56,6 +56,7 @@ class TestContractWithWorker:
         assert feedback.MAX_META == _ts_limit("meta")
         assert feedback.MAX_TRANSCRIPT == _ts_limit("transcript")
         assert feedback.MAX_LOGS == _ts_limit("logs")
+        assert feedback.MAX_SYSTEM == _ts_limit("system")
         assert feedback.MAX_BODY == _ts_limit("body")
 
     def test_every_field_gaia_sends_is_one_the_intake_accepts(self):
@@ -65,6 +66,7 @@ class TestContractWithWorker:
             email="a@b.co",
             transcript="t",
             logs="l",
+            system="s",
             meta=feedback.system_meta("desktop", locale="ar", model="m"),
         )
         assert set(payload) <= _ts_list("TOP_FIELDS")
@@ -138,6 +140,20 @@ class TestKnownSecrets:
         assert "plainsecret42" not in feedback.encode(payload).decode("utf-8")
 
 
+class TestCleanText:
+    def test_control_characters_go_here_so_the_preview_matches_what_is_stored(self):
+        payload = feedback.build_payload(
+            "red \x1b[31mtext\x00",
+            transcript="a\x07b\n\tc",
+            logs=" l\x1b ",
+            system="s\x9f",
+        )
+        assert payload["message"] == "red [31mtext"
+        assert payload["transcript"] == "ab\n\tc"
+        assert payload["logs"] == "l"
+        assert payload["system"] == "s"
+
+
 class TestBodySize:
     def test_sends_utf8_not_escapes(self):
         assert feedback.encode({"message": "مرحبا"}) == '{"message": "مرحبا"}'.encode(
@@ -183,6 +199,80 @@ class TestRecentLogs:
         assert "--- agent log: nothing written yet" in text
         assert home not in text
         assert "ghp_abc" not in text
+
+
+class TestSystemDetails:
+    @pytest.fixture
+    def config(self, tmp_path, monkeypatch):
+        from gaia.config import GaiaConfig
+
+        path = tmp_path / "config.json"
+        monkeypatch.setattr(
+            GaiaConfig, "config_path", staticmethod(lambda p=None: path)
+        )
+        return path
+
+    def test_lists_specs_and_settings_without_secrets_or_the_host_name(self, config):
+        import platform
+
+        home = str(Path.home())
+        config.write_text(
+            '{"default_model": "Gemma-4-E4B-it-GGUF", "fireworks_api_key": "fw_secretvalue123456",'
+            f' "documents_dir": {__import__("json").dumps(home + "/Documents")}}}',
+            encoding="utf-8",
+        )
+        text = feedback.system_details(
+            {
+                "gpu_name": "AMD Radeon 8060S",
+                "gpu_vram_gb": 48.0,
+                "npu_detected": True,
+                "lemonade_running": True,
+            }
+        )
+        assert text.startswith("PC\n- OS: ")
+        for line in (
+            "- Processor: ",
+            "- Memory: ",
+            "- GPU: AMD Radeon 8060S, 48 GB",
+            "- NPU: yes",
+            "- Model server: answering",
+        ):
+            assert line in text
+        assert '"default_model": "Gemma-4-E4B-it-GGUF"' in text
+        assert "fw_secretvalue123456" not in text
+        assert home not in text
+        node = platform.node()
+        assert not node or node.lower() not in text.lower()
+        assert len(text) <= feedback.MAX_SYSTEM
+
+    def test_addresses_accounts_and_paths_in_settings_show_only_as_set(self, config):
+        config.write_text(
+            '{"lemonade_base_url": "http://kalins-desktop.lan:13305", "default_model": "Gemma",'
+            ' "custom_models": [{"name": "m", "checkpoint": "D:/models/secret-project.gguf",'
+            ' "source_url": "https://huggingface.co/me/private"}], "account_email": "me@example.com",'
+            ' "flag": true}',
+            encoding="utf-8",
+        )
+        text = feedback.system_details()
+        for leaked in (
+            "kalins-desktop",
+            "secret-project",
+            "huggingface.co/me",
+            "me@example.com",
+        ):
+            assert leaked not in text
+        assert '"lemonade_base_url": "(set)"' in text
+        assert '"checkpoint": "(set)"' in text
+        assert '"default_model": "Gemma"' in text and '"flag": true' in text
+
+    def test_says_when_devices_were_not_read_and_when_there_is_no_config(self, config):
+        text = feedback.system_details()
+        assert "- GPU and NPU: not read" in text
+        assert "No config.json yet" in text
+
+    def test_a_broken_config_is_reported_not_hidden(self, config):
+        config.write_text("{not json", encoding="utf-8")
+        assert "config.json could not be read:" in feedback.system_details()
 
 
 class TestTranscript:
@@ -273,9 +363,9 @@ class TestSend:
             ),
             (
                 503,
-                {"error": "not configured on the server"},
-                502,
-                "couldn't take the feedback",
+                {"error": "Feedback is paused for today"},
+                503,
+                "Not sent: Feedback is paused",
             ),
             (502, None, 502, "HTTP 502"),
             (200, {"unexpected": True}, 502, "couldn't take the feedback"),
@@ -417,6 +507,35 @@ class TestRoute:
         r = client.post("/api/feedback", json={"message": "no logs"}, headers=UI)
         assert "logs" not in sent[1]
 
+    def test_includes_pc_specs_and_settings_when_asked(self, client, sent, monkeypatch):
+        from gaia.ui.routers import onboarding
+
+        async def probe():
+            return {
+                "gpu_name": "Test GPU",
+                "gpu_vram_gb": 8.0,
+                "npu_detected": False,
+                "lemonade_running": True,
+            }
+
+        monkeypatch.setattr(onboarding, "_probe_lemonade_devices", probe)
+        r = client.post(
+            "/api/feedback",
+            json={"message": "slow", "include_system": True},
+            headers=UI,
+        )
+        assert r.status_code == 200, r.text
+        assert "- GPU: Test GPU, 8 GB" in sent[0]["system"]
+        assert "- NPU: no" in sent[0]["system"]
+        r = client.post(
+            "/api/feedback/preview",
+            json={"message": "", "include_system": True},
+            headers=UI,
+        )
+        assert "- Processor: " in r.json()["payload"]["system"]
+        r = client.post("/api/feedback", json={"message": "plain"}, headers=UI)
+        assert "system" not in sent[1]
+
     def test_preview_shows_what_would_be_sent_and_sends_nothing(self, client, db, sent):
         sid = self._chat(db)
         r = client.post(
@@ -427,8 +546,73 @@ class TestRoute:
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["destination"] == "https://amd-gaia.ai/api/feedback"
-        assert body["meta"]["model"] == "Gemma-4-E4B-it-GGUF"
-        assert "It stopped" in body["transcript"]
+        assert body["payload"]["meta"]["model"] == "Gemma-4-E4B-it-GGUF"
+        assert "It stopped" in body["payload"]["transcript"]
+        # No message yet, so there is nothing to send and no token for it.
+        assert "message" not in body["payload"] and body["token"] is None
+        assert sent == []
+
+    def test_preview_is_the_whole_submission_and_send_transmits_that_snapshot(
+        self, client, db, sent, monkeypatch
+    ):
+        sid = self._chat(db)
+        lines = iter(["first read", "SECOND READ"])
+        monkeypatch.setattr(feedback, "recent_logs", lambda error: next(lines))
+        ask = {
+            "message": "key sk-abcdefghijklmnopqrstuvwxyz123456 broke",
+            "kind": "bug",
+            "email": "me@example.com",
+            "session_id": sid,
+            "include_transcript": True,
+            "include_logs": True,
+        }
+        shown = client.post("/api/feedback/preview", json=ask, headers=UI).json()
+        assert shown["payload"]["message"] == "key [redacted] broke"
+        assert shown["payload"]["kind"] == "bug"
+        assert shown["payload"]["email"] == "me@example.com"
+        assert shown["payload"]["logs"] == "first read"
+        r = client.post(
+            "/api/feedback", json={**ask, "preview_token": shown["token"]}, headers=UI
+        )
+        assert r.status_code == 200, r.text
+        # Exactly what was shown, not a second reading of the logs.
+        assert sent == [shown["payload"]]
+
+    def test_a_snapshot_sends_once_and_an_unknown_one_is_refused(self, client, sent):
+        shown = client.post(
+            "/api/feedback/preview", json={"message": "x"}, headers=UI
+        ).json()
+        ok = client.post(
+            "/api/feedback",
+            json={"message": "x", "preview_token": shown["token"]},
+            headers=UI,
+        )
+        assert ok.status_code == 200
+        again = client.post(
+            "/api/feedback",
+            json={"message": "x", "preview_token": shown["token"]},
+            headers=UI,
+        )
+        assert again.status_code == 410
+        assert "no longer current" in again.json()["detail"]
+        assert len(sent) == 1
+
+    def test_an_old_snapshot_expires(self, client, sent, monkeypatch):
+        shown = client.post(
+            "/api/feedback/preview", json={"message": "x"}, headers=UI
+        ).json()
+        real = feedback_router.time.monotonic
+        monkeypatch.setattr(
+            feedback_router.time,
+            "monotonic",
+            lambda: real() + feedback_router._PREVIEW_TTL_S + 1,
+        )
+        r = client.post(
+            "/api/feedback",
+            json={"message": "x", "preview_token": shown["token"]},
+            headers=UI,
+        )
+        assert r.status_code == 410
         assert sent == []
 
     def test_a_chat_needs_a_session_that_exists(self, client, sent):
@@ -472,7 +656,14 @@ class TestRoute:
 
 class TestCli:
     def _args(self, **kw):
-        base = {"message": "Love it", "kind": "praise", "email": None, "dry_run": False}
+        base = {
+            "message": "Love it",
+            "kind": "comment",
+            "email": None,
+            "dry_run": False,
+            "system": False,
+            "yes": True,
+        }
         base.update(kw)
         return argparse.Namespace(**base)
 
@@ -509,11 +700,49 @@ class TestCli:
         )
         feedback_cli.handle(self._args())
         assert "#5" in capsys.readouterr().out
-        assert calls[0]["kind"] == "praise"
+        assert calls[0]["kind"] == "comment"
         assert calls[0]["meta"]["surface"] == "cli"
         assert "transcript" not in calls[0]
         # Sending from the terminal counts: the Agent UI won't ask on this version.
         assert feedback_prompt.mark_asked(path=state) is False
+
+    def test_system_flag_adds_specs_and_settings(self, monkeypatch, capsys):
+        from gaia import feedback_cli
+
+        monkeypatch.setattr(feedback, "send", MagicMock())
+        feedback_cli.handle(self._args(dry_run=True, system=True))
+        out = capsys.readouterr().out
+        assert '"system": "PC\\n- OS: ' in out
+        assert "- Processor: " in out
+
+    def test_shows_what_it_sends_and_asks_first(self, monkeypatch, capsys):
+        from gaia import feedback_cli
+
+        send = MagicMock(return_value=feedback.FeedbackResult(8, False))
+        monkeypatch.setattr(feedback, "send", send)
+        monkeypatch.setattr(feedback_cli.sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(feedback_cli.sys.stdout, "isatty", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda prompt: "n")
+        feedback_cli.handle(self._args(yes=False))
+        out = capsys.readouterr().out
+        assert '"message": "Love it"' in out and "Not sent." in out
+        send.assert_not_called()
+        monkeypatch.setattr("builtins.input", lambda prompt: "y")
+        monkeypatch.setattr("gaia.ui.feedback_prompt.mark_asked", lambda: True)
+        feedback_cli.handle(self._args(yes=False))
+        send.assert_called_once()
+
+    def test_refuses_to_send_unasked_when_nobody_can_answer(self, monkeypatch, capsys):
+        from gaia import feedback_cli
+
+        send = MagicMock()
+        monkeypatch.setattr(feedback, "send", send)
+        monkeypatch.setattr(feedback_cli.sys.stdin, "isatty", lambda: False)
+        with pytest.raises(SystemExit) as e:
+            feedback_cli.handle(self._args(yes=False))
+        assert e.value.code == 2
+        assert "--yes" in capsys.readouterr().err
+        send.assert_not_called()
 
     def test_dry_run_sends_nothing(self, monkeypatch, capsys):
         from gaia import feedback_cli

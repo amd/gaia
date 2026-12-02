@@ -997,8 +997,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {t('logs.serverLog')}
                         </button>
                     )}
-                    {message.role === 'assistant' && (isError || endedBy) && !isStreaming && !message.stalled && (
-                        /* One click to tell the team, with the error and logs ticked; nothing is sent until they press Send. */
+                    {message.role === 'assistant' && !isStreaming && !message.stalled
+                        && (isError || endedBy || isModelFailure(message.content) || namesFailureRecord(message.content) || namesFailureRecord(message.failureText ?? '')) && (
+                        /* Opens a bug report; nothing is attached or sent until they tick and press Send. */
                         <button type="button" className="msg-try-again" onClick={() => reportBug((message.failureText || endedBy || message.content).slice(0, 4000))}>
                             <Bug size={12} aria-hidden="true" />
                             {t('feedback.report')}

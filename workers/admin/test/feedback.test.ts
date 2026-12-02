@@ -66,11 +66,11 @@ describe("parseSubmission", () => {
 describe("POST /api/feedback (public)", () => {
   it("stores feedback without any Access sign-in, and never stores the address", async () => {
     const env = prodEnv();
-    const res = await send(env, { message: "Love the NPU speed", kind: "praise", meta: { app_version: "0.26.0" } });
+    const res = await send(env, { message: "Love the NPU speed", kind: "comment", meta: { app_version: "0.26.0" } });
     expect(res.status).toBe(201);
     const { id } = (await res.json()) as { id: number };
     const row = await env.DB.prepare("SELECT * FROM feedback WHERE id = ?").bind(id).first<Record<string, string>>();
-    expect(row).toMatchObject({ message: "Love the NPU speed", kind: "praise", status: "new", app_version: "0.26.0" });
+    expect(row).toMatchObject({ message: "Love the NPU speed", kind: "comment", status: "new", app_version: "0.26.0" });
     expect(JSON.stringify(row)).not.toContain("203.0.113.7");
     expect(row!.ip_hash).toMatch(/^[0-9a-f]{32}$/);
   });
@@ -137,6 +137,15 @@ describe("POST /api/feedback (public)", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback").first<{ n: number }>())!.n).toBe(1);
   });
 
+  it("stores a repeat of the same text when it now carries something new", async () => {
+    const env = prodEnv();
+    const a = (await (await send(env, { message: "same text" })).json()) as { id: number };
+    const withLogs = await send(env, { message: "same text", logs: "Error shown:\nBoom" });
+    expect(withLogs.status).toBe(201);
+    expect(((await withLogs.json()) as { id: number }).id).not.toBe(a.id);
+    expect((await send(env, { message: "same text", logs: "Error shown:\nBoom" })).status).toBe(200);
+  });
+
   it("rate-limits one sender, with Retry-After, without blocking anyone else", async () => {
     const env = prodEnv();
     for (let i = 0; i < RATE.perSender10Min; i++) expect((await send(env, { message: `m${i}` })).status).toBe(201);
@@ -199,7 +208,7 @@ describe("POST /api/feedback (public)", () => {
 describe("triage API (/admin/api/feedback)", () => {
   async function seeded() {
     const env = devEnv();
-    await send(env, { message: "App crashes when I attach a 100% CPU PDF", kind: "bug", transcript: "user: summarize\nassistant: ...", logs: "Error shown:\nModel ran out of context", meta: { app_version: "0.26.0", os: "Windows" } });
+    await send(env, { message: "App crashes when I attach a 100% CPU PDF", kind: "bug", transcript: "user: summarize\nassistant: ...", logs: "Error shown:\nModel ran out of context", system: "PC\n- Memory: 64 GB", meta: { app_version: "0.26.0", os: "Windows" } });
     await send(env, { message: "Please add dark mode to the TUI", kind: "idea" }, {}, "198.51.100.2");
     await send(env, { message: "Buy cheap watches", email: "spam@x.io" }, {}, "198.51.100.3");
     await edit(env, 3, { status: "spam" });
@@ -212,7 +221,7 @@ describe("triage API (/admin/api/feedback)", () => {
     const env = await seeded();
     const r = await list(env);
     expect(r.items.map((i) => i.id)).toEqual([2, 1]);
-    expect(r.items[1]).toMatchObject({ kind: "bug", has_transcript: true, has_logs: true, message_length: 40 });
+    expect(r.items[1]).toMatchObject({ kind: "bug", has_transcript: true, has_logs: true, has_system: true, message_length: 40 });
     expect(r.items[0]).toMatchObject({ has_transcript: false, has_logs: false });
     expect(r.items[1]).not.toHaveProperty("logs");
     expect(r.items[1]).not.toHaveProperty("transcript");
@@ -244,7 +253,7 @@ describe("triage API (/admin/api/feedback)", () => {
   it("returns one item in full with how many its sender sent, never the hash", async () => {
     const env = await seeded();
     const r = (await (await admin(env, "/api/feedback/1")).json()) as Record<string, unknown>;
-    expect(r).toMatchObject({ id: 1, transcript: "user: summarize\nassistant: ...", logs: "Error shown:\nModel ran out of context", from_sender: 1 });
+    expect(r).toMatchObject({ id: 1, transcript: "user: summarize\nassistant: ...", logs: "Error shown:\nModel ran out of context", system: "PC\n- Memory: 64 GB", from_sender: 1 });
     expect(r).not.toHaveProperty("ip_hash");
     expect((await admin(env, "/api/feedback/99")).status).toBe(404);
   });
@@ -297,12 +306,13 @@ describe("removeOldTranscripts", () => {
     const recent = new Date(NOW.getTime() - 86_400_000).toISOString();
     for (const [at, msg] of [[old, "old"], [recent, "new"]]) {
       await db.prepare("INSERT INTO feedback (created_at, message, transcript, logs, ip_hash) VALUES (?, ?, 'chat', 'log', 'h')").bind(at, msg).run();
+      await db.prepare("UPDATE feedback SET system = 'pc' WHERE message = ?").bind(msg).run();
     }
     expect(await removeOldTranscripts(db)).toBe(1);
-    const rows = (await db.prepare("SELECT message, transcript, logs, transcript_removed_at FROM feedback ORDER BY id").all()).results;
+    const rows = (await db.prepare("SELECT message, transcript, logs, system, transcript_removed_at FROM feedback ORDER BY id").all()).results;
     expect(rows).toEqual([
-      { message: "old", transcript: null, logs: null, transcript_removed_at: NOW.toISOString() },
-      { message: "new", transcript: "chat", logs: "log", transcript_removed_at: null },
+      { message: "old", transcript: null, logs: null, system: null, transcript_removed_at: NOW.toISOString() },
+      { message: "new", transcript: "chat", logs: "log", system: "pc", transcript_removed_at: null },
     ]);
   });
 });

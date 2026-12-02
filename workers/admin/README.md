@@ -33,13 +33,14 @@ feedback, which a person writes and sends on purpose.
 ### The feedback intake
 
 `POST amd-gaia.ai/api/feedback` is the only route outside Cloudflare Access. The GAIA backend
-sends it JSON: `{"message", "kind"?: "bug"|"idea"|"praise", "email"?, "transcript"?, "logs"?,
-"meta"?: {app_version, os, arch, model, harness, surface, locale}}`. `transcript` is the chat
-and `logs` the error being reported plus GAIA's newest log lines; the user ticks each, and
-both are redacted on their PC first. It answers `201 {"id"}`, or
+sends it JSON: `{"message", "kind"?: "bug"|"idea"|"comment", "email"?, "transcript"?, "logs"?,
+"system"?, "meta"?: {app_version, os, arch, model, harness, surface, locale}}`. `transcript` is
+the chat, `logs` the error being reported plus GAIA's newest log lines, and `system` the PC's
+specs (processor, memory, GPU, NPU, disk) with GAIA's `config.json`; the user ticks each, and
+all three are redacted on their PC first. It answers `201 {"id"}`, or
 `200 {"id", "duplicate": true}` when the same sender repeats the same text within the hour.
 
-- **Limits:** message 5,000 characters, transcript 200,000, logs 100,000, whole body
+- **Limits:** message 5,000 characters, transcript 200,000, logs 100,000, system 20,000, whole body
   1.5 MB of UTF-8 (the app trims the oldest part of the chat to fit); unknown fields are
   refused with 400 so a client and the Worker cannot drift apart silently.
 - **Abuse:** JSON only (a cross-site browser form cannot send it), 5 per sender per 10
@@ -49,7 +50,7 @@ both are redacted on their PC first. It answers `201 {"id"}`, or
   never stored. Also add a Cloudflare rate-limiting rule on `/api/feedback` (Security →
   WAF → Rate limiting rules, for example 10 requests a minute per IP) so a flood is
   stopped at the edge before it reaches the Worker.
-- **Retention:** transcripts and logs are deleted 90 days after they arrive, by the nightly
+- **Retention:** transcripts, logs and system details are deleted 90 days after they arrive, by the nightly
   job; the message stays until someone deletes it on the Feedback page.
 
 ## Run it locally

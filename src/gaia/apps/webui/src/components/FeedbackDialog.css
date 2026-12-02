@@ -141,16 +141,21 @@
     font-weight: 600;
 }
 
+.feedback-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 20px;
+}
+
 .feedback-check {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     font-size: 13px;
     cursor: pointer;
 }
 
 .feedback-check input {
-    margin-block-start: 3px;
     accent-color: var(--accent);
 }
 
@@ -176,13 +181,11 @@
     cursor: pointer;
 }
 
-.feedback-help {
-    color: var(--text-secondary);
+/* The team's address sits quietly at the start of the button row. */
+.feedback-mail {
+    align-self: center;
+    margin-inline-end: auto;
     font-size: 12px;
-}
-
-.feedback-help a {
-    white-space: nowrap;
 }
 
 .feedback-details {
@@ -228,6 +231,13 @@
     unicode-bidi: plaintext;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+}
+
+.feedback-part-label {
+    margin-block-end: 3px;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
 }
 
 .feedback-logs {

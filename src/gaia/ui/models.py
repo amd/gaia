@@ -240,13 +240,17 @@ class FeedbackRequest(BaseModel):
     """What the Send feedback dialog sends; the backend adds system details."""
 
     message: str = Field(..., max_length=20000)
-    kind: Optional[Literal["bug", "idea", "praise"]] = None
+    kind: Optional[Literal["bug", "idea", "comment"]] = None
     email: Optional[str] = Field(None, max_length=254)
     #: The chat to include; only read when ``include_transcript`` is true.
     session_id: Optional[str] = Field(None, max_length=100)
     include_transcript: bool = False
-    #: The newest lines of GAIA's logs, redacted; ticked when reporting an error.
+    #: The newest lines of GAIA's logs, redacted.
     include_logs: bool = False
+    #: This PC's specs and GAIA's settings (config.json), redacted.
+    include_system: bool = False
+    #: From a preview: send exactly the snapshot it showed, ignoring the other fields.
+    preview_token: Optional[str] = Field(None, max_length=64)
     #: The error the user is reporting, as the chat showed it.
     error: Optional[str] = Field(None, max_length=4000)
     locale: Optional[str] = Field(None, max_length=35)
@@ -254,12 +258,13 @@ class FeedbackRequest(BaseModel):
 
 
 class FeedbackPreview(BaseModel):
-    """Exactly what would be sent besides the message, so the user can check it first."""
+    """Exactly what would be sent, so the user can check it first."""
 
-    meta: Dict[str, Optional[str]]
-    transcript: Optional[str] = None
-    logs: Optional[str] = None
     destination: str
+    #: The submission as it would go: message, kind, email, meta, transcript, logs, system.
+    payload: Dict[str, Any]
+    #: Sends this same snapshot; absent while the message is still empty.
+    token: Optional[str] = None
 
 
 class FeedbackSent(BaseModel):

@@ -2009,38 +2009,18 @@
     "type": "object"
   },
   "FeedbackPreview": {
-    "description": "Exactly what would be sent besides the message, so the user can check it first.",
+    "description": "Exactly what would be sent, so the user can check it first.",
     "properties": {
       "destination": {
         "title": "Destination",
         "type": "string"
       },
-      "logs": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "title": "Logs"
-      },
-      "meta": {
-        "additionalProperties": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "title": "Meta",
+      "payload": {
+        "additionalProperties": true,
+        "title": "Payload",
         "type": "object"
       },
-      "transcript": {
+      "token": {
         "anyOf": [
           {
             "type": "string"
@@ -2049,12 +2029,12 @@
             "type": "null"
           }
         ],
-        "title": "Transcript"
+        "title": "Token"
       }
     },
     "required": [
-      "meta",
-      "destination"
+      "destination",
+      "payload"
     ],
     "title": "FeedbackPreview",
     "type": "object"
@@ -2140,6 +2120,11 @@
         "title": "Include Logs",
         "type": "boolean"
       },
+      "include_system": {
+        "default": false,
+        "title": "Include System",
+        "type": "boolean"
+      },
       "include_transcript": {
         "default": false,
         "title": "Include Transcript",
@@ -2151,7 +2136,7 @@
             "enum": [
               "bug",
               "idea",
-              "praise"
+              "comment"
             ],
             "type": "string"
           },
@@ -2177,6 +2162,18 @@
         "maxLength": 20000,
         "title": "Message",
         "type": "string"
+      },
+      "preview_token": {
+        "anyOf": [
+          {
+            "maxLength": 64,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Preview Token"
       },
       "session_id": {
         "anyOf": [

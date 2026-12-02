@@ -10,7 +10,9 @@ CREATE TABLE feedback (
   transcript   TEXT,
   -- The error the user reported and the newest lines of GAIA's logs, redacted on their PC.
   logs         TEXT,
-  -- When the nightly job deleted the transcript and logs (kept 90 days).
+  -- The PC's specs and GAIA's settings, when the user ticked it; redacted on their PC.
+  system       TEXT,
+  -- When the nightly job deleted the transcript, logs and system details (kept 90 days).
   transcript_removed_at TEXT,
   app_version  TEXT,
   os           TEXT,

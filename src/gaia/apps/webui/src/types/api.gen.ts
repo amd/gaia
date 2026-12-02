@@ -749,15 +749,14 @@ export interface FeaturesUpdate {
   };
 }
 /**
- * Exactly what would be sent besides the message, so the user can check it first.
+ * Exactly what would be sent, so the user can check it first.
  */
 export interface FeedbackPreview {
   destination: string;
-  logs?: string | null;
-  meta: {
-    [k: string]: string | null | undefined;
+  payload: {
+    [k: string]: unknown | undefined;
   };
-  transcript?: string | null;
+  token?: string | null;
 }
 /**
  * Whether the Agent UI should ask for feedback now: once per version, after real use of it.
@@ -779,10 +778,12 @@ export interface FeedbackRequest {
   email?: string | null;
   error?: string | null;
   include_logs?: boolean;
+  include_system?: boolean;
   include_transcript?: boolean;
-  kind?: ("bug" | "idea" | "praise") | null;
+  kind?: ("bug" | "idea" | "comment") | null;
   locale?: string | null;
   message: string;
+  preview_token?: string | null;
   session_id?: string | null;
   surface?: "desktop" | "browser" | "mobile";
 }

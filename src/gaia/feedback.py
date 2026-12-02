@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 FEEDBACK_URL = "https://amd-gaia.ai/api/feedback"
 #: Where people write about issues, collaboration or feature requests (as the README says).
 HELP_EMAIL = "gaia@amd.com"
-KINDS = ("bug", "idea", "praise")
+KINDS = ("bug", "idea", "comment")
 # The intake's own limits (workers/admin/src/feedback.ts); checked here so the
 # user hears about them before anything is sent.
 MAX_MESSAGE = 5000
@@ -29,6 +29,7 @@ MAX_EMAIL = 254
 MAX_META = 200
 MAX_TRANSCRIPT = 200_000
 MAX_LOGS = 100_000
+MAX_SYSTEM = 20_000
 #: The whole request, in UTF-8 bytes; a long chat is trimmed further to fit.
 MAX_BODY = 1_500_000
 #: How many of a chat's newest messages a transcript covers.
@@ -40,6 +41,15 @@ TIMEOUT_S = 20
 
 _TRIMMED = "[earlier part of the chat left out to fit]\n\n"
 _EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+# What the intake strips (CONTROLS in workers/admin/src/feedback.ts); done here
+# too, so the preview shows the text as the team will get it.
+_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+# Settings whose value can name a computer, an account or a place on disk.
+_PLACE_KEY = re.compile(
+    r"url|host|path|dir|folder|file|checkpoint|mmproj|source|email|account|user",
+    re.IGNORECASE,
+)
+_SET = "(set)"
 _TRIMMED_LOGS = "[earlier log lines left out to fit]\n\n"
 
 
@@ -83,6 +93,21 @@ def _redact(text: str) -> str:
     from gaia.llm.failure_record import redact
 
     return redact(text, _known_secrets())
+
+
+def _clean(text: str) -> str:
+    return _CONTROLS.sub("", text).strip()
+
+
+def _without_places(value: Any, key: str = "") -> Any:
+    """*value* (parsed config.json) with addresses, accounts and paths shown only as set."""
+    if isinstance(value, dict):
+        return {k: _without_places(v, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_places(v, key) for v in value]
+    if isinstance(value, str) and value and _PLACE_KEY.search(key):
+        return _SET
+    return value
 
 
 def _clip(value: Optional[str], limit: int = MAX_META) -> Optional[str]:
@@ -194,6 +219,91 @@ def recent_logs(error: Optional[str] = None) -> str:
     return text
 
 
+def _cpu_name() -> Optional[str]:
+    """The processor's marketing name, which ``platform.processor()`` rarely gives."""
+    system = platform.system()
+    if system == "Windows":
+        import winreg
+
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            ) as key:
+                return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+        except OSError:
+            return platform.processor() or None
+    if system == "Linux":
+        try:
+            with open("/proc/cpuinfo", encoding="utf-8") as f:
+                for line in f:
+                    if line.lower().startswith("model name"):
+                        return line.split(":", 1)[1].strip()
+        except OSError:
+            return platform.processor() or None
+    return platform.processor() or None
+
+
+def system_details(devices: Optional[Mapping[str, Any]] = None) -> str:
+    """This PC's specs and GAIA's settings, redacted: what a bug often turns on.
+
+    *devices* is what the model server reported (``gpu_name``, ``gpu_vram_gb``,
+    ``npu_detected``, ``lemonade_running``); without it the GPU and NPU read
+    "not read". The hostname and user name are never included.
+    """
+    import shutil
+
+    import psutil
+
+    from gaia.config import GaiaConfig
+    from gaia.home import gaia_home
+    from gaia.llm.failure_record import redact_value
+
+    cpu = _cpu_name() or "unknown"
+    cores = os.cpu_count()
+    lines = [
+        "PC",
+        f"- OS: {platform.system()} {platform.release()} ({platform.version()}), {platform.machine()}",
+        f"- Processor: {cpu}" + (f", {cores} logical cores" if cores else ""),
+        f"- Memory: {psutil.virtual_memory().total / 1024**3:.0f} GB",
+    ]
+    try:
+        free = shutil.disk_usage(gaia_home()).free / 1024**3
+        lines.append(f"- Free disk where GAIA keeps its files: {free:.0f} GB")
+    except OSError as e:
+        lines.append(f"- Free disk where GAIA keeps its files: not read ({e})")
+    if devices is None:
+        lines.append("- GPU and NPU: not read")
+    else:
+        gpu = devices.get("gpu_name")
+        vram = devices.get("gpu_vram_gb")
+        npu = devices.get("npu_detected")
+        if gpu:
+            lines.append(f"- GPU: {gpu}" + (f", {vram:g} GB" if vram else ""))
+        else:
+            lines.append("- GPU: not reported by the model server")
+        lines.append(
+            "- NPU: " + ("not reported" if npu is None else "yes" if npu else "no")
+        )
+        running = "answering" if devices.get("lemonade_running") else "not answering"
+        lines.append(f"- Model server: {running}")
+
+    path = GaiaConfig.config_path()
+    lines += ["", "GAIA settings (config.json)"]
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        lines.append("No config.json yet: every setting is at its default.")
+    except (OSError, ValueError) as e:
+        # An unreadable config is often the bug itself, so say what is wrong with it.
+        lines.append(f"config.json could not be read: {e}")
+    else:
+        safe = redact_value(_without_places(raw), _known_secrets())
+        lines.append(json.dumps(safe, indent=2, ensure_ascii=False, sort_keys=True))
+    text = _redact("\n".join(lines)).strip()
+    return text[:MAX_SYSTEM]
+
+
 def encode(payload: Mapping[str, Any]) -> bytes:
     """The request body: UTF-8 as is, so Arabic costs 2 bytes a letter, not 6."""
     return json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -224,11 +334,17 @@ def build_payload(
     email: Optional[str] = None,
     transcript: Optional[str] = None,
     logs: Optional[str] = None,
+    system: Optional[str] = None,
     meta: Optional[Mapping[str, Optional[str]]] = None,
+    require_message: bool = True,
 ) -> Dict[str, Any]:
-    """The JSON the intake accepts; raises FeedbackError (400) on what it would refuse."""
-    text = _redact((message or "").strip())
-    if not text:
+    """The JSON the intake accepts; raises FeedbackError (400) on what it would refuse.
+
+    A preview of a message not written yet passes ``require_message=False`` and
+    gets the rest without a ``message``.
+    """
+    text = _clean(_redact(message or ""))
+    if not text and require_message:
         raise FeedbackError("Write what happened or what you'd like before sending.")
     if len(text) > MAX_MESSAGE:
         raise FeedbackError(
@@ -236,7 +352,7 @@ def build_payload(
         )
     if kind is not None and kind not in KINDS:
         raise FeedbackError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}.")
-    payload: Dict[str, Any] = {"message": text}
+    payload: Dict[str, Any] = {"message": text} if text else {}
     if kind:
         payload["kind"] = kind
     email = (email or "").strip()
@@ -245,10 +361,13 @@ def build_payload(
         if len(email) > MAX_EMAIL or not _EMAIL.fullmatch(email):
             raise FeedbackError(f"{email!r} doesn't look like an email address.")
         payload["email"] = email
+    transcript, logs, system = (_clean(t or "") for t in (transcript, logs, system))
     if transcript:
         payload["transcript"] = transcript[-MAX_TRANSCRIPT:]
     if logs:
         payload["logs"] = logs[-MAX_LOGS:]
+    if system:
+        payload["system"] = system[:MAX_SYSTEM]
     if meta:
         payload["meta"] = {k: v for k, v in meta.items() if v}
     _fit(payload)
@@ -299,6 +418,9 @@ def send(payload: Mapping[str, Any]) -> FeedbackResult:
         raise FeedbackError(f"Not sent: {reason}", status=429)
     if resp.status_code in (400, 413, 415):
         raise FeedbackError(f"{host} refused the feedback: {reason}", status=400)
+    if resp.status_code == 503:
+        # The intake answered: it is paused or not set up, which is not a network problem.
+        raise FeedbackError(f"Not sent: {reason}", status=503)
     raise FeedbackError(
         f"{host} couldn't take the feedback right now ({reason}). Try again later, "
         "or report it at https://github.com/amd/gaia/issues.",

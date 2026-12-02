@@ -879,7 +879,7 @@ On Windows, `--lemonade` also kills orphaned `llama-server.exe` and `lemonade-tr
 
 ### Feedback Command
 
-Send a bug report, an idea or praise to the GAIA team at amd-gaia.ai.
+Send a bug report, an idea or a comment to the GAIA team at amd-gaia.ai.
 
 ```bash
 gaia feedback [MESSAGE] [OPTIONS]
@@ -887,22 +887,24 @@ gaia feedback [MESSAGE] [OPTIONS]
 
 The message goes with the GAIA version, OS and agent program; secrets and your home folder
 are taken out first. No chat or log is included; use **Send feedback** in the
-[Agent UI](/guides/agent-ui/desktop#send-feedback) to attach those. Omit `MESSAGE` to read it
-from stdin.
+[Agent UI](/guides/agent-ui/desktop#send-feedback) to attach those. It prints exactly what it
+will send and asks before sending. Omit `MESSAGE` to read it from stdin.
 
 **Options:**
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `--kind` | `bug`, `idea` or `praise` | What it is |
+| `--kind` | `bug`, `idea` or `comment` | What it is |
 | `--email` | string | Where the team may reply |
+| `--system` | flag | Include this PC's specs (processor, memory, disk) and GAIA's settings (`config.json`), with secrets and your home folder taken out |
+| `-y`, `--yes` | flag | Send without asking first; needed when not run from a terminal (a script, or a message piped in) |
 | `--dry-run` | flag | Print exactly what would be sent, and send nothing |
 
 ```bash
 gaia feedback --kind bug "Setup froze on Checking this PC"
 ```
 
-Exits 1 with the reason when it can't be sent (no internet, too many in a short time, or GAIA
+Exits 2 when it would have to send unasked (no terminal and no `--yes`), and 1 with the reason when it can't be sent (no internet, too many in a short time, or GAIA
 set to Offline). For issues, feature ideas or working together, email
 [gaia@amd.com](mailto:gaia@amd.com).
 

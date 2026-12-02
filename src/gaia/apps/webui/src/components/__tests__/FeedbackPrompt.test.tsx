@@ -50,7 +50,7 @@ describe('FeedbackPrompt', () => {
         expect(useFeedbackStore.getState()).toMatchObject({ open: true, prompted: true });
         expect(screen.getByRole('heading', { name: 'Could you do us a quick favor?' })).toBeInTheDocument();
         expect(screen.getByText(/helps us decide what to work on next/)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Maybe later' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Not now' })).toBeInTheDocument();
     });
 
     it('does not ask when recording the ask fails, so it can never ask twice', async () => {

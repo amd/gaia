@@ -14,7 +14,7 @@
 import { rangeDays } from "./api";
 import { isLocalhost } from "./auth";
 
-export const KINDS = ["bug", "idea", "praise"] as const;
+export const KINDS = ["bug", "idea", "comment"] as const;
 export type Kind = (typeof KINDS)[number];
 export const STATUSES = ["new", "triaged", "resolved", "wontfix", "spam"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -31,6 +31,8 @@ export const LIMITS = {
   transcript: 200_000,
   /** Characters: the error the user reported, then the newest lines of GAIA's logs. */
   logs: 100_000,
+  /** Characters: this PC's specs and GAIA's settings, when the user ticks it. */
+  system: 20_000,
   note: 4000,
 } as const;
 
@@ -51,6 +53,7 @@ export interface Submission {
   email: string | null;
   transcript: string | null;
   logs: string | null;
+  system: string | null;
   meta: Record<MetaField, string | null>;
 }
 
@@ -64,7 +67,7 @@ export class FeedbackError extends Error {
   }
 }
 
-const TOP_FIELDS = ["message", "kind", "email", "transcript", "logs", "meta"];
+const TOP_FIELDS = ["message", "kind", "email", "transcript", "logs", "system", "meta"];
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // NUL and the C0/C1 controls other than tab and newlines never belong in feedback text.
 const CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
@@ -102,6 +105,7 @@ export function parseSubmission(raw: unknown): Submission {
 
   const transcript = optionalText(body.transcript, "transcript", LIMITS.transcript);
   const logs = optionalText(body.logs, "logs", LIMITS.logs);
+  const system = optionalText(body.system, "system", LIMITS.system);
 
   const meta = Object.fromEntries(META_FIELDS.map((f) => [f, null])) as Record<MetaField, string | null>;
   if (body.meta !== undefined && body.meta !== null) {
@@ -111,10 +115,9 @@ export function parseSubmission(raw: unknown): Submission {
     if (extra.length) throw bad(`Unknown meta field(s): ${extra.join(", ")}. Accepted: ${META_FIELDS.join(", ")}.`);
     for (const f of META_FIELDS) meta[f] = optionalText(m[f], `meta.${f}`, LIMITS.meta);
   }
-  return { kind, message, email, transcript, logs, meta };
+  return { kind, message, email, transcript, logs, system, meta };
 }
 
-/** An HMAC of the sender's address: enough to count repeats, not to recover the address. */
 /** Who a sender is for rate limits: an IPv4 address, or an IPv6 address's /64 network (one machine can hold all of it). */
 export function senderKey(ip: string): string {
   if (!ip.includes(":")) return ip;
@@ -125,6 +128,7 @@ export function senderKey(ip: string): string {
   return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
 }
 
+/** An HMAC of the sender's key: enough to count repeats, not to recover the address. */
 export async function senderHash(ip: string, salt: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(salt), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(ip)));
@@ -140,10 +144,11 @@ export async function storeSubmission(db: D1Database, s: Submission, sender: str
          (SELECT COUNT(*) FROM feedback WHERE ip_hash = ?1 AND created_at >= ?2) AS recent,
          (SELECT COUNT(*) FROM feedback WHERE ip_hash = ?1 AND created_at >= ?3) AS today,
          (SELECT COUNT(*) FROM feedback WHERE created_at >= ?3) AS everyone,
-         (SELECT IFNULL(SUM(length(message) + IFNULL(length(transcript), 0) + IFNULL(length(logs), 0)), 0) FROM feedback WHERE created_at >= ?3) AS chars,
-         (SELECT id FROM feedback WHERE ip_hash = ?1 AND message = ?4 AND created_at >= ?5 ORDER BY id DESC LIMIT 1) AS dup`,
+         (SELECT IFNULL(SUM(length(message) + IFNULL(length(transcript), 0) + IFNULL(length(logs), 0) + IFNULL(length(system), 0)), 0) FROM feedback WHERE created_at >= ?3) AS chars,
+         (SELECT id FROM feedback WHERE ip_hash = ?1 AND message = ?4 AND created_at >= ?5
+            AND IFNULL(transcript, '') = ?6 AND IFNULL(logs, '') = ?7 AND IFNULL(system, '') = ?8 ORDER BY id DESC LIMIT 1) AS dup`,
     )
-    .bind(sender, at(10 * 60_000), at(86_400_000), s.message, at(3_600_000))
+    .bind(sender, at(10 * 60_000), at(86_400_000), s.message, at(3_600_000), s.transcript ?? "", s.logs ?? "", s.system ?? "")
     .first<{ recent: number; today: number; everyone: number; chars: number; dup: number | null }>();
   if (c?.dup != null) return { id: c.dup, duplicate: true };
   if ((c?.recent ?? 0) >= RATE.perSender10Min) throw new FeedbackError("Too much feedback from this address in the last 10 minutes. Try again in a few minutes.", 429, 600);
@@ -155,10 +160,10 @@ export async function storeSubmission(db: D1Database, s: Submission, sender: str
 
   const row = await db
     .prepare(
-      `INSERT INTO feedback (created_at, kind, message, email, transcript, logs, app_version, os, arch, model, harness, surface, locale, ip_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      `INSERT INTO feedback (created_at, kind, message, email, transcript, logs, system, app_version, os, arch, model, harness, surface, locale, ip_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     )
-    .bind(now.toISOString(), s.kind, s.message, s.email, s.transcript, s.logs, ...META_FIELDS.map((f) => s.meta[f]), sender)
+    .bind(now.toISOString(), s.kind, s.message, s.email, s.transcript, s.logs, s.system, ...META_FIELDS.map((f) => s.meta[f]), sender)
     .first<{ id: number }>();
   if (!row) throw new Error("Storing feedback returned no row id.");
   return { id: row.id, duplicate: false };
@@ -226,7 +231,7 @@ export async function handleIntake(req: Request, env: IntakeEnv, now = new Date(
     }
     const s = parseSubmission(raw);
     const { id, duplicate } = await storeSubmission(env.DB, s, await senderHash(senderKey(ip), env.FEEDBACK_SALT), now);
-    if (!duplicate) console.log(JSON.stringify({ event: "feedback-received", id, kind: s.kind, transcript: s.transcript != null, logs: s.logs != null }));
+    if (!duplicate) console.log(JSON.stringify({ event: "feedback-received", id, kind: s.kind, transcript: s.transcript != null, logs: s.logs != null, system: s.system != null }));
     return reply({ id, duplicate }, duplicate ? 200 : 201);
   } catch (e) {
     if (!(e instanceof FeedbackError)) throw e;
@@ -244,6 +249,7 @@ export interface FeedbackRow {
   email: string | null;
   transcript: string | null;
   logs: string | null;
+  system: string | null;
   transcript_removed_at: string | null;
   app_version: string | null;
   os: string | null;
@@ -263,7 +269,7 @@ export interface FeedbackRow {
 export const LIST_MAX = 500;
 const PREVIEW = 300;
 const LIST_COLS =
-  "id, created_at, kind, substr(message, 1, " + PREVIEW + ") AS message, length(message) AS message_length, email, transcript IS NOT NULL AS has_transcript, logs IS NOT NULL AS has_logs, " +
+  "id, created_at, kind, substr(message, 1, " + PREVIEW + ") AS message, length(message) AS message_length, email, transcript IS NOT NULL AS has_transcript, logs IS NOT NULL AS has_logs, system IS NOT NULL AS has_system, " +
   "app_version, os, arch, model, harness, surface, locale, status, note, issue_url, updated_at, updated_by";
 
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => "\\" + c);
@@ -295,7 +301,7 @@ export async function listFeedback(db: D1Database, url: URL, now = new Date()): 
     .prepare(`SELECT ${LIST_COLS} FROM feedback WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ${LIST_MAX + 1}`)
     .bind(...args)
     .all<Record<string, unknown>>();
-  const rows = items.results.map((r) => ({ ...r, has_transcript: !!r.has_transcript, has_logs: !!r.has_logs }));
+  const rows = items.results.map((r) => ({ ...r, has_transcript: !!r.has_transcript, has_logs: !!r.has_logs, has_system: !!r.has_system }));
 
   const counts = await db
     .prepare("SELECT status, IFNULL(kind, 'none') AS kind, COUNT(*) AS n FROM feedback WHERE created_at >= ? GROUP BY status, kind")
@@ -325,7 +331,7 @@ export async function listFeedback(db: D1Database, url: URL, now = new Date()): 
 export async function getFeedback(db: D1Database, id: number): Promise<(FeedbackRow & { from_sender: number }) | null> {
   return db
     .prepare(
-      "SELECT f.id, f.created_at, f.kind, f.message, f.email, f.transcript, f.logs, f.transcript_removed_at, f.app_version, f.os, f.arch, f.model, f.harness, " +
+      "SELECT f.id, f.created_at, f.kind, f.message, f.email, f.transcript, f.logs, f.system, f.transcript_removed_at, f.app_version, f.os, f.arch, f.model, f.harness, " +
         "f.surface, f.locale, f.status, f.note, f.issue_url, f.updated_at, f.updated_by, " +
         "(SELECT COUNT(*) FROM feedback g WHERE g.ip_hash = f.ip_hash) AS from_sender FROM feedback f WHERE f.id = ?",
     )
@@ -388,11 +394,11 @@ export async function deleteFeedback(db: D1Database, id: number): Promise<boolea
   return (await db.prepare("DELETE FROM feedback WHERE id = ? RETURNING id").bind(id).first<{ id: number }>()) != null;
 }
 
-/** Deletes transcripts and logs older than TRANSCRIPT_DAYS; returns how many items had any. */
+/** Deletes chats, logs and system details older than TRANSCRIPT_DAYS; returns how many items had any. */
 export async function removeOldTranscripts(db: D1Database, now = new Date()): Promise<number> {
   const cutoff = new Date(now.getTime() - TRANSCRIPT_DAYS * 86_400_000).toISOString();
   const r = await db
-    .prepare("UPDATE feedback SET transcript = NULL, logs = NULL, transcript_removed_at = ? WHERE (transcript IS NOT NULL OR logs IS NOT NULL) AND created_at < ? RETURNING id")
+    .prepare("UPDATE feedback SET transcript = NULL, logs = NULL, system = NULL, transcript_removed_at = ? WHERE (transcript IS NOT NULL OR logs IS NOT NULL OR system IS NOT NULL) AND created_at < ? RETURNING id")
     .bind(now.toISOString(), cutoff)
     .all<{ id: number }>();
   return r.results.length;
