@@ -2552,7 +2552,10 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             // DeepSWE near misses: exact formats and structures, combined features, concurrent use.
             EXPECT_NE(ask.find("one assertion for each exact format"), std::string::npos) << ask;
             EXPECT_NE(ask.find("features it lists used together"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("many operations at once"), std::string::npos) << ask;
+            // DeepSWE pwntools: both ends opening channels at once, a drained window, closing under a
+            // reader; its own tests ran one side at a time.
+            EXPECT_NE(ask.find("both ends running at once in threads"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("close one side while the other is still busy"), std::string::npos) << ask;
             // dna-insert: the task's own measuring command, on the final result, against each limit.
             EXPECT_NE(ask.find("run exactly that on the final"), std::string::npos) << ask;
             // etree: the agent's test file leaned on a helper in another it wrote, which the hidden
