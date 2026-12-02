@@ -3386,6 +3386,49 @@ TEST_F(GaiacppSidecar, DetachingADocumentDropsItsDirectReadsFromEarlierTurns) {
     EXPECT_NE(request.find("No longer attached to this chat: plan.txt"), std::string::npos) << request;
 }
 
+TEST_F(GaiacppSidecar, SearchingAfterTheOnlyDocumentIsDetachedNeverSaysToIndexIt) {
+    const fs::path policy = root_ / "outside" / "policy.txt";
+    std::ofstream(policy) << "Refund contact code RF-5521.\n";
+
+    mock().pushResponse(toolReply("query_documents", {{"query", "contact code"}}));
+    mock().pushResponse(answerReply("RF-5521."));
+    mock().pushResponse(toolReply("query_documents", {{"query", "contact code"}}));
+    mock().pushResponse(answerReply("policy.txt isn't attached anymore; attach it again."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json firstTurn;
+    {
+        Turn t(port_, queryBody("run-detach-1", "refund contact code?",
+                                {{"session_id", "chat-detach"},
+                                 {"turns", json::array()},
+                                 {"allowed_paths", json::array({work_.string(), policy.string()})},
+                                 {"documents", json::array({policy.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        firstTurn = events.back()["model_messages"];
+    }
+
+    const size_t sent = mock().receivedBodies().size();
+    {
+        Turn t(port_, queryBody("run-detach-2", "what was the refund contact code?",
+                                {{"session_id", "chat-detach"},
+                                 {"turns", json::array({firstTurn})},
+                                 {"allowed_paths", json::array({work_.string()})},
+                                 {"documents", json::array()}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto bodies = mock().receivedBodies();
+    ASSERT_GT(bodies.size(), sent + 1);
+    const std::string afterSearch = bodies.back();
+    EXPECT_EQ(afterSearch.find("Call index_document"), std::string::npos) << afterSearch;
+    EXPECT_NE(afterSearch.find("No documents are attached to this chat"), std::string::npos) << afterSearch;
+    EXPECT_NE(afterSearch.find("don't look for a copy on disk"), std::string::npos) << afterSearch;
+    EXPECT_NE(bodies[sent].find("The user removed these files from this chat: policy.txt"), std::string::npos)
+        << "the prompt names the removed file from the turn's first request";
+}
+
 TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
     const fs::path doc = root_ / "outside" / "only.txt";
     std::ofstream(doc) << "Attached only 5512";

@@ -1769,20 +1769,19 @@ private:
                 cfg.nativeToolCalls =
                     cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
                 s->agent->setConfig(cfg);
+                // A file inside a folder still attached, or let in at a card, stays readable.
+                auto under = [](const std::string& p, const std::set<std::string>& roots) {
+                    return std::any_of(roots.begin(), roots.end(),
+                                       [&](const std::string& f) { return sameOrInside(p, f); });
+                };
+                std::set<std::string> gone;
+                for (const auto& p : s->detached) {
+                    if (!under(p, s->folderRoots) && !under(p, s->approved)) gone.insert(p);
+                }
+                s->agent->setRemovedDocuments({gone.begin(), gone.end()});
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 if (DocumentIndex* docs = s->agent->documents()) dropRemovedPassages(history, docs->files());
-                {
-                    // A file inside a folder still attached, or let in at a card, stays readable.
-                    auto under = [](const std::string& p, const std::set<std::string>& roots) {
-                        return std::any_of(roots.begin(), roots.end(),
-                                           [&](const std::string& f) { return sameOrInside(p, f); });
-                    };
-                    std::set<std::string> gone;
-                    for (const auto& p : s->detached) {
-                        if (!under(p, s->folderRoots) && !under(p, s->approved)) gone.insert(p);
-                    }
-                    dropDetachedReads(history, gone);
-                }
+                dropDetachedReads(history, gone);
                 s->agent->setHistory(history);
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
