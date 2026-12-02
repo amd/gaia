@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useRef } from 'react';
-import { AlertTriangle, PanelRightClose, PanelRightOpen, X } from 'lucide-react';
+import { AlertTriangle, PanelRight, X } from 'lucide-react';
 import { useSessionPanelStore, clampWidth, isFreshFocus, PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from '../../stores/sessionPanelStore';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
@@ -38,6 +38,7 @@ import { useSessionFocus } from './sessionFocus';
 import { PanelSettled, useSettled } from './appear';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { useBrowserPaneOpen } from '../../stores/browserPaneStore';
+import { isDocumentPaneOpen } from '../../stores/artifactStore';
 import type { ContextUsage, Message, TurnSummary } from '../../types';
 import { useT } from '../../i18n/useT';
 import './SessionPanel.css';
@@ -63,6 +64,8 @@ function useOpenOnFirstFile(messages: Message[], busy: boolean, overlay: boolean
     useTurnEnd(busy, () => {
         if (overlay || browserOpen) return;
         const last = messages[messages.length - 1];
+        // The document the reply wrote is already beside the chat; opening here would close it.
+        if (isDocumentPaneOpen(last?.session_id ?? null)) return;
         if (last?.role !== 'assistant' || !madeFiles(last.turnSummary)) return;
         if (messages.slice(0, -1).some((m) => madeFiles(m.turnSummary))) return;
         autoOpen();
@@ -150,7 +153,7 @@ export function SessionPanel({ sessionId, messages, busy, usage, onUsage, onJump
                         aria-label={t('sp.close')}
                         title={t('sp.closeShort')}
                     >
-                        {overlay ? <X size={14} /> : <PanelRightClose size={14} />}
+                        {overlay ? <X size={14} /> : <PanelRight size={14} />}
                     </button>
                 </header>
                 <PanelBody
@@ -188,7 +191,7 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
                 <DocumentsSection documents={focus.documents} messages={messages} />
                 {focus.showAnswer && (
                     <PanelSection id="answer" title={t('sp.section.answer')}>
-                        <ThisAnswer messages={messages} busy={busy} />
+                        <ThisAnswer messages={messages} busy={busy} sessionId={sessionId} />
                     </PanelSection>
                 )}
                 <OutputsSection sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />
@@ -230,7 +233,7 @@ export function SessionPanelToggle({ messages, busy }: { messages: Message[]; bu
                 aria-pressed={open}
                 title={label}
             >
-                {warn ? <AlertTriangle size={15} /> : open ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
+                {warn ? <AlertTriangle size={15} /> : <PanelRight size={15} />}
             </button>
         </>
     );

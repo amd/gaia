@@ -26,7 +26,7 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
-# Static-binary packaging (Agent Hub, issue #1094)
+# Static-binary packaging (issue #1094)
 # ---------------------------------------------------------------------------
 # When building against a vcpkg *-static triplet (e.g. x64-windows-static), the
 # produced binaries must link the C runtime statically too — otherwise the .exe
@@ -254,6 +254,7 @@ add_library(gaia_core
     src/model_registry.cpp
     src/image.cpp
     src/tool_registry.cpp
+    src/tool_draft.cpp
     src/console.cpp
     src/clean_console.cpp
     src/json_utils.cpp
@@ -283,8 +284,10 @@ add_library(gaia_core
     src/api_server.cpp
     src/web_tools.cpp
     src/workspace.cpp
+    src/shell_guard.cpp
     src/document_index.cpp
     src/memory_store.cpp
+    src/automation_store.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
@@ -413,6 +416,10 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/host_server.cpp
         agents/gaiacpp/bash_tools.cpp
+        agents/gaiacpp/tool_search.cpp
+        agents/gaiacpp/wait_condition.cpp
+        agents/gaiacpp/cli_setup.cpp
+        agents/gaiacpp/gaia_setup.cpp
     )
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
     # and the release checks read it back from `gaiacpp --version`.
@@ -481,6 +488,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
+        tests/test_tool_draft.cpp
         tests/test_json_utils.cpp
         tests/test_agent.cpp
         tests/test_agent_vlm.cpp
@@ -490,17 +498,25 @@ if(GAIA_BUILD_TESTS)
         tests/test_secrets.cpp
         tests/test_mcp_http.cpp
         tests/test_agent_resilience.cpp
+        tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
         tests/test_workspace.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
+        tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
         tests/test_media_tools.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/bash_tools.cpp
+        agents/gaiacpp/tool_search.cpp
+        tests/test_tool_search.cpp
+        agents/gaiacpp/wait_condition.cpp
+        tests/test_wait_condition.cpp
+        agents/gaiacpp/cli_setup.cpp
+        tests/test_cli_setup.cpp
         tests/test_console.cpp
         tests/test_http_client.cpp
         tests/test_lemonade_client.cpp
@@ -559,6 +575,8 @@ if(GAIA_BUILD_TESTS)
     # the CLI, and the sidecar HTTP + SSE API the Agent UI and the TUI use.
     if(GAIA_BUILD_GAIA_AGENT)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_cli.cpp tests/test_gaiacpp_sidecar.cpp)
+        target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_engine.cpp agents/gaiacpp/host_server.cpp)
         target_compile_definitions(tests_mock PRIVATE GAIACPP_BIN="$<TARGET_FILE:gaiacpp>")
@@ -603,8 +621,18 @@ if(GAIA_BUILD_INTEGRATION_TESTS)
         GTest::gtest
     )
 
+    # The version pin is read from the one place GAIA keeps it, so the two can't drift.
+    set(_gaia_version_py "${CMAKE_CURRENT_SOURCE_DIR}/../src/gaia/version.py")
+    file(STRINGS "${_gaia_version_py}" _gaia_lemonade_line REGEX "^LEMONADE_VERSION = \"[^\"]+\"")
+    if(NOT _gaia_lemonade_line MATCHES "\"([^\"]+)\"")
+        message(FATAL_ERROR "LEMONADE_VERSION not found in ${_gaia_version_py}; "
+                            "the integration tests pin the Lemonade version from that line.")
+    endif()
+    set(GAIA_PINNED_LEMONADE_VERSION "${CMAKE_MATCH_1}")
+
     target_compile_definitions(tests_integration PRIVATE
         GAIA_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+        GAIA_PINNED_LEMONADE_VERSION="${GAIA_PINNED_LEMONADE_VERSION}"
     )
 
     include(GoogleTest)

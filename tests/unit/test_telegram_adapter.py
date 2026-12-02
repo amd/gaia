@@ -14,7 +14,18 @@ import pytest
 sys.path.insert(0, os.path.abspath("src"))
 
 from gaia.messaging import telegram as telegram_module
-from gaia.messaging.telegram import UNAUTHORIZED_REPLY, TelegramAdapter
+from gaia.messaging.telegram import (
+    FINAL_CONTENT_WARNING,
+    FINAL_DELIVERY_WARNING,
+    UNAUTHORIZED_REPLY,
+    TelegramAdapter,
+)
+from gaia.messaging.telegram_api import (
+    TelegramAPIError,
+    TelegramNetworkError,
+    TelegramRetryAfter,
+    TelegramTimedOut,
+)
 
 
 def test_run_telegram_scaffold_returns_adapter(mock_home, monkeypatch):
@@ -145,6 +156,243 @@ async def test_allowed_user_streams_accumulated_response(monkeypatch):
     ]
 
 
+def _streaming_adapter(monkeypatch):
+    adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
+    streamed_reply = AsyncMock()
+    reply_text = AsyncMock(return_value=streamed_reply)
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=12345),
+        message=SimpleNamespace(
+            text="hello",
+            photo=[],
+            document=None,
+            reply_text=reply_text,
+        ),
+    )
+
+    class StubSession:
+        def send_stream(self, text):
+            return iter(
+                [
+                    SimpleNamespace(text="Hello"),
+                    SimpleNamespace(text=" from Gaia"),
+                ]
+            )
+
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
+    )
+    return adapter, streamed_reply, reply_text, update
+
+
+@pytest.mark.asyncio
+async def test_a_failed_final_edit_posts_a_warning(monkeypatch, caplog):
+    """The user sees a failed answer without the answer or the API error repeated."""
+    adapter, reply, reply_text, update = _streaming_adapter(monkeypatch)
+
+    async def fail_final(text):
+        if text == "Hello from Gaia":
+            raise TelegramNetworkError("offline", method="editMessageText")
+
+    reply.edit_text = AsyncMock(side_effect=fail_final)
+    with caplog.at_level(logging.WARNING, logger="gaia.messaging.telegram"):
+        await adapter._handle_message(update, None)
+
+    assert reply.edit_text.await_args_list == [
+        call("Hello"),
+        call("Hello from Gaia"),
+        call("Hello from Gaia"),
+        call("Hello from Gaia"),
+    ]
+    assert reply_text.await_args_list == [
+        call("Thinking..."),
+        call(FINAL_DELIVERY_WARNING),
+    ]
+    assert any(
+        record.levelno == logging.WARNING
+        and "Final Telegram edit" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limited_final_edit_goes_straight_to_the_warning(
+    monkeypatch, caplog
+):
+    """A 429 is not retried immediately; the user hears about it instead."""
+    adapter, reply, reply_text, update = _streaming_adapter(monkeypatch)
+
+    async def rate_limited(text):
+        if text == "Hello from Gaia":
+            raise TelegramRetryAfter(
+                "slow down", method="editMessageText", retry_after=2
+            )
+
+    reply.edit_text = AsyncMock(side_effect=rate_limited)
+    with caplog.at_level(logging.WARNING, logger="gaia.messaging.telegram"):
+        await adapter._handle_message(update, None)
+
+    assert reply.edit_text.await_count == 3
+    assert reply_text.await_args_list == [
+        call("Thinking..."),
+        call(FINAL_DELIVERY_WARNING),
+    ]
+    assert any(
+        record.levelno == logging.WARNING and "rate limited" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_final_edit_does_not_ask_the_user_to_resend(
+    monkeypatch, caplog
+):
+    """A permanent Telegram 400 needs a warning that does not advise retrying."""
+    adapter, reply, reply_text, update = _streaming_adapter(monkeypatch)
+
+    async def reject(text):
+        if text == "Hello from Gaia":
+            raise TelegramAPIError(
+                "message too long",
+                method="editMessageText",
+                status_code=400,
+                error_code=400,
+                description="message is too long",
+            )
+
+    reply.edit_text = AsyncMock(side_effect=reject)
+    with caplog.at_level(logging.WARNING, logger="gaia.messaging.telegram"):
+        await adapter._handle_message(update, None)
+
+    assert reply.edit_text.await_args_list == [
+        call("Hello"),
+        call("Hello from Gaia"),
+    ]
+    assert reply_text.await_args_list == [
+        call("Thinking..."),
+        call(FINAL_CONTENT_WARNING),
+    ]
+    assert "resend" not in FINAL_CONTENT_WARNING.lower()
+    assert "too long" not in FINAL_CONTENT_WARNING.lower()
+    assert any(
+        record.levelno == logging.WARNING and "already rejected" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_then_not_modified_counts_as_delivered(monkeypatch, caplog):
+    """A lost timeout response must not turn an applied edit into a warning."""
+    adapter, reply, reply_text, update = _streaming_adapter(monkeypatch)
+    attempts = 0
+
+    async def timeout_then_not_modified(text):
+        nonlocal attempts
+        if text == "Hello from Gaia":
+            attempts += 1
+            if attempts == 1:
+                raise TelegramTimedOut("timeout", method="editMessageText")
+            raise TelegramAPIError(
+                "message is not modified",
+                method="editMessageText",
+                status_code=400,
+                error_code=400,
+                description="message is not modified",
+            )
+
+    reply.edit_text = AsyncMock(side_effect=timeout_then_not_modified)
+    with caplog.at_level(logging.WARNING, logger="gaia.messaging.telegram"):
+        await adapter._handle_message(update, None)
+
+    assert reply.edit_text.await_args_list == [
+        call("Hello"),
+        call("Hello from Gaia"),
+        call("Hello from Gaia"),
+    ]
+    assert reply_text.await_args_list == [call("Thinking...")]
+    assert not any(
+        record.levelno == logging.WARNING
+        and "Final Telegram edit" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_fallback_post_is_logged_and_raises(monkeypatch, caplog):
+    """A warning that cannot be posted is not hidden from the bridge either."""
+    adapter, reply, reply_text, update = _streaming_adapter(monkeypatch)
+
+    async def fail_final(text):
+        raise TelegramNetworkError("offline", method="editMessageText")
+
+    async def fail_warning(text):
+        if text == FINAL_DELIVERY_WARNING:
+            raise TelegramNetworkError("offline", method="sendMessage")
+        return reply
+
+    reply.edit_text = AsyncMock(side_effect=fail_final)
+    reply_text.side_effect = fail_warning
+    with (
+        caplog.at_level(logging.WARNING, logger="gaia.messaging.telegram"),
+        pytest.raises(TelegramNetworkError),
+    ):
+        await adapter._handle_message(update, None)
+
+    assert any(
+        record.levelno == logging.WARNING
+        and "Could not post the final Telegram warning" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_final_edit_retries_before_telling_the_user(monkeypatch):
+    """A transient failure that clears on the final retry needs no fallback."""
+    adapter, reply, reply_text, update = _streaming_adapter(monkeypatch)
+    failed = False
+
+    async def flaky_final(text):
+        nonlocal failed
+        if text == "Hello from Gaia" and not failed:
+            failed = True
+            raise TelegramNetworkError("offline", method="editMessageText")
+
+    reply.edit_text = AsyncMock(side_effect=flaky_final)
+    await adapter._handle_message(update, None)
+
+    assert reply.edit_text.await_args_list == [
+        call("Hello"),
+        call("Hello from Gaia"),
+        call("Hello from Gaia"),
+    ]
+    assert reply_text.await_args_list == [call("Thinking...")]
+
+
+@pytest.mark.asyncio
+async def test_a_mid_stream_edit_failure_stays_tolerant(monkeypatch, caplog):
+    """A failed progress edit is not retried or reported as a final failure."""
+    adapter, reply, reply_text, update = _streaming_adapter(monkeypatch)
+
+    async def fail_first(text):
+        if text == "Hello":
+            raise TelegramNetworkError("offline", method="editMessageText")
+
+    reply.edit_text = AsyncMock(side_effect=fail_first)
+    with caplog.at_level(logging.WARNING, logger="gaia.messaging.telegram"):
+        await adapter._handle_message(update, None)
+
+    assert reply.edit_text.await_args_list == [
+        call("Hello"),
+        call("Hello from Gaia"),
+    ]
+    assert reply_text.await_args_list == [call("Thinking...")]
+    assert not any(
+        record.levelno == logging.WARNING
+        and "Final Telegram edit" in record.getMessage()
+        for record in caplog.records
+    )
+
+
 @pytest.mark.asyncio
 async def test_photo_ingest_is_included_in_session_input(monkeypatch, tmp_path):
     adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
@@ -226,7 +474,7 @@ async def test_document_ingest_failure_is_visible_in_session_input(
     )
     monkeypatch.setattr(
         "gaia.messaging.telegram.ingest_document_to_rag",
-        lambda path: {"success": False},
+        lambda path, session: False,
     )
     monkeypatch.setattr(
         "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
@@ -235,7 +483,7 @@ async def test_document_ingest_failure_is_visible_in_session_input(
     await adapter._handle_message(update, None)
 
     downloaded_file.download_to_drive.assert_awaited_once_with(
-        str(tmp_path / "gaia_telegram_document-1")
+        str(tmp_path / "gaia_telegram_document-1.pdf")
     )
     assert sent_inputs == ["Summarize this [file uploaded: notes.pdf - index failed]"]
 
@@ -320,7 +568,7 @@ async def test_document_ingest_success_is_included_in_session_input(
     )
     monkeypatch.setattr(
         "gaia.messaging.telegram.ingest_document_to_rag",
-        lambda path: {"success": True},
+        lambda path, session: True,
     )
     monkeypatch.setattr(
         "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
@@ -329,7 +577,7 @@ async def test_document_ingest_success_is_included_in_session_input(
     await adapter._handle_message(update, None)
 
     downloaded_file.download_to_drive.assert_awaited_once_with(
-        str(tmp_path / "gaia_telegram_document-2")
+        str(tmp_path / "gaia_telegram_document-2.pdf")
     )
     assert sent_inputs == ["Review this [file indexed: report.pdf]"]
 
@@ -469,3 +717,139 @@ async def test_a_turn_stopped_before_its_thread_ran_never_sends_later(monkeypatc
 
     assert sent == ["new question"]
     assert telegram_module._USER_SESSIONS[1] is session
+
+
+def _document_update(file_id, file_name, download):
+    downloaded_file = SimpleNamespace(file_id=file_id, download_to_drive=download)
+    document = SimpleNamespace(
+        file_name=file_name, get_file=AsyncMock(return_value=downloaded_file)
+    )
+    return SimpleNamespace(
+        effective_user=SimpleNamespace(id=12345),
+        message=SimpleNamespace(
+            text="",
+            photo=[],
+            document=document,
+            reply_text=AsyncMock(return_value=AsyncMock()),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_document_is_indexed_into_the_users_own_session(monkeypatch, tmp_path):
+    adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
+    download_path = tmp_path / "gaia_telegram_document-3.txt"
+
+    async def download(path):
+        download_path.write_text("quarterly numbers")
+
+    indexed = []
+
+    class StubSession:
+        rag_enabled = False
+
+        def enable_rag(self, documents, **rag_kwargs):
+            indexed.append((self, [open(d).read() for d in documents]))
+            return True
+
+        def send_stream(self, text):
+            return iter([SimpleNamespace(text="ok")])
+
+    session = StubSession()
+    monkeypatch.setattr(
+        "gaia.agents.registry.machine_embedding_model", lambda: "embedder"
+    )
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.tempfile.gettempdir", lambda: str(tmp_path)
+    )
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.get_or_create_session", lambda user_id: session
+    )
+
+    await adapter._handle_message(
+        _document_update("document-3", "q3.txt", download), None
+    )
+
+    assert indexed == [(session, ["quarterly numbers"])]
+    assert not download_path.exists(), "the temp download was left behind"
+
+
+@pytest.mark.asyncio
+async def test_document_index_error_is_reported_and_download_removed(
+    monkeypatch, tmp_path
+):
+    adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
+    download_path = tmp_path / "gaia_telegram_document-4.pdf"
+
+    async def download(path):
+        download_path.write_text("x")
+
+    sent_inputs = []
+
+    class StubSession:
+        def send_stream(self, text):
+            sent_inputs.append(text)
+            return iter([SimpleNamespace(text="ok")])
+
+    def boom(path, session):
+        raise ImportError("RAG dependencies not installed")
+
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.tempfile.gettempdir", lambda: str(tmp_path)
+    )
+    monkeypatch.setattr("gaia.messaging.telegram.ingest_document_to_rag", boom)
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
+    )
+
+    await adapter._handle_message(
+        _document_update("document-4", "bad.pdf", download), None
+    )
+
+    assert sent_inputs == ["[file uploaded: bad.pdf - index failed]"]
+    assert not download_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_indexing_an_upload_runs_off_the_event_loop(monkeypatch, tmp_path):
+    adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
+    index_threads = []
+
+    def record_thread(path, session):
+        index_threads.append(threading.get_ident())
+        return True
+
+    class StubSession:
+        def send_stream(self, text):
+            return iter([SimpleNamespace(text="ok")])
+
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.tempfile.gettempdir", lambda: str(tmp_path)
+    )
+    monkeypatch.setattr("gaia.messaging.telegram.ingest_document_to_rag", record_thread)
+    monkeypatch.setattr(
+        "gaia.messaging.telegram.get_or_create_session", lambda user_id: StubSession()
+    )
+
+    await adapter._handle_message(
+        _document_update("document-5", "big.pdf", AsyncMock()), None
+    )
+
+    # A slow index on the loop thread would stall every other chat.
+    assert index_threads and index_threads[0] != threading.get_ident()
+
+
+@pytest.mark.parametrize(
+    "file_name, suffix",
+    [
+        ("Report.PDF", ".pdf"),
+        ("notes.txt", ".txt"),
+        ("no_extension", ""),
+        ("../../evil.pdf", ".pdf"),
+        ("odd.p/df", ""),
+        ("weird.p df", ""),
+        (None, ""),
+    ],
+)
+def test_a_document_keeps_a_safe_extension_so_rag_can_read_its_type(file_name, suffix):
+    assert telegram_module._upload_suffix(file_name) == suffix

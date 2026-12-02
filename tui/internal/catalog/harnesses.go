@@ -31,9 +31,6 @@ var harnesses = func() []Harness {
 	return doc.Harnesses
 }()
 
-// Harnesses lists every harness this build knows the name of, runnable or not.
-func Harnesses() []Harness { return append([]Harness(nil), harnesses...) }
-
 // HarnessNamed is the harness called name, and whether this build knows it.
 func HarnessNamed(name string) (Harness, bool) {
 	for _, h := range harnesses {
@@ -42,4 +39,14 @@ func HarnessNamed(name string) (Harness, bool) {
 		}
 	}
 	return Harness{}, false
+}
+
+// HarnessLabel is the name both apps show for the harness called name:
+// "Full-featured" or "Fast and light". A name this build does not know is
+// returned unchanged, so a caller still has something to show.
+func HarnessLabel(name string) string {
+	if h, ok := HarnessNamed(name); ok && h.Label != "" {
+		return h.Label
+	}
+	return name
 }

@@ -1,0 +1,399 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * The document pane is the app's last column beside the chat, like the browser
+ * pane, so the chat narrows instead of sliding under it. On a narrow window it
+ * opens over the chat instead.
+ */
+
+.app:has(> .document-pane.is-docked) > .main-content {
+    min-width: min(var(--chat-min-w), max(0px, calc(100% - var(--sidebar-w) - var(--pane-min-w))));
+}
+
+.document-pane {
+    --dp-handle: 8px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    background: var(--bg-primary);
+    font-family: var(--font-sans);
+    font-size: var(--fs-ui);
+    color: var(--text-primary);
+}
+
+.document-pane.is-docked {
+    /* Gives way when the window narrows, so the chat column keeps its minimum. */
+    flex: 0 1 auto;
+    min-width: var(--pane-min-w);
+    border-inline-start: 1px solid var(--border-light);
+}
+
+.document-pane.is-overlay {
+    position: fixed;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: min(640px, calc(100% - 24px));
+    background: var(--bg-card);
+    border-inline-start: 1px solid var(--border);
+    box-shadow: var(--shadow-lg);
+    z-index: 40;
+}
+
+.dp-backdrop {
+    position: fixed;
+    inset: 0;
+    background: var(--bg-modal-overlay);
+    z-index: 39;
+}
+
+.dp-resize {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    inset-inline-start: calc(var(--dp-handle) / -2);
+    width: var(--dp-handle);
+    cursor: col-resize;
+    touch-action: none;
+    z-index: 1;
+}
+
+.dp-resize::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    inset-inline-start: calc(var(--dp-handle) / 2 - 1px);
+    width: 2px;
+    background: var(--accent);
+    opacity: 0;
+    transition: opacity var(--duration) var(--ease);
+}
+
+.dp-resize:hover::after,
+.dp-resize:focus-visible::after,
+.dp-resize.is-dragging::after { opacity: 0.6; }
+
+/* ── Header: tabs and close ─────────────────────────────────────────── */
+
+.dp-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 48px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--border-light);
+}
+
+/* Windows draws minimize, maximize and close over the top right, as in .task-header. */
+:root[data-titlebar="overlay"]:not([dir="rtl"]) .document-pane.is-docked .dp-header {
+    padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px);
+}
+/* Right to left the pane sits at the window's left, under the macOS buttons. */
+:root[data-titlebar="mac"][dir="rtl"] .document-pane.is-docked .dp-header {
+    padding-left: 84px;
+}
+
+.dp-tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.dp-tab {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 260px;
+    border-radius: var(--radius-md);
+    color: var(--text-secondary);
+}
+
+.dp-tab.active {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+}
+
+.dp-tab-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 6px 8px;
+    font: inherit;
+    font-weight: 500;
+    color: inherit;
+    border-radius: var(--radius-md);
+}
+
+.dp-tab-name > span {
+    overflow: hidden;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    white-space: nowrap;
+}
+
+.dp-tab-name > svg { flex-shrink: 0; }
+
+.dp-tab:not(.active) .dp-tab-name:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+.dp-tab-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 18px;
+    height: 18px;
+    margin-inline-end: 4px;
+    border-radius: 4px;
+    color: var(--text-muted);
+}
+
+.dp-tab-close:hover { background: var(--bg-active); color: var(--text-primary); }
+
+/* ── Bar: status, view switch, actions ──────────────────────────────── */
+
+.dp-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-block: 6px;
+    padding-inline: 12px 8px;
+    border-bottom: 1px solid var(--border-light);
+    min-height: 40px;
+}
+
+.dp-bar-space { flex: 1; }
+
+.dp-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.dp-status.is-live { color: var(--accent); }
+.dp-status.is-warn { color: var(--danger); }
+
+.dp-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+.dp-status.is-live .dp-dot { animation: dp-pulse var(--duration-pulse) var(--ease-in-out) infinite; }
+
+@keyframes dp-pulse {
+    50% { opacity: 0.3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dp-status.is-live .dp-dot { animation: none; }
+}
+
+.dp-views {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: var(--radius-md);
+    background: var(--bg-tertiary);
+}
+
+.dp-view {
+    padding: 3px 10px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    border-radius: 6px;
+}
+
+.dp-view.active {
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sm);
+}
+
+.dp-view:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.document-pane .btn-icon-sm:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ── Notices ────────────────────────────────────────────────────────── */
+
+.dp-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin: 0;
+    padding: 8px 12px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-light);
+}
+
+.dp-notice.is-warn {
+    color: var(--text-primary);
+    background: var(--danger-dim);
+}
+
+.dp-notice > span:first-child { flex: 1 1 200px; min-width: 0; }
+
+.dp-notice-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.dp-notice-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+}
+
+/* ── Document ───────────────────────────────────────────────────────── */
+
+.dp-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+}
+
+.dp-page {
+    padding: 20px 24px 40px;
+    min-width: 0;
+}
+
+/* Wide tables and code scroll inside themselves; the page never scrolls sideways. */
+.dp-page .md-content { min-width: 0; }
+.dp-page pre,
+.dp-page table { max-width: 100%; }
+
+.dp-plain {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.dp-editor {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    padding: 20px 24px;
+    border: none;
+    outline-offset: -2px;
+    resize: none;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+    tab-size: 4;
+}
+
+.dp-editor:read-only { color: var(--text-secondary); }
+
+.dp-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    margin: 0;
+    padding: 24px;
+    color: var(--text-secondary);
+}
+
+.dp-empty > p { margin: 0; }
+
+.dp-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* ── The card under an answer ───────────────────────────────────────── */
+
+.doc-cards {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.doc-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    max-width: min(100%, 360px);
+    padding-block: 8px;
+    padding-inline: 10px 12px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    transition: background var(--duration-fast) var(--ease), border-color var(--duration-fast) var(--ease);
+}
+
+.doc-card:hover:not(:disabled) { background: var(--bg-hover); }
+.doc-card[aria-current="true"] { border-color: var(--accent); }
+.doc-card:disabled { cursor: default; color: var(--text-muted); }
+
+.doc-card-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+}
+
+.doc-card.is-writing .doc-card-icon { color: var(--accent); }
+
+.doc-card-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.doc-card-name {
+    /* As wide as the name, so a left-to-right name still starts at the card's start edge. */
+    align-self: flex-start;
+    max-width: 100%;
+    font-size: var(--fs-ui);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    white-space: nowrap;
+}
+
+.doc-card-meta {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.doc-card.is-stopped .doc-card-meta { color: var(--danger); }

@@ -1,48 +1,62 @@
 ---
 title: "v0.27.0"
-description: "Several mail accounts per provider, a browser pane in GAIA desktop, /skill commands in chat, and the standalone email agent removed."
+description: "gaiacpp, a native Fast and light agent, plus several mail accounts per provider, a browser pane, /skill commands, smaller default models and an encrypted credential vault."
 ---
 
 # GAIA v0.27.0 Release Notes
 
 ## Summary
 
+- Pick Fast and light in the Agent UI or terminal UI to run gaiacpp, a small native version of the GAIA agent.
+- PCs with 16 GB of RAM or less now default to a small Qwen3.5 model and keep memory free for other apps.
 - Connect more than one Google or Microsoft account, and manage each one separately.
-- GAIA desktop has a browser beside the chat that both you and GAIA can use.
-- Type `/` and a skill's name to run that skill on a request.
-- New skills build and check Office files and slide decks, and triage logs.
+- GAIA desktop has a browser beside the chat, and `/` plus a skill's name runs that skill.
+- Saved sign-ins and API keys sit in one encrypted vault, so macOS stops asking for the Keychain password per item. MCP server secrets still use their own Keychain items, so those can still ask.
 - The standalone email agent is gone; the main GAIA agent handles mail.
-- A failed setup offers to go back to the last GAIA version that worked.
-- 9 contributors merged 135 PRs and closed 141 issues since v0.26.0.
+- 22 contributors merged 544 PRs and closed 390 issues since v0.26.0.
 
 ## Breaking Changes
 
-- **The standalone email agent is removed** — `gaia email`, the `gaia-agent-email` and `@amd-gaia/agent-email` packages, the `/v1/email` routes and the `email` setup profile are gone. Ask GAIA about your mail in `gaia chat` or the Agent UI; see the [Email guide](/guides/email). Upgrading removes the old install and names any email it had scheduled, which won't be sent. (PR [#7108](https://github.com/amd/gaia/pull/7108))
-- **`gaia agent list` and `gaia eval benchmark` are removed** — `gaia agent list` now says what replaced it. (PR [#7108](https://github.com/amd/gaia/pull/7108))
-- **`gaia.ui.email_sidecar` is renamed `gaia.ui.sidecar`** — update the import. (PR [#7108](https://github.com/amd/gaia/pull/7108))
-- **The Python harness package is renamed `gaiapy`** — `import gaia_agent` still works and returns the same modules, and a `gaiapy` command starts the harness beside `gaia-agent`. This core needs the matching flagship: if you installed the flagship package (`gaia-agent-gaia`) with pip, upgrade it together with the core. (PR [#8711](https://github.com/amd/gaia/pull/8711))
-- **The `gaia-bash` C++ agent is removed** — `gaiacpp` runs the same shell tools. The `gaia-bash` binary and the `GAIA_BUILD_BASH_AGENT` CMake option are gone. (PR [#8706](https://github.com/amd/gaia/pull/8706))
+- **The standalone email agent is removed** — `gaia email`, its packages, the `/v1/email` routes and the `email` setup profile are gone. Ask about mail in `gaia chat` or the Agent UI; see the [Email guide](/guides/email). Upgrading removes the old install and names any email it had scheduled, which won't be sent. (PR [#7108](https://github.com/amd/gaia/pull/7108))
+- **`gaia agent list` and `gaia eval benchmark` are removed**; `gaia.ui.email_sidecar` is now `gaia.ui.sidecar`. (PR [#7108](https://github.com/amd/gaia/pull/7108))
+- **The Python harness package is renamed `gaiapy`** — `import gaia_agent` still works. If you installed the flagship (`gaia-agent-gaia`) with pip, upgrade it with the core. (PR [#8711](https://github.com/amd/gaia/pull/8711))
+- **The `gaia-bash` C++ agent is removed** — `gaiacpp` runs the same shell tools, and the `GAIA_BUILD_BASH_AGENT` CMake option is gone. (PR [#8706](https://github.com/amd/gaia/pull/8706))
 
 ## What's New
 
-- **Several accounts per mail provider** — `gaia connectors connect google --add` adds another account; Settings and the terminal UI manage each one separately. (PRs [#8331](https://github.com/amd/gaia/pull/8331), [#8332](https://github.com/amd/gaia/pull/8332), [#8333](https://github.com/amd/gaia/pull/8333))
-- **Browser pane in GAIA desktop** — browse beside the chat while GAIA reads and drives the same tab. (PR [#5973](https://github.com/amd/gaia/pull/5973))
-- **Run a skill by name** — start a message with `/skill-name` in any front end or the API; typing `/` lists installed skills. (PR [#8483](https://github.com/amd/gaia/pull/8483))
-- **Office documents, decks and reports** — `office-docs` builds spreadsheets and Word files and checks formulas; `slide-decks` builds native PowerPoint decks; `report-from-sources` cites each spreadsheet value's cell. (PRs [#5417](https://github.com/amd/gaia/pull/5417), [#5459](https://github.com/amd/gaia/pull/5459), [#5453](https://github.com/amd/gaia/pull/5453))
-- **Log triage** — the `log-triage` skill reads every named log in one call and returns the anomalies. (PRs [#5465](https://github.com/amd/gaia/pull/5465), [#8537](https://github.com/amd/gaia/pull/8537))
-- **Go back after a failed setup** — on Windows and the Linux AppImage, a failed setup offers to reinstall and pin the last version that worked on this PC. (PR [#7013](https://github.com/amd/gaia/pull/7013))
-- **Full access runs any command** — the shell and Python tools run what they are given, deletes and installs included. Other modes still ask about installs, but never run a delete: it is refused, and only Full access runs it. (PR [#8560](https://github.com/amd/gaia/pull/8560))
-- **Skill auto-load, opt-in** — with `GAIA_SKILL_AUTOLOAD=1` a skill that clearly matches the request loads before the turn. (PRs [#5442](https://github.com/amd/gaia/pull/5442), [#8510](https://github.com/amd/gaia/pull/8510))
-- **Document reranking, opt-in** — `RAGConfig(enable_reranking=True)` reorders retrieved passages with a Lemonade reranking model. (PR [#6136](https://github.com/amd/gaia/pull/6136))
-- **Review saved folder answers** — `gaia trust` manages GAIA's per-folder answers about project guidance files. (PR [#8480](https://github.com/amd/gaia/pull/8480))
-- **Sign in to Gmail over SSH** — `gaia connectors connect google --callback-port PORT` fixes a port you can forward. (PR [#8474](https://github.com/amd/gaia/pull/8474))
-- **Settings reach open chats** — model server, connector and skill changes apply on the next message. (PR [#8400](https://github.com/amd/gaia/pull/8400))
-- **Agent UI** — Ctrl+/ lists keyboard shortcuts, formulas render, the library shows which chats use each document, scheduled tasks edit in place, connector setup is numbered steps, and the session panel shows only what the chat is doing. (PRs [#7504](https://github.com/amd/gaia/pull/7504), [#7499](https://github.com/amd/gaia/pull/7499), [#7514](https://github.com/amd/gaia/pull/7514), [#7527](https://github.com/amd/gaia/pull/7527), [#8281](https://github.com/amd/gaia/pull/8281), [#8279](https://github.com/amd/gaia/pull/8279), [#8280](https://github.com/amd/gaia/pull/8280), [#8242](https://github.com/amd/gaia/pull/8242))
-- **Scripted `gaia -p` runs** — `--disallowed-tools`, `--no-web` and `--no-skills` withhold tools; a missing local model downloads after you agree, or with `--yes`; a run uses its whole `--time-limit`. (PRs [#8326](https://github.com/amd/gaia/pull/8326), [#8555](https://github.com/amd/gaia/pull/8555), [#7808](https://github.com/amd/gaia/pull/7808), [#8385](https://github.com/amd/gaia/pull/8385), [#8451](https://github.com/amd/gaia/pull/8451))
-- **Large tool results pass by handle** — a tool given an `output_…` handle reads the full result outside the prompt. (PR [#8121](https://github.com/amd/gaia/pull/8121))
+- **gaiacpp, "Fast and light" (Beta)** — the flagship's tools in one native binary. Choose it in setup or Settings in the Agent UI, or in the terminal UI; Windows, Linux and Apple-silicon macOS installers ship it. (PRs [#7094](https://github.com/amd/gaia/pull/7094), [#8456](https://github.com/amd/gaia/pull/8456), [#8444](https://github.com/amd/gaia/pull/8444), [#8905](https://github.com/amd/gaia/pull/8905))
+- **Small PCs get small models** — 16 GB or less defaults to Qwen3.5-2B, an 8 GB GPU to Qwen3.5-4B. A PC already on Gemma keeps it if it fits. (PR [#8714](https://github.com/amd/gaia/pull/8714))
+- **Encrypted credential vault** — OAuth tokens, client secrets and cloud API keys share one master key in the OS credential store. (PRs [#9057](https://github.com/amd/gaia/pull/9057), [#9184](https://github.com/amd/gaia/pull/9184))
+- **Several accounts per mail provider** — `gaia connectors connect google --add`; Settings and the terminal UI manage each separately. (PRs [#8331](https://github.com/amd/gaia/pull/8331), [#8332](https://github.com/amd/gaia/pull/8332), [#8333](https://github.com/amd/gaia/pull/8333))
+- **Browser pane in GAIA desktop** — GAIA reads and drives the tab you browse. (PR [#5973](https://github.com/amd/gaia/pull/5973))
+- **Run a skill by name** — start a message with `/skill-name` in any front end or the API. (PR [#8483](https://github.com/amd/gaia/pull/8483))
+- **New skills** — `office-docs`, `slide-decks`, `report-from-sources` and `log-triage`; `/research` answers with citations. (PRs [#5417](https://github.com/amd/gaia/pull/5417), [#5459](https://github.com/amd/gaia/pull/5459), [#5453](https://github.com/amd/gaia/pull/5453), [#5465](https://github.com/amd/gaia/pull/5465), [#7881](https://github.com/amd/gaia/pull/7881))
+- **Images and audio** — edit and upscale images, dictate a document into an audio file, save music and sound effects to a folder. (PRs [#6194](https://github.com/amd/gaia/pull/6194), [#7151](https://github.com/amd/gaia/pull/7151), [#6118](https://github.com/amd/gaia/pull/6118))
+- **Full access runs any command** — other modes ask about installs and refuse deletes. (PR [#8560](https://github.com/amd/gaia/pull/8560))
+- **Agent UI** — three starters per new chat, Ctrl+/ shortcuts, a per-chat attachment list, and folder indexing that names skipped files. (PRs [#8903](https://github.com/amd/gaia/pull/8903), [#7504](https://github.com/amd/gaia/pull/7504), [#8817](https://github.com/amd/gaia/pull/8817), [#9090](https://github.com/amd/gaia/pull/9090))
+- **Scripted `gaia -p` runs** — `--disallowed-tools`, `--no-web` and `--no-skills`. (PRs [#8326](https://github.com/amd/gaia/pull/8326), [#8555](https://github.com/amd/gaia/pull/8555))
+- **Custom agents on the base `Agent`** — `provider=` runs a hosted model, `switch_model()` changes model mid-chat, and a failed turn names the provider or server (including the AMD LLM gateway) and the fix. (PR [#8776](https://github.com/amd/gaia/pull/8776))
 
 ## Bug Fixes
 
+- **gaiacpp answers more honestly** — it no longer claims tests passed that never ran, reports failed or timed-out commands as failed, treats grep and diff "no match" as expected, reports document-indexing errors, and answers a story in chat instead of a file. (PRs [#8762](https://github.com/amd/gaia/pull/8762), [#9203](https://github.com/amd/gaia/pull/9203), [#9251](https://github.com/amd/gaia/pull/9251), [#9278](https://github.com/amd/gaia/pull/9278), [#9261](https://github.com/amd/gaia/pull/9261), [#9193](https://github.com/amd/gaia/pull/9193), [#9300](https://github.com/amd/gaia/pull/9300))
+- **gaiacpp stays inside the chat's folders** — shell commands are held to them, `--no-web` also keeps the shell off the web, a wildcard asks about its folder, and memory tools are off when memory is off or private. (PRs [#9043](https://github.com/amd/gaia/pull/9043), [#8681](https://github.com/amd/gaia/pull/8681), [#9199](https://github.com/amd/gaia/pull/9199), [#9243](https://github.com/amd/gaia/pull/9243))
+- **gaiacpp documents and setup** — attached PDFs and Word files use the document index and are removed when detached, citations and chunk counts show, a missing gaiacpp is offered for download, and dev mode starts from any folder. (PRs [#9259](https://github.com/amd/gaia/pull/9259), [#9225](https://github.com/amd/gaia/pull/9225), [#9227](https://github.com/amd/gaia/pull/9227), [#9201](https://github.com/amd/gaia/pull/9201), [#9195](https://github.com/amd/gaia/pull/9195), [#9202](https://github.com/amd/gaia/pull/9202))
+- **Small Qwen3.5 models run with thinking off** and use their model-card sampling. (PRs [#8847](https://github.com/amd/gaia/pull/8847), [#9299](https://github.com/amd/gaia/pull/9299))
+- **Agent UI in Arabic** — chips, search snippets, schedule cards, file sizes and error punctuation line up in right-to-left layouts, and gaiacpp notices and refusals are translated. (PRs [#9208](https://github.com/amd/gaia/pull/9208), [#9115](https://github.com/amd/gaia/pull/9115), [#9119](https://github.com/amd/gaia/pull/9119), [#9121](https://github.com/amd/gaia/pull/9121), [#9158](https://github.com/amd/gaia/pull/9158), [#9113](https://github.com/amd/gaia/pull/9113), [#9219](https://github.com/amd/gaia/pull/9219), [#9279](https://github.com/amd/gaia/pull/9279))
+- **Agent UI chats** — a chat opens at its latest message, photos dropped on the chat attach, attached files open inside the app, a renamed chat keeps its place, and jump to bottom shows when you scroll up. (PRs [#9182](https://github.com/amd/gaia/pull/9182), [#9140](https://github.com/amd/gaia/pull/9140), [#9146](https://github.com/amd/gaia/pull/9146), [#9138](https://github.com/amd/gaia/pull/9138), [#9180](https://github.com/amd/gaia/pull/9180))
+- **Agent UI help and setup** — GAIA says when it is stuck mid-chat and offers Restart GAIA, and setup keeps trying through a dropped connection, offers only models that run, and warns about a tight model. (PRs [#9068](https://github.com/amd/gaia/pull/9068), [#8938](https://github.com/amd/gaia/pull/8938), [#8916](https://github.com/amd/gaia/pull/8916), [#8918](https://github.com/amd/gaia/pull/8918), [#8768](https://github.com/amd/gaia/pull/8768))
+- **Skills** — you can remove a skill you added, read its description before adding it from a link, and long Claude skill descriptions are no longer dropped. (PRs [#9126](https://github.com/amd/gaia/pull/9126), [#9132](https://github.com/amd/gaia/pull/9132), [#9103](https://github.com/amd/gaia/pull/9103))
+- **Memory** — each turn shows what the chat was asked to remember, a plainly requested fact is saved when a small model skips it, a detail you say to leave out is not saved, and a failed goal has Try again. (PRs [#9065](https://github.com/amd/gaia/pull/9065), [#8781](https://github.com/amd/gaia/pull/8781), [#8802](https://github.com/amd/gaia/pull/8802), [#9134](https://github.com/amd/gaia/pull/9134))
+- **A cloud model with no key says so** instead of showing Lemonade's 404, and an unreachable cloud provider or your own model server is named, not reported as a missing model. (PRs [#9302](https://github.com/amd/gaia/pull/9302), [#9154](https://github.com/amd/gaia/pull/9154), [#8425](https://github.com/amd/gaia/pull/8425), [#8913](https://github.com/amd/gaia/pull/8913), [#8753](https://github.com/amd/gaia/pull/8753))
+- **Credential and network safety** — GAIA's local HTTP services need a token, credential files stay out of previews, the Agent UI page has a Content-Security-Policy, and phone access stops with the server and no longer looks up the PC's public IP. (PRs [#8761](https://github.com/amd/gaia/pull/8761), [#8997](https://github.com/amd/gaia/pull/8997), [#8948](https://github.com/amd/gaia/pull/8948), [#8946](https://github.com/amd/gaia/pull/8946), [#8921](https://github.com/amd/gaia/pull/8921))
+- **Messaging delivery** — Telegram, Discord and Slack report a final reply that was not delivered, and a scheduled Telegram failure no longer shows the bot token. (PRs [#9084](https://github.com/amd/gaia/pull/9084), [#9083](https://github.com/amd/gaia/pull/9083), [#9082](https://github.com/amd/gaia/pull/9082), [#8940](https://github.com/amd/gaia/pull/8940))
+- **Local-only mode** blocks external web search, and says user-added MCP servers are not covered. (PRs [#9091](https://github.com/amd/gaia/pull/9091), [#9101](https://github.com/amd/gaia/pull/9101))
+- **Agent turns** — a turn that recovered from a cut-off reply is not marked failed, a command you denied is not asked about again, a repeated-call loop stops, and a crashed permission check no longer lands on the denied ledger. (PRs [#9028](https://github.com/amd/gaia/pull/9028), [#8813](https://github.com/amd/gaia/pull/8813), [#8746](https://github.com/amd/gaia/pull/8746), [#8886](https://github.com/amd/gaia/pull/8886))
+- **Fedora** — the bundled model server uses Fedora's CA bundle, so setup can reach HTTPS sites. (PRs [#8625](https://github.com/amd/gaia/pull/8625), [#8715](https://github.com/amd/gaia/pull/8715))
+- **Edits to config, data and skill files mark an earlier "tests pass" stale again.** Closes [#8213](https://github.com/amd/gaia/issues/8213). (PR [#8622](https://github.com/amd/gaia/pull/8622))
+- **macOS** — the bundled model server retries on a new port when another app holds it, and speech requests are declined instead of improvised in the shell. (PRs [#8794](https://github.com/amd/gaia/pull/8794), [#8877](https://github.com/amd/gaia/pull/8877))
+- **Hub installs** — agent installs require your terminal, and archives are size-capped. (PRs [#9001](https://github.com/amd/gaia/pull/9001), [#8950](https://github.com/amd/gaia/pull/8950))
 - **Two copies of GAIA desktop no longer stop each other's backend**, such as the installed app and a dev build sharing `~/.gaia`. Closes [#7062](https://github.com/amd/gaia/issues/7062). (PR [#8559](https://github.com/amd/gaia/pull/8559))
 - **A task keeps going after you decline one action**, a loaded skill's tools stay available, and a turn that built a file checks it against the request once. (PR [#8513](https://github.com/amd/gaia/pull/8513))
 - **The end-of-turn check can no longer end the run**, flags a file saved in a mistyped folder, and shows the corrected answer. (PR [#8554](https://github.com/amd/gaia/pull/8554))
@@ -96,11 +110,10 @@ description: "Several mail accounts per provider, a browser pane in GAIA desktop
 
 ## Known Issues
 
-- **Installed builds: `gaia -p` refuses `--time-limit`, `--disallowed-tools`, `--no-web` and `--no-skills`**, because there the agent runs through GAIA's background service — run without them, or from a developer install that includes the agent package. Tracked in [#8495](https://github.com/amd/gaia/issues/8495).
 - **NPU PCs: chat on the NPU profile returns an empty reply** — use the GPU/CPU profile for now. Tracked in [#6008](https://github.com/amd/gaia/issues/6008).
-- **Fedora 44: setup cannot reach any HTTPS site**, so it can neither connect a cloud model nor download one — tracked in [#7226](https://github.com/amd/gaia/issues/7226).
+- **Fast and light: a detached image or recording stays readable for the rest of the chat** — start a new chat to drop it. Tracked in [#9276](https://github.com/amd/gaia/issues/9276).
+- **Fedora 45: GAIA's AI engine can't start** (OpenSSL 4, no `libssl.so.3`). Tracked in [#7010](https://github.com/amd/gaia/issues/7010).
 - **Long sessions on Windows: Lemonade's bundled llama-server leaks handles on every request** — restart the model server from time to time. Tracked in [#8312](https://github.com/amd/gaia/issues/8312).
-- **Coding: editing a config, data or `SKILL.md` file does not mark an earlier "tests pass" as stale** — re-run the tests after such an edit. Tracked in [#8213](https://github.com/amd/gaia/issues/8213).
 - **Your own model server, stopped: the connection banner says it is "not installed"** — start your server again. Tracked in [#8313](https://github.com/amd/gaia/issues/8313).
 - **Summarizing a 1,000+ page document can time out** — ask about sections or page ranges instead. Tracked in [#8218](https://github.com/amd/gaia/issues/8218).
 
@@ -108,16 +121,29 @@ description: "Several mail accounts per provider, a browser pane in GAIA desktop
 
 Thanks to the community members who contributed to this release:
 
-- [@tylerbea](https://github.com/tylerbea) — several accounts per connector, the browser pane, `/skill-name` in chat, and Mac window layout (PRs [#8331](https://github.com/amd/gaia/pull/8331), [#8332](https://github.com/amd/gaia/pull/8332), [#8333](https://github.com/amd/gaia/pull/8333), [#5973](https://github.com/amd/gaia/pull/5973), [#8483](https://github.com/amd/gaia/pull/8483), [#8476](https://github.com/amd/gaia/pull/8476))
-- [@akshat-lakhera](https://github.com/akshat-lakhera) — `gaia trust` and the Gmail sign-in callback port (PRs [#8480](https://github.com/amd/gaia/pull/8480), [#8474](https://github.com/amd/gaia/pull/8474))
+- [@tylerbea](https://github.com/tylerbea) — several accounts per connector, the browser pane, `/skill-name` in chat, Mac window layout, and most gaiacpp and Arabic Agent UI fixes (PRs [#8331](https://github.com/amd/gaia/pull/8331), [#8332](https://github.com/amd/gaia/pull/8332), [#8333](https://github.com/amd/gaia/pull/8333), [#5973](https://github.com/amd/gaia/pull/5973), [#8483](https://github.com/amd/gaia/pull/8483), [#8476](https://github.com/amd/gaia/pull/8476), [#9257](https://github.com/amd/gaia/pull/9257), [#9259](https://github.com/amd/gaia/pull/9259), [#9225](https://github.com/amd/gaia/pull/9225), [#9182](https://github.com/amd/gaia/pull/9182))
+- [@akshat-lakhera](https://github.com/akshat-lakhera) — `gaia trust` and the Gmail sign-in callback port (PRs [#8480](https://github.com/amd/gaia/pull/8480), [#8474](https://github.com/amd/gaia/pull/8474), [#8925](https://github.com/amd/gaia/pull/8925))
 - [@rapuckett](https://github.com/rapuckett) — failed-turn history, honest document attachment, right-to-left popovers, and test and tooling fixes (PRs [#8335](https://github.com/amd/gaia/pull/8335), [#8388](https://github.com/amd/gaia/pull/8388), [#8455](https://github.com/amd/gaia/pull/8455), [#8453](https://github.com/amd/gaia/pull/8453), [#8454](https://github.com/amd/gaia/pull/8454), [#8471](https://github.com/amd/gaia/pull/8471))
 - [@eshitakundu](https://github.com/eshitakundu) — passing tool results by handle, and measuring what MCP servers cost an agent (PRs [#8121](https://github.com/amd/gaia/pull/8121), [#8294](https://github.com/amd/gaia/pull/8294))
-- [@bniladridas](https://github.com/bniladridas) — bare JSON answers, attachment names, failed-download reporting, and installer and test CI fixes (PRs [#8462](https://github.com/amd/gaia/pull/8462), [#8461](https://github.com/amd/gaia/pull/8461), [#8468](https://github.com/amd/gaia/pull/8468), [#8482](https://github.com/amd/gaia/pull/8482), [#8466](https://github.com/amd/gaia/pull/8466), [#8465](https://github.com/amd/gaia/pull/8465), [#8467](https://github.com/amd/gaia/pull/8467), [#8464](https://github.com/amd/gaia/pull/8464), [#8402](https://github.com/amd/gaia/pull/8402))
-- [@huong8373tt-beep](https://github.com/huong8373tt-beep) — optional Lemonade reranking for document search (PR [#6136](https://github.com/amd/gaia/pull/6136))
+- [@bniladridas](https://github.com/bniladridas) — bare JSON answers, attachment names, failed-download reporting, connector sign-in fixes, and installer and test CI fixes (PRs [#8462](https://github.com/amd/gaia/pull/8462), [#8461](https://github.com/amd/gaia/pull/8461), [#8468](https://github.com/amd/gaia/pull/8468), [#8482](https://github.com/amd/gaia/pull/8482), [#8466](https://github.com/amd/gaia/pull/8466), [#8465](https://github.com/amd/gaia/pull/8465), [#8467](https://github.com/amd/gaia/pull/8467), [#8464](https://github.com/amd/gaia/pull/8464), [#8402](https://github.com/amd/gaia/pull/8402), [#9284](https://github.com/amd/gaia/pull/9284), [#9071](https://github.com/amd/gaia/pull/9071), [#9084](https://github.com/amd/gaia/pull/9084), [#9091](https://github.com/amd/gaia/pull/9091), [#8891](https://github.com/amd/gaia/pull/8891), [#8715](https://github.com/amd/gaia/pull/8715))
+- [@huong8373tt-beep](https://github.com/huong8373tt-beep) — optional Lemonade reranking for document search, and image editing and upscaling (PRs [#6136](https://github.com/amd/gaia/pull/6136), [#6194](https://github.com/amd/gaia/pull/6194))
 - [@tharunsridhar](https://github.com/tharunsridhar) — skills eval scenarios that install a skill the agent doesn't bundle (PR [#8541](https://github.com/amd/gaia/pull/8541))
+- [@Drchennnn](https://github.com/Drchennnn) — explicit starter-prompt selection, link-check failures on incomplete verification, and skill-reload warnings (PRs [#8777](https://github.com/amd/gaia/pull/8777), [#8888](https://github.com/amd/gaia/pull/8888), [#8738](https://github.com/amd/gaia/pull/8738))
+- [@mikemikimike](https://github.com/mikemikimike) — document restore and watcher failures, and backend recovery after an external stop (PRs [#9069](https://github.com/amd/gaia/pull/9069), [#9072](https://github.com/amd/gaia/pull/9072), [#9078](https://github.com/amd/gaia/pull/9078))
+- [@saruk-vedant](https://github.com/saruk-vedant) — Restart GAIA when the backend never answers, and no tool-call envelope as answer text (PRs [#8938](https://github.com/amd/gaia/pull/8938), [#8526](https://github.com/amd/gaia/pull/8526))
+- [@nabeelbaghoor](https://github.com/nabeelbaghoor) — the denied-effects ledger, save-name matching and flagship doc fixes (PRs [#8886](https://github.com/amd/gaia/pull/8886), [#8589](https://github.com/amd/gaia/pull/8589), [#9030](https://github.com/amd/gaia/pull/9030))
+- [@c0mrade8](https://github.com/c0mrade8) — naming your own model server when it loses the cloud provider, and a stale eval answer key (PRs [#8913](https://github.com/amd/gaia/pull/8913), [#8755](https://github.com/amd/gaia/pull/8755))
+- [@Pratham2511](https://github.com/Pratham2511) — duplicate-code cleanup and the Agent UI port in the ngrok hint (PR [#9301](https://github.com/amd/gaia/pull/9301))
+- [@theguysudo](https://github.com/theguysudo) — name-like arguments marked in the approval card (PR [#8843](https://github.com/amd/gaia/pull/8843))
+- [@iam-hk](https://github.com/iam-hk) — a withheld file's approved flag dropped when its session rebuilds (PR [#8398](https://github.com/amd/gaia/pull/8398))
+- [@SIDDARTHAREDDY8](https://github.com/SIDDARTHAREDDY8) — keyword and semantic ranking in `query_documents` (PR [#8737](https://github.com/amd/gaia/pull/8737))
+- [@KrBeTect2025](https://github.com/KrBeTect2025) — agent API mode and remote MCP staying up after resets (PR [#8612](https://github.com/amd/gaia/pull/8612))
+- [@hussain-alsaibai](https://github.com/hussain-alsaibai) — a hung-thread follow-up email eval scenario (PR [#8089](https://github.com/amd/gaia/pull/8089))
+- [@mvanhorn](https://github.com/mvanhorn) — retrying the nightly audit dispatch (PR [#8606](https://github.com/amd/gaia/pull/8606))
+- [@muzman123](https://github.com/muzman123) — a health-check test that no longer fails on busy machines (PR [#8582](https://github.com/amd/gaia/pull/8582))
 
 ## Full Changelog
 
-**135 commits** since v0.26.0. The PR links above are the changelog.
+**544 commits** since v0.26.0. The PR links above are the changelog.
 
 Full Changelog: [v0.26.0...v0.27.0](https://github.com/amd/gaia/compare/v0.26.0...v0.27.0)

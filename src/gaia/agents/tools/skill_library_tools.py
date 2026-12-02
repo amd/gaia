@@ -72,6 +72,7 @@ from typing import Any, Dict, List, Set
 from gaia.agents.base.model_features import FULL
 from gaia.agents.tools.search_scope import in_env_scope
 from gaia.logger import get_logger
+from gaia.rag.text_units import estimate_tokens
 
 logger = get_logger(__name__)
 
@@ -88,9 +89,6 @@ SKILL_LIBRARY_TOOL_NAMES = (
     "unload_skill",
     "skill_status",
 )
-
-#: Same 4-chars-per-token estimate the rest of GAIA uses (``ApiAgent.estimate_tokens``).
-_CHARS_PER_TOKEN = 4
 
 _DOCS_URL = "https://amd-gaia.ai/docs/spec/agent-skills"
 
@@ -133,8 +131,8 @@ def uncaptured_skill_path(request: str, tools_called: Set[str]) -> str:
 
 
 def estimate_prompt_tokens(text: str) -> int:
-    """Approximate prompt tokens for *text* (4 chars ≈ 1 token)."""
-    return len(text) // _CHARS_PER_TOKEN
+    """Approximate prompt tokens for *text*, one per CJK character, else 4 chars."""
+    return estimate_tokens(text)
 
 
 def _failure(action: str, exc: Exception) -> Dict[str, Any]:
@@ -162,18 +160,25 @@ def _failed_verification(agent: Any) -> Set[str]:
     return state[1]
 
 
-def _reject_bad_name(action: str, name: str) -> Dict[str, Any] | None:
+def _reject_bad_name(
+    action: str, name: str, *, plugin_skill: bool = False
+) -> Dict[str, Any] | None:
     """Refuse anything that is not a bare skill name; ``None`` when it is fine.
+
+    With *plugin_skill*, a Claude Code plugin's ``<plugin>:<skill>`` passes too:
+    those are read-only, so only loading takes one, never a path join.
 
     The substrate validates the same names now (:mod:`gaia.skills.naming`); this
     stays so the model gets a structured tool error naming the fix rather than a
     raised exception. Validated against the canonical ``NAME_PATTERN`` rather
     than a hand-rolled check, so the two can't drift.
     """
-    from gaia.skills.format import NAME_PATTERN
+    from gaia.skills.format import NAME_PATTERN, PLUGIN_SKILL_NAME_PATTERN
 
     text = (name or "").strip()
     if text and NAME_PATTERN.match(text):
+        return None
+    if text and plugin_skill and PLUGIN_SKILL_NAME_PATTERN.match(text):
         return None
     logger.warning("%s: refusing skill name %r", action, name)
     return {
@@ -276,7 +281,7 @@ class SkillLibraryToolsMixin:
         from gaia.skills.errors import SkillError
         from gaia.skills.manager import CLAUDE_ROOTS
 
-        rejection = _reject_bad_name("load_skill", name)
+        rejection = _reject_bad_name("load_skill", name, plugin_skill=True)
         if rejection is not None:
             return rejection
         skill_name = name.strip()
