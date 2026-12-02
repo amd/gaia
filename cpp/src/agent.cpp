@@ -671,6 +671,12 @@ struct ReplyLimitReached : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// A model call kept failing and the time limit leaves no room for another try: the turn stops
+/// for time, as it would had the call succeeded, not as an error.
+struct TimeLimitReached : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 /// A streamed reply stopped because its reasoning passed cfg.reasoningBudget before any answer.
 struct ReasoningBudgetSpent : std::runtime_error {
     ReasoningBudgetSpent(const std::string& what, int tokens, std::string tail)
@@ -1463,11 +1469,17 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 isTransientLlmFailure(e) || (cfg.headless && dynamic_cast<const PartialStreamError*>(&e));
             if (attempt >= retries || !transient) throw;
             ++attempt;
-            const int waitSec = std::min(30, 2 << std::min(attempt - 1, 4));
-            // Under a time limit, a retry that would wait past it is not made: the backoff alone
-            // (2, 4, 8, 16, 30 s) once ran a 45 s task to 106 s while its closing answer kept failing.
-            if (turnDeadline_ && turnClock() + std::chrono::seconds(waitSec) >= *turnDeadline_) throw;
-            
+            int waitSec = std::min(30, 2 << std::min(attempt - 1, 4));
+            // Under a time limit the wait is cut to a quarter of the time left, and with under 3 s
+            // left no retry is made: the backoff alone (2, 4, 8, 16, 30 s) once ran a 45 s task to
+            // 106 s while its closing answer kept failing.
+            if (turnDeadline_) {
+                const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
+                if (left < 3.0) {
+                    throw TimeLimitReached(std::string(e.what()) + " (no time left to retry)");
+                }
+                waitSec = std::min(waitSec, std::max(1, static_cast<int>(left / 4)));
+            }
             console_->printWarning(std::string("Model call failed (") + e.what() +
                                    "); retry " + std::to_string(attempt) + "/" +
                                    std::to_string(retries) + " in " +
@@ -2675,8 +2687,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "package of a workspace or monorepo (cargo test --workspace, not -p one package), not only the "
             "parts you changed or tests you wrote; confirm every output file the task names exists where it "
             "says; time the commands "
-            "the task says will be run, and make each finish within a few seconds (graders often allow "
-            "little more); compare every stated limit "
+            "the task says will be run: meet any time limit it states with room to spare, and otherwise make "
+            "each finish within a few seconds (graders often allow little more), never by doing less of the "
+            "work, fewer iterations or samples, or a less exact result than the task asks for; compare every "
+            "stated limit "
             "against the actual output. Hidden tests check what the task states, so test it from the task's "
             "words, not from your code: each expected value written from the task's wording before you run the "
             "code, never copied from what it returns, and every example the task gives as a test exactly as "
@@ -2694,8 +2708,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "gives an exact command, tool, flags or formula for a measurement, run exactly that on the final "
             "result and compare each number it prints with the stated limit: a requirement is checked only by "
             "such output. Read what you measure from the final output files themselves, finding each part "
-            "the task defines (such as the part of a sequence that matches another) in them again, not from "
-            "your own design's variables. A failure a check reports is real until the task's own wording shows "
+            "the task defines (such as the part of a sequence that matches another) in them again, by the "
+            "task's own definition, command or tool for it where it gives one, not from your own design's "
+            "variables. A failure a check reports is real until the task's own wording shows "
             "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
             "missing. Test files you added only to check your work: remove them unless the task asks for "
             "tests (hidden tests may replace files of the same name), and any you keep must build on their "
@@ -2868,6 +2883,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (cancelRequested()) {
                 console_->printWarning("Cancelled by user");
                 finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+                break;
+            }
+            // Out of time while retrying: stop for time, so the closing answer, or the answer
+            // sent back to be checked, is kept.
+            if (dynamic_cast<const TimeLimitReached*>(&e)) {
+                console_->printWarning(std::string("Model call failed with no time left: ") + e.what());
+                stopReason = "time";
                 break;
             }
             console_->printError(std::string("LLM error: ") + e.what());

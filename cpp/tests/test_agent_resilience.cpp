@@ -2571,6 +2571,11 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             // primer matches; adaptive-rejection-sampler: the grader's run timed out at 15 s.
             EXPECT_NE(ask.find("from the final output files themselves"), std::string::npos) << ask;
             EXPECT_NE(ask.find("within a few seconds"), std::string::npos) << ask;
+            // Review: speed is never bought by doing less of the work, and a part is found again by
+            // the task's own definition, not an ad-hoc matcher.
+            EXPECT_NE(ask.find("never by doing less of the work"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("meet any time limit it states"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("by the task's own definition, command or tool"), std::string::npos) << ask;
             // etree: the agent's test file leaned on a helper in another it wrote, which the hidden
             // tests replaced; and the last build must be of what is left.
             EXPECT_NE(ask.find("remove them unless the task asks"), std::string::npos) << ask;
@@ -2657,8 +2662,56 @@ TEST(AgentHeadlessChecks, RetriesNeverWaitPastTheTimeLimit) {
     const auto started = std::chrono::steady_clock::now();
     const json r = agent.processQuery("tune it");
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    EXPECT_LT(took, 8.0) << r.dump();
-    EXPECT_LE(mock.requestCount(), 3) << "2 s then 4 s: the second wait would pass the 5 s limit";
+    EXPECT_LT(took, 5.0) << "each wait is cut to a quarter of the time left: " << r.dump();
+    EXPECT_GE(mock.requestCount(), 2) << "with seconds left, a short retry is still made";
+    EXPECT_LE(mock.requestCount(), 4) << "none with under 3 s left";
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+}
+
+namespace {
+// Moves the agent's clock to near its time limit when the first retry is announced, as a model
+// call that hung for most of the turn before failing would.
+class JumpAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+    void jump(int s) { advanceClockForTest(std::chrono::seconds(s)); }
+};
+
+struct ClockJumpConsole : SilentConsole {
+    JumpAgent* agent;
+    int jumpSec;
+    explicit ClockJumpConsole(JumpAgent* a, int s) : agent(a), jumpSec(s) {}
+    void printWarning(const std::string& m) override {
+        if (jumpSec && m.rfind("Model call failed (", 0) == 0) {
+            agent->jump(jumpSec);
+            jumpSec = 0;
+        }
+    }
+};
+}  // namespace
+
+// A step's model call that keeps failing until no time is left ends the turn for time, with a
+// closing answer, not as an LLM error: before, the work summary was lost and the run read "error".
+TEST(AgentHeadlessChecks, RetriesThatRunOutOfTimeStopForTimeNotAsAnError) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
+    mock.pushResponse(answerReply("Closing: the parser is written; its tests were not run."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 5;
+    cfg.timeLimitSec = 100;
+    JumpAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<ClockJumpConsole>(&agent, 97));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("write the parser");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_NE(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << "the closing answer is kept: " << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3) << "one retry, then the closing request";
+    EXPECT_LT(took, 6.0);
 }
 
 // A tool's own deadline is cut to the time left less the closing answer's room (35 s for a 100 s
