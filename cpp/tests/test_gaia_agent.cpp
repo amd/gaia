@@ -4256,6 +4256,7 @@ TEST(GaiaAgentTest, TestsOfOnePackageInACargoWorkspaceAreSentBackForTheWhole) {
     EXPECT_EQ(noteFor({ran("cargo test -p a", "/app"),
                        ran("cargo test 2>&1 | grep -E \"(FAILED|test result)\"", "/app")}, ws), "");
     EXPECT_EQ(noteFor({ran("cargo test -p a", "/app"), ran("cargo test -j $(nproc) | grep -c ok", "/app")}, ws), "");
+    EXPECT_NE(noteFor({ran("cargo test -p a", "/app"), ran("bash -lc \"cd meta && cargo test\"", "/app")}, ws), "");
     // `bash -c "cd meta && cargo test"` ran elsewhere: it neither clears nor adds.
     EXPECT_NE(noteFor({ran("cargo test -p a", "/app"), ran("bash -c \"cd meta && cargo test\"", "/app")}, ws), "");
     // Only a change to code counts: a README edit alone sends nothing back.
@@ -4302,6 +4303,12 @@ TEST(GaiaAgentTest, PrintedTextPipedToAShellRunsAndShownLogsDoNot) {
               "no tests were run this turn");
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo \"next; pytest ok\" # it's\nmake -j2", 0, "built\n")})),
               "no tests were run this turn");
+    // An apostrophe in a comment doesn't pair with a later real quote and hide the next command.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo hi # it's ok\npytest -k 'a'", 1,
+                                                                    "=== 1 failed in 0.2s ===\n")})),
+              "the tests run this turn didn't pass");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo hi # it's ok\nmake check 'V=1'", 2, "make: *** Error 1\n")})),
+              "the tests run this turn didn't pass");
     // A substitution where a command goes runs what it finds.
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("cat x.log; $(find . -name t.sh)", 1, "=== 1 failed in 0.2s ===\n")})),
               "the tests run this turn didn't pass");
@@ -4340,6 +4347,12 @@ TEST(GaiaAgentTest, DoctestRunsCountAsTestRuns) {
     const std::string sphinxOk = "Doctest summary\n===============\n  113 tests\n    0 failures in tests\n"
                                  "    0 failures in setup code\n";
     EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, {shellRun("make -C docs doctest", 0, sphinxOk)}));
+    // A failure in setup code skips the tests and still prints 0 failures in tests: a failure.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {shellRun("make -C docs doctest 2>&1 | tail -6", 0,
+                                    "Doctest summary\n===============\n    3 tests\n    0 failures in tests\n"
+                                    "    1 failure in setup code\n    0 failures in cleanup code\n")})),
+              "the tests run this turn didn't pass");
     // Piped through tail, its summary decides.
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
                   answer, {shellRun("make -C docs doctest 2>&1 | tail -6", 0,
