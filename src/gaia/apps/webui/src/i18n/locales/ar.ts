@@ -3229,6 +3229,7 @@ const messages: Messages = {
     'harnessNotice.useAll': 'استخدام كل الميزات',
     'harnessNotice.keep': 'الإبقاء على «{mode}»',
     'harnessNotice.keepFailed': 'تعذّر حفظ اختيارك. حاول مرة أخرى.',
+    'harnessNotice.readFailed': 'تعذّر على GAIA التحقق من وضع Features الذي يمكن لهذا الجهاز تشغيله. افتح الإعدادات لمعرفة ما هو مفعّل.',
     'settings.memory.embedder.label': 'نموذج التضمين',
     'settings.memory.embedder.checking': 'جارٍ التحقق من مكان تضمين المستندات والذاكرة…',
     'settings.memory.embedder.npu': 'NPU',
