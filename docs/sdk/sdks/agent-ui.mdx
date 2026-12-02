@@ -3393,6 +3393,25 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     removed; the server keeps its key.
   </Accordion>
 
+  <Accordion title="POST /api/providers">
+    Add an OpenAI-compatible cloud provider. Body: `name`, `base_url` (must be
+    `https://`), `api_key`, and optional `auth_header_name` /
+    `auth_header_prefix` (default `Authorization` / `Bearer `; an empty prefix
+    sends the bare key). GAIA saves the provider in `config.json`'s
+    `cloud_providers`, registers it in Lemonade, and connects with the key; it is
+    kept only if the key lists chat models, otherwise everything is taken back.
+    Returns the provider's view with `custom: true`. **409** under Local only, for
+    a name already in the list, or on the user's own Lemonade; **422** for a bad
+    address or header; **403** over the mobile tunnel.
+  </Accordion>
+
+  <Accordion title="DELETE /api/providers/{provider}">
+    Remove a provider the user added: its Lemonade registration, its stored key
+    and its saved entry. A chat on one of its models goes back to the model picked
+    before. Returns `{"removed": id, "cleared": [config keys]}`; **422** for a
+    built-in provider.
+  </Accordion>
+
   <Accordion title="POST /api/providers/key-store/retry">
     Let the next key read ask the OS to unlock the credential store again. After
     a dismissed or refused unlock prompt GAIA stops reading the store for five

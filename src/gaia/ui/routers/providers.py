@@ -30,7 +30,6 @@ import requests
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from gaia.llm.cloud_keys import CloudKeyError
 from gaia.llm.hybrid import HybridConfigError, is_hybrid_model
 from gaia.llm.local_only import (
     blocked_reason,
@@ -1647,6 +1646,7 @@ def _undo_add(provider: str) -> Optional[str]:
     """
     from gaia.config import GaiaConfigError
     from gaia.connectors.errors import ConnectorsError
+    from gaia.llm.cloud_keys import CloudKeyError
     from gaia.llm.cloud_providers import CloudProviderError, forget
 
     expected = (

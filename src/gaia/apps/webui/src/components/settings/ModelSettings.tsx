@@ -5,6 +5,7 @@ import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Cloud, Cpu, Loader2, Plus, Trash2 } from 'lucide-react';
 import * as api from '../../services/api';
+import * as providersApi from '../../services/providersApi';
 import { useModelStore, displayModelName, distinctModelLabels, sameModelId, syncModelAfterSettingChange } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT, type Translate } from '../../i18n/useT';
@@ -214,7 +215,7 @@ export function ModelSettings() {
         setConfirmRemoveProvider(false);
         setNotice(null);
         try {
-            await api.removeProvider(provider.id);
+            await providersApi.removeProvider(provider.id);
             await loadProviders();
             carriedNotice.current = { ok: true, text: t('settings.providers.removed', { name }) };
             setChosen('local');
@@ -385,7 +386,7 @@ export function ModelSettings() {
 
             {adding && (
                 <section className="settings-card" aria-label={t('settings.providers.addTitle')}>
-                    <AddCloudProvider onAdded={(id, name) => void providerAdded(id, name)} />
+                    <AddCloudProvider taken={(providers ?? []).map((p) => p.id)} onAdded={(id, name) => void providerAdded(id, name)} />
                 </section>
             )}
 

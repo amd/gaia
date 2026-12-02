@@ -13,7 +13,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app",
-        "Ask your PC to find that contract you downloaded last month. Drop in a spreadsheet and get an instant analysis. Search across thousands of files in seconds. GAIA Agent UI is one chat window for the GAIA agent. It runs on your PC by default, and uses a cloud provider (Fireworks AI or the AMD LLM Gateway) only when you pick one of its models.",
+        "Ask your PC to find that contract you downloaded last month. Drop in a spreadsheet and get an instant analysis. Search across thousands of files in seconds. GAIA Agent UI is one chat window for the GAIA agent. It runs on your PC by default, and uses a cloud provider (Fireworks AI, the AMD LLM Gateway, or one you add) only when you pick one of its models.",
     ),
     (
         "agent_ui",
@@ -63,7 +63,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app › Local first, cloud when you choose",
-        "GAIA answers on your PC by default: your messages, files and documents stay on it, and nothing needs an account. Being on your PC isn't enough to use it, though: every request needs a secret that only the desktop app, the browser you opened GAIA in, and GAIA's own tools hold. See Security. You can connect Fireworks AI or the AMD LLM Gateway and pick one of their models instead. The run-mode chip then says **Cloud**, and each message is sent to that provider. See Models, control and privacy.",
+        "GAIA answers on your PC by default: your messages, files and documents stay on it, and nothing needs an account. Being on your PC isn't enough to use it, though: every request needs a secret that only the desktop app, the browser you opened GAIA in, and GAIA's own tools hold. See Security. You can connect Fireworks AI, the AMD LLM Gateway or another OpenAI-compatible provider and pick one of their models instead. The run-mode chip then says **Cloud**, and each message is sent to that provider. See Models, control and privacy.",
     ),
     (
         "agent_ui",

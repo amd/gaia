@@ -3,7 +3,7 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, AddProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport, HarnessUpdate, HarnessView } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport, HarnessUpdate, HarnessView } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
@@ -430,18 +430,6 @@ export async function connectProviderWaitingForOs(
 /** After the user closed the OS key store's unlock prompt: let GAIA ask once more. */
 export async function retryKeyStore(): Promise<{ retrying: boolean }> {
     return apiFetch('POST', '/providers/key-store/retry');
-}
-
-/** Add an OpenAI-compatible provider; it is kept only if its key lists models. */
-export async function addProvider(
-    body: AddProviderBody,
-): Promise<ProviderInfo & { remembered: boolean; remember_error: string | null }> {
-    return apiFetch('POST', '/providers', body);
-}
-
-/** Remove a provider the user added: its registration, key and saved entry. */
-export async function removeProvider(provider: string): Promise<{ removed: string; cleared: string[] }> {
-    return apiFetch('DELETE', `/providers/${encodeURIComponent(provider)}`);
 }
 
 export async function forgetProviderKey(provider: string): Promise<{ removed: boolean }> {

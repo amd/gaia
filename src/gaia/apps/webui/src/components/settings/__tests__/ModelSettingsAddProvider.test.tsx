@@ -7,12 +7,15 @@ import { ModelSettings } from '../ModelSettings';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
+import * as providersApi from '../../../services/providersApi';
 import { mockSetupApis } from '../../../test/setupApiMocks';
 import type { ActiveModel, ProviderInfo } from '../../../types';
 
 vi.mock('../../../services/api');
+vi.mock('../../../services/providersApi');
 
 const mockedApi = vi.mocked(api);
+const mockedProviders = vi.mocked(providersApi);
 
 const LOCAL_ACTIVE: ActiveModel = {
     provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma', remote: false, is_default: true,
@@ -47,21 +50,22 @@ beforeEach(() => {
 });
 
 describe('ModelSettings add provider', () => {
-    it('adds a provider from the Add provider tab and opens it', async () => {
-        mockedApi.addProvider.mockResolvedValue({ ...VENICE, remembered: true, remember_error: null });
+    it('adds Venice from the dropdown with only its key', async () => {
+        mockedProviders.addProvider.mockResolvedValue({ ...VENICE, remembered: true, remember_error: null });
         render(<ModelSettings />);
         fireEvent.click(await screen.findByRole('radio', { name: /Add provider/ }));
         const card = await screen.findByRole('region', { name: 'Add a cloud provider' });
+        expect(within(card).getByLabelText('Provider')).toHaveValue('venice');
+        expect(within(card).queryByLabelText('Name')).toBeNull();
+        expect(within(card).getByText('https://api.venice.ai/api/v1')).toBeVisible();
         const add = within(card).getByRole('button', { name: /Add and connect/ });
         expect(add).toBeDisabled();
 
-        fireEvent.change(within(card).getByLabelText('Name'), { target: { value: 'Venice' } });
-        fireEvent.change(within(card).getByLabelText('API address'), { target: { value: 'https://api.venice.ai/api/v1' } });
         fireEvent.change(within(card).getByLabelText('API key'), { target: { value: 'vk_test_000' } });
         withProviders(VENICE);
         fireEvent.click(add);
 
-        await waitFor(() => expect(mockedApi.addProvider).toHaveBeenCalledWith({
+        await waitFor(() => expect(mockedProviders.addProvider).toHaveBeenCalledWith({
             name: 'Venice', base_url: 'https://api.venice.ai/api/v1', api_key: 'vk_test_000',
         }));
         const venice = await screen.findByRole('region', { name: 'Venice' });
@@ -70,10 +74,11 @@ describe('ModelSettings add provider', () => {
     });
 
     it('shows an error from the server and keeps the form filled', async () => {
-        mockedApi.addProvider.mockRejectedValue(new Error('Venice did not accept that key (no models were discovered). Check the key and try again.'));
+        mockedProviders.addProvider.mockRejectedValue(new Error('Venice did not accept that key (no models were discovered). Check the key and try again.'));
         render(<ModelSettings />);
         fireEvent.click(await screen.findByRole('radio', { name: /Add provider/ }));
         const card = await screen.findByRole('region', { name: 'Add a cloud provider' });
+        fireEvent.change(within(card).getByLabelText('Provider'), { target: { value: 'other' } });
         fireEvent.change(within(card).getByLabelText('Name'), { target: { value: 'Venice' } });
         fireEvent.change(within(card).getByLabelText('API address'), { target: { value: 'https://api.venice.ai/api/v1' } });
         fireEvent.change(within(card).getByLabelText('API key'), { target: { value: 'bad' } });
@@ -82,10 +87,28 @@ describe('ModelSettings add provider', () => {
         expect(within(card).getByLabelText('Name')).toHaveValue('Venice');
     });
 
+    it('adds another API by name and address, and leaves Venice out once it is added', async () => {
+        withProviders(VENICE);
+        mockedProviders.addProvider.mockResolvedValue({ ...VENICE, id: 'acme', name: 'Acme', remembered: true, remember_error: null });
+        render(<ModelSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /Add provider/ }));
+        const card = await screen.findByRole('region', { name: 'Add a cloud provider' });
+        const choice = within(card).getByLabelText('Provider');
+        expect(choice).toHaveValue('other');
+        expect(within(choice).queryByRole('option', { name: 'Venice' })).toBeNull();
+        fireEvent.change(within(card).getByLabelText('Name'), { target: { value: 'Acme' } });
+        fireEvent.change(within(card).getByLabelText('API address'), { target: { value: 'https://api.acme.test/v1' } });
+        fireEvent.change(within(card).getByLabelText('API key'), { target: { value: 'k' } });
+        fireEvent.click(within(card).getByRole('button', { name: /Add and connect/ }));
+        await waitFor(() => expect(mockedProviders.addProvider).toHaveBeenCalledWith({
+            name: 'Acme', base_url: 'https://api.acme.test/v1', api_key: 'k',
+        }));
+    });
+
     it('shows an added provider with its address and removes it after confirming', async () => {
         withProviders(VENICE);
         mockedApi.listProviderModels.mockResolvedValue({ provider: 'venice', models: [] });
-        mockedApi.removeProvider.mockResolvedValue({ removed: 'venice', cleared: [] });
+        mockedProviders.removeProvider.mockResolvedValue({ removed: 'venice', cleared: [] });
         render(<ModelSettings />);
         fireEvent.click(await screen.findByRole('radio', { name: /Venice/ }));
         const card = await screen.findByRole('region', { name: 'Venice' });
@@ -97,7 +120,7 @@ describe('ModelSettings add provider', () => {
         const dialog = await screen.findByRole('alertdialog', { name: 'Remove Venice?' });
         withProviders();
         fireEvent.click(within(dialog).getByRole('button', { name: 'Remove provider' }));
-        await waitFor(() => expect(mockedApi.removeProvider).toHaveBeenCalledWith('venice'));
+        await waitFor(() => expect(mockedProviders.removeProvider).toHaveBeenCalledWith('venice'));
         await waitFor(() => expect(screen.queryByRole('radio', { name: /Venice/ })).toBeNull());
         expect(await screen.findByText('Removed Venice.')).toBeVisible();
     });
