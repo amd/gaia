@@ -380,9 +380,10 @@ each is fixed.
   about the fold and didn't wait for a summary call; it paid only the one re-read.
 - **Reuse.** Later turns reused the summary without folding again, and consecutive
   turns after the fold were served from the server's prompt cache.
-- **Recall.** Asked about the planted facts, the model answered from the summary and
-  named them correctly. The same chat through the same sidecar without
-  `turns_complete` (today's eviction) is the control.
+- **Recall, two independent chats.** One planted facts in the first turn, the other
+  in the middle of what was later folded. Both times the model answered from the
+  summary and named every fact. The same chat sent through the same sidecar without
+  `turns_complete` (today's eviction) said it could no longer see those turns.
 - **Where the cache breaks.** A full re-read happened only after a fold (the summary
   call shares the chat's slot) and after a request outside the chat's own history,
   as designed.
