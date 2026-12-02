@@ -11,17 +11,15 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUSY_RETRY_MS, FIRST_CHECK_MS, isWhatsNewPending, TYPING_QUIET_MS, WhatsNew } from '../WhatsNew';
 import * as api from '../../services/api';
+import * as whatsNew from '../../services/whatsNewApi';
 import { useChatStore } from '../../stores/chatStore';
 import { log } from '../../utils/logger';
 
-vi.mock('../../services/api', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('../../services/api')>();
-    return { ...actual, getWhatsNew: vi.fn(), markWhatsNewShown: vi.fn() };
-});
+vi.mock('../../services/whatsNewApi', () => ({ getWhatsNew: vi.fn(), markWhatsNewShown: vi.fn() }));
 
-const mockedApi = vi.mocked(api);
+const mockedApi = vi.mocked(whatsNew);
 
-const LIST: api.WhatsNewHighlights = {
+const LIST: whatsNew.WhatsNewHighlights = {
     version: '0.28.0',
     url: 'https://amd-gaia.ai/docs/releases/v0.28.0',
     new: ['Choose Local or Cloud', 'Ask GAIA about GAIA'],
@@ -29,8 +27,8 @@ const LIST: api.WhatsNewHighlights = {
     more: 12,
 };
 
-const due = (list = LIST): api.WhatsNewStatus => ({ due: true, version: list.version, highlights: list });
-const notDue = (version: string): api.WhatsNewStatus => ({ due: false, version, highlights: null });
+const due = (list = LIST): whatsNew.WhatsNewStatus => ({ due: true, version: list.version, highlights: list });
+const notDue = (version: string): whatsNew.WhatsNewStatus => ({ due: false, version, highlights: null });
 const dialog = () => screen.queryByRole('dialog');
 
 async function advance(ms: number) {
