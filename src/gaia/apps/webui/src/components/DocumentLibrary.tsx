@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { ensureModel } from '../stores/modelNeededStore';
+import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, Loader, Clock, Link2, RefreshCcw, Undo2 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
@@ -17,8 +17,10 @@ import { cleanPastedPath } from '../utils/pastedPath';
 import { PERMANENT_FAILURE_HINTS, UploadErrorToast, getUnsupportedCategory, isExtensionSupported } from './UnsupportedFeature';
 import type { Document, IndexFolderResponse } from '../types';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
-import { pluralKey } from '../i18n/registry';
+import { pluralKey, type MessageKey } from '../i18n/registry';
+import { shownTitle } from '../utils/sessionTitle';
 import { IndexingProgress } from './IndexingProgress';
+import { describeSkippedFiles } from './folderIndexResult';
 import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn } from '../utils/documentFailure';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
@@ -30,6 +32,26 @@ function splitFailureReason(lastError: string): { summary: string; more: string 
     const [first, ...rest] = text.split('\n');
     return { summary: first.trim(), more: rest.join('\n').trim() };
 }
+
+/** A folder's first indexing error as one sentence: "empty.txt: File is empty." */
+function folderErrorSentence(error: string): string {
+    let line = error.split('\n')[0].replace(/RAG indexing failed for [^:]+:\s*/, '').trim();
+    const name = line.split(':')[0];
+    // "broken.pdf: Could not read PDF: broken.pdf" names the file once.
+    if (name !== line && line.endsWith(`: ${name}`)) line = line.slice(0, -(name.length + 2));
+    return /[.!?]$/.test(line) ? line : `${line}.`;
+}
+
+/** Folder-summary reasons for the backend's error kinds, so the reason reads in the UI's language. */
+const FOLDER_FAILURE_REASONS: Record<string, MessageKey> = {
+    corrupted: 'docs.folder.reason.corrupted',
+    encrypted: 'docs.folder.reason.encrypted',
+    empty: 'docs.folder.reason.empty',
+    empty_file: 'docs.folder.reason.emptyFile',
+    unsupported_workbook: 'docs.folder.reason.unsupportedWorkbook',
+    model_server_down: 'docs.folder.reason.serverDown',
+    model_server_busy: 'docs.folder.reason.serverBusy',
+};
 
 /** One sentence on what folder indexing added, skipped and couldn't read. */
 function describeFolderResult(t: Translate, folderName: string, result: IndexFolderResponse): string {
@@ -44,13 +66,17 @@ function describeFolderResult(t: Translate, folderName: string, result: IndexFol
         if (skipped > 0) {
             parts.push(say(pluralKey('docs.folder.skipped', skipped), { n: skipped }));
         }
+        parts.push(...describeSkippedFiles(say, result));
         const images = result.skipped_images ?? 0;
         if (images > 0) {
             parts.push(say(pluralKey('docs.folder.images', images), { n: images }));
         }
         if (result.failed > 0) {
             parts.push(say(pluralKey('docs.folder.failed', result.failed), { n: result.failed }));
-            if (result.errors[0]) parts.push(result.errors[0].split('\n')[0]);
+            const first = result.failures?.[0];
+            const reasonKey = first?.kind ? FOLDER_FAILURE_REASONS[first.kind] : undefined;
+            if (first && reasonKey) parts.push(say(reasonKey, { name: first.file }));
+            else if (result.errors[0]) parts.push(folderErrorSentence(result.errors[0]));
         }
         parts.push(say('docs.folder.noSubfolders'));
         return parts.join(' ');
@@ -166,14 +192,29 @@ function DocName({ name }: { name: string }) {
 
 export function DocumentLibrary() {
     const t = useT();
-    const { documents, setDocuments, setShowDocLibrary, openFileBrowserFromLibrary,
+    const { documents, setDocuments, setShowDocLibrary, openFileBrowserFromLibrary, openSettings,
             currentSessionId, sessions, updateSessionInList,
             draftDocumentIds, addDraftDocuments, removeDraftDocument } = useChatStore();
+    // Document search off under Settings › Features: the server refuses adds, so don't offer them.
+    const [docsOff, setDocsOff] = useState(false);
+    useEffect(() => {
+        let live = true;
+        void (async () => {
+            try {
+                const view = await api.getHarness();
+                if (live) setDocsOff(view.parts.document_search === false);
+            } catch (err) {
+                // The server still refuses an add with features_documents_off, which the toast explains.
+                log.doc.warn('Could not read Features for the document library', err);
+            }
+        })();
+        return () => { live = false; };
+    }, []);
     const currentSession = sessions.find(s => s.id === currentSessionId) ?? null;
     // A chat searches only its own attachments, so the user picks where new documents go.
     const [target, setTarget] = useState<'chat' | 'next'>(currentSessionId ? 'chat' : 'next');
     const targetSessionId = target === 'chat' ? currentSessionId : null;
-    const targetChatName = `“${currentSession?.title || t('docs.untitledChat')}”`;
+    const targetChatName = `“${shownTitle(t, currentSession) || t('docs.untitledChat')}”`;
     const [notice, setNotice] = useState('');
     const [filter, setFilter] = useState('');
     const filterText = documents.length > FILTER_AFTER ? filter.trim().toLowerCase() : '';
@@ -399,7 +440,7 @@ export function DocumentLibrary() {
         uploader: () => Promise<Document>,
         onFolder?: () => Promise<boolean>,
     ): Promise<boolean> => {
-        if (!(await ensureModel('embedding'))) return false;
+        if (!(await ensureSearchModel())) return false;
         const ext = filename.includes('.') ? '.' + filename.split('.').pop()?.toLowerCase() : '';
         const unsupportedMessage = ext && !isExtensionSupported(ext)
             ? (getUnsupportedCategory(ext)?.message ?? `The file type "${ext}" is not supported for indexing.`)
@@ -429,8 +470,15 @@ export function DocumentLibrary() {
                 const name = doc.filename || filename;
                 setActionError(serverNotAddedText(doc.error_kind, name, t) ?? t('docs.notAdded', { name }));
             } else if (doc?.id) {
+                // The server matches by content, so a renamed copy comes back as the file already there.
+                const picked = visibleName(filename);
+                const existingName = visibleName(doc.filename || filename);
+                const sameAs = picked !== existingName
+                    && useChatStore.getState().documents.some((d) => d.id === doc.id)
+                    ? existingName : null;
                 try {
                     await attachToTarget(doc.id, doc.filename || filename);
+                    if (sameAs) setNotice((prev) => `${t('docs.sameContents', { name: picked, existing: sameAs })} ${prev}`);
                 } catch (attachErr) {
                     log.doc.error(`Could not attach "${filename}" to ${targetChatName}`, attachErr);
                     setUploadError({
@@ -481,8 +529,8 @@ export function DocumentLibrary() {
         } catch (err) {
             log.doc.error(`Failed to index folder "${folder}"`, err);
             const errMsg = err instanceof Error ? err.message : 'Folder indexing failed';
-            const { httpStatus } = (err ?? {}) as { httpStatus?: number };
-            setUploadError({ filename: folderName, error: errMsg, status: httpStatus });
+            const { httpStatus, reason } = (err ?? {}) as { httpStatus?: number; reason?: string | null };
+            setUploadError({ filename: folderName, error: errMsg, status: httpStatus, kind: reason });
             return false;
         } finally {
             setUploadStatus('');
@@ -513,12 +561,13 @@ export function DocumentLibrary() {
     const handleDrop = useCallback(async (e: React.DragEvent) => {
         e.preventDefault();
         setIsDragOver(false);
+        if (docsOff) return;
         const files = Array.from(e.dataTransfer.files);
         log.doc.info(`Dropped ${files.length} file(s) into Document Library`);
         for (const file of files) {
             await uploadFileBlob(file);
         }
-    }, [uploadFileBlob]);
+    }, [uploadFileBlob, docsOff]);
 
     const handlePickedFiles = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = Array.from(e.target.files ?? []);
@@ -702,7 +751,8 @@ export function DocumentLibrary() {
                 );
             }
             case 'failed': {
-                const hint = doc.error_kind ? PERMANENT_FAILURE_HINTS[doc.error_kind] : undefined;
+                const hintKey = doc.error_kind ? PERMANENT_FAILURE_HINTS[doc.error_kind] : undefined;
+                const hint = hintKey ? t(hintKey) : undefined;
                 const serverReason = serverFailureText(doc.error_kind, t);
                 const waiting = waitsForServerReturn(doc.error_kind);
                 const lastError = serverReason ?? doc.last_error;
@@ -722,7 +772,7 @@ export function DocumentLibrary() {
                                 onClick={(e) => { e.stopPropagation(); handleReindex(doc.id); }}
                                 title={hint ? t('docs.retryTitleFix') : t('docs.retryTitle')}
                                 aria-label={t('docs.retryAria', { name: visibleName(doc.filename) })}
-                                disabled={reindexingIds.has(doc.id)}
+                                disabled={reindexingIds.has(doc.id) || docsOff}
                             >
                                 <RefreshCcw size={hint ? 12 : 14} />
                                 {reindexingIds.has(doc.id) ? t('docs.retrying') : t('docs.retry')}
@@ -804,6 +854,18 @@ export function DocumentLibrary() {
                 </div>
 
                 <div className="modal-body">
+                    {docsOff && (
+                        <div className="doc-features-off" role="status">
+                            <p>{t('docs.offInFeatures')}</p>
+                            <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={() => { setShowDocLibrary(false); openSettings('features'); }}
+                            >
+                                {t('docs.openFeatures')}
+                            </button>
+                        </div>
+                    )}
                     <div className="doc-target">
                         {currentSessionId ? (
                             <label className="doc-target-choice">
@@ -824,16 +886,17 @@ export function DocumentLibrary() {
 
                     {/* Drop zone */}
                     <div
-                        className={`drop-zone ${isDragOver ? 'drag-over' : ''} ${isUploading ? 'uploading' : ''} ${documents.length > 0 ? 'drop-zone-compact' : ''}`}
-                        onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
+                        className={`drop-zone ${isDragOver ? 'drag-over' : ''} ${isUploading ? 'uploading' : ''} ${documents.length > 0 ? 'drop-zone-compact' : ''} ${docsOff ? 'is-off' : ''}`}
+                        onDragOver={(e) => { e.preventDefault(); if (!docsOff) setIsDragOver(true); }}
                         onDragLeave={() => setIsDragOver(false)}
                         onDrop={handleDrop}
                         role="button"
-                        tabIndex={isUploading ? -1 : 0}
+                        tabIndex={isUploading || docsOff ? -1 : 0}
+                        aria-disabled={docsOff || undefined}
                         aria-label={t('docs.drop')}
-                        onClick={() => { if (!isUploading) fileInputRef.current?.click(); }}
+                        onClick={() => { if (!isUploading && !docsOff) fileInputRef.current?.click(); }}
                         onKeyDown={(e) => {
-                            if (!isUploading && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                            if (!isUploading && !docsOff && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                                 e.preventDefault();
                                 fileInputRef.current?.click();
                             }
@@ -866,13 +929,15 @@ export function DocumentLibrary() {
                             placeholder={examplePath()}
                             aria-label={t('docs.pathAria')}
                             dir="auto"
+                            disabled={docsOff}
                         />
-                        <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || isUploading}>
+                        <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || isUploading || docsOff}>
                             {t('docs.index')}
                         </button>
                         <button
                             type="button"
                             className="btn-secondary"
+                            disabled={docsOff}
                             onClick={openFileBrowserFromLibrary}
                             title={t('docs.browseTitle')}
                         >
@@ -1013,6 +1078,7 @@ export function DocumentLibrary() {
                                         : draftDocumentIds.includes(doc.id)) && (
                                         <button
                                             className="doc-attach"
+                                            disabled={docsOff}
                                             onClick={() => handleAttachDoc(doc.id)}
                                             title={targetSessionId ? t('docs.useIn', { chat: targetChatName }) : t('docs.useNext')}
                                             aria-label={targetSessionId
