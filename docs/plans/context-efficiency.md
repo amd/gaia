@@ -301,11 +301,17 @@ as today.
   existing `summarized` field (`context_state()`: turns folded, tokens before and
   after).
 - **Off by default.** It is turned on with `GAIA_HISTORY_COMPACTION=on`, an
-  environment switch only, not a setting, because it is not proven yet. It is turned
-  on by default after a long-chat recall eval shows it beats eviction on
-  `context_retention` and `memory` with no regression elsewhere.
+  environment switch only, not a setting, because it is not proven yet.
+  - Shipping it off needs only what is in this change: tests, reviews and the
+    real-model check. Agents that don't advertise contract 2.34 never get the whole
+    chat, so nothing changes for them.
+  - Turning it on by default needs a long-chat recall scenario in `gaia eval agent`
+    showing it beats eviction, with no regression in `context_retention` or
+    `memory`. The existing scenarios are 3–5 short turns and never reach a fold, so
+    they can't show that.
 - **Not covered yet:**
-  - gaiacpp, the native C++ agent, still evicts; porting it is a follow-up.
+  - gaiacpp, the native C++ agent, still evicts. It never advertises contract 2.34,
+    so the Agent UI never sends it the whole chat; porting it is its own C++ change.
   - A single oversized message in a retained turn keeps today's stub-and-clip;
     summarizing it in place is a later tier, measured first.
 
@@ -369,11 +375,14 @@ each is fixed.
 - **Through the sidecar.** A long chat went through `/query` exactly as the Agent UI
   sends it, with facts planted in the first turn. It folded once it crossed the
   trigger, and the user was told.
+- **In the background.** When a finished turn left the next one past the background
+  trigger, the fold ran before the next message arrived. That message was told
+  about the fold and didn't wait for a summary call; it paid only the one re-read.
 - **Reuse.** Later turns reused the summary without folding again, and consecutive
   turns after the fold were served from the server's prompt cache.
 - **Recall.** Asked about the planted facts, the model answered from the summary and
-  named them correctly. Shown today's eviction instead, it said it could no longer
-  see those turns.
+  named them correctly. The same chat through the same sidecar without
+  `turns_complete` (today's eviction) is the control.
 - **Where the cache breaks.** A full re-read happened only after a fold (the summary
   call shares the chat's slot) and after a request outside the chat's own history,
   as designed.
