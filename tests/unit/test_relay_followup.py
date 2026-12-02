@@ -627,7 +627,8 @@ def test_a_turn_steered_mid_reply_is_timed_from_its_opening_message(
 
     seconds = (reply["inference_stats"] or {}).get("seconds")
     assert seconds is not None, "the reply saved no answer time"
-    assert seconds >= at(added) - at(opening) + 0.2
+    # seconds is rounded to a tenth, so allow that much below the follow-up gap.
+    assert seconds >= at(added) - at(opening) + 0.1
     assert seconds == pytest.approx(at(reply) - at(opening), abs=0.3)
     (done,) = [e for e in events if e["type"] == "done"]
     assert done["stats"]["seconds"] == seconds
