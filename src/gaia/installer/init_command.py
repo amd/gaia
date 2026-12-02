@@ -3499,7 +3499,14 @@ class InitCommand:
                     # The local model set up above, even when default_model is cloud.
                     model=self._chat_model(client),
                 )
-                if success:
+                loaded_ctx = LemonadeManager.get_context_size()
+                if success and loaded_ctx and loaded_ctx < min_ctx:
+                    # ensure_ready accepts a model capped by its trained context.
+                    self._print_success(
+                        f"Context size: {loaded_ctx} tokens, the most this "
+                        f"model supports ({min_ctx} was asked for)"
+                    )
+                elif success:
                     self._print_success(f"Context size verified: {min_ctx} tokens")
                 else:
                     self._print_error(
@@ -3864,7 +3871,8 @@ class InitCommand:
             )
         return (
             f"No chat agent is installed: the '{self.profile}' profile sets up "
-            "models only. Install the GAIA agent with: gaia init"
+            "models only. Install the GAIA agent with: gaia init "
+            "(no --profile)"
         )
 
     def _ensure_hub_agent_installed(self) -> None:
