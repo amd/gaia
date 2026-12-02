@@ -79,6 +79,11 @@ func (m *FlagshipModel) noteAutomaticFeatures(agent catalog.Agent, c chat.ChatMo
 	if err := recordHarnessLaunch(setup); err != nil {
 		control.Logf("features: could not save %s, so the features notice may show again next time: %v",
 			catalog.HarnessLastModeKey, err)
+		// Said in the transcript too (#9639), and whether or not the notice is
+		// due: the launch record is what a later drop is told against, so a
+		// user whose disk is full should know it was not kept.
+		c = c.WithNotice(fmt.Sprintf(
+			"GAIA couldn't save which Features mode this start ran, so a later change may not be announced: %v. Check that ~/.gaia/config.json is writable.", err))
 	}
 	if !due {
 		return c

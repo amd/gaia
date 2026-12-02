@@ -278,6 +278,16 @@ def _reload_chat_model(db) -> None:
         warmup.request_warm_up("features change", fresh=True, model=model)
 
 
+# Whether the notice is due for this server process, worked out on the first
+# call and kept: None until then. /api/harness is read by several parts of the
+# app, not only the notice (Settings, the Memory pane, the document library and
+# the search-model check), so the launch is recorded once per process rather
+# than on every read, or whichever screen reads first would use the notice up
+# without showing it. POST /api/harness/notice and a /features change still
+# clear it, through features_notice_seen.
+_launch_due: Optional[bool] = None
+
+
 def _record_launch(setup: hm.HarnessSetup) -> bool:
     """Record the mode this launch runs; return whether the notice is due.
 
@@ -285,32 +295,48 @@ def _record_launch(setup: hm.HarnessSetup) -> bool:
     Full, and GAIA now picks less for this PC. A first launch ran nothing
     earlier, so it is not told; one already below Full counts as told, and
     one that runs Full keeps the notice for a later drop.
+
+    Runs once per server process, on the first call; later calls return the
+    answer the first one worked out, so the record is written once and GET
+    stays a read.
     """
-    cfg = GaiaConfig.load()
-    ran_before = cfg.harness_last_mode is not None
-    below_full = setup.mode != "full"
-    due = (
-        ran_before
-        and cfg.harness_last_mode == "full"
-        and setup.auto
-        and below_full
-        and not cfg.features_notice_seen
-    )
-    save: Dict[str, Any] = {"harness_last_mode": setup.mode}
-    # A first launch already below Full has nothing earlier to have dropped
-    # from, so it counts as told. One that runs Full keeps the notice for a
-    # later drop.
-    if not ran_before and below_full:
-        save["features_notice_seen"] = True
-    GaiaConfig.save_keys(save)
-    return due
+    global _launch_due
+    if _launch_due is None:
+        cfg = GaiaConfig.load()
+        ran_before = cfg.harness_last_mode is not None
+        below_full = setup.mode != "full"
+        _launch_due = (
+            ran_before
+            and cfg.harness_last_mode == "full"
+            and setup.auto
+            and below_full
+            and not cfg.features_notice_seen
+        )
+        save: Dict[str, Any] = {"harness_last_mode": setup.mode}
+        # A first launch already below Full has nothing earlier to have dropped
+        # from, so it counts as told. One that runs Full keeps the notice for a
+        # later drop.
+        if not ran_before and below_full:
+            save["features_notice_seen"] = True
+        GaiaConfig.save_keys(save)
+    return _launch_due
+
+
+def _notice_due(setup: hm.HarnessSetup) -> bool:
+    """Whether this read of /api/harness carries the notice.
+
+    Due for the launch, and not yet cleared by the user. Reading the config
+    here is what lets POST /api/harness/notice and a /features change clear
+    the notice for the next read.
+    """
+    return _record_launch(setup) and not GaiaConfig.load().features_notice_seen
 
 
 @router.get("/api/harness")
 def get_features() -> Dict[str, Any]:
     try:
         setup = hm.current()
-        return _view(setup, _record_launch(setup))
+        return _view(setup, _notice_due(setup))
     except (GaiaConfigError, ValueError) as e:
         raise HTTPException(
             status_code=500, detail={"status": "features_unreadable", "message": str(e)}

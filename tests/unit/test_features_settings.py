@@ -14,12 +14,20 @@ from gaia.daemon.sidecars import fetch
 from gaia.daemon.sidecars import manager as mgr
 from gaia.daemon.sidecars.spec import builtin_specs
 from gaia.llm import lemonade_client as lc
+from gaia.ui.routers import harness as router
 from gaia.ui.server import create_app
 
 
 @pytest.fixture(autouse=True)
 def _own_config_file(tmp_path, monkeypatch):
     monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", tmp_path / "config.json")
+    # Each test is a fresh server process: nothing has recorded a launch yet.
+    monkeypatch.setattr(router, "_launch_due", None)
+
+
+def _relaunch(monkeypatch):
+    """Stand in for a new server process: the launch is worked out again."""
+    monkeypatch.setattr(router, "_launch_due", None)
 
 
 @pytest.fixture
@@ -31,8 +39,6 @@ def stopped(monkeypatch):
     monkeypatch.setattr(
         daemon_client, "stop_sidecar", lambda a: calls["stopped"].append(a)
     )
-    from gaia.ui.routers import harness as router
-
     monkeypatch.setattr(
         router, "_free", lambda kind, why, only=None: calls["freed"].append(kind) or []
     )
@@ -568,6 +574,7 @@ def test_a_pc_that_ran_full_is_told_once_when_gaia_drops_below_it(client, monkey
     monkeypatch.setenv(hm.RAM_ENV, "64")
     assert client.get("/api/harness").json()["mode"] == "full"  # the earlier run
     assert GaiaConfig.load().harness_last_mode == "full"
+    _relaunch(monkeypatch)
     monkeypatch.setenv(hm.RAM_ENV, "16")  # now GAIA picks less for this PC
     assert client.get("/api/harness").json()["notice"] is True
     body = client.post("/api/harness/notice").json()
@@ -577,8 +584,56 @@ def test_a_pc_that_ran_full_is_told_once_when_gaia_drops_below_it(client, monkey
     assert GaiaConfig.load().harness_last_mode == "light"
 
 
+def test_a_second_read_before_the_notice_still_gets_it(client, monkeypatch):
+    # /api/harness is read by Settings, the Memory pane, the document library
+    # and the search-model check, not only the notice. Whichever reads first
+    # after a drop must not use the notice up: these stand in for Settings.
+    monkeypatch.setenv(hm.RAM_ENV, "64")
+    assert client.get("/api/harness").json()["mode"] == "full"
+    _relaunch(monkeypatch)
+    monkeypatch.setenv(hm.RAM_ENV, "16")
+    for _ in range(3):  # several screens, before the notice's own read
+        assert client.get("/api/harness").json()["notice"] is True
+    # The notice's own read is still told, and only it answering clears it.
+    assert client.get("/api/harness").json()["notice"] is True
+    client.post("/api/harness/notice")
+    assert client.get("/api/harness").json()["notice"] is False
+
+
+def test_a_launch_is_recorded_once_not_on_every_read(client, monkeypatch):
+    # Each read used to write the record, so the second read saw the mode this
+    # launch runs as the earlier one, and the notice was gone.
+    monkeypatch.setenv(hm.RAM_ENV, "64")
+    client.get("/api/harness")
+    _relaunch(monkeypatch)
+    monkeypatch.setenv(hm.RAM_ENV, "16")
+    writes: list = []
+    real_save = GaiaConfig.save_keys
+
+    def counting_save(cls, values, path=None):
+        writes.append(values)
+        return real_save(values, path)
+
+    monkeypatch.setattr(GaiaConfig, "save_keys", classmethod(counting_save))
+    for _ in range(3):
+        assert client.get("/api/harness").json()["notice"] is True
+    assert writes == [{"harness_last_mode": "light"}]
+
+
+def test_opening_settings_while_the_notice_is_up_does_not_clear_it(client, monkeypatch):
+    monkeypatch.setenv(hm.RAM_ENV, "64")
+    client.get("/api/harness")
+    _relaunch(monkeypatch)
+    monkeypatch.setenv(hm.RAM_ENV, "16")
+    assert client.get("/api/harness").json()["notice"] is True
+    # Settings re-reads on open and while a chat answers; closing it reads again.
+    for _ in range(2):
+        assert client.get("/api/harness").json()["notice"] is True
+
+
 def test_no_notice_when_everything_runs_or_the_user_chose(client, monkeypatch):
     assert client.get("/api/harness").json()["notice"] is False  # 64 GB: full
+    _relaunch(monkeypatch)
     monkeypatch.setenv(hm.RAM_ENV, "16")
     GaiaConfig.save_keys({"harness_mode": "light"})
     assert client.get("/api/harness").json()["notice"] is False

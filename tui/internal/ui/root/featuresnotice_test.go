@@ -160,7 +160,9 @@ func TestAFailedSaveOfTheFeaturesNoticeIsSaidInTheTranscript(t *testing.T) {
 	t.Cleanup(func() { markFeaturesNoticeSeen = orig })
 	markFeaturesNoticeSeen = func() error { return errors.New("config.json: disk is full") }
 
-	m, _ := startGaia(t, preflight.FlagshipAgentNative, "16", `{}`)
+	// An earlier launch ran Full, so the drop to Light is told (#9638); a first
+	// launch has nothing earlier to have dropped from.
+	m, _ := startGaia(t, preflight.FlagshipAgentNative, "16", `{"harness_last_mode":"full"}`)
 	shown := transcript(m)
 	if !strings.Contains(shown, lightNoticeNative) {
 		t.Fatalf("the notice is not in the transcript:\n%s", shown)
@@ -170,6 +172,44 @@ func TestAFailedSaveOfTheFeaturesNoticeIsSaidInTheTranscript(t *testing.T) {
 	}
 	if !strings.Contains(shown, "Check that ~/.gaia/config.json is writable.") {
 		t.Errorf("the transcript does not say what to check:\n%s", shown)
+	}
+}
+
+// The launch record is kept for a later drop to be told against, so a failure
+// to save it is said too, and not only when the notice is due (#9639).
+
+func TestAFailedSaveOfTheLaunchRecordIsSaidInTheTranscript(t *testing.T) {
+	orig := recordHarnessLaunch
+	t.Cleanup(func() { recordHarnessLaunch = orig })
+	recordHarnessLaunch = func(catalog.HarnessSetup) error { return errors.New("config.json: disk is full") }
+
+	// No drop to tell about here: the record is the only thing that goes wrong.
+	m, _ := startGaia(t, preflight.FlagshipAgentNative, "16", `{}`)
+	shown := transcript(m)
+	if strings.Contains(shown, noticeOpening) {
+		t.Errorf("the notice was shown with nothing earlier to have dropped from:\n%s", shown)
+	}
+	if !strings.Contains(shown, "GAIA couldn't save which Features mode this start ran, so a later change may not be announced: config.json: disk is full.") {
+		t.Errorf("the failed save is not said in the transcript:\n%s", shown)
+	}
+	if !strings.Contains(shown, "Check that ~/.gaia/config.json is writable.") {
+		t.Errorf("the transcript does not say what to check:\n%s", shown)
+	}
+}
+
+func TestAFailedSaveOfTheLaunchRecordIsSaidBesideTheNotice(t *testing.T) {
+	orig := recordHarnessLaunch
+	t.Cleanup(func() { recordHarnessLaunch = orig })
+	recordHarnessLaunch = func(catalog.HarnessSetup) error { return errors.New("config.json: disk is full") }
+
+	// With a drop to tell about, both the notice and the failed save are said.
+	m, _ := startGaia(t, preflight.FlagshipAgentNative, "16", `{"harness_last_mode":"full"}`)
+	shown := transcript(m)
+	if !strings.Contains(shown, lightNoticeNative) {
+		t.Errorf("the notice is not in the transcript:\n%s", shown)
+	}
+	if !strings.Contains(shown, "GAIA couldn't save which Features mode this start ran, so a later change may not be announced: config.json: disk is full.") {
+		t.Errorf("the failed save is not said in the transcript:\n%s", shown)
 	}
 }
 
