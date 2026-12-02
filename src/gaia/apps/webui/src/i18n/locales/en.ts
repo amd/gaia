@@ -3036,6 +3036,7 @@ export const enMessages = {
     'harnessNotice.useAll': 'Use everything',
     'harnessNotice.keep': 'Keep {mode}',
     'harnessNotice.keepFailed': "Couldn't save your choice. Try again.",
+    'harnessNotice.readFailed': "GAIA couldn't check which Features mode this PC can run. Open Settings to see what's on.",
     'settings.memory.embedder.label': 'Embedding model',
     'settings.memory.embedder.checking': 'Checking where documents and memory are embedded…',
     'settings.memory.embedder.npu': 'NPU',
