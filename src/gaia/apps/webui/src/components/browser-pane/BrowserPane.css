@@ -539,3 +539,301 @@
     align-items: center;
     gap: 4px;
 }
+
+.bp-notice.is-auth-blocked {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.bp-newtab-actions {
+    margin-top: 16px;
+}
+
+.bp-newtab-import {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
+    cursor: pointer;
+    transition: background var(--duration-fast) var(--ease);
+}
+
+.bp-newtab-import:hover,
+.bp-newtab-import:focus-visible {
+    background: var(--bg-hover);
+}
+
+/* ── Chrome login import modal ─────────────────────────────────────── */
+
+.bp-chrome-import-dialog {
+    width: 480px;
+}
+
+.bp-chrome-import-header-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.bp-chrome-import-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.bp-chrome-import-subtitle {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: var(--fs-ui);
+    line-height: 1.45;
+}
+
+.bp-chrome-import-status {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 32px 16px;
+    color: var(--text-secondary);
+    font-size: var(--fs-ui);
+}
+
+.bp-chrome-import-spinner {
+    flex-shrink: 0;
+    color: var(--accent);
+    animation: spin var(--duration-spin) var(--ease-linear) infinite;
+}
+
+.bp-chrome-import-profile {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.bp-chrome-import-profile-label {
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+}
+
+.bp-chrome-import-select {
+    flex: 1;
+    max-width: 260px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--fs-ui);
+}
+
+.bp-chrome-import-select:focus-visible,
+.bp-chrome-import-search-input:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
+.bp-chrome-import-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.bp-chrome-import-search {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+}
+
+.bp-chrome-import-search-icon {
+    position: absolute;
+    top: 50%;
+    inset-inline-start: 10px;
+    transform: translateY(-50%);
+    color: var(--text-secondary);
+    pointer-events: none;
+}
+
+.bp-chrome-import-search-input {
+    width: 100%;
+    height: 32px;
+    padding-block: 0;
+    padding-inline: 30px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--fs-ui);
+    transition: border-color var(--duration-fast) var(--ease);
+}
+
+.bp-chrome-import-toggle {
+    flex-shrink: 0;
+}
+
+.bp-chrome-import-list {
+    max-height: 260px;
+    overflow-y: auto;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+}
+
+.bp-chrome-import-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    cursor: pointer;
+    transition: background var(--duration-fast) var(--ease);
+}
+
+.bp-chrome-import-row + .bp-chrome-import-row {
+    border-top: 1px solid var(--border-light);
+}
+
+.bp-chrome-import-row:hover {
+    background: var(--bg-hover);
+}
+
+.bp-chrome-import-row.is-highlighted {
+    background: var(--accent-dim);
+}
+
+.bp-chrome-import-checkbox {
+    flex-shrink: 0;
+    accent-color: var(--accent-solid);
+    cursor: pointer;
+}
+
+.bp-chrome-import-site-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+}
+
+.bp-chrome-import-site-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
+    font-weight: 500;
+}
+
+.bp-chrome-import-badge {
+    flex-shrink: 0;
+    padding: 1px 7px;
+    border-radius: var(--radius-full);
+    background: var(--accent-fill);
+    color: var(--accent-fill-text);
+    font-size: var(--fs-caption);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.bp-chrome-import-count {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+}
+
+.bp-chrome-import-no-matches,
+.bp-chrome-import-empty p {
+    margin: 0;
+    padding: 20px 16px;
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: var(--fs-ui);
+    line-height: 1.45;
+}
+
+.bp-chrome-import-hint {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+    line-height: 1.4;
+}
+
+.bp-chrome-import-waiting {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-primary);
+    font-size: var(--fs-label);
+}
+
+.bp-chrome-import-error {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    background: var(--danger-dim);
+    color: var(--danger);
+    font-size: var(--fs-label);
+    line-height: 1.45;
+}
+
+.bp-chrome-import-error-icon {
+    flex-shrink: 0;
+    margin-top: 2px;
+}
+
+.bp-chrome-import-success {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 8px;
+    padding: 16px 8px 4px;
+}
+
+.bp-chrome-import-success-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--radius-full);
+    background: var(--accent-green-dim);
+    color: var(--accent-green);
+    margin-bottom: 4px;
+}
+
+.bp-chrome-import-success-title {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: var(--fs-body);
+    font-weight: 600;
+}
+
+.bp-chrome-import-success-summary {
+    margin: 0 0 8px;
+    color: var(--text-secondary);
+    font-size: var(--fs-ui);
+}
+
+.bp-chrome-import-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    width: 100%;
+    margin-top: 4px;
+}

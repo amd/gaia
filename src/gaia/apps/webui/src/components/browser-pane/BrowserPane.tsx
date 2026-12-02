@@ -8,7 +8,8 @@
  * an app overlay is open the live page hides and a still frame of it shows.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Download } from 'lucide-react';
 import { GaiaBrowserIcon } from './GaiaBrowserIcon';
 import { useBrowserPaneStore, useBrowserPaneOpen, browserPaneApi, connectBrowserPane, clampPaneWidth, PANE_DEFAULT_WIDTH, PANE_MAX_WIDTH, PANE_MIN_WIDTH } from '../../stores/browserPaneStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -20,9 +21,14 @@ import { useT, type Translate } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/registry';
 import { usePickedElementsStore } from '../../stores/pickedElementsStore';
 import { AgentStrip, BrowserToolbar, PickStrip, TOGGLE_SHORTCUT } from './BrowserToolbar';
+import { ChromeLoginImportModal } from './ChromeLoginImportModal';
 import { PageDialogBar } from './PageDialogBar';
 import type { GaiaBrowserPaneAPI, PaneNotice, PaneState, TabState } from '../../../services/browser-pane/contract';
 import './BrowserPane.css';
+
+type ChromeImportModalState =
+    | { open: false }
+    | { open: true; initialFocusGoogle: boolean };
 
 function isShortcut(e: KeyboardEvent, key: string): boolean {
     return (e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === key;
@@ -82,6 +88,14 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
     const viewportRef = useRef<HTMLDivElement>(null);
     const addressRef = useRef<HTMLInputElement>(null);
     const [frozen, setFrozen] = useState<string | null>(null);
+    const hasChromePreview = typeof api.previewChromeLogins === 'function';
+    const [chromeImportSupported, setChromeImportSupported] = useState<boolean>(() => {
+        if (!hasChromePreview) return false;
+        const titleBar = typeof window !== 'undefined' ? window.gaiaWindow?.titleBar : undefined;
+        if (titleBar && titleBar !== 'mac') return false;
+        return true;
+    });
+    const [importModal, setImportModal] = useState<ChromeImportModalState>({ open: false });
     const t = useT();
     const resize = useDockedResize({
         width,
@@ -91,6 +105,32 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
         max: PANE_MAX_WIDTH,
         defaultWidth: PANE_DEFAULT_WIDTH,
     });
+
+    useEffect(() => {
+        if (!hasChromePreview) {
+            setChromeImportSupported(false);
+            return;
+        }
+        let current = true;
+        api.previewChromeLogins()
+            .then((preview) => {
+                if (current) setChromeImportSupported(Boolean(preview?.supported));
+            })
+            .catch((err) => {
+                log.ui.warn('Browser pane: Chrome import availability check failed', err);
+            });
+        return () => {
+            current = false;
+        };
+    }, [api, hasChromePreview]);
+
+    const openChromeImport = useCallback((initialFocusGoogle = false) => {
+        setImportModal({ open: true, initialFocusGoogle });
+    }, []);
+
+    const closeChromeImport = useCallback(() => {
+        setImportModal({ open: false });
+    }, []);
     useLayoutEffect(() => {
         const el = viewportRef.current;
         if (!el) return;
@@ -140,10 +180,23 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
                 aria-label={t('browserPane.resize')}
                 {...resize.separatorProps}
             />
-            <BrowserToolbar pane={pane} api={api} onClosePane={() => setOpen(false)} addressRef={addressRef} />
+            <BrowserToolbar
+                pane={pane}
+                api={api}
+                onClosePane={() => setOpen(false)}
+                addressRef={addressRef}
+                onOpenChromeImport={chromeImportSupported ? () => openChromeImport(false) : undefined}
+                importSupported={chromeImportSupported}
+            />
             {pane.picking ? <PickStrip api={api} /> : <AgentStrip tab={active} api={api} />}
             {active.dialog && <PageDialogBar tab={active} api={api} />}
-            {active.notice && <NoticeBar notice={active.notice} t={t} />}
+            {active.notice && (
+                <NoticeBar
+                    notice={active.notice}
+                    t={t}
+                    onOpenChromeImport={chromeImportSupported ? () => openChromeImport(true) : undefined}
+                />
+            )}
             <div ref={viewportRef} className="bp-viewport">
                 {frozen && <img className="bp-frozen" src={frozen} alt="" aria-hidden="true" />}
                 {active.url === null && !frozen && (
@@ -152,9 +205,18 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
                         onOpen={(url) => {
                             api.navigate(active.id, url).catch((err) => log.ui.error('Browser pane: navigate failed', err));
                         }}
+                        onOpenChromeImport={chromeImportSupported ? () => openChromeImport(false) : undefined}
                     />
                 )}
             </div>
+            {hasChromePreview && (
+                <ChromeLoginImportModal
+                    open={importModal.open}
+                    onClose={closeChromeImport}
+                    api={api}
+                    initialFocusGoogle={importModal.open ? importModal.initialFocusGoogle : false}
+                />
+            )}
         </aside>
     );
 }
@@ -183,15 +245,36 @@ function noticeText(notice: PaneNotice, t: Translate): string {
     }
 }
 
-function NoticeBar({ notice, t }: { notice: PaneNotice; t: Translate }) {
+function NoticeBar({
+    notice,
+    t,
+    onOpenChromeImport,
+}: {
+    notice: PaneNotice;
+    t: Translate;
+    onOpenChromeImport?: () => void;
+}) {
     return (
         <div className={`bp-notice is-${notice.kind}`} role={notice.kind === 'load-failed' ? 'alert' : 'status'}>
-            {noticeText(notice, t)}
+            <span>{noticeText(notice, t)}</span>
+            {notice.kind === 'auth-blocked' && onOpenChromeImport && (
+                <button type="button" className="bp-chip" onClick={onOpenChromeImport}>
+                    {t('browserPane.chromeImport.actionGoogle')}
+                </button>
+            )}
         </div>
     );
 }
 
-function NewTabPage({ pane, onOpen }: { pane: PaneState; onOpen: (url: string) => void }) {
+function NewTabPage({
+    pane,
+    onOpen,
+    onOpenChromeImport,
+}: {
+    pane: PaneState;
+    onOpen: (url: string) => void;
+    onOpenChromeImport?: () => void;
+}) {
     const t = useT();
     return (
         <div className="bp-newtab">
@@ -209,6 +292,14 @@ function NewTabPage({ pane, onOpen }: { pane: PaneState; onOpen: (url: string) =
                         </li>
                     ))}
                 </ul>
+            )}
+            {onOpenChromeImport && (
+                <div className="bp-newtab-actions">
+                    <button type="button" className="bp-newtab-import" onClick={onOpenChromeImport}>
+                        <Download size={14} aria-hidden="true" />
+                        {t('browserPane.chromeImport.action')}
+                    </button>
+                </div>
             )}
         </div>
     );

@@ -1,0 +1,423 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { ChromeLoginImportModal } from '../ChromeLoginImportModal';
+import { BrowserPane } from '../BrowserPane';
+import { SignedInSitesMenu } from '../SignedInSitesMenu';
+import { useAppOverlayOpen } from '../../../hooks/useAppOverlayOpen';
+import { useBrowserPaneStore } from '../../../stores/browserPaneStore';
+import { useChatStore } from '../../../stores/chatStore';
+import type {
+    ChromeImportPreview,
+    ChromeImportResult,
+    GaiaBrowserPaneAPI,
+    ImportableChromeSite,
+    PaneState,
+    TabId,
+} from '../../../../services/browser-pane/contract';
+
+beforeAll(() => {
+    globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    } as unknown as typeof ResizeObserver;
+});
+
+const GOOGLE_SITE: ImportableChromeSite = {
+    site: 'google.com',
+    label: 'Google & Gmail',
+    url: 'https://mail.google.com',
+    cookieCount: 8,
+    isGoogle: true,
+};
+
+const GITHUB_SITE: ImportableChromeSite = {
+    site: 'github.com',
+    label: 'github.com',
+    url: 'https://github.com',
+    cookieCount: 4,
+    isGoogle: false,
+};
+
+const SLACK_SITE: ImportableChromeSite = {
+    site: 'slack.com',
+    label: 'slack.com',
+    url: 'https://slack.com',
+    cookieCount: 1,
+    isGoogle: false,
+};
+
+function makePreview(over: Partial<ChromeImportPreview> = {}): ChromeImportPreview {
+    return {
+        supported: true,
+        profiles: [{ dir: 'Default', name: 'Personal' }],
+        selectedProfile: 'Default',
+        sites: [GITHUB_SITE, GOOGLE_SITE, SLACK_SITE],
+        ...over,
+    };
+}
+
+function makePaneState(over: Partial<PaneState> = {}): PaneState {
+    const tabId = 'tab-1' as TabId;
+    return {
+        chat: null,
+        visible: true,
+        occluded: false,
+        tabs: [
+            {
+                id: tabId,
+                url: null,
+                title: 'New tab',
+                loading: false,
+                canGoBack: false,
+                canGoForward: false,
+                devToolsOpen: false,
+                notice: null,
+                openedBy: null,
+                agentBusy: false,
+                agentActing: false,
+                control: 'shared',
+                pauseReason: null,
+                viewport: null,
+                dialog: null,
+            },
+        ],
+        activeTabId: tabId,
+        recent: [],
+        picking: false,
+        devServers: [],
+        ...over,
+    };
+}
+
+function mockPaneApi(
+    preview: ChromeImportPreview = makePreview(),
+    result: ChromeImportResult = {
+        ok: true,
+        importedSites: ['google.com', 'github.com', 'slack.com'],
+        importedCookies: 13,
+        skippedCookies: 0,
+        hasGoogle: true,
+    },
+    paneState: PaneState = makePaneState(),
+) {
+    const raw = {
+        getState: vi.fn(() => Promise.resolve(paneState)),
+        onState: vi.fn(() => () => {}),
+        onCommand: vi.fn(() => () => {}),
+        setBounds: vi.fn(),
+        setView: vi.fn(),
+        claimDraft: vi.fn(),
+        forgetChat: vi.fn(),
+        setOccluded: vi.fn((occluded: boolean) => Promise.resolve(occluded ? 'data:image/png;base64,still' : null)),
+        openTab: vi.fn(() => Promise.resolve('tab-9' as TabId)),
+        closeTab: vi.fn(() => Promise.resolve()),
+        selectTab: vi.fn(() => Promise.resolve()),
+        navigate: vi.fn(() => Promise.resolve()),
+        history: vi.fn(() => Promise.resolve()),
+        toggleDevTools: vi.fn(() => Promise.resolve()),
+        clearBrowsingData: vi.fn(() => Promise.resolve()),
+        listSignedInSites: vi.fn(() => Promise.resolve([])),
+        signOutSite: vi.fn(() => Promise.resolve([])),
+        onSignedInSitesChanged: vi.fn(() => () => {}),
+        previewChromeLogins: vi.fn(() => Promise.resolve(preview)),
+        importChromeLogins: vi.fn(() => Promise.resolve(result)),
+        openExternal: vi.fn(() => Promise.resolve()),
+        setControl: vi.fn(() => Promise.resolve()),
+        setViewport: vi.fn(() => Promise.resolve()),
+        togglePicking: vi.fn(() => Promise.resolve()),
+        onPicked: vi.fn(() => () => {}),
+        stopDevServer: vi.fn(() => Promise.resolve()),
+        answerDialog: vi.fn(() => Promise.resolve()),
+    };
+    return { api: raw as unknown as GaiaBrowserPaneAPI, raw };
+}
+
+afterEach(() => {
+    act(() => {
+        useBrowserPaneStore.setState({ openChats: [], draftOpen: false, pane: null });
+        useChatStore.setState({ currentSessionId: null, sessions: [] });
+    });
+    window.localStorage.clear();
+});
+
+describe('ChromeLoginImportModal', () => {
+    it('pins Google & Gmail first, checks all discovered sites by default, and joins the overlay registry', async () => {
+        const { result: overlay } = renderHook(() => useAppOverlayOpen());
+        const { api } = mockPaneApi();
+        const onClose = vi.fn();
+
+        const view = render(<ChromeLoginImportModal open={true} onClose={onClose} api={api} initialFocusGoogle={true} />);
+        expect(overlay.current).toBe(true);
+
+        const dialog = await screen.findByRole('dialog', { name: 'Import logins from Chrome' });
+        const list = await within(dialog).findByRole('group', { name: 'Sites from Chrome' });
+        const checkboxes = within(list).getAllByRole('checkbox');
+
+        expect(checkboxes).toHaveLength(3);
+        expect(checkboxes.every((c) => (c as HTMLInputElement).checked)).toBe(true);
+
+        const rows = Array.from(list.querySelectorAll('.bp-chrome-import-row'));
+        expect(rows[0]).toHaveTextContent('Google & Gmail');
+        expect(rows[0]).toHaveTextContent('Gmail & Google');
+        expect(rows[0]).toHaveTextContent('8 saved');
+        expect(rows[0]).toHaveClass('is-highlighted');
+        expect(rows[1]).toHaveTextContent('github.com');
+        expect(rows[1]).toHaveTextContent('4 saved');
+        expect(rows[2]).toHaveTextContent('slack.com');
+        expect(rows[2]).toHaveTextContent('1 saved');
+
+        expect(within(dialog).getByRole('button', { name: 'Import 3 sites' })).toBeEnabled();
+        expect(within(dialog).queryByLabelText('Chrome profile')).toBeNull();
+
+        await userEvent.keyboard('{Escape}');
+        expect(onClose).toHaveBeenCalledTimes(1);
+
+        view.unmount();
+        expect(overlay.current).toBe(false);
+    });
+
+    it('filters by search and toggles Select all / Clear cleanly', async () => {
+        const { api } = mockPaneApi();
+        render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
+
+        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        const search = screen.getByRole('searchbox', { name: 'Search sites' });
+
+        await userEvent.type(search, 'git');
+        expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+        expect(screen.getByRole('checkbox', { name: /github\.com/ })).toBeChecked();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Clear' }));
+        expect(screen.getByRole('checkbox', { name: /github\.com/ })).not.toBeChecked();
+        expect(screen.getByRole('button', { name: 'Import 2 sites' })).toBeEnabled();
+
+        await userEvent.clear(search);
+        expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+        await userEvent.click(screen.getByRole('button', { name: 'Select all' }));
+        expect(screen.getByRole('button', { name: 'Import 3 sites' })).toBeEnabled();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Clear' }));
+        expect(screen.getByRole('button', { name: 'Import 0 sites' })).toBeDisabled();
+
+        await userEvent.type(search, 'no-such-domain');
+        expect(screen.getByText('No sites match your search.')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Select all' })).toBeDisabled();
+    });
+
+    it('shows the profile selector only when multiple Chrome profiles exist and reloads sites on switch', async () => {
+        const workPreview = makePreview({
+            profiles: [
+                { dir: 'Default', name: 'Personal' },
+                { dir: 'Profile 1', name: 'Work' },
+            ],
+            selectedProfile: 'Profile 1',
+            sites: [GITHUB_SITE],
+        });
+        const initial = makePreview({
+            profiles: [
+                { dir: 'Default', name: 'Personal' },
+                { dir: 'Profile 1', name: 'Work' },
+            ],
+            selectedProfile: 'Default',
+        });
+
+        const { api, raw } = mockPaneApi(initial);
+        raw.previewChromeLogins
+            .mockResolvedValueOnce(initial)
+            .mockResolvedValueOnce(workPreview);
+
+        render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
+        const select = await screen.findByLabelText('Chrome profile');
+        expect(select).toHaveValue('Default');
+
+        await userEvent.selectOptions(select, 'Profile 1');
+        expect(raw.previewChromeLogins).toHaveBeenLastCalledWith('Profile 1');
+        await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(1));
+        expect(screen.getByRole('checkbox', { name: /github\.com/ })).toBeChecked();
+    });
+
+    it('shows waiting state, imports selected sites, and offers Open Gmail when Google was imported', async () => {
+        let resolveImport!: (value: ChromeImportResult) => void;
+        const { api, raw } = mockPaneApi();
+        raw.importChromeLogins.mockImplementation(
+            () =>
+                new Promise<ChromeImportResult>((resolve) => {
+                    resolveImport = resolve;
+                }),
+        );
+        const onClose = vi.fn();
+        const onImported = vi.fn();
+
+        render(<ChromeLoginImportModal open={true} onClose={onClose} api={api} onImported={onImported} />);
+        await screen.findByRole('group', { name: 'Sites from Chrome' });
+
+        await userEvent.click(screen.getByRole('checkbox', { name: /slack\.com/ }));
+        await userEvent.click(screen.getByRole('button', { name: 'Import 2 sites' }));
+
+        expect(raw.importChromeLogins).toHaveBeenCalledWith(['google.com', 'github.com'], 'Default');
+        expect(screen.getByRole('status')).toHaveTextContent('Waiting for macOS Keychain approval...');
+        expect(screen.getByRole('checkbox', { name: /Google & Gmail/ })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+
+        await userEvent.keyboard('{Escape}');
+        expect(onClose).not.toHaveBeenCalled();
+
+        await act(async () => {
+            resolveImport({
+                ok: true,
+                importedSites: ['google.com', 'github.com'],
+                importedCookies: 12,
+                skippedCookies: 0,
+                hasGoogle: true,
+            });
+        });
+
+        expect(await screen.findByText('Logins imported')).toBeInTheDocument();
+        expect(screen.getByText('Imported 2 sites into GAIA Browser.')).toBeInTheDocument();
+        expect(onImported).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Open Gmail' }));
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(raw.openTab).toHaveBeenCalledWith('https://mail.google.com');
+    });
+
+    it('shows only Done in success state when Google was not imported', async () => {
+        const { api, raw } = mockPaneApi(makePreview({ sites: [GITHUB_SITE] }), {
+            ok: true,
+            importedSites: ['github.com'],
+            importedCookies: 4,
+            skippedCookies: 0,
+            hasGoogle: false,
+        });
+        const onClose = vi.fn();
+
+        render(<ChromeLoginImportModal open={true} onClose={onClose} api={api} />);
+        await userEvent.click(await screen.findByRole('button', { name: 'Import 1 site' }));
+
+        expect(raw.importChromeLogins).toHaveBeenCalledWith(['github.com'], 'Default');
+        expect(await screen.findByText('Imported 1 site into GAIA Browser.')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Open Gmail' })).toBeNull();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('handles Keychain denial errors cleanly while preserving selections for Try again', async () => {
+        const { api, raw } = mockPaneApi();
+        raw.importChromeLogins
+            .mockRejectedValueOnce(
+                new Error("Error invoking remote method 'pane:import-chrome-logins': Error: macOS Keychain access was cancelled. Nothing was imported."),
+            )
+            .mockResolvedValueOnce({
+                ok: true,
+                importedSites: ['google.com', 'github.com'],
+                importedCookies: 12,
+                skippedCookies: 0,
+                hasGoogle: true,
+            });
+
+        render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
+        await screen.findByRole('group', { name: 'Sites from Chrome' });
+
+        await userEvent.click(screen.getByRole('checkbox', { name: /slack\.com/ }));
+        await userEvent.click(screen.getByRole('button', { name: 'Import 2 sites' }));
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('macOS Keychain access was cancelled. Nothing was imported.');
+        expect(screen.getByRole('checkbox', { name: /Google & Gmail/ })).toBeChecked();
+        expect(screen.getByRole('checkbox', { name: /github\.com/ })).toBeChecked();
+        expect(screen.getByRole('checkbox', { name: /slack\.com/ })).not.toBeChecked();
+
+        await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        expect(raw.importChromeLogins).toHaveBeenLastCalledWith(['google.com', 'github.com'], 'Default');
+        expect(await screen.findByText('Logins imported')).toBeInTheDocument();
+    });
+
+    it.each([
+        ['unsupported platform', makePreview({ supported: false, profiles: [], selectedProfile: null, sites: [] }), 'Importing logins from Chrome is only available on macOS.'],
+        ['no Chrome profiles', makePreview({ supported: true, profiles: [], selectedProfile: null, sites: [] }), 'No Chrome profiles with saved logins were found on this Mac.'],
+        ['empty sites', makePreview({ supported: true, sites: [] }), 'No saved logins were found in this Chrome profile.'],
+    ])('renders a clean empty state with a Close button for %s', async (_label, preview, expectedText) => {
+        const { api } = mockPaneApi(preview);
+        const onClose = vi.fn();
+        render(<ChromeLoginImportModal open={true} onClose={onClose} api={api} />);
+
+        expect(await screen.findByText(expectedText)).toBeInTheDocument();
+        const closeButtons = screen.getAllByRole('button', { name: 'Close' });
+        await userEvent.click(closeButtons[closeButtons.length - 1]);
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('Chrome login import entry points', () => {
+    it('opens the modal from SignedInSitesMenu when supported and hides on unsupported platforms', async () => {
+        const { api } = mockPaneApi();
+        const onOpen = vi.fn();
+        const first = render(<SignedInSitesMenu api={api} activeUrl={null} onOpenChromeImport={onOpen} />);
+
+        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Import logins from Chrome' }));
+        expect(onOpen).toHaveBeenCalledTimes(1);
+        first.unmount();
+
+        const unsupported = mockPaneApi(makePreview({ supported: false, profiles: [], selectedProfile: null, sites: [] }));
+        render(<SignedInSitesMenu api={unsupported.api} activeUrl={null} onOpenChromeImport={vi.fn()} />);
+        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Import logins from Chrome' })).toBeNull());
+    });
+
+    it('opens from auth-blocked NoticeBar inside BrowserPane with Google highlighted and occludes the live page', async () => {
+        const blockedState = makePaneState({
+            tabs: [
+                {
+                    ...makePaneState().tabs[0],
+                    url: 'https://accounts.google.com/v3/signin/rejected',
+                    title: 'Sign in - Google Accounts',
+                    notice: { kind: 'auth-blocked', url: 'https://accounts.google.com/v3/signin/rejected' },
+                },
+            ],
+        });
+        const { api, raw } = mockPaneApi(makePreview(), undefined, blockedState);
+        act(() => useBrowserPaneStore.setState({ draftOpen: true }));
+        render(<BrowserPane api={api} />);
+
+        const noticeButton = await screen.findByRole('button', { name: 'Import Google login from Chrome' });
+        await userEvent.click(noticeButton);
+
+        const dialog = await screen.findByRole('dialog', { name: 'Import logins from Chrome' });
+        await waitFor(() => expect(raw.setOccluded).toHaveBeenLastCalledWith(true));
+        const rows = Array.from(dialog.querySelectorAll('.bp-chrome-import-row'));
+        expect(rows[0]).toHaveClass('is-highlighted');
+
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import logins from Chrome' })).toBeNull());
+    });
+
+    it('opens from NewTabPage inside BrowserPane', async () => {
+        const { api } = mockPaneApi(makePreview(), undefined, makePaneState());
+        act(() => useBrowserPaneStore.setState({ draftOpen: true }));
+        render(<BrowserPane api={api} />);
+
+        await userEvent.click(await screen.findByRole('button', { name: 'Import logins from Chrome' }));
+        expect(await screen.findByRole('dialog', { name: 'Import logins from Chrome' })).toBeInTheDocument();
+    });
+
+    it('hides entry points inside BrowserPane when previewChromeLogins reports supported: false', async () => {
+        const unsupportedPreview = makePreview({ supported: false, profiles: [], selectedProfile: null, sites: [] });
+        const { api } = mockPaneApi(unsupportedPreview, undefined, makePaneState());
+        act(() => useBrowserPaneStore.setState({ draftOpen: true }));
+        render(<BrowserPane api={api} />);
+
+        await screen.findByRole('complementary', { name: 'Browser pane' });
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Import logins from Chrome' })).toBeNull());
+
+        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        expect(screen.queryByRole('button', { name: 'Import logins from Chrome' })).toBeNull();
+    });
+});

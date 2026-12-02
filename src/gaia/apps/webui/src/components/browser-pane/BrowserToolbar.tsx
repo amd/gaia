@@ -27,9 +27,11 @@ interface BrowserToolbarProps {
     api: GaiaBrowserPaneAPI;
     onClosePane: () => void;
     addressRef: RefObject<HTMLInputElement | null>;
+    onOpenChromeImport?: () => void;
+    importSupported?: boolean;
 }
 
-export function BrowserToolbar({ pane, api, onClosePane, addressRef }: BrowserToolbarProps) {
+export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChromeImport, importSupported }: BrowserToolbarProps) {
     const active = pane.tabs.find((tab) => tab.id === pane.activeTabId) as TabState;
     const hasPage = active.url !== null;
     const t = useT();
@@ -146,7 +148,7 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef }: BrowserTo
                     <SquareCode size={15} />
                 </button>
                 <ResponsiveMenu api={api} tab={active} />
-                <SignedInSitesMenu api={api} activeUrl={active.url} />
+                <SignedInSitesMenu api={api} activeUrl={active.url} onOpenChromeImport={onOpenChromeImport} importSupported={importSupported} />
                 <DevServersMenu api={api} servers={pane.devServers} />
                 <PaneMenu api={api} tab={active} />
                 <button

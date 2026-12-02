@@ -2,25 +2,38 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { KeyRound, LogOut, PanelTopOpen } from 'lucide-react';
+import { Download, KeyRound, LogOut, PanelTopOpen } from 'lucide-react';
 import { Popover } from '../Popover';
 import { log } from '../../utils/logger';
 import { useT } from '../../i18n/useT';
+import { ChromeLoginImportModal } from './ChromeLoginImportModal';
 import type { GaiaBrowserPaneAPI, SignedInSite } from '../../../services/browser-pane/contract';
 
 function run(what: string, call: Promise<unknown>): void {
     call.catch((err) => log.ui.error(`Browser pane: ${what} failed`, err));
 }
 
+export interface SignedInSitesMenuProps {
+    api: GaiaBrowserPaneAPI;
+    activeUrl: string | null;
+    onOpenChromeImport?: () => void;
+    importSupported?: boolean;
+}
+
 /** Sites with saved cookies in the browser pane session: inspect, open, or sign out. */
-export function SignedInSitesMenu({ api, activeUrl }: { api: GaiaBrowserPaneAPI; activeUrl: string | null }) {
+export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSupported }: SignedInSitesMenuProps) {
     const [open, setOpen] = useState(false);
     const [sites, setSites] = useState<SignedInSite[]>([]);
+    const [lazySupported, setLazySupported] = useState<boolean | null>(null);
+    const [localImportOpen, setLocalImportOpen] = useState(false);
     const anchor = useRef<HTMLButtonElement>(null);
     const seq = useRef(0);
     const alive = useRef(true);
     const close = () => setOpen(false);
     const t = useT();
+    const hasChromePreview = typeof api.previewChromeLogins === 'function';
+    const effectiveSupported = importSupported !== undefined ? importSupported : lazySupported;
+    const canShowImport = hasChromePreview && effectiveSupported !== false;
 
     useEffect(() => {
         alive.current = true;
@@ -48,6 +61,17 @@ export function SignedInSitesMenu({ api, activeUrl }: { api: GaiaBrowserPaneAPI;
     }, [open, refresh]);
 
     useEffect(() => {
+        if (!open || importSupported !== undefined || lazySupported !== null || !hasChromePreview) return;
+        api.previewChromeLogins()
+            .then((preview) => {
+                if (alive.current) setLazySupported(Boolean(preview?.supported));
+            })
+            .catch((err) => {
+                log.ui.warn('Browser pane: Chrome import availability check failed', err);
+            });
+    }, [open, importSupported, lazySupported, hasChromePreview, api]);
+
+    useEffect(() => {
         if (typeof api.onSignedInSitesChanged !== 'function') return;
         return api.onSignedInSitesChanged(() => refresh());
     }, [api, refresh]);
@@ -60,6 +84,12 @@ export function SignedInSitesMenu({ api, activeUrl }: { api: GaiaBrowserPaneAPI;
             },
             (err) => log.ui.error('Browser pane: sign out site failed', err),
         );
+    };
+
+    const handleOpenImport = () => {
+        close();
+        if (onOpenChromeImport) onOpenChromeImport();
+        else setLocalImportOpen(true);
     };
 
     return (
@@ -107,7 +137,26 @@ export function SignedInSitesMenu({ api, activeUrl }: { api: GaiaBrowserPaneAPI;
                         </div>
                     </div>
                 ))}
+                {canShowImport && (
+                    <>
+                        {sites.length > 0 && <div className="popover-divider" />}
+                        <button type="button" className="popover-item" onClick={handleOpenImport}>
+                            <Download size={14} aria-hidden="true" />
+                            <span className="popover-item-body">
+                                <span className="popover-item-title">{t('browserPane.chromeImport.action')}</span>
+                            </span>
+                        </button>
+                    </>
+                )}
             </Popover>
+            {hasChromePreview && !onOpenChromeImport && (
+                <ChromeLoginImportModal
+                    open={localImportOpen}
+                    onClose={() => setLocalImportOpen(false)}
+                    api={api}
+                    onImported={() => refresh()}
+                />
+            )}
         </div>
     );
 }
