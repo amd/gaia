@@ -1304,6 +1304,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
             },
         };
 
+        if (!reattach) {
+            const bpApi = browserPaneApi();
+            const pane = useBrowserPaneStore.getState().pane;
+            const activeTab = pane?.tabs.find((tab) => tab.id === pane.activeTabId);
+            if (bpApi && activeTab && activeTab.control === 'user') {
+                await bpApi.setControl(activeTab.id, 'shared').catch((err) => {
+                    log.ui.warn('Could not auto-resume paused browser tab before send', err);
+                });
+            }
+        }
+
         const controller = reattach
             ? api.attachToRun(sessionId, streamCallbacks)
             : api.sendMessageStream(sessionId, messageText, { ...streamCallbacks, pageElements: page_elements });

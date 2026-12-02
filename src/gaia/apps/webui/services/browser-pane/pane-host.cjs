@@ -93,8 +93,9 @@ function waitForDomQuietScript(quietMs, maxWaitMs) {
 const LOAD_TIMEOUT_MS = 30000;
 const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
-// After the user clicks or types in a tab, the agent's input waits this long there.
-const USER_PAUSE_MS = 4000;
+// After the user clicks or types in a tab, the agent yields this long so user input can finish.
+const USER_PAUSE_MS = 1500;
+const USER_YIELD_MAX_MS = 6000;
 // "GAIA is using this tab" stays up this long after an action, covering the model's think time between steps.
 const ACT_LINGER_MS = 10000;
 // The page reports the agent's own CDP input back as input events for a moment after it lands.
@@ -995,20 +996,33 @@ class PaneHost {
     return tab;
   }
 
-  /** Agent input lands only in a tab the user has not taken over and has not touched in the last few seconds. */
+  /** Agent input lands only when the user has not paused the tab (manually or for sign-in). */
   requireAgentInput(tab) {
     if (tab.state.control === "user") {
+      if (tab.state.pauseReason === "login") {
+        throw new BridgeError(
+          "user_active",
+          "This browser tab is paused for sign-in. Ask the user to finish signing in and press Resume in the browser pane (or reply in chat when ready)."
+        );
+      }
       throw new BridgeError(
         "user_active",
-        "FAILED: this step was not done. The user took control of this browser tab, so GAIA is paused there. Stop using the browser now. Tell the user which steps are not done, and ask how to continue (they can press Resume in the browser pane)."
+        "FAILED: this step was not done. The user paused GAIA in this browser tab. Stop using the browser now. Tell the user which steps are not done, and ask how to continue (they can press Resume in the browser pane)."
       );
     }
-    if (Date.now() - tab.userInputAt < USER_PAUSE_MS) {
-      throw new BridgeError(
-        "user_active",
-        "FAILED: this step was not done. The user is clicking or typing in this browser tab right now. Stop using the browser now. Tell the user which steps are not done, and ask how to continue."
-      );
+  }
+
+  /** Wait briefly for recent user clicks or typing to settle before dispatching agent input. */
+  async yieldToUserInput(tab) {
+    let waited = 0;
+    while (tab.userInputAt > 0) {
+      const elapsed = Date.now() - tab.userInputAt;
+      if (elapsed >= USER_PAUSE_MS || waited >= USER_YIELD_MAX_MS || tab.state.control !== "shared") break;
+      const step = Math.max(10, Math.min(USER_PAUSE_MS - elapsed, USER_YIELD_MAX_MS - waited));
+      await new Promise((resolve) => setTimeout(resolve, step));
+      waited += step;
     }
+    this.requireAgentInput(tab);
   }
 
   requirePage(tab, allowedOrigins) {
@@ -1028,7 +1042,7 @@ class PaneHost {
   /**
    * Run one agent op on a tab: shows the strip, and stops navigations off the
    * allowed origins. An acting op shows "GAIA is using this tab", which stays
-   * up between the agent's steps; touching the page then takes the tab over.
+   * up between the agent's steps.
    */
   async withAgent(tab, allowedOrigins, fn, { acting = false } = {}) {
     tab.busy = (tab.busy || 0) + 1;
@@ -1153,6 +1167,9 @@ class PaneHost {
   async agentNavigate(sessionId, id, to, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
     this.requireAgentInput(tab);
+    if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
+      await this.yieldToUserInput(tab);
+    }
     this.requireNoDialog(tab);
     if (to === "back" || to === "forward" || to === "reload") {
       if (!tab.view) throw new BridgeError("no_page", "This tab has no page yet, so it has no history.");
@@ -1323,7 +1340,9 @@ class PaneHost {
         }
       }
       this.requirePage(tab, allowedOrigins);
-      return { tabId: tab.state.id, url: wc.getURL(), frames: results };
+      const userInteracted = Boolean(tab.userTouchedSinceEval);
+      tab.userTouchedSinceEval = false;
+      return { tabId: tab.state.id, url: wc.getURL(), frames: results, ...(userInteracted ? { userInteracted: true } : {}) };
     });
   }
 
@@ -1408,9 +1427,9 @@ class PaneHost {
 
   /**
    * The only way the agent changes a page: a click, typing, or a key, as
-   * trusted input (input.cjs). Refused in a tab the user holds or has just
-   * touched. Waits for a navigation the action starts, and follows a popup
-   * the pane opened as a new tab.
+   * trusted input (input.cjs). Refused in a tab the user paused; yields briefly
+   * to recent user input. Waits for a navigation the action starts, and follows
+   * a popup the pane opened as a new tab.
    *
    * @param {string} sessionId
    * @param {TabId | null} id
@@ -1421,6 +1440,9 @@ class PaneHost {
   async agentAct(sessionId, id, action, target, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
     this.requireAgentInput(tab);
+    if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
+      await this.yieldToUserInput(tab);
+    }
     const wc = this.requirePage(tab, allowedOrigins);
     this.requireNoDialog(tab);
     const frame = target ? input.frameFor(wc, target.frameId) : null;
@@ -1782,14 +1804,12 @@ class PaneHost {
     return false;
   }
 
-  /** A click or keystroke from the user: the agent waits, and mid-task it hands the tab to the user. */
+  /** Record user input for brief yielding and evaluate reporting, hiding the agent cursor while active. */
   noteUserInput(tab) {
     tab.userInputAt = Date.now();
-    if (tab.state.agentActing && tab.state.control === "shared") {
-      tab.state.control = "user";
-      tab.state.pauseReason = "user";
-      if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
-      this.publish();
+    tab.userTouchedSinceEval = true;
+    if (tab.state.agentActing && tab.cursor) {
+      tab.cursor.hide({ immediate: true }).catch(() => {});
     }
   }
 
@@ -1882,6 +1902,7 @@ class PaneHost {
       actTimer: null,
       scope: null,
       userInputAt: 0,
+      userTouchedSinceEval: false,
       userGestureAt: 0,
       gestureAt: 0,
       popups: 0,
@@ -2276,6 +2297,7 @@ module.exports = {
   PANE_PARTITION,
   PaneHost,
   USER_PAUSE_MS,
+  USER_YIELD_MAX_MS,
   groupSignedInSites,
   inScope,
   isLoopbackUrl,

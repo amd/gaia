@@ -118,6 +118,9 @@ public:
                       int timeoutSec = 180, int pollIntervalMs = 1000);
     json waitForLogin(const std::string& reason, int timeoutSec, int pollIntervalMs = 1000);
 
+    /// True when `(url, title)` and the matching cached snapshot look like an already-signed-in page rather than a login prompt.
+    bool isLikelyAlreadySignedInPage(const std::string& url, const std::string& title) const;
+
     /// Query the active tab's current origin (empty if blank or no page).
     std::string currentOrigin();
 

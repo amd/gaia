@@ -16,7 +16,7 @@ const { BrowserWindow } = require("electron");
 
 const PANE = path.resolve(__dirname, "..", "..", "src", "gaia", "apps", "webui", "services", "browser-pane");
 const FIXTURES = path.resolve(__dirname, "..", "fixtures", "browser_pane", "bridge");
-const { ACT_LINGER_MS, PaneHost, USER_PAUSE_MS } = require(path.join(PANE, "pane-host.cjs"));
+const { ACT_LINGER_MS, PaneHost, USER_PAUSE_MS, USER_YIELD_MAX_MS } = require(path.join(PANE, "pane-host.cjs"));
 const { KEYS, frameFor, perform } = require(path.join(PANE, "input.cjs"));
 const { createHandlers, devServerOrigins, parseRequest } = require(path.join(PANE, "bridge-server.cjs"));
 
@@ -517,11 +517,16 @@ describe("the user takes over", () => {
   test("a tab the user paused refuses agent input and navigation with user_active", async () => {
     const { host, wc, cdp } = makeHost();
     host.setControl(host.activeTabId, "user");
-    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({
+    const actErr = await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP).catch((e) => e);
+    expect(actErr).toMatchObject({
       code: "user_active",
-      message: expect.stringMatching(/Stop using the browser/),
+      message: expect.stringMatching(/paused GAIA.*Stop using the browser/),
     });
-    await expect(host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/", APP)).rejects.toMatchObject({ code: "user_active" });
+    expect(actErr.message).not.toMatch(/paused for sign-in/i);
+    await expect(host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/", APP)).rejects.toMatchObject({
+      code: "user_active",
+      message: expect.stringMatching(/paused GAIA/),
+    });
     expect(wc.mainFrame.executeJavaScript).not.toHaveBeenCalled();
     expect(inputSent(cdp)).toEqual([]);
     host.setControl(host.activeTabId, "shared");
@@ -529,45 +534,130 @@ describe("the user takes over", () => {
     await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toBeTruthy();
   });
 
-  test("a click by the user holds the agent off that tab for a few seconds", async () => {
-    const { host, tab, wc } = makeHost();
-    const now = jest.spyOn(Date, "now");
-    try {
-      now.mockReturnValue(1_000_000);
-      wc.emit("input-event", {}, { type: "mouseMove" });
-      expect(tab.userInputAt).toBe(0);
-      wc.emit("input-event", {}, { type: "mouseDown" });
-      now.mockReturnValue(1_000_000 + USER_PAUSE_MS - 1);
-      await expect(host.agentAct("chat-1", null, { kind: "press", key: "Tab" }, null, APP)).rejects.toMatchObject({ code: "user_active" });
-      now.mockReturnValue(1_000_000 + USER_PAUSE_MS + 1);
-      await expect(host.agentAct("chat-1", null, { kind: "press", key: "Tab" }, null, APP)).resolves.toBeTruthy();
-      expect(tab.state.control).toBe("shared");
-    } finally {
-      now.mockRestore();
-    }
-  });
-
-  test("touching the page while GAIA is using it hands the tab to the user until Resume", async () => {
-    const { host, tab, wc } = makeHost();
+  test("a tab paused for login refuses agent input and navigation with the sign-in message", async () => {
+    const { host, wc, cdp } = makeHost();
+    host.agentPauseForLogin("chat-1", null, "Sign in to continue");
+    const actErr = await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP).catch((e) => e);
+    expect(actErr).toMatchObject({
+      code: "user_active",
+      message: expect.stringMatching(/paused for sign-in/i),
+    });
+    expect(actErr.message).not.toMatch(/took control/i);
+    expect(actErr.message).not.toMatch(/Stop using the browser/i);
+    await expect(host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/", APP)).rejects.toMatchObject({
+      code: "user_active",
+      message: expect.stringMatching(/paused for sign-in/i),
+    });
+    expect(wc.mainFrame.executeJavaScript).not.toHaveBeenCalled();
+    expect(inputSent(cdp)).toEqual([]);
+    host.setControl(host.activeTabId, "shared");
     pageSays(wc, POINT);
-    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
-    wc.emit("input-event", {}, { type: "keyDown" });
-    expect(tab.state.control).toBe("user");
-    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({ code: "user_active" });
-    host.setControl(tab.state.id, "shared");
     await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toBeTruthy();
   });
 
-  test("a delayed CDP click echo arriving after settle at the clicked coords is not mistaken for the user", async () => {
+  test("clicking or typing in the page keeps shared control, hides the cursor, and yields briefly before acting", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, tab, wc, cdp } = makeHost();
+      tab.cursor.glideMs = 0;
+      tab.cursor.pulseMs = 0;
+      jest.spyOn(host, "settle").mockResolvedValue(undefined);
+      const hideSpy = jest.spyOn(tab.cursor, "hide").mockResolvedValue(undefined);
+      pageSays(wc, POINT);
+
+      await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+      expect(tab.state.agentActing).toBe(true);
+      cdp.send.mockClear();
+      hideSpy.mockClear();
+
+      wc.emit("input-event", {}, { type: "mouseMove" });
+      expect(tab.userInputAt).toBe(0);
+      expect(tab.userTouchedSinceEval).toBe(false);
+
+      wc.emit("input-event", {}, { type: "keyDown" });
+      expect(tab.state.control).toBe("shared");
+      expect(tab.state.pauseReason).toBeNull();
+      expect(hideSpy).toHaveBeenCalledWith({ immediate: true });
+      expect(tab.userInputAt).toBeGreaterThan(0);
+
+      let actDone = false;
+      const pendingAct = host.agentAct("chat-1", null, { kind: "press", key: "Tab" }, null, APP).then((r) => {
+        actDone = true;
+        return r;
+      });
+      await jest.advanceTimersByTimeAsync(USER_PAUSE_MS - 1);
+      expect(actDone).toBe(false);
+      expect(inputSent(cdp)).toEqual([]);
+
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(pendingAct).resolves.toBeTruthy();
+      expect(actDone).toBe(true);
+      expect(tab.state.control).toBe("shared");
+      expect(inputSent(cdp).length).toBeGreaterThan(0);
+
+      cdp.send.mockClear();
+      wc.emit("input-event", {}, { type: "mouseDown", x: 20, y: 20 });
+      const pausedAct = host.agentAct("chat-1", null, { kind: "press", key: "Tab" }, null, APP);
+      const pauseAssertion = expect(pausedAct).rejects.toMatchObject({ code: "user_active" });
+      host.setControl(tab.state.id, "user");
+      await jest.advanceTimersByTimeAsync(USER_PAUSE_MS);
+      await pauseAssertion;
+      expect(inputSent(cdp)).toEqual([]);
+
+      host.setControl(tab.state.id, "shared");
+      wc.emit("input-event", {}, { type: "mouseDown", x: 20, y: 20 });
+      let navDone = false;
+      const pendingNav = host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/next.html", APP).then((r) => {
+        navDone = true;
+        return r;
+      });
+      for (let t = 1000; t < USER_YIELD_MAX_MS; t += 1000) {
+        await jest.advanceTimersByTimeAsync(1000);
+        expect(navDone).toBe(false);
+        wc.emit("input-event", {}, { type: "mouseDown", x: 20, y: 20 });
+      }
+      await jest.advanceTimersByTimeAsync(999);
+      expect(navDone).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(pendingNav).resolves.toMatchObject({ tabId: tab.state.id });
+      expect(navDone).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("agentEvaluate includes userInteracted: true once after user input and clears it on the next evaluate", async () => {
+    const { host, wc } = makeHost();
+    wc.mainFrame.executeJavaScript.mockResolvedValue({ ok: true });
+
+    const baseline = await host.agentEvaluate("chat-1", null, "() => 1", null, "main", APP);
+    expect(baseline).not.toHaveProperty("userInteracted");
+
+    wc.emit("input-event", {}, { type: "mouseDown", x: 10, y: 10 });
+    const afterInput = await host.agentEvaluate("chat-1", null, "() => 1", null, "main", APP);
+    expect(afterInput.userInteracted).toBe(true);
+
+    const next = await host.agentEvaluate("chat-1", null, "() => 1", null, "main", APP);
+    expect(next).not.toHaveProperty("userInteracted");
+  });
+
+  test("a delayed CDP click echo arriving after settle at the clicked coords does not set userInteracted, whereas a genuine user click does without locking control", async () => {
     const { host, tab, wc } = makeHost();
     pageSays(wc, POINT);
     await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
     // Late echo at the exact clicked coordinates (e.g. heavy Reddit modal stall >400ms) is consumed.
     wc.emit("input-event", {}, { type: "mouseDown", x: POINT.x, y: POINT.y });
     expect(tab.state.control).toBe("shared");
-    // A genuine user click elsewhere immediately pauses GAIA.
+    expect(tab.userTouchedSinceEval).toBe(false);
+    expect(tab.userInputAt).toBe(0);
+    wc.mainFrame.executeJavaScript.mockResolvedValue({ ok: true });
+    expect(await host.agentEvaluate("chat-1", null, "() => 1", null, "main", APP)).not.toHaveProperty("userInteracted");
+
+    // A genuine user click elsewhere sets userTouchedSinceEval without locking control.
     wc.emit("input-event", {}, { type: "mouseDown", x: 10, y: 10 });
-    expect(tab.state.control).toBe("user");
+    expect(tab.state.control).toBe("shared");
+    expect(tab.userTouchedSinceEval).toBe(true);
+    expect((await host.agentEvaluate("chat-1", null, "() => 1", null, "main", APP)).userInteracted).toBe(true);
   });
 
   test("refuses to type into a password field even when toggled to type=text", async () => {
@@ -579,7 +669,7 @@ describe("the user takes over", () => {
     expect(inputSent(cdp)).toEqual([]);
   });
 
-  test("bare modifier keys and Cmd/Ctrl OS shortcuts do not pause GAIA", async () => {
+  test("bare modifier keys and Cmd/Ctrl OS shortcuts do not record user interaction", async () => {
     const { host, tab, wc } = makeHost();
     pageSays(wc, POINT);
     await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
@@ -587,17 +677,25 @@ describe("the user takes over", () => {
     wc.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "Meta", meta: true });
     wc.emit("input-event", {}, { type: "rawKeyDown", modifiers: ["meta"] });
     expect(tab.state.control).toBe("shared");
+    expect(tab.userInputAt).toBe(0);
+    expect(tab.userTouchedSinceEval).toBe(false);
     // Bare Shift key
     wc.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "Shift", shift: true });
     wc.emit("input-event", {}, { type: "rawKeyDown", modifiers: ["shift"] });
     expect(tab.state.control).toBe("shared");
+    expect(tab.userInputAt).toBe(0);
+    expect(tab.userTouchedSinceEval).toBe(false);
     // macOS screenshot / app-switch shortcut (Cmd+Shift+4)
     wc.emit("input-event", {}, { type: "rawKeyDown", modifiers: ["meta", "shift"] });
     expect(tab.state.control).toBe("shared");
-    // Genuine user typing still pauses GAIA
+    expect(tab.userInputAt).toBe(0);
+    expect(tab.userTouchedSinceEval).toBe(false);
+    // Genuine user typing records interaction while keeping shared control
     wc.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "a", meta: false, control: false });
     wc.emit("input-event", {}, { type: "keyDown", modifiers: [] });
-    expect(tab.state.control).toBe("user");
+    expect(tab.state.control).toBe("shared");
+    expect(tab.userInputAt).toBeGreaterThan(0);
+    expect(tab.userTouchedSinceEval).toBe(true);
   });
 
   test("a delayed CDP click echo arriving during settle is not mistaken for the user", async () => {
@@ -611,6 +709,8 @@ describe("the user takes over", () => {
     });
     await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
     expect(tab.state.control).toBe("shared");
+    expect(tab.userInputAt).toBe(0);
+    expect(tab.userTouchedSinceEval).toBe(false);
   });
 
   test("the agent's own input echoing back is not mistaken for the user", async () => {
@@ -622,6 +722,8 @@ describe("the user takes over", () => {
     });
     await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
     expect(tab.state.control).toBe("shared");
+    expect(tab.userInputAt).toBe(0);
+    expect(tab.userTouchedSinceEval).toBe(false);
     await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toBeTruthy();
   });
 });

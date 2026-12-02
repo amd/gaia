@@ -1017,12 +1017,19 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
             sameSlotClickStreak_ = 0;
         }
     }
-    return {
+    const bool userInteracted =
+        res.contains("userInteracted") && res["userInteracted"].is_boolean() && res["userInteracted"].get<bool>();
+    json out = {
         {"status", "ok"},
         {"url", url},
         {"title", title},
         {"snapshot", formatSnapshot(merged)},
     };
+    if (userInteracted) {
+        out["user_interacted"] = true;
+        out["note"] = "The user interacted with this browser tab recently; take the current page state into account.";
+    }
+    return out;
 }
 
 std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
@@ -1369,6 +1376,59 @@ json BrowserPaneSession::tabs(const std::string& switchTo) {
     };
 }
 
+bool BrowserPaneSession::isLikelyAlreadySignedInPage(const std::string& url, const std::string& title) const {
+    const std::string lowerUrl = detail::lowerAscii(url);
+    const std::string lowerTitle = detail::lowerAscii(title);
+
+    static constexpr const char* kAuthUrlTokens[] = {
+        "/login", "/signin", "/sign-in", "/sign_in", "/auth", "/oauth", "/sso", "/session",
+        "accounts.google.com", "login.", "signin.", "auth.", "/i/flow/login",
+        "/challenge", "/checkpoint",
+    };
+    for (const char* tok : kAuthUrlTokens) {
+        if (lowerUrl.find(tok) != std::string::npos) return false;
+    }
+
+    static constexpr const char* kAuthTitleTokens[] = {
+        "sign in", "log in", "login", "signin", "authenticate",
+        "verification", "two-factor", "2fa", "verify your", "create account",
+    };
+    for (const char* tok : kAuthTitleTokens) {
+        if (lowerTitle.find(tok) != std::string::npos) return false;
+    }
+
+    bool snapshotMatchesUrl = false;
+    size_t interactiveCount = 0;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        snapshotMatchesUrl = !url.empty() && lastSnapshotUrl_ == url;
+        if (snapshotMatchesUrl) {
+            interactiveCount = refMeta_.size();
+            for (const auto& [ref, meta] : refMeta_) {
+                (void)ref;
+                if (meta.role == "password") return false;
+                if (meta.role == "button" || meta.role == "link" || meta.role == "clickable") {
+                    const std::string lowerLabel = detail::lowerAscii(meta.label);
+                    if (lowerLabel.find("sign in") != std::string::npos ||
+                        lowerLabel.find("log in") != std::string::npos) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    static constexpr const char* kSignedInPaths[] = {
+        "/home", "/feed", "/inbox", "/mail", "/messages",
+        "/notifications", "/dashboard", "/status/", "/explore", "/following",
+    };
+    for (const char* path : kSignedInPaths) {
+        if (lowerUrl.find(path) != std::string::npos) return true;
+    }
+
+    return snapshotMatchesUrl && interactiveCount >= 5;
+}
+
 json BrowserPaneSession::waitForLogin(const std::string& reason, int timeoutSec, int pollIntervalMs) {
     return waitForLogin(reason, "", true, timeoutSec, pollIntervalMs);
 }
@@ -1433,6 +1493,20 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
             {"error",
              "Cannot pause a blank tab for sign-in: no page is loaded yet. "
              "Pass url to browser_wait_for_login(url=..., reason=...) or call browser_open(url=...) first."},
+        };
+    }
+
+    if (targetUrl.empty() && isLikelyAlreadySignedInPage(activeUrl, activeTitle)) {
+        return {
+            {"status", "ok"},
+            {"paused_for_login", false},
+            {"already_signed_in", true},
+            {"resumed", true},
+            {"url", activeUrl},
+            {"title", activeTitle},
+            {"message",
+             "This page is already signed in and shows no sign-in form. Do not ask the user to sign in; "
+             "continue working with the page directly."},
         };
     }
 

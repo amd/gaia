@@ -2521,3 +2521,583 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
     std::error_code ec;
     fs::remove(discFile, ec);
 }
+
+TEST(BrowserPaneLoginHandoffTest, WaitForLoginRefusesSignedInPagesWhilePausingLoginPages) {
+    const std::string token = "signedin-guard-tok";
+    std::mutex mu;
+    std::string activeUrl = "https://x.com/home";
+    std::string activeTitle = "(1) Home / X";
+    gaia::json evalElements = gaia::json::array();
+    std::atomic<int> pauseCalls{0};
+
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        const std::string op = body.value("op", "");
+        std::lock_guard<std::mutex> lock(mu);
+        res.status = 200;
+        if (op == "pause_for_login") {
+            ++pauseCalls;
+            res.set_content(gaia::json({
+                {"tabId", "tab-1"},
+                {"url", activeUrl},
+                {"title", activeTitle},
+                {"control", "user"},
+                {"pauseReason", "login"},
+            }).dump(), "application/json");
+            return;
+        }
+        res.set_content(gaia::json({
+            {"activeTabId", "tab-1"},
+            {"tabs", gaia::json::array({
+                {{"id", "tab-1"}, {"url", activeUrl}, {"title", activeTitle},
+                 {"active", true}, {"openedBy", "chat-signedin"}, {"control", "shared"}},
+            })},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        const int gen = body["args"].value("gen", 1);
+        std::lock_guard<std::mutex> lock(mu);
+        gaia::json stamped = gaia::json::array();
+        int idx = 0;
+        for (const auto& el : evalElements) {
+            gaia::json copy = el;
+            copy["ref"] = "g" + std::to_string(gen) + "e" + std::to_string(++idx);
+            stamped.push_back(std::move(copy));
+        }
+        gaia::json val = {
+            {"url", activeUrl},
+            {"title", activeTitle},
+            {"elements", std::move(stamped)},
+            {"truncated", false},
+            {"text", "Page text"},
+            {"text_truncated", false},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"},
+            {"url", activeUrl},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serverThread([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& srv;
+        std::thread& t;
+        ~StopGuard() { srv.stop(); if (t.joinable()) t.join(); }
+    } stopGuard{bridge, serverThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-signedin-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-signedin");
+    session->allowOrigin("https://x.com");
+    session->allowOrigin("https://example.com");
+
+    const gaia::json xHomeRes = session->waitForLogin("Sign in", "", false);
+    EXPECT_EQ(pauseCalls.load(), 0);
+    EXPECT_EQ(xHomeRes.value("status", ""), "ok");
+    EXPECT_FALSE(xHomeRes.value("paused_for_login", true));
+    EXPECT_TRUE(xHomeRes.value("already_signed_in", false));
+    EXPECT_TRUE(xHomeRes.value("resumed", false));
+    EXPECT_EQ(xHomeRes.value("url", ""), "https://x.com/home");
+    EXPECT_EQ(xHomeRes.value("title", ""), "(1) Home / X");
+    EXPECT_FALSE(xHomeRes.value("message", "").empty());
+
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        activeUrl = "https://example.com/workspace";
+        activeTitle = "Workspace";
+        evalElements = gaia::json::array({
+            {{"role", "link"}, {"name", "Overview"}, {"href", "https://example.com/workspace/overview"}},
+            {{"role", "link"}, {"name", "Settings"}, {"href", "https://example.com/workspace/settings"}},
+            {{"role", "button"}, {"name", "New item"}},
+            {{"role", "button"}, {"name", "Filter"}},
+            {{"role", "textbox"}, {"name", "Search"}},
+        });
+    }
+    session->snapshot();
+    const gaia::json denseAppRes = session->waitForLogin("Sign in", "", false);
+    EXPECT_EQ(pauseCalls.load(), 0);
+    EXPECT_TRUE(denseAppRes.value("already_signed_in", false));
+    EXPECT_FALSE(denseAppRes.value("paused_for_login", true));
+
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        activeUrl = "https://x.com/home";
+        activeTitle = "(1) Home / X";
+        evalElements = gaia::json::array({
+            {{"role", "textbox"}, {"name", "Username"}},
+            {{"role", "password"}, {"name", "Password"}},
+            {{"role", "button"}, {"name", "Next"}},
+            {{"role", "link"}, {"name", "Forgot password"}, {"href", "https://x.com/recover"}},
+            {{"role", "link"}, {"name", "Help"}, {"href", "https://x.com/help"}},
+        });
+    }
+    session->snapshot();
+    const gaia::json passwordFieldRes = session->waitForLogin("Sign in", "", false);
+    EXPECT_EQ(pauseCalls.load(), 1);
+    EXPECT_TRUE(passwordFieldRes.value("paused_for_login", false));
+    EXPECT_FALSE(passwordFieldRes.value("already_signed_in", false));
+
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        activeUrl = "https://x.com/home";
+        activeTitle = "(1) Home / X";
+        evalElements = gaia::json::array({
+            {{"role", "link"}, {"name", "Explore"}, {"href", "https://x.com/explore"}},
+            {{"role", "button"}, {"name", "Sign in to post"}},
+        });
+    }
+    session->snapshot();
+    const gaia::json signInButtonRes = session->waitForLogin("Sign in", "", false);
+    EXPECT_EQ(pauseCalls.load(), 2);
+    EXPECT_TRUE(signInButtonRes.value("paused_for_login", false));
+    EXPECT_FALSE(signInButtonRes.value("already_signed_in", false));
+
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        activeUrl = "https://example.com/login";
+        activeTitle = "Sign In";
+        evalElements = gaia::json::array();
+    }
+    const gaia::json loginUrlRes = session->waitForLogin("Sign in", "", false);
+    EXPECT_EQ(pauseCalls.load(), 3);
+    EXPECT_TRUE(loginUrlRes.value("paused_for_login", false));
+    EXPECT_FALSE(loginUrlRes.value("already_signed_in", false));
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}
+
+TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
+    const std::string token = "user-interacted-tok";
+    std::atomic<int> evalCount{0};
+
+    httplib::Server bridge;
+    bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
+        const int n = ++evalCount;
+        const bool userInteracted = (n >= 2);
+        gaia::json val = {
+            {"url", "https://example.com/feed"},
+            {"title", "Feed"},
+            {"elements", gaia::json::array({
+                {{"ref", "g" + std::to_string(n) + "e1"}, {"role", "link"}, {"name", "Story"},
+                 {"href", "https://example.com/story/1"}},
+            })},
+            {"truncated", false},
+            {"text", "Feed content"},
+            {"text_truncated", false},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "tab-1"},
+            {"url", val["url"]},
+            {"userInteracted", userInteracted},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serverThread([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& srv;
+        std::thread& t;
+        ~StopGuard() { srv.stop(); if (t.joinable()) t.join(); }
+    } stopGuard{bridge, serverThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-ui-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-ui");
+    const gaia::json snap1 = session->snapshot();
+    EXPECT_EQ(snap1.value("status", ""), "ok");
+    EXPECT_FALSE(snap1.value("user_interacted", false));
+    EXPECT_FALSE(snap1.contains("note"));
+
+    const gaia::json snap2 = session->snapshot();
+    EXPECT_EQ(snap2.value("status", ""), "ok");
+    EXPECT_TRUE(snap2.value("user_interacted", false));
+    EXPECT_EQ(snap2.value("note", ""),
+              "The user interacted with this browser tab recently; take the current page state into account.");
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}
+
+TEST(BrowserPanePhase3Test, BrowserBrowseHandlesUnactedClickAndTypeHonestlyAndSurfacesUserInteracted) {
+    const std::string token = "unacted-browse-tok";
+    std::mutex mu;
+    int feedPhase = 0;
+    std::vector<std::string> llmUserPrompts;
+    int llmStep = 0;
+
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabs":[{"id":"t1","url":"https://x.com/home","openedBy":"chat-unacted","active":true,"control":"shared"}],"activeTabId":"t1"})",
+                        "application/json");
+    });
+    bridge.Post("/v1/navigate", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://x.com/home","title":"Home / X"})", "application/json");
+    });
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://x.com/home","origin":"https://x.com"})", "application/json");
+    });
+    bridge.Post("/v1/act", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        const std::string sel = body["target"].value("selector", "");
+        if (sel.find("g1e1") != std::string::npos || sel.find("g2e1") != std::string::npos) {
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                feedPhase = (sel.find("g1e1") != std::string::npos) ? 1 : 2;
+            }
+            res.status = 409;
+            res.set_content(gaia::json({
+                {"error", {{"code", "element_not_found"}, {"message", "Element detached"}}},
+            }).dump(), "application/json");
+            return;
+        }
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://x.com/b/status/2","title":"Post 2"})", "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        const int gen = body["args"].value("gen", 1);
+        int phase = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            phase = feedPhase;
+        }
+        gaia::json elements = gaia::json::array();
+        if (phase == 0) {
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "link"},
+                                {"name", "Stale Post"}, {"href", "https://x.com/a/status/1"}});
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e2"}, {"role", "textbox"},
+                                {"name", "Stale Reply"}});
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e3"}, {"role", "link"},
+                                {"name", "Fresh Post"}, {"href", "https://x.com/b/status/2"}});
+        } else if (phase == 1) {
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "textbox"},
+                                {"name", "Stale Reply"}});
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e2"}, {"role", "link"},
+                                {"name", "Fresh Post"}, {"href", "https://x.com/b/status/2"}});
+        } else {
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "link"},
+                                {"name", "Fresh Post"}, {"href", "https://x.com/b/status/2"}});
+        }
+        gaia::json val = {
+            {"url", "https://x.com/home"},
+            {"title", "Home / X"},
+            {"elements", std::move(elements)},
+            {"truncated", false},
+            {"text", phase > 0 ? "Updated feed after user scroll" : "Initial feed"},
+            {"text_truncated", false},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "t1"},
+            {"url", val["url"]},
+            {"userInteracted", phase == 1},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/dialog", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"released":true})", "application/json");
+    });
+
+    httplib::Server llm;
+    llm.Get("/api/v1/health", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"status", "ok"},
+            {"all_models_loaded", gaia::json::array({
+                {{"model_name", "mock-2b"}, {"ctx_size", 32768}, {"recipe", "llamacpp"}, {"recipe_options", {{"ctx_size", 32768}}}},
+            })},
+        }).dump(), "application/json");
+    });
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        int stepIdx = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (body.contains("messages") && body["messages"].size() >= 2) {
+                llmUserPrompts.push_back(body["messages"][1].value("content", ""));
+            }
+            stepIdx = ++llmStep;
+        }
+        std::string reply;
+        if (stepIdx == 1) {
+            reply = R"({"action":"click","ref":"g1e1","note":"Opened Stale Post"})";
+        } else if (stepIdx == 2) {
+            reply = R"({"action":"type","ref":"g2e1","text":"hi","note":"Replied on Stale Reply"})";
+        } else if (stepIdx == 3) {
+            reply = R"({"action":"click","ref":"g3e1","note":"Opened Fresh Post"})";
+        } else {
+            reply = R"({"action":"done","summary":"Read Fresh Post","urls":["https://x.com/b/status/2"]})";
+        }
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"id", "cmpl-unacted"},
+            {"object", "chat.completion"},
+            {"choices", gaia::json::array({
+                {{"index", 0}, {"message", {{"role", "assistant"}, {"content", reply}}}, {"finish_reason", "stop"}},
+            })},
+            {"usage", {{"prompt_tokens", 50}, {"completion_tokens", 15}, {"total_tokens", 65}}},
+        }).dump(), "application/json");
+    });
+
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    ASSERT_GT(llmPort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+    struct DualStop {
+        httplib::Server& b; std::thread& bt;
+        httplib::Server& l; std::thread& lt;
+        ~DualStop() {
+            b.stop(); l.stop();
+            if (bt.joinable()) bt.join();
+            if (lt.joinable()) lt.join();
+        }
+    } stopper{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-unacted-" + std::to_string(gaia_getpid()) + ".json");
+    const fs::path traceFile = fs::temp_directory_path() / ("gaia-bp-unacted-trace-" + std::to_string(gaia_getpid()) + ".jsonl");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+    EnvGuard traceGuard("GAIA_BROWSER_TRACE_LOG", traceFile.u8string());
+
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-2b";
+    cfg.silentMode = true;
+
+    gaia::GaiaAgent::Options opts;
+    opts.sessionId = "chat-unacted";
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    gaia::GaiaAgent agent(cfg, opts);
+    agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    const auto res = agent.toolRegistry().executeTool("browser_browse", {
+        {"goal", "Open a visible post"},
+        {"start_url", "https://x.com/home"},
+        {"max_steps", 6},
+    });
+
+    ASSERT_EQ(res.value("status", ""), "ok");
+    EXPECT_TRUE(res.value("done", false));
+    EXPECT_EQ(res.value("steps_taken", 0), 4);
+    ASSERT_EQ(llmUserPrompts.size(), 4u);
+    EXPECT_EQ(llmUserPrompts[1].find("Clicked g1e1"), std::string::npos);
+    EXPECT_NE(llmUserPrompts[1].find("The page updated before that action ran"), std::string::npos);
+    EXPECT_NE(llmUserPrompts[1].find("user recently interacted"), std::string::npos);
+    EXPECT_EQ(llmUserPrompts[2].find("Typed into g2e1"), std::string::npos);
+    EXPECT_NE(llmUserPrompts[2].find("The page updated before that action ran"), std::string::npos);
+
+    ASSERT_TRUE(res.contains("notes") && res["notes"].is_array());
+    ASSERT_EQ(res["notes"].size(), 1u);
+    EXPECT_EQ(res["notes"][0].get<std::string>(), "Opened Fresh Post");
+
+    ASSERT_TRUE(fs::exists(traceFile));
+    std::ifstream in(traceFile);
+    std::vector<gaia::json> traces;
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty()) traces.push_back(gaia::json::parse(line));
+    }
+    ASSERT_EQ(traces.size(), 3u);
+    EXPECT_EQ(traces[0].value("action", ""), "click");
+    EXPECT_EQ(traces[0].value("ref", ""), "g1e1");
+    EXPECT_FALSE(traces[0].value("ok", true));
+    EXPECT_EQ(traces[0].value("feedback", "").find("Clicked g1e1"), std::string::npos);
+    EXPECT_NE(traces[0].value("feedback", "").find("The page updated before that action ran"), std::string::npos);
+    EXPECT_EQ(traces[1].value("action", ""), "type");
+    EXPECT_EQ(traces[1].value("ref", ""), "g2e1");
+    EXPECT_FALSE(traces[1].value("ok", true));
+    EXPECT_EQ(traces[1].value("feedback", "").find("Typed into g2e1"), std::string::npos);
+    EXPECT_NE(traces[1].value("feedback", "").find("The page updated before that action ran"), std::string::npos);
+    EXPECT_EQ(traces[2].value("action", ""), "click");
+    EXPECT_EQ(traces[2].value("ref", ""), "g3e1");
+    EXPECT_TRUE(traces[2].value("ok", false));
+    EXPECT_NE(traces[2].value("feedback", "").find("Clicked g3e1"), std::string::npos);
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+    fs::remove(traceFile, ec);
+}
+
+TEST(BrowserPaneLoginHandoffTest, BrowserBrowseRejectsBogusWaitForLoginOnSignedInPageAndCompletes) {
+    const std::string token = "bogus-login-tok";
+    std::mutex mu;
+    std::vector<std::string> llmUserPrompts;
+    int llmStep = 0;
+
+    httplib::Server bridge;
+    bridge.Post("/v1/tabs", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabs":[{"id":"t1","url":"https://x.com/home","title":"(1) Home / X","openedBy":"chat-bogus-login","active":true,"control":"shared"}],"activeTabId":"t1"})",
+                        "application/json");
+    });
+    bridge.Post("/v1/navigate", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://x.com/home","title":"(1) Home / X"})", "application/json");
+    });
+    bridge.Post("/v1/origin", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"tabId":"t1","url":"https://x.com/home","origin":"https://x.com"})", "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
+        gaia::json val = {
+            {"url", "https://x.com/home"},
+            {"title", "(1) Home / X"},
+            {"elements", gaia::json::array({
+                {{"ref", "g1e1"}, {"role", "link"}, {"name", "Alice post"}, {"href", "https://x.com/alice/status/42"}},
+            })},
+            {"truncated", false},
+            {"text", "For you Following Alice posted something"},
+            {"text_truncated", false},
+        };
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"tabId", "t1"},
+            {"url", val["url"]},
+            {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})},
+        }).dump(), "application/json");
+    });
+    bridge.Post("/v1/dialog", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(R"({"released":true})", "application/json");
+    });
+
+    httplib::Server llm;
+    llm.Get("/api/v1/health", [&](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"status", "ok"},
+            {"all_models_loaded", gaia::json::array({
+                {{"model_name", "mock-2b"}, {"ctx_size", 32768}, {"recipe", "llamacpp"}, {"recipe_options", {{"ctx_size", 32768}}}},
+            })},
+        }).dump(), "application/json");
+    });
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = gaia::json::parse(req.body);
+        int stepIdx = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (body.contains("messages") && body["messages"].size() >= 2) {
+                llmUserPrompts.push_back(body["messages"][1].value("content", ""));
+            }
+            stepIdx = ++llmStep;
+        }
+        const std::string reply =
+            (stepIdx == 1)
+                ? R"({"action":"wait_for_login","note":"Please log in"})"
+                : R"({"action":"done","summary":"Summarized signed-in home feed","urls":["https://x.com/home"]})";
+        res.status = 200;
+        res.set_content(gaia::json({
+            {"id", "cmpl-bogus"},
+            {"object", "chat.completion"},
+            {"choices", gaia::json::array({
+                {{"index", 0}, {"message", {{"role", "assistant"}, {"content", reply}}}, {"finish_reason", "stop"}},
+            })},
+            {"usage", {{"prompt_tokens", 50}, {"completion_tokens", 15}, {"total_tokens", 65}}},
+        }).dump(), "application/json");
+    });
+
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    ASSERT_GT(llmPort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+    struct DualStop {
+        httplib::Server& b; std::thread& bt;
+        httplib::Server& l; std::thread& lt;
+        ~DualStop() {
+            b.stop(); l.stop();
+            if (bt.joinable()) bt.join();
+            if (lt.joinable()) lt.join();
+        }
+    } stopper{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-bogus-login-" + std::to_string(gaia_getpid()) + ".json");
+    const fs::path traceFile = fs::temp_directory_path() / ("gaia-bp-bogus-trace-" + std::to_string(gaia_getpid()) + ".jsonl");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+    EnvGuard traceGuard("GAIA_BROWSER_TRACE_LOG", traceFile.u8string());
+
+    gaia::AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-2b";
+    cfg.silentMode = true;
+
+    gaia::GaiaAgent::Options opts;
+    opts.sessionId = "chat-bogus-login";
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    gaia::GaiaAgent agent(cfg, opts);
+    agent.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    const auto res = agent.toolRegistry().executeTool("browser_browse", {
+        {"goal", "Summarize home feed"},
+        {"start_url", "https://x.com/home"},
+        {"max_steps", 5},
+    });
+
+    ASSERT_EQ(res.value("status", ""), "ok");
+    EXPECT_TRUE(res.value("done", false));
+    EXPECT_FALSE(res.value("login_needed", false));
+    EXPECT_EQ(res.value("steps_taken", 0), 2);
+    ASSERT_EQ(llmUserPrompts.size(), 2u);
+    EXPECT_NE(llmUserPrompts[1].find("You are already signed in on https://x.com/home"), std::string::npos);
+
+    ASSERT_TRUE(fs::exists(traceFile));
+    std::ifstream in(traceFile);
+    std::string firstLine;
+    ASSERT_TRUE(static_cast<bool>(std::getline(in, firstLine)));
+    const auto traceRec = gaia::json::parse(firstLine);
+    EXPECT_EQ(traceRec.value("action", ""), "wait_for_login");
+    EXPECT_FALSE(traceRec.value("ok", true));
+    EXPECT_NE(traceRec.value("feedback", "").find("You are already signed in on https://x.com/home"),
+              std::string::npos);
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+    fs::remove(traceFile, ec);
+}
