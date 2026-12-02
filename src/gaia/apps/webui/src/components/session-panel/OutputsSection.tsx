@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
-    Brain, CalendarClock, CornerDownRight, FileOutput, FileText, FolderOpen, Image as ImageIcon, Library, Music,
+    Brain, CalendarClock, CornerDownRight, FileOutput, FileText, FolderOpen, Image as ImageIcon, Library, Music, PanelRight,
 } from 'lucide-react';
 import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
@@ -19,6 +19,7 @@ import type { OutputItem, OutputKind } from '../../types/sessionPanel';
 import { ref, type MessageKey, type Param, type Params } from '../../i18n/registry';
 import { dateLocale, tEn, useT, type Translate } from '../../i18n/useT';
 import { visibleName } from '../CalendarApproval';
+import { isDocumentPath, useArtifactStore } from '../../stores/artifactStore';
 
 /** Rows shown before "Show more". */
 export const OUTPUTS_SHOWN = 5;
@@ -97,12 +98,12 @@ export function OutputsSection({ sessionId, busy, onJumpToMessage }: OutputsSect
         <PanelSection id="outputs" title={t('out.title')} summary={items && items.length > 0 ? String(items.length) : null}>
             {error
                 ? <p className="sp-error">{t('out.listError', { error })}</p>
-                : <OutputsList items={items ?? []} onJumpToMessage={onJumpToMessage} />}
+                : <OutputsList sessionId={sessionId} items={items ?? []} onJumpToMessage={onJumpToMessage} />}
         </PanelSection>
     );
 }
 
-function OutputsList({ items, onJumpToMessage }: { items: OutputItem[]; onJumpToMessage: (messageId: number) => boolean }) {
+function OutputsList({ sessionId, items, onJumpToMessage }: { sessionId: string; items: OutputItem[]; onJumpToMessage: (messageId: number) => boolean }) {
     const t = useT();
     const [actionError, setActionError] = useState<string | null>(null);
     const [all, setAll] = useState(false);
@@ -121,6 +122,8 @@ function OutputsList({ items, onJumpToMessage }: { items: OutputItem[]; onJumpTo
                     const state = stateKey(item);
                     const changed = item.change && item.kind !== 'document' ? CHANGE_LABEL[item.change] : undefined;
                     const when = whenMessage(item.created_at, Date.now(), dateLocale(t));
+                    // A picture's or track's prompt, or the document read aloud; other kinds' details are internal.
+                    const madeFrom = (item.kind === 'image' || item.kind === 'audio') && item.detail ? item.detail : null;
                     // One line per language, bracketed once: kind, time, state.
                     const meta = t.compose((say) => [
                         changed ? say('out.kindChanged', { kind: ref(label), change: ref(changed) }) : say(label),
@@ -132,6 +135,7 @@ function OutputsList({ items, onJumpToMessage }: { items: OutputItem[]; onJumpTo
                             <Icon size={13} className="sp-item-icon" aria-hidden="true" />
                             <div className="sp-item-text">
                                 <span className="sp-item-name" dir="ltr" title={visibleName(item.path ?? item.name)}>{visibleName(item.name)}</span>
+                                {madeFrom && <span className="sp-item-detail" dir="auto" title={madeFrom}>{madeFrom}</span>}
                                 <span className="sp-meta">
                                     {meta}
                                 </span>
@@ -150,13 +154,18 @@ function OutputsList({ items, onJumpToMessage }: { items: OutputItem[]; onJumpTo
                                             <CornerDownRight size={11} aria-hidden="true" /> {t('sp.goToTurn')}
                                         </button>
                                     )}
+                                    {item.kind === 'file' && item.state === 'present' && isDocumentPath(item.path) && (
+                                        <button type="button" className="sp-action" onClick={() => useArtifactStore.getState().show(sessionId, item.path as string)}>
+                                            <PanelRight size={11} aria-hidden="true" /> {t('docPane.openHere')}
+                                        </button>
+                                    )}
                                     {item.openable && item.path && (
-                                        <button type="button" className="sp-action" onClick={() => act(api.openFileInApp(item.path as string), visibleName(item.name))}>
+                                        <button type="button" className="sp-action" onClick={() => act(api.openFileInApp(item.path as string, sessionId), visibleName(item.name))}>
                                             {t('sp.open')}
                                         </button>
                                     )}
                                     {item.revealable && item.path && (
-                                        <button type="button" className="sp-action" onClick={() => act(api.openFileOrFolder(item.path as string, true), visibleName(item.name))}>
+                                        <button type="button" className="sp-action" onClick={() => act(api.openFileOrFolder(item.path as string, true, sessionId), visibleName(item.name))}>
                                             <FolderOpen size={11} aria-hidden="true" /> {t('sp.showInFolder')}
                                         </button>
                                     )}

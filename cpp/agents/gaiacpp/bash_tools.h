@@ -18,9 +18,12 @@ namespace gaia {
 
 /// Shell tool callbacks for gaiacpp.
 ///
-/// Provides two tools:
+/// Provides five tools:
 ///   - bash_execute: Run a shell command with timeout and output capture
 ///   - env_inspect: Inspect the shell environment, OS, PATH, and installed tools
+///   - get_system_info: OS, CPU, memory and disk figures
+///   - get_shell_state: Read the shell session's current and starting working directory
+///   - reset_shell_session: Return the shell session to its starting directory and clear exported variables
 ///
 /// Usage:
 ///   BashTools::registerAll(agent.toolRegistry());
@@ -32,7 +35,8 @@ public:
     /// bash_execute: Execute a shell command.
     /// Args: {"command": string, "timeout_ms"?: int (default 30000)}
     /// Policy: CONFIRM (user must approve each command)
-    /// Returns: {"stdout": string, "stderr": string, "exit_code": int, "timed_out": bool}
+    /// Returns: {"stdout": string, "stderr": string, "exit_code": int, "timed_out": bool,
+    ///           "expected_exit"?: string}
     /// On error: {"error": string}
     static ToolInfo bashExecute();
 
@@ -54,16 +58,42 @@ public:
     /// path (never the WSL launcher), "" for cmd.exe; elsewhere bash, else sh.
     static std::string detectShell();
 
+    /// Why `exitCode` from `command` is the program's answer (grep's 1 is "no match"),
+    /// or "" when it is a failure. Judges only a single command or pipeline's last stage.
+    static std::string answerExit(const std::string& command, int exitCode);
+
     /// env_inspect: Inspect the shell environment.
     /// Args: {} (no args)
     /// Policy: ALLOW (read-only inspection)
     /// Returns: {"shell": string, "os": string, "path": [string], "tools": {"name": bool}}
     static ToolInfo envInspect();
 
+    /// get_system_info: the Python agent's tool of the same name, so "how much free disk space
+    /// or memory do I have?" needs no shell command and no folder.
+    /// Args: {} (no args)
+    /// Policy: ALLOW (read-only, names no file)
+    /// Returns: {"status": "success", "os", "cpu_count", "cpu_percent", "memory_total_gb",
+    ///           "memory_available_gb", "memory_used_pct", "disk_total_gb", "disk_free_gb",
+    ///           "disk_used_pct"}, with "note" naming any figure this machine would not give.
+    static ToolInfo systemInfo();
+
+    /// get_shell_state: Read the shell session's working directory without running a command.
+    /// Args: {} (no args)
+    /// Policy: ALLOW
+    /// Returns: {"status": "success", "cwd": string, "start_cwd": string, "has_errors": false}
+    static ToolInfo getShellState(std::shared_ptr<ShellSession> session = nullptr);
+
+    /// reset_shell_session: Return the shell session to its starting directory and clear exported vars.
+    /// Args: {} (no args)
+    /// Policy: ALLOW
+    /// Returns: {"status": "success", "message": string, "cwd": string, "has_errors": false}
+    static ToolInfo resetShellSession(std::shared_ptr<ShellSession> session = nullptr);
+
 private:
     // Implementation callbacks
     static json doBashExecute(ShellSession& session, const json& args);
     static json doEnvInspect(const json& args);
+    static json doSystemInfo(const json& args);
 
     /// Check if a command is available on PATH.
     /// Uses "which" on POSIX; on Windows a PATH scan that never looks in the working folder.

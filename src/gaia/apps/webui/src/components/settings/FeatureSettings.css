@@ -1,0 +1,96 @@
+/* Settings › Features: Automatic and three mode cards, then a switch per part. */
+.features-modes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+}
+
+.features-mode {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 12px 14px;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-lg);
+    cursor: pointer;
+}
+.features-mode:hover:not(:disabled) { border-color: var(--accent-solid); }
+.features-mode.is-active { border-color: var(--accent-solid); box-shadow: 0 0 0 1px var(--accent-solid); }
+/* Automatic spans the row above the modes it chooses between. */
+.features-mode-auto { grid-column: 1 / -1; }
+/* The mode Automatic resolved to: marked, but not the chosen radio. */
+.features-mode.is-in-use { border-style: dashed; border-color: var(--accent-solid); }
+
+.features-tag {
+    padding: 1px 8px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    border: 1px solid var(--border-light);
+    border-radius: 999px;
+}
+.features-tag.is-in-use { color: var(--text-primary); background: var(--accent-dim); border-color: var(--accent-solid); }
+/* Quiet: a hint, not a state. A line rather than a pill, so a long translation wraps cleanly. */
+.features-tag.is-recommended {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+}
+.features-tag.is-recommended svg { flex-shrink: 0; }
+.features-mode:disabled { cursor: not-allowed; opacity: 0.7; }
+.features-mode:focus-visible { outline: 2px solid var(--accent-solid); outline-offset: 2px; }
+
+.features-mode-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14.5px;
+    font-weight: 600;
+}
+.features-mode-what { color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
+
+.features-saving { color: var(--text-secondary); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+
+.features-customized {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    font-size: 13px;
+}
+.features-customized .btn-secondary { display: inline-flex; align-items: center; gap: 6px; }
+
+.features-parts { gap: 0; }
+.features-parts-title { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+
+.features-part {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-block: 10px;
+    border-block-start: 1px solid var(--border-light);
+}
+.features-part-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.features-part-name { font-size: 14px; font-weight: 500; cursor: pointer; }
+.features-part-what { color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
+.features-part-note { color: var(--text-secondary); font-size: 12.5px; }
+.features-part .toggle-switch { flex-shrink: 0; }
+
+.features-status {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+.features-status .spin { align-self: flex-start; }

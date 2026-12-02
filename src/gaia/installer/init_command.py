@@ -57,6 +57,7 @@ from gaia.installer._stdin import stdin_is_tty
 from gaia.llm.model_fit import MachineCapacity, format_gb, with_app_headroom
 from gaia.logger import get_logger
 from gaia.ui.build import WebuiBuildStatus
+from gaia.utils.download_tally import DownloadTally
 
 log = get_logger(__name__)
 
@@ -682,7 +683,7 @@ def with_chat_model(profile: str, model_ids, resolve_chat) -> list:
     if profile == "sd":
         return ids
     if profile == "npu":
-        # The pick replaces the floor model; GAIA reads no images on the NPU.
+        # The pick replaces the floor model; no second model loads beside the NPU.
         chat = resolve_chat().model_id
         ids = [m for m in ids if not _model_ids_match(m, NPU_DEFAULT_MODEL_NAME)]
         return [chat, *(m for m in ids if not _model_ids_match(m, chat))]
@@ -1000,22 +1001,12 @@ def _agent_ready_for_check(agent_id: str) -> bool:
         return False
     from gaia.daemon.sidecars import fetch as sidecar_fetch
     from gaia.daemon.sidecars.errors import IntegrityError
-    from gaia.home import gaia_home
 
     try:
-        if sidecar_fetch.installer_verified_binary(agent_id) is not None:
-            return True
+        return sidecar_fetch.installer_verified_binary(agent_id) is not None
     except IntegrityError as e:
         log.warning("Not counting the installed GAIA agent: %s", e)
         return False
-    # The terminal packages (.deb, .rpm, .pkg, Windows setup) write no install
-    # record yet, and the TUI runs their copy directly. GAIA's bin dir is the
-    # install scripts', which always record theirs.
-    placed = sidecar_fetch.installer_placed_flagship()
-    return (
-        placed is not None
-        and placed.parent.resolve() != (gaia_home() / "bin").resolve()
-    )
 
 
 def _agent_build_missing(agent_id: str) -> Tuple[Optional[str], Optional[str]]:
@@ -1109,6 +1100,8 @@ def _load_failure_reason(m: "ModelLoad") -> str:
             f"Model '{m.id}' is downloaded, but this PC didn't have enough free "
             f"memory to load it: {m.error}"
         )
+    if m.kind == "memory_in_use":
+        return str(m.error)
     if m.kind == "stuck":
         return (
             f"Model '{m.id}' is downloaded, but the model server didn't answer "
@@ -1166,6 +1159,22 @@ class MemoryShortfall(str):
     """A verification failure from too little free memory, not a broken model."""
 
 
+class MemoryInUseShortfall(MemoryShortfall):
+    """Memory retry skipped a model that an open chat is streaming on."""
+
+    def __new__(
+        cls,
+        message: str,
+        *,
+        models: tuple = (),
+        chats: tuple = (),
+    ):
+        instance = super().__new__(cls, message)
+        instance.models = tuple(models)
+        instance.chats = tuple(chats)
+        return instance
+
+
 #: ``--agent-only`` kept the installed agent because the hub couldn't be reached.
 AGENT_KEPT_EXIT = 5
 
@@ -1185,6 +1194,7 @@ class WindowTooSmall(str):
 #: A failed test's kind, by its error's class. Anything else is "broken": the
 #: file itself didn't load, and only that is worth a fresh download.
 _TEST_FAILURE_KINDS = (
+    (MemoryInUseShortfall, "memory_in_use"),
     (MemoryShortfall, "memory"),
     (CheckTimedOut, "stuck"),
     (WrongAnswer, "answer"),
@@ -1193,7 +1203,7 @@ _TEST_FAILURE_KINDS = (
 
 
 def kind_of_test_failure(error) -> Optional[str]:
-    """``memory``, ``stuck``, ``answer``, ``window`` or ``broken``; None for no error."""
+    """``memory_in_use``, ``memory``, ``stuck``, ``answer``, ``window`` or ``broken``; None for no error."""
     if error is None:
         return None
     return next(
@@ -1392,9 +1402,7 @@ class _JsonDownloadProgress:
         self.bytes_total = planned_bytes or 0
         self.speed_bps = 0.0
         self._clock = clock
-        self._finished = 0
-        self._file = None
-        self._file_total = 0
+        self._tally_bytes = DownloadTally(planned_bytes)
         self._emitted_at = None
         self._window = None
 
@@ -1415,22 +1423,9 @@ class _JsonDownloadProgress:
             self.emitter.emit("error", model=self.model_id, message=message)
 
     def _tally(self, event: dict) -> None:
-        name = event.get("file") or ""
-        done = int(event.get("bytes_downloaded") or 0)
-        if self._file is not None and name != self._file:
-            self._finished += self._file_total
-            self._file_total = 0
-        self._file = name
-        # Mid-file events can carry bytes_total 0, so keep the largest seen.
-        self._file_total = max(
-            self._file_total, int(event.get("bytes_total") or 0), done
-        )
-        self.bytes_done = self._finished + done
-        total = int(event.get("total_download_size") or 0)
-        self.bytes_total = max(
-            total or self.planned_bytes or self._finished + self._file_total,
-            self.bytes_done,
-        )
+        self._tally_bytes.add(event)
+        self.bytes_done = self._tally_bytes.bytes_done
+        self.bytes_total = self._tally_bytes.bytes_total
         now = self._clock()
         # From the first event, so bytes a resumed pull already had don't count.
         if self._window is None:
@@ -2395,31 +2390,6 @@ class InitCommand:
         ca_problem = server.ca_problem()
         return f"{ca_problem} {read_log}" if ca_problem else read_log
 
-    def _verify_model(self, client, model_id: str) -> tuple:
-        """
-        Verify a model is available (downloaded) on the server.
-
-        Note: We only check if the model exists in the server's model list.
-        Running inference to verify would require loading each model, which is
-        slow and can cause server issues. If a model is corrupted, the error
-        will surface when the user tries to use it.
-
-        Args:
-            client: LemonadeClient instance
-            model_id: Model ID to verify
-
-        Returns:
-            Tuple of (success: bool, error_type: str or None)
-        """
-        try:
-            # Check if model is in the available models list
-            if client.check_model_available(model_id):
-                return (True, None)
-            return (False, "not_found")
-        except Exception as e:
-            log.debug(f"Model verification failed for {model_id}: {e}")
-            return (False, "server_error")
-
     def _check_device_available(self) -> bool:
         """Check that the required hardware device is available.
 
@@ -3369,6 +3339,10 @@ class InitCommand:
     ) -> None:
         """One row of the Test step: ``running``, ``passed``, ``failed`` or ``skipped``."""
         kind = kind_of_test_failure(error)
+        extra = {}
+        if isinstance(error, MemoryInUseShortfall):
+            extra["in_use_models"] = list(error.models)
+            extra["in_use_chats"] = list(error.chats)
         self.events.emit(
             "test",
             job=job,
@@ -3377,6 +3351,7 @@ class InitCommand:
             error=str(error) if error is not None else None,
             kind=kind,
             seconds=round(seconds, 1) if seconds is not None else None,
+            **extra,
         )
 
     def _run_test(self, job: str, model_id: str, test, *args) -> tuple:
@@ -3392,12 +3367,55 @@ class InitCommand:
         )
         return success, error
 
+    def _test_alone_when_short(
+        self, test, client, model_id: str, active_chats=None
+    ) -> tuple:
+        """Run *test*; when the load is refused for memory, unload the idle models
+        loaded before it and run it once more, so each model is judged alone.
+
+        A model that an open chat is currently streaming on (via ``active_chats``
+        or Lemonade's ``is_busy``/``is_streaming`` flags) is skipped so Setup never
+        cuts off an in-flight reply. Only on GAIA's own server: a user's server
+        keeps its models, and a refusal there is reported as it came.
+        """
+        from gaia.llm.lemonade_client import PIN_UNLOAD_SETTLE_DEADLINE_S
+
+        success, error = test(client, model_id)
+        if (
+            success
+            or not isinstance(error, MemoryShortfall)
+            or self._uses_saved_server()
+            or self._lemonade_base_url
+        ):
+            return success, error
+        chats = (
+            _active_streaming_chats() if active_chats is None else list(active_chats)
+        )
+        unloadable, in_use = _partition_unloadable_models(
+            client.health_check().get("all_models_loaded") or [],
+            model_id,
+            chats,
+        )
+        if unloadable:
+            for name in unloadable:
+                client.unload_model(name, ignore_if_not_loaded=True)
+                client._wait_model_state(
+                    name, present=False, deadline_s=PIN_UNLOAD_SETTLE_DEADLINE_S
+                )
+            success, error = test(client, model_id)
+            if success or not isinstance(error, MemoryShortfall):
+                return success, error
+        if in_use:
+            return (False, _format_in_use_shortfall(model_id, in_use))
+        return success, error
+
     def _test_job(self, model_id: str, chat_id: Optional[str]) -> str:
         roles = model_choice.roles_for(model_id, chat_id)
         return roles[0]
 
     def _vision_test_model(self, client) -> Optional[str]:
-        """The model setup leaves reading images; None on a cloud or NPU chat setup."""
+        """The model setup leaves reading images; None on a cloud chat setup, or on
+        an NPU chat model that reads no images."""
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, runs_on_npu
 
@@ -3405,7 +3423,7 @@ class InitCommand:
             return None
         chat = self._chat_model(client)
         if runs_on_npu(chat):
-            return None
+            return chat if model_choice.reads_images(chat) else None
         chosen = GaiaConfig.load().vision_model
         if chosen:
             return chosen
@@ -3565,7 +3583,12 @@ class InitCommand:
 
                     # Test the model
                     success, error = self._run_test(
-                        job, model_id, self._test_model_inference, client, model_id
+                        job,
+                        model_id,
+                        self._test_alone_when_short,
+                        self._test_model_inference,
+                        client,
+                        model_id,
                     )
                     if success:
                         # Show context only when verification was attempted
@@ -3610,6 +3633,7 @@ class InitCommand:
                     success, error = self._run_test(
                         model_choice.ROLE_VISION,
                         vision,
+                        self._test_alone_when_short,
                         self._test_vision,
                         client,
                         vision,
@@ -4311,7 +4335,131 @@ def _load_check_test(client, model_id: str) -> tuple:
     return (False, _KIND_ERRORS.get(load.kind, str)(load.error or ""))
 
 
-def retest_model(client, model_id: str, job: Optional[str] = None) -> tuple:
+def _active_streaming_chats() -> list[tuple]:
+    """Return ``[(chat_title, model_id), ...]`` for in-flight UI chat turns."""
+    try:
+        from gaia.ui.run_manager import run_manager
+    except ImportError:  # no [ui] extras: no in-process chats to protect
+        return []
+    sids = run_manager.active_sessions()
+    if not sids:
+        return []
+    db = None
+    try:
+        from gaia.ui.database import ChatDatabase
+
+        db = ChatDatabase()
+    except ImportError:
+        db = None
+    except Exception:  # pylint: disable=broad-exception-caught
+        log.warning(
+            "Could not open chat database while checking active streaming chats; "
+            "treating loaded non-target models as in use",
+            exc_info=True,
+        )
+    chats = []
+    for sid in sids:
+        title = None
+        model = None
+        if db is not None:
+            try:
+                session = db.get_session(sid)
+                if session:
+                    title = session.get("title")
+                    model = session.get("model")
+            except Exception:  # pylint: disable=broad-exception-caught
+                log.warning(
+                    "Could not read active chat session %s; keeping fallback protection",
+                    sid[:8],
+                    exc_info=True,
+                )
+        chats.append((title or f"chat {sid[:8]}", model))
+    return chats
+
+
+def _partition_unloadable_models(
+    loaded_entries: list,
+    target_model_id: str,
+    active_chats: list,
+) -> tuple:
+    """Split non-target loaded models into ``(unloadable, in_use)``.
+
+    ``in_use`` is a list of ``(model_name, tuple_of_chat_names)`` for models
+    currently busy/streaming on Lemonade or used by an active chat session.
+    When an active chat's model cannot be matched to any loaded model, loaded
+    non-target models are treated as in use so a stored vs. served model ID
+    mismatch never unloads the active chat's model.
+    """
+    from gaia.daemon.lemonade import activity_from_health
+
+    unloadable = []
+    in_use = []
+    loaded_names = [
+        entry.get("model_name")
+        for entry in loaded_entries
+        if isinstance(entry, dict) and entry.get("model_name")
+    ]
+    unmatched_active_chats = tuple(
+        label
+        for label, chat_model in active_chats
+        if label
+        and (
+            not chat_model
+            or not any(
+                model_choice.ids_match(chat_model, loaded_name)
+                for loaded_name in loaded_names
+            )
+        )
+    )
+    for entry in loaded_entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("model_name")
+        if not name or model_choice.ids_match(name, target_model_id):
+            continue
+        matched_chats = [
+            label
+            for label, chat_model in active_chats
+            if chat_model and model_choice.ids_match(chat_model, name) and label
+        ]
+        entry_busy = activity_from_health({"all_models_loaded": [entry]}).busy
+        if entry_busy or matched_chats or unmatched_active_chats:
+            chat_names = tuple(dict.fromkeys([*matched_chats, *unmatched_active_chats]))
+            in_use.append((name, chat_names))
+        else:
+            unloadable.append(name)
+    return unloadable, in_use
+
+
+def _format_in_use_shortfall(model_id: str, in_use: list) -> MemoryInUseShortfall:
+    """Build a clear memory shortfall naming skipped models and active chats."""
+    models = tuple(name for name, _ in in_use)
+    models_str = ", ".join(models)
+    chat_names = tuple(
+        dict.fromkeys(chat for _, chats in in_use for chat in chats if chat)
+    )
+    verb = "is" if len(models) == 1 else "are"
+    if chat_names:
+        quoted = ", ".join(f"'{name}'" for name in chat_names)
+        noun = "chat" if len(chat_names) == 1 else "chats"
+        return MemoryInUseShortfall(
+            f"Could not free enough memory to test {model_id} without unloading "
+            f"{models_str}, which {verb} in use by {noun} {quoted}. Wait for the "
+            "reply to finish or stop it, then press Retry.",
+            models=models,
+            chats=chat_names,
+        )
+    return MemoryInUseShortfall(
+        f"Could not free enough memory to test {model_id} without unloading "
+        f"{models_str}, which {verb} currently streaming a response. Wait for it "
+        "to finish, then press Retry.",
+        models=models,
+    )
+
+
+def retest_model(
+    client, model_id: str, job: Optional[str] = None, active_chats=None
+) -> tuple:
     """Run one downloaded model's setup test again, as the Test step ran it.
 
     *job* is the Test step's row, so a vision test repeats as a vision test.
@@ -4324,10 +4472,12 @@ def retest_model(client, model_id: str, job: Optional[str] = None) -> tuple:
         test = cmd._test_vision
     else:
         test = cmd._test_model_inference
-    passed, error = cmd._within_limit(model_id, test, client, model_id)
+    passed, error = cmd._within_limit(
+        model_id, cmd._test_alone_when_short, test, client, model_id, active_chats
+    )
     return (
         passed,
-        None if error is None else str(error),
+        error if error is None or isinstance(error, str) else str(error),
         None if passed else kind_of_test_failure(error),
     )
 
