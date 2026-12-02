@@ -132,3 +132,60 @@ def test_the_privacy_line_names_an_added_provider():
     assert loc.remote is True
     assert loc.display == "Venice"
     assert "Venice via Lemonade" in loc.describe()
+
+
+class _SSE:
+    def __init__(self):
+        self.events = []
+
+    def _emit(self, event):
+        self.events.append(event)
+
+
+def test_a_relayed_turn_replays_an_added_providers_key(monkeypatch):
+    pytest.importorskip("fastapi")
+    from gaia.ui._chat_helpers import _replay_cloud_key_for_relay
+
+    _write({"cloud_providers": [VENICE]})
+    asked = []
+    monkeypatch.setattr(
+        "gaia.llm.cloud_keys.reconnect_provider", lambda p: asked.append(p) or True
+    )
+    assert _replay_cloud_key_for_relay(_SSE(), "venice.qwen3-6-35b-a3b") is True
+    assert asked == ["venice"]
+
+
+def test_a_lost_added_provider_is_reconnected_mid_request(monkeypatch):
+    from gaia.llm.lemonade_client import CloudModelUnavailableError, LemonadeClient
+
+    _write({"cloud_providers": [VENICE]})
+    asked = []
+    monkeypatch.setattr("gaia.llm.cloud_keys.provider_lost", lambda p, client: True)
+    monkeypatch.setattr(
+        "gaia.llm.cloud_keys.reconnect_provider",
+        lambda p, client: asked.append(p) or True,
+    )
+
+    class _Client:
+        follows_gaia_lemonade = True
+        log = __import__("logging").getLogger("test")
+
+    model = "venice.qwen3-6-35b-a3b"
+    error = CloudModelUnavailableError("404", model_id=model, provider="venice")
+    assert LemonadeClient._reconnected_cloud_provider(_Client(), error, model) is True
+    assert asked == ["venice"]
+
+
+def test_the_spending_limit_names_an_added_provider(monkeypatch):
+    pytest.importorskip("fastapi")
+    from gaia.ui import spending
+
+    _write({"cloud_providers": [VENICE]})
+    monkeypatch.setattr(
+        spending,
+        "month_report",
+        lambda db: {"state": "reached", "total_usd": 5.0, "limit_usd": 5.0},
+    )
+    refusal = spending.limit_refusal(None, "venice.qwen3-6-35b-a3b")
+    assert "stopped before sending this to Venice." in refusal
+    assert "Gateway" not in refusal

@@ -7038,8 +7038,8 @@ class LemonadeClient:
             CloudProviderUnreachableError: it holds a key but lists no models.
         """
         from gaia.llm.cloud_keys import (
-            PROVIDERS,
             CloudKeyError,
+            known_providers,
             provider_found_no_models,
             provider_lost,
             reconnect_provider,
@@ -7049,7 +7049,7 @@ class LemonadeClient:
         from gaia.llm.local_only import CloudDisabledError
 
         provider = error.provider or self.cloud_model_provider(model)
-        if not self.follows_gaia_lemonade or provider not in PROVIDERS:
+        if not self.follows_gaia_lemonade or provider not in known_providers():
             return False
         try:
             if not provider_lost(provider, client=self):
@@ -7073,10 +7073,10 @@ class LemonadeClient:
                 return True
             if reconnect_provider(provider, client=self):
                 reason = None
-            elif provider == "fireworks":
-                reason = "GAIA could not give it a working key"
-            else:
+            elif provider == "amd":
                 reason = "GAIA does not set the gateway up again on its own"
+            else:
+                reason = "GAIA could not give it a working key"
         except (CloudKeyError, GatewayError, requests.RequestException) as e:
             if isinstance(e, CloudDisabledError):
                 raise
