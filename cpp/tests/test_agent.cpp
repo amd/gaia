@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include <gtest/gtest.h>
+
+#include <limits>
 #include <gaia/agent.h>
 
 #include <chrono>
@@ -313,6 +315,26 @@ TEST(AgentTest, EnvVarGaiaMaxStepsOverridesDefault) {
     unsetenv("GAIA_MAX_STEPS");
 
     EXPECT_EQ(agent.config().maxSteps, 7);
+}
+
+TEST(AgentTest, EnvVarGaiaMaxStepsZeroIsNoLimit) {
+    setenv("GAIA_MAX_STEPS", "0", 1);
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    MockAgent agent(cfg);
+    unsetenv("GAIA_MAX_STEPS");
+
+    EXPECT_EQ(agent.config().maxSteps, (std::numeric_limits<int>::max)());
+}
+
+TEST(AgentTest, EnvVarGaiaReasoningEffortSetsTheEffort) {
+    setenv("GAIA_REASONING_EFFORT", "low", 1);
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    MockAgent agent(cfg);
+    unsetenv("GAIA_REASONING_EFFORT");
+
+    EXPECT_EQ(agent.config().reasoningEffort, "low");
 }
 
 TEST(AgentTest, EnvVarGaiaModelIdOverridesDefault) {
