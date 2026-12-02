@@ -15,6 +15,7 @@ import {
 } from '../../services/automationsApi';
 import { useChatStore } from '../../stores/chatStore';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
+import { automationRepeatPhrase } from '../../utils/automationSchedule';
 
 function errorText(err: unknown): string {
     if (err instanceof ApiError) return err.detail || err.message;
@@ -65,7 +66,8 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
 }) {
     const t = useT();
     const when = <bdi>{formatWhen(item.next_at, t)}</bdi>;
-    const repeat = item.every_seconds > 0 ? everyPhrase(item.every_seconds, t) : null;
+    const withDays = item.every_seconds > 0 && item.days ? automationRepeatPhrase(item, t) : null;
+    const repeat = withDays ?? (item.every_seconds > 0 ? everyPhrase(item.every_seconds, t) : null);
     const detail = item.say || item.prompt;
     return (
         <li className={`settings-card automation-card${item.paused ? ' is-paused' : ''}`} data-automation={item.id}>
@@ -84,7 +86,7 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
                     <span>{t('settings.automations.once')} {when}</span>
                 )}
                 {item.quiet && <span>{t('settings.automations.quiet')} <bdi dir="ltr">{item.quiet}</bdi></span>}
-                {item.days && <span>{t('settings.automations.days')} {daysPhrase(item.days, t)}</span>}
+                {item.days && !withDays && <span>{t('settings.automations.days')} {daysPhrase(item.days, t)}</span>}
             </p>
             {detail && <p className="automation-detail" dir="auto"><bdi>{detail}</bdi></p>}
             {item.check && (

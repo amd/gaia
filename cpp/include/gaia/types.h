@@ -269,12 +269,17 @@ constexpr ToolPolicy stricterPolicy(ToolPolicy a, ToolPolicy b) {
     return a < b ? b : a;
 }
 
-enum class ToolConfirmResult { ALLOW_ONCE, ALWAYS_ALLOW, DENY };
+// DENY is a person's no. UNATTENDED means nobody could be asked or nobody
+// answered: the call is not run, and it is not remembered as declined.
+enum class ToolConfirmResult { ALLOW_ONCE, ALWAYS_ALLOW, DENY, UNATTENDED };
 
 // Returns sanitized args or throws std::invalid_argument to reject the call.
 using ToolValidateCallback = std::function<json(const std::string& toolName, const json& args)>;
 
-// Returns ALLOW_ONCE, ALWAYS_ALLOW, or DENY.
+/// Tools whose `command` argument is a shell command line, so every check on one covers both.
+inline bool isShellTool(const std::string& name) { return name == "bash_execute" || name == "wait_for_condition"; }
+
+// Returns ALLOW_ONCE, ALWAYS_ALLOW, DENY, or UNATTENDED.
 using ToolConfirmCallback = std::function<ToolConfirmResult(const std::string& toolName, const json& args)>;
 
 
@@ -295,7 +300,16 @@ struct ToolInfo {
     /// What an "always allow" answer covers for one call. Unset = the whole
     /// tool. A shell tool returns the program ("pytest"), so one approval never
     /// becomes permission to run anything.
+    /// "" means nothing is narrow enough to grant: the call is asked about every time.
     std::function<std::string(const json& args)> grantScope;
+
+    /// Tools with the same family share their grants (a write's "always" covers an
+    /// edit there). Unset = the tool's own name.
+    std::string grantFamily;
+
+    /// False for tools that require fresh one-time approval on every call and
+    /// must never accept or save a standing "always allow" grant.
+    bool allowAlways = true;
 
     /// For a CONFIRM tool: false lets this one call run without asking (a
     /// read-only shell command). Unset = every call asks.
@@ -304,6 +318,14 @@ struct ToolInfo {
     /// True when one result may take a quarter of the context window instead of the usual cap:
     /// for a tool whose result is already the short form of a lot of reading.
     bool wideResult = false;
+
+    /// A text parameter a UI may show as a live draft while the model is still
+    /// writing the call (a file's content). Empty = the tool has no draft.
+    std::string draftArgument;
+
+    /// The file a draft is for, from the string arguments written before it
+    /// (absolute, UTF-8). "" or a throw leaves the draft unnamed. Needs draftArgument.
+    std::function<std::string(const json& written)> draftTarget;
 };
 
 // ---- LLM Usage Statistics ----
@@ -417,6 +439,11 @@ inline std::string nativeToolCallsToString(NativeToolCalls m) {
 GAIA_API ResponseMode responseModeFromString(const std::string& s);
 GAIA_API NativeToolCalls nativeToolCallsFromString(const std::string& s);
 
+/// The reply limit for a model loaded with a `contextSize`-token window, as the
+/// Python agent sizes it: a quarter of the window up to 32768, never below the
+/// 32K window's 8192, and never more than half a window under 16K.
+GAIA_API int localMaxOutputTokens(int contextSize);
+
 struct AgentConfig {
     std::string baseUrl = defaultBaseUrl();
     std::string modelId = "Qwen3-4B-GGUF";
@@ -426,6 +453,11 @@ struct AgentConfig {
     int maxHistoryMessages = 40; // Max messages kept between processQuery() calls (0 = unlimited)
     int contextSize = 16384;    // LLM context window size in tokens (n_ctx)
     int maxTokens = 4096;       // Max tokens in LLM response
+    /// Size maxTokens each turn from the window the model is loaded with
+    /// (localMaxOutputTokens) instead of using the fixed value.
+    bool maxTokensFromWindow = false;
+    /// The window the model is really loaded with, when larger than contextSize; 0 = unknown.
+    int loadedContextSize = 0;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
@@ -434,6 +466,9 @@ struct AgentConfig {
                                     // even during streaming. Used by JsonEventOutputHandler
                                     // so the TUI/WebUI gets both stream tokens AND agent events.
     double temperature = 0.7;  // LLM sampling temperature (0.0 = deterministic)
+    /// Send the model card's own sampling (knownSampling) in place of `temperature` when
+    /// the model has one. gaiacpp turns it on unless the user chose a temperature.
+    bool cardSampling = false;
 
     /// Reply shape requested on the prompt-JSON path. Ignored under native
     /// tool calling.
@@ -498,6 +533,16 @@ struct AgentConfig {
     /// Resolve featureTier against ``modelId``.
     GAIA_API bool compactFeatures() const;
 
+    /// What the user can do when a reply is cut off at the limit, where they are. Empty: the
+    /// command line's "Raise the limit (--max-tokens; ...)". An app that sets the limit itself
+    /// names something its user can do instead.
+    std::string replyLimitRemedy;
+
+    /// What the user can do when a model answers only in its reasoning. Empty: the command
+    /// line's "--native-tools always". An app that picks the tool protocol itself names
+    /// something its user can do instead.
+    std::string nativeToolsRemedy;
+
     /// The reply limit sent with a request: maxTokens, but never more than half
     /// the context window, so a long reasoning block cannot fill the window, and
     /// at most 4096 for a compact model, whose longer replies are runaway repetition.
@@ -530,5 +575,9 @@ struct AgentConfig {
 /// empty throws), else GAIA_API_KEY, else LEMONADE_API_KEY when baseUrl is a
 /// loopback address, else "".
 GAIA_API std::string resolveApiKey(const AgentConfig& config);
+
+/// True for http(s)://localhost, 127.x.x.x or [::1]: the only addresses the
+/// local Lemonade's key is sent to.
+GAIA_API bool isLoopbackUrl(const std::string& url);
 
 } // namespace gaia

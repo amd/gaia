@@ -107,7 +107,7 @@ website:
 # Dependencies
 dependencies:
   - changed-files:
-    - any-glob-to-any-file: ['setup.py', 'pyproject.toml', 'uv.lock', 'package.json', 'package-lock.json']
+    - any-glob-to-any-file: ['setup.py', 'pyproject.toml', 'uv.lock']
 
 # Security-sensitive changes
 security:

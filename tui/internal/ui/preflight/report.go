@@ -207,11 +207,6 @@ func shellCommands(command, powerShell string) []ShellCommand {
 	}
 }
 
-// Empty reports whether there is nothing to tell the user.
-func (r Remedy) Empty() bool {
-	return r.Action == "" && r.Command == "" && r.Where == ""
-}
-
 // Row is one precondition.
 type Row struct {
 	// Key is the stable identifier (KeyDaemon, KeySidecar, ...).
@@ -490,6 +485,18 @@ func (r Report) FirstAttention() int {
 	}
 	for i, row := range r.Rows {
 		if row.NeedsAttention() {
+			return i
+		}
+	}
+	return -1
+}
+
+// OpenQuestion is the index of the first row still asking the user to choose
+// (it offers `g`, the other answer), or -1. The steps below it depend on the
+// answer, so it is acted on before them.
+func (r Report) OpenQuestion() int {
+	for i, row := range r.Rows {
+		if row.NeedsAttention() && row.DeclineFix != FixNone {
 			return i
 		}
 	}

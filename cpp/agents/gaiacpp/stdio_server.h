@@ -21,6 +21,7 @@
 #include <iosfwd>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,6 +52,18 @@ struct StdioOptions {
     // waiting for a model call or a tool that cannot be interrupted.
     bool exitWhenHostGone = false;
 };
+
+/// How visible() writes a field. Prose keeps its line breaks; Line codes them.
+/// Name (a path, URL, id, program or "always allow" label) codes every character
+/// kept in prose and every variation selector too, CR included, as Python's
+/// visible_strict does; Command does the same to a command's words but keeps
+/// its tabs and line breaks.
+enum class Shown { Prose, Line, Name, Command };
+
+/// Characters that hide or reorder text written as [U+XXXX], as the Python agent's
+/// approval cards show them, so the card reads as the call. Bytes that aren't
+/// UTF-8 pass through unchanged. Both transports' approval prompts go through it.
+std::string visible(const std::string& raw, Shown how = Shown::Prose);
 
 /// "fireworks" or "amd" for a cloud model Lemonade routes to, "" for a local one.
 std::string cloudProviderOf(const std::string& modelId);
@@ -116,6 +129,8 @@ private:
     json memoryDump();
     json switchableModels();
     ToolConfirmResult confirm(const std::string& tool, const json& args);
+    /// The terminal UI's folder prompt: true when the user let `path` in.
+    bool askForPath(const std::string& path);
     json statusEvent();
     std::ostream& log();
 
@@ -146,6 +161,8 @@ private:
     std::string decision_;
     unsigned long long turnCounter_ = 0;
     std::string runId_;
+    std::set<std::string> declinedPaths_;  // folder prompts answered no in declinedRun_
+    std::string declinedRun_;
 };
 
 }  // namespace gaia

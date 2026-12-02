@@ -2,9 +2,13 @@ package preflight
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/lemonade"
 )
 
@@ -73,12 +77,8 @@ func readDeviceConfig(p hostProbe) deviceConfig {
 	if path == "" {
 		return cfg
 	}
-	read := p.readConfig
-	if read == nil {
-		read = p.readFile
-	}
-	raw, err := read(path)
-	if err != nil {
+	raw, ok, err := readSharedConfig(p, path)
+	if err != nil || !ok {
 		return cfg
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -88,7 +88,31 @@ func readDeviceConfig(p hostProbe) deviceConfig {
 }
 
 func configPath(p hostProbe) string {
-	return lemonade.ConfigPathFrom(p.getenv, p.homeDir)
+	if p.getenv != nil {
+		return lemonade.ConfigPathFrom(p.getenv, p.homeDir)
+	}
+	if p.lookupEnv != nil {
+		return lemonade.ConfigPathFromLookup(p.lookupEnv, p.homeDir)
+	}
+	return ""
+}
+
+// readSharedConfig reads config.json at path through the probe's locked reader.
+// ok is false when the file does not exist, the normal state before `gaia init`;
+// any other failure is an error naming the file.
+func readSharedConfig(p hostProbe, path string) (raw []byte, ok bool, err error) {
+	read := p.readConfig
+	if read == nil {
+		read = p.readFile
+	}
+	raw, err = read(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("cannot read %s: %w", path, err)
+	}
+	return raw, true, nil
 }
 
 // osReadFile is the real file reader for hostProbe.
@@ -97,3 +121,15 @@ func osReadFile(path string) ([]byte, error) { return os.ReadFile(path) }
 // profileCtxTarget is the window this machine's profile pins, for callers that
 // have no probe of their own.
 func profileCtxTarget() int { return profileCtxSize(realHostProbe()) }
+
+// ctxTarget is the window the chat model is loaded with on purpose: the
+// profile's, capped while the saved features turn the full model server off.
+// Unreadable features leave the profile's; the launch reports those itself.
+func ctxTarget(p hostProbe) int {
+	profile := profileCtxSize(p)
+	setup, _, _, err := readHarnessSetup(p)
+	if err != nil {
+		return profile
+	}
+	return catalog.ContextTarget(setup, profile)
+}
