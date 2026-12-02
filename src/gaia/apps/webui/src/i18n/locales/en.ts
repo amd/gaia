@@ -2783,6 +2783,7 @@ export const enMessages = {
     'setup.progress.of': '{done} of {total}',
     'setup.progress.left': '{eta} left',
     'setup.progress.estimating': 'Estimating…',
+    'setup.progress.waitingFor': 'Waiting for {name}',
     'setup.progress.failedCount': 'Failed: {n}',
     'setup.progress.rowLabel': '{name}, {state}',
     'setup.progress.waitingCheck': 'Downloaded. GAIA checks that it loads once the others finish.',
