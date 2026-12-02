@@ -58,7 +58,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app › Everything the app does › The app itself",
-        "| Feature | What it does |\n|---|---|\n| Tray icon | GAIA keeps running in the tray and shows what it is doing. |\n| Browser pane | Browse beside the chat, send parts of a page to GAIA, and watch GAIA read, act and preview its dev servers there. |\n| Updates | Update when it suits you, pin a version, or go back to the last one. |\n| Settings | Every Settings tab, and where each option is explained. |\n| Ask about the app | Ask GAIA how to do something in the app; it answers from this guide and shows the setting or a button that opens it. |\n| Logs and troubleshooting | Read every log in the app and save a report to share. |",
+        "| Feature | What it does |\n|---|---|\n| Tray icon | GAIA keeps running in the tray and shows what it is doing. |\n| Browser pane | Browse beside the chat, send parts of a page to GAIA, and watch GAIA read, act and preview its dev servers there. |\n| Updates | Update when it suits you, pin a version, or go back to the last one. |\n| Settings | Every Settings tab, and where each option is explained. |\n| Ask about the app | Ask GAIA how to do something in the app; it answers from this guide and shows the setting or a button that opens it. |\n| Logs and troubleshooting | Read every log in the app and save a report to share. |\n| Send feedback | Tell the GAIA team about a bug or an idea, or report a failed answer in one click. |",
     ),
     (
         "agent_ui",
@@ -719,6 +719,21 @@ SECTIONS = (
         "agent_ui",
         "The desktop app › Browser pane › Dev servers",
         "  approves nothing. Asking for a server that is already running exactly as\n  written reuses it without asking.\n- **One at a time per name.** Asking again for a running server returns it; a\n  changed configuration restarts it. If the server exits before its port\n  answers, GAIA shows its last 30 log lines.\n- **Logs.** Each server's output goes to one log file of at most 1 MB in the\n  app's data folder. Ask \"any errors in the dev server?\" and GAIA reads the\n  error lines, or lines holding some text.\n- **The project and `cwd` must be in folders this chat may use.**\n- **Servers start only this way.** A shell command or Python script that\n  starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)\n  is refused, because those tools wait for the command to finish and would\n  hang the turn. GAIA is told to use the dev server instead, or, outside the\n  desktop app, to ask you to run it in your own terminal. The browser does not\n  open `file://` pages; GAIA serves the file's folder instead.\n- **Servers belong to the app, not one chat.** Any chat's GAIA can use a\n  running server. **Dev servers** names the chat that started each one, and\n  deleting a chat stops the servers no other chat has asked for. GAIA in one\n  chat sees, stops and reads the logs of only the servers it started or reused\n  in that chat.\n- **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch\n  stops the servers it left running, checking each process is still the one\n  it started.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Send feedback",
+        "Tell the GAIA team about a bug or an idea, or just leave a comment. Select the speech-bubble\nbutton at the bottom of the sidebar (it is also at the top of every setup screen), write a\nline or two, and select **Send**. **Ctrl+Enter** sends too.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Send feedback",
+        "- **What is sent:** your message, the GAIA version, your system, the model and the agent\n  program. Nothing personal goes unless you tick it.\n- **See exactly what's sent:** this shows the whole submission before you send: your message\n  as it will arrive, the kind, your email, each detail and everything you attached. What it\n  shows is what **Send** transmits, and while it is open **Send** waits for it.\n- **Only if you tick it:** **Include this chat** adds the open chat, **Include recent logs**\n  adds the last lines GAIA wrote, and **Include PC specs and settings** adds your processor,\n  memory, GPU, NPU and free disk with GAIA's settings file (`config.json`). Secrets and your\n  home folder are taken out of all three on your PC first. In the settings, web addresses,\n  accounts and file paths show only as \"(set)\", and GAIA doesn't add your PC's or user name.\n  All three are deleted 90 days after they arrive.\n- **Report an error:** an answer that failed shows **Report this**. It opens the same\n  window marked as a bug. Say what you were doing, and tick **Include the full error and\n  logs** or the PC specs if you want to add them. Nothing from the chat is added unless you\n  tick it, and nothing is sent until you select **Send**.\n- **Once in a while, GAIA asks.** After you have used a version for a while (30 messages on\n  3 different days), GAIA asks once what you use it for and what would make it better. Each\n  update asks at most once, and never if you already sent feedback on that version, from the\n  app or `gaia feedback`.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Send feedback",
+        "- **Want a reply?** Add your email; it is kept with your feedback until the team deletes it.\n  For issues, feature ideas or working together, you can also email\n  gaia@amd.com.\n\nFeedback goes to amd-gaia.ai, so it needs an internet connection; the text you wrote stays in\nthe window if sending fails. From a terminal, use `gaia feedback`.",
     ),
     (
         "agent_ui",

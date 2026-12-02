@@ -3757,6 +3757,45 @@ input or output count is counted in `uncounted` rather than as zero.
   </Accordion>
 </AccordionGroup>
 
+### Feedback
+
+Send a message to the GAIA team. Nothing personal is attached unless the
+request asks for it, and everything is redacted on this PC first.
+
+<AccordionGroup>
+  <Accordion title="POST /api/feedback/preview">
+    Build the exact submission without sending it. Body: `{"message", "kind",
+    "email", "session_id", "include_transcript", "include_logs",
+    "include_system", "error", "locale", "surface"}`; `kind` is `bug`, `idea`
+    or `comment`, and the three `include_*` flags default to false. Returns
+    `{"destination", "payload", "token"}`: where it would go, the whole
+    redacted payload, and a one-time `token` naming that snapshot for 15
+    minutes (absent while the message is empty). **404** when `session_id`
+    names no chat.
+  </Accordion>
+
+  <Accordion title="POST /api/feedback">
+    Send feedback. Same body as the preview, plus an optional `preview_token`:
+    with it, the previewed snapshot is sent unchanged. Returns `{"id", "duplicate"}`.
+    **400** for an empty or oversized message, **409** when the Offline policy
+    blocks sending, **410** when the preview has expired, **429** when too much
+    was sent recently, **502** when the GAIA team's server could not be
+    reached, **503** when it is not taking feedback.
+  </Accordion>
+
+  <Accordion title="GET /api/feedback/prompt">
+    Whether to ask this person for feedback now: `{"due", "asked",
+    "version", "since", "messages", "days", "min_messages", "min_days"}`.
+    `due` is true once per app version, after 30 messages on 3 days of it.
+  </Accordion>
+
+  <Accordion title="POST /api/feedback/prompt">
+    Record that the ask was shown, so it never shows again for this version.
+    Returns the same status as the GET.
+    **409** when it was already recorded.
+  </Accordion>
+</AccordionGroup>
+
 ### Hub
 
 Install and uninstall agents from the download server catalog. The app uses
