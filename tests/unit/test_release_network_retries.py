@@ -3,18 +3,27 @@
 """Release builds retry the package downloads that fail transiently.
 
 Every v0.27.1 release candidate needed a manual re-run because a download
-blipped: archive.ubuntu.com timed out, or setup-uv's "fetch failed" killed a
-macOS freeze. These tests walk every workflow a release reaches and pin the
-built-in retry each of those downloads now carries.
+blipped: archive.ubuntu.com timed out, setup-uv's "fetch failed" killed a
+macOS freeze, or registry.npmjs.org stalled an installer's `npm ci`. These
+tests walk every workflow a release reaches and pin the retry each of those
+downloads now carries.
 """
 
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 
 import pytest
 
-from tests.unit.test_release_builds_no_cache import ROOT, _steps, load, reachable
+from tests.unit.test_release_builds_no_cache import (
+    LOCAL_CALL,
+    ROOT,
+    _steps,
+    load,
+    reachable,
+)
 
 #: An apt invocation that downloads, with whatever options precede the verb.
 APT_FETCH = re.compile(
@@ -114,3 +123,103 @@ def test_freeze_jobs_install_uv_with_pip_outside_the_container(name):
     assert "!matrix.container" in str(pip[0]["if"]), name
     assert "matrix.container" in str(action[0]["if"]), name
     assert "!matrix.container" not in str(action[0]["if"]), name
+
+
+#: npm's own retry settings every release job that runs npm must set.
+NPM_RETRY_ENV = (
+    "npm_config_fetch_retries",
+    "npm_config_fetch_retry_mintimeout",
+    "npm_config_fetch_retry_maxtimeout",
+    "npm_config_fetch_timeout",
+)
+NPM_CALL = re.compile(r"^\s*(?:[\w.-]+=\S*\s+)*(?:npm|npx)\s", re.M)
+NPM_CI = re.compile(r"^[ \t]*(?:npx -y npm@\d+|npm) ci\b[^\n]*", re.M)
+
+
+def _npm_release_workflows() -> list[str]:
+    """reachable() plus the nightly release-train dry run and what it calls."""
+    seen, todo = set(reachable()), ["release_train_dryrun.yml"]
+    while todo:
+        name = todo.pop()
+        seen.add(name)
+        for job in (load(name).get("jobs") or {}).values():
+            m = LOCAL_CALL.match(job.get("uses", ""))
+            if m and m["name"] not in seen:
+                todo.append(m["name"])
+    return sorted(seen)
+
+
+def _npm_jobs():
+    """(workflow, job id, run scripts) for every release job that runs npm."""
+    for name in _npm_release_workflows():
+        for job_id in load(name).get("jobs") or {}:
+            runs = [
+                str(step["run"])
+                for where, step in _steps(name)
+                if where.split(">")[0] == f"{name}:{job_id}" and "run" in step
+            ]
+            if any(NPM_CALL.search(run) for run in runs):
+                yield name, job_id, runs
+
+
+def test_the_scan_finds_the_npm_calls_a_release_makes():
+    """The guard must not pass because it matched nothing."""
+    jobs = {(name, job) for name, job, _ in _npm_jobs()}
+    assert ("build-installers.yml", "build") in jobs
+    assert ("publish.yml", "publish-npm") in jobs
+    assert ("release_train_dryrun.yml", "core-dist") in jobs
+
+
+def test_every_release_job_running_npm_sets_npm_retries():
+    missing = []
+    for name, job_id, _ in _npm_jobs():
+        wf = load(name)
+        env = {**(wf.get("env") or {}), **(wf["jobs"][job_id].get("env") or {})}
+        absent = [key for key in NPM_RETRY_ENV if key not in env]
+        if absent:
+            missing.append(f"{name}:{job_id} lacks {absent}")
+    assert not missing, (
+        "set npm's fetch-retry env on the workflow so a registry blip does not "
+        f"fail the release: {missing}"
+    )
+
+
+def test_every_release_npm_ci_restarts_after_a_stalled_download():
+    """npm retries a failed connection, not a response body that stalls."""
+    bare = [
+        f"{name}:{job_id}: {m.group(0)}"
+        for name, job_id, runs in _npm_jobs()
+        for run in runs
+        for m in NPM_CI.finditer(run)
+        if not (m.group(0).endswith(" && break") and "for attempt in 1 2 3" in run)
+    ]
+    assert not bare, f"wrap npm ci in the bounded retry loop: {bare}"
+
+
+def _retry_loop() -> str:
+    for _, step in _steps("build-installers.yml"):
+        if step.get("name") == "Install npm dependencies":
+            return str(step["run"])
+    raise AssertionError("build-installers.yml lost its Install npm dependencies step")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("fails, code, warnings", [(0, 0, 0), (2, 0, 2), (3, 1, 2)])
+def test_the_npm_ci_retry_is_bounded_and_fails_loudly(fails, code, warnings):
+    loop = _retry_loop()
+    assert "npx -y npm@11 ci && break" in loop
+    fake = f'{{ n=$((n + 1)); [ "$n" -gt {fails} ]; }}'
+    loop = loop.replace("npx -y npm@11 ci", fake)
+    script = "n=0\ntrap 'echo \"calls=$n\"' EXIT\n" + loop.replace(
+        "sleep $((attempt * 30))", ":"
+    )
+    out = subprocess.run(
+        ["bash", "-e", "-s"],
+        input=script.encode(),  # bytes: text mode writes CRLF on Windows
+        capture_output=True,
+        check=False,
+    )
+    stdout = out.stdout.decode()
+    assert out.returncode == code, out.stderr.decode()
+    assert stdout.count("::warning::npm install failed") == warnings
+    assert f"calls={min(fails + 1, 3)}" in stdout
