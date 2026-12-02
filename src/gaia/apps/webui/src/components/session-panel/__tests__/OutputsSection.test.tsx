@@ -71,6 +71,28 @@ describe('OutputsSection', () => {
         expect(within(r[4]).queryByRole('button', { name: /Go to the turn/ })).not.toBeInTheDocument();
     });
 
+    it('says what a picture or a recording was made from, and nothing internal for other kinds', async () => {
+        mocked.getOutputs.mockResolvedValue({
+            session_id: SID,
+            items: [
+                item({ name: 'dictation_notes_20261129_210756_42e510.mp3', kind: 'audio', detail: 'notes.md' }),
+                item({ name: 'music_1.wav', kind: 'audio', detail: 'lo-fi piano' }),
+                item({ name: 'cat.png', kind: 'image', detail: 'a cat on a mat' }),
+                item({ name: 'Likes tea', kind: 'memory', detail: 'preference', path: null }),
+                item({ name: 'Nightly', kind: 'schedule', detail: 'gaia schedule add --name Nightly', path: null }),
+            ],
+        });
+        render(<OutputsSection sessionId={SID} busy={false} onJumpToMessage={() => true} />);
+        await waitFor(() => expect(rows()).toHaveLength(5));
+        const [dictation, music, image, memory, schedule] = rows();
+        expect(dictation).toHaveTextContent('notes.md');
+        expect(music).toHaveTextContent('lo-fi piano');
+        expect(image).toHaveTextContent('a cat on a mat');
+        // A category token and a shell command are not for reading.
+        expect(memory).not.toHaveTextContent('preference');
+        expect(schedule).not.toHaveTextContent('gaia schedule add');
+    });
+
     it('opens documents, but only shows scripts and web pages in their folder', async () => {
         mocked.getOutputs.mockResolvedValue({
             session_id: SID,
@@ -86,9 +108,9 @@ describe('OutputsSection', () => {
         expect(within(py).queryByRole('button', { name: 'Open' })).not.toBeInTheDocument();
         expect(within(html).queryByRole('button', { name: 'Open' })).not.toBeInTheDocument();
         fireEvent.click(within(md).getByRole('button', { name: 'Open' }));
-        expect(mocked.openFileInApp).toHaveBeenCalledWith('C:\\work\\notes.md');
+        expect(mocked.openFileInApp).toHaveBeenCalledWith('C:\\work\\notes.md', 'session-1');
         fireEvent.click(within(py).getByRole('button', { name: /Show in folder/ }));
-        expect(mocked.openFileOrFolder).toHaveBeenCalledWith('C:\\work\\build.py', true);
+        expect(mocked.openFileOrFolder).toHaveBeenCalledWith('C:\\work\\build.py', true, 'session-1');
     });
 
     it('shows undone and deleted-outside-GAIA items without actions', async () => {
@@ -238,6 +260,6 @@ describe('OutputsSection marks hidden characters in names', () => {
         expect(screen.getByRole('button', { name: /invoice\[U\+202E\]txt\.md/ })).toBeInTheDocument();
 
         fireEvent.click(within(rows()[0]).getByRole('button', { name: 'Open' }));
-        expect(mocked.openFileInApp).toHaveBeenCalledWith('C:\\work\\invoice\u202Etxt.md');
+        expect(mocked.openFileInApp).toHaveBeenCalledWith('C:\\work\\invoice\u202Etxt.md', 'session-1');
     });
 });

@@ -217,6 +217,12 @@ func (m FlagshipModel) cancelFromGate() (tea.Model, tea.Cmd) {
 			sw.to, sw.from))
 		return m.syncChatSize()
 	}
+	if switching && m.featuresRelaunch != nil {
+		m.abandonFeaturesRelaunch()
+		m.activeView = viewChat
+		m.chat.AppendStatus(featuresNotApplied)
+		return m.syncChatSize()
+	}
 	if switching {
 		m.activeView = viewChat
 		m.chat.AppendStatus(fmt.Sprintf("Switch cancelled — staying on %s.", m.agent.ID))

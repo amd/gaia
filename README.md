@@ -131,6 +131,8 @@ protected:
 pip install amd-gaia
 ```
 
+That installs the SDK and `gaia llm`. `gaia chat` and `gaia -p` run the GAIA agent, which a plain `gaia init` installs together with the packages it needs.
+
 For complete setup instructions including Lemonade Server, see the **[Quickstart Guide](https://amd-gaia.ai/docs/quickstart)**.
 
 ---

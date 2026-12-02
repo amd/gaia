@@ -9,7 +9,8 @@
 # eval_flagship.yml passes on it.
 #
 # Callers must not override `version`: tests/unit/test_claude_cli_pin.py holds
-# every eval workflow to this default. Requires actions/setup-node first.
+# every eval workflow to this default, and every other CLI install under .github/
+# to the same version. Requires actions/setup-node first.
 
 name: 'Install the pinned Claude Code CLI'
 description: 'npm-install the Claude Code CLI at the eval pin and verify that exact version is on PATH'
