@@ -8,6 +8,7 @@ import ctypes
 import errno
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -33,6 +34,8 @@ NPU = "0x00000000_0x0000f994"
 def no_real_npu(monkeypatch):
     """Keep a PosixProbe off this machine's own NPU unless a test hands it one."""
     monkeypatch.setattr(rm, "linux_npus", lambda root=Path("/"): [])
+    # On a Mac runner a PosixProbe would read the Apple GPU instead of the test's sysfs tree.
+    monkeypatch.setattr(rm, "macos_gpus", None)
 
 
 def engine(pid: int, luid: str, eng: int, kind: str = "3d") -> str:
@@ -354,6 +357,133 @@ def test_posix_probe_reads_amd_gpus_from_sysfs(tmp_path):
     ]
     assert 0 <= s.cpu_percent <= 100
     assert s.memory_total_bytes == psutil.virtual_memory().total
+
+
+def _nvidia_card(root, card="card2", slot="0000:01:00.0", status="active"):
+    dev = root / card / "device"
+    (dev / "power").mkdir(parents=True)
+    (dev / "vendor").write_text("0x10de\n")
+    (dev / "uevent").write_text(f"DRIVER=nvidia\nPCI_SLOT_NAME={slot}\n")
+    (dev / "power" / "runtime_status").write_text(f"{status}\n")
+    return dev
+
+
+class _NvidiaSmi:
+    """``nvidia-smi``'s CSV, as ``--format=csv,noheader,nounits`` prints it."""
+
+    def __init__(self, stdout="", returncode=0, stderr=""):
+        self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
+        self.calls = []
+
+    def __call__(self, args, **kwargs):
+        self.calls.append(args)
+        return subprocess.CompletedProcess(
+            args, self.returncode, self.stdout, self.stderr
+        )
+
+
+def test_posix_probe_reads_nvidia_gpus_through_nvidia_smi_beside_amd(tmp_path):
+    amd = tmp_path / "card1" / "device"
+    amd.mkdir(parents=True)
+    (amd / "gpu_busy_percent").write_text("12\n")
+    (amd / "product_name").write_text("AMD Radeon 8060S\n")
+    _nvidia_card(tmp_path)
+    smi = _NvidiaSmi("00000000:01:00.0, NVIDIA GeForce RTX 4090, 37, 2048\n")
+
+    s = rm.PosixProbe(drm_root=tmp_path, run=smi).sample()
+
+    assert [(d.name, d.percent, d.memory_used_bytes) for d in s.devices] == [
+        ("AMD Radeon 8060S", 12.0, None),
+        ("NVIDIA GeForce RTX 4090", 37.0, 2048 * 2**20),
+    ]
+    assert smi.calls[0][0] == "nvidia-smi"
+    assert "--format=csv,noheader,nounits" in smi.calls[0]
+
+
+def test_a_sleeping_nvidia_gpu_is_not_woken_and_keeps_its_name(tmp_path):
+    dev = _nvidia_card(tmp_path)
+    smi = _NvidiaSmi("00000000:01:00.0, NVIDIA GeForce RTX 4060 Laptop GPU, 5, 300\n")
+    probe = rm.PosixProbe(drm_root=tmp_path, run=smi)
+    assert [d.name for d in probe.sample().devices] == [
+        "NVIDIA GeForce RTX 4060 Laptop GPU"
+    ]
+
+    (dev / "power" / "runtime_status").write_text("suspended\n")
+    [gpu] = probe.sample().devices
+
+    assert len(smi.calls) == 1  # asking nvidia-smi would wake it
+    assert (gpu.name, gpu.percent, gpu.memory_used_bytes) == (
+        "NVIDIA GeForce RTX 4060 Laptop GPU",
+        0.0,
+        None,
+    )
+
+
+def test_without_nvidia_smi_the_nvidia_gpu_is_left_out_and_amd_still_reads(
+    tmp_path, monkeypatch
+):
+    amd = tmp_path / "card1" / "device"
+    amd.mkdir(parents=True)
+    (amd / "gpu_busy_percent").write_text("3\n")
+    _nvidia_card(tmp_path)  # e.g. on the nouveau driver
+    monkeypatch.setattr(rm.shutil, "which", lambda _name: None)
+
+    s = rm.PosixProbe(drm_root=tmp_path).sample()
+
+    assert [(d.kind, d.percent) for d in s.devices] == [("gpu", 3.0)]
+    assert s.devices_error is None
+
+
+def test_nvidia_smi_failing_says_why_after_repeated_reads(tmp_path):
+    _nvidia_card(tmp_path)
+    smi = _NvidiaSmi(
+        returncode=9,
+        stderr="NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.",
+    )
+    probe = rm.PosixProbe(drm_root=tmp_path, run=smi)
+
+    for _ in range(rm.OptionalPart.MAX_FAILURES - 1):
+        assert probe.sample().devices_error is None
+    error = probe.sample().devices_error
+
+    assert "nvidia-smi failed (9)" in error and "couldn't communicate" in error
+
+
+def test_a_failing_nvidia_smi_never_hides_the_amd_gpu(tmp_path):
+    amd = tmp_path / "card1" / "device"
+    amd.mkdir(parents=True)
+    (amd / "gpu_busy_percent").write_text("12\n")
+    (amd / "product_name").write_text("AMD Radeon 8060S\n")
+    _nvidia_card(tmp_path)
+    smi = _NvidiaSmi(
+        returncode=18,
+        stderr="Failed to initialize NVML: Driver/library version mismatch",
+    )
+    probe = rm.PosixProbe(drm_root=tmp_path, run=smi)
+
+    for _ in range(rm.OptionalPart.MAX_FAILURES + 2):
+        s = probe.sample()
+        assert [(d.name, d.percent) for d in s.devices] == [("AMD Radeon 8060S", 12.0)]
+
+    assert "version mismatch" in s.devices_error
+
+
+def test_a_load_nvidia_smi_cannot_give_is_never_shown_as_zero(tmp_path):
+    _nvidia_card(tmp_path)
+    smi = _NvidiaSmi("00000000:01:00.0, NVIDIA T400, [N/A], [N/A]\n")
+
+    with pytest.raises(rm.ResourceProbeError, match="no load"):
+        rm.read_nvidia_gpus(rm.nvidia_gpus(tmp_path), smi)
+
+
+def test_only_nvidia_cards_are_read_through_nvidia_smi(tmp_path):
+    intel = tmp_path / "card0" / "device"
+    intel.mkdir(parents=True)
+    (intel / "vendor").write_text("0x8086\n")
+    (intel / "uevent").write_text("PCI_SLOT_NAME=0000:00:02.0\n")
+    _nvidia_card(tmp_path, slot="0000:65:00.0")
+
+    assert [slot for _dev, slot in rm.nvidia_gpus(tmp_path)] == ["0000:65:00.0"]
 
 
 def test_posix_probe_leaves_a_sleeping_gpu_asleep(tmp_path):

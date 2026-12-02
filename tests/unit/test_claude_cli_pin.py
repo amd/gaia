@@ -125,6 +125,31 @@ def test_no_workflow_installs_the_cli_unpinned_for_an_eval():
     assert not offenders, offenders
 
 
+def test_every_cli_install_uses_the_one_pin():
+    """Non-eval workflows and the account probe install the same CLI as the eval."""
+    pin = _pin()
+    credential = _load(
+        REPO / ".github" / "actions" / "claude-credential" / "action.yml"
+    )
+    assert credential["inputs"]["cli-version"]["default"] == pin
+    literal = re.compile(r"@anthropic-ai/claude-code@([^\s\"']+)")
+    offenders = []
+    for path in sorted((REPO / ".github").rglob("*.yml")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            if "npm install" not in line or "@anthropic-ai/claude-code" not in line:
+                continue
+            versions = literal.findall(line)
+            if not versions or any(
+                not v.startswith("$") and v != pin for v in versions
+            ):
+                offenders.append(f"{path.relative_to(REPO)}: {line.strip()}")
+    assert (
+        not offenders
+    ), f"install-claude-cli pins {pin}; these install another version: {offenders}"
+
+
 def _probe_snippet(workflow: str) -> str:
     """The probe lines, from the switch to "Continue" through the restore of "Stop"."""
     lines = (WORKFLOWS / workflow).read_text(encoding="utf-8").splitlines()

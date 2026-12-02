@@ -19,6 +19,11 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv(control.EnvHome, dir)
+	// Automatic features follow this PC's RAM; pin it so a test that saves no
+	// mode runs Full on every machine.
+	os.Setenv("GAIA_HARNESS_RAM_GB", "64")
+	// The agent programs these tests name are fakes that print no --help.
+	StubGaiacppFlagsForTest()
 	code := m.Run()
 	control.CloseLog()
 	os.RemoveAll(dir)

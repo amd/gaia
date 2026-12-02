@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/gaiamodel"
 	"github.com/amd/gaia/tui/internal/lemonade"
@@ -289,6 +290,11 @@ func (m Model) hasDetail() bool { return m.detail != "" && m.note == m.detailNot
 
 // restoreNote is the status line for a saved key that could not be handed back.
 func restoreNote(err error) (note, detail string) {
+	var start *daemon.StartError
+	if errors.As(err, &start) && start.NoCLI {
+		return "Saved keys need GAIA's background service, which this install doesn't include; a pasted key lasts this session.",
+			"No saved key could be restored: " + strings.TrimSuffix(err.Error(), ".") + ". " + keyAlternative + "."
+	}
 	detail = "Could not check for a saved key: " + strings.TrimSuffix(err.Error(), ".") +
 		". Until it is restored, a provider may show \"key needed\" while one is saved."
 	var b daemon.Briefer
@@ -459,6 +465,9 @@ func (m Model) startPull(e lemonade.Entry) (Model, tea.Cmd) {
 func entryName(e lemonade.Entry, provider string) string {
 	if e.Recommended != nil && e.Recommended.Label != "" {
 		return e.Recommended.Label
+	}
+	if _, twin := catalog.VisionOriginal(e.Model.ID); twin && !e.Model.Cloud() {
+		return lemonade.LocalLabel(e.Model.ID)
 	}
 	return strings.TrimPrefix(e.Model.ID, provider+".")
 }

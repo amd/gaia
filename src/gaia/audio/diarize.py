@@ -66,6 +66,13 @@ NUM_THREADS = 8
 
 REQUIRED_SAMPLE_RATE = 16000
 
+#: How to install the system ALSA library the Linux binary loads sherpa-onnx
+#: against. Ubuntu 24.04 renamed the package, and apt refuses the old name there.
+ALSA_INSTALL_HINT = (
+    "sudo apt install libasound2 (libasound2t64 on Ubuntu 24.04 and newer), "
+    "or sudo dnf install alsa-lib"
+)
+
 
 class DiarizationError(RuntimeError):
     """Diarization could not run. The message says what to do about it."""
@@ -95,7 +102,32 @@ def ensure_ready(progress: Optional[Callable[[str], None]] = None) -> None:
     """
     _say = progress or (lambda _m: None)
     _ensure_package(_say)
+    if getattr(sys, "frozen", False):
+        # Frozen builds diarize in-process anyway; fail before the model download.
+        load_engine()
     _ensure_models(_say)
+
+
+def load_engine():
+    """Import sherpa-onnx, or raise :class:`DiarizationError` naming the fix.
+
+    The Linux binary does not ship ALSA, so its sherpa-onnx loads the system
+    ``libasound.so.2``; on a machine without it the import itself fails.
+    """
+    try:
+        import sherpa_onnx
+    except ImportError as e:
+        if "libasound" in str(e):
+            raise DiarizationError(
+                "Speaker identification needs the system ALSA library "
+                f"(libasound.so.2), which this machine is missing ({e}). "
+                f"Install it with: {ALSA_INSTALL_HINT}. See {DOCS_URL}"
+            ) from e
+        raise DiarizationError(
+            f"Could not load sherpa-onnx, which provides speaker identification: "
+            f"{e}. See {DOCS_URL}"
+        ) from e
+    return sherpa_onnx
 
 
 def diarize(
@@ -114,10 +146,12 @@ def diarize(
         progress: Called with human-readable status while it runs.
 
     Raises:
-        DiarizationError: components missing, or the audio is the wrong shape.
+        DiarizationError: components or a system library missing, or the audio
+            is the wrong shape.
     """
     import numpy as np
-    import sherpa_onnx
+
+    sherpa_onnx = load_engine()
 
     path = Path(wav_path).expanduser()
     if not path.is_file():
@@ -373,7 +407,13 @@ def _download(url: str, destination: Path) -> None:
     partial = destination.with_suffix(destination.suffix + ".part")
     try:
         with requests.get(url, stream=True, timeout=120) as response:
-            response.raise_for_status()
+            # raise_for_status() lets odd codes like GitHub's 618 through.
+            if not 200 <= response.status_code < 300:
+                raise DiarizationError(
+                    f"Could not download {url}: the server answered HTTP "
+                    f"{response.status_code}. Try again; diarization needs "
+                    f"one-time access to github.com. See {DOCS_URL}"
+                )
             with partial.open("wb") as handle:
                 for chunk in response.iter_content(chunk_size=1 << 20):
                     handle.write(chunk)

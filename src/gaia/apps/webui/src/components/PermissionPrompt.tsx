@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight, ShieldQuestion } from 'lucide-react';
 import {
     useNotificationStore,
@@ -11,6 +11,8 @@ import {
     PATH_ACCESS_TOOL,
     PROJECT_TRUST_TOOL,
     permissionPromptText,
+    alwaysCommandScopeRef,
+    alwaysScopeRef,
     alwaysScopeText,
     type PermissionDecision,
 } from '../stores/notificationStore';
@@ -22,8 +24,10 @@ import {
 import { cmdReading, decodedPowerShell } from './shownText';
 import { pluralKey, type MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
+import { automationArgsPhrase } from '../utils/automationSchedule';
 import { MarkedText, markLtr } from './MarkedText';
 import { ChangePreview, fileChange } from './PermissionChangePreview';
+import { riskNoteText } from './riskNote';
 import './PermissionPrompt.css';
 
 /** One-line description of a tool call, e.g. `run_shell_command · git status`. */
@@ -79,6 +83,65 @@ function shownArgs(args: Record<string, unknown>): Record<string, unknown> {
         return value;
     };
     return Object.fromEntries(Object.entries(args).map(([key, value]) => [key, shown(key, value)]));
+}
+
+/** Automation write tools whose cadence, days, and action must stay visible instead of collapsing to `args.name`. */
+const AUTOMATION_WRITE_TOOLS = new Set(['create_automation', 'edit_automation']);
+
+const AUTOMATION_FACT_KEYS = ['ref', 'name', 'every', 'at', 'days', 'quiet', 'check', 'say', 'prompt'] as const;
+
+function hasAutomationFacts(args: Record<string, unknown>): boolean {
+    return args.alert === true
+        || AUTOMATION_FACT_KEYS.some((k) => typeof args[k] === 'string' && (args[k] as string).trim() !== '');
+}
+
+function AutomationFacts({ tool, args }: { tool: string; args: Record<string, unknown> }) {
+    const t = useT();
+    const str = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '');
+    const rows: Array<[string, ReactNode]> = [];
+    const pushText = (labelKey: MessageKey, raw: string, dir: 'auto' | 'ltr' = 'auto', multiline = false) => {
+        if (!raw) return;
+        const shown = dir === 'ltr' ? visibleStrict(raw) : visibleText(raw, multiline);
+        rows.push([t(labelKey), <bdi dir={dir}>{shown}</bdi>]);
+    };
+
+    if (tool === 'edit_automation') {
+        pushText('permission.automation.target', str('ref'));
+        pushText('permission.automation.newName', str('name'));
+    } else {
+        pushText('permission.automation.name', str('name'));
+    }
+    // One phrase for the schedule; any part it can't read stays as sent, so the card never says less.
+    const schedule = automationArgsPhrase({ every: str('every'), at: str('at'), days: str('days') }, t);
+    if (schedule) {
+        rows.push([t('permission.automation.when'), <bdi>{schedule}</bdi>]);
+    } else {
+        pushText('permission.automation.every', str('every'), 'ltr');
+        pushText('permission.automation.when', str('at'));
+        pushText('permission.automation.days', str('days'));
+    }
+    pushText('permission.automation.quiet', str('quiet'), 'ltr');
+    if (args.alert === true) {
+        rows.push([t('permission.automation.mode'), t('permission.automation.alertOnly')]);
+    }
+    const check = str('check');
+    if (check) {
+        rows.push([t('permission.automation.check'), <code dir="ltr">{visibleCommand(check)}</code>]);
+    }
+    pushText('permission.automation.say', str('say'), 'auto', true);
+    pushText('permission.automation.prompt', str('prompt'), 'auto', true);
+
+    if (rows.length === 0) return null;
+    return (
+        <dl className="perm-card-facts" data-testid="perm-automation">
+            {rows.map(([label, value]) => (
+                <Fragment key={label}>
+                    <dt>{label}</dt>
+                    <dd>{value}</dd>
+                </Fragment>
+            ))}
+        </dl>
+    );
 }
 
 /** Tools whose relayed summary is a command and its risk note (`COMMAND_SUMMARY_TOOLS` in sse_translation.py). */
@@ -211,8 +274,28 @@ export function shownScript(tool: string | undefined, args: Record<string, unkno
     return { text: null, hiddenLines: 0, unreadable: reason };
 }
 
+/** Longest command a button shows whole; a longer one keeps both ends around a visible "…". */
+const SCOPE_COMMAND_CHARS = 64;
+
+function shortCommand(cmd: string): string {
+    if (cmd.length <= SCOPE_COMMAND_CHARS) return cmd;
+    return `${cmd.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${cmd.slice(-16)}`;
+}
+
 /** A grant's folder by its name alone, for a button; the full path stays in its tooltip. */
+function shortPath(path: string): string {
+    if (!/^(?:[A-Za-z]:)?[\\/]/.test(path)) return path;
+    return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
 export function shortScope(scope: string): string {
+    // A command (gaiacpp quotes it in backticks) is never shortened by its paths: `cp /a/x /b/y`
+    // would read `cp y`, and `mkdir /a && rm -rf /b` would read `mkdir b`. It is shown as written,
+    // or cut where the cut shows.
+    if (scope.includes('`')) {
+        if (scope.length <= SCOPE_COMMAND_CHARS) return scope;
+        return `${scope.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${scope.slice(-16)}`;
+    }
     // A translated scope wraps its path in direction isolates (U+2068 ... U+2069).
     return scope.replace(/(\s\u2068?)((?:[A-Za-z]:)?[\\/][^\u2069]*)(\u2069?)$/, (_, lead: string, path: string, close: string) => {
         const name = path.split(/[\\/]/).filter(Boolean).pop();
@@ -295,17 +378,30 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     // Shell scopes are already the command itself, so only file and skill grants carry a label.
     // It names a file or skill the model chose, so its hidden characters show as codes.
     const markedScope = notification.alwaysScope && visibleStrict(notification.alwaysScope);
-    const scopeText = alwaysScopeText({ ...notification, alwaysScope: markedScope }, t)
+    const markedNotice = { ...notification, alwaysScope: markedScope };
+    const scopeText = alwaysScopeText(markedNotice, t)
         ?? visibleStrict(notification.alwaysLabel ?? scope ?? '');
+    // The button is one line, so a shell command's line breaks read as "↵" there; the card above shows them whole.
+    const buttonScope = notification.alwaysScope && /^bash_execute:(?:exact|cmd):/.test(notification.alwaysScope)
+        ? visibleStrict(notification.alwaysScope.replace(/\r?\n/g, ' ↵ '))
+        : markedScope;
+    const alwaysButtonScope = alwaysCommandScopeRef(buttonScope, (cmd) => markLtr(shortCommand(cmd)))
+        ?? alwaysScopeRef(markedNotice, shortPath)
+        ?? shortScope(scopeText);
+    const alwaysHintScope = alwaysCommandScopeRef(markedScope, markLtr)
+        ?? alwaysScopeRef(markedNotice)
+        ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
-    const field = summarize(notification);
-    const detail = field.text;
+    const automation = AUTOMATION_WRITE_TOOLS.has(notification.tool ?? '');
     const args = notification.toolArgs ?? {};
     const hasArgs = Object.keys(args).length > 0;
+    const showAutomationFacts = automation && hasAutomationFacts(args);
+    const field = automation ? { key: '', text: '' } : summarize(notification);
+    const detail = field.text;
     // A call GAIA's own checks don't cover is approved on its exact text, once:
     // show that text unwrapped, the folder it runs in, and its risk note.
-    const riskNote = typeof args._risk_note === 'string' ? args._risk_note : '';
+    const riskNote = typeof args._risk_note === 'string' ? riskNoteText(args._risk_note, t) : '';
     const folder = riskNote && typeof args.working_directory === 'string' ? args.working_directory : '';
     // Code is approved as written, so all of it is one click away, never only a summary.
     // A file is approved on its content too: the path alone does not say what runs.
@@ -332,7 +428,12 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     // What the command runs when its own text hides it: base64 PowerShell, cmd's ^ escapes.
     const decoded = command ? decodedPowerShell(command) : '';
     const reading = command.includes('^') ? cmdReading(command) : '';
-    const hidden = detailCoded || [code, relayed?.extras].some(unseen) || [command, decoded].some(unseenCommand)
+    const automationHidden = showAutomationFacts && (
+        [args.name, args.ref, args.say, args.prompt, args.days, args.at].some(unseen)
+        || [args.every, args.quiet].some(unseenStrict)
+        || unseenCommand(args.check)
+    );
+    const hidden = detailCoded || automationHidden || [code, relayed?.extras].some(unseen) || [command, decoded].some(unseenCommand)
         || [args.path, folder, relayed?.folder].some(unseenStrict);
 
     const calendar = CALENDAR_WRITE_TOOLS.has(notification.tool ?? '');
@@ -392,9 +493,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <MarkedText text={heading} />
                     </h2>
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
-                    {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr">{shownDetail}</code></p>}
+                    {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}
-                    {riskNote && <p className="perm-card-risk" role="note"><bdi>{riskNote}</bdi></p>}
+                    {riskNote && <p className="perm-card-risk" role="note"><bdi>{visibleText(riskNote, true)}</bdi></p>}
                     {code && <CodeBlock code={visibleText(code, true)} />}
                     {script?.text != null && !script.text.trim() && (
                         <p className="perm-card-detail" data-testid="perm-script-empty">{t('prompt.scriptEmpty')}</p>
@@ -424,7 +525,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {relayed?.note && <p className="perm-card-risk" role="note"><bdi>{relayed.note}</bdi></p>}
                     {calendar && hasArgs && <CalendarApproval tool={notification.tool!} args={args} />}
                     {calendar && !hasArgs && notification.summary && <pre dir="ltr" className="perm-card-pre perm-card-exact" data-testid="perm-exact-summary">{notification.summary}</pre>}
-                    {!detail && !code && !exactText && !calendar && notification.summary && !relayed && <p className="perm-card-detail"><bdi>{visibleText(notification.summary, true)}</bdi></p>}
+                    {showAutomationFacts && <AutomationFacts tool={notification.tool!} args={args} />}
+                    {!detail && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && <p className="perm-card-detail"><bdi>{visibleText(notification.summary, true)}</bdi></p>}
                     {freshConsent && <p className="perm-card-detail perm-card-question"><MarkedText text={question} /></p>}
                     <ChangePreview args={args} />
                 </div>
@@ -448,7 +550,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
             )}
             {suggestAlways && !expired && (
                 <p className="perm-card-hint">
-                    {t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say('prompt.alwaysHint', { scope: scopeText })}`)}
+                    <MarkedText
+                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say('prompt.alwaysHint', { scope: alwaysHintScope })}`)}
+                    />
                 </p>
             )}
             {expired ? (
@@ -467,7 +571,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             disabled={busy}
                             title={scopeText}
                         >
-                            {t('prompt.alwaysAllow', { scope: shortScope(scopeText) })}
+                            <span className="perm-btn-label"><MarkedText text={t('prompt.alwaysAllow', { scope: alwaysButtonScope })} /></span>
                         </button>
                     )}
                     <button type="button" className="perm-btn" onClick={() => answer('deny')} disabled={busy}>

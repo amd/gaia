@@ -6,7 +6,7 @@ import "encoding/json"
 // docs/spec/agent-ui-query-sse-contract.md §4, streamed by every v2 agent
 // sidecar through the daemon relay: the frozen seven, plus `needs_input` — the
 // additive-MINOR eighth type that resolved spec §9 Q3 (#2469) — and the
-// non-terminal `context_usage` meter (contract 2.28).
+// non-terminal `context_usage` (contract 2.28) and `speed` (contract 2.33) meters.
 //
 // These are NOT the legacy in-process types in types.go (step / thinking /
 // tool_start / chunk / answer / …), which the subprocess transport still uses.
@@ -26,6 +26,8 @@ const (
 	CanonicalTypeFinal             = "final"
 	CanonicalTypeError             = "error"
 	CanonicalTypeContextUsage      = "context_usage"
+	CanonicalTypeDraft             = "draft"
+	CanonicalTypeSpeed             = "speed"
 )
 
 // CanonicalStatusEvent — progress narration (spinner label / status line).
@@ -135,6 +137,24 @@ type CanonicalContextUsageEvent struct {
 	AtRisk          []string `json:"at_risk"`
 	AtRiskTokens    int      `json:"at_risk_tokens"`
 	Used            int      `json:"used"`
+}
+
+// CanonicalDraftEvent is the text a tool call is being written with so far,
+// such as a file write_file is about to save, resent whole as it grows.
+// Target is the file it is for, when the tool names one. Not terminal.
+type CanonicalDraftEvent struct {
+	Type   string `json:"type"`
+	Tool   string `json:"tool"`
+	Text   string `json:"text"`
+	Target string `json:"target,omitempty"`
+}
+
+// CanonicalSpeedEvent is how fast a local model is writing (contract 2.33):
+// Tokens written after its first, over MS milliseconds since it. Not terminal.
+type CanonicalSpeedEvent struct {
+	Type   string `json:"type"`
+	Tokens int    `json:"tokens"`
+	MS     int    `json:"ms"`
 }
 
 // HistoryCut sizes the turns no longer replayed to the model.

@@ -79,7 +79,9 @@
         "at_risk_tokens",
         "used"
       ]
-    }
+    },
+    "draft": { "fields": ["tool", "text", "target"] },
+    "speed": { "fields": ["tokens", "ms"] }
   },
   "session_index": {
     "_doc": "Opt-in listing the agent writes beside --history-file (<id>.sqlite3): <id>.json is replaced atomically on every status change, <id>.jsonl gains one line per finished turn, and <id>.lock is held for the life of the process. Read by tui/internal/sessionstore.",
