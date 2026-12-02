@@ -27,7 +27,7 @@ function nativeRow(over: Record<string, unknown>) {
     };
 }
 
-/** A week out at 09:00 local, so the reminder is always still due whenever the suite runs. */
+/** A week out at 09:00 local, so the reminder always has a future due date whenever the suite runs. */
 function nextWeekAtNine(): string {
     const d = new Date();
     d.setDate(d.getDate() + 7);
