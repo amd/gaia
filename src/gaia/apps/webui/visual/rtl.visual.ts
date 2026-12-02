@@ -7228,6 +7228,61 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+/** The first start after an update to 0.28.0: the list from its release notes, in English. */
+async function withWhatsNew(page: Page): Promise<void> {
+    await page.route('**/api/whats-new', (route) => route.fulfill({ json: {
+        due: true,
+        version: '0.28.0',
+        highlights: {
+            version: '0.28.0',
+            url: 'https://amd-gaia.ai/docs/releases/v0.28.0',
+            new: [
+                'Choose Local or Cloud instead of a model',
+                'Ask GAIA how to use GAIA',
+                'Documents GAIA writes open beside the chat',
+                "GAIA's eyes replace the step spinner",
+                'Fast and light searches the web again',
+            ],
+            fixed: [
+                'gaia -p keeps an answer it reached after a denied step',
+                'The installed packages start the GAIA agent',
+                'A leftover %VAR% in a Windows PATH no longer gates every read-only command',
+            ],
+            more: 28,
+        },
+    } }));
+    await page.route('**/api/whats-new/shown', (route) => route.fulfill({ json: { shown: true } }));
+}
+
+for (const locale of ['ar', 'en']) {
+    for (const width of [0, 390]) {
+        const at = width ? '-phone' : '';
+        test(`What's new lists the update's highlights once the app is idle (${locale}${width ? ', phone width' : ''})`, async ({ page }) => {
+            if (width) await page.setViewportSize({ width, height: 844 });
+            await open(page, '', locale, withWhatsNew);
+            const dialog = page.locator('.whats-new');
+            // It waits a few seconds after the app opens.
+            await expect(dialog).toBeVisible({ timeout: 15_000 });
+            await expect(dialog.locator('.whats-new-list li')).toHaveCount(8);
+            await expect(dialog.getByRole('link')).toHaveAttribute('href', 'https://amd-gaia.ai/docs/releases/v0.28.0');
+            if (locale === 'en') {
+                await expect(dialog.locator('.whats-new-note')).toHaveCount(0);
+            } else {
+                await expect(dialog.locator('.whats-new-note')).toBeVisible();
+                // The English items keep their own direction in the Arabic list.
+                expect(await dialog.locator('.whats-new-list bdi').first().evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
+            }
+            await shot(page, `whats-new-${locale}${at}`);
+            if (width) await page.addStyleTag({ content: '.sb:not(.is-open) { display: none; }' });
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.whats-new', 'bdi')).toEqual([]);
+            expect(await looseNumbers(page, '.whats-new')).toEqual([]);
+            await dialog.getByRole('button').click();
+            await expect(dialog).toHaveCount(0);
+        });
+    }
+}
+
 /** No GAIA agent until the notice installs it; until then a new chat is refused as the backend refuses it. */
 async function withAgentToInstall(page: Page): Promise<void> {
     let installed = false;
