@@ -11,9 +11,12 @@ downloads now carries.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -203,7 +206,25 @@ def _retry_loop() -> str:
     raise AssertionError("build-installers.yml lost its Install npm dependencies step")
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def _bash() -> str | None:
+    """A real bash; on the Windows runners ``bash`` is the distro-less WSL launcher."""
+    found = shutil.which("bash")
+    if sys.platform != "win32":
+        return found
+    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    git_bash = Path(program_files) / "Git" / "bin" / "bash.exe"
+    if git_bash.is_file():
+        return str(git_bash)
+    if not found:
+        return None
+    system_root = Path(os.environ.get("SystemRoot", r"C:\Windows")).resolve()
+    path = Path(found).resolve()
+    if system_root in path.parents or "WindowsApps" in path.parts:
+        return None
+    return found
+
+
+@pytest.mark.skipif(_bash() is None, reason="needs bash (Git for Windows on Windows)")
 @pytest.mark.parametrize("fails, code, warnings", [(0, 0, 0), (2, 0, 2), (3, 1, 2)])
 def test_the_npm_ci_retry_is_bounded_and_fails_loudly(fails, code, warnings):
     loop = _retry_loop()
@@ -214,7 +235,7 @@ def test_the_npm_ci_retry_is_bounded_and_fails_loudly(fails, code, warnings):
         "sleep $((attempt * 30))", ":"
     )
     out = subprocess.run(
-        ["bash", "-e", "-s"],
+        [_bash(), "-e", "-s"],
         input=script.encode(),  # bytes: text mode writes CRLF on Windows
         capture_output=True,
         check=False,
