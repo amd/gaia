@@ -2647,7 +2647,13 @@ RunnerSummary readRunnerSummary(const std::string& text, const std::string& comm
             while (next < lines.size() && lines[next].find_first_not_of(" \t") == std::string::npos) ++next;
             std::smatch f;
             if (next < lines.size() && std::regex_match(lines[next], f, sphinxFailures)) {
-                note(m[1].str() != "0", f[1].str() != "0");
+                // A failure in setup or cleanup code skips the tests and still says 0 failures in tests.
+                static const std::regex aroundFailures(R"([ \t]*([1-9]\d*) failures? in (?:setup|cleanup) code[ \t]*)");
+                bool around = false;
+                for (size_t k = next + 1; k < lines.size() && k <= next + 3; ++k) {
+                    around = around || std::regex_match(lines[k], aroundFailures);
+                }
+                note(m[1].str() != "0", f[1].str() != "0" || around);
             }
         }
     }
@@ -2742,6 +2748,11 @@ std::string withoutPrintedText(const std::string& command) {
                 }
                 if (quote) {
                     if (ch == quote) quote = 0;
+                } else if (ch == '#' && std::string(" \t;&|(").find(text[j - 1]) != std::string::npos) {
+                    // A comment runs to the end of the line: its quotes are no quotes.
+                    const size_t eol = text.find('\n', j);
+                    j = (eol == std::string::npos ? text.size() : eol);
+                    break;
                 } else if (ch == '"' || ch == '\'') {
                     quote = ch;
                     quoteAt = j;
@@ -2876,6 +2887,13 @@ std::vector<std::string> shellSegments(const std::string& command) {
                 escaped = true;
             } else if (quote) {
                 if (ch == quote) quote = 0;
+            } else if (ch == '#' && (i == 0 || std::string(" \t;&|(").find(text[i - 1]) != std::string::npos)) {
+                // A comment runs to the end of the line: its quotes are no quotes.
+                const size_t eol = text.find('\n', i);
+                const size_t stop = eol == std::string::npos ? text.size() : eol;
+                segments.back() += text.substr(i, stop - i);
+                i = stop - 1;
+                continue;
             } else if (ch == '"' || ch == '\'') {
                 quote = ch;
                 quoteAt = i;
@@ -4051,7 +4069,7 @@ std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
     static const std::regex packageTable(R"((?:^|\n)[ \t]*\[package\])");
     static const std::regex defaultMembers(R"((?:^|\n)[ \t]*default-members[ \t]*=)");
     static const std::regex movesFolder(R"(^\s*(?:cd|pushd|popd)(?:\s|$))");
-    static const std::regex ownShell(R"((?:^|[\s;&|(/])(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*-c\s)");
+    static const std::regex ownShell(R"((?:^|[\s;&|(/])(?:ba|z|da|k)?sh(?:\.exe)?\s+(?:-\w+\s+)*-\w*c\s)");
     std::map<std::string, std::string> manifests;
     const auto manifest = [&](const fs::path& dir) -> const std::string& {
         const std::string p = (dir / "Cargo.toml").generic_string();
