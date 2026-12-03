@@ -47,7 +47,9 @@ struct JsonEventOptions {
     JsonEventSchema schema = JsonEventSchema::Legacy;
     /// Where lines go; null = std::cout. Must outlive the handler.
     std::ostream* out = nullptr;
-    /// How long an approval waits before it is refused as unanswered.
+    /// How long an approval waits before it is refused as unanswered. An attached agent's
+    /// card is also refused as soon as its turn stops: a Stop, a cancel check, or the run
+    /// budget (maxTurnTokens / maxTurnSeconds).
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
     /// The warning a shell command's card carries under the command, "" for none. With
     /// gaiacpp's GaiaAgent: `[&agent](const std::string& c) { return agent.shellApprovalNote(c); }`.
@@ -60,7 +62,9 @@ struct JsonEventOptions {
                                     const std::function<ToolConfirmResult()>& ask)>
         confirmPolicy;
     /// Takes every event in place of `out`, one call at a time, for an embedder that writes
-    /// the lines itself. A reader that left is then the embedder's to notice.
+    /// the lines itself. A reader that left is then the embedder's to notice. Every string
+    /// in an event is valid UTF-8 (bytes that are not become U+FFFD), so dump() never throws.
+    /// What the sink throws reaches the caller of the handler's method.
     std::function<void(const json& event)> sink;
 };
 
@@ -68,7 +72,9 @@ struct JsonEventOptions {
 ///
 /// Thread-safe: lines are written whole under a mutex, and requestConfirmation(),
 /// answerConfirmation(), applyControl() and cancelConfirmations() may be called
-/// from any thread while the handler exists.
+/// from any thread while the handler exists. Only a wait inside requestConfirmation()
+/// (and the attached agent's own card) may still be running when the handler is
+/// destroyed; every other call must have returned first.
 class GAIA_API JsonEventOutputHandler : public OutputHandler {
 public:
     JsonEventOutputHandler();
@@ -92,8 +98,12 @@ public:
 
     /// Emit needs_confirmation for one call and block until it is answered,
     /// cancelled, timed out or the handler is destroyed. For an embedder's own
-    /// prompts, from any thread; its cards offer no "always".
-    ToolConfirmResult requestConfirmation(const std::string& tool, const json& args);
+    /// prompts, from any thread; its cards offer no "always". `stopped`, when given,
+    /// is asked several times a second, with no lock held, while the card waits: true
+    /// refuses it (UNATTENDED). Pass `[&agent] { return agent.isCancelled(); }` for a
+    /// prompt raised inside a turn, so the turn's Stop and run budget end the wait.
+    ToolConfirmResult requestConfirmation(const std::string& tool, const json& args,
+                                          const std::function<bool()>& stopped = {});
 
     /// Answer an open approval, as the `tool_decision` control does:
     /// `decision` is allow, deny, always or timeout; any other value denies.

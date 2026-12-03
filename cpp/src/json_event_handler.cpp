@@ -23,6 +23,7 @@ namespace {
 constexpr const char* kLlmFailure = "Unable to complete task due to LLM error: ";
 constexpr auto kTokenBatch = std::chrono::milliseconds(30);
 constexpr size_t kMaxEventData = 20000;
+constexpr auto kStopPoll = std::chrono::milliseconds(50);  // how often a waiting card asks whether its turn stopped
 
 std::string dumps(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
 
@@ -35,11 +36,15 @@ std::string argOf(const json& args, const char* key) {
 
 std::string newConfirmId() {
     static std::mutex m;
-    static std::mt19937_64 rng(std::random_device{}());
+    // Drawn from the OS each time: an id seen on one card must not predict the next.
+    static std::random_device device;
     static const char* hex = "0123456789abcdef";
     std::lock_guard<std::mutex> lock(m);
     std::string s;
-    for (int i = 0; i < 16; ++i) s.push_back(hex[rng() & 0xF]);
+    for (int i = 0; i < 4; ++i) {
+        unsigned int word = device();
+        for (int k = 0; k < 4; ++k, word >>= 4) s.push_back(hex[word & 0xF]);
+    }
     return s;
 }
 
@@ -88,7 +93,8 @@ struct JsonEventOutputHandler::State {
         {
             std::lock_guard<std::mutex> lock(outMutex);
             if (outClosed) return;
-            if (sink) return sink(event);
+            // Repaired first, so the embedder's own dump() of an event never throws.
+            if (sink) return sink(json::parse(dumps(event)));
             try {
                 *out << dumps(event) << "\n" << std::flush;
                 failed = !*out;
@@ -110,7 +116,9 @@ struct JsonEventOutputHandler::State {
     bool stopRequested() const { return cancelled || readerLost; }
 
     // `agent` is the caller when the attached agent asks; null for an embedder's own prompt.
-    ToolConfirmResult confirm(const std::string& tool, const json& args, Agent* agent) {
+    // `stop`, when set, is asked while the card waits: true refuses it.
+    ToolConfirmResult confirm(const std::string& tool, const json& args, Agent* agent,
+                              const std::function<bool()>& stop) {
         std::string id;
         {
             std::lock_guard<std::mutex> lock(m);
@@ -128,12 +136,13 @@ struct JsonEventOutputHandler::State {
                 state.open.erase(id);
             }
         } close{*this, id};
-        const std::function<ToolConfirmResult()> ask = [&] { return raise(id, tool, args, agent); };
+        const std::function<ToolConfirmResult()> ask = [&] { return raise(id, tool, args, agent, stop); };
         return policy ? policy(tool, args, ask) : ask();
     }
 
     // Send the card for the open approval `id` and wait for its answer.
-    ToolConfirmResult raise(const std::string& id, const std::string& tool, const json& args, Agent* agent) {
+    ToolConfirmResult raise(const std::string& id, const std::string& tool, const json& args, Agent* agent,
+                            const std::function<bool()>& stop) {
         // "Always" is offered only where the grant is narrower than the tool; a chained line gets
         // it only as the programs it names, as gaiacpp --stdio does.
         const ToolInfo* info = agent ? agent->tools().findTool(tool) : nullptr;
@@ -144,7 +153,7 @@ struct JsonEventOutputHandler::State {
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
         json event = {{"type", "needs_confirmation"},
                       {"run_id", ""},
-                      {"action", tool},
+                      {"action", visible(tool, Shown::Name)},
                       {"summary", approvalSummary(tool, args, note)},
                       {"confirm_id", id}};
         if (tool != kPathAccessPrompt) event["risk"] = toolRisk(tool);
@@ -159,11 +168,24 @@ struct JsonEventOutputHandler::State {
         const auto settled = [&] { return !open[id].empty() || cancelled || gone; };
         const auto now = std::chrono::steady_clock::now();
         // A timeout past the clock's end would overflow now + timeout: it means no deadline.
-        if (timeout >= std::chrono::duration_cast<std::chrono::milliseconds>(
-                           (std::chrono::steady_clock::time_point::max)() - now)) {
-            cv.wait(lock, settled);
+        const bool forever = timeout >= std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            (std::chrono::steady_clock::time_point::max)() - now);
+        if (!stop) {
+            if (forever) cv.wait(lock, settled);
+            else cv.wait_until(lock, now + timeout, settled);
         } else {
-            cv.wait_until(lock, now + timeout, settled);
+            // A stopped turn (a Stop, a cancel check, the run budget) ends the wait too.
+            // Asked with no lock held: a cancel check is the embedder's code.
+            const auto deadline = forever ? (std::chrono::steady_clock::time_point::max)() : now + timeout;
+            while (!settled()) {
+                lock.unlock();
+                const bool stopped = stop();
+                lock.lock();
+                if (stopped) return ToolConfirmResult::UNATTENDED;
+                const auto tick = std::chrono::steady_clock::now();
+                if (tick >= deadline) break;
+                cv.wait_until(lock, (std::min)(deadline, tick + kStopPoll), settled);
+            }
         }
         const std::string decision = open[id];
         if (decision == "allow") return ToolConfirmResult::ALLOW_ONCE;
@@ -270,7 +292,9 @@ void JsonEventOutputHandler::attach(Agent& agent) {
     std::shared_ptr<State> state = state_;
     Agent* self = &agent;
     agent.setToolConfirmCallback(
-        [state, self](const std::string& tool, const json& args) { return state->confirm(tool, args, self); });
+        [state, self](const std::string& tool, const json& args) {
+            return state->confirm(tool, args, self, [self] { return self->isCancelled(); });
+        });
     // Weak: a handler since replaced must not keep stopping the agent's runs. Owned by the state,
     // so attaching again replaces this check and a destroyed handler's is dropped.
     std::weak_ptr<State> weak = state_;
@@ -283,10 +307,13 @@ void JsonEventOutputHandler::attach(Agent& agent) {
         std::weak_ptr<const void>(state_));
 }
 
-ToolConfirmResult JsonEventOutputHandler::requestConfirmation(const std::string& tool, const json& args) {
+ToolConfirmResult JsonEventOutputHandler::requestConfirmation(const std::string& tool, const json& args,
+                                                              const std::function<bool()>& stopped) {
     requireStdio(options_.schema, "requestConfirmation()");
     flushTokens();
-    return state_->confirm(tool, args, nullptr);
+    // The handler may be destroyed while this waits: nothing of it is touched from here on.
+    const std::shared_ptr<State> state = state_;
+    return state->confirm(tool, args, nullptr, stopped);
 }
 
 bool JsonEventOutputHandler::answerConfirmation(const std::string& confirmId, const std::string& decision,
@@ -399,9 +426,11 @@ void JsonEventOutputHandler::flushTokens() {
 
 void JsonEventOutputHandler::flushTokensLocked() {
     if (pending_.empty()) return;
-    emit({{"type", "token"}, {"delta", pending_}});
+    // Taken out first: a sink that throws on it must not meet it again on every later event.
+    const std::string text = std::move(pending_);
     pending_.clear();
     lastTokens_ = std::chrono::steady_clock::now();
+    emit({{"type", "token"}, {"delta", text}});
 }
 
 void JsonEventOutputHandler::resetStream() {
