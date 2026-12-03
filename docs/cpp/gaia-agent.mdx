@@ -14,14 +14,14 @@ icon: "sparkles"
 |---|---|---|
 | Download | 11 MB (Windows), 14 MB (macOS), 19 MB (Linux); 5 to 7 MB compressed | 156 to 169 MB |
 | Peak memory | 17 MB at the median, 47 MB at most, over 388 coding tasks | About 190 MB after one turn |
-| Start-up | Under 50 ms to start and list its 40 tools | About 5 seconds |
+| Start-up | Under 50 ms to start and list its tools | About 5 seconds |
 | One task, end to end, model time left out | 0.08 s and 11 MB | 5.9 s and 218 MB |
 
 See [How these were measured](/guides/embed#why-gaiacpp). The model is not in these figures: it runs on the model server.
 
 It is one of the GAIA agent's [two harnesses](/reference/harnesses); the other, `gaiapy`, is the Python one, which the apps start until you choose `gaiacpp`.
 
-It runs five ways:
+It runs six ways. The [reference](/cpp/gaiacpp-reference) lists every flag, setting and tool, the [wire protocol spec](/spec/gaiacpp-wire-protocol) gives each mode's exact contract, [How gaiacpp works](/cpp/gaiacpp-architecture) explains the loop, the prompt and the context, and [Common tasks](/cpp/gaiacpp-recipes) has examples to copy.
 
 | Mode | Command | For |
 |---|---|---|
@@ -29,7 +29,8 @@ It runs five ways:
 | Headless | `gaiacpp -p "prompt"` | Scripts, CI, eval harnesses: answer on stdout, exit code 0 or 1 |
 | Server | `gaiacpp serve` | Apps and [Lemonade](#lemonade-integration): OpenAI-compatible `/v1/chat/completions` |
 | MCP server | `gaiacpp --mcp` | Another program's agent: the tools over MCP, with no model of its own |
-| Stdio agent | `gaiacpp --stdio` | The [GAIA terminal UI](#running-as-the-agent-of-the-gaia-terminal-ui): queries in, JSON Lines events out |
+| Stdio agent | `gaiacpp --stdio` | The [GAIA terminal UI](#running-as-the-agent-of-the-gaia-terminal-ui), or your own program: queries in, JSON Lines events out |
+| Daemon sidecar | Started by the GAIA daemon | The [Agent UI](#running-as-the-gaia-agent-in-the-agent-ui): HTTP with Server-Sent Events |
 
 ## Quick start
 
@@ -67,7 +68,7 @@ Headless runs deny tools that change things (shell commands that change somethin
 
 `gaiacpp` talks to any OpenAI-compatible endpoint. Settings apply in this order, each overriding the one before:
 
-1. Built-in defaults: the model server and model GAIA set up (below), a 32768-token context window, 16384 output tokens, a 1000-step limit, and the sampling the model's card publishes (temperature 0.2 for a model GAIA has no card for). A `temperature` in the settings file or `--temperature` replaces the card's sampling with that temperature alone
+1. Built-in defaults: the model server and model GAIA set up (below), a 32768-token context window, a reply limit sized from it (8192 tokens at that window; see [A reply cut off at its limit](#what-the-agent-loop-handles)), a 1000-step limit, and the sampling the model's card publishes (temperature 0.2 for a model GAIA has no card for). A `temperature` in the settings file or `--temperature` replaces the card's sampling with that temperature alone
 2. The settings file: `--config FILE`, else `$GAIACPP_CONFIG`, else `$XDG_CONFIG_HOME/gaiacpp/config.json` or `~/.config/gaiacpp/config.json` (`%APPDATA%\gaiacpp\config.json` on Windows) when it exists
 3. Environment: `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS`, `GAIA_REASONING_EFFORT`, `GAIA_FEATURE_TIER`, `GAIA_MAX_HELPERS`. `GAIA_AGENT_MAX_STEPS`, the name the Python agent reads, sets the step limit too; when both are set, `GAIA_MAX_STEPS` wins
 4. Flags: `--base-url`, `-m/--model`, `--provider`, `--api-key-env`, `--ctx-size`, `--max-tokens`, `--max-steps`, `--temperature`, `--effort`, `--native-tools`, `--feature-tier`, `--max-helpers`
@@ -133,7 +134,7 @@ gaiacpp -p "…" --provider fireworks -m accounts/fireworks/models/deepseek-v4p1
 }
 ```
 
-Any [`AgentConfig`](/cpp/api-reference) field is accepted. The extras are `provider` (`lemonade` or `fireworks`), `mcpConfig` (relative to the settings file) and `maxHelpers` (see [Helpers](#helpers)).
+Any [`AgentConfig`](/cpp/api-reference) field is accepted, `maxTurnTokens` and `maxTurnSeconds` (a [run budget](/cpp/gaiacpp-architecture#stopping-a-turn)) included. The extras are `provider` (`lemonade` or `fireworks`), `mcpConfig` (relative to the settings file), `maxHelpers` (see [Helpers](#helpers)), the model keys of the media flags, and `yolo` and `bare`. The [reference](/cpp/gaiacpp-reference#settings-file) lists every key with its type and default.
 
 A value of the wrong type stops the launch with a line naming the key and the file. A key `gaiacpp` does not read is a warning on stderr, not an error, because older and newer versions share the file; a misspelt key is shown with the nearest real one (`"disalowedTools"`: did you mean `"disallowedTools"`?). Keys starting with `_` or `$` are notes and are not reported.
 

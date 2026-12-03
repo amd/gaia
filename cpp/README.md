@@ -5,7 +5,7 @@
 
 The [GAIA](https://github.com/amd/gaia) C++ agent framework — a native C++17 port of the Python base agent. Part of AMD's open-source AI agent platform for Ryzen AI hardware. See the [Agent UI guide](../docs/guides/agent-ui.mdx) for the consumer desktop experience.
 
-The framework's main product is **`gaiacpp`** ([`agents/gaiacpp/`](agents/gaiacpp/)): the general-purpose GAIA agent as one native binary, and one of the GAIA agent's two harnesses beside the Python `gaiapy`. See the [gaiacpp guide](../docs/cpp/gaia-agent.mdx) and [The two harnesses](../docs/reference/harnesses.mdx).
+The framework's main product is **`gaiacpp`** ([`agents/gaiacpp/`](agents/gaiacpp/)): the general-purpose GAIA agent as one native binary, and one of the GAIA agent's two harnesses beside the Python `gaiapy`. See the [gaiacpp guide](../docs/cpp/gaia-agent.mdx), its [flags, settings and tools](../docs/cpp/gaiacpp-reference.mdx), [how it works](../docs/cpp/gaiacpp-architecture.mdx), its [wire protocols](../docs/spec/gaiacpp-wire-protocol.mdx), [common tasks](../docs/cpp/gaiacpp-recipes.mdx) and [The two harnesses](../docs/reference/harnesses.mdx).
 
 Included demos:
 
@@ -188,9 +188,13 @@ The agent will:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GAIA_CPP_BASE_URL` | `http://localhost:13305/api/v1` | LLM server base URL. Overrides `AgentConfig::baseUrl`. |
-| `LEMONADE_MODEL` | _(none)_ | Model to load. Overrides `AgentConfig::modelId`. |
-| `GAIA_CPP_CTX_SIZE` | `16384` | LLM context window size in tokens. Overrides `AgentConfig::contextSize`. |
+| `LEMONADE_BASE_URL` | `http://localhost:13305/api/v1` | The default for `AgentConfig::baseUrl`. |
+| `GAIA_BASE_URL` | _(unset)_ | LLM server base URL. Overrides `AgentConfig::baseUrl`. `GAIA_CPP_BASE_URL` is the old name and prints a warning. |
+| `GAIA_MODEL_ID` | _(unset)_ | Overrides `AgentConfig::modelId`. |
+| `GAIA_CONTEXT_SIZE` | _(unset)_ | Context window in tokens. Overrides `AgentConfig::contextSize` (default 16384). `GAIA_CPP_CTX_SIZE` is the old name. |
+| `GAIA_MAX_STEPS`, `GAIA_MAX_TOKENS` | _(unset)_ | Override `maxSteps` (0 = no limit) and `maxTokens`. |
+| `GAIA_REASONING_EFFORT` | _(unset)_ | Sent as `reasoning_effort` with every request. |
+| `GAIA_API_KEY`, `LEMONADE_API_KEY` | _(unset)_ | The endpoint's key when `AgentConfig::apiKeyEnv` names none. `LEMONADE_API_KEY` is sent only to a loopback address. |
 | `GAIA_STREAMING` | _(unset)_ | Set to `1` to enable token streaming without changing code. Overrides the default for `AgentConfig::streaming`. |
 
 **Example — enable streaming for a single run:**
@@ -200,15 +204,10 @@ GAIA_STREAMING=1 ./build/my_agent
 
 **Example — point to a remote server:**
 ```bash
-GAIA_CPP_BASE_URL=http://192.168.1.50:13305 ./build/my_agent
+GAIA_BASE_URL=http://192.168.1.50:13305/api/v1 ./build/my_agent
 ```
 
-**Example — point to Ollama's OpenAI-compatible endpoint:**
-```bash
-GAIA_CPP_BASE_URL=http://localhost:11434/v1 LEMONADE_MODEL=gemma4:e2b ./build/my_agent
-```
-
-Code-level config always takes precedence over environment variables when explicitly set, but these variables control the *default* value of each field in `AgentConfig`.
+The `Agent` constructor applies the `GAIA_*` variables over the config you pass it, so they win over values set in code. Call `setConfig()` after construction when your own value must win. `gaiacpp` reads more variables; see the [gaiacpp reference](../docs/cpp/gaiacpp-reference.mdx#environment-variables).
 
 ---
 

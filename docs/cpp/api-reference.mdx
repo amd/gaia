@@ -351,7 +351,7 @@ set LEMONADE_BASE_URL=http://my-server:8080/api/v1
 my_agent.exe
 ```
 
-All other `AgentConfig` fields are set at construction time. For dynamic configuration, read from a config file or registry in your `makeConfig()` function.
+The `Agent` constructor also applies `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS` and `GAIA_REASONING_EFFORT` over the config you pass, and `GAIA_STREAMING=1` sets the default for `streaming`. Call `setConfig()` after construction when your own value must win. Other fields are set in code, or loaded with `AgentConfig::fromJson()` / `fromJsonFile()`.
 
 Three fields cover keys, retries and large tool output:
 
