@@ -1,6 +1,6 @@
 ---
 title: "gaiacpp: the native GAIA agent"
-description: "gaiacpp is the GAIA agent as a single native C++ binary with no Python runtime: headless runs for scripts, an OpenAI-compatible server, MCP as both server and client, and typically under 30 MB of memory"
+description: "gaiacpp is the GAIA agent as a single native C++ binary of 11 to 19 MB with no Python runtime: under 50 ms to start, typically under 30 MB of memory, headless runs for scripts, an OpenAI-compatible server, and MCP as both server and client"
 icon: "sparkles"
 ---
 
@@ -8,9 +8,18 @@ icon: "sparkles"
   **First time here?** Complete the [C++ Framework Setup](/cpp/setup) guide first.
 </Info>
 
-`gaiacpp` is the general-purpose GAIA agent as one native binary: it reads and writes files, works through documents and data with the programs on the PC, runs shell commands, edits code, searches the web and fetches web pages. It needs no Python runtime and starts instantly. Across 388 multi-step coding tasks on Linux (a median of 36 steps each, up to 297), its peak memory was 17 MB at the median, 28 MB at the 90th percentile and never more than 47 MB, as reported by the `peak_rss_mb` field of its own JSON output.
+`gaiacpp` is the general-purpose GAIA agent as one native binary: it reads and writes files, works through documents and data with the programs on the PC, runs shell commands, edits code, searches the web and fetches web pages. It needs no Python runtime. Across 388 multi-step coding tasks on Linux (a median of 36 steps each, up to 297), its peak memory was 17 MB at the median, 28 MB at the 90th percentile and never more than 47 MB, as reported by the `peak_rss_mb` field of its own JSON output.
 
-It is one of the GAIA agent's [two harnesses](/reference/harnesses); the other, `gaiapy`, is the Python one and the default.
+| | `gaiacpp` | The Python agent |
+|---|---|---|
+| Download | 11 MB (Windows), 14 MB (macOS), 19 MB (Linux); 5 to 7 MB compressed | 156 to 169 MB |
+| Peak memory | 17 MB at the median, 47 MB at most, over 388 coding tasks | About 190 MB after one turn |
+| Start-up | Under 50 ms to start and list its 40 tools | About 5 seconds |
+| One task, end to end, model time left out | 0.08 s and 11 MB | 5.9 s and 218 MB |
+
+See [How these were measured](/guides/embed#why-gaiacpp). The model is not in these figures: it runs on the model server.
+
+It is one of the GAIA agent's [two harnesses](/reference/harnesses); the other, `gaiapy`, is the Python one, which the apps start until you choose `gaiacpp`.
 
 It runs five ways:
 
@@ -52,7 +61,7 @@ Without GAIA, point it at a Lemonade Server you run and name a model it has:
 ./build/gaiacpp -p "Summarize the CSV files in this folder" -m Qwen3.6-35B-A3B-GGUF --base-url http://localhost:13305/api/v1
 ```
 
-Headless runs deny tools that change things (shell, writes, web) unless you pass `--dangerously-skip-permissions`; each denial is reported on stderr. That flag answers approval cards; it does not run a shell command GAIA can't check (a script, `python`, `make`, `git commit`: see [Where the agent may work](#where-the-agent-may-work)). Such a command is refused with the reason, and runs only with `--full-access`, which also lifts the folder confinement.
+Headless runs deny tools that change things (shell commands that change something, file writes) unless you pass `--dangerously-skip-permissions`; each denial is reported on stderr. That flag answers approval cards; it does not run a shell command GAIA can't check (a script, `python`, `make`, `git commit`: see [Where the agent may work](#where-the-agent-may-work)). Such a command is refused with the reason, and runs only with `--full-access`, which also lifts the folder confinement.
 
 ## Choosing the model endpoint
 

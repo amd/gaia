@@ -23,7 +23,8 @@ plainly where GAIA is the better choice and where another project is.
 | The most popular terminal coding agent, with the widest choice of model providers | OpenCode, Goose | Communities many times the size of GAIA's, and long provider lists |
 | A pair programmer that lives in your git repository | Aider | Mature and built around commits |
 | A toolkit to build your own agent inside a TypeScript app | Vercel AI SDK, Mastra, LangGraph.js | They run in your app's process and leave the design to you |
-| A finished local agent to run beside your app, on the user's machine | **GAIA** | The tools and the approval flow are already built; your app talks to it over HTTP |
+| A finished local agent to run beside your app, on the user's machine | **GAIA** (`gaiacpp`) | One 11 to 19 MB binary with the tools already built; your app talks to it over the OpenAI API |
+| Local tools for an agent you already use, over MCP | **GAIA** (`gaiacpp --mcp`) | Files, shell, documents, code search and keyless web search from one binary that idles at about 10 MB |
 | An agent on an AMD Ryzen AI PC, using its NPU or integrated GPU | **GAIA** | Built and tested on that hardware |
 
 ## GAIA at a glance
@@ -32,6 +33,7 @@ plainly where GAIA is the better choice and where another project is.
 |---|---|
 | Licence | MIT |
 | What it is | A ready-made agent, and the Python and C++ SDKs it is built with |
+| Native agent | `gaiacpp`: 11 to 19 MB, under 50 ms to start, 17 MB of memory at the median and 47 MB at most over 388 coding tasks. See [Why gaiacpp](/guides/embed#why-gaiacpp) |
 | Runs on | Windows x64, macOS (Apple Silicon; the agent also has an Intel build), Linux x64 |
 | Models | Local by default, served by [Lemonade](https://lemonade-server.ai/). Cloud models (Fireworks AI, the AMD LLM Gateway) only when you choose one. See [Choose an AI provider](/guides/ai-providers) |
 | File and shell tools | Built in, and by default limited to the folders you allow |
@@ -76,11 +78,11 @@ that runs beside your app as a local service. See
 | | GAIA | Vercel AI SDK | Mastra | LangGraph.js |
 |---|---|---|---|---|
 | Licence | MIT | Apache-2.0 | Apache-2.0, with enterprise-licensed directories | MIT |
-| What you get | A finished agent you start and call over HTTP, or Python and C++ base classes | A toolkit; you write the agent | A framework for agents and workflows | A low-level framework for stateful agents |
+| What you get | A finished agent you start and call: `gaiacpp`, one 11 to 19 MB binary, over the OpenAI API or MCP, or the Python agent over HTTP. Or Python and C++ base classes | A toolkit; you write the agent | A framework for agents and workflows | A low-level framework for stateful agents |
 | Runs | As a separate local process | Inside your Node process | Inside your Node process | Inside your Node process |
 | File and shell tools | Built in | You write them | An opt-in workspace with file and command tools | You write them |
 | Document search | Built in | You add it | Built in | You add it |
-| Approval before a tool runs | Built in; arrives as events your interface answers | A tool-approval option | A per-tool approval option | Human-in-the-loop interrupts |
+| Approval before a tool runs | Python agent: events your interface answers. `gaiacpp`: risky tools refused in headless and MCP runs; `serve` runs them behind a key | A tool-approval option | A per-tool approval option | Human-in-the-loop interrupts |
 | Local models | Set up for you | Any OpenAI-compatible server you run | Ollama, through a provider package | Ollama, through a package |
 
 **Choose one of them when** you want the agent in your app's own process, in
@@ -89,13 +91,15 @@ TypeScript, and you want to decide its design yourself, or you need more than a
 
 **Choose GAIA when** you would rather not build the tool loop, the file and
 document tools and the approval flow, and a local service your app starts is
-acceptable. The costs: one more process, a download of the agent on first use, and
-no build of the agent for arm64 Linux or arm64 Windows.
+acceptable. The costs: one more process, a download of 5 to 7 MB for `gaiacpp`
+(about 160 MB for the Python agent), and no build for arm64 Linux or arm64
+Windows, nor of `gaiacpp` for Intel Macs.
 
 ## Next to small native agents
 
 [`gaiacpp`](/cpp/gaia-agent) is the GAIA agent as one native binary with no Python
-runtime. It is in beta and has fewer tools than the Python agent.
+runtime: 11 MB on Windows, 14 MB on macOS and 19 MB on Linux. It has fewer tools than
+the Python agent so far.
 
 | | gaiacpp | llama-agent | Zeph |
 |---|---|---|---|
@@ -107,7 +111,7 @@ runtime. It is in beta and has fewer tools than the Python agent.
 | MCP | Client and server | Client | Client |
 | Headless runs for scripts | Yes, with a JSON record of each run | Yes | Not documented |
 | Serves the OpenAI API itself | Yes | It has an HTTP API | Not documented |
-| Memory use | Typically under 30 MB, measured and held under a limit in CI | Not published | Not published |
+| Memory use | 17 MB at the median and 47 MB at most over 388 coding tasks; CI fails a build past 128 MB, or a median past 30 MB | Not published | Not published |
 
 **Choose llama-agent when** you want the model and the agent in one process with
 nothing else to run. **Choose Zeph when** long-running memory is the point.

@@ -29,7 +29,7 @@ import {
 } from '../data/github';
 // The page's copy lives in data/site.ts so the Markdown copy (/index.md) and
 // /llms.txt say the same thing.
-import { ARCHITECTURE, AUDIENCES, CAPABILITIES, DOCS, LEDE, SUMMARY } from '../data/site';
+import { ARCHITECTURE, AUDIENCES, CAPABILITIES, DOCS, LEDE, NATIVE_AGENT, SUMMARY } from '../data/site';
 
 const repoStats = await getRepoStats();
 const releaseStats = await getReleaseStats();
@@ -134,6 +134,22 @@ const TELEMETRY = [
           </p>
         </li>
       </ul>
+    </section>
+
+    <!-- The native agent's footprint: the figures are in data/site.ts with their sources. -->
+    <section id="native-agent" class="scroll-mt-[66px] border-t border-g-border bg-g-bg2">
+      <div class="g-shell py-16 sm:py-20">
+        <p class="g-kicker g-reveal">The native agent</p>
+        <h2 class="g-h-band g-reveal mt-4 max-w-[24ch] text-balance">{NATIVE_AGENT.title}</h2>
+        <p class="g-body g-reveal mt-5 max-w-[640px] text-[15px] leading-[1.7]">{NATIVE_AGENT.body}</p>
+        <StatBlock stats={NATIVE_AGENT.stats} class="g-reveal mt-10" />
+        <p class="g-body g-reveal mt-10 max-w-[640px] text-[14px]">{NATIVE_AGENT.comparison}</p>
+        <div class="g-reveal mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
+          {NATIVE_AGENT.links.map((l) => (
+            <a href={l.href} target="_blank" rel="noopener noreferrer" class="g-cta-link">{l.label}<span aria-hidden="true">&rarr;</span></a>
+          ))}
+        </div>
+      </div>
     </section>
 
     <!-- 2. The two audiences, equally weighted. -->
