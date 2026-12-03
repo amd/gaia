@@ -50,7 +50,7 @@ and the last are checked again when you approve, against the skill as it is then
 | It replaces words in one place, on one line, in one section, of a skill GAIA installed | A change that hits every match, or part of a longer word, is not what the card shows. One place is judged on the skill as it loads, with its other corrections applied. A skill from the folder you have open is not learned on: its text is whatever that folder holds. |
 | It may add only words you wrote or the section already had | The model can't add an instruction you didn't give. It can still drop words, which is why you see the exact change. |
 | Each side fits on one line of at most 300 characters, holds only characters that are drawn where they stand, and no double quote | What is applied is exactly what the card showed, between its quotes. Invisible, direction-changing and private-use characters are refused. |
-| It adds no shell syntax (`|`, `;`, `&`, `<`, `>`, `$`, backtick) the old words didn't have | A sentence must not turn into a command. |
+| It adds no shell syntax (a pipe, semicolon, ampersand, angle bracket, dollar sign or backtick) the old words didn't have | A sentence must not turn into a command. |
 | It holds nothing shaped like a credential, keeps the section's heading, and stays inside the overlay's size limit | The limits the Python agent's corrections already have. |
 | It names the chat it came from, never the message | Memory keeps the lesson, not what you typed. |
 
