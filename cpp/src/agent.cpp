@@ -9,6 +9,7 @@
 #include "gaia/secrets.h"
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
+#include "gaia/utf8.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1415,13 +1416,6 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
 namespace {
 constexpr size_t kMaxStoredToolOutputs = 64;
 constexpr int kReadToolOutputDefaultChars = 12000;
-
-// Move pos back to the start of the UTF-8 character it falls in.
-size_t utf8Boundary(const std::string& s, size_t pos) {
-    if (pos >= s.size()) return s.size();
-    while (pos > 0 && (static_cast<unsigned char>(s[pos]) & 0xC0) == 0x80) --pos;
-    return pos;
-}
 } // namespace
 
 std::string Agent::recordToolOutput(const json& toolResult, int maxChars) {
@@ -1548,9 +1542,7 @@ std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
     std::string text = args.dump(-1, ' ', false, json::error_handler_t::replace);
     if (text.size() <= kMax) return text;
-    size_t cut = kMax;
-    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-    return text.substr(0, cut) + "...";
+    return utf8Clip(text, kMax) + "...";
 }
 } // namespace
 
@@ -3371,9 +3363,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::string args = call.args.dump(-1, ' ', false, json::error_handler_t::replace);
         constexpr size_t kMaxLoggedArgs = 2000;
         if (args.size() > kMaxLoggedArgs) {
-            size_t cut = kMaxLoggedArgs;
-            while (cut > 0 && (static_cast<unsigned char>(args[cut]) & 0xC0) == 0x80) --cut;
-            args = args.substr(0, cut) + "... (" + std::to_string(args.size()) + " bytes)";
+            args = utf8Clip(args, kMaxLoggedArgs) + "... (" + std::to_string(args.size()) + " bytes)";
         }
         toolCallLog.push_back({{"step", call.step},
                                {"name", call.name},

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/agent_events.h"
+#include "gaia/utf8.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -10,30 +11,6 @@ namespace gaia {
 
 namespace {
 
-// Length of the valid UTF-8 sequence at s[i], or 0 when it isn't one.
-size_t validSequence(const std::string& s, size_t i) {
-    const auto b = [&](size_t k) { return static_cast<unsigned char>(s[k]); };
-    const unsigned char c = b(i);
-    if (c < 0x80) return 1;
-    size_t len = 0;
-    unsigned char lo = 0x80, hi = 0xBF;
-    if (c >= 0xC2 && c <= 0xDF) len = 2;
-    else if (c == 0xE0) { len = 3; lo = 0xA0; }
-    else if (c >= 0xE1 && c <= 0xEC) len = 3;
-    else if (c == 0xED) { len = 3; hi = 0x9F; }  // no surrogates
-    else if (c >= 0xEE && c <= 0xEF) len = 3;
-    else if (c == 0xF0) { len = 4; lo = 0x90; }
-    else if (c >= 0xF1 && c <= 0xF3) len = 4;
-    else if (c == 0xF4) { len = 4; hi = 0x8F; }
-    else return 0;
-    if (i + len > s.size()) return 0;
-    if (b(i + 1) < lo || b(i + 1) > hi) return 0;
-    for (size_t k = 2; k < len; ++k) {
-        if (b(i + k) < 0x80 || b(i + k) > 0xBF) return 0;
-    }
-    return len;
-}
-
 // Repaired to valid UTF-8 and cut to kMaxPayloadBytes, with a marker saying how much went.
 std::string cleanPayload(const std::string& raw) {
     static const std::string kReplacement = "\xEF\xBF\xBD";
@@ -41,7 +18,7 @@ std::string cleanPayload(const std::string& raw) {
     out.reserve(std::min(raw.size(), EventInbox::kMaxPayloadBytes));
     size_t i = 0;
     while (i < raw.size()) {
-        const size_t len = validSequence(raw, i);
+        const size_t len = utf8SequenceLength(raw, i);
         const size_t add = len ? len : kReplacement.size();
         if (out.size() + add > EventInbox::kMaxPayloadBytes) break;
         if (len) out.append(raw, i, len);

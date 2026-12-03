@@ -541,6 +541,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_agent.cpp
         tests/test_agent_vlm.cpp
         tests/test_agent_events.cpp
+        tests/test_utf8.cpp
         tests/test_mcp_client.cpp
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp

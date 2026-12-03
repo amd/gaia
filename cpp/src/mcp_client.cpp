@@ -5,6 +5,7 @@
 #include "gaia/json_event_handler.h"  // visible()
 #include "gaia/keyring.h"
 #include "gaia/process.h"
+#include "gaia/utf8.h"
 #include "mcp_limits.h"
 #include "tool_limits.h"
 
@@ -1037,9 +1038,7 @@ namespace {
 std::string snippet(const std::string& s) {
     constexpr size_t kMax = 300;
     if (s.size() <= kMax) return s;
-    size_t cut = kMax;
-    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-    return s.substr(0, cut) + "... (truncated)";
+    return utf8Clip(s, kMax) + "... (truncated)";
 }
 
 bool startsWith(const std::string& s, const char* prefix) {
@@ -1700,18 +1699,11 @@ namespace {
 // server's, so it is clipped and its hidden characters coded before a console shows it.
 std::string describeMcpProgress(const std::string& server, const json& params) {
     constexpr size_t kMax = 200;
-    const auto clip = [](std::string& s) {
-        if (s.size() <= kMax) return;
-        size_t cut = kMax;
-        while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-        s.resize(cut);
-    };
     std::string message;
     const auto text = params.find("message");
-    if (text != params.end() && text->is_string()) message = text->get<std::string>();
-    clip(message);  // before coding too, so a huge message costs nothing
-    message = visible(message, Shown::Line);
-    clip(message);
+    // Clipped before coding too, so a huge message costs nothing.
+    if (text != params.end() && text->is_string()) message = utf8Clip(text->get<std::string>(), kMax);
+    message = utf8Clip(visible(message, Shown::Line), kMax);
     // What the coding leaves as written (a tab) must not move a console's cursor either.
     for (char& c : message) {
         if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';

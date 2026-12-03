@@ -13,6 +13,7 @@
 
 #include <gaia/file_tools.h>
 #include <gaia/security.h>
+#include <gaia/utf8.h>
 
 #include "gaia_agent.h"
 
@@ -29,14 +30,6 @@ std::string lowered(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
-}
-
-// text cut to at most `max` bytes on a UTF-8 character boundary.
-std::string clipped(const std::string& text, size_t max) {
-    if (text.size() <= max) return text;
-    size_t cut = max;
-    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-    return text.substr(0, cut);
 }
 
 std::string trimmed(const std::string& text) {
@@ -361,11 +354,11 @@ json GaiaAgent::delegateTasks(const json& args) {
 
     auto runOne = [&](size_t i) {
         const auto t0 = std::chrono::steady_clock::now();
-        json rec = {{"id", i + 1}, {"task", clipped(trimmed(tasks[i].label()), kTaskEchoChars)}};
+        json rec = {{"id", i + 1}, {"task", utf8Clip(trimmed(tasks[i].label()), kTaskEchoChars)}};
         auto fail = [&rec](const std::string& reason, const std::string& detail) {
             rec["status"] = "failed";
             rec["reason"] = reason;
-            if (!detail.empty()) rec["error"] = clipped(detail, 600);
+            if (!detail.empty()) rec["error"] = utf8Clip(detail, 600);
         };
         try {
             if (const std::string why = stopReason(); !why.empty()) {
@@ -456,8 +449,8 @@ json GaiaAgent::delegateTasks(const json& args) {
                      {"input_tokens", usages[i].promptTokens},
                      {"cached_tokens", usages[i].cachedTokens},
                      {"output_tokens", usages[i].completionTokens},
-                     {"task", clipped(trimmed(tasks[i].label()), 120)},
-                     {"conclusion", clipped(answers[i], 300)}});
+                     {"task", utf8Clip(trimmed(tasks[i].label()), 120)},
+                     {"conclusion", utf8Clip(answers[i], 300)}});
             ++finished;
             if (status == "failed") ++failedSoFar;
             std::string progress = std::to_string(finished) + " of " + std::to_string(tasks.size()) +
@@ -563,9 +556,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                                    {120, 40},                          {80, 40}};
     for (const Sizes& size : kSteps) {
         for (size_t i = 0; i < records.size(); ++i) {
-            records[i]["task"] = clipped(trimmed(tasks[i].label()), size.task);
+            records[i]["task"] = utf8Clip(trimmed(tasks[i].label()), size.task);
             if (answers[i].empty()) continue;
-            records[i]["conclusion"] = clipped(answers[i], size.conclusion);
+            records[i]["conclusion"] = utf8Clip(answers[i], size.conclusion);
             if (answers[i].size() > size.conclusion) {
                 if (stored[i] == 0) stored[i] = storeToolOutput(answers[i]);
                 records[i]["detail"] = "clipped; read_tool_output output_id=" + std::to_string(stored[i]) +
