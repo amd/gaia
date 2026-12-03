@@ -269,7 +269,7 @@ gaiacpp --prompt-file prompt.txt
 
 A run that cannot start still ends stdout with one record: a settings file that does not parse, a prompt file that cannot be read, an MCP server that does not start and a model server that does not answer all report `status` `error` with the reason in `result`, and exit 1. A mistake on the command line is different: an unknown flag, a missing prompt, or a value that cannot be right (`--ctx-size`, `--max-tokens` and `--max-steps` take a whole number above zero, `--temperature` a number from 0 to 2) exits 2 with the reason on stderr and no record. A request far larger than the model's context window is refused before anything is sent.
 
-`peak_rss_mb` is the agent process's own peak memory; programs it ran are not counted. `cpu_s` is the CPU time that same process used, in seconds. Progress goes to stderr, so stdout carries only the answer. `--debug` turns on verbose logging.
+`peak_rss_mb` is the agent process's own peak memory; programs it ran, and the program that started it, are not counted. `cpu_s` is the CPU time that same process used, in seconds. Progress goes to stderr, so stdout carries only the answer. `--debug` turns on verbose logging.
 
 The counters use the same names as `gaia -p --output-format json`, so one script can read both agents:
 

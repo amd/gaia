@@ -14,6 +14,9 @@ replies. Whatever the script, the binary must:
   * report ``success`` only when it has an answer, and say what failed otherwise,
   * stay within a memory bound, and leave the files it was told not to touch alone.
 
+A batch of 100 runs or more also fails when its median peak memory passes a
+second, lower bound, which catches a rise on ordinary runs.
+
 Usage::
 
     python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --runs 200
@@ -41,7 +44,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MODEL = "chaos-model"
-MAX_RSS_MB = 300
+# One run's ceiling, and a full batch's median. CI's 200 seeds peak near 90 MB on
+# an oversized reply and sit at 9 to 15 MB at the median, on all three systems.
+MAX_RSS_MB = 128
+MAX_MEDIAN_RSS_MB = 30
 CRASH_MARKERS = (
     "terminate called",
     "Assertion",
@@ -550,11 +556,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     if memory:
         peak, peak_seed = memory[-1]
+        median = statistics.median(m for m, _ in memory)
         print(
             f"peak memory over {len(memory)} runs that reported it: "
-            f"median {statistics.median(m for m, _ in memory):.1f} MB, "
-            f"highest {peak:.1f} MB (seed {peak_seed})"
+            f"median {median:.1f} MB, highest {peak:.1f} MB (seed {peak_seed})"
         )
+        if median > MAX_MEDIAN_RSS_MB and args.seed is None and len(seeds) >= 100:
+            print(
+                f"FAIL median peak memory {median:.1f} MB is over the "
+                f"{MAX_MEDIAN_RSS_MB} MB bound: ordinary runs use more memory"
+            )
+            return 1
     elif args.seed is None and len(seeds) >= 100:
         print("FAIL no run reported peak_rss_mb, so the memory bound was not tested")
         return 1
