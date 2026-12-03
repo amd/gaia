@@ -120,11 +120,11 @@ Only these event types are written, one JSON object per line:
 | `token` | `delta`: answer text, batched about 30 ms apart, `<think>` blocks removed. Only when the model calls tools natively; otherwise the answer arrives whole in `final` |
 | `tool_call` | `tool`, `args`, and `narration` when there is one |
 | `tool_result` | `tool`, `data` (over 20,000 bytes it becomes `{"truncated": true, "text": …}`), `preview` |
-| `needs_confirmation` | `run_id`, `action` (the tool), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer |
+| `needs_confirmation` | `run_id` (`run-1`, `run-2`, …, counting only queries whose turn started), `action` (the tool), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer |
 | `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used`; a zero count is left out |
 | `error` | `detail` |
 
-**Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer. Any other ending, `incomplete` included, is a `final` whose answer says what happened; the status itself is not sent.
+**Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer, and answer text not yet sent as `token` events is dropped with it. Any other ending, `incomplete` included, is a `final` whose answer says what happened; the status itself is not sent.
 
 ### The approval round trip
 
@@ -167,11 +167,11 @@ When stdin closes, queries already read still run while something reads stdout, 
 
 ### The same protocol from your own C++ program
 
-`gaia::JsonEventOutputHandler` with `JsonEventSchema::Stdio` writes these events for any `gaia::Agent`, and `attach(agent)` makes it ask for approvals over the same round trip. See [JsonEventOutputHandler](/cpp/api-reference#jsoneventoutputhandler). The default `Legacy` schema writes an older event set (`step`, `thinking`, `tool_start`, `answer`, …) and has no approvals.
+`gaiacpp --stdio` itself writes its events and waits on approvals through `gaia::JsonEventOutputHandler` with `JsonEventSchema::Stdio`, which does the same for any `gaia::Agent`, and `attach(agent)` makes it ask for approvals over the same round trip. See [JsonEventOutputHandler](/cpp/api-reference#jsoneventoutputhandler). The default `Legacy` schema writes an older event set (`step`, `thinking`, `tool_start`, `answer`, …) and has no approvals.
 
 ## Daemon sidecar (HTTP and SSE)
 
-When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAIA_SIDECAR_TOKEN_FILE` (or `GAIA_GAIA_SIDECAR_TOKEN`) set, gaiacpp serves the flagship agent's sidecar API, so the Agent UI drives it unchanged. It reports contract version **2.27**; the flagship's full contract is [`agent-ui-query-sse-contract.md`](https://github.com/amd/gaia/blob/main/docs/spec/agent-ui-query-sse-contract.md). The token variables, `LEMONADE_API_KEY` and the daemon's custody secrets are removed from the environment at start, so tools never see them.
+When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAIA_SIDECAR_TOKEN_FILE` (or `GAIA_GAIA_SIDECAR_TOKEN`) set, gaiacpp serves the flagship agent's sidecar API, so the Agent UI drives it unchanged. It has its own event writer, since the Agent UI's events differ from the `--stdio` ones, but its approval cards use the same wording (`approval_text.h`). It reports contract version **2.27**; the flagship's full contract is [`agent-ui-query-sse-contract.md`](https://github.com/amd/gaia/blob/main/docs/spec/agent-ui-query-sse-contract.md). The token variables, `LEMONADE_API_KEY` and the daemon's custody secrets are removed from the environment at start, so tools never see them.
 
 **Auth.** Every route but the three version and health routes needs `Authorization: Bearer <token>`; a mismatch is 401. The `Host` header must name loopback (else 400) and an `Origin`, if sent, must be loopback (else 403). It binds loopback only. Errors are `{"detail": "…"}`: 422 for a malformed body, 500 for anything else.
 

@@ -29,6 +29,8 @@ icon: "diagram-project"
 | Output handlers | Where the agent reports what it does: a terminal, plain text, JSON events (with approvals), the full-screen UI | `console.h`, `clean_console.h`, `json_event_handler.h`, `tui_app.h` |
 | Event inbox | Messages a host posts from any thread, delivered at a step boundary or when idle | `agent_events.h` |
 | Run budget | A turn's token and time limits | `run_budget.h` |
+| Approval text | The wording of approval cards, tool narration and result previews, shared by `--stdio`, the sidecar and the library's JSON events | `approval_text.h` |
+| UTF-8 helpers | Cutting text to a length without splitting a character | `utf8.h` |
 | Security | Folder confinement, the shell command check, saved "always" answers, secret masking | `security.h`, `workspace.h`, `shell_guard.h`, `secrets.h` |
 | MCP client | Connects tool servers over stdio or HTTP, with timeouts, cancel and progress | `mcp_client.h`, `mcp_registry.h` |
 | Stores | Sessions, memory (shared with the Python agent), skills, the document and code index | `session.h`, `memory_store.h`, `skill_library.h`, `document_index.h` |
@@ -66,7 +68,7 @@ There is one question, asked everywhere: should this turn stop? It is yes when a
 - **A host's own check:** `setCancelCheck(fn)` sets one; `addCancelCheck(fn, owner)` adds more. A check tied to an `owner` (a `std::weak_ptr`) never runs once the owner is destroyed, and adding again for the same owner replaces it. Unlike `requestCancel()`, a check isn't reset when a turn starts.
 - **The run budget:** `maxTurnTokens` (input plus output tokens over the turn's model calls, helpers' included, checked before each call) and `maxTurnSeconds` (from the turn's start; it also ends a model call or command in flight). The reply that crosses the token budget still has its tool calls run. Each turn starts with the whole budget.
 
-The model client, the shell, MCP calls, helpers, the embedding client and `wait_for_condition` all ask that same question, so Stop reaches a model load, a streamed reply, a running command and an MCP call alike. `stopReason()` says which one fired, from any thread: `cancelled`, `token_limit_reached`, `time_limit_reached`, or empty. A budget stop ends the turn `incomplete` with that `stop_reason`; a user's Stop ends it `cancelled`. A tool that a limit cut short says which limit and that the user didn't stop it.
+The model client, the shell, MCP calls, helpers, the embedding client and `wait_for_condition` all ask that same question, so Stop reaches a model load, a streamed reply, a running command and an MCP call alike. `stopReason()` says which one fired, from any thread: `cancelled`, `token_limit_reached`, `time_limit_reached`, or empty. A budget stop ends the turn `incomplete` with that `stop_reason`; a user's Stop ends it `cancelled`. An MCP call or shell command a limit cut short carries `stop_reason` and `stopped_by` ("The turn reached its time limit; the user did not stop it.") in its result, so the model doesn't take it for the user's Stop.
 
 ```cpp
 gaia::AgentConfig cfg;
