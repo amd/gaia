@@ -158,10 +158,12 @@ std::string unreachable(const std::string& url, const ServerOrigin& origin, std:
     if (generic != std::string::npos) why.erase(generic);
     switch (origin.source) {
         case ServerSource::GaiaRunning:
-            return surface == Surface::App
-                       ? "GAIA's model server stopped: nothing answered at " + url + " (" + why + "). " +
-                             startGaia(surface)
-                       : "GAIA's model server at " + url + " did not answer (" + why + "). " + startGaia(surface);
+            if (surface == Surface::App) {
+                // The app's banner already names the problem; the address and socket error are for the log.
+                std::cerr << "[gaiacpp] model server at " << url << " did not answer: " << why << std::endl;
+                return "GAIA's model server stopped, so this message wasn't answered. " + startGaia(surface);
+            }
+            return "GAIA's model server at " + url + " did not answer (" + why + "). " + startGaia(surface);
         case ServerSource::GaiaStopped:
             return "GAIA's model server isn't running (it last ran at " + url + "). " + startGaia(surface);
         case ServerSource::Default:

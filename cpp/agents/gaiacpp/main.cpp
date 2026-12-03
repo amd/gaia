@@ -1383,6 +1383,9 @@ int main(int argc, char** argv) {
             so.noDocuments = cli.noDocuments;
             so.noVision = cli.noVision;
             so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();
+            if (const std::string ms = gaia::getEnvVar("GAIA_CONFIRM_TIMEOUT_MS"); !ms.empty()) {
+                so.confirmTimeout = std::chrono::milliseconds(toPositiveInt("GAIA_CONFIRM_TIMEOUT_MS", ms));
+            }
             return gaia::runSidecar(so);
         }
         if (!cli.cwd.empty()) {
