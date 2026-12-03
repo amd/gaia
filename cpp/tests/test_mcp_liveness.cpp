@@ -6,6 +6,7 @@
 // told when the client gives up. Stdio cases drive tests/support/mcp_hostile_server,
 // a scriptable server that misbehaves on request; HTTP cases an in-process server.
 
+#include "support/mock_llm_server.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/agent.h>
@@ -554,6 +555,44 @@ TEST(MCPAgentLivenessTest, StopEndsAnMcpCallAndTheServerComesBackOnNextUse) {
     EXPECT_TRUE(contains(result.dump(), "back"));
     agent->disconnectAllMcp();
     for (long pid : log.pids()) EXPECT_FALSE(processAlive(pid)) << pid;
+}
+
+TEST(MCPAgentLivenessTest, AnMcpCallEndedByTheTurnsTimeLimitSaysSo) {
+    ServerLog log("agent-budget");
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices",
+                            json::array({{{"message",
+                                           {{"role", "assistant"},
+                                            {"content", nullptr},
+                                            {"tool_calls",
+                                             json::array({{{"id", "c1"},
+                                                           {"type", "function"},
+                                                           {"function",
+                                                            {{"name", "mcp_h_get_script"},
+                                                             {"arguments", json{{"script", kHang}}.dump()}}}}})}}}}})}}
+                          .dump());
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";  // native tool calling, settled by the table
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxTurnSeconds = 0.5;
+    McpTestAgent agent(cfg);
+    agent.initForTest();
+    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log)));
+
+    const auto start = Clock::now();
+    const json r = agent.processQuery("run it");
+    EXPECT_LT(secondsSince(start), 10.0);
+    EXPECT_EQ(r.value("stop_reason", ""), "time_limit_reached") << r.dump();
+    std::string told;
+    for (const auto& m : agent.history()) {
+        if (m.role == MessageRole::TOOL) told += m.content;
+    }
+    EXPECT_TRUE(contains(told, "Stopped waiting for MCP 'tools/call'")) << told;
+    EXPECT_TRUE(contains(told, "time_limit_reached")) << told;
+    EXPECT_TRUE(contains(told, "the user did not stop it")) << told;
 }
 
 TEST(MCPAgentLivenessTest, AReconnectKeepsTheServersOwnTimeout) {

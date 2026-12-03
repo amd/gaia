@@ -1566,6 +1566,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     } catch (const std::exception& e) {
         result = json{{"status", "error"}, {"error", std::string("Tool '") + toolName + "' failed: " + e.what()}};
     }
+    if (result.is_object() && result.contains("cancelled") && result["cancelled"] == true) nameBudgetStop(result);
     const double wall =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     const std::string resolved = tools_.resolveName(toolName);
@@ -1773,7 +1774,9 @@ json Agent::callMcpTool(const std::string& serverName, const std::string& toolNa
             return client->callTool(toolName, args);
         } catch (const MCPCancelledError& e) {
             // No reconnect now: the turn is stopping, and a stopped server reconnects on next use.
-            return json{{"error", std::string(e.what())}};
+            json stopped = {{"error", std::string(e.what())}};
+            nameBudgetStop(stopped);
+            return stopped;
         } catch (const std::runtime_error& e) {
             // The server may have run the call before the reply was lost, so it is never sent a second time.
             const std::string what = e.what();
@@ -2279,10 +2282,24 @@ void Agent::setHistory(std::vector<Message> history) {
     conversationHistory_ = std::move(history);
 }
 
-bool Agent::turnTokenBudgetSpent(long long elsewhere) const {
-    if (!budget_.limitsTokens()) return false;  // before sideUsage(), which takes a lock
-    const UsageStats side = sideUsage();
-    if (!budget_.tokensSpent(side.promptTokens + side.completionTokens + elsewhere)) return false;
+std::string Agent::stopReason() const {
+    if (!cancelRequested()) return "";
+    const RunBudget::Stop budget = budget_.stop();
+    return budget == RunBudget::Stop::None ? "cancelled" : RunBudget::reason(budget);
+}
+
+// A run-budget stop ends a tool the way a user's Stop does, so its result says which it was.
+void Agent::nameBudgetStop(json& toolResult) const {
+    const RunBudget::Stop budget = budget_.stop();
+    if (budget == RunBudget::Stop::None || !toolResult.is_object()) return;
+    toolResult["stop_reason"] = RunBudget::reason(budget);
+    toolResult["stopped_by"] = std::string("The turn reached its ") +
+                               (budget == RunBudget::Stop::Tokens ? "token" : "time") +
+                               " limit; the user did not stop it.";
+}
+
+bool Agent::turnTokenBudgetSpent() const {
+    if (!budget_.tokensSpent()) return false;
     if (!userCancelRequested()) budget_.latch(RunBudget::Stop::Tokens);
     return true;
 }
@@ -2527,7 +2544,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json llmCallLog = json::array();
     auto logLlmCall = [&llmCallLog, this](int step, std::chrono::steady_clock::time_point started,
                                           const UsageStats& u) {
-        budget_.addTokens(static_cast<long long>(u.promptTokens) + u.completionTokens);
+        const long long spent = static_cast<long long>(u.promptTokens) + u.completionTokens;
+        budget_.addTokens(spent);
+        if (paidBy_) paidBy_->addTokens(spent);
         // A streamed call is timed from its last attempt, as ttft_s is, so retries and backoff
         // don't count as decode time.
         const auto from = requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_ ? *requestSentAt_ : started;
@@ -2670,7 +2689,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->printWarning("The model server reports no token counts, so the turn's token limit of " +
                                    std::to_string(cfg.maxTurnTokens) + " can't be kept.");
         }
-        turnTokenBudgetSpent(0);
+        turnTokenBudgetSpent();
         return cancelRequested();
     };
     const auto halt = [&](bool warn) {

@@ -358,7 +358,6 @@ json GaiaAgent::delegateTasks(const json& args) {
     std::vector<std::string> answers(tasks.size());
     std::atomic<size_t> next{0};
     size_t finished = 0, failedSoFar = 0;  // under helperMu_
-    std::atomic<long long> spentSoFar{0};  // these helpers' tokens, as each model call returns
 
     auto runOne = [&](size_t i) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -369,14 +368,16 @@ json GaiaAgent::delegateTasks(const json& args) {
             if (!detail.empty()) rec["error"] = clipped(detail, 600);
         };
         try {
-            if (isCancelled()) {
-                fail("cancelled", "");
+            if (const std::string why = stopReason(); !why.empty()) {
+                fail(why, "");
             } else {
                 HelperAgent helper(cfg, workspace_, withheld);
                 const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
                 std::atomic<bool> timedOut{false};
-                helper.setCancelCheck([this, deadline, &timedOut, &spentSoFar] {
-                    if (isCancelled() || turnTokenBudgetSpent(spentSoFar.load())) return true;
+                // The run budget is this turn's: each helper's tokens count toward it as they are spent.
+                helper.countTokensToward(*this);
+                helper.setCancelCheck([this, deadline, &timedOut] {
+                    if (isCancelled() || turnTokenBudgetSpent()) return true;
                     if (std::chrono::steady_clock::now() < deadline) return false;
                     timedOut.store(true);
                     return true;
@@ -388,10 +389,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                     const long long seconds = static_cast<long long>(left.count()) + 1;
                     return static_cast<int>(seconds < 1 ? 1 : seconds);
                 });
-                helper.setStepLogger([this, i, &spentSoFar](const json& step) {
-                    if (step.value("kind", "") == "llm") {
-                        spentSoFar += step.value("input_tokens", 0LL) + step.value("output_tokens", 0LL);
-                    }
+                helper.setStepLogger([this, i](const json& step) {
                     json line = step;
                     line["helper"] = i + 1;
                     std::lock_guard<std::mutex> lock(helperMu_);
@@ -422,7 +420,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                 if (timedOut.load() || std::chrono::steady_clock::now() >= deadline) {
                     fail("timeout", "No answer within " + std::to_string(options_.helperTimeoutSeconds) + " s.");
                 } else if (status == "cancelled") {
-                    fail("cancelled", "");
+                    // The helper stopped because this turn did: by the user, or at its run budget.
+                    const std::string why = stopReason();
+                    fail(why.empty() ? "cancelled" : why, "");
                 } else if (status == "error") {
                     fail(stopped, answer);
                 } else if (answer.empty()) {

@@ -285,6 +285,15 @@ public:
     /// Check whether a cancel has been requested, or the running turn's run budget is spent.
     bool isCancelled() const { return cancelRequested(); }
 
+    /// Why isCancelled() is true: "cancelled" (requestCancel() or the cancel check),
+    /// "token_limit_reached" or "time_limit_reached" (the run budget); "" while it is false.
+    /// The same name the turn's result will carry. Safe from any thread.
+    std::string stopReason() const;
+
+    /// For an agent a tool of `parent` runs inside its turn (a helper): this agent's model
+    /// calls also count toward that turn's maxTurnTokens. `parent` must outlive this agent.
+    void countTokensToward(Agent& parent) { paidBy_ = &parent.budget_; }
+
     /// Get a mutable reference to the tool registry (for subclass tool registration).
     ToolRegistry& toolRegistry() { return tools_; }
 
@@ -470,10 +479,10 @@ protected:
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
 
-    /// For work a tool runs inside a turn (helpers): true once this turn's own model calls,
-    /// sideUsage() and `elsewhere` tokens reach maxTurnTokens, which then ends the turn too.
-    /// Safe from any thread; false with no token budget or outside a turn.
-    bool turnTokenBudgetSpent(long long elsewhere) const;
+    /// For work a tool runs inside a turn (helpers): true once the turn's model calls, and
+    /// those of agents that countTokensToward() this one, reach maxTurnTokens, which then
+    /// ends the turn too. Safe from any thread; false with no token budget or outside a turn.
+    bool turnTokenBudgetSpent() const;
 
     /// One tool call made during the current query.
     struct ToolCallRecord {
@@ -624,6 +633,8 @@ private:
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
     RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
+    RunBudget* paidBy_ = nullptr;  // countTokensToward()
+    void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const { return cancelled_.load() || (cancelCheck_ && cancelCheck_()); }
     // A user's stop is checked first, so one seen at the same moment as the budget wins.
     bool cancelRequested() const { return userCancelRequested() || budget_.stopped(); }

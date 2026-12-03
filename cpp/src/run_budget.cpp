@@ -59,9 +59,9 @@ bool RunBudget::stopped() const {
     return true;
 }
 
-bool RunBudget::tokensSpent(long long elsewhere) const {
+bool RunBudget::tokensSpent() const {
     const long long limit = tokenLimit_.load();
-    return limit > 0 && tokens_.load() + elsewhere >= limit;
+    return limit > 0 && tokens_.load() >= limit;
 }
 
 void RunBudget::latch(Stop stop) const {

@@ -49,11 +49,9 @@ public:
     /// True once a limit is latched or the deadline has passed (which latches Stop::Time).
     bool stopped() const;
 
-    bool limitsTokens() const { return tokenLimit_.load() > 0; }
-
-    /// True once tokens() plus `elsewhere` reaches the token limit. Latches nothing:
-    /// the caller latches Stop::Tokens unless a user's stop got there first.
-    bool tokensSpent(long long elsewhere = 0) const;
+    /// True once tokens() reaches the token limit. Latches nothing: the caller
+    /// latches Stop::Tokens unless a user's stop got there first.
+    bool tokensSpent() const;
 
     /// Name `stop` as what ended the turn, unless a limit is already latched.
     void latch(Stop stop) const;

@@ -45,10 +45,12 @@ Your application should check the `status` field (`success`, `incomplete` when t
 
 `maxTurnTokens` and `maxTurnSeconds` cap one `processQuery()` turn; 0 (the default) is no limit, and each turn starts with the whole budget.
 
-- **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
+- **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent; an agent your own tool runs inside a turn counts once you call `helper.countTokensToward(parent)`. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
 - **Seconds** count from the start of the turn, and also end a model call or shell command in flight.
 
 A trip ends the turn like a cancel, with no closing call: `status` is `incomplete`, `stop_reason` is `token_limit_reached` or `time_limit_reached`, and `result` says where it stopped, for example `[Stopped at the turn's token limit of 5000 after 3 step(s)]`. An answer that reaches the agent is never relabelled: it stands, as `success`. If a user's cancel and a budget trip both land, the one the agent sees first wins, and a cancel seen at the same check wins; a cancel is always `status: "cancelled"` with no budget reason.
+
+While a turn is being stopped, `isCancelled()` is true whichever it was, and `stopReason()` names it: `cancelled`, `token_limit_reached` or `time_limit_reached`. A tool the limit ended is told the same: an MCP call or shell command stopped by the budget carries `"stop_reason"` and `"stopped_by": "The turn reached its time limit; the user did not stop it."` in its result, and a gaiacpp helper's `reason` is the limit, not `cancelled`.
 
 ## Tool Calling Protocols
 

@@ -40,9 +40,21 @@ public:
     std::function<void(BudgetAgent&)> duringNap;
 
     void initForTest() { init(); }
+    bool tokenBudgetSpent() const { return turnTokenBudgetSpent(); }
 
 protected:
     void registerTools() override {
+        // Ends the way a stopped command does: when the turn is asked to stop.
+        toolRegistry().registerTool(
+            "hold", "Wait for a stop",
+            [this](const json&) -> json {
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (!isCancelled() && std::chrono::steady_clock::now() < until) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                return json{{"exit_code", -1}, {"cancelled", isCancelled()}};
+            },
+            {});
         toolRegistry().registerTool(
             "add", "Add two numbers",
             [this](const json& args) -> json {
@@ -476,6 +488,183 @@ TEST(RunBudgetTime, AFastTurnIsNotRelabelled) {
     const json r = agent.processQuery("be quick");
     EXPECT_EQ(r["status"], "success");
     EXPECT_FALSE(r.contains("stop_reason"));
+}
+
+// ---- helpers: their tokens are the turn's ----
+
+namespace {
+// Runs a second agent's turn from inside `parent`'s nap tool, the way delegate_task runs a helper.
+void runHelperDuringNap(BudgetAgent& parent, bench::MockLlmServer& mock, bool counted) {
+    parent.duringNap = [&mock, counted](BudgetAgent& self) {
+        BudgetAgent helper(cfgFor(mock));
+        helper.initForTest();
+        if (counted) helper.countTokensToward(self);
+        EXPECT_EQ(helper.processQuery("look it up")["status"], "success");
+    };
+}
+}  // namespace
+
+TEST(RunBudgetHelpers, AHelpersModelCallsCountTowardTheTurnThatRunsIt) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "nap", json::object(), 10, 5));
+    mock.pushResponse(answer("the helper's answer", 400, 100));
+    mock.pushResponse(answer("never asked"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnTokens = 200;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    runHelperDuringNap(agent, mock, true);
+
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["stop_reason"], "token_limit_reached") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2) << "the helper's 500 tokens spent the parent's 200";
+}
+
+TEST(RunBudgetHelpers, AnAgentThatIsNotCountedLeavesTheTurnsBudgetAlone) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "nap", json::object(), 10, 5));
+    mock.pushResponse(answer("the helper's answer", 400, 100));
+    mock.pushResponse(answer("done", 10, 5));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnTokens = 200;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    runHelperDuringNap(agent, mock, false);
+
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3);
+}
+
+TEST(RunBudgetHelpers, HelpersOnManyThreadsAreCountedExactly) {
+    constexpr int kHelpers = 8, kTurns = 20;
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "nap", json::object()));
+    for (int i = 0; i < kHelpers * kTurns; ++i) mock.pushResponse(answer("ok", 3, 2));
+    mock.pushResponse(answer("never asked"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnTokens = kHelpers * kTurns * 5;  // spent by the last helper call, not one sooner
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    std::atomic<int> spentEarly{0};
+    agent.duringNap = [&](BudgetAgent& self) {
+        std::vector<std::thread> threads;
+        for (int h = 0; h < kHelpers; ++h) {
+            threads.emplace_back([&] {
+                BudgetAgent helper(cfgFor(mock));
+                helper.initForTest();
+                helper.countTokensToward(self);
+                for (int k = 0; k < kTurns; ++k) {
+                    if (self.tokenBudgetSpent()) ++spentEarly;
+                    helper.processQuery("again");
+                }
+            });
+        }
+        for (auto& th : threads) th.join();
+        EXPECT_TRUE(self.tokenBudgetSpent());
+    };
+
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(spentEarly.load(), 0) << "no helper saw the budget spent before the last token";
+    EXPECT_EQ(r["stop_reason"], "token_limit_reached") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 1 + kHelpers * kTurns);
+}
+
+// ---- why a stop: stopReason() and what a stopped tool is told ----
+
+namespace {
+std::string toolMessages(const Agent& agent) {
+    std::string all;
+    for (const auto& m : agent.history()) {
+        if (m.role == MessageRole::TOOL) all += m.content + "\n";
+    }
+    return all;
+}
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+}  // namespace
+
+TEST(RunBudgetStopReason, NamesTheUserTheClockOrTheTokensAndNothingWhenIdle) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnSeconds = 0.05;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.stopReason(), "");
+
+    std::string during;
+    agent.napMs = 200;
+    agent.duringNap = [&during](BudgetAgent& a) { during = a.stopReason(); };
+    mock.pushResponse(call("c1", "nap", json::object()));
+    agent.processQuery("nap");
+    EXPECT_EQ(during, "time_limit_reached");
+    EXPECT_EQ(agent.stopReason(), "") << "the limit was the turn's";
+
+    cfg.maxTurnSeconds = 0;
+    cfg.maxTurnTokens = 10;
+    agent.setConfig(cfg);
+    agent.napMs = 0;
+    agent.duringNap = [&during](BudgetAgent& a) {
+        during = a.stopReason();
+        EXPECT_TRUE(a.tokenBudgetSpent());
+        during += "," + a.stopReason();
+    };
+    mock.pushResponse(call("c2", "nap", json::object(), 10, 5));
+    agent.processQuery("nap");
+    EXPECT_EQ(during, ",token_limit_reached") << "named once something asked whether the tokens were spent";
+
+    agent.setCancelCheck([] { return true; });
+    EXPECT_EQ(agent.stopReason(), "cancelled");
+}
+
+TEST(RunBudgetStopReason, AToolStoppedByTheTimeLimitIsToldItWasNotTheUser) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "hold", json::object()));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnSeconds = 0.1;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+
+    const json r = agent.processQuery("hold");
+    EXPECT_EQ(r["stop_reason"], "time_limit_reached") << r.dump();
+    const std::string told = toolMessages(agent);
+    EXPECT_TRUE(has(told, "\"cancelled\":true")) << told;
+    EXPECT_TRUE(has(told, "\"stop_reason\":\"time_limit_reached\"")) << told;
+    EXPECT_TRUE(has(told, "The turn reached its time limit; the user did not stop it.")) << told;
+}
+
+TEST(RunBudgetStopReason, AToolTheUserStoppedCarriesNoBudgetReason) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "hold", json::object()));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnSeconds = 600;
+    cfg.maxTurnTokens = 1000000;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    // The user's stop lands while the tool waits, as a time limit would.
+    const auto stopAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+    agent.setCancelCheck([stopAt] { return std::chrono::steady_clock::now() >= stopAt; });
+
+    const json r = agent.processQuery("hold");
+    EXPECT_EQ(r["status"], "cancelled") << r.dump();
+    const std::string told = toolMessages(agent);
+    EXPECT_TRUE(has(told, "\"cancelled\":true")) << told;
+    EXPECT_FALSE(has(told, "stop_reason")) << told;
+    EXPECT_FALSE(has(told, "stopped_by")) << told;
+}
+
+TEST(RunBudgetStopReason, AToolThatWasNotStoppedIsLeftAsItIs) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "nap", json::object()));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnSeconds = 0.05;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    agent.napMs = 200;
+
+    agent.processQuery("nap");
+    const std::string told = toolMessages(agent);
+    EXPECT_TRUE(has(told, "\"ok\":true")) << told;
+    EXPECT_FALSE(has(told, "stopped_by")) << "the nap finished; only the turn stopped: " << told;
 }
 
 // ---- a user's cancel and the budget ----
