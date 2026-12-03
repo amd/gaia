@@ -28,9 +28,10 @@ const WIDTH_KEY = 'gaia.documentPane.width';
 /** Chats whose tabs are remembered, most recently used first. */
 export const REMEMBERED_CHATS = 100;
 
-const DOCUMENT_SUFFIX = /\.(md|markdown|mdx|txt)$/i;
+const DOCUMENT_SUFFIX = /\.(md|markdown|mdx|txt|html?)$/i;
 /** A tool whose result may have put a document on disk. */
 const WRITES_FILES = /write|edit|append|replace|create|update|save/i;
+const READS_FILES = /^(read_file|file_read)$/;
 
 /** Whether the pane shows *path*: the backend's document types, by suffix. */
 export function isDocumentPath(path: string | null | undefined): path is string {
@@ -62,6 +63,22 @@ export interface LiveDocument {
     text: string;
     /** `stopped`: the turn ended or the call failed before the file was written. */
     status: 'writing' | 'stopped';
+}
+
+/** A file tool GAIA is running right now, so the pane can show where it is working. */
+export interface DocumentActivity {
+    /** The path as the tool was given it: absolute, or relative to the chat's folder. */
+    path: string;
+    kind: 'reading' | 'editing';
+    /** The text an edit is about to replace. */
+    find?: string;
+}
+
+/** Whether *activity* is about the document at *path*. */
+export function isWorkingOn(activity: DocumentActivity, path: string): boolean {
+    if (samePath(activity.path, path)) return true;
+    const given = activity.path.replace(/\\/g, '/').replace(/^\.\//, '');
+    return !/^([A-Za-z]:)?\//.test(given) && path.replace(/\\/g, '/').endsWith(`/${given}`);
 }
 
 /** A document the running turn has touched, for the cards under its answer. */
@@ -129,6 +146,8 @@ interface ArtifactState {
     width: number;
     live: Record<string, LiveDocument | undefined>;
     turn: Record<string, TurnDocument[] | undefined>;
+    /** The file tool running in each chat, while it runs. */
+    activity: Record<string, DocumentActivity | undefined>;
     /** Bumped when a chat's documents may have changed on disk without a watcher seeing it. */
     refresh: number;
     /** Bumped when unsaved text should reach the disk now: a message was just sent. */
@@ -188,6 +207,7 @@ export const useArtifactStore = create<ArtifactState>((set, get) => {
         overlayOpen: false,
         live: {},
         turn: {},
+        activity: {},
         refresh: 0,
         flush: 0,
         show: (chat, path) => {
@@ -254,7 +274,7 @@ export const useArtifactStore = create<ArtifactState>((set, get) => {
         },
         reload: () => {
             unsaved.clear();
-            set({ ...loadPersisted(), overlayOpen: false, live: {}, turn: {}, refresh: 0, flush: 0 });
+            set({ ...loadPersisted(), overlayOpen: false, live: {}, turn: {}, activity: {}, refresh: 0, flush: 0 });
         },
     };
 });
@@ -325,7 +345,19 @@ export function followDocumentEvent(chat: string, event: StreamEvent, replay = f
         lastTool[chat] = event.tool;
         return false;
     }
+    if (event.type === 'tool_args') {
+        const tool = event.tool ?? lastTool[chat] ?? '';
+        const args = (event.args ?? {}) as Record<string, unknown>;
+        const path = typeof args.file_path === 'string' ? args.file_path : typeof args.path === 'string' ? args.path : null;
+        const kind = READS_FILES.test(tool) ? 'reading' : WRITES_FILES.test(tool) ? 'editing' : null;
+        if (path && kind) {
+            const find = typeof args.old_content === 'string' ? args.old_content : typeof args.old_string === 'string' ? args.old_string : undefined;
+            useArtifactStore.setState((s) => ({ activity: { ...s.activity, [chat]: { path, kind, find } } }));
+        }
+        return false;
+    }
     if (event.type !== 'tool_result') return false;
+    if (useArtifactStore.getState().activity[chat]) useArtifactStore.setState((s) => ({ activity: { ...s.activity, [chat]: undefined } }));
     const tool = event.tool ?? lastTool[chat] ?? '';
     const live = useArtifactStore.getState().live[chat];
     const failed = event.success === false;
@@ -347,7 +379,7 @@ export function followDocumentEvent(chat: string, event: StreamEvent, replay = f
  */
 export function beginDocumentTurn(chat: string): void {
     lastTool[chat] = undefined;
-    useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: undefined }, turn: { ...s.turn, [chat]: undefined }, flush: s.flush + 1 }));
+    useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: undefined }, turn: { ...s.turn, [chat]: undefined }, activity: { ...s.activity, [chat]: undefined }, flush: s.flush + 1 }));
 }
 
 /** Text typed in the pane that has not reached the disk, kept while its document is off screen. */
@@ -382,7 +414,7 @@ export function dropUnsavedDocument(chat: string, path: string): void {
  */
 export function leaveDocumentTurn(chat: string): void {
     lastTool[chat] = undefined;
-    useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: undefined }, turn: { ...s.turn, [chat]: undefined } }));
+    useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: undefined }, turn: { ...s.turn, [chat]: undefined }, activity: { ...s.activity, [chat]: undefined } }));
 }
 
 /** The turn ended, failed or was stopped: a draft still being written will not be finished. */
@@ -392,6 +424,7 @@ export function settleDocumentTurn(chat: string): void {
         live: { ...s.live, [chat]: live?.status === 'writing' ? { ...live, status: 'stopped' } : live },
         // The finished answer lists its own documents.
         turn: { ...s.turn, [chat]: undefined },
+        activity: { ...s.activity, [chat]: undefined },
         refresh: s.refresh + 1,
     }));
 }

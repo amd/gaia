@@ -36,6 +36,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -53,6 +54,12 @@ logger = logging.getLogger(__name__)
 #: Header every first-party Agent UI client sends on mutating requests.
 UI_HEADER_NAME = "x-gaia-ui"
 UI_HEADER_VALUE = "1"
+
+#: ``Sec-Fetch-Dest`` values for a document loaded into a frame; a page cannot forge them.
+FRAME_DESTINATIONS = frozenset({"iframe", "frame", "embed", "object", "fencedframe"})
+
+#: The one API route a frame may load: a chat's web page, served into its sandbox.
+ARTIFACT_PAGE_PATH = re.compile(r"^/api/sessions/[^/]+/artifacts/page$")
 
 #: Sent by the Agent UI frontend itself, which talks to the flagship only.
 #: Other clients (eval harness, MCP bridge) may still pick any registered agent.
@@ -314,6 +321,19 @@ class UIRequestGuardMiddleware:
                 f"server answers to. Reach the Agent UI on localhost or its "
                 f"IP address, or set {ENV_ALLOWED_HOSTS} to a comma-separated "
                 f"list of hostnames to allow.",
+            )
+            return
+
+        if (
+            path.startswith(GUARDED_PREFIXES)
+            and headers.get("sec-fetch-dest", "") in FRAME_DESTINATIONS
+            and not ARTIFACT_PAGE_PATH.match(path)
+        ):
+            # A page in the document pane steering its own frame to the API:
+            # the desktop app would send the token, and the reply would show there.
+            logger.warning("Rejecting %s %s: loaded into a frame", method, path)
+            await _send_rejection(
+                send, 403, "The GAIA API can't be opened inside a page."
             )
             return
 

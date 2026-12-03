@@ -161,3 +161,68 @@ export function holdOnDraft([path, text]: [string, string]): void {
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     };
 }
+
+/** A turn caught while GAIA's edit of the document is running: the tool call, and no result yet. */
+export function holdOnEdit([path, find]: [string, string]): void {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!url.includes('/api/chat/send')) return realFetch(input, init);
+        const events = [
+            { type: 'tool_start', tool: 'edit_file', detail: '', narration: 'Editing file: action-items.md' },
+            { type: 'tool_args', tool: 'edit_file', args: { file_path: path, old_content: find, new_content: `${find} (confirmed)` } },
+        ];
+        const encoder = new TextEncoder();
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                for (const event of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+            },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+}
+
+export const PAGE_PATH = 'C:\\Users\\me\\Documents\\trail-report.html';
+
+/** A dark page with a chart drawn in script and one image from the internet, which the policy blocks. */
+const PAGE_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Trail report</title>
+<script>addEventListener('securitypolicyviolation',function(e){parent.postMessage({gaiaArtifact:1,type:'blocked',uri:String(e.blockedURI)},'*')});</script>
+<style>body{margin:0;padding:28px;background:#14201b;color:#e8efe9;font:15px/1.5 Georgia,serif}h1{font-size:30px;margin:0 0 6px}p{color:#a9b8ae}canvas{width:100%;height:180px}</style></head>
+<body><h1>Kestrel trail, October</h1><p>Volunteer hours by week</p><canvas id="c" width="600" height="180"></canvas>
+<img alt="" src="https://example.com/photo.jpg" width="1" height="1">
+<script>var x=document.getElementById('c').getContext('2d');[12,19,8,23].forEach(function(v,i){x.fillStyle='#e0902d';x.fillRect(40+i*140,170-v*6,80,v*6)});</script>
+</body></html>`;
+
+/** The answer chat with a web page its answer wrote, served the way the backend serves it: sealed off. */
+export async function withPage(page: Page): Promise<void> {
+    const base = `/api/sessions/${ANSWER_SESSION}/artifacts`;
+    const name = 'trail-report.html';
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({ json: { ...MESSAGES, messages: MESSAGES.messages.map((m) => (m.role === 'assistant' ? { ...m, turn_summary: summary(PAGE_PATH) } : m)) } }),
+    );
+    await page.route('**/api/files/status', (route) => route.fulfill({ json: { files: [{ path: PAGE_PATH, exists: true, mtime: null }] } }));
+    await page.route((url) => url.pathname === base, (route) =>
+        route.fulfill({ json: { session_id: ANSWER_SESSION, items: [{ path: PAGE_PATH, name, kind: 'html', message_id: 2, change: 'created', created_at: null }] } }),
+    );
+    await page.route((url) => url.pathname === `${base}/content`, (route) =>
+        route.fulfill({ json: { path: PAGE_PATH, name, kind: 'html', content: PAGE_HTML, version: VERSION_1, size: PAGE_HTML.length, modified: 0, read_only_reason: null } }),
+    );
+    await page.route((url) => url.pathname === `${base}/page`, (route) =>
+        route.fulfill({
+            status: 200,
+            contentType: 'text/html',
+            headers: { 'content-security-policy': "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'" },
+            body: PAGE_HTML,
+        }),
+    );
+    // The page has saved something, so the pane offers to clear it.
+    await page.route((url) => url.pathname === `${base}/data`, (route) =>
+        route.fulfill({ json: { path: PAGE_PATH, data: { 'localStorage:trail': '"Kestrel"' } } }),
+    );
+    await page.addInitScript(() => {
+        const Real = window.EventSource;
+        (window as unknown as { EventSource: unknown }).EventSource = new Proxy(Real, {
+            construct: (target, args: [string]) => (args[0].includes('/artifacts/events') ? { close() {}, onmessage: null, onerror: null } : new target(args[0])),
+        });
+    });
+}

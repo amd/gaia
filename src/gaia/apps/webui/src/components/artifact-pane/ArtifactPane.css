@@ -275,6 +275,86 @@
     min-width: 0;
 }
 
+/* ── Blocks: edit in place, see where GAIA works ────────────────────── */
+
+.dp-block {
+    position: relative;
+    margin-inline: -8px;
+    padding-inline: 8px;
+    border-radius: 6px;
+    transition: background var(--duration-fast) var(--ease);
+}
+
+/* Each block renders alone, so the gaps a whole document has between blocks are put back here. */
+.dp-block { padding-block: 5px; }
+.dp-block:has(:is(h1, h2, h3, h4, h5, h6)):not(:first-child) { padding-block-start: 18px; }
+.dp-block .md-content > :first-child { margin-block-start: 0; }
+.dp-block .md-content > :last-child { margin-block-end: 0; }
+
+.dp-page.is-editable .dp-block { cursor: text; }
+.dp-page.is-editable .dp-block:hover { background: var(--bg-hover); }
+
+/* What another writer just changed: marked, then left alone. */
+.dp-block.is-changed { animation: dp-wash var(--duration-wash) var(--ease) 5 alternate both; }
+
+@keyframes dp-wash {
+    from { background: var(--accent-fill); }
+    to { background: transparent; }
+}
+
+.dp-block.is-working {
+    background: var(--accent-fill);
+    box-shadow: inset 2px 0 0 var(--accent);
+}
+
+[dir="rtl"] .dp-block.is-working { box-shadow: inset -2px 0 0 var(--accent); }
+
+.dp-block-tag {
+    display: block;
+    padding-block-start: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dp-block.is-changed { animation: none; background: var(--accent-fill); }
+}
+
+.dp-block-editor {
+    display: block;
+    width: calc(100% + 16px);
+    margin-inline: -8px;
+    margin-block: 4px;
+    padding: 8px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    resize: none;
+    overflow: hidden;
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+    outline-offset: 1px;
+}
+
+.dp-add {
+    display: block;
+    width: 100%;
+    margin-block-start: 12px;
+    padding: 8px;
+    border: 1px dashed var(--border-light);
+    border-radius: 6px;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: start;
+    cursor: text;
+}
+
+.dp-add:hover { background: var(--bg-hover); color: var(--text-secondary); }
+
 /* Wide tables and code scroll inside themselves; the page never scrolls sideways. */
 .dp-page .md-content { min-width: 0; }
 .dp-page pre,
@@ -326,6 +406,66 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+}
+
+/* ── A web page, sandboxed ─────────────────────────────────────────── */
+
+.dp-scroll:has(> .dp-html) { overflow: hidden; }
+
+.dp-html {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+/* Always above the page, so nothing the page draws can pass for GAIA itself. */
+.dp-html-note {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-light);
+}
+
+.dp-html-note > svg { flex-shrink: 0; color: var(--accent); }
+.dp-html-note-text { flex: 1; min-width: 0; }
+
+.dp-html-clear {
+    flex-shrink: 0;
+    padding: 2px 8px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 1px solid var(--border-light);
+    border-radius: 6px;
+    cursor: pointer;
+}
+.dp-html-clear:hover { color: var(--text-primary); background: var(--bg-hover); }
+.dp-html-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dp-html-clear.is-danger { color: var(--danger); border-color: currentColor; }
+
+.dp-html-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dp-html-confirm > span { flex: 1; min-width: 0; }
+
+.dp-html-blocked { display: block; }
+.dp-html-blocked summary { cursor: pointer; }
+.dp-html-blocked ul { margin: 6px 0 0; padding-inline-start: 18px; }
+
+.dp-html-error { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+
+.dp-html-frame {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    border: none;
+    /* The page draws its own background; this only shows while it loads. */
+    background: var(--bg-card);
 }
 
 /* ── The card under an answer ───────────────────────────────────────── */

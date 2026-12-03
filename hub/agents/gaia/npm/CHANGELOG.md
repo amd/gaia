@@ -6,6 +6,18 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
+### Changed
+
+- **A tracker, dashboard, tool, game or report with no format named is a web
+  page.** Asked to build one, the agent loads the new `web-pages` skill and
+  writes a single `.html` file, which the Agent UI opens beside the chat and
+  which keeps what the user enters in GAIA (`gaia.storage` or
+  `localStorage`). Before, a request like "a budget tracker that remembers my
+  entries" got a Python script with its own database or server, or an Excel
+  file. A compact model (Gemma 4 E4B, Qwen3.5 4B and 2B) writes Markdown
+  instead unless asked for a web page. `office-docs` no longer claims
+  trackers and budgets with no format named.
 Requires the `gaia` Python CLI 0.27.2+ on `PATH`, released with GAIA 0.27.2.
 
 ### Fixed

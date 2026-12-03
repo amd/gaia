@@ -101,6 +101,7 @@ from gaia.agents.base.model_features import (
     platform_withheld_prompt,
     platform_withheld_tools,
     withheld_tools,
+    writes_pages,
 )
 from gaia.agents.base.project_map import PROJECT_ROOT_ENV, resolve_project_root
 
@@ -2474,6 +2475,14 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         data_file_rules += unsupported + "\n"
         data_file_rules += """
 **SLIDES / DECKS:** Asked to make one (not just mentioned) → a file, never an image. Make a .pptx unless asked for HTML; never ask which. For .pptx, load `slide-decks` and use its tools (no hand-written python-pptx); without that skill, load `office-docs`. HTML: `write_file` one self-contained .html. Give the path.
+"""
+        if writes_pages(self.model_features):
+            data_file_rules += """
+**DOCUMENTS:** Asked to build or write a tracker, dashboard, tool, game, report or page, no format named → load `web-pages` and `write_file` one self-contained .html (no server or Python); it opens beside the chat as a live app and keeps the user's data in GAIA. .md only if asked for Markdown or notes.
+"""
+        else:
+            data_file_rules += """
+**DOCUMENTS:** Asked for a document file with no format named → `write_file` Markdown (.md). Write HTML only when asked for a web page or HTML.
 """
         # A rule about a tool the session lacks made the model offer images.
         if self._offers_image_generation():

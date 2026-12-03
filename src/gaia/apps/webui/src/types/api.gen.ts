@@ -109,6 +109,8 @@ export interface ApiSchemas {
   ModelStatus: ModelStatus;
   NetworkUsage: NetworkUsage;
   OpenFileRequest: OpenFileRequest;
+  PageData: PageData;
+  PageDataSave: PageDataSave;
   PageElement: PageElement;
   ParseScheduleRequest: ParseScheduleRequest;
   ParseScheduleResponse: ParseScheduleResponse;
@@ -357,6 +359,10 @@ export interface ArtifactContent {
   kind: string;
   modified: number;
   name: string;
+  /**
+   * For a web page: whether it may use the web (the chat's internet).
+   */
+  online?: boolean | null;
   path: string;
   /**
    * 'encoding' or 'hard_link' when the pane may not save it.
@@ -1310,6 +1316,20 @@ export interface OpenFileRequest {
   path: string;
   reveal?: boolean;
   session_id?: string | null;
+}
+export interface PageData {
+  data: {
+    [k: string]: string | undefined;
+  };
+  path: string;
+}
+export interface PageDataSave {
+  key: string;
+  path: string;
+  /**
+   * The value as the page stored it (JSON text); null removes the key.
+   */
+  value?: string | null;
 }
 /**
  * Request to parse a natural language schedule description.

@@ -255,9 +255,15 @@ beside the chat, so you read it formatted instead of opening another app.
 - **A card under the answer reopens it.** Each document an answer wrote gets a
   card. The document button in the chat's title bar and **Open here** under
   **Outputs** in the session panel do the same.
-- **You can edit it.** Switch from **Preview** to **Edit**, type, and the
-  change saves itself a moment after you stop. Ctrl+S (Cmd+S on a Mac) saves at
-  once.
+- **You edit it where you read it.** Select a heading, paragraph, list or
+  table and it turns into its Markdown text in place; the rest of the page
+  stays formatted. **Add text** at the end starts a new paragraph. Changes save
+  themselves a moment after you stop typing, and Escape or clicking elsewhere
+  finishes the block. **Source** shows the whole file as text instead.
+- **You can see where GAIA is working.** While GAIA reads the document the
+  status says so; while it edits, the part it is about to change is marked
+  **GAIA is editing here**. Whatever GAIA or another app just changed is
+  highlighted for a few seconds after it lands.
 - **You and GAIA edit the same document.** Keep typing while GAIA works: your
   edits save as you go, and GAIA re-reads the file before it changes it, so it
   always works from your latest text. What you have typed is also saved the
@@ -271,14 +277,55 @@ beside the chat, so you read it formatted instead of opening another app.
 - **Undo knows which edits were yours.** Undoing a turn you typed during first
   warns that it would discard your edits too.
 
+### Web pages
+
+A web page GAIA writes (`.html`) opens in the same pane, running as a page:
+buttons, forms, charts and games work, and it reloads where you were reading
+whenever GAIA or you change the file. **Source** shows and edits its HTML, with
+the same saving and merging as any document.
+
+Ask for a tracker, dashboard, planner, calculator, game or report without
+naming a format and GAIA makes it a web page. Ask for Markdown, a `.md` file or
+notes to get a document instead. On a smaller model (Gemma 4 E4B, Qwen3.5 4B
+and 2B), GAIA writes Markdown unless you ask for a web page, since a page with
+working scripts is more than those models write reliably.
+
+A page can be a small app you keep using. What it saves (your tasks, a budget,
+a high score) is kept in GAIA's own database, so it is still there the next time
+you open the page, after GAIA edits it, and after you restart GAIA. Each page
+keeps its own data, up to 5 MB, and deleting the chat deletes it.
+**Clear saved data** above the page starts it over.
+
+While the chat's **Internet** switch is on, a page can load libraries, fonts
+and images from the web and call public web services over HTTPS. Turn the switch
+off and it runs offline, and a page that is already open reloads that way; the
+pane says which, and lists anything the page was stopped from loading. With the switch on, a page can also send what it holds to
+a website, as any web page can, so turn it off for a page you don't trust.
+Even offline, a page can make your PC look up a web address name, which
+reveals that name to your DNS provider; nothing can be sent or received
+through it.
+
+What a page can never do, whatever the switch:
+
+- Reach GAIA itself, your files or other chats. It never gets GAIA's key,
+  and it can't use plain `http://`, which is how GAIA and most local services
+  answer.
+- Move the app to another page, or use your camera, microphone or location.
+- Lock the app with dialogs: a page that keeps opening them gets them turned
+  off until it reloads.
+- Fail silently: script errors in the page show above it.
+
+To open a page in your own browser instead, use **Show in folder** in the
+pane's toolbar.
+
 The pane shares the right side with the session panel and the browser pane, so
 opening one closes the others. It opens on its own only for the chat you are
 looking at, only on a window wide enough to keep the chat readable, and never
 after you have closed it in that chat; the cursor stays in the message box. On
 a narrow window, select the card to open the document on top of the chat.
 
-It shows `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself
-wrote, up to 1 MB. Other files open in their own app from **Outputs**. A file
+It shows `.md`, `.markdown`, `.mdx`, `.txt`, `.html` and `.htm` files that the
+chat itself wrote, up to 1 MB. Other files open in their own app from **Outputs**. A file
 that isn't saved as UTF-8 can be read here but not edited. Editing works on the
 PC running GAIA, not over mobile access.
 

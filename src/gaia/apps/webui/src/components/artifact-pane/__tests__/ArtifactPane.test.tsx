@@ -5,7 +5,7 @@
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ArtifactPane, AUTOSAVE_MS } from '../ArtifactPane';
+import { ArtifactPane, AUTOSAVE_MS, CHANGED_MS } from '../ArtifactPane';
 import { DocumentCards } from '../DocumentCards';
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn, useArtifactStore } from '../../../stores/artifactStore';
 import { useChatStore } from '../../../stores/chatStore';
@@ -55,7 +55,7 @@ async function openPlan() {
 }
 
 async function edit(text: string) {
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Source' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Edit plan.md' }), { target: { value: text } });
 }
 
@@ -164,7 +164,7 @@ describe('ArtifactPane', () => {
     it('shows a file it may not save, with Edit off and the reason', async () => {
         read.mockResolvedValue(content({ read_only_reason: 'encoding' }));
         await openPlan();
-        expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole('button', { name: 'Source' }) as HTMLButtonElement).disabled).toBe(true);
         expect(screen.getByText(/isn't saved as UTF-8/)).toBeTruthy();
     });
 
@@ -209,7 +209,7 @@ describe('ArtifactPane', () => {
         act(() => push({ type: 'deleted' }));
         expect(screen.getByText('Deleted')).toBeTruthy();
         expect(screen.getByRole('heading', { name: 'Plan' })).toBeTruthy();
-        expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole('button', { name: 'Source' }) as HTMLButtonElement).disabled).toBe(true);
     });
 
     it('streams a document GAIA is writing, before the file exists, and never as saved', async () => {
@@ -219,7 +219,7 @@ describe('ArtifactPane', () => {
         expect(await screen.findByRole('heading', { name: 'Plan' })).toBeTruthy();
         expect(screen.getByText('GAIA is writing')).toBeTruthy();
         expect(screen.queryByText('Saved')).toBeNull();
-        expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByRole('button', { name: 'Source' }) as HTMLButtonElement).disabled).toBe(true);
         expect(screen.getByText('GAIA is writing plan.md')).toBeTruthy();
     });
 
@@ -351,7 +351,7 @@ describe('ArtifactPane: an edit and a change to the file never overwrite each ot
         expect(save).toHaveBeenCalledTimes(1);
         act(() => useArtifactStore.getState().show(CHAT, PLAN));
         await screen.findByRole('heading', { name: 'Plan' });
-        fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Source' }));
         expect(editor().value).toBe('# Plan\n\nMine.\n');
         expect(screen.getByText('Unsaved changes')).toBeTruthy();
     });
@@ -395,6 +395,155 @@ describe('ArtifactPane: an edit and a change to the file never overwrite each ot
         act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan', target: PLAN } as StreamEvent); });
         act(() => settleDocumentTurn(CHAT));
         expect(await screen.findByText('Not finished')).toBeTruthy();
+    });
+});
+
+describe('ArtifactPane: editing in the preview', () => {
+    const DOC = '# Plan\n\nSaturday in Belém.\n\n- LX Factory\n- Sunset at Graça\n';
+    const block = () => screen.getByRole('textbox', { name: 'Edit this part of plan.md' }) as HTMLTextAreaElement;
+
+    beforeEach(() => read.mockResolvedValue(content({ content: DOC })));
+
+    it('turns the paragraph that was selected into its source, and leaves the rest rendered', async () => {
+        await openPlan();
+        fireEvent.click(screen.getByText('Saturday in Belém.'));
+        expect(block().value).toBe('Saturday in Belém.');
+        expect(screen.getByRole('heading', { name: 'Plan' })).toBeTruthy();
+        expect(screen.getByText('LX Factory')).toBeTruthy();
+    });
+
+    it('saves the whole file with only that block changed', async () => {
+        await openPlan();
+        vi.useFakeTimers();
+        fireEvent.click(screen.getByText('Saturday in Belém.'));
+        fireEvent.change(block(), { target: { value: 'Saturday in Belém, early.' } });
+        await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10); });
+        expect(save).toHaveBeenCalledWith(CHAT, PLAN, '# Plan\n\nSaturday in Belém, early.\n\n- LX Factory\n- Sunset at Graça\n', 'v1');
+    });
+
+    it('keeps the block open while a blank line is typed into it', async () => {
+        await openPlan();
+        fireEvent.click(screen.getByText('Saturday in Belém.'));
+        fireEvent.change(block(), { target: { value: 'Saturday in Belém.\n\nThen Alfama.' } });
+        expect(block().value).toBe('Saturday in Belém.\n\nThen Alfama.');
+        fireEvent.blur(block());
+        expect(screen.getByText('Then Alfama.')).toBeTruthy();
+        expect(screen.queryByRole('textbox')).toBeNull();
+    });
+
+    it('opens a whole list as one block and a heading as its own', async () => {
+        await openPlan();
+        fireEvent.click(screen.getByText('LX Factory'));
+        expect(block().value).toBe('- LX Factory\n- Sunset at Graça');
+        fireEvent.keyDown(block(), { key: 'Escape' });
+        fireEvent.click(screen.getByRole('heading', { name: 'Plan' }));
+        expect(block().value).toBe('# Plan');
+    });
+
+    it('adds new text at the end as a paragraph of its own', async () => {
+        await openPlan();
+        vi.useFakeTimers();
+        fireEvent.click(screen.getByRole('button', { name: 'Add text' }));
+        fireEvent.change(block(), { target: { value: 'Monday: Sintra.' } });
+        await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10); });
+        expect(save).toHaveBeenCalledWith(CHAT, PLAN, `${DOC}\nMonday: Sintra.`, 'v1');
+    });
+
+    it('does not open a block when a link in it is followed', async () => {
+        read.mockResolvedValue(content({ content: 'See [the site](https://example.com) first.\n' }));
+        render(<ArtifactPane />);
+        act(() => useArtifactStore.getState().show(CHAT, PLAN));
+        fireEvent.click(await screen.findByRole('link', { name: 'the site' }));
+        expect(screen.queryByRole('textbox')).toBeNull();
+    });
+
+    it('offers no editing in the preview for a file that can only be read', async () => {
+        read.mockResolvedValue(content({ content: DOC, read_only_reason: 'encoding' }));
+        await openPlan();
+        fireEvent.click(screen.getByText('Saturday in Belém.'));
+        expect(screen.queryByRole('textbox')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Add text' })).toBeNull();
+    });
+
+    it('keeps the block being typed in open when GAIA adds text above it', async () => {
+        await openPlan();
+        fireEvent.click(screen.getByText('LX Factory'));
+        fireEvent.change(block(), { target: { value: '- LX Factory, 10am\n- Sunset at Graça' } });
+        block().setSelectionRange(18, 18);
+        read.mockResolvedValue(content({ content: '# Plan\n\nTwo days.\n\nSaturday in Belém.\n\n- LX Factory\n- Sunset at Graça\n', version: 'v9' }));
+        act(() => push({ type: 'changed', version: 'v9', size: 60 }));
+        expect(await screen.findByText('Two days.')).toBeTruthy();
+        expect(block().value).toBe('- LX Factory, 10am\n- Sunset at Graça');
+        expect(block().selectionStart).toBe(18);
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('keeps an opened block on the same text when GAIA adds text above it before anything is typed', async () => {
+        await openPlan();
+        fireEvent.click(screen.getByText('LX Factory'));
+        read.mockResolvedValue(content({ content: '# Plan\n\nTwo days.\n\nSaturday in Belém.\n\n- LX Factory\n- Sunset at Graça\n', version: 'v9' }));
+        act(() => push({ type: 'changed', version: 'v9', size: 60 }));
+        expect(await screen.findByText('Two days.')).toBeTruthy();
+        expect(block().value).toBe('- LX Factory\n- Sunset at Graça');
+        vi.useFakeTimers();
+        fireEvent.change(block(), { target: { value: '- LX Factory, 10am\n- Sunset at Graça' } });
+        await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10); });
+        expect(save).toHaveBeenCalledWith(CHAT, PLAN, '# Plan\n\nTwo days.\n\nSaturday in Belém.\n\n- LX Factory, 10am\n- Sunset at Graça\n', 'v9');
+    });
+
+    it('closes an opened block that GAIA removed', async () => {
+        await openPlan();
+        fireEvent.click(screen.getByText('Saturday in Belém.'));
+        read.mockResolvedValue(content({ content: '# Plan\n\n- LX Factory\n- Sunset at Graça\n', version: 'v9' }));
+        act(() => push({ type: 'changed', version: 'v9', size: 40 }));
+        await waitFor(() => expect(screen.queryByText('Saturday in Belém.')).toBeNull());
+        expect(screen.queryByRole('textbox')).toBeNull();
+    });
+
+    it('marks what GAIA changed for a moment after the change lands', async () => {
+        await openPlan();
+        vi.useFakeTimers();
+        read.mockResolvedValue(content({ content: `${DOC}\nMonday: Sintra by train.\n`, version: 'v9' }));
+        act(() => push({ type: 'changed', version: 'v9', size: 90 }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        const added = screen.getByText('Monday: Sintra by train.').closest('.dp-block') as HTMLElement;
+        expect(added.className).toContain('is-changed');
+        expect((screen.getByText('Saturday in Belém.').closest('.dp-block') as HTMLElement).className).not.toContain('is-changed');
+        await act(async () => { await vi.advanceTimersByTimeAsync(CHANGED_MS + 10); });
+        expect((screen.getByText('Monday: Sintra by train.').closest('.dp-block') as HTMLElement).className).not.toContain('is-changed');
+    });
+
+    it('does not mark the user\'s own saved edit as a change', async () => {
+        await openPlan();
+        vi.useFakeTimers();
+        fireEvent.click(screen.getByText('Saturday in Belém.'));
+        fireEvent.change(block(), { target: { value: 'Saturday in Belém, early.' } });
+        fireEvent.blur(block());
+        await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10); });
+        expect(document.querySelector('.dp-block.is-changed')).toBeNull();
+    });
+
+    it('shows where GAIA is editing while its edit runs, and that it is reading', async () => {
+        await openPlan();
+        act(() => { followDocumentEvent(CHAT, { type: 'tool_args', tool: 'read_file', args: { file_path: PLAN } } as unknown as StreamEvent); });
+        expect(screen.getByText('GAIA is reading this')).toBeTruthy();
+        act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'read_file', success: true } as StreamEvent); });
+        expect(screen.queryByText('GAIA is reading this')).toBeNull();
+
+        act(() => { followDocumentEvent(CHAT, { type: 'tool_args', tool: 'edit_file', args: { file_path: 'notes/plan.md', old_content: '- LX Factory\n', new_content: '- LX Factory, 10am\n' } } as unknown as StreamEvent); });
+        const list = screen.getByText('LX Factory').closest('.dp-block') as HTMLElement;
+        expect(list.className).toContain('is-working');
+        expect(list.textContent).toContain('GAIA is editing here');
+        expect((screen.getByText('Saturday in Belém.').closest('.dp-block') as HTMLElement).className).not.toContain('is-working');
+        act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'edit_file', success: true } as StreamEvent); });
+        expect(document.querySelector('.dp-block.is-working')).toBeNull();
+    });
+
+    it('says nothing about a file tool working on some other document', async () => {
+        await openPlan();
+        act(() => { followDocumentEvent(CHAT, { type: 'tool_args', tool: 'edit_file', args: { file_path: '/home/me/notes/other.md', old_content: '- LX Factory' } } as unknown as StreamEvent); });
+        expect(document.querySelector('.dp-block.is-working')).toBeNull();
+        expect(screen.queryByText('GAIA is editing here')).toBeNull();
     });
 });
 

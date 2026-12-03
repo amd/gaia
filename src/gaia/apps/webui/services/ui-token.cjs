@@ -111,9 +111,39 @@ function isBackendUrl(url, port) {
   );
 }
 
+/** The one backend address a frame inside the app may load: a chat's web page, sandboxed. */
+const ARTIFACT_PAGE_PATH = /^\/api\/sessions\/[^/]+\/artifacts\/page$/;
+
+function isArtifactPageUrl(url, port) {
+  if (!isBackendUrl(url, port)) return false;
+  return ARTIFACT_PAGE_PATH.test(new URL(url).pathname);
+}
+
+/** Whether the request comes from, or navigates, a frame inside a page rather than the page itself. */
+function fromChildFrame(details) {
+  if (details.resourceType === "subFrame") return true;
+  try {
+    return Boolean(details.frame && details.frame.parent);
+  } catch {
+    // A frame already gone cannot be shown to be the app's own page.
+    return true;
+  }
+}
+
+/**
+ * Whether a frame may go to *url*. The main frame has its own rules
+ * (will-navigate); a frame inside the app holds a chat's web page, which is
+ * untrusted, so it may load that page and nothing else.
+ */
+function frameNavigationAllowed({ isMainFrame, url }, port) {
+  return Boolean(isMainFrame) || isArtifactPageUrl(url, port);
+}
+
 /**
  * Add the bearer token to every request the app's pages make to its backend:
- * fetch, EventSource, <img>, <a> downloads. Electron keeps one listener per
+ * fetch, EventSource, <img>, <a> downloads. A frame inside the app gets it
+ * only to load a chat's web page: what that page then runs is untrusted.
+ * Electron keeps one listener per
  * webRequest event per session, so this owns onBeforeSendHeaders and
  * onCompleted on `session`; nothing else in the app registers either.
  *
@@ -123,6 +153,10 @@ function isBackendUrl(url, port) {
 function installBackendAuth(session, { getPort, reader = defaultReader, log = console }) {
   session.webRequest.onBeforeSendHeaders((details, callback) => {
     if (!isBackendUrl(details.url, getPort())) {
+      callback({ requestHeaders: details.requestHeaders });
+      return;
+    }
+    if (fromChildFrame(details) && !isArtifactPageUrl(details.url, getPort())) {
       callback({ requestHeaders: details.requestHeaders });
       return;
     }
@@ -150,7 +184,9 @@ module.exports = {
   createUiTokenReader,
   defaultReader,
   gaiaHome,
+  frameNavigationAllowed,
   installBackendAuth,
+  isArtifactPageUrl,
   isBackendUrl,
   uiTokenPath,
 };

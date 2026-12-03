@@ -8,10 +8,10 @@
  * of the file the user has not seen.
  */
 
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { AlertTriangle, Check, Copy, FileText, FolderOpen, X } from 'lucide-react';
 import {
-    clampDocWidth, documentName, dropUnsavedDocument, keepUnsavedDocument, samePath, takeUnsavedDocument, useArtifactStore, useChatDocuments,
+    clampDocWidth, documentName, dropUnsavedDocument, isWorkingOn, keepUnsavedDocument, samePath, takeUnsavedDocument, useArtifactStore, useChatDocuments,
     DOC_DEFAULT_WIDTH, DOC_MAX_WIDTH, DOC_MIN_WIDTH, DOC_OVERLAY_QUERY, type LiveDocument,
 } from '../../stores/artifactStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -26,7 +26,9 @@ import { useCopyFeedback } from '../../hooks/useCopyFeedback';
 import { requestErrorParam } from '../../utils/requestErrors';
 import { mergeText } from '../../utils/mergeText';
 import { log } from '../../utils/logger';
-import { RenderedContent } from '../MessageBubble';
+import { Body, EditablePreview, type Caret, type EditablePreviewHandle } from './EditablePreview';
+import { HtmlPreview } from './HtmlPreview';
+import { splitBlocks } from '../../utils/markdownBlocks';
 import { visibleName } from '../CalendarApproval';
 import { useT, type Translate } from '../../i18n/useT';
 import type { MessageKey, Param } from '../../i18n/registry';
@@ -71,7 +73,7 @@ type Loaded =
 type Saving = 'idle' | 'saving' | 'saved' | 'failed';
 
 /** One document: what is on disk, what the user has typed over it, and how the two stand. */
-function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAreaElement | null>) {
+function useDocument(chat: string, path: string, caretOf: RefObject<(() => Caret | null) | null>) {
     const refresh = useArtifactStore((s) => s.refresh);
     const flush = useArtifactStore((s) => s.flush);
     const [loaded, setLoadedState] = useState<Loaded>({ state: 'loading' });
@@ -84,7 +86,9 @@ function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAr
     /** The newer version on disk was just folded into what the user is typing. */
     const [merged, setMerged] = useState(false);
     /** Where the caret belongs once a merge has changed the text under it. */
-    const caretAfterMerge = useRef<{ start: number; end: number } | null>(null);
+    const caretAfterMerge = useRef<Caret | null>(null);
+    /** The text shown before another writer's change replaced it; a new object for each change. */
+    const [changedFrom, setChangedFrom] = useState<{ before: string } | null>(null);
 
     // Refs hold what an async callback must read at the time it runs, not when it was made.
     const loadedRef = useRef(loaded);
@@ -117,14 +121,16 @@ function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAr
                         setConflict(doc.version);
                         return;
                     }
-                    const editor = editorRef.current;
-                    caretAfterMerge.current = editor ? { start: both.locate(editor.selectionStart), end: both.locate(editor.selectionEnd) } : null;
+                    const caret = caretOf.current?.() ?? null;
+                    caretAfterMerge.current = caret ? { start: both.locate(caret.start), end: both.locate(caret.end) } : null;
+                    setChangedFrom({ before: mine });
                     setLoaded({ state: 'ready', doc });
                     setDraft(both.text === doc.content ? null : both.text);
                     setConflict(null);
                     setMerged(true);
                     return;
                 }
+                if (shown.state === 'ready' && shown.doc.version !== doc.version) setChangedFrom({ before: shown.doc.content });
                 setLoaded({ state: 'ready', doc });
                 if (discard || mine === null) {
                     setDraft(null);
@@ -139,7 +145,7 @@ function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAr
                 setLoaded({ state: 'failed', error });
             });
         return () => { current = false; };
-    }, [chat, path, editorRef]);
+    }, [chat, path, caretOf]);
 
     // Open: the file, plus anything typed here earlier that never reached the disk.
     useEffect(() => {
@@ -283,6 +289,7 @@ function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAr
         conflict,
         merged,
         caretAfterMerge,
+        changedFrom,
         saveNow: () => save(),
         keepMine: () => { if (conflictRef.current) save(conflictRef.current); },
         useTheirs: () => { dropUnsavedDocument(chat, path); load(true); },
@@ -292,8 +299,13 @@ function useDocument(chat: string, path: string, editorRef: RefObject<HTMLTextAr
 
 type View = 'preview' | 'edit';
 
-function statusOf(doc: ReturnType<typeof useDocument>, writing: boolean, live: LiveDocument | undefined): { key: MessageKey; tone: 'live' | 'warn' | 'ok' | 'quiet' } | null {
+const NO_BLOCKS: ReadonlySet<string> = new Set();
+/** How long a block another writer changed stays marked. */
+export const CHANGED_MS = 6000;
+
+function statusOf(doc: ReturnType<typeof useDocument>, writing: boolean, live: LiveDocument | undefined, working: { kind: 'reading' | 'editing' } | null): { key: MessageKey; tone: 'live' | 'warn' | 'ok' | 'quiet' } | null {
     if (writing) return { key: 'docPane.status.writing', tone: 'live' };
+    if (working) return { key: working.kind === 'reading' ? 'docPane.status.reading' : 'docPane.status.editing', tone: 'live' };
     if (live?.status === 'stopped' && doc.loaded.state !== 'ready') return { key: 'docPane.status.stopped', tone: 'warn' };
     if (doc.loaded.state === 'deleted') return { key: 'docPane.status.deleted', tone: 'warn' };
     if (doc.conflict) return { key: 'docPane.status.changedOnDisk', tone: 'warn' };
@@ -305,14 +317,6 @@ function statusOf(doc: ReturnType<typeof useDocument>, writing: boolean, live: L
     return null;
 }
 
-function Body({ kind, text: latest, streaming }: { kind: 'markdown' | 'text'; text: string; streaming: boolean }) {
-    // A draft arrives whole several times a second; rendering may lag a beat behind it.
-    const deferred = useDeferredValue(latest);
-    const text = streaming ? deferred : latest;
-    if (kind === 'text') return <pre className="dp-plain" dir="auto">{text}{streaming && <span className="cursor" />}</pre>;
-    return <RenderedContent content={text} showCursor={streaming} isStreaming={streaming} file />;
-}
-
 function OpenDocument({ chat, path, overlay }: { chat: string; path: string; overlay: boolean }) {
     const t = useT();
     const live = useArtifactStore((s) => {
@@ -320,19 +324,29 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
         return cur && samePath(cur.path, path) ? cur : undefined;
     });
     const editorRef = useRef<HTMLTextAreaElement>(null);
-    const doc = useDocument(chat, path, editorRef);
+    const previewRef = useRef<EditablePreviewHandle>(null);
     const [view, setView] = useState<View>('preview');
+    // Where the caret is in the whole document, whichever way it is being edited.
+    const caretOf = useRef<(() => Caret | null) | null>(null);
+    caretOf.current = () => {
+        const editor = editorRef.current;
+        if (view === 'edit') return editor ? { start: editor.selectionStart, end: editor.selectionEnd } : null;
+        return previewRef.current?.caret() ?? null;
+    };
+    const doc = useDocument(chat, path, caretOf);
+    const activity = useArtifactStore((s) => s.activity[chat]);
+    const working = useMemo(() => (activity && isWorkingOn(activity, path) ? { kind: activity.kind, find: activity.find } : null), [activity, path]);
     const [copyState, copy] = useCopyFeedback();
     const [actionError, setActionError] = useState<string | null>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
     const stickRef = useRef(true);
 
     const writing = live?.status === 'writing';
-    const kind = doc.doc?.kind ?? (/\.txt$/i.test(path) ? 'text' : 'markdown');
+    const kind = doc.doc?.kind ?? (/\.txt$/i.test(path) ? 'text' : /\.html?$/i.test(path) ? 'html' : 'markdown');
     const readOnlyReason = doc.doc?.read_only_reason ?? null;
     const editable = doc.loaded.state === 'ready' && readOnlyReason === null;
     const shown: string | null = writing ? live.text : doc.draft ?? doc.doc?.content ?? (doc.loaded.state === 'deleted' ? doc.loaded.doc.content : null);
-    const status = statusOf(doc, writing, live);
+    const status = statusOf(doc, writing, live, working);
     const name = visibleName(documentName(path));
 
     // Follow the text as it is written, unless the reader scrolled up to read.
@@ -348,11 +362,26 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
     // A merge changed the text under the caret: put the caret back where the user was typing.
     useLayoutEffect(() => {
         const caret = doc.caretAfterMerge.current;
-        const editor = editorRef.current;
-        if (!caret || !editor) return;
+        if (!caret) return;
         doc.caretAfterMerge.current = null;
-        editor.setSelectionRange(caret.start, caret.end);
-    }, [doc.draft, doc.doc?.version, doc.caretAfterMerge]);
+        if (view === 'edit') editorRef.current?.setSelectionRange(caret.start, caret.end);
+        else previewRef.current?.placeCaret(caret);
+    }, [doc.draft, doc.doc?.version, doc.caretAfterMerge, view]);
+
+    // What another writer just changed lights up for a moment.
+    const [changed, setChanged] = useState<ReadonlySet<string>>(NO_BLOCKS);
+    const latest = doc.draft ?? doc.doc?.content;
+    const latestRef = useRef(latest);
+    latestRef.current = latest;
+    useEffect(() => {
+        if (!doc.changedFrom || latestRef.current === undefined) return;
+        const before = new Set(splitBlocks(doc.changedFrom.before).map((b) => b.text));
+        const fresh = new Set(splitBlocks(latestRef.current).map((b) => b.text).filter((text) => !before.has(text)));
+        if (fresh.size === 0) return;
+        setChanged(fresh);
+        const timer = setTimeout(() => setChanged(NO_BLOCKS), CHANGED_MS);
+        return () => clearTimeout(timer);
+    }, [doc.changedFrom]);
 
     // Leave Edit when it stops being possible, so nothing typed is silently dropped.
     useEffect(() => {
@@ -465,12 +494,30 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
                         onBlur={(e) => { if (doc.draft !== null && !doc.conflict && !e.currentTarget.closest('.document-pane')?.contains(e.relatedTarget)) doc.saveNow(); }}
                         onKeyDown={onEditorKey}
                     />
-                ) : shown.trim() === '' ? (
+                ) : writing ? (
+                    <div className="dp-page" dir="auto">
+                        {/* A page is rendered once it is on disk; until then its source streams in. */}
+                        <Body kind={kind === 'html' ? 'text' : kind} text={shown} streaming />
+                    </div>
+                ) : kind === 'html' && doc.doc ? (
+                    <>
+                        {doc.draft !== null && <p className="dp-notice" role="status">{t('docPane.html.unsavedNote')}</p>}
+                        <HtmlPreview chat={chat} path={doc.doc.path} name={name} version={doc.doc.version} online={doc.doc.online !== false} />
+                    </>
+                ) : shown.trim() === '' && !editable ? (
                     <p className="dp-empty">{t('docPane.emptyDocument')}</p>
                 ) : (
-                    <div className="dp-page" dir="auto">
-                        <Body kind={kind} text={shown} streaming={writing} />
-                    </div>
+                    <EditablePreview
+                        ref={previewRef}
+                        kind={kind}
+                        text={shown}
+                        name={name}
+                        editable={editable}
+                        onChange={doc.setDraft}
+                        onDone={() => { if (!doc.conflict) doc.saveNow(); }}
+                        changed={changed}
+                        working={working}
+                    />
                 )}
             </div>
         </>

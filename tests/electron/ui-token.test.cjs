@@ -11,7 +11,9 @@ const path = require("path");
 const {
   authHeaders,
   createUiTokenReader,
+  frameNavigationAllowed,
   installBackendAuth,
+  isArtifactPageUrl,
   isBackendUrl,
   uiTokenPath,
 } = require("../../src/gaia/apps/webui/services/ui-token.cjs");
@@ -211,5 +213,92 @@ describe("gaia-ui signInUrl", () => {
   test("a reply without a path is an error, never a link to /", async () => {
     const fetchImpl = async () => ({ ok: true, status: 200, text: async () => "{}" });
     await expect(signInUrl(4200, { fetchImpl, reader: reader("x") })).rejects.toThrow("no link path");
+  });
+});
+
+
+describe("a chat's web page in a frame", () => {
+  function fakeSession() {
+    const handlers = {};
+    return { handlers, webRequest: { onBeforeSendHeaders: (fn) => { handlers.before = fn; }, onCompleted: (fn) => { handlers.completed = fn; } } };
+  }
+  const reader = { get: () => "s3cret", clear: () => {} };
+  const send = (session, url, frame) =>
+    new Promise((done) => session.handlers.before({ url, frame, requestHeaders: {} }, done));
+  const page = "http://127.0.0.1:5123/api/sessions/abc/artifacts/page?path=%2Fhome%2Fyou%2Fplan.html";
+  const appFrame = { parent: null };
+  const childFrame = { parent: appFrame };
+
+  test("only the page route counts as a page", () => {
+    expect(isArtifactPageUrl(page, 5123)).toBe(true);
+    expect(isArtifactPageUrl("http://127.0.0.1:5123/api/sessions/abc/artifacts/content?path=x", 5123)).toBe(false);
+    expect(isArtifactPageUrl("http://127.0.0.1:5123/api/sessions/abc/artifacts/page/x", 5123)).toBe(false);
+    expect(isArtifactPageUrl("http://127.0.0.1:9999/api/sessions/abc/artifacts/page", 5123)).toBe(false);
+    expect(isArtifactPageUrl("https://example.com/api/sessions/abc/artifacts/page", 5123)).toBe(false);
+  });
+
+  test("a frame gets the token to load its page and for nothing else it asks for", async () => {
+    const session = fakeSession();
+    installBackendAuth(session, { getPort: () => 5123, reader });
+    await expect(send(session, page, childFrame)).resolves.toEqual({ requestHeaders: { Authorization: "Bearer s3cret" } });
+    for (const url of [
+      "http://127.0.0.1:5123/api/sessions",
+      "http://127.0.0.1:5123/api/files/preview?path=%2Fhome%2Fyou%2F.ssh%2Fid_rsa",
+      "http://localhost:5123/api/sessions/other/messages",
+    ]) {
+      await expect(send(session, url, childFrame)).resolves.toEqual({ requestHeaders: {} });
+    }
+  });
+
+  test("the app's own page still gets the token everywhere", async () => {
+    const session = fakeSession();
+    installBackendAuth(session, { getPort: () => 5123, reader });
+    await expect(send(session, "http://127.0.0.1:5123/api/sessions", appFrame)).resolves.toEqual({ requestHeaders: { Authorization: "Bearer s3cret" } });
+    await expect(send(session, "http://127.0.0.1:5123/api/sessions", null)).resolves.toEqual({ requestHeaders: { Authorization: "Bearer s3cret" } });
+  });
+
+  test("a frame that is already gone gets no token", async () => {
+    const session = fakeSession();
+    installBackendAuth(session, { getPort: () => 5123, reader });
+    const gone = { get parent() { throw new Error("Render frame was disposed"); } };
+    await expect(send(session, "http://127.0.0.1:5123/api/sessions", gone)).resolves.toEqual({ requestHeaders: {} });
+  });
+});
+
+
+describe("where a frame inside the app may go", () => {
+  const page = "http://127.0.0.1:5123/api/sessions/abc/artifacts/page?path=%2Fhome%2Fyou%2Fplan.html";
+
+  test("the app's own window is left to its own rules", () => {
+    expect(frameNavigationAllowed({ isMainFrame: true, url: "https://example.com" }, 5123)).toBe(true);
+  });
+
+  test("a frame may load its page and nothing else", () => {
+    expect(frameNavigationAllowed({ isMainFrame: false, url: page }, 5123)).toBe(true);
+    for (const url of [
+      "http://127.0.0.1:5123/api/files/preview?path=%2Fhome%2Fyou%2F.ssh%2Fid_rsa",
+      "http://127.0.0.1:5123/",
+      "https://example.com/phish",
+      "file:///etc/passwd",
+      "data:text/html,<h1>hi</h1>",
+      "about:blank#x",
+    ]) {
+      expect(frameNavigationAllowed({ isMainFrame: false, url }, 5123)).toBe(false);
+    }
+  });
+
+  test("with no backend running, a frame may go nowhere", () => {
+    expect(frameNavigationAllowed({ isMainFrame: false, url: page }, null)).toBe(false);
+  });
+});
+
+describe("a frame Electron reports without its details", () => {
+  test("gets no token unless it is loading its page", async () => {
+    const handlers = {};
+    const session = { webRequest: { onBeforeSendHeaders: (fn) => { handlers.before = fn; }, onCompleted: () => {} } };
+    installBackendAuth(session, { getPort: () => 5123, reader: { get: () => "s3cret", clear: () => {} } });
+    const send = (url) => new Promise((done) => handlers.before({ url, frame: null, resourceType: "subFrame", requestHeaders: {} }, done));
+    await expect(send("http://127.0.0.1:5123/api/files/preview?path=x")).resolves.toEqual({ requestHeaders: {} });
+    await expect(send("http://127.0.0.1:5123/api/sessions/abc/artifacts/page?path=x")).resolves.toEqual({ requestHeaders: { Authorization: "Bearer s3cret" } });
   });
 });

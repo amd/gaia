@@ -342,6 +342,16 @@ CREATE TABLE IF NOT EXISTS cloud_spend (
     usd           REAL
 );
 
+-- What a web page in the document pane saved, per chat and page.
+CREATE TABLE IF NOT EXISTS artifact_data (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    path       TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, path, key)
+);
+
 -- One row per measured answer, for the Usage panel. Keyed by the answer, and
 -- kept when its chat is deleted, so the panel's history doesn't shrink.
 CREATE TABLE IF NOT EXISTS usage_turns (
@@ -379,6 +389,7 @@ CREATE INDEX IF NOT EXISTS idx_schedule_results_task
 
 _CHAT_SCHEMA_OBJECTS = frozenset(
     {
+        "artifact_data",
         "cloud_spend",
         "documents",
         "idx_cloud_spend_month",
@@ -437,6 +448,14 @@ _CHAT_SCHEMA_COLUMNS = {
         "last_run_status",
     },
 }
+
+
+class PageDataFull(Exception):
+    """A page's save would take it past its size limit."""
+
+    def __init__(self, after: int):
+        super().__init__(f"the page would keep {after:,} bytes")
+        self.after = after
 
 
 class ChatDatabase:
@@ -2132,6 +2151,83 @@ class ChatDatabase:
                 (session_id,),
             ).fetchall()
         return {row["upload_path"] for row in rows}
+
+    # ── What web pages in the document pane saved ───────────────────────
+
+    def artifact_data(self, session_id: str, path: str) -> Dict[str, str]:
+        """Every key a page saved, with its value as the page stored it."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, value FROM artifact_data WHERE session_id = ? AND path = ?",
+                (session_id, path),
+            ).fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def artifact_data_size(self, session_id: str, path: str) -> int:
+        """Bytes a page has saved, keys included."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB))), 0) "
+                "AS n, COUNT(*) AS c FROM artifact_data WHERE session_id = ? AND path = ?",
+                (session_id, path),
+            ).fetchone()
+        return int(row["n"])
+
+    def set_artifact_data(
+        self,
+        session_id: str,
+        path: str,
+        key: str,
+        value: Optional[str],
+        max_bytes: Optional[int] = None,
+    ) -> int:
+        """Save *value* under *key* for the page, or remove the key when it is None.
+
+        Returns the bytes the page keeps afterwards. With *max_bytes*, a save
+        that would go past it raises :class:`PageDataFull` and changes nothing;
+        the check and the write share one transaction.
+        """
+        with self._transaction():
+            if value is not None and max_bytes is not None:
+                row = self._conn.execute(
+                    "SELECT COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB))), 0) "
+                    "AS n FROM artifact_data WHERE session_id = ? AND path = ? AND key != ?",
+                    (session_id, path, key),
+                ).fetchone()
+                after = (
+                    int(row["n"])
+                    + len(key.encode("utf-8"))
+                    + len(value.encode("utf-8"))
+                )
+                if after > max_bytes:
+                    raise PageDataFull(after)
+            if value is None:
+                self._conn.execute(
+                    "DELETE FROM artifact_data WHERE session_id = ? AND path = ? AND key = ?",
+                    (session_id, path, key),
+                )
+            else:
+                self._conn.execute(
+                    "INSERT INTO artifact_data (session_id, path, key, value, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id, path, key) "
+                    "DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    (session_id, path, key, value, self._now()),
+                )
+            row = self._conn.execute(
+                "SELECT COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB))), 0) "
+                "AS n FROM artifact_data WHERE session_id = ? AND path = ?",
+                (session_id, path),
+            ).fetchone()
+        return int(row["n"])
+
+    def clear_artifact_data(self, session_id: str, path: str) -> int:
+        """Remove everything the page saved; returns how many keys there were."""
+        with self._transaction():
+            cur = self._conn.execute(
+                "DELETE FROM artifact_data WHERE session_id = ? AND path = ?",
+                (session_id, path),
+            )
+        return cur.rowcount
 
     def get_session_environment(self, session_id: str) -> Dict[str, Any]:
         """The chat's added and removed folders and its internet switch."""

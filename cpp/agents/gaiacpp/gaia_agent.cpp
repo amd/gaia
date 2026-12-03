@@ -663,6 +663,20 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
                 : std::string()) +
+           (config().compactFeatures()
+                ? std::string(
+                      "\n\n## Documents\nAsked for a document file with no format named, write Markdown (.md). "
+                      "Write HTML only when the user asks for a web page or HTML.")
+                : std::string(
+                      "\n\n## Documents\nAsked to build or write a tracker, dashboard, tool, game, report or page with "
+                      "no format named, write one self-contained .html file with file_write: no server, no Python, "
+                      "no database and no other files. It opens beside the chat as a live app, so don't open it in "
+                      "a browser. Keep what the user enters with `await gaia.storage.set(key, value)` and "
+                      "`await gaia.storage.get(key)` (any JSON) or localStorage; GAIA saves it. A library may load "
+                      "over https from a CDN while the chat's internet is on; check it loaded before using it. "
+                      "Before answering, read the file back and walk through one use: listeners attached to "
+                      "elements that exist, state set before it is tested, the keys saved are the keys loaded. "
+                      "Write Markdown (.md) only when asked for Markdown or notes.")) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
