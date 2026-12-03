@@ -133,9 +133,10 @@ lane's verifier pass once **all** of these hold; the review bot's approval stand
 
   Read the log to decide; never judge by the job name alone.
 
-Hold anything that breaks a condition, touches security or permission gating, or is
-LLM-behaviour-affecting (item 5 of the dispatch list; it still needs eval evidence). Those
-get a full verifier pass, and security ones get the fail-closed trace in item 9. An outside
+Anything that breaks a condition, touches security or permission gating, or is
+LLM-behaviour-affecting skips this lane and goes through the merge bar above: an
+LLM-behaviour change still needs eval evidence (item 5 of the dispatch list), and a security
+one gets the fail-closed trace in item 9. An outside
 contributor's PR gets its line-by-line security review before it can take this lane.
 A bot "Approve" doesn't clear a PR you've already held for a known blocker; keep a hold list
 and check it first. A held contributor PR once merged on the bot's approval alone and
@@ -293,7 +294,8 @@ independently is common in a big parallel batch.
 Third-party PRs come first in each round and get a line-by-line security review. Label them
 `community` and assign the author.
 
-Don't push code fixes to an outside contributor's branch. Merging `main` in, which is
+Don't push code fixes to an outside contributor's branch unless the maintainer explicitly
+asks for that PR; then credit the contributor in a comment. Merging `main` in, which is
 mechanical, is fine; never rebase or force-push a fork. When a fix is needed, leave one
 friendly, precise comment that says exactly what's missing.
 

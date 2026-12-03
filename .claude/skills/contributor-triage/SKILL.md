@@ -108,11 +108,14 @@ minutes per PR are too slow.
 2. **Still needed?** Check `main` for the same change and the open list for a duplicate or a
    stack (`git merge-base --is-ancestor`). Merge stacked PRs bottom-up. A duplicate or
    superseded PR is closed with evidence and thanks, crediting the contributor. When a valuable
-   fix goes quiet, prefer finishing it on their branch over closing it.
+   fix goes quiet, ask the maintainer whether to finish it on their branch (Step 3) rather
+   than closing it.
 3. **Fix what's wrong on their branch.** Merge `origin/main` into it (never rebase or force-push),
-   resolving additively. Push to the head repo (`gh api repos/amd/gaia/pulls/<N> --jq
-   .head.repo.full_name`) only when `maintainerCanModify` is true; otherwise comment the
-   requested change. Confirm `.head.sha` moved, then re-approve fork runs (Step 2). Keep their
+   resolving additively. Check the head repo (`gh api repos/amd/gaia/pulls/<N> --jq
+   .head.repo.full_name`): push fixes to `amd/gaia` or a maintainer's fork. On an outside
+   contributor's fork, merging `main` in is the only push; comment the requested change
+   instead, unless the maintainer explicitly asked you to finish that PR, and then credit the
+   contributor in a comment. Confirm `.head.sha` moved, then re-approve fork runs (Step 2). Keep their
    authorship; small catch-up commits are fine, rewriting their change is not. Run `git diff
    --check` before pushing: Windows CRLF has hidden conflict markers before.
 4. **Root-cause red CI from the job log, not the job name.** Reproduces on bare `main`: not the
