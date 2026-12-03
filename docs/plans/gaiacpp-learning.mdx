@@ -30,8 +30,8 @@ your message corrects how a skill should work, stores a *suggestion*. Nothing ch
 until you approve it.
 
 - **Only while idle.** A review starts after the sidecar has had no turn for a while.
-  A turn that arrives stops the review at once; the review goes back in the queue and
-  runs again when the sidecar is idle.
+  A turn that arrives stops the review within moments; the review goes back in the
+  queue and runs again when the sidecar is idle.
 - **Only your words.** The reviewing model is given your message and the skill's text.
   It never sees what a tool returned, so a web page, a file or an email read in the
   same chat can't become a standing instruction.
@@ -42,18 +42,27 @@ until you approve it.
 
 ## What a suggestion may be
 
-Every rule here is enforced in code, on the way in and again when you approve.
+Every rule here is enforced in code when a suggestion is stored. All but the second
+are checked again when you approve, against the skill as it is then.
 
 | Rule | Why |
 |---|---|
-| It replaces words in one place, in one section, of a skill GAIA installed | A change that hits every match, or part of a longer word, is not what the card shows. A skill from the folder you have open is not learned on: its text is whatever that folder holds. |
+| It replaces words in one place, on one line, in one section, of a skill GAIA installed | A change that hits every match, or part of a longer word, is not what the card shows. One place is judged on the skill as it loads, with its other corrections applied. A skill from the folder you have open is not learned on: its text is whatever that folder holds. |
 | It may add only words you wrote or the section already had | The model can't add an instruction you didn't give. It can still drop words, which is why you see the exact change. |
-| Each side fits on one line of at most 300 characters, with no hidden or right-to-left characters | What is applied is exactly what the card showed. |
+| Each side fits on one line of at most 300 characters, holds only characters that are drawn where they stand, and no double quote | What is applied is exactly what the card showed, between its quotes. Invisible, direction-changing and private-use characters are refused. |
 | It adds no shell syntax (`|`, `;`, `&`, `<`, `>`, `$`, backtick) the old words didn't have | A sentence must not turn into a command. |
 | It holds nothing shaped like a credential, keeps the section's heading, and stays inside the overlay's size limit | The limits the Python agent's corrections already have. |
 | It names the chat it came from, never the message | Memory keeps the lesson, not what you typed. |
 
-A suggestion is thrown away when you delete its chat or erase all of memory.
+Approving applies the card you were shown and no other: if the suggestion, the skill
+or its other corrections changed while the card was open, nothing is applied and you
+are asked again.
+
+A suggestion you never approved is deleted, text and all, when you throw it away,
+when a newer suggestion for the same words replaces it, and when you delete its chat
+or erase all of memory. The deletion happens the next time `gaiacpp` starts a turn or
+a review with learning on. A change you approved and later undid is kept on file, as
+the Python agent keeps its own.
 
 ## What is not built, and why
 
@@ -78,8 +87,7 @@ A suggestion is thrown away when you delete its chat or erase all of memory.
    agent uses. A staged row is inert.
 5. Your next turn says a suggestion is waiting. `review_skill_suggestion` opens the
    approval card; `dismiss_skill_suggestion` throws one away; `undo_skill_changes`
-   returns a skill to its text as written. Nothing is deleted: dismissed and undone
-   changes are kept on file.
+   returns a skill to its text as written. Each of the three asks you first.
 
 ## Limits to know
 
@@ -94,6 +102,8 @@ A suggestion is thrown away when you delete its chat or erase all of memory.
 - **A cloud model reads the review** when the chat itself runs on one.
 - **`gaiacpp --stdio` and one-shot runs don't learn.** They mark themselves busy, so a
   sidecar's review waits for them, but they suggest nothing.
+- **`gaia skill deltas <skill> --approve` is a different door.** It approves a
+  suggestion with the Python agent's checks, not the card's.
 
 ## Proving it
 

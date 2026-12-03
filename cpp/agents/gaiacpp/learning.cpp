@@ -7,22 +7,24 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <set>
-
-#ifdef _WIN32
-#include <process.h>
-#include <windows.h>
-#else
-#include <signal.h>
-#include <unistd.h>
-#endif
 
 #include <gaia/security.h>
 
 #include "gaia_agent.h"
+
+// Last: windows.h defines min and max as macros.
+#ifdef _WIN32
+#include <process.h>
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 namespace gaia {
 
@@ -31,6 +33,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kVia = "gaiacpp-learning";
+constexpr char32_t kNotACharacter = 0xFFFFFFFF;
 
 std::string trimmed(const std::string& s) {
     const size_t a = s.find_first_not_of(" \t\r\n");
@@ -82,18 +85,38 @@ std::string textOf(const json& object, const char* key) {
                                                                                  : std::string();
 }
 
-// A character that hides text, or reorders it, on the screen it is shown on: zero-width
-// and bidirectional controls, the byte-order mark, the soft hyphen. `i` is its first byte.
-size_t hiddenAt(const std::string& s, size_t i) {
-    const auto b = [&](size_t k) { return i + k < s.size() ? static_cast<unsigned char>(s[i + k]) : 0; };
-    if (b(0) == 0xC2 && b(1) == 0xAD) return 2;
-    if (b(0) == 0xEF && b(1) == 0xBB && b(2) == 0xBF) return 3;
-    if (b(0) == 0xE2 && b(1) == 0x80 && ((b(2) >= 0x8B && b(2) <= 0x8F) || (b(2) >= 0xAA && b(2) <= 0xAE))) return 3;
-    if (b(0) == 0xE2 && b(1) == 0x81 && b(2) >= 0xA0 && b(2) <= 0xAF) return 3;
-    return 0;
+// The code point at byte `i` and its length; kNotACharacter (length 1) for bytes that are not UTF-8.
+char32_t codePoint(const std::string& s, size_t i, size_t& len) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    len = 1;
+    if (c < 0x80) return c;
+    const int extra = (c >> 5) == 0x6 ? 1 : (c >> 4) == 0xE ? 2 : (c >> 3) == 0x1E ? 3 : 0;
+    if (extra == 0 || i + static_cast<size_t>(extra) >= s.size()) return kNotACharacter;
+    char32_t cp = c & (0xFF >> (extra + 2));
+    for (int k = 1; k <= extra; ++k) {
+        const unsigned char n = static_cast<unsigned char>(s[i + static_cast<size_t>(k)]);
+        if ((n & 0xC0) != 0x80) return kNotACharacter;
+        cp = (cp << 6) | (n & 0x3F);
+    }
+    len = static_cast<size_t>(extra) + 1;
+    return cp;
 }
 
-// Whether the place `snippet` names in `text` is one place, and whole words.
+// Whether a character is drawn where it stands. Controls, format and direction marks, selectors,
+// tags, private-use characters and blank-looking fillers are not: a person would approve text
+// that differs from what they saw.
+bool drawn(char32_t c) {
+    if (c == kNotACharacter || c < 0x20 || (c >= 0x7F && c <= 0xA0) || c == 0xAD) return false;
+    if (c == 0x034F || c == 0x061C || c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0) return false;
+    if ((c >= 0x17B4 && c <= 0x17B5) || (c >= 0x180B && c <= 0x180F)) return false;
+    if ((c >= 0x2000 && c <= 0x200F) || (c >= 0x2028 && c <= 0x202F) || (c >= 0x205F && c <= 0x206F)) return false;
+    if (c == 0x3000 || (c >= 0xD800 && c <= 0xF8FF) || (c >= 0xFE00 && c <= 0xFE0F)) return false;
+    if (c == 0xFEFF || (c >= 0xFFF0 && c <= 0xFFFF)) return false;
+    if ((c >= 0x1BCA0 && c <= 0x1BCA3) || (c >= 0x1D173 && c <= 0x1D17A)) return false;
+    return c < 0xE0000;
+}
+
+// Why `snippet` does not name one place of whole words on one line of `text`, or "".
 std::string onePlaceRefusal(const std::string& text, const std::string& snippet) {
     const auto spans = findSnippetSpans(text, snippet);
     if (spans.empty()) return "the words to replace are not in the section";
@@ -102,11 +125,56 @@ std::string onePlaceRefusal(const std::string& text, const std::string& snippet)
                " times in the section, and a suggestion changes one place";
     }
     const size_t a = spans[0].first, b = spans[0].second;
+    if (text.find('\n', a) < b) return "the words to replace run across a line break";
     const bool cutsStart = a > 0 && wordByte(static_cast<unsigned char>(text[a])) &&
                            wordByte(static_cast<unsigned char>(text[a - 1]));
     const bool cutsEnd = b < text.size() && b > 0 && wordByte(static_cast<unsigned char>(text[b - 1])) &&
                          wordByte(static_cast<unsigned char>(text[b]));
     return cutsStart || cutsEnd ? "the words to replace are part of a longer word" : "";
+}
+
+// Why applying `d` beside the skill's other learned changes would not be the one change its card
+// shows, or "". Compared on the whole skill: whatever order the changes resolve in, the result
+// must be the skill as it loads today with that one place changed.
+std::string besideOthersRefusal(const std::string& body, const std::vector<SkillDelta>& others, SkillDelta d) {
+    d.status = SkillDelta::kActive;
+    d.supersededBy.clear();
+    std::vector<SkillDelta> all = others;
+    all.push_back(d);
+    const std::string after = resolveSkillBody(body, all).body;
+    std::vector<SkillSection> sections = parseSkillSections(resolveSkillBody(body, others).body);
+    for (SkillSection& section : sections) {
+        if (section.slug != d.anchorSection) continue;
+        const std::string oldText = textOf(d.payload, "old");
+        const std::string place = onePlaceRefusal(section.text, oldText);
+        if (!place.empty()) return place;
+        section.text = replaceSnippet(section.text, oldText, textOf(d.payload, "new"));
+        return renderSkillSections(sections) == after ? "" : "it does not fit beside the skill's other learned changes";
+    }
+    return "the skill no longer has the section '" + SkillLearner::onCard(d.anchorSection) + "'";
+}
+
+// Why one side of a suggestion can't be shown exactly, between quotes, on a one-line card, or "".
+std::string unshowable(const std::string& text) {
+    if (charCount(text) > SkillLearner::kMaxShownChars) return "it is too long to show in full on the approval card";
+    if (SkillLearner::onCard(text) != text) return "it holds line breaks or characters that don't show";
+    if (text.find('"') != std::string::npos) return "it holds a double quote, which the approval card uses around it";
+    return "";
+}
+
+// Why the new words must not replace the old ones whoever asked, or "".
+std::string unsafeWords(const std::string& oldText, const std::string& newText) {
+    for (const std::string* side : {&oldText, &newText}) {
+        const std::string why = unshowable(*side);
+        if (!why.empty()) return why;
+    }
+    // Shell syntax the old words did not have turns a sentence into a command.
+    for (const char symbol : std::string("|;&<>$`")) {
+        if (newText.find(symbol) != std::string::npos && oldText.find(symbol) == std::string::npos) {
+            return std::string("it adds '") + symbol + "', which the words it replaces did not have";
+        }
+    }
+    return MemoryStore::refusalFor(newText).empty() ? "" : "it holds what looks like a credential";
 }
 
 bool madeHere(const SkillDelta& d) { return textOf(d.provenance, "via") == kVia; }
@@ -131,47 +199,42 @@ std::optional<SkillDelta> waiting(MemoryStore& store, const std::string& id) {
         return std::nullopt;
     }
     if (outlived(store, *d)) {
-        store.archiveDelta(id);
+        // Never approved, and made of the user's words: gone with the chat or the memory it came from.
+        store.deleteStagedDelta(id);
         return std::nullopt;
     }
     return d;
 }
 
-// Why one side of a suggestion can't be shown exactly on a one-line card, or "".
-std::string unshowable(const std::string& text) {
-    if (charCount(text) > SkillLearner::kMaxShownChars) return "it is too long to show in full on the approval card";
-    if (SkillLearner::onCard(text) != text) return "it holds line breaks or characters that don't show";
-    return "";
+std::vector<SkillDelta> activeBeside(MemoryStore& store, const SkillDelta& d, std::vector<std::string>* revised) {
+    const std::string key = supersessionKey(d);
+    std::vector<SkillDelta> beside;
+    for (SkillDelta& active : store.searchDeltas(d.baseName, GaiaAgent::learnedSkillScopes(), SkillDelta::kActive)) {
+        if (supersessionKey(active) != key) {
+            beside.push_back(std::move(active));
+        } else if (revised) {
+            revised->push_back(active.id);
+        }
+    }
+    return beside;
 }
 
-// Why a waiting suggestion can't be applied as the card would show it, or "".
+// Why a waiting suggestion can't be applied as its card would show it, or "".
 std::string unapprovable(MemoryStore& store, const SkillLibrary& skills, const SkillDelta& d) {
     // Only what the user said may become a standing instruction; a row that claims any other origin stays inert.
     if (textOf(d.provenance, "source") != "user_instruction") return "it did not come from the user's own words";
     if (d.kind != SkillDelta::kReplaceSnippet) return "it is not a change of words in one place";
-    const std::string oldText = textOf(d.payload, "old"), newText = textOf(d.payload, "new");
-    for (const std::string& side : {oldText, newText}) {
-        const std::string why = unshowable(side);
-        if (!why.empty()) return why;
-    }
+    const std::string unsafe = unsafeWords(textOf(d.payload, "old"), textOf(d.payload, "new"));
+    if (!unsafe.empty()) return unsafe;
     Skill skill;
     try {
         skill = skills.loadFull(d.baseName);
     } catch (const std::exception& e) {
         return std::string("its skill can't be read: ") + e.what();
     }
-    for (const SkillSection& section : parseSkillSections(skill.body)) {
-        if (section.slug != d.anchorSection) continue;
-        const std::string place = onePlaceRefusal(section.text, oldText);
-        if (!place.empty()) return place;
-        std::vector<SkillDelta> beside;
-        const std::string key = supersessionKey(d);
-        for (SkillDelta& active : store.searchDeltas(d.baseName, GaiaAgent::learnedSkillScopes(), SkillDelta::kActive)) {
-            if (supersessionKey(active) != key) beside.push_back(std::move(active));
-        }
-        return skillDeltaRefusal(skill.body, d, beside);
-    }
-    return "the skill no longer has the section '" + SkillLearner::onCard(d.anchorSection) + "'";
+    const std::vector<SkillDelta> beside = activeBeside(store, d, nullptr);
+    const std::string fits = besideOthersRefusal(skill.body, beside, d);
+    return fits.empty() ? skillDeltaRefusal(skill.body, d, beside) : fits;
 }
 
 }  // namespace
@@ -210,12 +273,11 @@ size_t SkillLearner::queued() const {
 std::string SkillLearner::onCard(const std::string& text) {
     std::string out;
     for (size_t i = 0; i < text.size();) {
-        if (const size_t hidden = hiddenAt(text, i)) {
-            i += hidden;
-            continue;
-        }
-        const unsigned char c = static_cast<unsigned char>(text[i++]);
-        out += c < 0x20 || c == 0x7F ? ' ' : static_cast<char>(c);
+        size_t len = 0;
+        const char32_t c = codePoint(text, i, len);
+        if (drawn(c)) out.append(text, i, len);
+        else if (c < 0x20) out += ' ';
+        i += len;
     }
     return out;
 }
@@ -329,18 +391,8 @@ std::string SkillLearner::stage(const LearningItem& item, const LearningProposal
     if (trimmed(proposal.replaces).empty()) return "it does not say which words to replace";
     if (trimmed(proposal.correctedText).empty()) return "it would delete text instead of correcting it";
     if (squeezed(proposal.replaces) == squeezed(proposal.correctedText)) return "it changes nothing";
-    for (const std::string& side : {proposal.replaces, proposal.correctedText}) {
-        const std::string why = unshowable(side);
-        if (!why.empty()) return why;
-    }
-    // Shell syntax the old words did not have turns a sentence into a command.
-    for (const char symbol : std::string("|;&<>$`")) {
-        if (proposal.correctedText.find(symbol) != std::string::npos &&
-            proposal.replaces.find(symbol) == std::string::npos) {
-            return std::string("it adds '") + symbol + "', which the words it replaces did not have";
-        }
-    }
-    if (!MemoryStore::refusalFor(proposal.correctedText).empty()) return "it holds what looks like a credential";
+    const std::string unsafe = unsafeWords(proposal.replaces, proposal.correctedText);
+    if (!unsafe.empty()) return unsafe;
     const std::vector<std::string> invented = wordsFromNowhere(proposal.correctedText, item.userMessage, section->text);
     if (!invented.empty()) {
         std::string list;
@@ -362,13 +414,11 @@ std::string SkillLearner::stage(const LearningItem& item, const LearningProposal
                         {"via", kVia},
                         {"session", item.sessionId},
                         {"erase_count", item.eraseCount}};
+    delta.createdAt = "9999";  // resolves after every change already stored, as the stored row will
 
     const std::string key = supersessionKey(delta);
-    std::vector<SkillDelta> beside;
-    for (SkillDelta& d : store.searchDeltas(proposal.skill, GaiaAgent::learnedSkillScopes(), SkillDelta::kActive)) {
-        if (supersessionKey(d) != key) {
-            beside.push_back(std::move(d));
-        } else if (squeezed(textOf(d.payload, "new")) == squeezed(proposal.correctedText)) {
+    for (const SkillDelta& d : store.searchDeltas(proposal.skill, GaiaAgent::learnedSkillScopes(), SkillDelta::kActive)) {
+        if (supersessionKey(d) == key && squeezed(textOf(d.payload, "new")) == squeezed(proposal.correctedText)) {
             return "the skill already has this correction";
         }
     }
@@ -379,14 +429,17 @@ std::string SkillLearner::stage(const LearningItem& item, const LearningProposal
             return "this correction is already waiting for approval";
         }
     }
+    const std::vector<SkillDelta> beside = activeBeside(store, delta, nullptr);
+    const std::string fits = besideOthersRefusal(skill.body, beside, delta);
+    if (!fits.empty()) return fits;
     const std::string why = skillDeltaRefusal(skill.body, delta, beside);
     if (!why.empty()) return why;
 
     const std::string stored = store.putDelta(delta, skill.root, skill.version ? *skill.version : "", item.eraseCount);
     if (stored.empty()) return "memory was erased after the message was sent";
-    // A newer suggestion for the same words replaces the one still waiting.
+    // A newer suggestion for the same words takes the place of one of ours still waiting.
     for (const SkillDelta& d : staged) {
-        if (supersessionKey(d) == key) store.supersedeDelta(d.id, stored);
+        if (madeHere(d) && supersessionKey(d) == key) store.deleteStagedDelta(d.id);
     }
     if (id) *id = stored;
     return "";
@@ -397,7 +450,7 @@ std::vector<SkillDelta> SkillLearner::pending(MemoryStore& store) {
     for (SkillDelta& d : store.searchDeltas("", GaiaAgent::learnedSkillScopes(), SkillDelta::kStaged)) {
         if (!madeHere(d)) continue;
         if (outlived(store, d)) {
-            store.archiveDelta(d.id);
+            store.deleteStagedDelta(d.id);
             continue;
         }
         out.push_back(std::move(d));
@@ -413,37 +466,37 @@ std::string SkillLearner::describe(MemoryStore& store, const SkillLibrary& skill
         return "This suggestion for the '" + onCard(d->baseName) + "' skill can't be applied: " + why +
                ". Allowing it changes nothing.";
     }
-    const std::string key = supersessionKey(*d);
-    bool revises = false;
-    for (const SkillDelta& active : store.searchDeltas(d->baseName, GaiaAgent::learnedSkillScopes(), SkillDelta::kActive)) {
-        revises = revises || supersessionKey(active) == key;
-    }
+    std::vector<std::string> revised;
+    activeBeside(store, *d, &revised);
     return "Change the '" + onCard(d->baseName) + "' skill, section '" + onCard(d->anchorSection) + "': replace \"" +
            textOf(d->payload, "old") + "\" with \"" + textOf(d->payload, "new") + "\"?" +
-           (revises ? " This takes the place of an earlier correction to the same words." : "") +
+           (revised.empty() ? "" : " This takes the place of an earlier correction to the same words.") +
            " The skill's file is not changed, and this can be undone.";
 }
 
-std::string SkillLearner::approve(MemoryStore& store, const SkillLibrary& skills, const std::string& id) {
+std::string SkillLearner::approve(MemoryStore& store, const SkillLibrary& skills, const std::string& id,
+                                  const std::string& shownCard) {
     const std::optional<SkillDelta> d = waiting(store, id);
     if (!d) return "No skill suggestion with id '" + onCard(id) + "' is waiting.";
     const std::string why = unapprovable(store, skills, *d);
     if (!why.empty()) return "The suggestion can't be applied: " + why + ".";
-    const std::string key = supersessionKey(*d);
-    std::vector<SkillDelta> revised;
-    for (SkillDelta& active : store.searchDeltas(d->baseName, GaiaAgent::learnedSkillScopes(), SkillDelta::kActive)) {
-        if (supersessionKey(active) == key) revised.push_back(std::move(active));
+    // The person said yes to one card: anything that changed while it was open is asked again.
+    if (shownCard.empty() || describe(store, skills, id) != shownCard) {
+        return "The suggestion, the skill or its other learned changes changed while the user was deciding, so "
+               "nothing was applied. Ask again to show the user the change as it is now.";
     }
-    if (!store.approveDelta(id)) return "The suggestion was changed elsewhere and could not be applied.";
-    for (const SkillDelta& old : revised) store.supersedeDelta(old.id, id);
+    std::vector<std::string> revised;
+    activeBeside(store, *d, &revised);
+    if (!store.approveDelta(id, revised)) return "The suggestion was changed elsewhere and could not be applied.";
     return "";
 }
 
 bool SkillLearner::dismiss(MemoryStore& store, const std::string& id) {
-    return waiting(store, id) && store.archiveDelta(id);
+    return waiting(store, id) && store.deleteStagedDelta(id);
 }
 
 size_t SkillLearner::undoAll(MemoryStore& store, const std::string& skill) {
+    if (trimmed(skill).empty()) return 0;
     size_t n = 0;
     for (const SkillDelta& d : store.searchDeltas(skill, GaiaAgent::learnedSkillScopes(), SkillDelta::kActive)) {
         n += store.archiveDelta(d.id) ? 1 : 0;
@@ -489,7 +542,10 @@ SkillLearner::Outcome SkillLearner::reviewNext(MemoryStore& store, const SkillLi
         return Outcome::Refused;
     }
     const std::string user = userPrompt(item, store, skills);
-    if (user.empty()) return Outcome::Nothing;
+    if (user.empty()) {
+        say("none of the chat's skills could be read");
+        return Outcome::Refused;
+    }
 
     std::optional<std::string> reply;
     try {
@@ -521,6 +577,8 @@ SkillLearner::Outcome SkillLearner::reviewNext(MemoryStore& store, const SkillLi
 
 namespace {
 
+constexpr const char* kMarkerPrefix = "gaiacpp-turn-";
+
 long long thisProcess() {
 #ifdef _WIN32
     return static_cast<long long>(_getpid());
@@ -528,21 +586,6 @@ long long thisProcess() {
     return static_cast<long long>(getpid());
 #endif
 }
-
-bool processIsRunning(long long pid) {
-#ifdef _WIN32
-    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
-    if (!process) return false;
-    DWORD code = 0;
-    const bool running = GetExitCodeProcess(process, &code) && code == STILL_ACTIVE;
-    CloseHandle(process);
-    return running;
-#else
-    return kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
-#endif
-}
-
-constexpr const char* kMarkerPrefix = "gaiacpp-turn-";
 
 fs::path markerFolder() {
     const std::string home = gaiaHome();
@@ -553,6 +596,29 @@ fs::path markerFolder() {
 // Said once: every turn would say it again.
 void sayOnce(std::atomic<bool>& said, const std::string& what) {
     if (!said.exchange(true)) std::cerr << "gaiacpp: " << what << std::endl;
+}
+
+enum class Held { Yes, No, Gone };
+
+// Whether a process still holds the marker at `file`. The system drops the hold when its
+// process ends, however it ends, so a crash never leaves a marker that reads as busy.
+Held heldByAProcess(const fs::path& file) {
+#ifdef _WIN32
+    const HANDLE probe = CreateFileW(file.wstring().c_str(), GENERIC_READ,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (probe == INVALID_HANDLE_VALUE) {
+        return GetLastError() == ERROR_SHARING_VIOLATION ? Held::Yes : Held::Gone;
+    }
+    CloseHandle(probe);
+    return Held::No;
+#else
+    const int probe = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+    if (probe < 0) return Held::Gone;
+    const bool held = ::flock(probe, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    ::close(probe);
+    return held ? Held::Yes : Held::No;
+#endif
 }
 
 }  // namespace
@@ -567,12 +633,24 @@ TurnMarker::TurnMarker() noexcept {
         fs::create_directories(folder, ec);
         const fs::path file =
             folder / (kMarkerPrefix + std::to_string(thisProcess()) + "-" + std::to_string(serial.fetch_add(1)));
-        if (std::ofstream(file).put('1')) {
-            path_ = file.u8string();
-        } else {
-            sayOnce(said, "could not write " + file.u8string() +
-                              ", so another gaiacpp can't tell this one is mid-turn");
+#ifdef _WIN32
+        // No sharing: another process cannot open it while this one lives. Removed when the handle closes.
+        const HANDLE held = CreateFileW(file.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (held != INVALID_HANDLE_VALUE) handle_ = reinterpret_cast<std::intptr_t>(held);
+#else
+        const int held = ::open(file.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
+        if (held >= 0 && ::flock(held, LOCK_EX | LOCK_NB) == 0) {
+            handle_ = held;
+        } else if (held >= 0) {
+            ::close(held);
         }
+#endif
+        if (handle_ == -1) {
+            sayOnce(said, "could not hold " + file.u8string() + ", so another gaiacpp can't tell this one is mid-turn");
+            return;
+        }
+        path_ = file.u8string();
     } catch (const std::exception& e) {
         sayOnce(said, std::string("could not mark this turn for other gaiacpp processes: ") + e.what());
     } catch (...) {
@@ -581,9 +659,18 @@ TurnMarker::TurnMarker() noexcept {
 }
 
 TurnMarker::~TurnMarker() {
-    if (path_.empty()) return;
-    std::error_code ec;
-    fs::remove(fs::u8path(path_), ec);
+    if (handle_ == -1) return;
+#ifdef _WIN32
+    CloseHandle(reinterpret_cast<HANDLE>(handle_));
+#else
+    try {
+        std::error_code ec;
+        fs::remove(fs::u8path(path_), ec);
+    } catch (...) {
+        // Left behind: the next check finds nobody holding it and clears it.
+    }
+    ::close(static_cast<int>(handle_));
+#endif
 }
 
 bool anotherGaiacppIsBusy() noexcept {
@@ -592,27 +679,27 @@ bool anotherGaiacppIsBusy() noexcept {
         const fs::path folder = markerFolder();
         std::error_code ec;
         if (folder.empty() || !fs::is_directory(folder, ec)) return false;
-        const long long own = thisProcess();
+        const std::string own = kMarkerPrefix + std::to_string(thisProcess()) + "-";
+        const auto now = fs::file_time_type::clock::now();
         bool busy = false;
         std::vector<fs::path> left;
         for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
             const std::string name = it->path().filename().u8string();
-            if (name.rfind(kMarkerPrefix, 0) != 0) continue;
-            const std::string rest = name.substr(std::string(kMarkerPrefix).size());
-            const size_t dash = rest.find('-');
-            if (dash == 0 || dash == std::string::npos ||
-                !std::all_of(rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(dash),
-                             [](unsigned char c) { return std::isdigit(c); }) ||
-                dash > 18) {
-                continue;
+            if (name.rfind(kMarkerPrefix, 0) != 0 || name.rfind(own, 0) == 0) continue;
+            const Held held = heldByAProcess(it->path());
+            if (held == Held::Yes) {
+                busy = true;
+            } else if (held == Held::No) {
+                // One just made may not be held yet: only an old one is somebody's leftover.
+                std::error_code timeEc;
+                const auto written = fs::last_write_time(it->path(), timeEc);
+                if (!timeEc && now - written > std::chrono::seconds(30)) left.push_back(it->path());
             }
-            const long long pid = std::stoll(rest.substr(0, dash));
-            if (pid == own) continue;
-            if (processIsRunning(pid)) busy = true;
-            else left.push_back(it->path());
         }
-        if (ec) sayOnce(said, "could not read " + folder.u8string() + " to see whether another gaiacpp is mid-turn: " + ec.message());
-        // Left by a process that ended mid-turn.
+        if (ec) {
+            sayOnce(said, "could not read " + folder.u8string() + " to see whether another gaiacpp is mid-turn: " +
+                              ec.message());
+        }
         for (const fs::path& stale : left) fs::remove(stale, ec);
         return busy;
     } catch (const std::exception& e) {

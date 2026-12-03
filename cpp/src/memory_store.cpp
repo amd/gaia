@@ -781,21 +781,28 @@ std::optional<SkillDelta> MemoryStore::findDelta(const std::string& id) {
     return rowToDelta(s);
 }
 
-bool MemoryStore::approveDelta(const std::string& id) {
+bool MemoryStore::approveDelta(const std::string& id, const std::vector<std::string>& revises) {
     std::lock_guard<std::mutex> lock(mutex_);
+    // One transaction: two live corrections to the same words would leave the newer one never applying.
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
     // A superseded row can never resolve, so it is never activated.
     db_->prepare("UPDATE skill_deltas SET status = 'active', approved_at = ? "
                  "WHERE id = ? AND status = 'staged' AND superseded_by IS NULL")
         .bindAll(nowIso(), id)
         .execute();
-    return db_->changes() > 0;
+    if (db_->changes() == 0) return false;
+    for (const std::string& old : revises) {
+        db_->prepare("UPDATE skill_deltas SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL")
+            .bindAll(id, old)
+            .execute();
+    }
+    txn.commit();
+    return true;
 }
 
-bool MemoryStore::supersedeDelta(const std::string& id, const std::string& by) {
+bool MemoryStore::deleteStagedDelta(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
-    db_->prepare("UPDATE skill_deltas SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL")
-        .bindAll(by, id)
-        .execute();
+    db_->prepare("DELETE FROM skill_deltas WHERE id = ? AND status = 'staged'").bindAll(id).execute();
     return db_->changes() > 0;
 }
 

@@ -164,9 +164,23 @@ std::string GaiaAgent::learningConfirmSummary(const std::string& tool, const jso
     };
     if (tool == "review_skill_suggestion") {
         const std::string card = SkillLearner::describe(*memory_, SkillLearner::library(), text("id"));
+        // Kept so that approving applies this card and no other.
+        std::lock_guard<std::mutex> lock(shownCardsMu_);
+        shownCards_[text("id")] = card;
         return card.empty() ? "No skill suggestion is waiting under that id. Allowing it changes nothing." : card;
     }
+    if (tool == "dismiss_skill_suggestion") {
+        for (const SkillDelta& d : SkillLearner::pending(*memory_)) {
+            if (d.id != text("id")) continue;
+            return "Throw away the suggested change to the '" + SkillLearner::onCard(d.baseName) +
+                   "' skill, section '" + SkillLearner::onCard(d.anchorSection) + "'? It is deleted.";
+        }
+        return "No skill suggestion is waiting under that id. Allowing it changes nothing.";
+    }
     const std::string skill = text("skill");
+    if (skill.find_first_not_of(" \t\r\n") == std::string::npos) {
+        return "No skill was named, so no learned change is undone. Allowing it changes nothing.";
+    }
     const size_t n = memory_->searchDeltas(skill, learnedSkillScopes(), SkillDelta::kActive).size();
     return "Return the '" + SkillLearner::onCard(skill) + "' skill to its instructions as written? " +
            std::to_string(n) + (n == 1 ? " learned change stops" : " learned changes stop") +
@@ -203,7 +217,16 @@ void GaiaAgent::registerLearningTools() {
     review.callback = [this](const json& args) -> json {
         const std::string id = args.value("id", "");
         const std::optional<SkillDelta> before = memory_->findDelta(id);
-        const std::string why = SkillLearner::approve(*memory_, SkillLearner::library(), id);
+        std::string card;
+        {
+            std::lock_guard<std::mutex> lock(shownCardsMu_);
+            auto shown = shownCards_.find(id);
+            if (shown != shownCards_.end()) {
+                card = shown->second;
+                shownCards_.erase(shown);
+            }
+        }
+        const std::string why = SkillLearner::approve(*memory_, SkillLearner::library(), id, card);
         if (!why.empty()) return {{"status", "error"}, {"error", why}};
         return {{"status", "success"},
                 {"applied", true},
@@ -216,9 +239,12 @@ void GaiaAgent::registerLearningTools() {
     ToolInfo dismiss;
     dismiss.name = "dismiss_skill_suggestion";
     dismiss.description =
-        "Throw away one suggested skill correction (by id) when the user says they do not want it.";
+        "Throw away one suggested skill correction (by id) when the user says they do not want it. The user "
+        "confirms.";
     dismiss.parameters = {{"id", ToolParamType::STRING, true, "Suggestion id, as listed."}};
-    dismiss.policy = ToolPolicy::ALLOW;
+    dismiss.atomic = true;
+    dismiss.policy = ToolPolicy::CONFIRM;
+    dismiss.allowAlways = false;
     dismiss.callback = [this](const json& args) -> json {
         const std::string id = args.value("id", "");
         if (!SkillLearner::dismiss(*memory_, id)) {
@@ -239,6 +265,9 @@ void GaiaAgent::registerLearningTools() {
     undo.allowAlways = false;
     undo.callback = [this](const json& args) -> json {
         const std::string skill = args.value("skill", "");
+        if (skill.find_first_not_of(" \t\r\n") == std::string::npos) {
+            return {{"status", "error"}, {"error", "Name the skill whose learned changes to undo."}};
+        }
         const size_t n = SkillLearner::undoAll(*memory_, skill);
         if (n == 0) return {{"status", "error"}, {"error", "The '" + skill + "' skill has no learned changes."}};
         return {{"status", "success"}, {"skill", skill}, {"undone", n}};

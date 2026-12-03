@@ -1765,7 +1765,17 @@ private:
                 }
                 s->console->attach(run, reasoning);
                 if (run->cancelled) throw std::runtime_error("cancelled");
-                if (opts_.learning && !run->unattended && s->agent->learningAllowed()) announceSuggestions(*s);
+                // As the turn begins: memory erased while it runs must not be refilled from it.
+                std::optional<std::int64_t> eraseAtStart;
+                if (opts_.learning && !run->unattended && s->agent->learningAllowed()) {
+                    announceSuggestions(*s);
+                    try {
+                        eraseAtStart = MemoryStore(MemoryStore::defaultPath()).eraseCount();
+                    } catch (const std::exception& e) {
+                        std::cerr << "learning: this turn will not be reviewed, memory could not be read: " << e.what()
+                                  << std::endl;
+                    }
+                }
                 const std::string folderProblem = enterWorkingDirectory(*s, workdir);
                 if (!folderProblem.empty()) throw std::runtime_error(folderProblem);
                 if (undoRequested) {
@@ -1917,7 +1927,7 @@ private:
                         }
                     }
                     if (!s->temporary && !run->unattended && !terminal.value("failed", false)) {
-                        queueForLearning(*s, text, cfg.modelId);
+                        queueForLearning(*s, text, cfg.modelId, eraseAtStart);
                     }
                     if (hasTurns) {
                         // Before this turn the history was exactly what the UI sent; the rest is this turn.
@@ -2193,7 +2203,8 @@ private:
     }
 
     // Keeps a finished turn for the idle review. Only the user's words and the names of the skills go in.
-    void queueForLearning(Session& s, const std::string& text, const std::string& modelId) {
+    void queueForLearning(Session& s, const std::string& text, const std::string& modelId,
+                          std::optional<std::int64_t> eraseCount) {
         if (!opts_.learning || !s.agent || !s.agent->learningAllowed()) return;
         for (const auto& name : s.agent->skillsInPlay()) s.skillsUsed.insert(name);
         if (s.skillsUsed.empty()) return;
@@ -2203,12 +2214,8 @@ private:
         item.skills.assign(s.skillsUsed.begin(), s.skillsUsed.end());
         item.modelId = modelId;
         item.stillAllowed = [off = s.memoryOff, kept = s.memoryPrivate] { return !off->load() && !kept->load(); };
-        try {
-            item.eraseCount = MemoryStore(MemoryStore::defaultPath()).eraseCount();
-        } catch (const std::exception& e) {
-            std::cerr << "learning: turn not queued, memory could not be read: " << e.what() << std::endl;
-            return;
-        }
+        if (!eraseCount) return;  // said when it could not be read, as the turn began
+        item.eraseCount = *eraseCount;
         learner_.enqueue(std::move(item));
     }
 
@@ -2306,6 +2313,8 @@ private:
                               << std::endl;
                     break;
                 case SkillLearner::Outcome::Nothing:
+                    std::cerr << "learning: read a turn; it was not a correction" << std::endl;
+                    break;
                 case SkillLearner::Outcome::Idle:
                     break;
             }

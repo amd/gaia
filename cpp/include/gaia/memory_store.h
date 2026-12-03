@@ -113,10 +113,11 @@ public:
 
     std::optional<SkillDelta> findDelta(const std::string& id);
 
-    /// staged -> active. false when the row is not a live staged one.
-    bool approveDelta(const std::string& id);
-    /// Retires `id` in favour of `by`; the row is kept. false when already retired.
-    bool supersedeDelta(const std::string& id, const std::string& by);
+    /// staged -> active, retiring the active rows in `revises` in its favour (they are
+    /// kept). All or nothing. false when the row is not a live staged one.
+    bool approveDelta(const std::string& id, const std::vector<std::string>& revises = {});
+    /// Removes a row that was never approved, text and all. false when `id` is not a staged row.
+    bool deleteStagedDelta(const std::string& id);
     /// Stops a row applying without a replacement; the row is kept. false when nothing changed.
     bool archiveDelta(const std::string& id);
 

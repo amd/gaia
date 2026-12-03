@@ -344,6 +344,8 @@ private:
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
+    mutable std::mutex shownCardsMu_;
+    mutable std::map<std::string, std::string> shownCards_;  // suggestion id -> the approval card last built for it
     mutable std::mutex learnedNotesMu_;
     mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
     bool skillToolsRegistered_ = false;

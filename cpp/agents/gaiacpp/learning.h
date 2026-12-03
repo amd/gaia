@@ -101,7 +101,7 @@ public:
                              const SkillLibrary& skills, std::string* id = nullptr);
 
     /// The suggestions made here that still wait for the user, oldest first. One whose
-    /// chat was deleted, or made before memory was erased, is archived and left out.
+    /// chat was deleted, or made before memory was erased, is deleted and left out.
     static std::vector<SkillDelta> pending(MemoryStore& store);
 
     /// The approval card for suggestion `id`, on one line: exactly what approving it
@@ -109,10 +109,12 @@ public:
     static std::string describe(MemoryStore& store, const SkillLibrary& skills, const std::string& id);
 
     /// Makes a waiting suggestion take effect, retiring the correction it revises.
-    /// Returns "" when applied, else why not. Checked again against the skill as it is now.
-    static std::string approve(MemoryStore& store, const SkillLibrary& skills, const std::string& id);
+    /// `shownCard` is describe() as the person saw it: when the card would read
+    /// differently now, nothing is applied. Returns "" when applied, else why not.
+    static std::string approve(MemoryStore& store, const SkillLibrary& skills, const std::string& id,
+                               const std::string& shownCard);
 
-    /// Throws a waiting suggestion away (the row is kept, archived). false when none is waiting under `id`.
+    /// Throws a waiting suggestion away, text and all. false when none is waiting under `id`.
     static bool dismiss(MemoryStore& store, const std::string& id);
 
     /// Stops every learned change to `skill` applying; rows are kept. Returns how many.
@@ -122,7 +124,7 @@ public:
     static std::vector<std::string> wordsFromNowhere(const std::string& correctedText, const std::string& userMessage,
                                                      const std::string& sectionText);
 
-    /// `text` as a card shows it: on one line, with nothing that hides or reorders characters.
+    /// `text` as a card shows it: on one line, with only characters that are drawn where they stand.
     static std::string onCard(const std::string& text);
 
 private:
@@ -141,10 +143,11 @@ public:
 
 private:
     std::string path_;
+    std::intptr_t handle_ = -1;  // the open marker: the system lets go of it when the process ends
 };
 
 /// Whether another gaiacpp process sharing this GAIA folder is mid-turn. A marker
-/// whose process has gone is removed and not counted.
+/// no process holds any more is removed and not counted.
 bool anotherGaiacppIsBusy() noexcept;
 
 }  // namespace gaia

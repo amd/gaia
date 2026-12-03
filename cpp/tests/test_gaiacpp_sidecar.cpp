@@ -955,6 +955,16 @@ std::vector<gaia::SkillDelta> learnedRows(const fs::path& home, const std::strin
 
 std::string lessonReply(const json& lesson) { return reply(json{{"lesson", lesson}}.dump()); }
 
+// Reviews the sidecar has finished and found no correction in, by its own log. A turn sent
+// while a review is still being read would send that review round again.
+size_t reviewsThatFoundNothing(const fs::path& root) {
+    const std::string log = readFile(root / "sidecar.stderr");
+    const std::string line = "learning: read a turn; it was not a correction";
+    size_t n = 0;
+    for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++n;
+    return n;
+}
+
 const json kLimitFifty = {{"skill", "morning-brief"},
                           {"section", "commands"},
                           {"replaces", "--limit 20"},
@@ -974,7 +984,8 @@ TEST_F(GaiacppSidecar, WhileIdleACorrectionTheUserTypedBecomesASuggestionOnlyThe
     const json chat = {{"session_id", "chat-learn"}, {"allowed_paths", json::array({work_.string()})}};
     Turn first(port_, queryBody("learn-1", "write my morning brief", chat));
     ASSERT_TRUE(first.waitDone()) << first.describe();
-    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 4; }, seconds(20))) << "no review while idle";
+    ASSERT_TRUE(waitUntil([&] { return reviewsThatFoundNothing(root_) >= 1; }, seconds(30))) << "no review while idle";
+    EXPECT_EQ(mock().requestCount(), 4);
     EXPECT_TRUE(learnedRows(home, "staged").empty()) << "an ordinary request is not a correction";
 
     // Turn 2 is the correction; the review after it proposes the change.
@@ -1024,7 +1035,7 @@ TEST_F(GaiacppSidecar, WhileIdleACorrectionTheUserTypedBecomesASuggestionOnlyThe
     EXPECT_EQ(learnedRows(home, "active")[0].id, id);
 
     // From here on the skill loads corrected, and the user is not told again.
-    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 9; }, seconds(20)));
+    ASSERT_TRUE(waitUntil([&] { return reviewsThatFoundNothing(root_) >= 2; }, seconds(30)));
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
     mock().pushResponse(answerReply("done"));
     mock().pushResponse(lessonReply(nullptr));
@@ -1065,9 +1076,10 @@ TEST_F(GaiacppSidecar, AChatTurnStopsAReviewAtOnceAndTheReviewRunsAgainWhenIdle)
     // Idle again: the paused turn is read first, then the one that interrupted it.
     mock().pushResponse(lessonReply(nullptr));
     mock().pushResponse(lessonReply(nullptr));
-    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 6; }, seconds(30)))
+    ASSERT_TRUE(waitUntil([&] { return reviewsThatFoundNothing(root_) >= 2; }, seconds(40)))
         << readFile(root_ / "sidecar.stderr");
     const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 6u);
     EXPECT_NE(bodies[2].find("write my morning brief"), std::string::npos) << "the review that was cut short";
     EXPECT_NE(bodies[4].find("write my morning brief"), std::string::npos) << "and resumed";
     EXPECT_NE(bodies[5].find("USER MESSAGE:\\n<<<\\nhello\\n>>>"), std::string::npos) << bodies[5];
@@ -1107,6 +1119,19 @@ TEST_F(GaiacppSidecar, FullAccessAndSkippedPermissionsDoNotApproveALearnedChange
     ASSERT_TRUE(asks.waitDone()) << asks.describe();
     EXPECT_EQ(learnedRows(home, "staged").size(), 1u);
     EXPECT_TRUE(learnedRows(home, "active").empty());
+
+    // Throwing it away is the person's call as well, full access or not.
+    mock().pushResponse(toolReply("dismiss_skill_suggestion", {{"id", "delta_wait"}}));
+    mock().pushResponse(answerReply("Kept."));
+    Turn throwsAway(port_, queryBody("full-1b", "throw the suggestion away", chat));
+    const auto dismissCard = throwsAway.waitType("needs_confirmation");
+    ASSERT_TRUE(dismissCard.has_value()) << throwsAway.describe();
+    EXPECT_NE(dismissCard->value("summary", "").find("Throw away the suggested change to the 'morning-brief' skill"),
+              std::string::npos)
+        << dismissCard->dump();
+    ASSERT_TRUE(decide("full-1b", "deny", dismissCard->value("confirm_id", "")));
+    ASSERT_TRUE(throwsAway.waitDone()) << throwsAway.describe();
+    EXPECT_EQ(learnedRows(home, "staged").size(), 1u);
 
     // A one-shot run with every gated tool pre-approved has nobody to ask, so it is refused.
     mock().pushResponse(toolReply("review_skill_suggestion", {{"id", "delta_wait"}}));
@@ -1171,9 +1196,10 @@ TEST_F(GaiacppSidecar, AChatWithMemoryOffIsNeverReviewed) {
     mock().pushResponse(lessonReply(nullptr));
     Turn kept(port_, queryBody("mem-kept", "MEMORY_ON_CHAT write my morning brief", {{"session_id", "chat-on"}}));
     ASSERT_TRUE(kept.waitDone()) << kept.describe();
-    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 9; }, seconds(20)))
+    ASSERT_TRUE(waitUntil([&] { return reviewsThatFoundNothing(root_) >= 1; }, seconds(30)))
         << readFile(root_ / "sidecar.stderr");
     const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 9u);
     EXPECT_NE(bodies[8].find("USER MESSAGE:\\n<<<\\nMEMORY_ON_CHAT"), std::string::npos)
         << "a chat that keeps nothing was reviewed first: " << bodies[8];
     std::this_thread::sleep_for(milliseconds(1500));

@@ -71,7 +71,8 @@ ToolInfo installCliTool(CliSetupHost host = realCliSetupHost());
 
 /// Tools that change what the agent is told in every later chat: a person reads each change.
 inline bool changesLearnedSkills(const std::string& tool) {
-    return tool == "review_skill_suggestion" || tool == "undo_skill_changes";
+    return tool == "review_skill_suggestion" || tool == "dismiss_skill_suggestion" ||
+           tool == "undo_skill_changes";
 }
 
 /// Tools a person must approve even where approvals are otherwise answered by a switch.
