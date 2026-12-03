@@ -4192,6 +4192,81 @@ TEST(GaiaAgentTest, ALaterPassAnswersAFailureOfAnotherCommand) {
     EXPECT_EQ(wider->kind, ClaimGap::Kind::Contradicted);
 }
 
+// A failing run is never dropped for words in its output: "command not found" or "No tests found"
+// printed by the code under test, with a summary that shows tests failed, is a failure.
+TEST(GaiaAgentTest, AFailingRunIsNeverDroppedForWordsInItsOutput) {
+    const std::string answer = "All tests pass.";
+    for (const std::string out :
+         {"sh: 1: helper: command not found\n== 1 failed, 4 passed in 0.5s ==\n",
+          "No tests found in fixtures/empty\n== 1 failed, 4 passed in 0.5s ==\n",
+          "collected 0 items from plugin\nTraceback (most recent call last):\nAssertionError\n",
+          "error: no test target named `x` in docs\nthread 'main' panicked at src/lib.rs:3\n"}) {
+        const auto gap = GaiaAgent::unsupportedTestClaim(
+            answer, {edit("a.py"), shellRun("pytest -q", 0, "== 5 passed in 0.4s ==\n"), shellRun("pytest -q", 1, out)});
+        ASSERT_TRUE(gap) << out;
+        EXPECT_EQ(gap->kind, ClaimGap::Kind::Contradicted) << out;
+    }
+    // Its own usage error, as the run's last words with the tool's own exit code, is still no result.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {edit("a.py"), shellRun("npm run test:unit", 1, "npm ERR! Missing script: \"test:unit\"\n"),
+                           shellRun("npm test", 0, "Tests:       3 passed, 3 total\n")})),
+              "");
+}
+
+// Runners added as rows: each is found where it starts a command, and its summary is read.
+TEST(GaiaAgentTest, RunnersAddedAsRowsAreReadLikeTheOthers) {
+    const std::string answer = "All tests pass.";
+    struct Case {
+        const char* command;
+        const char* passed;
+        const char* failed;
+    };
+    for (const Case& c : std::vector<Case>{
+             {"mix test", "Finished in 0.05 seconds\n1 doctest, 3 tests, 0 failures\n",
+              "Finished in 0.05 seconds\n3 tests, 1 failure (1 excluded)\n"},
+             {"bazel test //...", "Executed 2 out of 2 tests: 2 tests pass.\n",
+              "Executed 2 out of 2 tests: 1 test passes and 1 fails locally.\n"},
+             {"pnpm -r test", "Tests:       4 passed, 4 total\n", "Tests:       1 failed, 3 passed, 4 total\n"},
+             {"bun test", " 3 pass\n 0 fail\nRan 3 tests across 1 files. [12.00ms]\n",
+              " 2 pass\n 1 fail\nRan 3 tests across 1 files. [12.00ms]\n"},
+             {"cargo nextest run", "     Summary [   0.005s] 3 tests run: 3 passed, 0 skipped\n",
+              "     Summary [   0.005s] 3 tests run: 2 passed, 1 failed, 0 skipped\n"}}) {
+        // The command row: a failure with no summary still counts as a failed test run.
+        const auto crashed = GaiaAgent::unsupportedTestClaim(answer, {edit("a.py"), shellRun(c.command, 1, "boom\n")});
+        ASSERT_TRUE(crashed) << c.command;
+        EXPECT_EQ(crashed->kind, ClaimGap::Kind::Contradicted) << c.command;
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {edit("a.py"), shellRun(c.command, 0, c.passed)})), "")
+            << c.command;
+        // The summary row: a failure its summary shows counts though the exit code was 0.
+        const auto gap = GaiaAgent::unsupportedTestClaim(answer, {edit("a.py"), shellRun(c.command, 0, c.failed)});
+        ASSERT_TRUE(gap) << c.command;
+        EXPECT_EQ(gap->kind, ClaimGap::Kind::Contradicted) << c.command;
+    }
+}
+
+// A command the claim names as its test run counts by its exit code, though no runner is known in it.
+TEST(GaiaAgentTest, ACommandTheClaimNamesCountsByItsExitCode) {
+    const std::string answer = "All tests pass with `./scripts/check.sh`.";
+    const auto gap = GaiaAgent::unsupportedTestClaim(answer, {edit("a.py"), shellRun("./scripts/check.sh", 1, "2 problems\n")});
+    ASSERT_TRUE(gap);
+    EXPECT_EQ(gap->kind, ClaimGap::Kind::Contradicted) << gap->reason;
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {edit("a.py"), shellRun("./scripts/check.sh --all", 0, "ok\n")})), "");
+    // Named on another line, it is not the claim's test run.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("I read `./scripts/check.sh`.\nAll tests pass.",
+                                                  {edit("a.py"), shellRun("./scripts/check.sh", 1, "2 problems\n")})),
+              "no tests were run this turn");
+}
+
+// How dependencies are fetched is not which tests run: a failed `cargo test --offline` is answered by `cargo test`.
+TEST(GaiaAgentTest, AnOfflineRunIsAnsweredByTheSameRunOnline) {
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All tests pass.",
+                  {edit("src/lib.rs"),
+                   shellRun("cargo test --offline", 101, "error: no matching package named `serde` found\n"),
+                   shellRun("cargo test", 0, "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n")})),
+              "");
+}
+
 // `cargo test 2>&1 | tail -3` on a crate with no doctests shows only `0 passed`: no result, not a failure.
 TEST(GaiaAgentTest, AMaskedRunThatShowsNoTestRanIsUnconfirmedNotFailed) {
     const auto gap = GaiaAgent::unsupportedTestClaim(
