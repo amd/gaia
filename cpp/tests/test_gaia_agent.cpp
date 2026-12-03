@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/bash_tools.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
@@ -286,7 +287,28 @@ TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
     EXPECT_GT(r.value("memory_total_gb", 0.0), 0.0) << r.dump();
     EXPECT_GT(r.value("disk_total_gb", 0.0), 0.0) << r.dump();
     EXPECT_LE(r.value("disk_free_gb", 0.0), r.value("disk_total_gb", 0.0)) << r.dump();
-    EXPECT_FALSE(r.contains("note")) << r.dump();
+    // Some containers mask the host's /proc/cpuinfo; never invent a model name.
+    if (!r.contains("cpu_model")) {
+        EXPECT_NE(r.value("note", "").find("CPU model"), std::string::npos) << r.dump();
+    } else {
+        EXPECT_FALSE(r.value("cpu_model", "").empty()) << r.dump();
+    }
+    EXPECT_TRUE(r.contains("gpu_devices")) << r.dump();
+    EXPECT_TRUE(r.contains("npu_devices")) << r.dump();
+    // A model server is not running in this test, so unknown devices must not look absent.
+    EXPECT_NE(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
+}
+
+TEST(GaiaAgentTest, SystemInfoListsNamedDevicesFromLemonade) {
+    const auto tool = BashTools::systemInfo([] {
+        return json{{"devices", {{"amd_gpu", json::array({{{"available", true}, {"name", "Radeon 860M"}}})},
+                                  {"amd_npu", {{"available", true}, {"name", "Ryzen AI NPU"}}},
+                                  {"nvidia_gpu", {{"available", false}, {"name", "Unavailable GPU"}}}}}};
+    });
+    const json r = tool.callback(json::object());
+    EXPECT_EQ(r["gpu_devices"], json::array({"Radeon 860M"}));
+    EXPECT_EQ(r["npu_devices"], json::array({"Ryzen AI NPU"}));
+    EXPECT_EQ(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
 }
 
 TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {

@@ -3697,21 +3697,72 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
         @tool
         def get_system_info() -> dict:
-            """Get information about the current system (OS, CPU, memory, disk).
+            """Get information about the current system (OS, CPU, GPU/NPU, memory, disk).
 
             Answers "how much free disk space / memory do I have?" directly; no
             shell command is needed.
 
             Returns:
-                Dictionary with os, cpu, memory (total, available), disk (total,
-                free, percent used), and python version info
+                Dictionary with os, cpu model, available GPU/NPU names, memory,
+                disk, and python version info. Unknown devices are reported.
             """
             import sys
 
             info: dict = {
                 "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
                 "python": sys.version.split()[0],
+                "gpu_devices": [],
+                "npu_devices": [],
             }
+            # Linux's platform.processor() can be empty even when /proc/cpuinfo has the model.
+            processor = platform.processor()
+            if platform.system() == "Linux":
+                try:
+                    with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
+                        processor = next(
+                            (
+                                line.split(":", 1)[1].strip()
+                                for line in cpuinfo
+                                if line.startswith("model name") and ":" in line
+                            ),
+                            processor,
+                        )
+                except OSError:
+                    pass
+            if processor:
+                info["cpu_model"] = processor
+            else:
+                info["note"] = "CPU model could not be read."
+
+            try:
+                from gaia.llm.lemonade_client import LemonadeClient
+
+                hardware = LemonadeClient(verbose=False).get_system_info(timeout=(1, 2))
+                devices = hardware.get("devices")
+                if not isinstance(devices, dict):
+                    raise ValueError("no device list")
+                for key in (
+                    "amd_igpu",
+                    "amd_dgpu",
+                    "amd_gpu",
+                    "nvidia_gpu",
+                    "metal",
+                    "amd_npu",
+                ):
+                    entries = devices.get(key, [])
+                    for device in entries if isinstance(entries, list) else [entries]:
+                        if not isinstance(device, dict) or not device.get("available"):
+                            continue
+                        name = device.get("name")
+                        if isinstance(name, str) and name:
+                            kind = "npu_devices" if key == "amd_npu" else "gpu_devices"
+                            if name not in info[kind]:
+                                info[kind].append(name)
+            except Exception:  # hardware discovery must not hide OS memory/disk results
+                info["note"] = (
+                    info.get("note", "")
+                    + " GPU/NPU devices could not be read (model server unavailable)."
+                ).strip()
             try:
                 import psutil
 

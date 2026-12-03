@@ -666,3 +666,32 @@ def test_system_info_reports_free_disk_space_as_macos_counts_it(agent, monkeypat
 
     assert info["disk_free_gb"] == 5.3
     assert info["disk_used_pct"] == 97.8
+
+
+def test_system_info_names_available_gpu_and_npu(agent, lemonade):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    lemonade.get_system_info.return_value = {
+        "devices": {
+            "amd_gpu": [{"name": "Radeon 860M", "available": True}],
+            "amd_npu": {"name": "Ryzen AI NPU", "available": True},
+            "nvidia_gpu": {"name": "Unavailable GPU", "available": False},
+        }
+    }
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["cpu_model"]
+    assert "GPU/NPU" not in info.get("note", ""), info.get("note")
+    assert info["gpu_devices"] == ["Radeon 860M"]
+    assert info["npu_devices"] == ["Ryzen AI NPU"]
+
+
+def test_system_info_marks_devices_unknown_when_server_is_down(agent, lemonade):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    lemonade.get_system_info.side_effect = ConnectionError("server offline")
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["gpu_devices"] == []
+    assert info["npu_devices"] == []
+    assert "could not be read" in info["note"]

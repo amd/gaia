@@ -437,7 +437,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         target_link_libraries(gaiacpp PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     endif()
     if(WIN32)
-        target_link_libraries(gaiacpp PRIVATE psapi ws2_32)
+        target_link_libraries(gaiacpp PRIVATE psapi ws2_32 advapi32)
         # The manifest makes UTF-8 the process code page, so a path outside the
         # PC's legacy code page survives every narrow string and file call.
         if(MSVC)
@@ -545,6 +545,9 @@ if(GAIA_BUILD_TESTS)
         GTest::gtest_main
         GTest::gmock
     )
+    if(WIN32)
+        target_link_libraries(tests_mock PRIVATE advapi32)
+    endif()
 
     # VLM tests need httplib (mock LLM server) and the fixtures directory.
     if(httplib_FOUND)
