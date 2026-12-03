@@ -292,6 +292,46 @@ TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
     EXPECT_FALSE(r.contains("note")) << r.dump();
 }
 
+// Each OS reads its figures its own way (Windows APIs, Mach, /proc): every one must make sense.
+TEST(GaiaAgentTest, SystemInfoFiguresAreInRangeOnThisOs) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.toolRegistry().executeTool("get_system_info", json::object());
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+
+    const std::string os = r.value("os", "");
+#ifdef _WIN32
+    EXPECT_EQ(os.rfind("Windows (", 0), 0u) << os;
+#elif defined(__APPLE__)
+    EXPECT_EQ(os.rfind("Darwin ", 0), 0u) << os;
+#else
+    EXPECT_EQ(os.rfind("Linux ", 0), 0u) << os;
+#endif
+    EXPECT_GE(r.value("cpu_count", 0), 1) << r.dump();
+    const double cpu = r.value("cpu_percent", -1.0);
+    EXPECT_GE(cpu, 0.0) << r.dump();
+    EXPECT_LE(cpu, 100.0) << r.dump();
+
+    const double total = r.value("memory_total_gb", 0.0);
+    const double available = r.value("memory_available_gb", -1.0);
+    const double used = r.value("memory_used_pct", -1.0);
+    EXPECT_GT(available, 0.0) << r.dump();
+    EXPECT_LE(available, total) << r.dump();
+    EXPECT_GE(used, 0.0) << r.dump();
+    EXPECT_LE(used, 100.0) << r.dump();
+    // Gigabytes are rounded to a tenth before they're shown; the percentage isn't.
+    EXPECT_NEAR(used, (total - available) / total * 100.0, 2.0) << r.dump();
+
+    const double diskTotal = r.value("disk_total_gb", 0.0);
+    const double diskFree = r.value("disk_free_gb", -1.0);
+    const double diskUsed = r.value("disk_used_pct", -1.0);
+    EXPECT_GE(diskFree, 0.0) << r.dump();
+    EXPECT_GE(diskUsed, 0.0) << r.dump();
+    EXPECT_LE(diskUsed, 100.0) << r.dump();
+    EXPECT_NEAR(diskUsed, (diskTotal - diskFree) / diskTotal * 100.0, 2.0) << r.dump();
+}
+
 TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -5575,4 +5615,86 @@ TEST(GaiaAgentTest, ASeparateVisionModelKeepsTheSmallerReplyLimit) {
     GaiaAgent agent(cfg, o);
     ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 2048);
+}
+
+namespace {
+// Sets one environment variable for a test and puts back what was there.
+struct ScopedEnvVar {
+    std::string name, prev;
+    bool had = false;
+    ScopedEnvVar(std::string n, const std::string& value) : name(std::move(n)) {
+        if (const char* v = std::getenv(name.c_str())) {
+            prev = v;
+            had = true;
+        }
+        put(value);
+    }
+    ~ScopedEnvVar() { put(had ? prev : ""); }
+    void put(const std::string& v) const {
+#ifdef _WIN32
+        _putenv_s(name.c_str(), v.c_str());
+#else
+        if (v.empty()) unsetenv(name.c_str());
+        else setenv(name.c_str(), v.c_str(), 1);
+#endif
+    }
+};
+}  // namespace
+
+// Local only restricts which models answer, not the web: Internet off is the web's switch.
+TEST(GaiaAgentTest, LocalOnlyLeavesWebSearchOn) {
+    httplib::Server srv;
+    std::atomic<int> hits{0};
+    srv.Post("/html/", [&](const httplib::Request&, httplib::Response& res) {
+        ++hits;
+        res.set_content(
+            R"(<html><body>
+               <div class="result">
+                 <a class="result__a" href="https://github.com/amd/gaia">AMD GAIA GitHub</a>
+                 <a class="result__snippet">Open-source local AI agents.</a>
+               </div>
+               </body></html>)",
+            "text/html; charset=utf-8");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread runner([&] { srv.listen_after_bind(); });
+    struct StopSearchServer {
+        httplib::Server& s;
+        std::thread& t;
+        ~StopSearchServer() {
+            s.stop();
+            if (t.joinable()) t.join();
+        }
+    } stop{srv, runner};
+
+    // Local only, both where GAIA keeps it and where GAIA_POLICY_FILE points.
+    Workdir home;
+    const fs::path policy = home.path / "policy.json";
+    std::ofstream(policy) << R"({"network_policy": "local_ai_only"})";
+    ScopedEnvVar gaiaHome("GAIA_HOME", home.path.u8string());
+    ScopedEnvVar policyFile("GAIA_POLICY_FILE", policy.u8string());
+
+    Workdir w;
+    bench::MockLlmServer mock;
+    AllowPrivateFetch allow;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    o.internetOff = std::make_shared<std::atomic<bool>>(false);
+    GaiaAgent agent(cfgFor(mock), o);
+    ScopedSearchUrl url("http://127.0.0.1:" + std::to_string(port) + "/html/");
+
+    const json r = agent.toolRegistry().executeTool("web_search", json{{"query", "amd gaia"}});
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(hits.load(), 1) << "the search must reach the search engine";
+    ASSERT_EQ(r["results"].size(), 1u) << r.dump();
+    EXPECT_EQ(r["results"][0]["url"], "https://github.com/amd/gaia");
+    EXPECT_EQ(r.dump().find("Local only"), std::string::npos) << r.dump();
+
+    // Internet off still refuses it, with Local only on or not.
+    o.internetOff->store(true);
+    const json off = agent.toolRegistry().executeTool("web_search", json{{"query", "amd gaia"}});
+    EXPECT_EQ(off["status"], "error") << off.dump();
+    EXPECT_NE(off.value("error", "").find("internet is off"), std::string::npos) << off.dump();
+    EXPECT_EQ(hits.load(), 1) << "no request with the internet off";
 }
