@@ -2128,6 +2128,10 @@ class TestTitlesHideSecrets:
         ("My OTP code 829301 just arrived", "829301"),
         ("Mein Passwort lautet Sonne123", "Sonne123"),
         ("My account number is 12345678 at the credit union", "12345678"),
+        ("Card number 4111 1111 1111 1111", "1111 1111"),
+        ("My card number is 4111-1111-1111-1111, keep it", "1111-1111"),
+        ("Account number 1234 5678 9012 at the bank", "5678 9012"),
+        ("IBAN DE89 3704 0044 0532 0130 00 for rent", "0532 0130"),
         (
             "Store my API key sk-test-9f8e7d6c5b4a3f2e1d for the weather service",
             "sk-test-9f8e7d6c5b4a3f2e1d",

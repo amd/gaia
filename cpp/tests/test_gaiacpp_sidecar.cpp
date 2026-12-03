@@ -1585,6 +1585,29 @@ TEST_F(GaiacppSidecar, AnUncheckedShellCommandCarriesARiskNote) {
 }
 #endif
 
+// #9784: the desktop card says before approval that nothing delivers a reminder until Discord is paired.
+TEST_F(GaiacppSidecar, AnAutomationNothingCanDeliverCarriesARiskNote) {
+    const json call = {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}};
+    for (int i = 0; i < 2; ++i) {
+        mock().pushResponse(toolReply("create_automation", call));
+        mock().pushResponse(answerReply("ok"));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.string()});
+
+    auto unpaired = runTurn(*this, port_, "run-auto1", "chat-auto", allowed, "deny");
+    ASSERT_TRUE(unpaired);
+    const std::string note = (*unpaired)["prompt_context"].value("risk_note", "");
+    EXPECT_NE(note.find("only through Discord, which isn't connected"), std::string::npos) << unpaired->dump();
+
+    fs::create_directories(root_ / "home" / "discord");
+    std::ofstream(root_ / "home" / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    auto paired = runTurn(*this, port_, "run-auto2", "chat-auto", allowed, "deny");
+    ASSERT_TRUE(paired);
+    EXPECT_FALSE(paired->contains("prompt_context") && (*paired)["prompt_context"].contains("risk_note"))
+        << paired->dump();
+}
+
 TEST_F(GaiacppSidecar, AlwaysOnAShellCommandCoversThatScopeInThatChatOnly) {
     // mkdir changes the disk, so it asks on every shell (bash, Git Bash, cmd.exe), and its grant is "mkdir commands".
     for (const char* command : {"mkdir sub1", "mkdir sub2", "rmdir sub1", "mkdir sub3", "mkdir sub4"}) {
@@ -3205,6 +3228,48 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillRefusesAPathOutsideAndNamesFullAccess
     EXPECT_NE(answer.find("--full-access"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("gaia config set"), std::string::npos) << "the flag works here now: " << answer;
     EXPECT_EQ(t.raw().find("outside secret 4471"), std::string::npos);
+}
+
+// Skipping approvals keeps the folders: a program file GAIA can't look inside could leave them, so
+// it is not run unasked, and the refusal names --full-access. A checked command inside still runs.
+TEST_F(GaiacppSidecar, SkipPermissionsStillHoldsACommandGaiaCantCheck) {
+    const bool posix = !gaia::BashTools::detectShell().empty();
+    const fs::path made = root_ / "outside" / "made.txt";
+    if (posix) {
+        std::ofstream(work_ / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > ../outside/made.txt\n";
+        std::error_code ec;
+        fs::permissions(work_ / "mk.sh", fs::perms::owner_all, fs::perm_options::add, ec);
+    } else {
+        std::ofstream(work_ / "mk.cmd") << "@echo x> ..\\outside\\made.txt\r\n";
+    }
+    mock().pushResponse(toolReply("bash_execute", {{"command", posix ? "./mk.sh" : "mk.cmd"}}));
+    mock().pushResponse(toolReply("bash_execute", {{"command", posix ? "cat note.txt" : "type note.txt"}}));
+    mock().pushResponse(answerReply("Read it."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json extra = {{"surface", "cli"},
+                        {"can_answer_questions", false},
+                        {"skip_permissions", true},
+                        {"working_directory", work_.string()},
+                        {"allowed_paths", json::array({work_.string()})}};
+    {
+        Turn t(port_, queryBody("run-skip-unchecked", "run the script", extra));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+        const auto final = t.waitType("final");
+        ASSERT_TRUE(final) << t.describe();
+        EXPECT_EQ((*final)["failed"], true) << t.describe();
+        const std::string answer = (*final)["answer"].get<std::string>();
+        EXPECT_NE(answer.find("--full-access"), std::string::npos) << answer;
+        EXPECT_NE(answer.find("can't check where that command reads or writes"), std::string::npos) << answer;
+    }
+    EXPECT_FALSE(fs::exists(made)) << "a program GAIA can't check ran unasked";
+
+    Turn inside(port_, queryBody("run-skip-checked", "read the note", extra));
+    ASSERT_TRUE(inside.waitDone(seconds(30))) << inside.describe();
+    auto events = inside.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << inside.describe();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << inside.describe();
+    EXPECT_FALSE(events.back().value("failed", false)) << inside.describe();
+    EXPECT_EQ(events.back()["answer"], "Read it.");
 }
 
 TEST_F(GaiacppSidecar, AnInstallNobodyCanApproveNamesTheCommandNotAFlag) {

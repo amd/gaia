@@ -7589,6 +7589,8 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+const UNDELIVERED_NOTE = "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
+
 for (const locale of ['ar', 'en'] as const) {
     test(`a file-write prompt words its heading and always button in the UI language (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
@@ -7615,18 +7617,24 @@ for (const locale of ['ar', 'en'] as const) {
     test(`an automation prompt asks in plain words (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
             type: 'permission_request', tool: 'create_automation', tool_label: 'Creating automation', confirm_id: 'c-automation',
-            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.' },
+            // Fast and light's note while Discord isn't paired (#9784).
+            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.', _risk_note: UNDELIVERED_NOTE },
         }]);
         await open(page, `#${ANSWER_SESSION}`, locale);
         await page.locator('textarea').first().fill('remind me tomorrow at 9am to water the plants');
         await page.keyboard.press('Enter');
         const card = page.locator('.perm-card');
         await expect(card).toBeVisible();
+        const risk = card.locator('.perm-card-risk');
         if (locale === 'ar') {
             await expect(card.locator('.perm-card-title')).toContainText('إنشاء مهمة تلقائية');
+            await expect(risk).toContainText('لن يصلك هذا بعد');
+            // The translation's own bidi isolates are layout, not hidden characters to show.
+            await expect(risk).not.toContainText('[U+');
             expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
         } else {
             await expect(card.locator('.perm-card-title')).toHaveText('Allow creating an automation?');
+            await expect(risk).toHaveText(UNDELIVERED_NOTE);
         }
         await shot(page, `permission-automation-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -7657,6 +7665,7 @@ for (const locale of ['ar', 'en'] as const) {
         if (locale === 'ar') {
             await expect(risk).toContainText('لا يستطيع GAIA التحقق');
             await expect(risk).toContainText('يشغّل تعليمات برمجية');
+            await expect(risk).not.toContainText('[U+');
             await expect(step).toContainText('أضاف المستندات');
         } else {
             await expect(risk).toHaveText(UNCHECKED_NOTE);

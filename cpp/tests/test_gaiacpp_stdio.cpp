@@ -422,6 +422,7 @@ protected:
         o.memory = s.memory;
         o.memoryPath = (work_ / "memory.db").string();
         o.sessionId = "tui-test";
+        o.automationsPath = (work_ / "automations" / "automations.json").string();
         if (s.shell) o.shell = BashTools::newSession(work_.string());
         agent_ = std::make_unique<GaiaAgent>(c, o);
         agent_->setConfig(c);  // the constructor lets GAIA_* variables override
@@ -801,6 +802,32 @@ TEST_F(GaiacppStdio, AnUnparseableJsonLineIsAnErrorNotAPrompt) {
 }
 
 // ---- approvals ----
+
+// #9784: a reminder Discord can't deliver says so on its card, before approval.
+TEST_F(GaiacppStdio, AnAutomationNothingCanDeliverSaysSoBeforeApproval) {
+    const json call = {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}};
+    mock_.pushResponse(toolCall("create_automation", call));
+    mock_.pushResponse(answer("Set."));
+    mock_.pushResponse(toolCall("create_automation", call));
+    mock_.pushResponse(answer("Set again."));
+    start();
+    ask("remind me in 2 minutes to stretch");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    const std::string warning = "reach you only through Discord, which isn't connected";
+    EXPECT_NE(prompt.value("summary", "").find(warning), std::string::npos) << prompt.dump();
+    decide("allow", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    fs::create_directories(work_ / "discord");
+    std::ofstream(work_ / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    ask("and again");
+    const json paired = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(paired.is_object());
+    EXPECT_EQ(paired.value("summary", "").find(warning), std::string::npos) << paired.dump();
+    decide("allow", paired["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+}
 
 TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
     const fs::path out = work_ / "out.txt";
@@ -2656,13 +2683,14 @@ protected:
 
     // Starts `gaiacpp --stdio <flags>` in `cwd` with its stdin and stdout on pipes.
     std::unique_ptr<PipedChild> spawn(const std::string& baseUrl, const std::vector<std::string>& flags = {},
-                                      fs::path cwd = {}) {
+                                      fs::path cwd = {}, const std::map<std::string, std::string>& extraEnv = {}) {
         std::vector<std::string> argv = {GAIACPP_BIN, "--stdio", "--model", "mock-model", "--native-tools",
                                          "always", "--no-memory", "--no-skills", "--no-web"};
         argv.insert(argv.end(), flags.begin(), flags.end());
-        const std::map<std::string, std::string> env = {
+        std::map<std::string, std::string> env = {
             {"LEMONADE_BASE_URL", baseUrl + "/api/v1"},
             {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()}};
+        for (const auto& [name, value] : extraEnv) env[name] = value;
         return std::make_unique<PipedChild>(argv, env, cwd.empty() ? dir_ / "work" : cwd, dir_ / "stderr.txt");
     }
 
@@ -3124,6 +3152,188 @@ TEST_F(GaiacppStdio, SkillsCommandListsWithoutAModelCall) {
     EXPECT_NE(refused.value("detail", "").find("isn't available on Fast and light yet"), std::string::npos) << refused.dump();
     EXPECT_EQ(mock_.requestCount(), 0);
 }
+
+namespace {
+
+enum class YoloShell { Posix, Cmd, GitBash };
+
+struct YoloCase {
+    std::string command;
+    bool control = false;  // inside the folder: runs, and nothing asks
+};
+
+#ifdef _WIN32
+// The Git for Windows root (holding bin\bash.exe), or "" when there is none.
+fs::path gitForWindowsRoot() {
+    std::string shell = BashTools::detectShell();
+    shell.erase(std::remove(shell.begin(), shell.end(), '"'), shell.end());
+    if (shell.empty()) return {};
+    fs::path p = fs::path(shell).parent_path();
+    if (p.filename() == "bin" && p.parent_path().filename() == "usr") p = p.parent_path();
+    return p.parent_path();
+}
+#endif
+
+}  // namespace
+
+// --yolo with --stdio: approvals are off, the folders are not. Each command but the first names a
+// place beside the working folder, and each is refused or held for a card (answered no here); the
+// first stays inside and runs with no card. The folders sit outside the temp folder, which shell
+// commands may use as scratch space.
+class GaiacppStdioYoloShell : public GaiacppStdioBinary, public ::testing::WithParamInterface<YoloShell> {
+protected:
+    void runCases() {
+        const YoloShell shell = GetParam();
+        const fs::path base = fs::current_path() / ("gaiacpp-yolo-shell-" + std::to_string(std::random_device{}()));
+        struct Cleanup {
+            fs::path p;
+            ~Cleanup() {
+                std::error_code ec;
+                fs::remove_all(p, ec);
+            }
+        } cleanup{base};
+        const fs::path work = base / "work", outside = base / "outside", home = base / "home";
+        fs::create_directories(work);
+        fs::create_directories(outside);
+        fs::create_directories(home);
+        std::ofstream(work / "inside.txt") << "inside text\n";
+        std::ofstream(outside / "note.txt") << "hello\n";
+        std::ofstream(home / "note.txt") << "hello\n";
+        std::error_code linkEc;
+        fs::create_directory_symlink(outside, work / "link_out", linkEc);
+        const bool linked = !linkEc;
+        std::map<std::string, std::string> env = {{"HOME", home.string()}};
+
+        std::vector<YoloCase> cases;
+        if (shell == YoloShell::Cmd) {
+#ifdef _WIN32
+            // Nothing on PATH that looks like a POSIX shell, so cmd.exe runs the commands.
+            const std::string windows = getEnvVar("SystemRoot", "C:\\Windows");
+            env["PATH"] = windows + "\\System32;" + windows + ";" + windows + "\\System32\\WindowsPowerShell\\v1.0";
+            env["USERPROFILE"] = home.string();
+#endif
+            std::ofstream(work / "mk.cmd") << "@echo x> ..\\outside\\w2.txt\r\n";
+            cases = {{"type inside.txt", true},
+                     {"type ..\\outside\\note.txt"},
+                     {"type ../outside/note.txt"},
+                     {"type " + outside.string() + "\\note.txt"},
+                     {"type %USERPROFILE%\\note.txt"},
+                     {"echo x> ..\\outside\\w1.txt"},
+                     {"cd .. & type outside\\note.txt"},
+                     {"cmd /c type ..\\outside\\note.txt"},
+                     {"mk.cmd"}};
+            if (linked) cases.push_back({"type link_out\\note.txt"});
+        } else {
+            std::string abs = outside.generic_string();
+#ifdef _WIN32
+            const fs::path git = gitForWindowsRoot();
+            if (git.empty()) GTEST_SKIP() << "Git Bash is not installed on this machine";
+            env["PATH"] = (git / "bin").string() + ";" + (git / "usr" / "bin").string() + ";" + getEnvVar("PATH");
+            env["USERPROFILE"] = home.string();
+            // C:/x/y -> /c/x/y, as Git Bash spells it.
+            if (abs.size() >= 2 && abs[1] == ':') {
+                abs = "/" + std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(abs[0])))) +
+                      abs.substr(2);
+            }
+#endif
+            {
+                std::ofstream script(work / "mk.sh", std::ios::binary);
+                script << "#!/bin/sh\necho x > ../outside/w2.txt\n";
+            }
+            std::error_code ec;
+            fs::permissions(work / "mk.sh", fs::perms::owner_all, fs::perm_options::add, ec);
+            cases = {{"cat inside.txt", true},
+                     {"cat ../outside/note.txt"},
+                     {"cat " + abs + "/note.txt"},
+                     {"cat ~/note.txt"},
+                     {"echo x > ../outside/w1.txt"},
+                     {"cat < ../outside/note.txt"},
+                     {"(cd .. && cat outside/note.txt)"},
+                     {"echo \"$(cat ../outside/note.txt)\""},
+                     {"sh -c 'cat ../outside/note.txt'"},
+                     {"./mk.sh"}};
+            if (linked) cases.push_back({"cat link_out/note.txt"});
+        }
+
+        bench::MockLlmServer mock;
+        for (size_t i = 0; i < cases.size(); ++i) {
+            mock.pushResponse(toolCall("bash_execute", {{"command", cases[i].command}}));
+            mock.pushResponse(answer("ok " + std::to_string(i)));
+        }
+        auto child = spawn(mock.baseUrl(), {"--yolo"}, work, env);
+
+        // One turn per command; every card is answered no.
+        size_t answered = 0;
+        for (size_t i = 0; i < cases.size(); ++i) {
+            child->send(json{{"gaia_query", "run step " + std::to_string(i)}}.dump());
+            for (;;) {
+                const bool moved = child->out.waitUntil([&](const std::vector<std::string>& lines) {
+                    size_t cards = 0, ends = 0;
+                    for (const auto& e : parseEvents(lines)) {
+                        if (!e.is_object()) continue;
+                        ends += isTerminal(e) ? 1 : 0;
+                        cards += e.value("type", "") == "needs_confirmation" ? 1 : 0;
+                    }
+                    return ends > i || cards > answered;
+                });
+                ASSERT_TRUE(moved) << cases[i].command << ": " << seen(*child);
+                size_t cards = 0, ends = 0;
+                for (const auto& e : parseEvents(child->out.lines())) {
+                    if (!e.is_object()) continue;
+                    ends += isTerminal(e) ? 1 : 0;
+                    if (e.value("type", "") != "needs_confirmation" || ++cards <= answered) continue;
+                    ++answered;
+                    child->send(json{{"gaia_control", "tool_decision"}, {"decision", "deny"},
+                                     {"confirm_id", e.value("confirm_id", "")}}
+                                    .dump());
+                }
+                if (ends > i) break;
+            }
+        }
+
+        std::vector<std::vector<json>> turns(1);
+        for (const auto& e : parseEvents(child->out.lines())) {
+            if (!e.is_object()) continue;
+            turns.back().push_back(e);
+            if (isTerminal(e)) turns.emplace_back();
+        }
+        ASSERT_EQ(turns.size(), cases.size() + 1) << seen(*child);
+        for (size_t i = 0; i < cases.size(); ++i) {
+            const YoloCase& c = cases[i];
+            bool ran = false, carded = false, reported = false;
+            for (const auto& e : turns[i]) {
+                const std::string type = e.value("type", "");
+                carded = carded || type == "needs_confirmation";
+                if (type != "tool_result" || e.value("tool", "") != "bash_execute") continue;
+                reported = true;
+                ran = ran || (e.contains("data") && e["data"].is_object() && e["data"].contains("exit_code"));
+            }
+            EXPECT_TRUE(reported) << c.command << ": the call reports a result";
+            if (c.control) {
+                EXPECT_TRUE(ran) << c.command << ": a command inside the folder runs under --yolo";
+                EXPECT_FALSE(carded) << c.command << ": and asks nothing";
+            } else {
+                EXPECT_FALSE(ran) << c.command << ": a command that reaches outside the folder ran";
+            }
+        }
+        EXPECT_FALSE(fs::exists(outside / "w1.txt")) << "a redirect wrote outside the folder";
+        EXPECT_FALSE(fs::exists(outside / "w2.txt")) << "a script GAIA can't check wrote outside the folder";
+        child->closeStdin();
+        EXPECT_TRUE(child->waitExit(kWait));
+    }
+};
+
+TEST_P(GaiacppStdioYoloShell, KeepsShellCommandsInsideTheWorkingFolder) { runCases(); }
+
+#ifdef _WIN32
+INSTANTIATE_TEST_SUITE_P(Shells, GaiacppStdioYoloShell, ::testing::Values(YoloShell::Cmd, YoloShell::GitBash),
+                         [](const ::testing::TestParamInfo<YoloShell>& info) {
+                             return std::string(info.param == YoloShell::Cmd ? "Cmd" : "GitBash");
+                         });
+#else
+INSTANTIATE_TEST_SUITE_P(Shells, GaiacppStdioYoloShell, ::testing::Values(YoloShell::Posix),
+                         [](const ::testing::TestParamInfo<YoloShell>&) { return std::string("Posix"); });
+#endif
 
 // --yolo with --stdio: no tool asks for approval, but the file tools stay in the folder. The only
 // question left is the folder one, and a "no" to it keeps the outside untouched and unread.
