@@ -860,7 +860,9 @@ int runMcp(const Cli& cli) {
         }
         return skip ? gaia::ToolConfirmResult::ALLOW_ONCE : gaia::ToolConfirmResult::UNATTENDED;
     });
-    agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
+    agent.setUnattendedRemedy(
+        "Use your MCP client's own file tools, or, if you configured gaiacpp manually, "
+        "add --dangerously-skip-permissions to that server's arguments.");
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
     server.run();
