@@ -1212,6 +1212,25 @@ TEST(JsonEventLifetime, TheHandlerMayGoFirstAndTheAgentStillRuns) {
     EXPECT_EQ(sink.count("needs_confirmation"), 0u);
 }
 
+TEST(JsonEventLifetime, AttachKeepsTheEmbeddersEarlierCancelCheck) {
+    bench::MockLlmServer mock;
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    std::atomic<bool> embedderStop{false};
+    agent.setCancelCheck([&embedderStop] { return embedderStop.load(); });
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.attach(agent);
+    ASSERT_TRUE(agent.cancelCheck());
+    EXPECT_FALSE(agent.cancelCheck()());
+    embedderStop = true;
+    EXPECT_TRUE(agent.cancelCheck()()) << "attach() must not drop a check set before it";
+    embedderStop = false;
+    h.cancelConfirmations();
+    EXPECT_TRUE(agent.cancelCheck()()) << "the handler's own stop still works";
+}
+
 TEST(JsonEventLifetime, CancelRacingTheAgentsDestructionIsSafe) {
     LineSink sink;
     std::ostream out(&sink);

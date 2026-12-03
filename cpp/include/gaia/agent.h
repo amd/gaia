@@ -272,6 +272,7 @@ public:
     /// Also stop when `check` returns true. Unlike requestCancel(), it isn't
     /// reset when a run starts, so a Stop that lands just before one holds.
     void setCancelCheck(std::function<bool()> check) { cancelCheck_ = std::move(check); }
+    const std::function<bool()>& cancelCheck() const { return cancelCheck_; }
 
     /// Called after every model call and tool call of a turn, as it happens,
     /// so a turn that is killed or hangs still leaves a record.

@@ -101,7 +101,8 @@ public:
 
     /// Route the agent's CONFIRM-policy tools through needs_confirmation events,
     /// and stop its run on cancelConfirmations() or a failed output. Replaces the
-    /// agent's confirm callback and cancel check (Agent::setCancelCheck). The
+    /// agent's confirm callback; a cancel check set before attach() still stops
+    /// the run, but one set after it replaces the handler's. Attach once. The
     /// handler keeps no reference to the agent, so either may be destroyed first.
     /// Throws std::logic_error under the Legacy schema.
     void attach(Agent& agent);

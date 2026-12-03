@@ -640,7 +640,9 @@ void JsonEventOutputHandler::attach(Agent& agent) {
     Agent* self = &agent;
     agent.setToolConfirmCallback(
         [state, self](const std::string& tool, const json& args) { return state->confirm(tool, args, self); });
-    agent.setCancelCheck([state] { return state->stopRequested(); });
+    // Keep a check the embedder set earlier rather than silently replacing it.
+    std::function<bool()> earlier = agent.cancelCheck();
+    agent.setCancelCheck([state, earlier] { return state->stopRequested() || (earlier && earlier()); });
 }
 
 ToolConfirmResult JsonEventOutputHandler::requestConfirmation(const std::string& tool, const json& args) {
