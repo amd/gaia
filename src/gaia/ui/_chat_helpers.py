@@ -2956,12 +2956,11 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
     """
     import requests
 
-    from gaia.llm.cloud_keys import PROVIDERS, CloudKeyError, reconnect_provider
+    from gaia.llm.cloud_keys import CloudKeyError, known_providers, reconnect_provider
     from gaia.llm.gateway import GatewayError
 
     provider, dot, _ = str(model_id or "").partition(".")
-    provider = provider.lower()
-    if not dot or provider not in PROVIDERS:
+    if not dot or provider not in known_providers():
         return True
     try:
         usable = reconnect_provider(provider)
