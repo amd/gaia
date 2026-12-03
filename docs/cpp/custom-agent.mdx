@@ -635,6 +635,8 @@ The limits are fixed and loud, not silent:
 
 Invalid UTF-8 in a payload becomes U+FFFD. An event that arrives after a turn's last step boundary waits, and the callback fires when that turn ends. A turn that throws, or ends without an answer (`"status"` other than `"success"`, or `"incomplete"` with a `"stop_reason"`, such as a Stop or a step limit), puts back every event it took, ahead of newer ones. No callback fires for those: the error or status is your signal, and `agent.eventInbox()->hasPending()` says they wait. The next event posted to the idle agent fires it, so a host driven by the callback alone picks them up then. The stopped turn's messages stay in the history, so such an event is marked `redelivered="true"` when it is delivered again, and the notice tells the model it is the same event and not a new one.
 
+**From another process (experimental).** A program that doesn't link the library can post events to the stock `gaiacpp` binary: `{"gaia_control": "post_event"}` over [`--stdio`](/cpp/gaia-agent#running-as-the-agent-of-the-gaia-terminal-ui), with `process_events` in place of `processEvents()` and a `status` in place of the ready callback, or `POST /v1/gaia/events` on the daemon sidecar, where an idle chat's event goes with its next query. The limits above apply unchanged. A host that replaces one agent with another moves what waits with `fresh.adoptEvents(old)`.
+
 ### Multiple Agents
 
 Each `Agent` instance is independent. You can run multiple agents concurrently on separate threads — each with its own tools, MCP connections, and output handler:

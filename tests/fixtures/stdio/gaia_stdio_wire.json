@@ -36,7 +36,8 @@
       "warning_extension": ["level"],
       "history_cut_extension": ["history_cut"],
       "plan_extension": ["plan"],
-      "retracts_answer_extension": ["retracts_answer"]
+      "retracts_answer_extension": ["retracts_answer"],
+      "event_inbox_extension": ["event_inbox"]
     },
     "token": { "fields": ["delta"] },
     "tool_call": { "fields": ["tool", "args", "narration"] },

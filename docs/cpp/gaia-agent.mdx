@@ -378,6 +378,7 @@ A request body larger than 32 MB is answered with 413 and the limit. SIGTERM or 
 - Per-chat folder scope (`allowed_paths`), working folder, attached documents, memory on, private or off, and internet off. Each can change between turns, and internet and memory also apply mid-turn (turning memory back on brings its tools back from the next turn).
 - A folder card when a tool reaches outside the chat's folders. A file tool given an outside path, or a shell command that names one, raises the flagship's `allow_path_access` prompt ("Let GAIA use this folder?"). Allow opens that path for the rest of the chat and the call goes on. A no, or 10 minutes without an answer, refuses the call, and the same path isn't asked about again in that turn. With full access on, the path opens without asking, as it does on the Python flagship. A write through a link is asked about by where it lands. A network share, a shell wildcard and a link named in a shell command are refused without a card. The answer is kept in memory, so the card comes back after the agent restarts.
 - Each chat's tools (`/sessions/{id}/tools`), its "always" answers (`/sessions/{id}/grants`), the skills list (`/skills`) and the memory list (`/memory`).
+- Events from the host (experimental). `POST /v1/gaia/events` with `{"session_id", "source", "payload"}` hands a chat's agent an [event](/cpp/custom-agent#events-from-background-work): a finished job, a changed file. It answers `{"session_id", "queued": true, "delivery"}`. `delivery` is `running` when a turn of that chat is in progress, which takes the event at its next step (if the turn ends first, the event waits like any other), and `next_turn` when the chat is idle: its next query carries the event in its first model request. The sidecar never starts a turn for an event. An unknown chat, or one whose first turn has not built its agent yet, is a 404, and a request sent with no `session_id` has no chat to post to. A body that is not a JSON object, a field that is missing or not a string, and a `source` that is not 1-64 of `A-Z a-z 0-9 . _ : / -` are a 400 with the reason; a payload over 4 KiB is cut, not refused; with 64 events already waiting it is a 409. Events wait in memory only, so they are lost when the sidecar stops or the chat is dropped for a newer one (it keeps 256).
 - The shared memory, for callers that talk to `gaiacpp` directly (the Agent UI reads `memory.db` itself). `GET /memory` takes `q` (keywords), `category` (one of `fact`, `preference`, `error`, `skill`, `note`, `reminder`) and `limit` (1 to 1000, default 300); without `q` the newest come first, and sensitive entries are included. `POST /memory` saves one (`content`, and optionally `category`, `sensitive`, `entity`, `due_at`), `PUT /memory/{id}` changes its text (`content` only), and `DELETE /memory/{id}` removes it. Text that is empty or looks like a credential, or an unknown category, is a 422 with the reason; an unknown id is a 404. Every `GET /memory` reply carries `store`: `{"agent": "gaiacpp", "path": "<memory.db>", "capabilities": ["search", "create", "edit", "delete"]}`. A caller checks `capabilities` before using a route. The routes have no contract version of their own: the flagship contract is already at 2.31 and `gaiacpp` reports 2.27, so no number could mark them honestly. A reply without `store` comes from a `gaiacpp` that can only list.
 
 Behind the Agent UI, `gaiacpp` finds the model server and its key as in [Using what GAIA set up](#using-what-gaia-set-up), and looks again on every message, so it follows GAIA's own server to a new port after a restart. The model is the one the chat sends, else the one GAIA set up. An address named with `GAIA_BASE_URL` gets `GAIA_API_KEY` when that is set; `LEMONADE_API_KEY` and GAIA's own server's key are sent only to an address on this PC, never to another machine. A model server that doesn't answer fails the turn at once with how to start it, and one that answers with an error fails it with the HTTP status and the key or address to fix. When nothing answered, the turn's `final` carries `failure: "model_server_down"`, so the Agent UI shows its own **Start the model server** button, and the remedy in the answer fits the caller: a chat sent with `surface: "agent_ui"` is told to press that button, since GAIA is already open, while every other caller gets `gaia daemon start`. A server that stops in the middle of a turn is reported the same way, in place of the transport's generic advice.
@@ -425,7 +426,7 @@ printf '%s\n' '{"gaia_query": "What is in this folder?"}' | gaiacpp --stdio -m Q
 {"type":"final","answer":"…","usage":{"steps":2,"input_tokens":2100,"cached_tokens":900,"tokens":60,"tools_used":1}}
 ```
 
-**What it reads.** A line is a query: either `{"gaia_query": "text"}`, which keeps a multi-line question as one question, or any other text, taken as written. A line that starts with `{` but is not valid JSON is answered with an `error` event, not asked as a question, so a cut-off control message is never sent to the model. A JSON object with a `gaia_control` key is a control message instead. Controls are read on their own thread, so they take effect while a turn is running, and they never write anything to stdout.
+**What it reads.** A line is a query: either `{"gaia_query": "text"}`, which keeps a multi-line question as one question, or any other text, taken as written. A line that starts with `{` but is not valid JSON is answered with an `error` event, not asked as a question, so a cut-off control message is never sent to the model. A JSON object with a `gaia_control` key is a control message instead. Controls are read on their own thread, so they take effect while a turn is running, and they never write anything to stdout, except the two event controls, which answer with a `status`.
 
 | Control | Fields | Effect |
 |---|---|---|
@@ -434,6 +435,25 @@ printf '%s\n' '{"gaia_query": "What is in this folder?"}' | gaiacpp --stdio -m Q
 | `accept_edits` | `enabled` | File edits inside the working directory run without asking |
 | `cancel` | | Stops the running turn, which still ends with its one terminal event. A shell command in flight is ended with everything it started, and a streamed reply stops at its next chunk. A query that was read but hasn't started ends at once with an empty `final`. `/model` and the sentinel queries run to completion once started. The process and the conversation stay |
 | `clear_history` | | Forgets the conversation and its "always" answers after the running turn |
+| `post_event` (experimental) | `source`, `payload` | Hands the agent an [event](/cpp/custom-agent#events-from-background-work). A running turn takes it at its next step; otherwise it waits. Answered with one `status` whose `event_inbox` is `queued` or `refused` |
+| `process_events` (experimental) | | Runs a turn on the waiting events, with no user message. It ends in one `final` or `error`, like a query. With nothing waiting it answers a `status` with `event_inbox: "empty"`, and while a turn is running or a query is queued, `event_inbox: "busy"`; neither starts a turn |
+
+**Events from the host (experimental).** A program that drives `gaiacpp --stdio` can tell the agent about something that happened outside the conversation:
+
+```json
+{"gaia_control": "post_event", "source": "build:42", "payload": "exit 0, 214 tests passed"}
+```
+
+`source` is 1-64 of `A-Z a-z 0-9 . _ : / -` and names where the event comes from. `payload` is text; past 4 KiB it is cut and ends `[truncated: N more bytes]`. The model reads the event as a notice from that source, not as something the user said. Every `post_event` is answered by exactly one `status` with an `event_inbox` field:
+
+| `event_inbox` | Meaning |
+|---|---|
+| `queued` | The event was taken. A running turn gets it at its next step |
+| `refused` | Nothing was queued; `message` says why: a missing or non-string field, a bad `source`, or 64 events already waiting |
+| `waiting` | Sent on its own, not as an answer: events wait and no turn is running to take them. Send `process_events`, or they go with the next query, whose first step takes them. It follows the terminal event when a turn ended before taking them |
+| `empty`, `busy` | The answer to a `process_events` that started nothing |
+
+`gaiacpp` never starts a turn by itself. These two controls are `gaiacpp`'s own: the terminal UI doesn't send them and the Python agent doesn't read them. Events wait in memory and are gone when the process exits.
 
 A control with a field of the wrong type is rejected with a line on stderr and changes nothing, except that an unreadable `tool_decision` denies the approval it was meant for.
 
@@ -444,6 +464,7 @@ A control with a field of the wrong type is rejected with a line on stderr and c
 - `needs_confirmation` carries `run_id`, `action` (the tool, with any hidden or reordering character written as `[U+XXXX]`), `summary`, `confirm_id`, `risk` (`read`, `write` or `execute`) and, for a shell command only, `always_scope` (what an `always` answer would cover). Without `always_scope`, "always" isn't on offer, and an `always` answer allows that one call.
 - `final` carries `usage`: `steps`, `input_tokens` with `cached_tokens`, `tokens` (output) and `tools_used`. A count of zero is left out.
 - A turn the model server could not answer ends in `error`. A cancelled turn ends in a `final` with an empty answer.
+- A `status` with `event_inbox` answers a `post_event` or `process_events`, or says that events wait; it is sent only to a host that posts events.
 - A turn with a time limit (`maxTurnSeconds` in the settings file) ends at that limit even while an approval waits: the card is refused, never approved.
 
 **Queries it answers itself.** `/model` lists the models the server can run now, and `/model <id>` switches to one, or ends in `error` and keeps the current model. The `model_id` it reports is the server's own spelling, so `Foo` becomes `user.Foo` when that is how the server lists it. Three sentinel queries never reach the model:

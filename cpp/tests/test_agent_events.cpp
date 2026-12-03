@@ -687,3 +687,66 @@ TEST(AgentEvents, FuzzPayloadsReachTheServerExactly) {
         ASSERT_EQ(msgs.back()["content"].get<std::string>(), expected) << iter;
     }
 }
+
+// ---- Moving events to a replacement agent ----
+
+TEST(AgentEvents, AdoptMovesEveryWaitingEventAsItIsAndInOrder) {
+    EventInbox from, to;
+    std::atomic<int> woke{0};
+    to.setReadyCallback([&] { ++woke; });
+    ASSERT_TRUE(to.post("mine", "first"));
+    ASSERT_EQ(woke.load(), 1);
+    ASSERT_TRUE(from.post("a", std::string(EventInbox::kMaxPayloadBytes + 10, 'x')));
+    ASSERT_TRUE(from.post("b", "<tag> & text"));
+    to.adopt(from);
+    EXPECT_FALSE(from.hasPending());
+    EXPECT_EQ(woke.load(), 1) << "moving events wakes nobody";
+    const auto got = EventInboxPeer::take(to);
+    ASSERT_EQ(got.size(), 3u);
+    EXPECT_EQ(got[0].payload, "first");
+    EXPECT_EQ(got[1].source, "a");
+    EXPECT_EQ(got[1].payload, std::string(EventInbox::kMaxPayloadBytes, 'x') + "\n[truncated: 10 more bytes]")
+        << "not cut a second time";
+    EXPECT_EQ(got[2].payload, "<tag> & text");
+    EXPECT_TRUE(from.post("a", "the old inbox still works"));
+}
+
+TEST(AgentEvents, AdoptFromItselfOrFromAnEmptyInboxChangesNothing) {
+    EventInbox inbox, empty;
+    ASSERT_TRUE(inbox.post("s", "kept"));
+    inbox.adopt(inbox);
+    inbox.adopt(empty);
+    EXPECT_EQ(EventInboxPeer::count(inbox), 1u);
+}
+
+TEST(AgentEvents, AnAdoptedEventReachesTheNewAgentsNextQueryAtItsFirstStep) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer(R"({"thought":"t","goal":"g","answer":"seen"})"));
+    EventAgent old(loopConfig(mock));
+    ASSERT_TRUE(old.postEvent("job", "result 9"));
+    EventAgent fresh(loopConfig(mock));
+    fresh.adoptEvents(old);
+    EXPECT_FALSE(old.eventInbox()->hasPending());
+    const json result = fresh.processQuery("anything new?");
+    EXPECT_EQ(result.value("status", ""), "success") << result.dump();
+    ASSERT_EQ(mock.requestCount(), 1);
+    const auto notices = eventMessages(mock.receivedBodies().front());
+    ASSERT_EQ(notices.size(), 1u) << "a query's first request carries what waited";
+    EXPECT_EQ(notices[0], framedOne("job", "result 9"));
+}
+
+TEST(AgentEvents, AdoptRacesWithPostersWithoutLosingAnEvent) {
+    for (int round = 0; round < 200; ++round) {
+        EventInbox from, to;
+        std::atomic<int> accepted{0};
+        std::thread poster([&] {
+            for (int i = 0; i < 40; ++i) accepted += from.post("p", std::to_string(i)) ? 1 : 0;
+        });
+        for (int i = 0; i < 20; ++i) to.adopt(from);
+        poster.join();
+        to.adopt(from);
+        ASSERT_EQ(static_cast<int>(EventInboxPeer::count(to)), accepted.load()) << round;
+        const auto got = EventInboxPeer::take(to);
+        for (size_t i = 0; i < got.size(); ++i) ASSERT_EQ(got[i].payload, std::to_string(i)) << "order kept";
+    }
+}

@@ -79,6 +79,14 @@ bool EventInbox::hasPending() const {
     return !queue_.empty();
 }
 
+void EventInbox::adopt(EventInbox& from) {
+    if (&from == this) return;
+    std::vector<AgentEvent> theirs = from.take();
+    std::lock_guard<std::mutex> lock(mu_);
+    if (closed_) return;
+    queue_.insert(queue_.end(), std::make_move_iterator(theirs.begin()), std::make_move_iterator(theirs.end()));
+}
+
 size_t EventInbox::pendingCount() const {
     std::lock_guard<std::mutex> lock(mu_);
     return queue_.size();

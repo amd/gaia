@@ -267,6 +267,9 @@ public:
     /// the error or status is the signal, and eventInbox()->hasPending() says they wait.
     std::optional<json> processEvents(int maxSteps = 0);
 
+    /// Take over the events waiting on `from`, an agent this one replaces (EventInbox::adopt).
+    void adoptEvents(Agent& from) { events_->adopt(*from.events_); }
+
     /// See EventInbox::setReadyCallback: schedule processEvents() from it.
     void setEventReadyCallback(std::function<void()> cb) { events_->setReadyCallback(std::move(cb)); }
 

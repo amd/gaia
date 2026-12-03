@@ -72,6 +72,19 @@ std::vector<std::string> splitList(const std::string& s, char sep) {
     return out;
 }
 
+// The field, which must be there and a string.
+std::string requiredString(const json& message, const char* key) {
+    if (!message.contains(key)) throw std::invalid_argument(std::string("'") + key + "' is missing");
+    if (!message[key].is_string()) {
+        throw std::invalid_argument(std::string("'") + key + "' must be a string, got " + message[key].type_name());
+    }
+    return message[key].get<std::string>();
+}
+
+// Set while this thread is inside a post, so its "waiting" notice follows the acknowledgement.
+thread_local bool tPosting = false;
+thread_local bool tWaitingSeen = false;
+
 bool isHidden(const std::string& part) { return part.size() > 1 && part[0] == '.' && part != ".."; }
 
 // A home folder or a drive root holds everything the user owns.
@@ -152,6 +165,11 @@ const std::vector<std::string>& StdioServer::eventTypes() {
 const std::vector<std::string>& StdioServer::controlVerbs() {
     static const std::vector<std::string> verbs = {"tool_decision", "full_access", "accept_edits", "cancel",
                                                    "clear_history"};
+    return verbs;
+}
+
+const std::vector<std::string>& StdioServer::hostVerbs() {
+    static const std::vector<std::string> verbs = {"post_event", "process_events"};
     return verbs;
 }
 
@@ -289,8 +307,52 @@ void StdioServer::cancelInFlightLocked(const std::string& why) {
 // Nobody will answer: an open card ends as unanswered, which is not the user's no.
 void StdioServer::refuseOpenApprovals() { events_->answerConfirmation("", "timeout"); }
 
+json StdioServer::inboxStatus(const std::string& state, const std::string& message) {
+    return {{"type", "status"}, {"message", message}, {"event_inbox", state}};
+}
+
+void StdioServer::eventsWaiting() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Said after the terminal event, and only if the turn left them waiting.
+        if (inFlight_) {
+            waitingOwed_ = true;
+            return;
+        }
+    }
+    write(inboxStatus("waiting", "Events are waiting and no turn is running. Send {\"gaia_control\": "
+                                 "\"process_events\"} to run a turn on them, or they go with the next query."));
+}
+
+void StdioServer::postEvent(const json& message) {
+    json ack;
+    tWaitingSeen = false;
+    {
+        struct Posting {
+            Posting() { tPosting = true; }
+            ~Posting() { tPosting = false; }
+        } posting;
+        try {
+            const std::string source = requiredString(message, "source");
+            if (agent_.postEvent(source, requiredString(message, "payload"))) {
+                ack = inboxStatus("queued", "Event from " + source + " queued.");
+            } else {
+                ack = inboxStatus("refused",
+                                  "Event from " + source + " refused: " + std::to_string(EventInbox::kMaxPending) +
+                                      " events are already waiting. Send it again once a turn has taken them.");
+            }
+        } catch (const std::invalid_argument& e) {
+            ack = inboxStatus("refused", std::string("Event refused: ") + e.what());
+        }
+    }
+    write(ack);
+    if (tWaitingSeen) eventsWaiting();
+}
+
 void StdioServer::applyControl(const json& message) {
     const std::string verb = controlString(message, kControlKey);
+    // Off the lock: the ready callback runs inside the post and writes to stdout.
+    if (verb == "post_event") return postEvent(message);
     std::unique_lock<std::mutex> lock(mutex_);
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
@@ -317,6 +379,18 @@ void StdioServer::applyControl(const json& message) {
     } else if (verb == "clear_history") {
         queue_.push_back({Item::Clear, ""});
         queueCv_.notify_all();
+    } else if (verb == "process_events") {
+        const bool queued = std::any_of(queue_.begin(), queue_.end(), [](const Item& i) {
+            return i.kind == Item::Query || i.kind == Item::Events;
+        });
+        if (inFlight_ || queued) {
+            lock.unlock();
+            write(inboxStatus("busy", "A turn is running or about to start, so none was started for the waiting "
+                                      "events. A running turn takes them at its next step."));
+        } else {
+            queue_.push_back({Item::Events, ""});
+            queueCv_.notify_all();
+        }
     } else if (verb == "tool_decision") {
         std::string decision, id;
         try {
@@ -604,11 +678,15 @@ void StdioServer::clearConversation() {
     grants_->clearAll();
 }
 
-void StdioServer::runQuery(const std::string& query) {
+void StdioServer::runQuery(const std::string& query, bool events) {
     json terminal;
     std::optional<json> turn;  // an agent turn's result: the library writes its terminal event
     try {
-        if (cancelled_) {
+        if (events) {
+            declinedPaths_.clear();
+            turn = agent_.processEvents();
+            if (!turn) terminal = inboxStatus("empty", "No events are waiting, so no turn was started.");
+        } else if (cancelled_) {
             terminal = {{"type", "final"}, {"answer", ""}};
         } else if (query == kClearQuery) {
             clearConversation();
@@ -635,14 +713,18 @@ void StdioServer::runQuery(const std::string& query) {
         // Anything else would end the process and the session with it.
         terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}};
     }
+    bool waiting;
     {
         // Over before its terminal event goes out: a cancel from here on is for a later query.
         std::lock_guard<std::mutex> lock(mutex_);
         inFlight_ = false;
         cancelled_ = false;
+        waiting = waitingOwed_;
+        waitingOwed_ = false;
     }
     if (turn) events_->emitRunResult(*turn);
     else write(terminal);
+    if (waiting && agent_.eventInbox()->hasPending()) eventsWaiting();
 }
 
 int StdioServer::run() {
@@ -666,6 +748,11 @@ int StdioServer::run() {
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
         // A cancel that lands before the agent resets its own flag still holds.
         agent_.setCancelCheck([this] { return cancelled_.load(); });
+        // Never starts a turn: it only tells the host that events wait.
+        agent_.setEventReadyCallback([this] {
+            if (tPosting) tWaitingSeen = true;
+            else eventsWaiting();
+        });
         if (options_.fullAccess) {
             std::lock_guard<std::mutex> lock(logMutex_);
             log() << "[gaiacpp] full access ENABLED at launch: approval prompts are off" << std::endl;
@@ -680,7 +767,7 @@ int StdioServer::run() {
                 item = queue_.front();
                 queue_.pop_front();
                 // In the same step as leaving the queue, so a cancel always finds the query.
-                if (item.kind == Item::Query) {
+                if (item.kind == Item::Query || item.kind == Item::Events) {
                     inFlight_ = true;
                     cancelled_ = item.cancelled;
                 }
@@ -694,7 +781,7 @@ int StdioServer::run() {
                 write({{"type", "error"}, {"detail", item.text}});
                 continue;
             }
-            runQuery(item.text);
+            runQuery(item.text, item.kind == Item::Events);
         }
     } catch (const std::exception& e) {
         failure = e.what();

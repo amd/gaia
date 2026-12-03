@@ -827,6 +827,8 @@ private:
             return raw->current && raw->current->unattended;
         });
         std::lock_guard<std::mutex> lock(s.agentMu);
+        // What a host posted to the old agent still waits for this chat's next step.
+        if (s.agent) agent->adoptEvents(*s.agent);
         s.agent = std::move(agent);
         s.console = consolePtr;
         s.builtWith = roots;
@@ -1195,6 +1197,42 @@ private:
                     "Run " + id + " cannot take a follow-up right now; send it as a new query instead.");
             }
             sendJson(res, 200, {{"run_id", id}, {"delivered", true}, {"tracks_taken", true}});
+        });
+        // Experimental. An event from the host for one chat; it never starts a turn.
+        server_.Post("/v1/gaia/events", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            const json body = json::parse(req.body, nullptr, false);
+            if (!body.is_object()) return sendDetail(res, 400, "Body must be a JSON object");
+            for (const char* key : {"session_id", "source", "payload"}) {
+                if (!body.contains(key) || !body[key].is_string()) {
+                    return sendDetail(res, 400, std::string(key) + " must be a string");
+                }
+            }
+            const std::string sid = body["session_id"].get<std::string>();
+            if (!validSessionId(sid)) return sendDetail(res, 400, "Invalid session_id");
+            auto s = findSession(sid);
+            if (!s) {
+                return sendDetail(res, 404, "No session " + sid + ". An event goes to a chat that has run a turn "
+                                            "here; a request sent without a session_id has no chat to post to.");
+            }
+            bool queued = false, running = false;
+            {
+                // Held across the post, so an agent rebuilt for the next turn carries the event over.
+                std::lock_guard<std::mutex> lock(s->agentMu);
+                if (!s->agent) return sendDetail(res, 404, "Session " + sid + " has no agent yet");
+                try {
+                    queued = s->agent->postEvent(body["source"].get<std::string>(), body["payload"].get<std::string>());
+                } catch (const std::invalid_argument& e) {
+                    return sendDetail(res, 400, e.what());
+                }
+                running = s->busy.load();
+            }
+            if (!queued) {
+                return sendDetail(res, 409, std::to_string(EventInbox::kMaxPending) + " events are already waiting "
+                                            "for session " + sid + ". Send it again once a turn has taken them.");
+            }
+            sendJson(res, 200,
+                     {{"session_id", sid}, {"queued", true}, {"delivery", running ? "running" : "next_turn"}});
         });
         server_.Post(R"(/v1/gaia/sessions/([^/]+)/bypass)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
