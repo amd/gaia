@@ -721,7 +721,7 @@ _TITLE_INSTRUCTION_WORDS = frozenset(
 )
 _QUESTION_TITLE_MAX_CHARS = 60
 #: A link or image the user typed: ``[text](target)`` / ``![alt](target)``.
-_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\[\]]*)\]\([^)]*\)")
 #: The Research switch sends ``/research <topic>``; the topic is the title.
 _RESEARCH_COMMAND_RE = _re.compile(
     r"\A\s*/research(?:-report)?(?=\s|\Z)", _re.IGNORECASE
@@ -837,6 +837,7 @@ _OTHER_LATIN_WORDS = frozenset(
     "und ist nicht ich ein eine le les des et est une pour dans il che di het "
     "een en".split()
 )
+_LANGUAGE_HINT_CHARS = 2000
 #: Quoted text, links and paths or file names: none of it is the user's language.
 _NOT_USERS_WORDS_RE = _re.compile(
     r"(?<!\w)'[^']*'(?!\w)|\"[^\"]*\"|“[^”]*”|«[^»]*»|`[^`]*`|\S*\w[/\\._:]\w\S*"
@@ -849,7 +850,8 @@ def _wrote_english(text: str) -> bool:
     Only a hint for the title prompt: no English word, any other script, or a
     word of another Latin-script language leaves the language to the model.
     """
-    words = _NOT_USERS_WORDS_RE.sub(" ", text.lower())
+    # The opening is enough for a hint; the pattern is quadratic on long tokens.
+    words = _NOT_USERS_WORDS_RE.sub(" ", text[:_LANGUAGE_HINT_CHARS].lower())
     if _scripts(words) - {"LATIN"}:
         return False
     tokens = _re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", words)

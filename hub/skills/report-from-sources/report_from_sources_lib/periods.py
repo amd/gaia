@@ -70,8 +70,9 @@ _SEP = r"\s*[-_/ :.,']?\s*"
 #: A footnote marker or status flag stuck to the end of a label: "2026Q2(p)",
 #: "Jun-2026*", "2025 (r)", "2026¹".
 _TRAILING_MARKER = re.compile(
-    r"(?:\s*\((?:[a-z]|\d{1,2}|[pre]|est|prelim|rev)\)|\s*\[[a-z0-9]{1,3}\]|"
-    r"\s*[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰]+)+$",
+    # One marker per repetition: nesting quantifiers backtracks exponentially.
+    r"(?:\s*\((?:[a-z]|\d{1,2}|est|prelim|rev)\)|\s*\[[a-z0-9]{1,3}\]|"
+    r"\s*[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰])+$",
     re.IGNORECASE,
 )
 

@@ -333,6 +333,12 @@ _MEMORY_SYMBOL_RE = re.compile(
     r"(?<![a-z0-9_])[+-][0-9]+|[a-z][a-z0-9]*[+#]+(?![a-z0-9_])",
     re.IGNORECASE,
 )
+#: ``_MEMORY_SYMBOL_RE.search`` tried only at the start of an alphanumeric run,
+#: so a long run is scanned once instead of once per letter.
+_HAS_MEMORY_SYMBOL_RE = re.compile(
+    r"(?<![a-z0-9_])[+-][0-9]+|(?<![a-z0-9])[0-9]*[a-z][a-z0-9]*[+#]+(?![a-z0-9_])",
+    re.IGNORECASE,
+)
 
 
 def _memory_tokens(text: str) -> list[str]:
@@ -474,7 +480,7 @@ def _word_overlap(text1: str, text2: str) -> float:
     A subset of a longer text still counts as a match — appropriate for dedup.
     Filler words don't count, so "I am ..." and "User is ..." overlap fully.
     """
-    if _MEMORY_SYMBOL_RE.search(text1) or _MEMORY_SYMBOL_RE.search(text2):
+    if _HAS_MEMORY_SYMBOL_RE.search(text1) or _HAS_MEMORY_SYMBOL_RE.search(text2):
         words1 = set(_memory_tokens(text1))
         words2 = set(_memory_tokens(text2))
     else:
