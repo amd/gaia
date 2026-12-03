@@ -434,3 +434,101 @@ TEST(PlanLoopTest, APlanTheUserAskedForStaysInTheAnswer) {
     EXPECT_NE(seen.streamed.find("Monday: review the notes"), std::string::npos);
     EXPECT_TRUE(seen.lists.empty());
 }
+
+// ---- the plan is revised as the work turns things up ----
+
+TEST(PlanLoopTest, ARevisedPlanReplacesWhatIsLeftAndKeepsWhatIsDone) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(calls(json::array({kRead}), kPlan));
+    mock.pushResponse(calls(json::array({callOf("file_read", {{"path", "Documents/meeting.txt"}})}),
+                            "Plan:\n1. Read notes.txt\n2. Read meeting.txt, which notes.txt points to\n"
+                            "3. Merge the action items\n4. Write the list to actions.md\n\n"));
+    mock.pushResponse(calls(json::array({kWrite})));
+    mock.pushResponse(answer("The merged list is in actions.md."));
+    Seen seen;
+    PlanAgent agent(cfgFor(mock));
+    agent.initForTest(seen);
+
+    const json r = agent.processQuery("merge the action items into actions.md");
+
+    EXPECT_EQ(r["llm_calls"], 4) << "revising costs no model call of its own";
+    ASSERT_FALSE(seen.lists.empty());
+    const json& last = seen.lists.back();
+    ASSERT_EQ(last["items"].size(), 4u) << last.dump();
+    EXPECT_EQ(last["items"][1]["content"], "Read meeting.txt, which notes.txt points to");
+    EXPECT_EQ(statuses(last), (std::vector<std::string>(4, "completed")));
+    EXPECT_EQ(r["result"].get<std::string>().find("Plan:"), std::string::npos);
+}
+
+TEST(PlanLoopTest, AFailedStepGetsOneNoteThatThePlanMayBeRevised) {
+    bench::MockLlmServer mock;
+    const std::string locked = "Plan:\n1. Read notes.txt\n2. Merge the action items\n3. Write the list to locked/actions.md\n\n";
+    mock.pushResponse(calls(json::array({kRead}), locked));
+    mock.pushResponse(calls(json::array({callOf("file_write", {{"path", "locked/actions.md"}, {"content", "x"}})})));
+    mock.pushResponse(calls(json::array({callOf("file_write", {{"path", "locked/other.md"}, {"content", "x"}})})));
+    mock.pushResponse(calls(json::array({kWrite}),
+                            "Plan:\n1. Read notes.txt\n2. Merge the action items\n"
+                            "3. Write the list to Documents/actions.md instead\n\n"));
+    mock.pushResponse(answer("locked/ is read-only, so the list is in Documents/actions.md."));
+    Seen seen;
+    PlanAgent agent(cfgFor(mock));
+    agent.initForTest(seen);
+
+    agent.processQuery("merge the action items into locked/actions.md");
+
+    const std::string note = "This step of your plan failed: Write the list to locked/actions.md";
+    EXPECT_EQ(sent(mock, 1).find(note), std::string::npos);
+    EXPECT_NE(sent(mock, 2).find(note), std::string::npos);
+    const std::string all = sent(mock, 4);
+    size_t count = 0;
+    for (size_t at = all.find("This step of your plan failed"); at != std::string::npos;
+         at = all.find("This step of your plan failed", at + 1)) {
+        ++count;
+    }
+    EXPECT_EQ(count, 1u);
+    ASSERT_FALSE(seen.lists.empty());
+    const json& last = seen.lists.back();
+    EXPECT_EQ(last["items"].back()["content"], "Write the list to Documents/actions.md instead");
+    EXPECT_EQ(statuses(last), (std::vector<std::string>{"completed", "completed", "completed"}));
+}
+
+TEST(PlanLoopTest, ARevisionListingOnlyTheStepLeftIsAdoptedAndHidden) {
+    for (const bool streaming : {false, true}) {
+        bench::MockLlmServer mock;
+        const std::string locked =
+            "Plan:\n1. Read notes.txt\n2. Merge the action items\n3. Write the list to locked/actions.md\n\n";
+        const json lockedWrite = json::array({callOf("file_write", {{"path", "locked/actions.md"}, {"content", "x"}})});
+        const std::string revision = "Plan:\n1. Write the list to Documents/actions.md instead\n\nSaving it there.";
+        if (streaming) {
+            mock.enableSseStreaming(true);
+            mock.pushSseStream(streamOf(locked, json::array({kRead})));
+            mock.pushSseStream(streamOf("", lockedWrite));
+            mock.pushSseStream(streamOf(revision, json::array({kWrite})));
+            mock.pushSseStream(streamOf("locked/ is read-only, so the list is in Documents/actions.md."));
+        } else {
+            mock.pushResponse(calls(json::array({kRead}), locked));
+            mock.pushResponse(calls(lockedWrite));
+            mock.pushResponse(calls(json::array({kWrite}), revision));
+            mock.pushResponse(answer("locked/ is read-only, so the list is in Documents/actions.md."));
+        }
+        Seen seen;
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = streaming;
+        PlanAgent agent(cfg);
+        agent.initForTest(seen);
+
+        const json r = agent.processQuery("merge the action items into locked/actions.md");
+
+        std::string shown = seen.streamed;
+        for (const std::string& thought : seen.thoughts) shown += thought;
+        EXPECT_EQ(shown.find("Plan:"), std::string::npos) << streaming << ": " << shown;
+        EXPECT_EQ(shown.find("1. Write the list"), std::string::npos) << streaming;
+        EXPECT_NE(shown.find("Saving it there."), std::string::npos) << streaming << ": " << shown;
+        ASSERT_FALSE(seen.lists.empty());
+        const json& last = seen.lists.back();
+        ASSERT_EQ(last["items"].size(), 3u) << last.dump();
+        EXPECT_EQ(last["items"][2]["content"], "Write the list to Documents/actions.md instead");
+        EXPECT_EQ(statuses(last), (std::vector<std::string>{"completed", "completed", "completed"})) << streaming;
+        EXPECT_EQ(r["result"].get<std::string>().find("Plan:"), std::string::npos);
+    }
+}

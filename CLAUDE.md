@@ -760,7 +760,7 @@ New agents are Python classes inheriting from `Agent` (see [`src/gaia/agents/bas
 | `app_help` | `gaia.agents.tools.app_help_tools.AppHelpToolsMixin` | `app_help`: answer questions about the GAIA app from its guides, and show a setting or an Open Settings button in the Agent UI |
 | `user_input` | `gaia.agents.tools.user_input_tools.UserInputToolsMixin` | `request_user_input`: ask the user a question mid-turn; silence is never taken as an answer |
 | `reasoning_effort` | `gaia.agents.tools.reasoning_tools.ReasoningEffortToolsMixin` | `set_reasoning_effort` low/medium/high per step, on models that grade reasoning (gpt-oss) |
-| `task_list` | `gaia.agents.tools.task_list_tools.TaskListMixin` | The plan pinned above the message box in both apps: written once by the model, ticked by the agent loop (`update_tasks` only with `GAIA_AGENT_PLANS=0`) |
+| `task_list` | `gaia.agents.tools.task_list_tools.TaskListMixin` | The plan pinned above the message box in both apps: written by the model and revised when the work changes it, ticked by the agent loop (`update_tasks` only with `GAIA_AGENT_PLANS=0`) |
 
 When adding a new tool mixin, register it in `KNOWN_TOOLS` so other agents can compose it by name.
 

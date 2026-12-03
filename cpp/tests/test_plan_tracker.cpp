@@ -524,3 +524,99 @@ TEST(PlanTaskListTest, SendBackNoteNamesTheOpenSteps) {
     EXPECT_NE(note.find("- Save to actions.md\n- Tell the user\n"), std::string::npos);
     EXPECT_NE(note.find("not done yet"), std::string::npos);
 }
+
+// ---- revising the plan ----
+
+TEST(PlanReviseTest, ARewordedStepKeepsItsProgressByTheFileItNames) {
+    PlanTracker t = tracker({"Check the summary", "Read notes.txt", "Write out.md"});
+    t.onToolResult("check_thing", json::object(), true);
+    t.onToolResult("file_read", {{"path", "notes.txt"}}, true);
+    ASSERT_EQ(marks(t), (std::vector<Status>{DONE, DONE, OPEN}));
+    t.setSteps({"Check the summary.", "Open notes.txt again", "Write out.md"});
+    EXPECT_EQ(marks(t), (std::vector<Status>{DONE, DONE, OPEN}));
+    EXPECT_TRUE(t.revised);
+}
+
+TEST(PlanReviseTest, ARevisionDropsOpenStepsItLeavesOutButKeepsDoneOnes) {
+    PlanTracker t = tracker({"Read a.txt", "Read b.txt", "Write c.md"});
+    t.onToolResult("file_read", {{"path", "a.txt"}}, true);
+    t.setSteps({"Read d.txt", "Merge them", "Write c.md"});
+    EXPECT_EQ(texts(t), (Steps{"Read a.txt", "Read d.txt", "Merge them", "Write c.md"}));
+    EXPECT_EQ(marks(t).front(), DONE);
+}
+
+TEST(PlanReviseTest, EveryPlanWrittenThisRequestIsKnownNewestFirst) {
+    PlanTracker t = tracker({"Read a.txt", "Read b.txt", "Sum them"});
+    t.setSteps({"Read a.txt", "Read b.txt", "Read c.txt", "Sum them"});
+    const auto plans = t.plansWritten();
+    ASSERT_EQ(plans.size(), 2u);
+    EXPECT_EQ(plans[0][2], "Read c.txt");
+    const std::string first = "Plan:\n1. Read a.txt\n2. Read b.txt\n3. Sum them\n\nThe sum is 3.";
+    EXPECT_EQ(stripPlan(first, &plans[1]), "The sum is 3.");
+    t.resetRequest();
+    EXPECT_EQ(t.plansWritten().size(), 1u);
+}
+
+TEST(PlanReviseTest, TheRevisionNoteIsSentOnceAndOnlyAfterAStepFailed) {
+    PlanTracker t = tracker();
+    EXPECT_FALSE(t.revisionNote());
+    t.setSteps({"Read a.txt", "Read b.txt", "Write c.md"});
+    t.onToolResult("file_read", {{"path", "a.txt"}}, true);
+    EXPECT_FALSE(t.revisionNote());
+    t.onToolResult("file_write", {{"path", "c.md"}}, false);
+    const auto note = t.revisionNote();
+    ASSERT_TRUE(note);
+    EXPECT_NE(note->find("This step of your plan failed: Write c.md"), std::string::npos);
+    t.onToolResult("file_write", {{"path", "c.md"}}, false);
+    EXPECT_FALSE(t.revisionNote());
+}
+
+TEST(PlanReviseTest, TheInstructionAllowsRevisingThePlan) {
+    const std::string text = kPlanInstruction;
+    EXPECT_EQ(text.find("Never repeat or update a plan"), std::string::npos);
+    EXPECT_NE(text.find("whole list again, done steps included"), std::string::npos);
+}
+
+// ---- a step that names a folder ----
+
+TEST(PlanFolderTest, AStepNamingAFolderIsNotTickedByAFileOfThatNameElsewhere) {
+    PlanTracker t = tracker({"Read Q3.txt", "Write the summary to project/locked/summary.md",
+                             "If that fails, write it to project/summary.md"});
+    t.onToolResult("file_read", {{"path", "Documents/Q3.txt"}}, true);
+    t.onToolResult("file_write", {{"path", "project/locked/summary.md"}}, false);
+    t.onToolResult("file_write", {{"path", R"(C:\work\project\summary.md)"}}, true);
+    EXPECT_EQ(marks(t), (std::vector<Status>{DONE, FAILED, DONE}));
+}
+
+TEST(PlanFolderTest, ACallThatNamesOnlyTheFileStillTicksAStepWithAFolder) {
+    PlanTracker t = tracker({"Read Documents/notes.txt", "Merge the items", "Write Documents/actions.md"});
+    t.onToolResult("file_read", {{"path", "notes.txt"}}, true);
+    t.onToolResult("file_write", {{"path", "/home/me/Documents/actions.md"}}, true);
+    EXPECT_EQ(marks(t), (std::vector<Status>{DONE, DONE, DONE}));
+}
+
+TEST(PlanFolderTest, MyDocumentsIsTheDocumentsFolderAStepNames) {
+    PlanTracker t = tracker({"Read the report in My Documents/report.docx", "Sum it up", "Write sums.md"});
+    t.onToolResult("file_read", {{"path", R"(C:\Users\me\My Documents\report.docx)"}}, true);
+    EXPECT_EQ(marks(t).front(), DONE);
+}
+
+TEST(PlanFolderTest, FoldersComeFromPathsNotFromWebAddressesOrCommands) {
+    using Folders = std::map<std::string, std::string>;
+    EXPECT_EQ(planFoldersIn("Write project/locked/summary.md"), (Folders{{"summary.md", "locked"}}));
+    EXPECT_EQ(planFoldersIn("Fetch https://example.com/docs/page.html"), Folders{});
+    EXPECT_EQ(planFoldersOf({{"path", R"(a\b\c.txt)"}}), (Folders{{"c.txt", "b"}}));
+    EXPECT_EQ(planFoldersOf({{"path", "c.txt"}}), (Folders{{"c.txt", ""}}));
+    EXPECT_EQ(planFoldersOf({{"command", "cat notes.txt"}, {"url", "https://x.org/a/b.html"}}), Folders{});
+}
+
+TEST(PlanReviseTest, AOneStepListIsARevisionButNeverAFirstPlan) {
+    EXPECT_FALSE(parsePlan("Plan:\n1. Read notes.txt\n"));
+    ASSERT_TRUE(parsePlan("Plan:\n1. Read notes.txt\n", 1));
+    PlanTracker first = tracker();
+    EXPECT_FALSE(first.setSteps({"Read notes.txt"}));
+    PlanTracker t = tracker({"Read a.txt", "Read b.txt", "Write c.md"});
+    t.onToolResult("file_read", {{"path", "a.txt"}}, true);
+    t.setSteps({"Write c.md from a.txt alone"});
+    EXPECT_EQ(texts(t), (Steps{"Read a.txt", "Write c.md from a.txt alone"}));
+}

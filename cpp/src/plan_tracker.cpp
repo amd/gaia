@@ -21,7 +21,14 @@ const char* const kPlanInstruction =
     "of every step in plain words, naming the file or page each step works on. "
     "Make your first tool call in that same reply. This applies to each new "
     "request in a conversation, not only the first. Write no plan for simpler "
-    "requests. Never repeat or update a plan.";
+    "requests. If what you find changes the steps, open that reply with "
+    "'Plan:' and the whole list again, done steps included; otherwise never "
+    "repeat the plan.";
+
+const char* const kPlanRevise =
+    "[Agent note] This step of your plan failed: {step}\n"
+    "If that changes what is left to do, open your next reply with 'Plan:' and "
+    "the whole revised list, then continue with your next tool call.";
 
 const char* const kPlanHint = "\n\n(If this takes three or more steps, open your reply with the Plan: list.)";
 
@@ -33,7 +40,7 @@ const char* const kPlanReminder =
 
 namespace {
 
-constexpr size_t kMinSteps = 3;
+constexpr size_t kMinSteps = kPlanMinSteps;
 constexpr size_t kMaxSteps = 12;
 constexpr size_t kMaxStepChars = 120;
 // A line longer than this is never a plan heading or step, and is not scanned.
@@ -405,6 +412,23 @@ std::string truncateStep(const std::string& text) {
     return cut + "\xE2\x80\xA6";
 }
 
+std::vector<std::string> wordsOf(const std::string& text);
+
+// Whether a call's folder is the one a step named ("" is no folder given).
+// "My Documents" is what a step means by "Documents/report.docx".
+bool inFolder(const std::string& found, const std::string& named) {
+    if (found.empty() || found == named) return true;
+    if (found.size() <= named.size() || found.compare(found.size() - named.size(), named.size(), named) != 0) {
+        return false;
+    }
+    return !isAsciiWord(found[found.size() - named.size() - 1]);
+}
+
+// Two step texts that differ only in case and punctuation.
+bool sameWords(const std::string& a, const std::string& b) {
+    return wordsOf(lower(a)) == wordsOf(lower(b));
+}
+
 std::vector<std::string> wordsOf(const std::string& text) {
     std::vector<std::string> out;
     for (size_t i = 0; i < text.size();) {
@@ -511,11 +535,11 @@ bool asksForPlan(const std::string& request) {
     return hasWord(text, "plan") || hasWord(text, "plans") || hasWord(text, "planning");
 }
 
-std::optional<std::vector<std::string>> parsePlan(const std::string& text) {
+std::optional<std::vector<std::string>> parsePlan(const std::string& text, size_t minSteps) {
     const std::vector<std::string> lines = splitLines(text, false);
     for (size_t i = 0; i < lines.size(); ++i) {
         std::vector<std::string> items = planAt(lines, i).first;
-        if (items.size() >= kMinSteps) {
+        if (!items.empty() && items.size() >= minSteps) {
             if (items.size() > kMaxSteps) items.resize(kMaxSteps);
             return items;
         }
@@ -545,7 +569,7 @@ std::optional<std::vector<std::string>> planFromThinking(const std::string& text
     return best;
 }
 
-std::string stripPlan(const std::string& text, const std::vector<std::string>* only) {
+std::string stripPlan(const std::string& text, const std::vector<std::string>* only, size_t minSteps) {
     const std::vector<std::string> lines = splitLines(text, true);
     std::vector<std::string> bare;
     bare.reserve(lines.size());
@@ -556,7 +580,7 @@ std::string stripPlan(const std::string& text, const std::vector<std::string>* o
     }
     for (size_t i = 0; i < bare.size(); ++i) {
         const auto [items, end] = planAt(bare, i);
-        if (items.size() < kMinSteps) continue;
+        if (items.empty() || items.size() < minSteps) continue;
         if (only != nullptr && normalized(items) != normalized(*only)) continue;
         std::string out;
         for (size_t j = 0; j < lines.size(); ++j) {
@@ -612,6 +636,57 @@ std::set<std::string> planTargetsOf(const json& args) {
     }
     for (auto it = out.begin(); it != out.end();) {
         it = it->size() >= 4 ? std::next(it) : out.erase(it);
+    }
+    return out;
+}
+
+std::map<std::string, std::string> planFoldersIn(const std::string& raw) {
+    std::string text = withoutEmails(raw);
+    const auto inPath = [](char c) { return isWord(c) || c == '.' || c == '/' || c == '-'; };
+    // Web addresses first, as planTargetsIn reads them: their paths are not folders.
+    for (size_t slash = text.find('/'); slash != std::string::npos; slash = text.find('/', slash + 1)) {
+        const std::optional<size_t> start = hostStart(text, slash);
+        if (!start) continue;
+        size_t end = slash;
+        while (end < text.size() && inPath(text[end])) ++end;
+        for (size_t i = *start; i < end; ++i) text[i] = ' ';
+        slash = end - 1;
+    }
+    std::map<std::string, std::string> out;
+    const auto inRun = [](char c) { return isWord(c) || c == '.' || c == '-'; };
+    for (size_t sep = text.find_first_of("\\/"); sep != std::string::npos; sep = text.find_first_of("\\/", sep + 1)) {
+        size_t from = sep;
+        while (from > 0 && inRun(text[from - 1])) --from;
+        size_t to = sep + 1;
+        while (to < text.size() && inRun(text[to])) ++to;
+        if (from == sep || to == sep + 1 || !isWord(text[sep + 1])) continue;
+        const std::string run = lower(text.substr(sep + 1, to - sep - 1));
+        const std::vector<std::string> files = filesIn(run);
+        if (files.empty() || run.rfind(files.front(), 0) != 0) continue;
+        out[files.front()] = lower(text.substr(from, sep - from));
+    }
+    return out;
+}
+
+std::map<std::string, std::string> planFoldersOf(const json& args) {
+    std::map<std::string, std::string> out;
+    if (!args.is_object()) return out;
+    for (const auto& [key, held] : args.items()) {
+        if (kContentArgs.count(key) > 0 || !held.is_string()) continue;
+        const std::string value = strip(held.get<std::string>());
+        if (value.size() < 4 || codePoints(value) >= 300 || value.find('\n') != std::string::npos) continue;
+        const std::string low = lower(value);
+        if (low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0) continue;
+        if (std::any_of(value.begin(), value.end(), isSpace) && value.find_first_of("\\/") == std::string::npos) continue;
+        std::vector<std::string> parts;
+        size_t at = 0;
+        for (size_t sep = low.find_first_of("\\/"); ; sep = low.find_first_of("\\/", at)) {
+            const std::string part = low.substr(at, sep == std::string::npos ? std::string::npos : sep - at);
+            if (!part.empty()) parts.push_back(part);
+            if (sep == std::string::npos) break;
+            at = sep + 1;
+        }
+        if (!parts.empty()) out[parts.back()] = parts.size() > 1 ? parts[parts.size() - 2] : "";
     }
     return out;
 }
@@ -681,11 +756,11 @@ std::pair<std::string, bool> PlanTextFilter::step() {
     return {"", true};
 }
 
-std::string PlanTextFilter::flush(bool keepPlan) {
+std::string PlanTextFilter::flush(bool keepPlan, size_t minSteps) {
     std::string out;
     out.swap(held_);
     if (passing_ || thinking_ || keepPlan) return out;
-    return stripPlan(out);
+    return stripPlan(out, nullptr, minSteps);
 }
 
 // ---- PlanTracker ----
@@ -699,6 +774,9 @@ void PlanTracker::resetRequest() {
     read_.clear();
     written_.clear();
     failed_.clear();
+    readIn_.clear();
+    writtenIn_.clear();
+    failedIn_.clear();
     changes_.clear();
     lastChangeFailed_.reset();
     okVerbs_.clear();
@@ -708,6 +786,9 @@ void PlanTracker::resetRequest() {
     toolCalls_ = 0;
     reminded = false;
     sentBack = false;
+    revised = false;
+    reviseNoted = false;
+    writtenPlans_.clear();
     plannedThisRequest_ = false;
 }
 
@@ -760,8 +841,9 @@ bool PlanTracker::setSteps(const std::vector<std::string>& items) {
     const auto before = snapshot();
     // Progress carries over only within a request: an earlier request's
     // "Update notes.md" says nothing about this one's.
-    std::vector<std::pair<std::string, Status>> old;
-    if (plannedThisRequest_) old = before;
+    const bool revising = plannedThisRequest_ && !steps_.empty();
+    const std::vector<Step> old = revising ? steps_ : std::vector<Step>{};
+    std::set<size_t> matched;
     std::vector<Step> steps;
     std::vector<std::string> raw;
     for (size_t n = 0; n < items.size() && n < kMaxSteps; ++n) {
@@ -777,18 +859,45 @@ bool PlanTracker::setSteps(const std::vector<std::string>& items) {
         }
         // From the whole step: the cut for display must not cut a name.
         step.targets = planTargetsIn(full);
+        step.folders = planFoldersIn(full);
         if (step.change) {
             for (const char* word : kReadWords) step.reads = step.reads || hasWord(low, word);
         }
-        for (const auto& [text, status] : old) {
-            if (text == step.text) step.status = status;
+        // The step a revision restates keeps its progress: same words, or the same files.
+        for (size_t i = 0; i < old.size(); ++i) {
+            if (matched.count(i) == 0 && sameWords(old[i].text, step.text)) {
+                matched.insert(i);
+                step.status = old[i].status;
+                break;
+            }
+        }
+        if (step.status == Status::Open && !step.targets.empty()) {
+            for (size_t i = 0; i < old.size(); ++i) {
+                if (matched.count(i) == 0 && old[i].targets == step.targets && old[i].change == step.change) {
+                    matched.insert(i);
+                    step.status = old[i].status;
+                    break;
+                }
+            }
         }
         steps.push_back(std::move(step));
         raw.push_back(collapse(items[n]));
     }
-    if (steps.size() < kMinSteps) return false;
+    if (revising) {
+        // A revision that leaves out finished steps still shows them done.
+        std::vector<Step> all;
+        for (size_t i = 0; i < old.size(); ++i) {
+            if (matched.count(i) == 0 && old[i].status == Status::Done) all.push_back(old[i]);
+        }
+        for (Step& s : steps) all.push_back(std::move(s));
+        if (all.size() > kMaxSteps) all.resize(kMaxSteps);
+        steps = std::move(all);
+    }
+    if (steps.empty() || (steps.size() < kMinSteps && !revising)) return false;
     steps_ = std::move(steps);
+    if (!raw_.empty() && raw_ != raw) writtenPlans_.push_back(raw_);
     raw_ = std::move(raw);
+    revised = revised || revising;
     plannedThisRequest_ = true;
     evaluate(false);
     return snapshot() != before;
@@ -799,10 +908,21 @@ bool PlanTracker::onToolResult(const std::string& tool, const json& args, bool o
     const auto before = snapshot();
     ++toolCalls_;
     const std::set<std::string> keys = planTargetsOf(args);
+    const std::map<std::string, std::string> folders = planFoldersOf(args);
+    const auto placed = [&folders](const std::string& key) {
+        const auto it = folders.find(key);
+        return (it == folders.end() ? std::string() : it->second) + "/" + key;
+    };
     const bool change = changeTools_.count(tool) > 0;
     if (ok) {
         (change ? written_ : read_).insert(keys.begin(), keys.end());
-        for (const std::string& key : keys) failed_.erase(key);
+        auto& foundIn = change ? writtenIn_ : readIn_;
+        for (const std::string& key : keys) {
+            const auto it = folders.find(key);
+            foundIn[key].insert(it == folders.end() ? std::string() : it->second);
+            failed_.erase(key);
+            failedIn_.erase(placed(key));
+        }
         ++okCalls_;
         // file_read and read_file both did a "read": either end of the name, never its noun.
         for (const std::string& part : {tool.substr(0, tool.find('_')), tool.substr(tool.rfind('_') + 1)}) {
@@ -815,6 +935,7 @@ bool PlanTracker::onToolResult(const std::string& tool, const json& args, bool o
         }
     } else {
         failed_.insert(keys.begin(), keys.end());
+        for (const std::string& key : keys) failedIn_.insert(placed(key));
         ++failedCalls_;
         if (change) lastChangeFailed_ = keys;
     }
@@ -839,22 +960,41 @@ void PlanTracker::evaluate(bool final) {
         if (!intersects(keys, named)) ++loose;
     }
     const bool looseFailure = lastChangeFailed_.has_value() && !intersects(*lastChangeFailed_, named);
-    std::set<std::string> seen = read_;
-    seen.insert(written_.begin(), written_.end());
+    std::map<std::string, std::set<std::string>> seenIn = readIn_;
+    for (const auto& [key, dirs] : writtenIn_) seenIn[key].insert(dirs.begin(), dirs.end());
     // Every checkable step is worked out afresh from the evidence, never
     // carried: two steps with the same wording must not share one write.
     for (Step& s : steps_) {
         if (!s.targets.empty()) {
+            // A call that gave no folder counts; one in another folder does not.
+            const auto found = [&s](const std::string& target, const std::map<std::string, std::set<std::string>>& where) {
+                const auto dirs = where.find(target);
+                if (dirs == where.end()) return false;
+                const auto want = s.folders.find(target);
+                if (want == s.folders.end()) return true;
+                for (const std::string& dir : dirs->second) {
+                    if (inFolder(dir, want->second)) return true;
+                }
+                return false;
+            };
+            const auto all = [&](const auto& where) {
+                return std::all_of(s.targets.begin(), s.targets.end(), [&](const std::string& t) { return found(t, where); });
+            };
             bool reached;
             if (!s.change) {
-                reached = subsetOf(s.targets, seen);
+                reached = all(seenIn);
             } else if (s.reads) {
                 // "Read a.py and write b.md": all seen, and something written.
-                reached = subsetOf(s.targets, seen) && intersects(s.targets, written_);
+                reached = all(seenIn) && std::any_of(s.targets.begin(), s.targets.end(),
+                                                     [&](const std::string& t) { return found(t, writtenIn_); });
             } else {
-                reached = subsetOf(s.targets, written_);
+                reached = all(writtenIn_);
             }
-            s.status = reached ? Status::Done : intersects(s.targets, failed_) ? Status::Failed : Status::Open;
+            const bool failed = std::any_of(s.targets.begin(), s.targets.end(), [&](const std::string& t) {
+                const auto want = s.folders.find(t);
+                return want == s.folders.end() ? failed_.count(t) > 0 : failedIn_.count(want->second + "/" + t) > 0;
+            });
+            s.status = reached ? Status::Done : failed ? Status::Failed : Status::Open;
         } else if (s.change) {
             if (loose > 0) {
                 --loose;
@@ -911,6 +1051,24 @@ std::vector<std::string> PlanTracker::unfinishedChecked() const {
 
 bool PlanTracker::hasFailed() const {
     return std::any_of(steps_.begin(), steps_.end(), [](const Step& s) { return s.status == Status::Failed; });
+}
+
+std::optional<std::string> PlanTracker::revisionNote() {
+    if (!plannedThisRequest_ || reviseNoted) return std::nullopt;
+    for (const Step& s : steps_) {
+        if (s.status != Status::Failed) continue;
+        reviseNoted = true;
+        std::string note = kPlanRevise;
+        note.replace(note.find("{step}"), 6, s.text);
+        return note;
+    }
+    return std::nullopt;
+}
+
+std::vector<std::vector<std::string>> PlanTracker::plansWritten() const {
+    std::vector<std::vector<std::string>> out{raw_};
+    out.insert(out.end(), writtenPlans_.rbegin(), writtenPlans_.rend());
+    return out;
 }
 
 bool PlanTracker::needsReminder() const {

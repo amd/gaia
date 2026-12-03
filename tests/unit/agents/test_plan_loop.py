@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The plan in the agent loop: written once by the model, ticked by the loop."""
+"""The plan in the agent loop: written and revised by the model, ticked by the loop."""
 
 import copy
 import json
@@ -151,7 +151,7 @@ def _texts(sent):
     return json.dumps(sent, ensure_ascii=False)
 
 
-# -- the plan is written once and ticked by the loop ----------------------------
+# -- the plan is written by the model and ticked by the loop ---------------------
 
 
 def test_plan_with_the_first_tool_call_is_ticked_without_extra_model_turns():
@@ -659,3 +659,193 @@ def test_no_send_back_after_a_tool_call_failed():
     }
     agent.process_query("merge the action items into actions.md")
     assert "not done yet" not in _texts(sent)
+
+
+# -- the plan is revised as the work turns things up ------------------------------
+
+
+def test_a_revised_plan_replaces_what_is_left_and_keeps_what_is_done():
+    agent, events = _agent()
+    sent = _script(
+        agent,
+        [
+            _calls(READ, content=PLAN),
+            _calls(
+                ("read_file", {"file_path": "Documents/meeting.txt"}),
+                content=(
+                    "Plan:\n1. Read notes.txt\n2. Read meeting.txt, which notes.txt "
+                    "points to\n3. Merge the action items\n"
+                    "4. Write the list to actions.md\n\n"
+                ),
+            ),
+            _calls(WRITE),
+            "The merged list is in actions.md.",
+        ],
+    )
+    result = agent.process_query("merge the action items into actions.md")
+
+    assert len(sent) == 4  # revising costs no model call of its own
+    assert [i["content"] for i in agent.task_list.items] == [
+        "Read notes.txt",
+        "Read meeting.txt, which notes.txt points to",
+        "Merge the action items",
+        "Write the list to actions.md",
+    ]
+    assert _statuses(agent) == [COMPLETED] * 4
+    revised = [e for e in _lists(events) if len(e["items"]) == 4][0]
+    assert revised["items"][0]["status"] == COMPLETED
+    assert "Plan:" not in result["result"]
+
+
+def test_a_revision_that_leaves_out_done_steps_still_shows_them_done():
+    agent, _ = _agent()
+    _script(
+        agent,
+        [
+            _calls(READ, content=PLAN),
+            _calls(
+                WRITE,
+                content=(
+                    "Plan:\n1. Merge the action items\n2. Drop the duplicates\n"
+                    "3. Write the list to actions.md\n\n"
+                ),
+            ),
+            "The merged list is in actions.md.",
+        ],
+    )
+    agent.process_query("merge the action items into actions.md")
+    assert [i["content"] for i in agent.task_list.items] == [
+        "Read notes.txt",
+        "Merge the action items",
+        "Drop the duplicates",
+        "Write the list to actions.md",
+    ]
+    assert _statuses(agent) == [COMPLETED] * 4
+
+
+def test_a_failed_step_gets_one_note_that_the_plan_may_be_revised():
+    agent, _ = _agent()
+    sent = _script(
+        agent,
+        [
+            _calls(READ, content=PLAN.replace("actions.md", "locked/actions.md")),
+            _calls(LOCKED),
+            _calls(
+                ("write_file", {"file_path": "locked/other.md", "content": "x"}),
+            ),
+            _calls(
+                WRITE,
+                content=(
+                    "Plan:\n1. Read notes.txt\n2. Merge the action items\n"
+                    "3. Write the list to Documents/actions.md instead\n\n"
+                ),
+            ),
+            "locked/ is read-only, so the list is in Documents/actions.md.",
+        ],
+    )
+    result = agent.process_query("merge the action items into locked/actions.md")
+
+    note = "This step of your plan failed: Write the list to locked/actions.md"
+    assert note not in _texts(sent[1])
+    assert note in _texts(sent[2])
+    assert _texts(sent[4]).count("This step of your plan failed") == 1
+    # The failed step was replaced by the revision, and the new one was done.
+    assert [i["content"] for i in agent.task_list.items][-1] == (
+        "Write the list to Documents/actions.md instead"
+    )
+    assert _statuses(agent) == [COMPLETED, COMPLETED, COMPLETED]
+    assert "Plan:" not in result["result"]
+
+
+def test_no_revision_note_without_a_failed_step():
+    agent, _ = _agent()
+    sent = _script(
+        agent,
+        [_calls(READ, content=PLAN), _calls(WRITE), "The list is in actions.md."],
+    )
+    agent.process_query("merge the action items into actions.md")
+    assert "plan failed" not in _texts(sent)
+
+
+def test_the_instruction_allows_revising_the_plan():
+    from gaia.agents.base.plan_tracker import PLAN_INSTRUCTION
+
+    assert "Never repeat or update a plan" not in PLAN_INSTRUCTION
+    assert "whole list again, done steps included" in PLAN_INSTRUCTION
+
+
+def test_a_revised_plan_never_reaches_the_screen_either():
+    agent, events = _agent(streaming=True)
+    revised = (
+        "Plan:\n1. Read notes.txt\n2. Read meeting.txt\n3. Merge the action items\n"
+        "4. Write the list to actions.md\n\nnotes.txt points to meeting.txt."
+    )
+    _script(
+        agent,
+        [
+            _calls(READ, content=PLAN + "Reading the notes first."),
+            _calls(
+                ("read_file", {"file_path": "Documents/meeting.txt"}), content=revised
+            ),
+            _calls(WRITE),
+            "The merged list is in actions.md.",
+        ],
+    )
+    result = agent.process_query("merge the action items into actions.md")
+
+    shown = "".join(
+        str(e.get("content") or e.get("text") or "")
+        for e in events
+        if e.get("type") in ("chunk", "commentary", "answer")
+    )
+    assert "Plan:" not in shown
+    assert "2. Read meeting.txt" not in shown
+    assert "notes.txt points to meeting.txt." in shown
+    assert len(agent.task_list.items) == 4
+    assert "Plan:" not in result["result"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_revision_listing_only_the_step_left_is_adopted_and_hidden(streaming):
+    agent, events = _agent(streaming=streaming)
+    _script(
+        agent,
+        [
+            _calls(READ, content=PLAN.replace("actions.md", "locked/actions.md")),
+            _calls(LOCKED),
+            _calls(
+                WRITE,
+                content="Plan:\n1. Write the list to Documents/actions.md instead\n\nSaving it there.",
+            ),
+            "locked/ is read-only, so the list is in Documents/actions.md.",
+        ],
+    )
+    result = agent.process_query("merge the action items into locked/actions.md")
+
+    shown = "".join(
+        str(e.get("content") or e.get("text") or "")
+        for e in events
+        if e.get("type") in ("chunk", "commentary", "answer", "thought", "thinking")
+    )
+    assert "Plan:" not in shown
+    assert "1. Write the list" not in shown
+    assert [i["content"] for i in agent.task_list.items] == [
+        "Read notes.txt",
+        "Merge the action items",
+        "Write the list to Documents/actions.md instead",
+    ]
+    assert _statuses(agent) == [COMPLETED, COMPLETED, COMPLETED]
+    assert "Plan:" not in result["result"]
+
+
+def test_a_one_step_list_is_still_not_a_first_plan():
+    agent, _ = _agent()
+    _script(
+        agent,
+        [
+            _calls(READ, content="Plan:\n1. Read notes.txt\n\n"),
+            "notes.txt has two action items.",
+        ],
+    )
+    agent.process_query("what is in notes.txt?")
+    assert agent.task_list.items == []

@@ -143,6 +143,7 @@ from gaia.agents.base.model_features import (
 )
 from gaia.agents.base.person_approval import visible_strict
 from gaia.agents.base.plan_tracker import (
+    MIN_STEPS,
     PLAN_HINT,
     PLAN_INSTRUCTION,
     PLAN_REMINDER,
@@ -6001,7 +6002,10 @@ Do NOT wrap conversational replies in JSON.
         tracker = self._plan_tracker()
         if tracker is not None:
             if not tracker.needs_reminder():
-                return None
+                note = tracker.revision_note()
+                if note is not None:
+                    logger.debug("Plan revision note sent")
+                return note
             tracker.reminded = True
             logger.debug("Plan reminder sent")
             return PLAN_REMINDER
@@ -6065,7 +6069,11 @@ Do NOT wrap conversational replies in JSON.
                 self._publish_plan(tracker)
             return
         text = parsed.get("content")
-        items = parse_plan(text if isinstance(text, str) else None)
+        # Once there is a plan, a later one is a revision and may list only the steps left.
+        items = parse_plan(
+            text if isinstance(text, str) else None,
+            min_steps=1 if tracker.planned_this_request else MIN_STEPS,
+        )
         first_reply = not tracker.planned_this_request and tracker.tool_calls == 0
         if items is None and first_reply:
             items = plan_from_thinking(reasoning)
@@ -6108,8 +6116,12 @@ Do NOT wrap conversational replies in JSON.
             return text
         if not tracker.planned_this_request:
             return text
-        # Only the plan the list shows: another plan is the user's to read.
-        return strip_plan(text, only=tracker.is_this_plan())
+        # Only a plan the list showed: another plan is the user's to read.
+        for plan in tracker.plans_written():
+            stripped = strip_plan(text, only=plan, min_steps=1)
+            if stripped != text:
+                return stripped
+        return text
 
     def _show_streamed(self, chunk: str) -> None:
         """Forward streamed text, holding back a ``Plan:`` block."""
@@ -6126,7 +6138,16 @@ Do NOT wrap conversational replies in JSON.
         held, self._plan_stream_filter = self._plan_stream_filter, None
         is_answer = not reply.lstrip().startswith('{"__tool_calls__"')
         keep = is_answer and not self._plan_opens_answer_after_work()
-        tail = held.flush(keep_plan=keep) if held is not None else ""
+        tracker = self._plan_tracker()
+        # A revision beside a tool call may list only the steps left.
+        revising = (
+            not is_answer and tracker is not None and tracker.planned_this_request
+        )
+        tail = (
+            held.flush(keep_plan=keep, min_steps=1 if revising else MIN_STEPS)
+            if held is not None
+            else ""
+        )
         if tail:
             self.console.print_streaming_text(tail)
         self.console.print_streaming_text("", end_of_stream=True)

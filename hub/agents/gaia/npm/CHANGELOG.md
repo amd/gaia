@@ -25,6 +25,13 @@ Requires the `gaia` Python CLI 0.27.2+ on `PATH`, released with GAIA 0.27.2.
   it out of the streamed text, ticks it from tool results and sends the same
   `task_list` event on both its HTTP and stdio wires. It leaves
   `current_action` null and does not save the list itself.
+- **The plan follows what the work turns up.** When a step reveals more to do
+  or a different route, the model opens its next tool-calling reply with the
+  whole list again and the card is swapped in place: restated steps keep their
+  progress and finished steps stay done. After a step fails, one note on that
+  tool result invites the revision. Both harnesses, no extra model turns.
+  A step that names a folder (`project/locked/summary.md`) is ticked only by
+  a call in that folder, so a fallback saved elsewhere no longer marks it done.
 - **The agent keeps a task list for multi-step requests.** Its plan used to
   scroll away with the step list and was gone after a reload. A new
   `update_tasks` tool keeps the steps and marks them done as it goes; every

@@ -57,7 +57,7 @@ mixin and calling its `register_*_tools()` method. Each row is the exact
 | `app_help` | `from gaia.agents.tools.app_help_tools import AppHelpToolsMixin` | `app_help`: answer a question about the GAIA app from its guides; in the Agent UI, show the matching setting or an Open Settings button |
 | `user_input` | `from gaia.agents.tools.user_input_tools import UserInputToolsMixin` | `request_user_input`: ask the user a question mid-turn, with optional choices; silence is never taken as an answer |
 | `reasoning_effort` | `from gaia.agents.tools.reasoning_tools import ReasoningEffortToolsMixin` | `set_reasoning_effort` low/medium/high per step, on models that grade reasoning (gpt-oss) |
-| `task_list` | `from gaia.agents.tools.task_list_tools import TaskListMixin` | A plan pinned above the message box: written once by the model, ticked by the agent loop (§9.7) |
+| `task_list` | `from gaia.agents.tools.task_list_tools import TaskListMixin` | A plan pinned above the message box: written by the model, revised when the work changes it, ticked by the agent loop (§9.7) |
 
 The sections below show usage patterns for the most common mixins; the
 `file_io` mixin has its own spec at [FileIOToolsMixin](/spec/file-io-tools-mixin).
@@ -314,8 +314,12 @@ a numbered list, next to its first tool call. The loop reads the list out of the
 reply (or out of the model's first thinking text), keeps it off the screen, and
 marks each step from the results of the tool calls: done once a call on the file
 or page the step names succeeded, `failed` while its action has failed, left to
-do when nothing shows it was done. The model never updates the list, so it costs
-no extra model turns. If the model answers while a step that needs a tool call
+do when nothing shows it was done. When what the work turns up changes the
+steps, the model opens its next tool-calling reply with the whole list again;
+the loop swaps it in, keeps the progress of every step it restates, and keeps
+finished steps the revision leaves out. After a step fails the loop adds one
+note to that tool result inviting a revision. Neither costs an extra model
+turn. If the model answers while a step that needs a tool call
 is still to do, the loop sends it back once. This applies to models that call
 tools natively; a model that writes its tool calls as text keeps getting its
 card from the reply's `plan` field (below). A step with nothing to check, such

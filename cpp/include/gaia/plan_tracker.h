@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include <cstddef>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -32,6 +34,8 @@ GAIA_API extern const char* const kPlanInstruction;
 GAIA_API extern const char* const kPlanHint;
 /// Rides on a tool result once, when a request is several calls in with no plan.
 GAIA_API extern const char* const kPlanReminder;
+/// The one note after a step fails; `{step}` is replaced with the step.
+GAIA_API extern const char* const kPlanRevise;
 
 /// Whether the agent asks for a plan and ticks it. On unless GAIA_AGENT_PLANS
 /// says otherwise; throws std::invalid_argument for a value that is not a boolean.
@@ -41,20 +45,28 @@ GAIA_API bool plansEnabled();
 GAIA_API bool asksForPlan(const std::string& request);
 
 /// The list under a "Plan:" line (or a plan written on one line), if any.
-GAIA_API std::optional<std::vector<std::string>> parsePlan(const std::string& text);
+/// Steps a first plan needs; a revision may list only the steps left (1).
+constexpr size_t kPlanMinSteps = 3;
+GAIA_API std::optional<std::vector<std::string>> parsePlan(const std::string& text,
+                                                           size_t minSteps = kPlanMinSteps);
 
 /// The longest numbered list of steps in a model's thinking text, if it reads as a plan.
 GAIA_API std::optional<std::vector<std::string>> planFromThinking(const std::string& text);
 
 /// `text` without its "Plan:" block. With `only`, the block is removed only
 /// when it is that plan: a plan the user asked for is theirs to read.
-GAIA_API std::string stripPlan(const std::string& text, const std::vector<std::string>* only = nullptr);
+GAIA_API std::string stripPlan(const std::string& text, const std::vector<std::string>* only = nullptr,
+                               size_t minSteps = kPlanMinSteps);
 
 /// The file names and web addresses a step mentions, lower-cased.
 GAIA_API std::set<std::string> planTargetsIn(const std::string& text);
 
 /// What a tool call worked on: file names and web addresses in its arguments.
 GAIA_API std::set<std::string> planTargetsOf(const json& args);
+/// The folder a step names right before each file name, by file name.
+GAIA_API std::map<std::string, std::string> planFoldersIn(const std::string& text);
+/// The folder each file a tool call named sits in, or "" when it gave none.
+GAIA_API std::map<std::string, std::string> planFoldersOf(const json& args);
 
 /// The note that sends an early answer back, naming the steps still to do.
 GAIA_API std::string planSendBackNote(const std::vector<std::string>& steps);
@@ -71,7 +83,7 @@ public:
     /// Add `chunk`; returns the text that is safe to show now.
     std::string feed(const std::string& chunk);
     /// The reply ended; returns what was held, without the plan unless `keepPlan`.
-    std::string flush(bool keepPlan);
+    std::string flush(bool keepPlan, size_t minSteps = kPlanMinSteps);
 
 private:
     std::pair<std::string, bool> step();
@@ -112,9 +124,13 @@ public:
     bool plannedThisRequest() const { return plannedThisRequest_; }
     /// Whether the one plan reminder is due for this request.
     bool needsReminder() const;
+    /// The one note, after a step fails, that the plan may be revised; empty once sent.
+    std::optional<std::string> revisionNote();
 
     /// The plan as the model wrote it, for telling it from another plan.
     const std::vector<std::string>& rawPlan() const { return raw_; }
+    /// Every plan the model wrote for this request, newest first.
+    std::vector<std::vector<std::string>> plansWritten() const;
     /// (text, status) per step.
     std::vector<std::pair<std::string, Status>> snapshot() const;
 
@@ -123,12 +139,15 @@ public:
 
     bool reminded = false;
     bool sentBack = false;
+    bool revised = false;
+    bool reviseNoted = false;
 
 private:
     struct Step {
         std::string text;
         std::set<std::string> tools;
         std::set<std::string> targets;
+        std::map<std::string, std::string> folders;  // file name -> the folder the step named
         bool change = false;
         bool reads = false;
         Status status = Status::Open;
@@ -145,9 +164,14 @@ private:
     std::set<std::string> changeTools_;
     std::vector<Step> steps_;
     std::vector<std::string> raw_;
+    std::vector<std::vector<std::string>> writtenPlans_;  // earlier plans of this request
     std::set<std::string> read_;
     std::set<std::string> written_;
     std::set<std::string> failed_;
+    // File name -> the folders a successful call found it in ("" for none given).
+    std::map<std::string, std::set<std::string>> readIn_;
+    std::map<std::string, std::set<std::string>> writtenIn_;
+    std::set<std::string> failedIn_;  // "folder/name" of calls that failed
     std::vector<std::set<std::string>> changes_;
     std::optional<std::set<std::string>> lastChangeFailed_;
     std::set<std::string> okVerbs_;

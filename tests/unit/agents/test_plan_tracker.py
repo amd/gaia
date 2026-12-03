@@ -650,3 +650,108 @@ def test_a_note_on_a_json_result_keeps_it_json():
     # Text that is not a JSON object gets the note on a line of its own.
     assert with_agent_note("12 lines read", "note").endswith("read\n\nnote")
     assert with_agent_note("[1, 2]", "note").endswith("]\n\nnote")
+
+
+# -- revising the plan ------------------------------------------------------------
+
+
+def test_a_reworded_step_keeps_its_progress_by_the_file_it_names():
+    from gaia.agents.base.plan_tracker import PlanTracker
+
+    t = PlanTracker(change_tools={"write_file"})
+    t.set_steps(["Check the summary", "Read notes.txt", "Write out.md"])
+    t.on_tool_result("check_thing", {}, True)
+    t.on_tool_result("read_file", {"file_path": "notes.txt"}, True)
+    # The uncheckable first step was ticked by order; the reworded one keeps it.
+    assert [s for _, s in t.snapshot()][:2] == ["done", "done"]
+    t.set_steps(["Check the summary.", "Open notes.txt again", "Write out.md"])
+    assert [s for _, s in t.snapshot()] == ["done", "done", "open"]
+    assert t.revised
+
+
+def test_a_revision_drops_open_steps_it_leaves_out_but_keeps_done_ones():
+    from gaia.agents.base.plan_tracker import PlanTracker
+
+    t = PlanTracker(change_tools={"write_file"})
+    t.set_steps(["Read a.txt", "Read b.txt", "Write c.md"])
+    t.on_tool_result("read_file", {"file_path": "a.txt"}, True)
+    t.set_steps(["Read d.txt", "Merge them", "Write c.md"])
+    assert [x for x, _ in t.snapshot()] == [
+        "Read a.txt",
+        "Read d.txt",
+        "Merge them",
+        "Write c.md",
+    ]
+    assert t.snapshot()[0][1] == "done"
+
+
+def test_every_plan_written_this_request_is_known_newest_first():
+    from gaia.agents.base.plan_tracker import PlanTracker, strip_plan
+
+    t = PlanTracker()
+    t.set_steps(["Read a.txt", "Read b.txt", "Sum them"])
+    t.set_steps(["Read a.txt", "Read b.txt", "Read c.txt", "Sum them"])
+    assert t.plans_written()[0][2] == "Read c.txt"
+    first = "Plan:\n1. Read a.txt\n2. Read b.txt\n3. Sum them\n\nThe sum is 3."
+    assert any(strip_plan(first, only=p) == "The sum is 3." for p in t.plans_written())
+    t.reset_request()
+    assert t.plans_written() == [t.is_this_plan()]
+
+
+def test_the_revision_note_is_sent_once_and_only_after_a_step_failed():
+    from gaia.agents.base.plan_tracker import PlanTracker
+
+    t = PlanTracker(change_tools={"write_file"})
+    assert t.revision_note() is None
+    t.set_steps(["Read a.txt", "Read b.txt", "Write c.md"])
+    t.on_tool_result("read_file", {"file_path": "a.txt"}, True)
+    assert t.revision_note() is None
+    t.on_tool_result("write_file", {"file_path": "c.md"}, False)
+    note = t.revision_note()
+    assert note is not None and "Write c.md" in note
+    t.on_tool_result("write_file", {"file_path": "c.md"}, False)
+    assert t.revision_note() is None
+
+
+# -- a step that names a folder -----------------------------------------------------
+
+
+def test_a_step_naming_a_folder_is_not_ticked_by_a_file_of_that_name_elsewhere():
+    from gaia.agents.base.plan_tracker import PlanTracker
+
+    t = PlanTracker(change_tools={"write_file"})
+    t.set_steps(
+        [
+            "Read Q3.txt",
+            "Write the summary to project/locked/summary.md",
+            "If that fails, write it to project/summary.md",
+        ]
+    )
+    t.on_tool_result("read_file", {"file_path": "Documents/Q3.txt"}, True)
+    t.on_tool_result("write_file", {"file_path": "project/locked/summary.md"}, False)
+    t.on_tool_result("write_file", {"file_path": r"C:\work\project\summary.md"}, True)
+    assert [s for _, s in t.snapshot()] == ["done", "failed", "done"]
+
+
+def test_a_call_that_names_only_the_file_still_ticks_a_step_with_a_folder():
+    from gaia.agents.base.plan_tracker import PlanTracker
+
+    t = PlanTracker(change_tools={"write_file"})
+    t.set_steps(
+        ["Read Documents/notes.txt", "Merge the items", "Write Documents/actions.md"]
+    )
+    t.on_tool_result("read_file", {"file_path": "notes.txt"}, True)
+    t.on_tool_result("write_file", {"file_path": "/home/me/Documents/actions.md"}, True)
+    assert [s for _, s in t.snapshot()] == ["done", "done", "done"]
+
+
+def test_folders_come_from_paths_not_from_web_addresses_or_commands():
+    from gaia.agents.base.plan_tracker import folders_in, folders_of
+
+    assert folders_in("Write project/locked/summary.md") == {"summary.md": "locked"}
+    assert folders_in("Fetch https://example.com/docs/page.html") == {}
+    assert folders_of({"file_path": r"a\b\c.txt"}) == {"c.txt": "b"}
+    assert folders_of({"file_path": "c.txt"}) == {"c.txt": ""}
+    assert (
+        folders_of({"command": "cat notes.txt", "url": "https://x.org/a/b.html"}) == {}
+    )

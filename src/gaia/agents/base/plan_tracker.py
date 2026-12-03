@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from functools import partial
 from typing import (
     Any,
     Callable,
@@ -50,7 +51,9 @@ PLAN_INSTRUCTION = (
     "of every step in plain words, naming the file or page each step works on. "
     "Make your first tool call in that same reply. This applies to each new "
     "request in a conversation, not only the first. Write no plan for simpler "
-    "requests. Never repeat or update a plan."
+    "requests. If what you find changes the steps, open that reply with "
+    "'Plan:' and the whole list again, done steps included; otherwise never "
+    "repeat the plan."
 )
 PLAN_REMINDER = (
     "[Agent note] The request you are working on now has several steps and has "
@@ -62,6 +65,11 @@ SEND_BACK = (
     "[Agent note] These steps of your plan are not done yet:\n{steps}\n"
     "Carry them out now with your tools. If one is not needed, say so. Then "
     "give your complete answer again: it replaces the one you just gave."
+)
+PLAN_REVISE = (
+    "[Agent note] This step of your plan failed: {step}\n"
+    "If that changes what is left to do, open your next reply with 'Plan:' and "
+    "the whole revised list, then continue with your next tool call."
 )
 #: Sent with each request, where a model attends more than to its system prompt.
 PLAN_HINT = (
@@ -92,6 +100,7 @@ _STATUS_SUFFIX = re.compile(
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _FILE = re.compile(r"\w[\w-]*(?:\.[\w-]+)*\.[A-Za-z]{2,5}\b")
 _URL = re.compile(r"(?:https?://)?((?:[\w-]+\.)+[a-z]{2,8})(/[\w./-]*)?", re.I)
+_FOLDER_FILE = re.compile(r"([\w.-]+)[\\/](\w[\w-]*(?:\.[\w-]+)*\.[A-Za-z]{2,5})\b")
 _CHANGE_WORDS = (
     "write|save|update|fix|create|add|append|edit|modify|change|replace|delete|"
     "remove|rename|move|correct|adjust|rewrite|overwrite|patch|insert|store|record"
@@ -162,6 +171,48 @@ def targets_in(text: str) -> Set[str]:
 
     rest = _URL.sub(address, text)
     return out | {m.lower() for m in _FILE.findall(rest)}
+
+
+def folders_in(text: str) -> Dict[str, str]:
+    """The folder a step names right before each file name, by file name."""
+    rest = _URL.sub(
+        lambda m: " " if m.group(2) else m.group(0), _EMAIL.sub(" ", text or "")
+    )
+    return {m.group(2).lower(): m.group(1).lower() for m in _FOLDER_FILE.finditer(rest)}
+
+
+def _in_folder(found: str, named: str) -> bool:
+    """Whether a call's folder is the one a step named ("" is no folder given)."""
+    if not found or found == named:
+        return True
+    # "My Documents" is what a step means by "Documents/report.docx".
+    return found.endswith(named) and not found[-len(named) - 1].isalnum()
+
+
+def _found(target: str, where: Mapping[str, Set[str]], want: Mapping[str, str]) -> bool:
+    """Whether calls reached *target*: one that gave no folder counts, one elsewhere does not."""
+    dirs = where.get(target)
+    if dirs is None:
+        return False
+    return target not in want or any(_in_folder(d, want[target]) for d in dirs)
+
+
+def folders_of(args: Optional[Mapping[str, Any]]) -> Dict[str, str]:
+    """The folder each file a tool call named sits in, or "" when it gave none."""
+    out: Dict[str, str] = {}
+    for key, value in (args or {}).items():
+        if key in CONTENT_ARGS or not isinstance(value, str):
+            continue
+        if not 4 <= len(value) < 300 or "\n" in value:
+            continue
+        if value.lower().startswith(("http://", "https://")):
+            continue
+        if any(c.isspace() for c in value) and not re.search(r"[\\/]", value):
+            continue
+        parts = [part for part in re.split(r"[\\/]", value.strip()) if part]
+        if parts:
+            out[parts[-1].lower()] = parts[-2].lower() if len(parts) > 1 else ""
+    return out
 
 
 def targets_of(args: Optional[Mapping[str, Any]]) -> Set[str]:
@@ -248,12 +299,15 @@ def _block(lines: Sequence[str], start: int) -> "tuple[List[str], int]":
     return items, end
 
 
-def parse_plan(text: Optional[str]) -> Optional[List[str]]:
-    """The list under a ``Plan:`` line, or ``None`` when there is none."""
+def parse_plan(text: Optional[str], min_steps: int = MIN_STEPS) -> Optional[List[str]]:
+    """The list under a ``Plan:`` line, or ``None`` when there is none.
+
+    A revision may list only the steps left, so it passes ``min_steps=1``.
+    """
     lines = (text or "").splitlines()
     for i in range(len(lines)):
         items, _ = _plan_at(lines, i)
-        if len(items) >= MIN_STEPS:
+        if items and len(items) >= min_steps:
             return items[:MAX_STEPS]
     return None
 
@@ -280,7 +334,9 @@ def plan_from_thinking(text: Optional[str]) -> Optional[List[str]]:
     return best[:MAX_STEPS]
 
 
-def strip_plan(text: str, only: Optional[Sequence[str]] = None) -> str:
+def strip_plan(
+    text: str, only: Optional[Sequence[str]] = None, min_steps: int = MIN_STEPS
+) -> str:
     """*text* without its ``Plan:`` block, which the task list already shows.
 
     With *only*, the block is removed only when it is that plan: a plan the
@@ -290,7 +346,7 @@ def strip_plan(text: str, only: Optional[Sequence[str]] = None) -> str:
     bare = [line.rstrip("\r\n") for line in lines]
     for i in range(len(bare)):
         items, end = _plan_at(bare, i)
-        if len(items) < MIN_STEPS:
+        if not items or len(items) < min_steps:
             continue
         if only is not None and [" ".join(x.split()) for x in items[:MAX_STEPS]] != [
             " ".join(x.split()) for x in only
@@ -298,6 +354,29 @@ def strip_plan(text: str, only: Optional[Sequence[str]] = None) -> str:
             continue
         return "".join(lines[:i] + lines[end:]).lstrip("\n")
     return text
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def _same_step(
+    step: Mapping[str, Any], old: Sequence[Mapping[str, Any]], taken: Set[int]
+) -> Optional[int]:
+    """The earlier step *step* restates, by its words or by the files it names."""
+    words = _words(step["text"])
+    for i, s in enumerate(old):
+        if i not in taken and _words(s["text"]) == words:
+            return i
+    if step["targets"]:
+        for i, s in enumerate(old):
+            if (
+                i not in taken
+                and s["targets"] == step["targets"]
+                and s["change"] == step["change"]
+            ):
+                return i
+    return None
 
 
 class PlanTextFilter:
@@ -362,12 +441,12 @@ class PlanTextFilter:
         self._passing = True
         return "", True
 
-    def flush(self, keep_plan: bool = False) -> str:
+    def flush(self, keep_plan: bool = False, min_steps: int = MIN_STEPS) -> str:
         """The reply ended; return what was held, without the plan unless *keep_plan*."""
         out, self._held = self._held, ""
         if self._passing or self._thinking or keep_plan:
             return out
-        return strip_plan(out)
+        return strip_plan(out, min_steps=min_steps)
 
 
 def _partial_close(text: str) -> int:
@@ -399,6 +478,10 @@ class PlanTracker:
         self._read: Set[str] = set()
         self._written: Set[str] = set()
         self._failed: Set[str] = set()
+        # File name -> the folders a successful call found it in ("" for none given).
+        self._read_in: Dict[str, Set[str]] = {}
+        self._written_in: Dict[str, Set[str]] = {}
+        self._failed_in: Set[str] = set()  # "folder/name" of calls that failed
         self._changes: List[Set[str]] = []
         self._last_change_failed: Optional[Set[str]] = None
         self._ok_verbs: Set[str] = set()
@@ -409,6 +492,9 @@ class PlanTracker:
         self.reminded = False
         self.sent_back = False
         self.planned_this_request = False
+        self.revised = False
+        self.revise_noted = False
+        self._written_plans: List[List[str]] = []
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -417,6 +503,9 @@ class PlanTracker:
         self._read = set()
         self._written = set()
         self._failed = set()
+        self._read_in = {}
+        self._written_in = {}
+        self._failed_in = set()
         self._changes = []
         self._last_change_failed = None
         self._ok_verbs = set()
@@ -427,6 +516,9 @@ class PlanTracker:
         self.reminded = False
         self.sent_back = False
         self.planned_this_request = False
+        self.revised = False
+        self.revise_noted = False
+        self._written_plans: List[List[str]] = []
 
     @property
     def tool_calls(self) -> int:
@@ -439,11 +531,9 @@ class PlanTracker:
         before = self.snapshot()
         # Progress carries over only within a request: an earlier request's
         # "Update notes.md" says nothing about this one's.
-        old = (
-            {s["text"]: s["status"] for s in self.steps}
-            if self.planned_this_request
-            else {}
-        )
+        revising = self.planned_this_request and bool(self.steps)
+        old = self.steps if revising else []
+        matched: Set[int] = set()
         steps = []
         raw = []
         for item in list(items)[:MAX_STEPS]:
@@ -455,22 +545,35 @@ class PlanTracker:
                 text = text[: MAX_STEP_CHARS - 1].rstrip() + "…"
             change = bool(self._change.search(full))
             named = set(re.findall(r"\w+", str(item))) & self._tool_names
-            steps.append(
-                {
-                    "text": text,
-                    "tools": named,
-                    # From the whole step: the cut for display must not cut a name.
-                    "targets": targets_in(full),
-                    "change": change,
-                    "reads": change and bool(_READ_WORDS.search(full)),
-                    "status": old.get(text, OPEN),
-                }
-            )
+            step = {
+                "text": text,
+                "tools": named,
+                # From the whole step: the cut for display must not cut a name.
+                "targets": targets_in(full),
+                "folders": folders_in(full),
+                "change": change,
+                "reads": change and bool(_READ_WORDS.search(full)),
+                "status": OPEN,
+            }
+            same = _same_step(step, old, matched)
+            if same is not None:
+                matched.add(same)
+                step["status"] = old[same]["status"]
+            steps.append(step)
             raw.append(" ".join(str(item).split()))
-        if len(steps) < MIN_STEPS:
+        if revising:
+            # A revision that leaves out finished steps still shows them done.
+            kept = [
+                s for i, s in enumerate(old) if i not in matched and s["status"] == DONE
+            ]
+            steps = (kept + steps)[:MAX_STEPS]
+        if not steps or (len(steps) < MIN_STEPS and not revising):
             return False
         self.steps = steps
+        if self._raw and self._raw != raw:
+            self._written_plans.append(self._raw)
         self._raw = raw
+        self.revised = self.revised or revising
         self.planned_this_request = True
         self._evaluate()
         return self.snapshot() != before
@@ -478,6 +581,10 @@ class PlanTracker:
     def is_this_plan(self) -> Sequence[str]:
         """The plan as the model wrote it, for telling it from another plan."""
         return list(self._raw)
+
+    def plans_written(self) -> List[List[str]]:
+        """Every plan the model wrote for this request, newest first."""
+        return [list(self._raw)] + [list(p) for p in reversed(self._written_plans)]
 
     def _clean(self, text: str) -> str:
         text = " ".join(text.split())
@@ -505,10 +612,16 @@ class PlanTracker:
         before = self.snapshot()
         self._tool_calls += 1
         keys = targets_of(args)
+        folders = folders_of(args)
+        placed = {f"{folders.get(k, '')}/{k}" for k in keys}
         change = self._is_change(tool)
         if ok:
             (self._written if change else self._read).update(keys)
+            found_in = self._written_in if change else self._read_in
+            for k in keys:
+                found_in.setdefault(k, set()).add(folders.get(k, ""))
             self._failed -= keys
+            self._failed_in -= placed
             self._ok_calls += 1
             self._ok_verbs.add(tool.split("_", 1)[0].lower())
             self._ok_tools.add(tool)
@@ -517,6 +630,7 @@ class PlanTracker:
                 self._last_change_failed = None
         else:
             self._failed |= keys
+            self._failed_in |= placed
             self._failed_calls += 1
             if change:
                 self._last_change_failed = keys
@@ -538,23 +652,36 @@ class PlanTracker:
         loose_failure = self._last_change_failed is not None and not (
             self._last_change_failed & named
         )
-        seen = self._read | self._written
+        seen_in = {
+            k: self._read_in.get(k, set()) | self._written_in.get(k, set())
+            for k in self._read | self._written
+        }
         # Every checkable step is worked out afresh from the evidence, never
         # carried: two steps with the same wording must not share one write.
         for s in self.steps:
             if s["targets"]:
+                want = s.get("folders", {})
+                found = partial(_found, want=want)
                 if not s["change"]:
-                    reached = s["targets"] <= seen
+                    reached = all(found(t, seen_in) for t in s["targets"])
                 elif s["reads"]:
                     # "Read a.py and write b.md": all seen, and something written.
-                    reached = s["targets"] <= seen and bool(
-                        s["targets"] & self._written
+                    reached = all(found(t, seen_in) for t in s["targets"]) and any(
+                        found(t, self._written_in) for t in s["targets"]
                     )
                 else:
-                    reached = s["targets"] <= self._written
+                    reached = all(found(t, self._written_in) for t in s["targets"])
+                failed = any(
+                    (
+                        f"{want[t]}/{t}" in self._failed_in
+                        if t in want
+                        else t in self._failed
+                    )
+                    for t in s["targets"]
+                )
                 if reached:
                     s["status"] = DONE
-                elif s["targets"] & self._failed:
+                elif failed:
                     s["status"] = FAILED
                 else:
                     s["status"] = OPEN
@@ -618,6 +745,16 @@ class PlanTracker:
     def failed_calls(self) -> int:
         """Tool calls of this request that failed, whatever step they were for."""
         return self._failed_calls
+
+    def revision_note(self) -> Optional[str]:
+        """The one note, after a step fails, that the plan may be revised."""
+        if not self.planned_this_request or self.revise_noted:
+            return None
+        failed = [s["text"] for s in self.steps if s["status"] == FAILED]
+        if not failed:
+            return None
+        self.revise_noted = True
+        return PLAN_REVISE.format(step=failed[0])
 
     def needs_reminder(self) -> bool:
         """Whether the one plan reminder is due for this request."""

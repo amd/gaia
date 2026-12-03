@@ -1018,7 +1018,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         if (!nativeTools) streamedToolCalls.clear();
         if (planFilter) {
             // A step of the work drops its plan, which the task list shows; an answer keeps its own.
-            const std::string tail = planFilter->flush(streamedToolCalls.empty() && !planOpensAnswerAfterWork());
+            // A revision beside a tool call may list only the steps left.
+            const bool revising = !streamedToolCalls.empty() && planTracker_.plannedThisRequest();
+            const std::string tail = planFilter->flush(streamedToolCalls.empty() && !planOpensAnswerAfterWork(),
+                                                       revising ? 1 : kPlanMinSteps);
             if (!tail.empty()) console_->printStreamToken(tail);
         }
 
@@ -2553,16 +2556,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (planTracker_.onToolResult(name, args, !toolFailure(result).has_value()) && planTracker_.hasSteps()) {
             publishPlan();
         }
+        std::string note;
         if (planTracker_.needsReminder()) {
             planTracker_.reminded = true;
-            // As a field when the result is a JSON object, so it is still one for whatever reads it back.
-            json result = json::parse(toolMsg.content, nullptr, false);
-            if (result.is_object() && !result.contains("agent_note")) {
-                result["agent_note"] = kPlanReminder;
-                toolMsg.content = result.dump(-1, ' ', false, json::error_handler_t::replace);
-            } else {
-                toolMsg.content += std::string("\n\n") + kPlanReminder;
-            }
+            note = kPlanReminder;
+        } else if (std::optional<std::string> revise = planTracker_.revisionNote()) {
+            note = *revise;
+        }
+        if (note.empty()) return;
+        // As a field when the result is a JSON object, so it is still one for whatever reads it back.
+        json noted = json::parse(toolMsg.content, nullptr, false);
+        if (noted.is_object() && !noted.contains("agent_note")) {
+            noted["agent_note"] = note;
+            toolMsg.content = noted.dump(-1, ' ', false, json::error_handler_t::replace);
+        } else {
+            toolMsg.content += "\n\n" + note;
         }
     };
     // An answer given with plan steps still to do goes back once, naming them.
@@ -2598,7 +2606,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     auto planAnswer = [&](const std::string& answer) {
         if (!planOn_ || !planTracker_.plannedThisRequest()) return answer;
         if (planTracker_.finish()) publishPlan();
-        return stripPlan(answer, &planTracker_.rawPlan());
+        // Only a plan the list showed: another plan is the user's to read.
+        for (const std::vector<std::string>& plan : planTracker_.plansWritten()) {
+            std::string stripped = stripPlan(answer, &plan, 1);
+            if (stripped != answer) return stripped;
+        }
+        return answer;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
     auto withUnresolved = [&](std::string answer) {
@@ -2851,7 +2864,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             malformedStreak = 0;
 
             if (planOn_) {
-                std::optional<std::vector<std::string>> plan = parsePlan(response);
+                // Once there is a plan, a later one is a revision and may list only the steps left.
+                std::optional<std::vector<std::string>> plan =
+                    parsePlan(response, planTracker_.plannedThisRequest() ? 1 : kPlanMinSteps);
                 // Some models list the steps in their thinking, not in the reply.
                 if (!plan && !planTracker_.plannedThisRequest() && planTracker_.toolCalls() == 0) {
                     plan = planFromThinking(lastReasoning_);
@@ -2862,7 +2877,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // structuredEvents consumers (TUI/WebUI) expect a thought per step;
             // a native turn's reasoning is whatever prose came with the calls.
             if (!cfg.streaming || cfg.structuredEvents) {
-                console_->printThought(planOn_ ? stripPlan(response) : response);
+                console_->printThought(
+                    planOn_ ? stripPlan(response, nullptr, planTracker_.plannedThisRequest() ? 1 : kPlanMinSteps)
+                            : response);
             }
 
             bool loopDetected = false;
