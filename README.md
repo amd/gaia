@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-7289DA?logo=discord&logoColor=white)](https://discord.com/invite/5xXzkMu8Zk)
 
-**GAIA** is AMD's open-source (MIT) agent framework and harness, with Python and C++ SDKs, for building, running and embedding local AI agents. It runs models **on your own PC by default**, on Windows, macOS (Apple Silicon) and Linux, is tuned for AMD Ryzen AI PCs, and can use cloud models when you opt in.
+**GAIA** is AMD's open-source (MIT) agent framework and harness, with Python and C++ SDKs, for building, running and embedding local AI agents. Its native agent, **gaiacpp**, is one 11 to 19 MB binary that typically uses under 30 MB of memory. It runs models **on your own PC by default**, on Windows, macOS (Apple Silicon) and Linux, is tuned for AMD Ryzen AI PCs, and can use cloud models when you opt in.
 
 GAIA is also an agent factory: it uses coding-agent skills, evals and an auto-fix loop to build and improve agent harnesses. Local inference keeps your data private, avoids cloud usage fees, and supports air-gapped deployment with hardware-accelerated performance.
 
@@ -21,7 +21,9 @@ Anyone can build an agent harness with GAIA. The **GAIA agent** is the one we bu
 |--------------|-----------|
 | **Use GAIA**: run the flagship agent in the desktop app or terminal | [Install GAIA](https://amd-gaia.ai/docs/guides/install), then the [GAIA agent guide](https://amd-gaia.ai/docs/guides/gaia) |
 | **Build with GAIA**: make an agent harness with skills, evals and the SDK | [Composing skills](https://amd-gaia.ai/docs/guides/composing-skills), [Agent evals](https://amd-gaia.ai/docs/guides/eval), [SDK reference](https://amd-gaia.ai/docs/sdk) |
-| **Embed GAIA**: put the agent inside your own app, from Node, Python, C++ or any OpenAI client | [Embed GAIA in your app](docs/guides/embed.mdx) |
+| **Embed GAIA**: put gaiacpp, the native agent, inside your own app, behind any OpenAI client, MCP or a script | [Embed GAIA in your app](docs/guides/embed.mdx) |
+| **Give your agent GAIA's tools**: files, shell, documents, code search and web search over MCP | `gaiacpp --mcp`, see [MCP](docs/integrations/mcp.mdx) |
+| **Use GAIA from Claude Code**: a plugin that runs gaiacpp as a subagent on your local model, and one that knows how to add GAIA to an app | [Claude Code plugins](docs/integrations/claude-code.mdx) |
 
 The terminal UI also supports optional **Fireworks AI** and **AMD LLM Gateway** chat through Lemonade. Use `/provider` to connect and choose a model; cloud chat sends conversation history to the selected provider. See [AI provider setup](docs/guides/ai-providers.mdx). To make GAIA refuse every cloud AI model, run `gaia config set network_policy local_ai_only`.
 
@@ -98,16 +100,29 @@ print(result)
 
 ---
 
-## Two harnesses: gaiapy and gaiacpp
+## gaiacpp: the GAIA agent in 11 to 19 MB
+
+`gaiacpp` is the GAIA agent as one native program, with no Python runtime. It reads and writes files, runs shell commands, edits code, searches documents and the web, and remembers, while the model runs separately on the model server.
+
+| | `gaiacpp` | The Python agent |
+|---|---|---|
+| Download | 11 MB (Windows), 14 MB (macOS), 19 MB (Linux); 5 to 7 MB compressed | 156 to 169 MB |
+| Peak memory over 388 coding tasks | 17 MB at the median, 47 MB at most | About 190 MB after one turn |
+| Start-up | Under 50 ms to start and list its 40 tools | About 5 seconds |
+| One task, end to end, model time left out | 0.08 s and 11 MB | 5.9 s and 218 MB |
+
+Memory is the agent's own `peak_rss_mb`, measured on Linux over tasks of up to 297 steps; CI fails a build where a scripted run passes 128 MB or the median passes 30 MB. Start-up was timed on Windows. See [How these were measured](docs/guides/embed.mdx#why-gaiacpp).
+
+It runs the way you need it: `gaiacpp` in a terminal, `gaiacpp -p` for scripts, `gaiacpp serve` as an OpenAI-compatible server, `gaiacpp --mcp` for another agent, and as the agent of the desktop app and the terminal UI. Every [release](https://github.com/amd/gaia/releases) carries it for Windows x64, Linux x64 and macOS on Apple Silicon. See the [gaiacpp guide](docs/cpp/gaia-agent.mdx).
 
 The GAIA agent has two interchangeable programs behind it, and the desktop app and the terminal run either one:
 
 | Harness | What it is | Source |
 |---------|------------|--------|
-| **`gaiapy`** | The Python harness: every tool and feature, and the default | [`hub/agents/gaia/python/`](hub/agents/gaia/python/) on the SDK in [`src/gaia/`](src/gaia/) |
-| **`gaiacpp`** | The native C++ harness: starts instantly and typically uses under 30 MB of memory, with fewer features so far (beta) | [`cpp/agents/gaiacpp/`](cpp/agents/gaiacpp/) on the framework in [`cpp/`](cpp/README.md) |
+| **`gaiacpp`** | The native C++ harness: small and fast, with fewer tools than the Python one so far | [`cpp/agents/gaiacpp/`](cpp/agents/gaiacpp/) on the framework in [`cpp/`](cpp/README.md) |
+| **`gaiapy`** | The Python harness: every tool and feature, and what the apps start until you choose `gaiacpp` | [`hub/agents/gaia/python/`](hub/agents/gaia/python/) on the SDK in [`src/gaia/`](src/gaia/) |
 
-Switch in the desktop app under Settings › Agent & model, or with `/agent` in the terminal. See [The two harnesses](docs/reference/harnesses.mdx).
+Switch in the desktop app under Settings › Agent & model, or with `/agent gaiacpp` in the terminal. See [The two harnesses](docs/reference/harnesses.mdx).
 
 ---
 

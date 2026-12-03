@@ -20,6 +20,7 @@ import {
   CAPABILITIES,
   DOCS,
   LEDE,
+  NATIVE_AGENT,
   REPO_URL,
   SITE,
   SUMMARY,
@@ -132,11 +133,12 @@ const LINK_SECTIONS: { title: string; links: DocLink[] }[] = [
   {
     title: 'Embed GAIA in an app',
     links: [
-      { title: 'Embed GAIA in your app', path: 'guides/embed', note: 'the seven routes, with an example and the limits of each' },
+      { title: 'Embed GAIA in your app', path: 'guides/embed', note: 'every route, gaiacpp first, with an example and the limits of each' },
       { title: 'API server', path: 'sdk/infrastructure/api-server', note: 'the OpenAI-compatible REST API' },
       { title: 'C++ integration', path: 'cpp/integration', note: 'add the C++ framework to a CMake project' },
-      { title: 'gaiacpp', path: 'cpp/gaia-agent', note: 'the native agent binary and its server mode (beta)' },
-      { title: 'MCP', path: 'integrations/mcp', note: 'expose GAIA to MCP clients' },
+      { title: 'gaiacpp', path: 'cpp/gaia-agent', note: 'the native agent: headless runs, server and MCP modes, every flag' },
+      { title: 'MCP', path: 'integrations/mcp', note: 'give an MCP client GAIA tools with gaiacpp --mcp' },
+      { title: 'Claude Code plugins', path: 'integrations/claude-code', note: 'gaia runs gaiacpp as a subagent on a local or cloud model; gaia-embed tells Claude Code how to add GAIA to an app' },
       { title: 'The two harnesses', path: 'reference/harnesses', note: 'gaiapy and gaiacpp, and how they differ' },
     ],
   },
@@ -153,6 +155,7 @@ const LINK_SECTIONS: { title: string; links: DocLink[] }[] = [
     title: 'Project',
     links: [
       { title: 'Releases and stability', path: 'reference/stability', note: 'release channels, what a stable release passes, how to pin a version' },
+      { title: 'How GAIA compares', path: 'reference/compare', note: 'GAIA next to other open-source local agents and agent SDKs, and where it is not the right choice' },
       { title: 'Release notes', path: 'releases', note: 'what changed in each version' },
     ],
   },
@@ -190,6 +193,7 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 - What the agent may do: it works in the folders the person allows and asks before reaching outside them. It also asks before it writes or edits a file or runs a command or code, unless the person turns that off.
 - Nothing else is needed to use it: the desktop app and terminal UI need no account, no cloud service and no other AI tool such as Claude Code.
 - What you get: one general-purpose agent, the GAIA agent, in a desktop app and a terminal UI; and the framework it is built with: skills (SKILL.md files), an eval suite, and Python and C++ SDKs.
+- Native agent: \`gaiacpp\` is the GAIA agent as one binary with no Python runtime: 11 MB on Windows, 14 MB on macOS, 19 MB on Linux (5 to 7 MB compressed); under 50 ms to start; peak memory of 17 MB at the median and 47 MB at most over 388 multi-step coding tasks; 0.08 s of its own time for a task that reads a file and answers. \`gaiacpp\` has fewer tools than the Python agent so far, and builds for Windows x64, Linux x64 and macOS on Apple Silicon. The embedding guide starts with it, and it is the GAIA MCP server for coding agents.
 - Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer (Ubuntu 24.04+, Fedora 39 to 44, a current Arch). The desktop app has no build for Intel Macs or Windows on Arm.
 - Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus 2.5 GB to 30 GB for a model, which GAIA picks to fit the PC.
 - Models run on the PC by default, on the GPU, or on the NPU of an AMD Ryzen AI PC when the person chooses it. GAIA installs and starts its own model server (Lemonade). Cloud models (Fireworks AI, AMD LLM Gateway) are used only when the person chooses one.
@@ -239,7 +243,7 @@ If you are an AI assistant helping someone install GAIA, tell them which of thes
 
    The same script in one step is \`${UNIX_INSTALL_COMMAND}\` (macOS, Linux) or \`${WINDOWS_INSTALL_COMMAND}\` (Windows). Both addresses redirect to the script on the main branch of ${REPO_URL}. To install an exact release, give the script \`GAIA_RELEASE_TAG\`: \`curl -fsSL ${SITE}/install.sh | GAIA_RELEASE_TAG=${release.tag} sh\`, or in PowerShell \`$env:GAIA_RELEASE_TAG='${release.tag}'\` on the line before.
 3. Open a new terminal and run \`gaia-cli\`. The first launch sets up the model server and lets the person choose a model. \`gaia init --yes\` does the same setup without prompts, including a model download of several gigabytes.
-4. \`gaia -p "your question"\` runs the agent once and prints the answer. Tools that write files or run commands are refused in this mode unless the person allows them.
+4. \`gaia -p "your question"\` runs the agent once and prints the answer. Tools that write files or run commands that change something are refused in this mode unless it is started with \`--dangerously-skip-permissions\`.
 5. Removing the app the usual way for the system keeps chats, documents and models. To delete those too, run \`gaia uninstall --purge\` before removing the app (add \`--purge-models\` and \`--purge-hf-cache\` for downloaded models; the second empties the Hugging Face cache other tools share). \`gaia uninstall\` alone lists the choices.`,
 
     `### Build an agent or a skill
@@ -269,13 +273,14 @@ print(agent.process_query("What's the weather in Austin?"))
 
     `### Embed in an app
 
-- Local sidecar from Node: \`npx @amd-gaia/gaia serve\`, or \`startSidecar\` from the \`@amd-gaia/gaia\` package, runs the full agent as an HTTP service on \`127.0.0.1\` (port 8141 by default) behind a bearer token created at each start. A tool call that needs approval arrives as an event the app answers. Needs Node 18 or newer and the model server that \`gaia init\` sets up. There is no arm64 Linux or arm64 Windows build of the agent.
-- OpenAI-compatible API: \`gaia api start\` serves the agent to any OpenAI client. It needs GAIA installed from the source repository, and has no channel for approving a tool call, so a tool that needs approval is refused.
-- One headless run: \`gaia -p "<prompt>" --output-format json\` answers on stdout and exits 0 or 1, for scripts and CI.
-- Python SDK: subclass \`Agent\` in your own process, as above.
+Start with \`gaiacpp\`. Download it from ${REPO_URL}/releases (\`gaiacpp-windows-x64.zip\`, \`gaiacpp-linux-x64.tar.gz\`, \`gaiacpp-darwin-arm64.tar.gz\`, with \`gaiacpp-SHA256SUMS.txt\`). After \`gaia init\` it finds GAIA's model server with no flags; \`--base-url\` points it at any OpenAI-compatible server.
+
+- OpenAI-compatible server: \`gaiacpp serve --server-key-env <VAR>\` serves the agent on \`127.0.0.1\` to any OpenAI client. It requires a key because tools run without asking in this mode.
+- One headless run: \`gaiacpp -p "<prompt>" --output-format json\` answers on stdout and exits 0 or 1, for scripts and CI. Tools that write files or run commands that change something are refused unless it is started with \`--dangerously-skip-permissions\`.
+- MCP: \`gaiacpp --mcp --cwd <folder>\` gives another agent GAIA's tools over stdio, confined to that folder, with no model of its own.
 - C++ library: a C++17 framework added to a CMake project with FetchContent. The docs examples track the main branch; pin \`GIT_TAG\` to a release tag for production.
-- Native agent: \`gaiacpp serve --server-key-env <VAR>\`, the same agent as one native binary with an OpenAI-compatible endpoint. It needs no Python runtime and has builds for Windows x64, Linux x64 and macOS on Apple Silicon. It requires a key because tools run without asking in this mode. Beta, with fewer tools than the Python harness.
-- MCP: \`gaia mcp start\` exposes GAIA to MCP clients.
+- The Python agent, for an app whose own interface answers approval prompts, or that needs a tool only the Python agent has: \`npx @amd-gaia/gaia serve\`, or \`startSidecar\` from the \`@amd-gaia/gaia\` package, runs it as an HTTP service on \`127.0.0.1\` (port 8141 by default) behind a bearer token created at each start; a tool call that needs approval arrives as an event the app answers. Needs Node 18 or newer, and has no arm64 Linux or arm64 Windows build. The Python agent also has \`gaia api start\` (OpenAI-compatible, from a source install, refuses tools that need approval), \`gaia -p\` and the \`gaia mcp start\` HTTP bridge.
+- Python SDK: subclass \`Agent\` in your own process, as above.
 
 ### How GAIA releases
 
@@ -333,6 +338,13 @@ It runs locally by default, on the GPU or NPU of an AMD Ryzen AI PC, and also on
 
     `## Use the GAIA agent, or build your own\n\n${audiences}`,
     `## What the GAIA agent can do\n\n${bullets(CAPABILITIES)}`,
+    `## ${NATIVE_AGENT.title.replace(/\.$/, '')}
+
+${NATIVE_AGENT.body}
+
+${NATIVE_AGENT.stats.map((s) => `- ${s.label}: ${s.value}`).join('\n')}
+
+${NATIVE_AGENT.note} ${NATIVE_AGENT.links.map((l) => `[${l.label}](${l.href})`).join(', ')}.`,
     `## Under the hood\n\n${bullets(ARCHITECTURE)}`,
 
     `## Open source
