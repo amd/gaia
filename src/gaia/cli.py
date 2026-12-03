@@ -30,6 +30,7 @@ from gaia.llm.lemonade_client import (
     LemonadeClient,
     LemonadeClientError,
     _get_lemonade_config,
+    model_cache_dirs,
     resolve_lemonade_base_url,
     resolve_local_chat_model,
 )
@@ -5711,10 +5712,9 @@ Let me know your answer!
                     print("   3. Run: gaia download --clear-cache")
                     print()
                     print("   Or manually delete the model cache folders:")
-                    print("   - Lemonade cache: %LOCALAPPDATA%\\lemonade\\")
-                    print(
-                        "   - HuggingFace cache: %USERPROFILE%\\.cache\\huggingface\\hub\\"
-                    )
+                    lemonade_cache, hf_cache = model_cache_dirs()
+                    print(f"   - Lemonade cache: {lemonade_cache}")
+                    print(f"   - HuggingFace cache: {hf_cache}")
 
                 return
 
