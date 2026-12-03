@@ -7441,6 +7441,8 @@ for (const locale of ['en', 'ar']) {
                 cancelled = true;
                 return route.fulfill({ json: { cancelled: true } });
             });
+            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}`, (route) =>
+                route.fulfill({ json: SESSIONS[0] }));
             await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({
                 json: sent.length < 2 ? MESSAGES : {
                     messages: [...MESSAGES.messages, { ...MESSAGES.messages[0], id: 3, content: queued }], total: 3,
