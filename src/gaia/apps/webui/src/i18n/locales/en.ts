@@ -318,6 +318,8 @@ export const enMessages = {
     'queue.errorRetiredAgent': 'This chat\'s "{agent}" agent was retired, so it cannot take new messages.',
     'queue.errorInterrupted': 'GAIA closed while this was being sent, so it may not have gone out. Check the chat above before sending it again.',
     'queue.errorUnconfirmed': 'GAIA could not confirm it read this message.',
+    'queue.restoreDraftFailed': 'Could not save the draft. Your messages are still in this chat’s queue and will not send automatically.',
+    'queue.stopNotSaved': 'Could not save that you stopped the queue. Return to this chat and recover your draft before closing the app.',
     'queue.errorFirstNotSent': 'The first message was not sent.',
     'queue.sendAgain': 'Send again',
     'queue.sendAgainAria': 'Send again: {text}',

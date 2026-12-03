@@ -300,6 +300,8 @@ const messages: Messages = {
     'queue.errorRetiredAgent': 'El agente "{agent}" de este chat se retiró, así que no puede recibir mensajes nuevos.',
     'queue.errorInterrupted': 'GAIA se cerró mientras se enviaba esto, así que es posible que no haya salido. Revisa el chat de arriba antes de enviarlo de nuevo.',
     'queue.errorUnconfirmed': 'GAIA no pudo confirmar que leyó este mensaje.',
+    'queue.restoreDraftFailed': 'No se pudo guardar el borrador. Tus mensajes siguen en la cola de este chat y no se enviarán automáticamente.',
+    'queue.stopNotSaved': 'No se pudo guardar que detuviste la cola. Vuelve a este chat para recuperar tu borrador antes de cerrar la aplicación.',
     'queue.errorFirstNotSent': 'El primer mensaje no se envió.',
     'queue.sendAgain': 'Enviar de nuevo',
     'queue.sendAgainAria': 'Enviar de nuevo: {text}',
