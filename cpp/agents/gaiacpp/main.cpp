@@ -779,7 +779,7 @@ Settings buildSettings(const Cli& cli) {
         const bool toFireworks = (s.cfg.baseUrl + "/").rfind(fireworksHost, 0) == 0;
         if (!toFireworks && reachesModel) {
             throw std::runtime_error("The Fireworks key saved in GAIA is sent only to " + fireworksHost +
-                                     ", and this run's server is " + s.cfg.baseUrl +
+                                     ", and this run's server is " + gaia::redactUrlCredentials(s.cfg.baseUrl) +
                                      ". Set FIREWORKS_API_KEY to the key for that server, or drop the other address.");
         }
         try {

@@ -977,6 +977,14 @@ TEST_F(GaiacppCli, TheSavedFireworksKeyGoesOnlyToFireworks) {
     EXPECT_NE(said.find("sent only to https://api.fireworks.ai/"), std::string::npos) << said;
     EXPECT_NE(said.find("FIREWORKS_API_KEY"), std::string::npos) << said;
     EXPECT_EQ(mock.requestCount(), 0) << "no request without a key the user chose";
+    // The refusal names the other server without its sign-in part.
+    const gaia::ProcessResult signedIn =
+        run(mock, "", " --provider fireworks --base-url http://user:pw-example@127.0.0.1:1/api/v1", noKey);
+    EXPECT_NE(signedIn.exitCode, 0);
+    const std::string named = signedIn.stdout_output + signedIn.stderr_output;
+    EXPECT_NE(named.find("sent only to https://api.fireworks.ai/"), std::string::npos) << "the key guard refused it";
+    EXPECT_NE(named.find("127.0.0.1:1"), std::string::npos) << "names the other server";
+    EXPECT_EQ(named.find("pw-example"), std::string::npos) << "the refusal shows the sign-in part";
 
     const gaia::ProcessResult own =
         run(mock, "", " --provider fireworks", {{"FIREWORKS_API_KEY", "users-own-key"}});
