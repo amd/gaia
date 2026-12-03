@@ -1053,3 +1053,46 @@ TEST(MCPCancelTest, StoppingAStdioServerEndsWhatItStarted) {
     EXPECT_TRUE(gone) << "the server's child " << sleeper << " outlived it";
 }
 #endif
+
+#ifndef _WIN32
+// A server started through a wrapper (npx -> node) is the wrapper's child, not ours:
+// stopping only the direct child would leave it running.
+TEST(MCPCancelTest, StoppingAStdioServerStartedByAWrapperEndsTheWholeGroup) {
+    ServerLog log("wrapper");
+    const fs::path dir = fs::path(log.path()).parent_path();
+    const std::string pidFile = (dir / "grandchild.pid").string();
+    const fs::path wrapper = dir / "wrapper.sh";
+    {
+        std::ofstream out(wrapper);
+        out << "#!/bin/sh\n"
+               "sleep 300 </dev/null >/dev/null 2>&1 &\n"
+               "echo $! > \"$1\"\n"
+               "\"$2\" \"$3\"\n";
+    }
+    StdioTransport transport("/bin/sh", {wrapper.string(), pidFile, MCP_HOSTILE_SERVER_BIN, log.path()}, 10, false);
+    ASSERT_TRUE(transport.connect());
+    transport.sendRequest("tools/call", call(json::array({{{"reply", json::object()}}})));
+    long grandchild = 0;
+    for (int i = 0; i < 200 && grandchild == 0; ++i) {
+        std::ifstream in(pidFile);
+        in >> grandchild;
+        if (grandchild == 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_NE(grandchild, 0) << "the wrapper did not start its grandchild";
+    ASSERT_TRUE(processAlive(grandchild));
+    transport.setCancelCheck([] { return true; });
+    EXPECT_THROW(transport.sendRequest("tools/call", call(kHang)), MCPCancelledError);
+    // Orphans are reaped by init, so give that a moment.
+    std::vector<long> watched = log.pids();
+    watched.push_back(grandchild);
+    std::vector<long> alive = watched;
+    for (int i = 0; i < 150 && !alive.empty(); ++i) {
+        alive.clear();
+        for (long pid : watched) {
+            if (processAlive(pid)) alive.push_back(pid);
+        }
+        if (!alive.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    for (long pid : alive) ADD_FAILURE() << "process " << pid << " outlived the server (grandchild " << grandchild << ")";
+}
+#endif

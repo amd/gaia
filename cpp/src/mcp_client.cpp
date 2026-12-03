@@ -24,6 +24,9 @@
 #include <thread>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <cerrno>
@@ -533,7 +536,7 @@ struct StdioTransport::Impl {
     int stdinFd = -1;
     int stdoutFd = -1;
     bool running = false;
-    mutable bool reaped = false;  // waitpid has collected the child: its pid may belong to another process now
+    mutable bool exited = false;  // the server has exited; left unreaped so its pid and group stay reserved
     std::string pending;  // output read past the last whole line
 
     ~Impl() {
@@ -544,22 +547,31 @@ struct StdioTransport::Impl {
         pending.clear();
         if (stdinFd >= 0) { close(stdinFd); stdinFd = -1; }
         if (stdoutFd >= 0) { close(stdoutFd); stdoutFd = -1; }
-        if (reaped) running = false;
         if (running && pid > 0) {
-            kill(pid, SIGTERM);
-            int status;
-            // Wait up to 5 seconds
-            for (int i = 0; i < 50; ++i) {
-                if (waitpid(pid, &status, WNOHANG) != 0) break;
+            // The whole group: a wrapper (npx, uvx) leaves the real server as a grandchild.
+            kill(-pid, SIGTERM);
+            kill(pid, SIGTERM);  // backstop if setpgid did not take
+            for (int i = 0; i < 50 && !leaderExited(); ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
-            // Force kill if still alive
-            if (waitpid(pid, &status, WNOHANG) == 0) {
-                kill(pid, SIGKILL);
-                waitpid(pid, &status, 0);
-            }
+            // The unreaped leader keeps the group id reserved, so this cannot reach another group.
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            int status;
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
             running = false;
         }
+    }
+
+    /// True once the server has exited, without reaping it.
+    bool leaderExited() const {
+        if (exited) return true;
+        siginfo_t info{};
+        if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == 0) {
+            return false;
+        }
+        exited = true;
+        return true;
     }
 
     bool launch(const std::string& cmdLine,
@@ -587,7 +599,7 @@ struct StdioTransport::Impl {
         envp.push_back(nullptr);
         const long maxFd = sysconf(_SC_OPEN_MAX);
 
-        reaped = false;
+        exited = false;
         pid = fork();
         if (pid < 0) {
             close(stdinPipe[0]); close(stdinPipe[1]);
@@ -596,7 +608,8 @@ struct StdioTransport::Impl {
         }
 
         if (pid == 0) {
-            // Child
+            // Child: its own process group, so stopping the server also stops what it started.
+            setpgid(0, 0);
             dup2(stdinPipe[0], STDIN_FILENO);
             dup2(stdoutPipe[1], STDOUT_FILENO);
             // Another server's pipe left open here would keep that server from ever seeing end-of-input.
@@ -609,6 +622,7 @@ struct StdioTransport::Impl {
         }
 
         // Parent
+        setpgid(pid, pid);  // race-free: whichever call wins, the group exists
         close(stdinPipe[0]);
         close(stdoutPipe[1]);
         stdinFd = stdinPipe[1];
@@ -646,11 +660,8 @@ struct StdioTransport::Impl {
     }
 
     bool isAlive() const {
-        if (!running || pid <= 0 || reaped) return false;
-        int status;
-        if (waitpid(pid, &status, WNOHANG) == 0) return true;
-        reaped = true;
-        return false;
+        if (!running || pid <= 0) return false;
+        return !leaderExited();
     }
 };
 
@@ -840,7 +851,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     }
 
     if (!impl_->isAlive()) {
-        impl_->running = false;
+        impl_->cleanup();  // stops anything the server left running and reaps it
         throw std::runtime_error("MCP server process died");
     }
 
@@ -923,7 +934,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
             dataDue = n > 0;
             if (n < 0) {
                 if (!impl_->isAlive()) {
-                    impl_->running = false;
+                    impl_->cleanup();  // stops anything the server left running and reaps it
                     throw std::runtime_error("MCP server process died while waiting for response");
                 }
                 throw std::runtime_error("Server closed connection");
@@ -973,7 +984,7 @@ void StdioTransport::sendNotification(const std::string& method, const json& par
         throw std::runtime_error("Transport not connected");
     }
     if (!impl_->isAlive()) {
-        impl_->running = false;
+        impl_->cleanup();  // stops anything the server left running and reaps it
         throw std::runtime_error("MCP server process died");
     }
     json message = {{"jsonrpc", "2.0"}, {"method", method}};
