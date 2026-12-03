@@ -445,6 +445,34 @@ TEST(AgentEvents, ATurnStoppedShortPutsBackTheEventsItTook) {
     EXPECT_EQ(EventInboxPeer::count(*agent.eventInbox()), 1u);
 }
 
+// The stopped turn stays in the history, so the event the model sees again must not read as a second one.
+TEST(AgentEvents, AnEventDeliveredAgainSaysItIsTheSameEvent) {
+    bench::MockLlmServer mock;
+    EventAgent agent(loopConfig(mock));
+    agent.tools().registerTool("look", "Looks", [](const json&) -> json { return json{{"ok", true}}; });
+    ASSERT_TRUE(agent.postEvent("job", "finished"));
+    mock.pushResponse(toolCall("look"));
+    const std::optional<json> stopped = agent.processEvents(1);
+    ASSERT_TRUE(stopped.has_value());
+    ASSERT_TRUE(stopped->contains("stop_reason")) << stopped->dump();
+    const size_t before = mock.receivedBodies().size();
+
+    ASSERT_TRUE(agent.postEvent("job", "a new one"));
+    mock.pushResponse(answer("Noted."));
+    const std::optional<json> again = agent.processEvents();
+    ASSERT_TRUE(again.has_value());
+    EXPECT_EQ((*again)["status"], "success") << again->dump();
+
+    const auto seen = eventMessages(mock.receivedBodies()[before]);
+    ASSERT_EQ(seen.size(), 2u) << "the stopped turn's notice, then the new one";
+    const auto has = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+    EXPECT_FALSE(has(seen[0], "redelivered")) << "a first delivery carries no mark:\n" << seen[0];
+    EXPECT_TRUE(has(seen[1], "<event source=\"job\" redelivered=\"true\">\nfinished\n</event>")) << seen[1];
+    EXPECT_TRUE(has(seen[1], "it is the same event, not a new one")) << seen[1];
+    EXPECT_TRUE(has(seen[1], "<event source=\"job\">\na new one\n</event>")) << "a fresh event is not marked:\n" << seen[1];
+    EXPECT_EQ(EventInboxPeer::count(*agent.eventInbox()), 0u);
+}
+
 TEST(AgentEvents, FollowupsKeepTheirFramingBesideEvents) {
     bench::MockLlmServer mock;
     EventAgent agent(loopConfig(mock));

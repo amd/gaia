@@ -22,6 +22,9 @@ namespace gaia {
 struct AgentEvent {
     std::string source;
     std::string payload;
+    /// Delivered once already, in a turn that ended without answering it and whose
+    /// messages stayed in the history; the model is told it is the same event.
+    bool redelivered = false;
 };
 
 /// Thread-safe queue of events for one Agent. The Agent owns it through a
@@ -72,7 +75,8 @@ private:
     std::vector<AgentEvent> take();
     void openTurn();
     /// Put `unanswered` back ahead of anything posted since, without waking the host for them.
-    void closeTurn(std::vector<AgentEvent> unanswered);
+    /// `shown`: the turn's messages, these events among them, were kept in the history.
+    void closeTurn(std::vector<AgentEvent> unanswered, bool shown);
     /// Refuse further posts, drop what's queued, and wait out callbacks
     /// running on other threads.
     void close();

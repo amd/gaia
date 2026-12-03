@@ -2339,8 +2339,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         EventInbox& inbox;
         std::vector<AgentEvent> taken;
         bool answered = false;
+        bool shown = false;  // the turn's messages were kept, so its events are in the history
         EventTurn(EventInbox& i, std::vector<AgentEvent> t) : inbox(i), taken(std::move(t)) { inbox.openTurn(); }
-        ~EventTurn() { inbox.closeTurn(answered ? std::vector<AgentEvent>() : std::move(taken)); }
+        ~EventTurn() { inbox.closeTurn(answered ? std::vector<AgentEvent>() : std::move(taken), shown); }
     } eventTurn{*events_, std::move(taken)};
     // Empty-input validation FIRST — no HTTP call, no /load.
     if (userMessages.empty()) {
@@ -3394,6 +3395,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const bool stopped = !budgetStopped && userCancelRequested();
     if (stopped || budgetStopped) appendStopNote(messages, stopped ? kStoppedReplyNote : kBudgetStoppedReplyNote);
     conversationHistory_ = messages;
+    eventTurn.shown = true;
 
     json result = {
         {"result", finalAnswer},
