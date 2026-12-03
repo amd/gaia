@@ -33,10 +33,10 @@ which is **not** the v2 contract below.
 
 This document defines two things and freezes the boundary between them:
 
-1. **The target wire contract** (sections 3 to 5): the ten canonical event types
+1. **The target wire contract** (sections 3 to 5): the twelve canonical event types
    plus the `/query` request body. Integrators depend on this and nothing else.
 2. **The translation map** (§6) — a total, source-exhaustive mapping from the
-   in-process handler's vocabulary onto the ten canonical types, so the v2
+   in-process handler's vocabulary onto the twelve canonical types, so the v2
    translation layer (built in #2016) can be implemented with **no source event
    left unmapped**.
 
@@ -90,6 +90,7 @@ net-new agent instrumentation.
 | `internet_off` | boolean | no | **Flagship (`gaia`) only, contract ≥ 2.23** — when true, blocks tools and commands that contact another host for this retained session. Send it every turn when the caller owns the setting; omit it to retain the current mode. |
 | `working_directory` | string (absolute path) | no | **Flagship (`gaia`) only, contract ≥ 2.24** — chat workspace for resolving relative file paths. It is separate from `allowed_paths`, which controls access. Relative paths are rejected with 422. |
 | `turns` | array of arrays of objects | no | **Flagship (`gaia`) only, contract ≥ 2.25**: earlier turns as the model saw them, including tool calls and results. Send `turns` instead of `context`; `context` must then be `[]`. `turns: []` clears retained history and enables `final.model_messages` and the pre-answer `context_usage` event (contract ≥ 2.28). |
+| `time_limit`, `disallowed_tools`, `no_web`, `no_skills`, `skip_permissions`, `full_access` | integer ≥ 1, array of strings, booleans | no | **Flagship (`gaia`) only, contract ≥ 2.32** — the `gaia -p` flags, for a one-shot run: beside a `session_id` they are a 422, so no session inherits them. `skip_permissions` / `full_access` need an authenticated caller (403 otherwise). A `disallowed_tools` glob matching no tool is a 400. `final` reports `time_limit_reached` and `withheld_tools`. `gaiacpp` reports 2.27 but applies them, listing them on `/version` as `capabilities.one_shot_fields`: detect them by that or by 2.32. On `gaiacpp` an unmatched glob is an in-stream `error` of `status` 400. |
 
 ```jsonc
 // JSON Schema (draft 2020-12) — request body
@@ -137,7 +138,13 @@ net-new agent instrumentation.
         }
       }
     },
-    "reasoning": { "type": "boolean", "default": false }
+    "reasoning": { "type": "boolean", "default": false },
+    "time_limit": { "type": "integer", "minimum": 1 },
+    "disallowed_tools": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "no_web": { "type": "boolean", "default": false },
+    "no_skills": { "type": "boolean", "default": false },
+    "skip_permissions": { "type": "boolean", "default": false },
+    "full_access": { "type": "boolean", "default": false }
   },
   "dependentRequired": {
     "changes_turn_id": ["session_id"]
@@ -210,26 +217,30 @@ as "no documents are indexed" about a file the user can see attached.
 
 ---
 
-## 4. The ten canonical event types
+## 4. The twelve canonical event types
 
 The contract is exactly these `type` values (design §0.2 — the original seven,
 plus `needs_input` added as an additive MINOR by #2469, `reasoning`, sent
-only on request, by contract 2.22, and `context_usage`, streamed before the
-answer by contract 2.28). No others are valid on
+only on request, by contract 2.22, `context_usage`, streamed before the
+answer by contract 2.28, `draft`, a tool call's text as it is written, and
+`speed`, streamed while a local model writes, by contract 2.33).
+No others are valid on
 the wire; a receiver applies the §7 unknown-type rule to anything else.
 
 | `type` | Payload | UI effect |
 |---|---|---|
-| `status` | `{message, level?, phase?, words?, chars?, queue?, retracts_answer?}` (§4.4; the stdio transport adds model fields, §10.3) | progress line / spinner label. `level: "warning"` means the agent is warning the user (for example, configured MCP servers were dropped): show it as a warning, not only as the live line. `retracts_answer: true` (phase `answer_restart`) means the reply was cut off and the step starts over: drop the `token` text since the last `tool_call` and show `message` in its place |
+| `status` | `{message, level?, phase?, words?, chars?, queue?, retracts_answer?}` (§4.4; the stdio transport adds model fields, §10.3) | progress line / spinner label. `level: "warning"` means the agent is warning the user (for example, configured MCP servers were dropped): show it as a warning, not only as the live line. `retracts_answer: true` (phase `answer_restart`) means the reply was cut off and the step starts over: drop the `token` text since the last `tool_call` and show `message` in its place. With phase `answer_check` it means the end-of-turn check is rewriting the answer: drop that text the same way, so the turn shows one answer |
 | `token` | `{delta}` | stream assistant text |
 | `reasoning` | `{delta, retracts_answer?}` | stream the model's reasoning, apart from the answer. Sent only when the request asked for it (`reasoning: true`, contract ≥ 2.22); pieces keep their own spacing, so a client joins them as they come. `retracts_answer: true` means the `token` text since the last `tool_call` was this reasoning (a model whose template opened the block sends only `</think>`): drop it from the answer shown so far |
 | `tool_call` | `{tool, args}` | "using tool" card |
 | `tool_result` | `{tool, render?, data}` | if `render` set (e.g. `email_pre_scan`), draw the typed card from `data`; else a generic result card |
 | `context_usage` | `{window, used, turns_in_view, turns_hidden, ...}` | update the composer's context meter; **not terminal**. The sidecar streams it before the answer for a caller that sent `turns` (contract ≥ 2.28), in the same shape an in-process turn streams at turn start, so the meter fills during a long turn instead of waiting for `final` |
-| `needs_confirmation` | `{run_id, action, summary, confirm_id?, always_scope?, always_label?, risk?, tool_label?, args?, args_truncated?, prompt_context?, confirm_url?}` | show approve/deny; on approve continue per §0.4. **Terminal** under the stateless model. `risk` is `read`, `write`, `execute` or `destructive` — what the call does, read from its arguments; absent when the agent has no reading, and the client then labels by tool. `args` is the gated call's arguments exactly as the model sent them, each value capped at 64,000 characters (`args_truncated: true` when one was cut): `summary` shortens long code, so a client shows `args` to let the user read all of it, and a policy client matches its rules on `args` alone. What the agent adds to the prompt goes in `prompt_context`, never `args`: `working_directory` (where a shell call runs, when the model's arguments don't say it) and `risk_note` (why the agent's checks don't cover the call) |
+| `draft` | `{tool, text, target?}` | preview what a tool call is writing, such as a file `write_file` is about to save; **not terminal**. Each one carries the whole text so far, at most four a second, so a client replaces the last; `target` is the file it is for, once the call has named it. The `tool_call` that follows is what ran: a client with no preview ignores drafts |
+| `speed` | `{tokens, ms}` | show how fast the model is writing; **not terminal**. `tokens` written after the first, over `ms` milliseconds since it, at most twice a second while the model writes (contract ≥ 2.33). Sent only for a model that streams one token per delta (llama.cpp's GGUF builds), never for a cloud model, and not while a tool call's arguments stream. The measured speed comes with the turn's `performance` |
+| `needs_confirmation` | `{run_id, action, summary, confirm_id?, always_scope?, always_label?, risk?, tool_label?, args?, args_truncated?, prompt_context?, confirm_url?}` | show approve/deny; on approve continue per §0.4. **Terminal** under the stateless model. `risk` is `read`, `write`, `execute` or `destructive` — what the call does, read from its arguments; absent when the agent has no reading, and the client then labels by tool. `args` is the gated call's arguments exactly as the model sent them, each value capped at 64,000 characters (`args_truncated: true` when one was cut): `summary` shortens long code, so a client shows `args` to let the user read all of it, and a policy client matches its rules on `args` alone. What the agent adds to the prompt goes in `prompt_context`, never `args`: `working_directory` (where a shell call runs, when the model's arguments don't say it) `risk_note` (why the agent's checks don't cover the call), `file_path` (where a relative write lands) and `script` (for `execute_python_file`, the file's content as read when the prompt was built, capped at 400 lines with the rest counted in `hidden_lines`, or `unreadable` saying why there is none) |
 | `needs_input` | `{run_id, request_id, question, options, allow_free_text, sensitive?, respond_url, timeout_seconds?}` | show the question and its options; POST the answer to `respond_url`. **Not terminal** — the run resumes on the same stream (§5.1) |
-| `final` | `{answer, usage?, failed?, failure?, performance?, context?, context_error?, model_messages?, route?}` | finalize the message; terminal. `failed: true` means a model failure ended the turn and `answer` explains what happened and what is unfinished — record the run as failed, not done. `failure: "model_server_down"` means the local model server took no connection (cloud models go through it too), so offer to start it rather than blaming the cloud provider; older binaries never send `failure`. `performance` reports measured turn timings, `context` reports the context-meter payload, `context_error` explains why that measurement was unavailable, `model_messages` carries the model-facing trace when the caller sent `turns` (contract >= 2.25), and `route` is a `hybrid` session's routing decision, whose `model` is the concrete model the turn ran on: bill and label the turn by it (contract >= 2.29) |
-| `error` | `{detail, status}` | surface the actionable error verbatim; terminal |
+| `final` | `{answer, usage?, failed?, failure?, performance?, context?, context_error?, model_messages?, route?, session_created?, time_limit_reached?, withheld_tools?}` | finalize the message; terminal. `failed: true` means a model failure ended the turn and `answer` explains what happened and what is unfinished — record the run as failed, not done. `failure: "model_server_down"` means the local model server took no connection (cloud models go through it too), so offer to start it rather than blaming the cloud provider; older binaries never send `failure`. `performance` reports measured turn timings, `context` reports the context-meter payload, `context_error` explains why that measurement was unavailable, `model_messages` carries the model-facing trace when the caller sent `turns` (contract >= 2.25), `route` is a `hybrid` session's routing decision, whose `model` is the concrete model the turn ran on: bill and label the turn by it (contract >= 2.29), and `session_created: true` (contract >= 2.31) means the sidecar built a fresh agent for this turn — eviction, a restart, or first use — so a client tracking state that assumed the old agent instance survived (a path approved at a prompt) must drop only what it held *before this turn started*, not what this same turn's own prompt just approved. A one-shot run's `time_limit_reached: true` says its `time_limit` stopped the turn (treat it as incomplete), and `withheld_tools` lists the tools its restrictions withheld (contract >= 2.32) |
+| `error` | `{detail, status, session_created?}` | surface the actionable error verbatim; terminal. `session_created` (contract >= 2.31): same meaning as on `final` — the agent was rebuilt this turn whether or not it produced an answer |
 
 A `:`-prefixed SSE comment may appear at any point as a heartbeat. It carries no
 payload and every conformant reader skips it, but it MUST reset any read-idle
@@ -250,7 +261,7 @@ indistinguishable from a dead one.
     "words":   { "type": "integer" },  // with phase "reasoning"
     "chars":   { "type": "integer" },  // with phase "tool_call"
     "queue":   { "type": "object" },   // with phase "model_queue", §4.4
-    "retracts_answer": { "type": "boolean" }  // with phase "answer_restart", §4.4
+    "retracts_answer": { "type": "boolean" }  // with phase "answer_restart" or "answer_check", §4.4
   } }
 
 // token
@@ -302,7 +313,8 @@ indistinguishable from a dead one.
       "properties": {
         "working_directory": { "type": "string" },
         "risk_note":         { "type": "string" },
-        "file_path":         { "type": "string" }   // where a relative write lands
+        "file_path":         { "type": "string" },  // where a relative write lands
+        "script":            { "type": "object" }   // execute_python_file: {text, hidden_lines} or {unreadable}
       } },
     "confirm_url": { "type": "string" }    // resume-model only (§0.4); omitted under stateless
   } }
@@ -354,30 +366,51 @@ indistinguishable from a dead one.
     "model":         { "type": "string" }    // present on the `final.context` copy
   } }  // carries the whole breakdown; a meter reads these keys and ignores the rest
 
+// draft (not terminal)
+{ "type": "object", "additionalProperties": false,
+  "required": ["type", "tool", "text"],
+  "properties": {
+    "type":   { "const": "draft" },
+    "tool":   { "type": "string" },  // the tool being called
+    "text":   { "type": "string" },  // the whole text written so far
+    "target": { "type": "string" }   // the file it is for, once the call names one
+  } },
+
+// speed (contract >= 2.33; not terminal)
+{ "type": "object", "additionalProperties": false,
+  "required": ["type", "tokens", "ms"],
+  "properties": {
+    "type":   { "const": "speed" },
+    "tokens": { "type": "integer", "minimum": 0 },  // written after the first token
+    "ms":     { "type": "integer", "minimum": 0 }   // since the first token
+  } }
+
 // final
 { "type": "object", "additionalProperties": false,
   "required": ["type", "answer"],
   "properties": {
-    "type":           { "const": "final" },
-    "answer":         { "type": "string" },
-    "usage":          { "type": "object" },
-    "failed":         { "const": true },
-    "performance":    { "type": "object" },
-    "context":        { "type": "object" },
-    "context_error":  { "type": "string" },
+    "type":             { "const": "final" },
+    "answer":           { "type": "string" },
+    "usage":            { "type": "object" },
+    "failed":           { "const": true },
+    "performance":      { "type": "object" },
+    "context":          { "type": "object" },
+    "context_error":    { "type": "string" },
     "model_messages": {
       "type": "array",
       "items": { "type": "object" }
-    }
+    },
+    "session_created":  { "const": true }  // contract >= 2.31; the agent was rebuilt this turn
   } }
 
 // error
 { "type": "object", "additionalProperties": false,
   "required": ["type", "detail", "status"],
   "properties": {
-    "type":   { "const": "error" },
-    "detail": { "type": "string" },   // actionable message, surfaced verbatim
-    "status": { "type": "integer" }   // HTTP-style status code for the failure class
+    "type":             { "const": "error" },
+    "detail":           { "type": "string" },   // actionable message, surfaced verbatim
+    "status":           { "type": "integer" },  // HTTP-style status code for the failure class
+    "session_created":  { "const": true }       // contract >= 2.31; see `final`
   } }
 ```
 
@@ -410,11 +443,12 @@ shipping its own frontend component. `data` must match the schema for the key:
 | `guide` | `{ kind: "guide", guideType: "recipe"\|"workout"\|"howto"\|"checklist"\|"itinerary", title: string, description: string, notes: string, servings: integer\|null, items: string[], steps: string[] }` — `items` are the ingredients, equipment, materials, checklist entries or packing list; `steps` are the recipe steps, exercises, how-to steps or one line per day ("Day 1 - Lisbon: …"), and `[]` for a checklist; `servings` is set only for a recipe. The bundled `guides` skill's `guides/show_recipe`, `guides/show_workout`, `guides/show_how_to`, `guides/show_checklist` and `guides/show_itinerary` emit it |
 | `calculator` | `{ kind: "calculator", calculator: "tip", title: string, currency: string, inputs: { bill: number, tipPercent: number, people: integer } }` or `{ kind: "calculator", calculator: "loan", title: string, currency: string, inputs: { amount: number, annualRatePercent: number, years: number, downPayment: number } }` — starting numbers only; the card computes the tip, total and per-person share, or the monthly payment, total paid and interest, and recomputes as the person edits them. `title` may be `""`; `currency` is an ISO 4217 code such as `"EUR"`. The bundled `calculators` skill's `calculators/show_tip_calculator` and `calculators/show_loan_calculator` emit it |
 
-One more key is not a primitive an agent picks, but the host's own:
+Two more keys are not primitives an agent picks, but the host's own:
 
 | `render` | `data` schema |
 |---|---|
 | `connect_account` | `{ kind: "connect_account", providers: string[], agent_id?: string, reconnect?: string[], scopes?: Record<string, string[]>, account?: Record<string, string>, success: boolean, status: "ok"\|"error", display_message: string }` — a tool found no usable account. `providers` are connector ids to offer a Connect button for, and only `google`, `microsoft` and `microsoft_work` are allowed: a card naming any other connector is dropped, not drawn; `agent_id` is the namespaced agent that gets access when sign-in completes; a host starts sign-in with no scopes and that agent in `grant_agents`, so consent covers only what the agent declares, and sends the user to Settings › Connectors when the agent does not declare the connector. `reconnect` lists the providers that were connected already (an expired or under-scoped connection), so a host does not read their being connected as the fix. `scopes` maps a provider to the access the failed call needs. `account` maps a provider to the account the failed call used, by its stable id or its address, so a host offers that account to sign in to again instead of guessing among several; a card that leaves it out gets a plain Connect button, or a Reconnect for the only account when that one needs signing in. Any tool whose result carries a `connect_card` object gets it (the mail and calendar tools add one when the caller's `surface` is `agent_ui`), so the button never depends on what the model writes. `success`, `status` and `display_message` repeat the tool's outcome for a host that derives the tool row from `data` |
+| `app_help` | `{ kind: "app_help", items: Array<{ setting: string } \| { open: string }>, success: boolean, status: "ok"\|"error", display_message: string }` — controls and ways into the app for a question about GAIA itself. `items` has 1 to 4 entries. `setting` names a control and `open` names a place; both lists live in `gaia/agents/tools/app_help.py`, mirrored in the Agent UI's `utils/appHelp.ts`. The payload carries names only, never a value, a label or a link: a host draws a control only for a name in its own table and reads the control's value itself, so no setting can be changed, or mislabelled, by what a model writes. A name the host does not know is not drawn, and a card with nothing to draw is an invalid payload. Settings that widen what GAIA may do (permissions, Local only, keys, the model server) are places only. The agent's own stream handler lifts it from the `app_help` tool's result alone, when the caller's `surface` is `agent_ui`. A host does not rely on that: a relayed sidecar's `render` and a reloaded chat's saved step are drawn as they arrive, so the host's own table of names is what limits a control to the allowed settings |
 
 Rules every receiver implements and every producer can rely on:
 
@@ -467,7 +501,9 @@ is on the wire. It is sent when the phase actually starts, never on a timer, and
 | `model_restart` | GAIA's own Lemonade Server stopped under a model call, the answer's or one a tool makes itself: sent while the step waits to retry and again while the daemon starts it (`message` "The model server stopped. GAIA is restarting it…"), or before the daemon starts a server that was never running ("Starting the model server…") | — |
 | `model_retry` | a model call failed for another reason (the model service was busy, timed out, stopped sending, or the connection dropped) and is retried: once per retry, `message` naming the trouble, the wait and the attempt ("The model service is busy — retrying in 8s (2/4)") | — |
 | `answer_restart` | a reply was cut off part-way (the model server stopped or the connection dropped) and the step starts over; carries `retracts_answer: true` | — |
+| `answer_check` | the end-of-turn check is rewriting the answer already streamed; sent before the new text or the check's next tool call, and carries `retracts_answer: true`. A check that keeps the answer sends none | — |
 | `model_queue` | the turn is queued for the model behind another request, then every ~2 s while it waits, then once when it gets the model | `queue` (below) |
+| `helpers` | a `delegate_task` call is running and one of its helpers has just ended: once per helper, `message` counting those ended and those that failed ("2 of 4 helpers done", "3 of 4 helpers done, 1 failed"). It belongs on the running tool's own row, not on a separate status line, and is not ended by the rule below: it lasts until that tool's `tool_result` | — |
 
 `model_queue` is the one phase sent on a timer: the steady updates are what let a
 receiver tell a queued turn from a dead one. Its `queue` object has `event`
@@ -635,6 +671,37 @@ and its servers live until it idles out. An unknown session is a `404`; one
 running a turn is a `409` (cancel the run, then delete again). **Call it only on
 a peer at contract ≥ 2.30**; an older one has no such route.
 
+### 5.6 The shared memory store (`gaiacpp` only, found by capability)
+
+`gaiacpp` and the Python flagship share one memory file (`memory.db`), so what
+one remembers the other knows. The Agent UI backend reads that file itself;
+these routes serve it to a host that talks to `gaiacpp` directly.
+
+- **`GET /v1/gaia/memory[?q=<keywords>&category=<one>&limit=<1..1000>]`** →
+  `{available: true, stats, contexts, shown, total, items, store}`. `limit`
+  defaults to 300; without `q` the newest come first; sensitive entries are
+  included. `total` counts the whole store, `shown` the rows returned. Each
+  item is `{id, category, content, entity, context, confidence: null,
+  sensitive, created_at, updated_at, last_used: null}`. Before anything was
+  remembered: `{available: false, reason, store}`.
+- **`POST /v1/gaia/memory`** `{content, category?, sensitive?, entity?,
+  due_at?}` → `{status: "created", id}`. `category` is one of `fact`,
+  `preference`, `error`, `skill`, `note`, `reminder` (default `fact`).
+- **`PUT /v1/gaia/memory/{id}`** `{content}` → `{status: "updated", id}`. Only
+  the text can change.
+- **`DELETE /v1/gaia/memory/{id}`** → `{status: "deleted", id}`.
+
+Empty or credential-shaped text, or an unknown category, is a `422`; an unknown
+id is a `404`; both carry the reason in `detail`.
+
+`store` is `{agent: "gaiacpp", path, capabilities: ["search", "create", "edit",
+"delete"]}`. **Detect these routes by `store.capabilities`, never by contract
+version.** The flagship contract is already at 2.31 and `gaiacpp` reports 2.27,
+so no version number could mark the routes that `gaiacpp` could honestly claim.
+A `GET /memory` reply with no `store.capabilities` comes from a peer that can
+only list (an older `gaiacpp`, or the Python flagship's plain memory list): it
+ignores `q`, `category` and `limit`, and a host must not send it a write.
+
 ---
 
 ## 6. Translation map — in-process handler → canonical contract
@@ -678,6 +745,8 @@ truth:** [`src/gaia/ui/sse_handler.py`](../../src/gaia/ui/sse_handler.py) on
 | `tool_confirm_denied` | `confirm_tool_execution` (background mode) | **fold** | `status` | Unattended auto-deny is informational — the run continues and the agent retries. Surface the actionable `message` as a `status` line, not an `error` (the run did not fail). |
 | `skill_use` | `print_skill_use` | **fold** | `status` | "Using skill: _name_" when GAIA loaded the skill for one of its `loads_with` tools, or it was already loaded. Dropped when the model called `load_skill` itself, which already went out as a `tool_call`. |
 | `context_usage` | `_restore_model_history` (`_chat_helpers.py`) | **map** | `context_usage` | Already the canonical shape, streamed at turn start; passed through unchanged. A caller that sends `turns` gets the same event from the sidecar before its answer (contract ≥ 2.28). |
+| `draft` | `report_draft` (`sse_handler.py`) | **map** | `draft` | Already the canonical shape: `tool`, `text`, and `target` when the call names a file. The Agent UI shows it as a live preview; the TUI ignores it, since the `tool_call` that follows reports the call. |
+| `speed` | `report_speed` (`sse_handler.py`) | **map** | `speed` | Already the canonical shape; passed through with whole `tokens` and `ms`, and a malformed one raises. The Agent UI never replays it to a client that re-attaches: the next reading follows within a second (contract ≥ 2.33). |
 | `agent_created` | `print_agent_created` | **drop** | — | Registry-refresh signal with no chat-stream meaning. Must move to a **host control channel**, not the `/query` event stream. Dropping it here is a contract decision, not a silent loss — call it out in #2016. |
 | `None` (queue sentinel) | `signal_done` | **n/a** | *stream close* | Not a wire event. The canonical stream ends after the terminal `final`/`error`; the sentinel maps to closing the `text/event-stream` response. |
 
@@ -746,7 +815,7 @@ has since been removed, and the flagship `gaia` sidecar is the one that serves
 it. Per the #1841 "update every doc that describes it" rule, a contract MINOR
 moves these **together**: this spec, the flagship's OpenAPI document
 (`hub/agents/gaia/python/openapi.gaia.json`, regenerated by
-`gaia_agent/export_openapi.py`), its contract version, and the npm
+`gaiapy/export_openapi.py`), its contract version, and the npm
 `SPEC.md` / `README.md` / `SKILL.md` / `CHANGELOG.md` under
 `hub/agents/gaia/npm/`.
 
@@ -780,7 +849,7 @@ same canonical stream and never re-derives the mapping.
 ## 10. The stdio transport (TUI ↔ flagship agent)
 
 Besides its HTTP `/query` surface, the flagship agent has a stdio transport: the
-TUI spawns it as a child process (`gaia_agent/stdio.py`) and talks
+TUI spawns it as a child process (`gaiapy/stdio.py`) and talks
 newline-delimited JSON over its stdin/stdout. Events on stdout use the canonical vocabulary above. stdin and the
 `status` extension are specific to this transport and are defined here.
 
@@ -798,7 +867,7 @@ sides in the same change.
 - `{"gaia_query": "<text>"}` is one query whose text may contain newlines.
 - Three sentinel queries never reach the chat:
   - `"\u0000gaia:clear_conversation\u0000"` clears the agent's conversation
-    history. The agent answers with `{"type": "final", "answer": "conversation_cleared"}`,
+    history and forgets the session's "always" grants (full access stays). The agent answers with `{"type": "final", "answer": "conversation_cleared"}`,
     and the TUI keeps the transcript on screen unless it gets exactly that answer.
   - `"\u0000gaia:memory_dump\u0000"` returns a snapshot of the agent's memory
     as JSON in the `answer` of a `final`.
@@ -822,7 +891,7 @@ turn is running. A control message never writes to stdout.
 | `full_access` | `enabled` | Turns full access on or off for the session: gated tools run unasked and the shell guardrails come off. (`bypass`, the retired name, turns it off.) |
 | `accept_edits` | `enabled` | Turns "accept edits" on or off: file edits inside the agent's starting folder run unasked; everything else still asks. |
 | `cancel` | — | Stops the running turn but keeps the process, so skills, grants and history survive. |
-| `clear_history` | — | Clears history after the current turn. The agent accepts it, but the TUI sends the `clear_conversation` sentinel instead, because only the sentinel gets an acknowledgement. |
+| `clear_history` | — | Clears history and the session's "always" grants after the current turn. The agent accepts it, but the TUI sends the `clear_conversation` sentinel instead, because only the sentinel gets an acknowledgement. |
 
 ### 10.3 `status` extension fields
 
@@ -840,7 +909,7 @@ does not list them. A plain progress `status` omits them.
 | `lemonade_reachable` | bool | Whether the local Lemonade server answered a health check. It is reported even for a remote chat model, because embeddings still run on Lemonade. A receiver must tell a missing field (an older agent) apart from `false`. |
 | `lemonade_version` | string? | The Lemonade version, when the health check reported one. |
 | `lemonade_base_url` | string | The Lemonade URL that was probed. |
-| `agent_version` | string | The running agent's own release version (`gaia_agent.__version__`). The TUI header shows this and no other source, so an agent that omits it gets a header with no version. |
+| `agent_version` | string | The running agent's own release version (`gaiapy.__version__`). The TUI header shows this and no other source, so an agent that omits it gets a header with no version. |
 | `gaia_version` | string | The GAIA core version the running agent has loaded. |
 
 A turn whose history no longer fits the model's context sends one more `status`
@@ -852,6 +921,22 @@ or a smaller model or longer prompt shrank the budget), so a stable cut is
 reported once. The model is told on every such turn, not once: the oldest user
 message it is sent opens with a one-sentence note that earlier turns exist and
 are no longer shown.
+
+A turn that runs a plan sends `plan` on a `status` each time the plan is made or
+its current step moves: `{"steps": [...], "current_step": N}`, where each step is
+`{tool?, description?, args?}` (string arguments clipped to 300 characters) and
+`current_step` is 0-based. `message` is then the plan headline, or empty when it
+repeats the last one. The TUI draws it as a checklist and replaces it when the
+steps change.
+
+Once a turn is recorded, and before its terminal event, the agent sends
+`context_usage`: the same event, in the same shape, the HTTP server streams by
+contract 2.28 (§4), measured for the next message. The TUI's meter reads
+`system + tool_definitions + history_used` against
+`system + tool_definitions + history_budget`, so 100% is where older turns start
+to drop, not the end of the window. `at_risk` previews the turns the next ones
+will push out of view; the TUI warns once each time it grows, and `history_cut`
+still reports the cut once it has happened.
 
 ### 10.4 Session listing
 
@@ -880,3 +965,11 @@ Over stdio the agent never sends `needs_confirmation.confirm_url` or
 itself on an error it synthesizes. It does send `tool_result.render` for the
 card tools (`guide`, `calculator`), and the TUI draws both: every line of a
 guide, and a calculator's results computed from its starting numbers.
+
+A stdio agent serves the terminal app, as if every turn had sent
+`surface: "tui"`: `app_help` answers from the terminal app's guide, and a mail
+or calendar tool that needs an account says to connect it in the desktop app
+under Settings › Connectors rather than naming a command. Another launcher names
+its front-end in `GAIA_AGENT_SURFACE` (`tui`, `agent_ui`, `cli` or
+`messaging`); the messaging bridge sets `messaging`, which gets both guides and
+no card. Any other value stops the agent with an error naming the allowed ones.

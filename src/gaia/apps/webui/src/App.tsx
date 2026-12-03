@@ -21,10 +21,15 @@ import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
+import { HarnessNotice } from './components/HarnessNotice';
+import { WhatsNew } from './components/WhatsNew';
 import { BrowserPane } from './components/browser-pane/BrowserPane';
+import { ArtifactPane } from './components/artifact-pane/ArtifactPane';
 import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
 import { useChatStore } from './stores/chatStore';
+import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
+import { restoreFailedText } from './utils/restoreNotice';
 import { useNotificationStore } from './stores/notificationStore';
 import { useScheduleStore } from './stores/scheduleStore';
 import { useGoalHealthStore } from './stores/goalHealthStore';
@@ -32,6 +37,7 @@ import { useTrayBridge } from './hooks/useTrayBridge';
 import { useChatAlerts } from './hooks/useChatAlerts';
 import { useRetryServerWaitingDocs } from './hooks/useRetryServerWaitingDocs';
 import { useWindowTitle } from './hooks/useWindowTitle';
+import { isModalOpen } from './hooks/useEscapeToClose';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { startActiveRunsPoll } from './services/activeRuns';
 import { startQueueDispatcher } from './services/queueDispatch';
@@ -43,17 +49,20 @@ import { getSessionHash } from './utils/format';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from './utils/savedDraft';
 import { getApiBase } from './utils/apiBase';
-import { followBackendLifecycle, resyncBackend } from './stores/backendStore';
+import { followBackendLifecycle, resyncBackend, useBackendStore } from './stores/backendStore';
 import { cleanupAbandonedDraft, isAbandonedDraft } from './utils/sessionCleanup';
 import { FLAGSHIP_AGENT_ID, FlagshipMissing, hasFlagshipAgent, isFlagshipMissingError } from './utils/newTask';
 import { runWhileVisible } from './utils/visibleInterval';
 import { RETRY_INITIAL_MS, retryUntilOk, type Retrier } from './utils/retry';
 import { shouldShowStartupScreen } from './utils/startupGate';
+import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
+import { MOBILE_MAX_PX } from './utils/constants';
 import type { SetupCheck, StartCard } from './types';
 
 // Heavy, occasional screens load on first use.
 const MemoryDashboard = lazy(() => import('./components/MemoryDashboard').then((m) => ({ default: m.MemoryDashboard })));
+const UsageDashboard = lazy(() => import('./components/UsageDashboard').then((m) => ({ default: m.UsageDashboard })));
 const ScheduleManager = lazy(() => import('./components/ScheduleManager').then((m) => ({ default: m.ScheduleManager })));
 const DocumentLibrary = lazy(() => import('./components/DocumentLibrary').then((m) => ({ default: m.DocumentLibrary })));
 const FileBrowser = lazy(() => import('./components/FileBrowser').then((m) => ({ default: m.FileBrowser })));
@@ -70,12 +79,15 @@ type SetupGate =
     | { state: 'serverDown'; modelListUnread?: boolean }
     | { state: 'addingLocal' }
     /** `upgradeFailed`: the check answered, but updating GAIA's own model server failed. */
-    | { state: 'unknown'; error: string; upgradeFailed?: boolean };
+    | { state: 'unknown'; error: string; upgradeFailed?: boolean }
+    /** GAIA's backend never answered at launch, or the desktop app gave up starting it. */
+    | { state: 'backendDown'; error: string };
 
 const LEMONADE_FAIL_THRESHOLD = 3;
 /** A backend that has answered no status request for this long is treated as gone. */
 const BACKEND_SILENT_LOST_MS = 5 * 60_000;
-const RESTORE_NOTICE_MS = 6000;
+/** Outlasts the restore toast's own fade-out (`.app-restore-toast` hold + exit). */
+const RESTORE_NOTICE_MS = 4000;
 /** How long a refused setup check counts as "still starting"; about twice the desktop app's own startup limit. */
 const BACKEND_START_WAIT_MS = 60_000;
 
@@ -86,6 +98,13 @@ const UPGRADE_WAIT_MS = 5 * 60_000;
 
 /** The embedded server's update ended in failure, as opposed to still running. */
 class UpgradeFailed extends Error {}
+
+/** The setup check found nothing listening: GAIA's backend never started. */
+class BackendNotStarted extends Error {
+    constructor(readonly refusal: Error) {
+        super(refusal.message);
+    }
+}
 
 /** The model in use could not be read, so a setup check can't be trusted to say "not set up". */
 class ModelUnread extends Error {
@@ -110,7 +129,8 @@ async function waitForEmbeddedUpgrade(): Promise<void> {
 }
 
 function Loading() {
-    return <div className="loading-spinner" role="status" aria-label="Loading" />;
+    const t = useT();
+    return <div className="loading-spinner" role="status" aria-label={t('app.loading')} />;
 }
 
 // First failure, then every 10th (~5 min at the 30 s cap), so a stuck read stays in the log.
@@ -127,6 +147,7 @@ function noteSetupWorked() {
 
 function App() {
     const t = useT();
+    const signInRequired = useUiAuthStore((s) => s.signInRequired);
     useWindowTitle();
     const currentSessionId = useChatStore((s) => s.currentSessionId);
     const setSessions = useChatStore((s) => s.setSessions);
@@ -136,6 +157,7 @@ function App() {
     const showDocLibrary = useChatStore((s) => s.showDocLibrary);
     const showFileBrowser = useChatStore((s) => s.showFileBrowser);
     const showMemoryDashboard = useChatStore((s) => s.showMemoryDashboard);
+    const showUsageDashboard = useChatStore((s) => s.showUsageDashboard);
     const showSchedules = useChatStore((s) => s.showSchedules);
     const sidebarOpen = useChatStore((s) => s.sidebarOpen);
     const sidebarCollapsed = useChatStore((s) => s.sidebarCollapsed);
@@ -185,6 +207,7 @@ function App() {
     // A task picked at the end of setup that needs the user to finish typing it.
     const [draftText, setDraftText] = useState('');
     const [newChatFocus, setNewChatFocus] = useState(0);
+    const [newChatAttachmentsReset, setNewChatAttachmentsReset] = useState(0);
     const [newChatSeed, setNewChatSeed] = useState(0);
     const [showMobileAccess, setShowMobileAccess] = useState(false);
     const [tunnelActive, setTunnelActive] = useState(false);
@@ -215,7 +238,13 @@ function App() {
                     }
                 } catch (err) {
                     const starting = isRefused(err) || err instanceof ModelUnread;
-                    if (!waitForStart || !starting || waited >= BACKEND_START_WAIT_MS) throw err;
+                    // The desktop app gave up on its backend (missing, or crashed on every try): stop waiting.
+                    const gaveUp = useBackendStore.getState().lifecycle?.status === 'stopped';
+                    if (!waitForStart || !starting || gaveUp || waited >= BACKEND_START_WAIT_MS) {
+                        // Nothing listening at launch, or still nothing on a re-check from that screen.
+                        const noBackend = isRefused(err) && (waitForStart || setupRef.current.state === 'backendDown');
+                        throw noBackend ? new BackendNotStarted(err as Error) : err;
+                    }
                     // A refused local connection is cheap; poll steadily so the app opens as soon as it listens.
                     await sleep(RETRY_INITIAL_MS);
                     waited += RETRY_INITIAL_MS;
@@ -232,7 +261,7 @@ function App() {
                     check = await api.checkSetup(remote);
                 }
                 // Read status and chats before showing the app, so it never flashes "lost connection" or "no chats".
-                if (waited > 0) await Promise.all([refreshStatus.current(), reloadSessions.current()]);
+                if (waited > 0 || setupRef.current.state === 'backendDown') await Promise.all([refreshStatus.current(), reloadSessions.current()]);
                 setNoAgentBuild(!!check.no_agent_build);
                 if (check.ready) noteSetupWorked();
                 // Seen ready before: an unreachable server is an outage, not a first run.
@@ -248,6 +277,11 @@ function App() {
             if (err instanceof UpgradeFailed) {
                 log.system.warn('Updating the local model server failed', err);
                 setSetup({ state: 'unknown', error, upgradeFailed: true });
+                return;
+            }
+            if (err instanceof BackendNotStarted) {
+                log.system.error("GAIA's backend did not start", err.refusal);
+                setSetup({ state: 'backendDown', error });
                 return;
             }
             log.system.warn('Setup check could not be answered', err);
@@ -334,10 +368,19 @@ function App() {
         void reloadSessions.current();
         // Not after a failed update: reconnecting must not start another one unasked.
         const gate = setupRef.current;
-        if (gate.state === 'unknown' && !gate.upgradeFailed) void checkSetup(true);
+        if ((gate.state === 'unknown' && !gate.upgradeFailed) || gate.state === 'backendDown') void checkSetup(true);
     }, [checkSetup]);
     const onBackendBackRef = useRef(onBackendBack);
     onBackendBackRef.current = onBackendBack;
+    // Signed in again: what was refused meanwhile is read now, like after an outage.
+    const wasSignedOut = useRef(false);
+    useEffect(() => {
+        if (signInRequired) wasSignedOut.current = true;
+        else if (wasSignedOut.current) {
+            wasSignedOut.current = false;
+            onBackendBack();
+        }
+    }, [signInRequired, onBackendBack]);
 
     // ── Backend and model-server health ─────────────────────────────────
     const failCount = useRef(0);
@@ -358,6 +401,7 @@ function App() {
             slowSince.current = null;
             setBackendSlow(false);
             setBackendError(null);
+            useChatStore.getState().setBackendStalled(false);
             setBackendConnected(false);
             setSystemStatus(null);
             return;
@@ -370,6 +414,7 @@ function App() {
             slowSince.current = null;
             setBackendSlow(false);
             setBackendError(`HTTP ${outcome.httpStatus}: ${outcome.message}`);
+            useChatStore.getState().setBackendStalled(false);
             setBackendConnected(true);
             return;
         }
@@ -398,6 +443,7 @@ function App() {
         slowSince.current = null;
         setBackendSlow(false);
         setBackendError(null);
+        useChatStore.getState().setBackendStalled(false);
         setBackendConnected(true);
         // One slow health probe under load is not an outage.
         failCount.current = status.lemonade_running ? 0 : failCount.current + 1;
@@ -599,6 +645,8 @@ function App() {
         }
         store.clearDraftDocuments();
         store.setDraftPrivate(false);
+        // Not a chat opened from elsewhere (the file browser, a connector).
+        store.adoptDraftResearch(session.id, text);
         store.setDraftFolder(null);
         // Always sent, so the chat runs in exactly the mode its chip showed.
         // Set before the chat opens, so a refused message can wait in its box.
@@ -657,12 +705,15 @@ function App() {
         }
         if (outgoing && isAbandonedDraft(outgoing, useChatStore.getState())) void cleanupAbandonedDraft(outgoing);
         store.setShowMemoryDashboard(false);
+        store.setShowUsageDashboard(false);
         store.setShowSchedules(false);
         choseNewChatRef.current = true;
         setHeldForAgent(false);
         setCurrentSession(null);
         setMessages([]);
         setNewChatFocus((n) => n + 1);
+        // Clear NewChat local attachments without unmounting a healthy NewChat.
+        setNewChatAttachmentsReset((n) => n + 1);
     }, [setCurrentSession, setMessages]);
 
     // ── Desktop tray: its icon follows this window; its menu acts here ──
@@ -678,6 +729,7 @@ function App() {
     const openChatFromNotification = useCallback((id: string) => {
         const store = useChatStore.getState();
         store.setShowMemoryDashboard(false);
+        store.setShowUsageDashboard(false);
         store.setShowSchedules(false);
         setShowNotificationPanel(false);
         openChatFromTray(id);
@@ -749,6 +801,11 @@ function App() {
         const onKey = (e: KeyboardEvent) => {
             const mod = e.ctrlKey || e.metaKey;
             if (!mod) return;
+            // Behind a dialog these would act on a screen the user can't see; only the sheet's own key still closes it.
+            if (isModalOpen()) {
+                if (e.key === '/') { e.preventDefault(); setShowShortcuts(false); }
+                return;
+            }
             if (e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); }
             else if (!e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); window.dispatchEvent(new CustomEvent('gaia:focus-search')); }
             else if (!e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); useChatStore.getState().toggleSidebarCollapsed(); }
@@ -762,7 +819,7 @@ function App() {
     // The sidebar is a drawer on narrow windows: closed on load and when a
     // window narrows, open again when it widens (collapse is separate there).
     useEffect(() => {
-        const mq = window.matchMedia?.('(max-width: 768px)');
+        const mq = window.matchMedia?.(`(max-width: ${MOBILE_MAX_PX}px)`);
         if (!mq) return;
         const sync = () => setSidebarOpen(!mq.matches);
         sync();
@@ -785,34 +842,52 @@ function App() {
             .catch((err) => log.system.debug('Mobile access unavailable', err));
     }, []);
 
+    const tunnelActiveRef = useRef(tunnelActive);
+    tunnelActiveRef.current = tunnelActive;
+
+    // Every outcome is announced, so the session panel's switch never sticks on "Starting…".
     const openMobileAccess = useCallback(async () => {
-        setShowMobileAccess(true);
-        setTunnelError(null);
-        if (tunnelActive) {
-            setTunnelSetup(null);
-            return;
-        }
+        let active = tunnelActive;
         try {
+            setShowMobileAccess(true);
+            setTunnelError(null);
+            if (tunnelActive) {
+                setTunnelSetup(null);
+                return;
+            }
             const status = await api.startTunnel();
             // Kept until the retry answers, so the setup panel doesn't flash to "Starting".
             const notInstalled = status.reason === 'ngrok_not_installed';
             setTunnelSetup(notInstalled ? status.installCommands ?? [] : null);
             if (notInstalled) return;
-            if (status.error) setTunnelError(status.error);
-            else setTunnelActive(true);
+            if (status.error) {
+                log.system.error('Mobile access did not start', status.error);
+                setTunnelError(status.error);
+            } else {
+                setTunnelActive(true);
+                active = true;
+            }
         } catch (err) {
+            log.system.error('Could not start mobile access', err);
             setTunnelSetup(null);
             setTunnelError(err instanceof Error ? err.message : 'Could not start mobile access');
+        } finally {
+            announceMobileAccess(active);
         }
     }, [tunnelActive]);
 
     const stopMobileAccess = useCallback(async () => {
+        let active = tunnelActiveRef.current;
         try {
             await api.stopTunnel();
             setTunnelActive(false);
+            active = false;
             setShowMobileAccess(false);
         } catch (err) {
+            log.system.error('Could not stop mobile access', err);
             setTunnelError(err instanceof Error ? err.message : 'Could not stop mobile access');
+        } finally {
+            announceMobileAccess(active);
         }
     }, []);
 
@@ -820,7 +895,7 @@ function App() {
     useMobileAccessRequests((on) => { void (on ? openMobileAccess() : stopMobileAccess()); });
     useEffect(() => { announceMobileAccess(tunnelActive); }, [tunnelActive]);
 
-    const isMobile = useMediaQuery('(max-width: 768px)');
+    const isMobile = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
 
     // A transient status loss must not replace a UI that was already shown.
     const showStartup = shouldShowStartupScreen(
@@ -828,17 +903,34 @@ function App() {
         initialized,
         mainUiShownRef.current,
     );
-    if (!showStartup && setup.state !== 'needed') mainUiShownRef.current = true;
+    if (!showStartup && setup.state !== 'needed' && setup.state !== 'backendDown') mainUiShownRef.current = true;
+
+    // Nothing works without the API token; the status poll clears this once the browser signs in.
+    if (signInRequired) {
+        return (
+            <div className="app">
+                <main className="startup" role="alert">
+                    <p className="startup-text" dir="auto">{t('auth.signIn.title')}</p>
+                    <p className="startup-text" dir="auto">{t('auth.signIn.hint', { command: 'gaia chat --ui' })}</p>
+                </main>
+            </div>
+        );
+    }
 
     // A PC set up before can chat while the check runs; a new one waits, so
     // the chat screen never appears and is then replaced by setup.
     if (showStartup) {
         return (
             <div className="app">
-                <main className="startup" role="status" aria-label="Starting GAIA">
-                    <div className="loading-spinner" aria-hidden="true" />
-                    <p className="startup-text">Starting GAIA…</p>
-                </main>
+                <StartupWaiting />
+            </div>
+        );
+    }
+
+    if (setup.state === 'backendDown') {
+        return (
+            <div className="app">
+                <StartupFailed error={setup.error} onCheckAgain={() => void checkSetup(true)} />
             </div>
         );
     }
@@ -872,13 +964,15 @@ function App() {
     }
 
     // Beside a chat or a new chat, in the desktop app only.
-    const paneApi = !showMemoryDashboard && !showSchedules ? browserPaneApi() : undefined;
+    const paneApi = !showMemoryDashboard && !showUsageDashboard && !showSchedules ? browserPaneApi() : undefined;
     const main = showMemoryDashboard ? (
         <Suspense fallback={<Loading />}><MemoryDashboard /></Suspense>
+    ) : showUsageDashboard ? (
+        <Suspense fallback={<Loading />}><UsageDashboard /></Suspense>
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
-        <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus} agentMissing={flagshipMissing} agentRefused={heldForAgent} />
+        <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus} clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent} />
     );
 
     return (
@@ -930,28 +1024,33 @@ function App() {
                 {/* Model downloads, here when the sidebar that usually shows them is closed or collapsed. */}
                 {(!sidebarOpen || sidebarCollapsed) && <DownloadChip placement="main" />}
                 {flagshipMissing && <FlagshipAgentNotice onInstalled={loadAgents} noBuild={noAgentBuild} />}
-                {restoreNotice && (
-                    <div className={`app-notice${restoreNotice.ok ? '' : ' is-warning'}`} role="status">
-                        <span>{restoreNotice.message}</span>
-                        {!restoreNotice.ok && (
-                            <button type="button" className="link-btn" onClick={() => { dismissRestoreNotice(); openSettings('model'); }}>
-                                Pick a model
-                            </button>
-                        )}
-                        <button type="button" className="app-notice-close" onClick={dismissRestoreNotice} aria-label="Dismiss">
+                <HarnessNotice ready={setup.state === 'ready'} />
+                <WhatsNew ready={setup.state === 'ready'} />
+                {/* A restore that worked is passing news: a toast, so the page doesn't shift twice. */}
+                {restoreNotice?.ok && (
+                    <div className="toast app-restore-toast" role="status">{t('model.restore.done')}</div>
+                )}
+                {restoreNotice && !restoreNotice.ok && (
+                    <div className="app-notice is-warning" role="status">
+                        <span>{restoreFailedText(t, restoreNotice)}</span>
+                        <button type="button" className="link-btn" onClick={() => { dismissRestoreNotice(); openSettings('model'); }}>
+                            {t('model.restore.pick')}
+                        </button>
+                        <button type="button" className="app-notice-close" onClick={dismissRestoreNotice} aria-label={t('banner.dismiss')}>
                             <X size={14} />
                         </button>
                     </div>
                 )}
                 {/* Leaving the crashed area, or New chat again, clears the crash. */}
                 <ErrorBoundary
-                    resetKey={showMemoryDashboard ? 'memory' : (currentSessionId ?? `new-${newChatFocus}`)}
+                    resetKey={showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : (currentSessionId ?? `new-${newChatFocus}`)}
                     area="main"
                 >
                     {main}
                 </ErrorBoundary>
             </div>
             {paneApi && <BrowserPane api={paneApi} />}
+            {!showMemoryDashboard && !showSchedules && <ArtifactPane />}
 
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}

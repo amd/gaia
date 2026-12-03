@@ -29,6 +29,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from gaia.ui import session_environment
 from gaia.ui.server import create_app
 from gaia.ui.utils import uploads_dir
 from tests.fixtures.legacy_text import LEGACY_SAMPLES, UNDECODABLE
@@ -50,7 +51,7 @@ def app(isolated_gaia_home):
 @pytest.fixture
 def client(app):
     """Create test client for the app."""
-    return TestClient(app)
+    return TestClient(app, client=("127.0.0.1", 50000))
 
 
 @pytest.fixture
@@ -280,6 +281,22 @@ class TestFileUpload:
         )
         assert resp_bat.status_code == 200
 
+    def test_upload_tsv_file_allowed(self, client):
+        """Upload a .tsv tab-separated file succeeds and preserves the extension."""
+        resp = client.post(
+            "/api/files/upload",
+            files={
+                "file": (
+                    "prices.tsv",
+                    io.BytesIO(b"item\tprice\napple\t2.50\n"),
+                    "text/tab-separated-values",
+                )
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["filename"].endswith(".tsv")
+
     def test_upload_oversized_file(self, client):
         """Upload a file >20MB should return 413."""
         # Create content just over the 20MB limit
@@ -383,9 +400,36 @@ class TestFileBrowse:
         """The picker learns at browse time what the chat would refuse after Send."""
         home = client.get("/api/files/browse").json()
         assert "your home directory" in home["folder_refusal"]
+        assert home["folder_refusal_detail"] == {
+            "code": "home_directory",
+            "target": str(Path.home().resolve()),
+            "protected_path": None,
+        }
 
         sub = client.get("/api/files/browse", params={"path": str(home_tmp_dir)})
         assert sub.json()["folder_refusal"] is None
+        assert sub.json()["folder_refusal_detail"] is None
+
+    def test_browse_reports_inside_protected_refusal_detail(
+        self, client, home_tmp_dir, monkeypatch
+    ):
+        """Protected directory refusals return structured code and path for localization."""
+        protected = home_tmp_dir / "protected_root"
+        child = protected / "docs"
+        child.mkdir(parents=True)
+        monkeypatch.setattr(
+            "gaia.ui._chat_helpers.BLOCKED_DIRECTORIES", [str(protected)]
+        )
+
+        resp = client.get("/api/files/browse", params={"path": str(child)})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "protected directory" in data["folder_refusal"]
+        assert data["folder_refusal_detail"] == {
+            "code": "inside_protected",
+            "target": str(child.resolve()),
+            "protected_path": str(protected),
+        }
 
     def test_browse_specific_directory(self, client, home_tmp_dir, sample_text_file):
         """Browse a known temp directory and verify the file appears."""
@@ -447,7 +491,10 @@ class TestFileBrowse:
         home = str(Path.home())
         resp = client.get("/api/files/browse", params={"path": home + "\x00evil"})
         assert resp.status_code == 400
-        assert "Invalid path" in resp.json()["detail"]
+        assert resp.json()["detail"] == {
+            "status": "invalid_path",
+            "message": "Invalid path",
+        }
 
     @pytest.mark.skipif(
         platform.system() == "Windows",
@@ -462,14 +509,20 @@ class TestFileBrowse:
 
         resp = client.get("/api/files/browse", params={"path": str(link)})
         assert resp.status_code == 400
-        assert "Symbolic links" in resp.json()["detail"]
+        assert resp.json()["detail"] == {
+            "status": "symlink_not_supported",
+            "message": "Symbolic links are not supported",
+        }
 
     def test_browse_nonexistent_directory(self, client, home_tmp_dir):
         """Browsing a nonexistent directory should return 404."""
         nonexistent = home_tmp_dir / "does_not_exist_xyz"
         resp = client.get("/api/files/browse", params={"path": str(nonexistent)})
         assert resp.status_code == 404
-        assert "not found" in resp.json()["detail"].lower()
+        assert resp.json()["detail"] == {
+            "status": "directory_not_found",
+            "message": "Directory not found",
+        }
 
     def test_browse_outside_home(self, client):
         """Browsing outside home directory should return 403."""
@@ -1052,6 +1105,70 @@ class TestFilePreview:
         ), f"Expected line truncated to 500 chars, got {len(data['preview_lines'][0])}"
         assert data["preview_lines"][1] == "short line"
 
+    @pytest.mark.parametrize("name", [".env", "id_rsa", "agent-ui-token", "hmac.key"])
+    def test_preview_refuses_credential_files(self, client, home_tmp_dir, name):
+        secret = home_tmp_dir / name
+        secret.write_text("SECRET_VALUE=abc123\n", encoding="utf-8")
+
+        resp = client.get("/api/files/preview", params={"path": str(secret)})
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == (
+            "This file holds credentials, so GAIA won't preview it."
+        )
+        assert "abc123" not in resp.text
+
+    def test_preview_refuses_files_in_credential_folders(
+        self, client, home_tmp_dir, monkeypatch
+    ):
+        import gaia.security as security_mod
+
+        folder = home_tmp_dir / ".aws"
+        folder.mkdir()
+        (folder / "notes.txt").write_text("aws_secret=abc123\n", encoding="utf-8")
+        monkeypatch.setattr(security_mod, "SECRET_DIRECTORIES", {str(folder)})
+
+        resp = client.get(
+            "/api/files/preview", params={"path": str(folder / "notes.txt")}
+        )
+
+        assert resp.status_code == 403
+        assert "abc123" not in resp.text
+
+
+# ── TestLocalImage ───────────────────────────────────────────────────────────
+
+
+class TestLocalImage:
+    """GET /api/files/image."""
+
+    def test_svg_is_served_sandboxed(self, client, home_tmp_dir):
+        svg = home_tmp_dir / "drawing.svg"
+        svg.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>',
+            encoding="utf-8",
+        )
+
+        resp = client.get("/api/files/image", params={"path": str(svg)})
+
+        assert resp.status_code == 200
+        assert resp.headers["content-security-policy"] == "sandbox"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
+    def test_image_in_a_credential_folder_is_refused(
+        self, client, home_tmp_dir, monkeypatch, sample_png_bytes
+    ):
+        import gaia.security as security_mod
+
+        folder = home_tmp_dir / ".gnupg"
+        folder.mkdir()
+        (folder / "shot.png").write_bytes(sample_png_bytes)
+        monkeypatch.setattr(security_mod, "SECRET_DIRECTORIES", {str(folder)})
+
+        resp = client.get("/api/files/image", params={"path": str(folder / "shot.png")})
+
+        assert resp.status_code == 403
+
 
 # ── TestFileOpen ─────────────────────────────────────────────────────────────
 
@@ -1120,6 +1237,94 @@ class TestFileOpen:
         )
         assert resp.status_code == 404
         assert "not found" in resp.json()["detail"].lower()
+
+    @patch("subprocess.Popen")
+    def test_open_in_granted_folder_outside_home(
+        self, mock_popen, client, tmp_path_factory
+    ):
+        """A file in a folder the chat was granted opens, even outside home."""
+        mock_popen.return_value = MagicMock()
+        granted = tmp_path_factory.mktemp("granted")
+        other = tmp_path_factory.mktemp("not_granted")
+        (granted / "groceries.md").write_text("milk", encoding="utf-8")
+        (other / "secret.md").write_text("no", encoding="utf-8")
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        session_environment.grant_folder(client.app.state.db, sid, str(granted))
+
+        ok = client.post(
+            "/api/files/open",
+            json={"path": str(granted / "groceries.md"), "session_id": sid},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["path"] == str((granted / "groceries.md").resolve())
+
+        # Without the chat, or for a folder it was never given, nothing changes.
+        for body in (
+            {"path": str(granted / "groceries.md")},
+            {"path": str(other / "secret.md"), "session_id": sid},
+            {"path": str(granted / "groceries.md"), "session_id": "no-such-chat"},
+        ):
+            denied = client.post("/api/files/open", json=body)
+            assert denied.status_code == 403
+            assert "home directory" in denied.json()["detail"].lower()
+
+    @patch("subprocess.Popen")
+    @patch("os.startfile", create=True)
+    def test_launch_opens_a_document_in_a_granted_folder_outside_home(
+        self, mock_startfile, mock_popen, client, tmp_path_factory
+    ):
+        """Opening in the default app reaches granted folders, with the same file types."""
+        granted = tmp_path_factory.mktemp("granted")
+        (granted / "notes.pdf").write_bytes(b"%PDF-1.4")
+        (granted / "build.py").write_text("x", encoding="utf-8")
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        session_environment.grant_folder(client.app.state.db, sid, str(granted))
+
+        script = client.post(
+            "/api/files/open",
+            json={"path": str(granted / "build.py"), "session_id": sid, "launch": True},
+        )
+        assert script.status_code == 400
+        mock_startfile.assert_not_called()
+        mock_popen.assert_not_called()
+
+        ok = client.post(
+            "/api/files/open",
+            json={
+                "path": str(granted / "notes.pdf"),
+                "session_id": sid,
+                "launch": True,
+            },
+        )
+        assert ok.status_code == 200
+        target = str((granted / "notes.pdf").resolve())
+        if platform.system() == "Windows":
+            mock_startfile.assert_called_once_with(target)
+        else:
+            assert mock_popen.call_args[0][0][-1] == target
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows", reason="symlinks need privileges on Windows"
+    )
+    @patch("subprocess.Popen")
+    def test_symlink_out_of_granted_folder_is_refused(
+        self, mock_popen, client, tmp_path_factory
+    ):
+        """A link inside a granted folder can't reach a file outside it."""
+        granted = tmp_path_factory.mktemp("granted")
+        outside = tmp_path_factory.mktemp("outside")
+        (outside / "secret.md").write_text("no", encoding="utf-8")
+        (granted / "link.md").symlink_to(outside / "secret.md")
+        (granted / "linkdir").symlink_to(outside, target_is_directory=True)
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        session_environment.grant_folder(client.app.state.db, sid, str(granted))
+
+        for link in (granted / "link.md", granted / "linkdir" / "secret.md"):
+            resp = client.post(
+                "/api/files/open", json={"path": str(link), "session_id": sid}
+            )
+            assert resp.status_code == 403
+        mock_popen.assert_not_called()
 
     def test_open_outside_home(self, client):
         """Opening a path outside home directory should return 403."""
@@ -1523,3 +1728,11 @@ class TestFileBrowseDenialReason:
         resp = client.get("/api/files/browse", params={"path": outside})
         assert resp.status_code == 403
         assert isinstance(resp.json()["detail"], str)
+
+
+def test_ui_token_file_name_is_read_blocked():
+    """Renaming the Agent UI token file must not drop it out of the read guard."""
+    from gaia.security import SENSITIVE_FILE_NAMES
+    from gaia.ui.api_token import TOKEN_FILE_NAME
+
+    assert TOKEN_FILE_NAME in SENSITIVE_FILE_NAMES

@@ -12,6 +12,7 @@ cover every such module, and the release workflow has to install them.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import re
@@ -28,10 +29,7 @@ freeze = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(freeze)
 
 RELEASE_WORKFLOW = (
-    Path(__file__).resolve().parents[5]
-    / ".github"
-    / "workflows"
-    / "build_flagship_sidecar.yml"
+    Path(__file__).resolve().parents[5] / ".github" / "workflows" / "build_gaiapy.yml"
 )
 
 
@@ -154,8 +152,8 @@ def test_stdlib_is_offered_without_gui_or_test_suite():
 
 def test_every_library_the_tools_advertise_is_bundled():
     """The run_python description names them; the binary must have them."""
-    pytest.importorskip("gaia_agent")
-    from gaia_agent.python_runner import BUNDLED_LIBRARIES
+    pytest.importorskip("gaiapy")
+    from gaiapy.python_runner import BUNDLED_LIBRARIES
 
     missing = set(BUNDLED_LIBRARIES.values()) - set(freeze.SCRIPT_LIBRARIES)
     assert not missing, f"advertised to the model but not bundled: {missing}"
@@ -173,8 +171,8 @@ def test_setup_pins_every_library_the_binary_bundles():
 
 
 def test_smoke_test_uses_the_runner_flag():
-    pytest.importorskip("gaia_agent")
-    from gaia_agent.python_runner import RUN_PYTHON_FILE_FLAG
+    pytest.importorskip("gaiapy")
+    from gaiapy.python_runner import RUN_PYTHON_FILE_FLAG
 
     spec = importlib.util.spec_from_file_location(
         "gaia_smoke", PACKAGING / "smoke_test.py"
@@ -202,6 +200,7 @@ def test_build_bundles_the_tokenizer_plugin_and_data(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "PyInstaller.__main__", pyinstaller_main)
     monkeypatch.setattr(freeze, "HERE", tmp_path)
     monkeypatch.setattr(freeze, "_verify_collect_targets", lambda: None)
+    monkeypatch.setattr(freeze, "system_alsa_only", contextlib.nullcontext)
     monkeypatch.setattr(freeze, "script_hidden_imports", lambda: [])
 
     def fake_stage(dest):

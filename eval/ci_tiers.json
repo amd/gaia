@@ -35,6 +35,16 @@
     "Qwen3.6-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen",
     "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship"
   },
+  "harness_baselines": {
+    "gaiapy": {
+      "Qwen3.6-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen",
+      "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship"
+    },
+    "gaiacpp": {
+      "Qwen3.6-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen-gaiacpp",
+      "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-gaiacpp"
+    }
+  },
   "tiers": {
     "smoke": {
       "machines": [

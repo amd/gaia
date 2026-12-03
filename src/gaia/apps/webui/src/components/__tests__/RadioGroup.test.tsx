@@ -8,10 +8,10 @@ import { RadioGroup } from '../RadioGroup';
 import { GeneralSettings } from '../settings/GeneralSettings';
 import { useChatStore } from '../../stores/chatStore';
 
-function Sizes({ start = 'Small', off = '' }: { start?: string; off?: string }) {
+function Sizes({ start = 'Small', off = '', manual = false }: { start?: string; off?: string; manual?: boolean }) {
     const [size, setSize] = useState(start);
     return (
-        <RadioGroup aria-label="Size">
+        <RadioGroup aria-label="Size" manual={manual}>
             {['Small', 'Medium', 'Large'].map((s) => (
                 <button key={s} type="button" role="radio" aria-checked={size === s} disabled={s === off} onClick={() => setSize(s)}>
                     {s}
@@ -63,6 +63,27 @@ describe('RadioGroup keys', () => {
         expect(screen.getByRole('radio', { name: 'Large' })).toHaveAttribute('aria-checked', 'true');
         press('Home');
         expect(screen.getByRole('radio', { name: 'Small' })).toHaveAttribute('aria-checked', 'true');
+    });
+
+    it('manual: arrows, Home and End only move focus, and the Tab stop stays on the chosen option', () => {
+        render(<Sizes manual />);
+        const small = screen.getByRole('radio', { name: 'Small' });
+        small.focus();
+        press('ArrowDown');
+        const medium = screen.getByRole('radio', { name: 'Medium' });
+        expect(medium).toHaveFocus();
+        expect(medium).toHaveAttribute('aria-checked', 'false');
+        press('End');
+        expect(screen.getByRole('radio', { name: 'Large' })).toHaveFocus();
+        press('Home');
+        expect(small).toHaveFocus();
+        expect(small).toHaveAttribute('aria-checked', 'true');
+        expect(tabStops()).toEqual(['Small']);
+        // Space and Enter press the focused button, which picks it.
+        press('End');
+        fireEvent.click(document.activeElement!);
+        expect(screen.getByRole('radio', { name: 'Large' })).toHaveAttribute('aria-checked', 'true');
+        expect(tabStops()).toEqual(['Large']);
     });
 
     it('in right-to-left layout, Left Arrow moves to the next option', () => {

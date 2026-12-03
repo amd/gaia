@@ -22,6 +22,7 @@ import type { Message, TurnSummary } from '../types';
 import { pluralKey, type Say } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import './SideRail.css';
+import { visibleName } from './CalendarApproval';
 
 /** What the rail shows: the latest answer's summary, a turn in progress, or nothing. */
 export type RailState = { kind: 'turn'; turn: Message } | { kind: 'busy' } | null;
@@ -78,10 +79,12 @@ interface ThisAnswerProps {
     messages: Message[];
     /** A turn is running, so the latest answer is not the one being written. */
     busy?: boolean;
+    /** The chat, so files in a folder it was granted outside home still open. */
+    sessionId?: string;
 }
 
 /** The latest answer's sources, files and where its data went: the session panel's first section. */
-export function ThisAnswer({ messages, busy = false }: ThisAnswerProps) {
+export function ThisAnswer({ messages, busy = false, sessionId }: ThisAnswerProps) {
     const t = useT();
     const state = railState(messages, busy);
     if (!state) return null;
@@ -107,7 +110,7 @@ export function ThisAnswer({ messages, busy = false }: ThisAnswerProps) {
             ) : (
                 <>
                     <SourcesSection summary={summary} />
-                    <FilesSection summary={summary} />
+                    <FilesSection summary={summary} sessionId={sessionId} />
                     <ThisTurnSection
                         summary={summary}
                         stopped={state.kind === 'turn' && !!state.turn.stopState}
@@ -157,7 +160,7 @@ function SourcesSection({ summary }: { summary: TurnSummary }) {
                         <li key={d.path} className="side-rail-item">
                             <FileText size={13} className="side-rail-item-icon" aria-hidden="true" />
                             <div className="side-rail-item-text">
-                                <span className="side-rail-name" title={d.name} dir="ltr">{d.name}</span>
+                                <span className="side-rail-name" title={visibleName(d.name)} dir="ltr">{visibleName(d.name)}</span>
                                 <span className="side-rail-meta">
                                     {t.compose((say) => documentMeta(say, d.pages, count))}
                                 </span>
@@ -214,7 +217,7 @@ function useFileStatus(paths: string[]) {
     return { status, error };
 }
 
-function FilesSection({ summary }: { summary: TurnSummary }) {
+function FilesSection({ summary, sessionId }: { summary: TurnSummary; sessionId?: string }) {
     const t = useT();
     const files = summary.files ?? [];
     const [error, setError] = useState<string | null>(null);
@@ -239,7 +242,7 @@ function FilesSection({ summary }: { summary: TurnSummary }) {
                             <li key={f.path} className="side-rail-item side-rail-item-gone">
                                 <FileText size={13} className="side-rail-item-icon" aria-hidden="true" />
                                 <div className="side-rail-item-text">
-                                    <span className="side-rail-name" title={f.path}>{f.name}</span>
+                                    <span className="side-rail-name" title={visibleName(f.path)}>{visibleName(f.name)}</span>
                                     <span className="side-rail-meta">{t('sp.gone')}</span>
                                 </div>
                             </li>
@@ -251,15 +254,15 @@ function FilesSection({ summary }: { summary: TurnSummary }) {
                         <li key={f.path} className="side-rail-item">
                             <FileText size={13} className="side-rail-item-icon" aria-hidden="true" />
                             <div className="side-rail-item-text">
-                                <span className="side-rail-name" title={f.path}>{f.name}</span>
+                                <span className="side-rail-name" title={visibleName(f.path)}>{visibleName(f.name)}</span>
                                 {changed && <span className="side-rail-meta">{t('rail.changedSince')}</span>}
                                 <span className="side-rail-actions">
                                     {f.openable && (
-                                        <button type="button" className="side-rail-action" onClick={() => run(api.openFileInApp(f.path), f.name)}>
+                                        <button type="button" className="side-rail-action" onClick={() => run(api.openFileInApp(f.path, sessionId), visibleName(f.name))}>
                                             {t('sp.open')}
                                         </button>
                                     )}
-                                    <button type="button" className="side-rail-action" onClick={() => run(api.openFileOrFolder(f.path, true), f.name)}>
+                                    <button type="button" className="side-rail-action" onClick={() => run(api.openFileOrFolder(f.path, true, sessionId), visibleName(f.name))}>
                                         <FolderOpen size={11} aria-hidden="true" />
                                         {t('sp.showInFolder')}
                                     </button>

@@ -166,7 +166,7 @@ protected:
 ```
 
 <Note>
-The `ToolParameter` aggregate is `{name, type, required, description}`. Optional parameters should have a matching default in your callback (use `args.value("key", default_value)` from nlohmann/json).
+The `ToolParameter` aggregate is `{name, type, required, description}`. For an array or object whose shape the model must be told, set its `schema` member to the JSON schema to send in place of the bare type (for example `{"type": "array", "items": {"type": "string"}}`). Optional parameters should have a matching default in your callback (use `args.value("key", default_value)` from nlohmann/json).
 </Note>
 
 ---
@@ -755,6 +755,10 @@ FetchContent_MakeAvailable(gaia_core)
 add_executable(my_custom_agent my_custom_agent.cpp)
 target_link_libraries(my_custom_agent PRIVATE gaia::gaia_core)
 ```
+
+<Note>
+`GIT_TAG main` follows the development branch. For anything you ship, pin a [release tag](https://github.com/amd/gaia/releases) such as `GIT_TAG v0.27.1`.
+</Note>
 
 ---
 

@@ -15,15 +15,22 @@ Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘
 
 ### General
 
-Language, appearance (Light, Dark, Match system), colors, **Show resource usage in chats**, shortcuts, and in the desktop app the [tray switches](/guides/agent-ui/desktop#the-tray-icon) and [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version).
+Language, appearance (Light, Dark, Match system), colors, **Show resource usage in chats** and **Choose stats** (which stats the strip shows, and °C or °F), shortcuts, and in the desktop app the [tray switches](/guides/agent-ui/desktop#the-tray-icon) and [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version).
 
-**Language** switches the app's labels between **English** and **العربية
-(Arabic)**. In Arabic the whole layout reads right to left, with the sidebar on
-the right, and each label keeps its English in brackets, such as "محادثة جديدة
-(New chat)", set smaller and lighter so the Arabic leads. It changes the app,
-not the language GAIA answers in, and this device remembers it. In either language, each paragraph of an answer runs in
+**Language** switches the app's labels between **English**, **العربية
+(Arabic)**, **Português do Brasil** and **Español Latino Americano**. On first
+launch GAIA picks the PC's language when it has it, so any Spanish system
+(es-MX, es-AR, es-ES and so on) starts in Latin American Spanish. In Arabic the
+whole layout reads right to left, with the sidebar on the right, and each label
+keeps its English in brackets, such as "محادثة جديدة (New chat)", set smaller
+and lighter so the Arabic leads. It changes the app, not the language GAIA
+answers in, and this device remembers it. In every language, each paragraph of an answer runs in
 its own direction, so an answer mixing Arabic and English shows each part the
 right way round, and code always reads left to right.
+
+**Appearance** switches the app between **Light** and **Dark**, or **Match
+system** to follow your computer's setting. It is the dark mode switch; the
+palettes below change the colors within it.
 
 **Colors** keeps the warm gray look by default. Pick one of eight palettes
 instead (Stone and ink, Blue marble, Glacier, Forest floor, Sage and mist,
@@ -37,9 +44,44 @@ colors the text shades adjust on their own so everything stays readable.
 you change it, and **Run setup again** goes through it once more. Your
 models, keys and chats stay. See [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail).
 
-### Model
+### Agent & model
 
 The model in use, context size, the models on this PC, cloud providers and keys, and this month's cloud spend. See [Choose a model](/guides/agent-ui/control#choose-a-model).
+
+**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Full-featured** (the default), or **Fast and light** (beta). Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't create images, transcribe audio or turn a document into speech, and the context meter doesn't show how full the conversation is. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.
+
+A gaiacpp from another GAIA release than this one, such as a copy an older installer left on the PC, is tagged **Out of date**, with both versions under its row and an **Update** button that downloads this release's copy into `~/.gaia/bin`. It still runs and can still be picked; updating never switches the agent in use. A development build of GAIA has no release to compare with, so it flags nothing, and a build named by `GAIA_GAIACPP_PATH` is never flagged.
+
+While gaiacpp is the agent, the message box shows a **Fast and light · Beta** chip beside the run-mode chip; click it to come back here. The default agent shows no chip. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)** with a **Beta** tag, the same tag this card shows.
+
+If gaiacpp is the chosen agent and can't start, because its file is missing or fails its check, the new-chat screen says so and offers two buttons: **Download gaiacpp again**, with the same progress bar, and **Use Full-featured**, which saves gaiapy as your choice. GAIA never switches agents by itself, and a message you had typed stays in the box. In a chat you already have open, the same two buttons appear under the reply that failed, and once either one works GAIA sends that message again, as **Try again** does. Where this release has no gaiacpp to download, the screen gives that reason in place of the download button.
+
+When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light (Beta) and offers **Use Full-featured** and **Open Settings › Agent & model**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.
+
+### Features
+
+How much of GAIA runs: **Automatic** (the default; GAIA picks for this PC and
+says why), **Light** (chat, files, code and the web), **Balanced** (adds memory,
+document search and skills) or **Full**. Each card says about how much memory it
+saves. **Customize** switches single parts on or off, each with a line on what
+it does; a part that does nothing for the agent in use says so. A changed setup
+shows **Customized from** its mode and a **Reset** button. Changes apply from
+your next message in any chat, and GAIA restarts the agent for them; while a
+chat is answering, they are refused until it finishes. Turning image reading
+off can move chat to a text-only build of the model, and the page says so. The
+terminal UI shares the setting (`/features`). See [Features](/guides/features). The first time GAIA picks less than Full, a notice on the chat screen says so once and offers **Use everything**. The mode GAIA suggests for this PC carries a **Recommended** tag with the reason: the PC's memory, or the chat model.
+
+### Image creation
+
+The model GAIA makes pictures with, the size and the number of steps (more
+steps add detail and time). The models are the image models downloaded in
+Lemonade, plus the older SD models that download the first time you use them;
+each offers only the sizes it handles well. **Automatic** keeps the model's own
+size or steps. Asking for a size or a model in the chat still overrides these.
+On a chat model too small to be offered image creation (Gemma 4 E4B), the
+section says so and links to **Settings → Agent & model**. A created image shows in the
+chat, and the activity line reads "Created an image". The
+[terminal app](/guides/tui) uses the same settings.
 
 ### Permissions
 
@@ -71,7 +113,7 @@ A banner, a badge or nothing for each event, and keeping the PC awake. See [Noti
 
 ### Read aloud
 
-The voice, the speed, and whether every reply is read. See [Read aloud](/guides/agent-ui/chat#read-aloud).
+The voice, the speed, and whether every reply is read. See [Read aloud](/guides/agent-ui/chat#read-aloud). On macOS this tab only says read aloud isn't offered there yet; a voice or auto-read saved earlier is kept.
 
 ### Privacy
 
@@ -79,7 +121,15 @@ Local only, where your data is kept, **Delete all chats** and undo history. See 
 
 ### Advanced
 
-The model server and llama.cpp backend, custom model ID, beta options, MCP servers, logs and roll back. The model server is covered [below](#the-model-server).
+The model server and llama.cpp backend, custom model ID, logs and roll back. The model server is covered [below](#the-model-server).
+
+### Developer
+
+**Developer mode**, with an info bubble that says what it does: GAIA can investigate a bug or an improvement in its own code. It runs only when the chat model is DeepSeek on Fireworks with the Full-featured agent, and the pane says which of the two is holding it back. It applies from your next message. See [Improve GAIA while using it](/guides/harness-engineering). Dynamic tools and the state of your MCP servers are here too.
+
+**Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.
+
+**Tools for small models** forces one tool set for every chat model: all tools, or the smaller set compact models normally get. It is for comparing the two. Small models have not passed GAIA's tests with the extra tools, so expect mistakes with **All tools**. **Follow the model** puts it back. It can be set, and it applies, only while developer mode is on. `GAIA_FEATURE_TIER` overrides the saved choice.
 
 ### About
 
@@ -159,7 +209,7 @@ The same setting from a terminal:
 gaia config set llamacpp_backend vulkan   # vulkan | auto
 ```
 
-**Change model** opens Settings → Model. To use a different server, enter its
+**Change model** opens Settings → Agent & model. To use a different server, enter its
 address under **Settings → Advanced → Model server** (see [Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run)).
 
 **Settings → Advanced → Model server** switches between GAIA's own Lemonade
@@ -235,7 +285,7 @@ available over mobile access.
   </Accordion>
 
   <Accordion title="Mobile access says ngrok is required">
-    Mobile access reaches this PC from your phone through [ngrok](https://ngrok.com/download), which you install once. The dialog shows the install command for your system with a **Copy** button; run it, then press **Retry**. ngrok also needs a free account's authtoken:
+    Mobile access reaches this PC from your phone through [ngrok](https://ngrok.com/download), which you install once. The dialog links to ngrok's download page; install it, then press **Retry**. ngrok also needs a free account's authtoken:
 
     ```bash
     ngrok config add-authtoken <YOUR_TOKEN>
@@ -267,6 +317,7 @@ available over mobile access.
   <Accordion title="Document indexing fails">
     - The reason shows under the document in the library. A damaged, password-protected or scanned (no text) PDF is marked **Can't be read**: retrying won't help until you re-export the file, remove the password or run OCR on it
     - Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)
+    - A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy is marked **Failed** with **Retry**
     - Keep file size under 100MB
     - For PDF image extraction, download the VLM model: `gaia download --agent chat`
     - Two large documents index at a time and the rest wait their turn; small files (under 20 MB) have their own two slots, so they never wait behind big ones. A document that keeps making progress indexes to the end however long it takes. One that makes no progress for 10 minutes stops with an error that says so; to allow longer stalls, set `GAIA_INDEX_TIMEOUT` (seconds without progress) before GAIA starts, e.g. `export GAIA_INDEX_TIMEOUT=1200`

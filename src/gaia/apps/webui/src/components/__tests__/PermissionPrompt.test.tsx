@@ -4,7 +4,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPrompt } from '../PermissionPrompt';
-import { useNotificationStore, PATH_ACCESS_TOOL } from '../../stores/notificationStore';
+import { useNotificationStore, PATH_ACCESS_TOOL, permissionPromptText } from '../../stores/notificationStore';
+import { translator } from '../../i18n/useT';
+import { enMessages } from '../../i18n/locales/en';
 import { useChatStore } from '../../stores/chatStore';
 import type { GaiaNotification } from '../../types/agent';
 import parity from './fixtures/approval-text-parity.json';
@@ -136,6 +138,21 @@ describe('PermissionPrompt', () => {
         render(<PermissionPrompt sessionId="chat-1" />);
         expect(screen.getByTestId('perm-code').textContent).toBe('print(1)\nprint(2)');
         expect(screen.queryByRole('button', { name: /Show all/ })).not.toBeInTheDocument();
+    });
+
+    it.each(['run_python', 'execute_python_file'])('says what a %s card cannot vouch for', (tool) => {
+        const toolArgs = tool === 'run_python' ? { code: 'print(1)' } : { file_path: 'C:\\p\\job.py' };
+        useNotificationStore.getState().addNotification(request({ tool, toolArgs }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByTestId('perm-code-risk')).toHaveTextContent(
+            "Can run any code with your permissions. GAIA checks the code's text, not what it does when it runs.",
+        );
+    });
+
+    it('shows no code note on a shell card, which carries its own', () => {
+        useNotificationStore.getState().addNotification(request({ toolArgs: { command: 'git status' } }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-code-risk')).not.toBeInTheDocument();
     });
 
     it('collapses long code and shows every line on "Show all"', () => {
@@ -578,10 +595,156 @@ describe('PermissionPrompt heading and question in the UI language', () => {
         expect(always).toBe(button);
     });
 
+    it('keeps the English bracketed gloss in English on Arabic tool prompts', () => {
+        useChatStore.setState({ locale: 'ar' });
+        const notice = request({
+            tool: 'edit_file',
+            toolLabel: 'editing file',
+            toolArgs: {},
+            alwaysScope: 'edit_file on notes.txt',
+        });
+        useNotificationStore.getState().addNotification(notice);
+        render(<PermissionPrompt sessionId="chat-1" />);
+        const heading = screen.getByRole('heading');
+        const headingGloss = stripIsolates(heading.querySelector('small')?.textContent ?? '').trim();
+        expect(headingGloss).toBe('(Allow editing file?)');
+        expect(headingGloss).not.toMatch(/[\u0600-\u06FF]/);
+
+        const { question } = permissionPromptText(notice, translator('ar'));
+        const questionGloss = stripIsolates(question).match(/\([^)]*\)/)?.[0] ?? '';
+        expect(questionGloss).toBe('(GAIA needs your OK before editing file.)');
+        expect(questionGloss).not.toMatch(/[\u0600-\u06FF]/);
+
+        const alwaysBtn = screen.getAllByRole('button').find((b) => b.textContent?.includes('السماح دائمًا'));
+        const alwaysGloss = stripIsolates(alwaysBtn?.querySelector('small')?.textContent ?? '').trim();
+        expect(alwaysGloss).toBe('(Always allow editing file notes.txt in this chat)');
+        expect(alwaysGloss).not.toMatch(/[\u0600-\u06FF]/);
+    });
+
+    it('uses grammatical Portuguese infinitives on approval prompts while keeping gerunds for live steps', () => {
+        useChatStore.setState({ locale: 'pt-BR' });
+        const notice = request({
+            tool: 'write_file',
+            toolLabel: 'writing file',
+            toolArgs: {},
+            alwaysScope: 'write_file on notes.txt',
+        });
+        useNotificationStore.getState().addNotification(notice);
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByRole('heading')).toHaveTextContent('Permitir gravar arquivo?');
+        expect(permissionPromptText(notice, translator('pt-BR')).question).toBe(
+            'O GAIA precisa da sua autorização antes de gravar arquivo.',
+        );
+        const alwaysBtn = screen.getAllByRole('button').find((b) => b.textContent?.includes('Sempre permitir'));
+        expect(alwaysBtn).toHaveTextContent('Sempre permitir gravar arquivo notes.txt nesta conversa');
+        expect(translator('pt-BR').bare('tool.write_file.active')).toBe('Gravando arquivo');
+    });
+
+    it.each([
+        ['en', 'Allow creating an automation?', 'GAIA needs your OK before creating an automation.'],
+        ['es-419', '¿Permitir crear una automatización?', 'GAIA necesita tu aprobación antes de crear una automatización.'],
+        ['pt-BR', 'Permitir criar uma automação?', 'O GAIA precisa da sua autorização antes de criar uma automação.'],
+    ] as const)('asks to create an automation in plain words in %s, not with the backend label', (locale, heading, question) => {
+        const notice = request({ tool: 'create_automation', toolLabel: 'Creating automation', toolArgs: {} });
+        expect(permissionPromptText(notice, translator(locale))).toEqual({ heading, question });
+    });
+
+    it('asks about an automation in Arabic with no English in the sentence', () => {
+        const notice = request({ tool: 'pause_automation', toolLabel: 'Pausing automation', toolArgs: {} });
+        const heading = stripIsolates(permissionPromptText(notice, translator('ar')).heading).replace(/\([^)]*\)/g, '').trim();
+        expect(heading).toBe('هل تسمح بـ إيقاف مهمة تلقائية مؤقتًا؟');
+    });
+
+    it('gives every tool with a live step label an approval phrase too', () => {
+        // Without one the approval card falls back to the step label ("Allow Creating…?").
+        const generic = new Set(['default', 'mcp', 'named']);
+        const keys = Object.keys(enMessages);
+        const missing = keys
+            .map((k) => /^tool\.([A-Za-z0-9_]+)\.active$/.exec(k)?.[1])
+            .filter((name): name is string => !!name && !generic.has(name) && !keys.includes(`tool.${name}.action`));
+        expect(missing).toEqual([]);
+    });
+
     it('words a path prompt that backs an allowed call as a follow-up', () => {
         useNotificationStore.getState().addNotification(request({ tool: PATH_ACCESS_TOOL, toolArgs: { path: 'C:\\new.txt' }, pathFollowUp: true }));
         render(<PermissionPrompt sessionId="chat-1" />);
         expect(screen.getByRole('heading')).toHaveTextContent('Also let GAIA use this location?');
         expect(screen.getByRole('alertdialog')).toHaveTextContent('To do what you just allowed, GAIA also needs C:\\new.txt, which doesn\'t exist yet.');
+    });
+
+    it('shows cadence, days, and instructions on create_automation instead of collapsing to args.name', () => {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'create_automation',
+            toolLabel: 'Creating an automation',
+            summary: 'Create summary "Daily Notes" (every 3h)',
+            toolArgs: {
+                name: 'Daily Notes',
+                every: '3h',
+                days: 'mon-fri',
+                quiet: '22:00-07:00',
+                prompt: 'Summarize my notes.',
+            },
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        const items = [...screen.getByTestId('perm-automation').children].map((el) => el.textContent ?? '');
+        const rows = items.reduce<string[][]>((acc, text, i) => (i % 2 === 0 ? [...acc, [text]] : (acc[acc.length - 1].push(text), acc)), []);
+        expect(rows).toEqual([
+            ['Name', 'Daily Notes'],
+            ['When', 'Every 3 hours on weekdays'],
+            ['Quiet hours', '22:00-07:00'],
+            ['Instructions', 'Summarize my notes.'],
+        ]);
+        expect(screen.getByRole('alertdialog').querySelector('.perm-card-command')).toBeNull();
+    });
+
+    it('shows a weekday 8am automation as one phrase, not Every 1d, When 8am and Days mon-fri', () => {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'create_automation',
+            toolLabel: 'Creating an automation',
+            summary: 'Create summary "Seattle weather" (every 1d, at 8am)',
+            toolArgs: { name: 'Seattle weather', every: '1d', at: '8am', days: 'mon-fri', prompt: 'Summarize the weather.' },
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        const items = [...screen.getByTestId('perm-automation').children].map((el) => el.textContent ?? '');
+        expect(items).toContain('Weekdays at 8:00 AM');
+        expect(items).not.toContain('1d');
+        expect(items).not.toContain('mon-fri');
+    });
+
+    it('shows target, new name, check command, and alert mode on edit_automation, falling back to summary when args are absent', () => {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'edit_automation',
+            toolLabel: 'Editing an automation',
+            summary: 'Edit automation "CI Watch"',
+            toolArgs: {
+                ref: 'CI Watch',
+                name: 'Main CI Watch',
+                every: '15m',
+                alert: true,
+                check: 'gh run list --limit 1',
+            },
+        }));
+        const { unmount } = render(<PermissionPrompt sessionId="chat-1" />);
+        const items = [...screen.getByTestId('perm-automation').children].map((el) => el.textContent ?? '');
+        const rows = items.reduce<string[][]>((acc, text, i) => (i % 2 === 0 ? [...acc, [text]] : (acc[acc.length - 1].push(text), acc)), []);
+        expect(rows).toEqual([
+            ['Automation', 'CI Watch'],
+            ['New name', 'Main CI Watch'],
+            ['When', 'Every 15 minutes'],
+            ['Mode', 'Alert only when needed'],
+            ['Check command', 'gh run list --limit 1'],
+        ]);
+        unmount();
+
+        useNotificationStore.setState({ notifications: [] });
+        useNotificationStore.getState().addNotification(request({
+            tool: 'create_automation',
+            toolLabel: 'Creating an automation',
+            summary: 'Create reminder "Call Sam" (at 5pm): Call Sam',
+            toolArgs: {},
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-automation')).not.toBeInTheDocument();
+        expect(screen.getByRole('alertdialog')).toHaveTextContent('Create reminder "Call Sam" (at 5pm): Call Sam');
     });
 });

@@ -14,6 +14,7 @@ import sys
 import threading
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 import pytest
 
@@ -93,6 +94,28 @@ def stub_bridge(monkeypatch):
     module.start_server = lambda **_kwargs: None
     monkeypatch.setitem(sys.modules, "gaia.mcp.mcp_bridge", module)
     return module
+
+
+_BACKGROUND_START = (
+    "mcp",
+    "start",
+    "--background",
+    "--no-lemonade-check",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    CLOSED_PORT,
+)
+
+
+def _child(exit_code):
+    """A Popen stand-in that exits with *exit_code*, or keeps running if None."""
+    proc = mock.MagicMock(pid=4242)
+    if exit_code is None:
+        proc.wait.side_effect = cli.subprocess.TimeoutExpired("cmd", 0)
+    else:
+        proc.wait.return_value = exit_code
+    return proc
 
 
 def _rpc_text(payload):
@@ -185,11 +208,10 @@ class TestFailuresExitOne:
         pid_file = in_tmp / "gaia.mcp.pid"
         pid_file.write_text("4242", encoding="utf-8")
         monkeypatch.setattr(cli.sys, "platform", "win32")
+        monkeypatch.setattr(cli, "_is_mcp_bridge_process", lambda _pid: True)
 
         def run(cmd, **_kwargs):
-            if cmd[0] == "taskkill":
-                raise cli.subprocess.CalledProcessError(1, cmd)
-            return types.SimpleNamespace(stdout="python.exe 4242")
+            raise cli.subprocess.CalledProcessError(1, cmd)
 
         monkeypatch.setattr(cli.subprocess, "run", run)
 
@@ -197,13 +219,21 @@ class TestFailuresExitOne:
         assert "❌ Failed to stop process 4242" in capsys.readouterr().out
         assert not pid_file.exists()
 
-    def test_start_without_mcp_extras(self, monkeypatch, capsys):
-        monkeypatch.setitem(sys.modules, "aiohttp", None)
-        assert _run_main(monkeypatch, "mcp", "start", "--no-lemonade-check") == 1
-        assert "❌ Error: MCP dependencies not installed" in capsys.readouterr().out
+    @pytest.mark.allow_network
+    def test_background_start_whose_child_dies_at_once(
+        self, monkeypatch, capsys, stub_bridge, in_tmp
+    ):
+        monkeypatch.setattr(cli, "MCP_STARTUP_CHECK_SECONDS", 0)
+        monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, **k: _child(2))
+        code = _run_main(monkeypatch, *_BACKGROUND_START)
+        out = capsys.readouterr().out
+        assert code == 1
+        assert "MCP bridge exited during startup (exit code 2)" in out
+        assert "gaia.mcp.log for the error" in out
+        assert "started in background" not in out
+        assert not (in_tmp / "gaia.mcp.pid").exists()
 
     def test_start_when_lemonade_is_not_ready(self, monkeypatch, stub_bridge):
-        monkeypatch.setitem(sys.modules, "aiohttp", types.ModuleType("aiohttp"))
         monkeypatch.setattr(
             cli, "initialize_lemonade_for_agent", lambda **_kwargs: (False, None)
         )
@@ -213,7 +243,6 @@ class TestFailuresExitOne:
     def test_background_start_when_already_running(
         self, monkeypatch, capsys, stub_bridge, fake_bridge, in_tmp
     ):
-        monkeypatch.setitem(sys.modules, "aiohttp", types.ModuleType("aiohttp"))
         port = fake_bridge({})
         code = _run_main(
             monkeypatch,
@@ -230,7 +259,6 @@ class TestFailuresExitOne:
         assert "❌ MCP bridge is already running" in capsys.readouterr().out
 
     def test_start_error(self, monkeypatch, capsys, stub_bridge):
-        monkeypatch.setitem(sys.modules, "aiohttp", types.ModuleType("aiohttp"))
 
         def boom(**_kwargs):
             raise OSError("address in use")
@@ -326,8 +354,22 @@ class TestNonFailuresStayZero:
         assert _run_main(monkeypatch, "mcp", "stop") == 0
         assert not pid_file.exists()
 
+    @pytest.mark.allow_network
+    def test_background_start_whose_child_keeps_running(
+        self, monkeypatch, capsys, stub_bridge, in_tmp
+    ):
+        monkeypatch.setattr(cli, "MCP_STARTUP_CHECK_SECONDS", 0)
+        monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, **k: _child(None))
+        assert _run_main(monkeypatch, *_BACKGROUND_START) == 0
+        assert "✅ MCP bridge started in background" in capsys.readouterr().out
+        assert (in_tmp / "gaia.mcp.pid").read_text(encoding="utf-8") == "4242"
+
+    def test_start_does_not_require_aiohttp(self, monkeypatch, capsys, stub_bridge):
+        monkeypatch.setitem(sys.modules, "aiohttp", None)
+        assert _run_main(monkeypatch, "mcp", "start", "--no-lemonade-check") == 0
+        assert "MCP dependencies not installed" not in capsys.readouterr().out
+
     def test_start_stopped_with_ctrl_c(self, monkeypatch, capsys, stub_bridge):
-        monkeypatch.setitem(sys.modules, "aiohttp", types.ModuleType("aiohttp"))
 
         def interrupted(**_kwargs):
             raise KeyboardInterrupt

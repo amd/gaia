@@ -28,6 +28,10 @@ on:
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
       - 'util/check_pe_resources.py'
+      # Fetches the real gaiacpp the agent-program tests run.
+      - 'util/fetch_ci_gaiacpp.py'
+      # installer/tui/fetch_gaiacpp.py imports it to verify the packaged gaiacpp.
+      - 'util/gaiacpp_release_assets.py'
       - 'installer/tui/**'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
@@ -39,12 +43,14 @@ on:
       - 'src/gaia/apps/webui/**'
       - 'hub/agents/gaia/python/packaging/check_bundle_licenses.py'
       - 'hub/agents/gaia/python/packaging/check_glibc.py'
+      # installer/core/freeze.py takes its exclusion lists from the agent's freeze.
+      - 'hub/agents/gaia/python/packaging/freeze.py'
       # The installer jobs it calls read the flagship's pins and version.
       - 'hub/agents/gaia/npm/binaries.lock.json'
       - 'hub/agents/gaia/python/gaia-agent.yaml'
-      - 'hub/agents/gaia/python/gaia_agent/__init__.py'
+      - 'hub/agents/gaia/python/gaiapy/__init__.py'
       - 'hub/agents/gaia/python/packaging/gen_binaries_lock.py'
-      - 'util/flagship_rc_assets.py'
+      - 'util/gaiapy_rc_assets.py'
       - 'util/release_tag.py'
       - 'src/gaia/version.py'
       - 'LICENSE.md'
@@ -69,6 +75,10 @@ on:
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
       - 'util/check_pe_resources.py'
+      # Fetches the real gaiacpp the agent-program tests run.
+      - 'util/fetch_ci_gaiacpp.py'
+      # installer/tui/fetch_gaiacpp.py imports it to verify the packaged gaiacpp.
+      - 'util/gaiacpp_release_assets.py'
       - 'installer/tui/**'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
@@ -80,12 +90,14 @@ on:
       - 'src/gaia/apps/webui/**'
       - 'hub/agents/gaia/python/packaging/check_bundle_licenses.py'
       - 'hub/agents/gaia/python/packaging/check_glibc.py'
+      # installer/core/freeze.py takes its exclusion lists from the agent's freeze.
+      - 'hub/agents/gaia/python/packaging/freeze.py'
       # The installer jobs it calls read the flagship's pins and version.
       - 'hub/agents/gaia/npm/binaries.lock.json'
       - 'hub/agents/gaia/python/gaia-agent.yaml'
-      - 'hub/agents/gaia/python/gaia_agent/__init__.py'
+      - 'hub/agents/gaia/python/gaiapy/__init__.py'
       - 'hub/agents/gaia/python/packaging/gen_binaries_lock.py'
-      - 'util/flagship_rc_assets.py'
+      - 'util/gaiapy_rc_assets.py'
       - 'util/release_tag.py'
       - 'src/gaia/version.py'
       - 'LICENSE.md'
@@ -100,6 +112,8 @@ concurrency:
 
 permissions:
   contents: read
+  # The test job fetches main's gaiacpp from build_agents.yml's artifacts.
+  actions: read
 
 # What runs where:
 #   pull request whose only files in the filter above are under
@@ -193,6 +207,23 @@ jobs:
         with:
           go-version-file: tui/go.mod
           cache-dependency-path: tui/go.sum
+
+      # The agent-program tests used to run a copy of the mock agent under
+      # gaiacpp's name, so nothing here ever started the real one. This is the
+      # gaiacpp main's last green build_agents.yml run produced for this
+      # platform; a pull request's own cpp/ changes are tested there.
+      - name: Fetch main's gaiacpp
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          py=python
+          command -v python > /dev/null 2>&1 || py=python3
+          binary="$("${py}" util/fetch_ci_gaiacpp.py --out "${RUNNER_TEMP}/gaiacpp")"
+          echo "GAIA_TEST_GAIACPP=${binary}" >> "${GITHUB_ENV}"
+          # A test that needs the real gaiacpp fails without it, never skips.
+          echo "GAIA_TEST_REQUIRE_GAIACPP=1" >> "${GITHUB_ENV}"
 
       # -race is the point of this job. The TUI is concurrent throughout — SSE
       # streaming, the loopback control API, daemon polling — so this is where
@@ -328,7 +359,7 @@ jobs:
       - uses: actions/setup-python@v7
         if: matrix.goos == 'windows'
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # Go links no Windows resource unless a .syso sits beside the main
       # package, so without this every gaia-win-*.exe draws with the generic
@@ -436,6 +467,8 @@ jobs:
     with:
       version: ${{ needs.installer-version.outputs.version }}
       sidecar: stub
+      # A PR builds no gaiacpp; the stand-in keeps its packaging under test.
+      gaiacpp: stub
 
   # The one Windows setup, on a clean runner, the same workflow the release
   # calls. The desktop app it embeds comes from a named, published release --
@@ -452,6 +485,7 @@ jobs:
     with:
       version: ${{ needs.installer-version.outputs.version }}
       sidecar: stub
+      gaiacpp: stub
       agent_ui_release: v0.24.1
       agent_ui_release_sha256: 9aa26f8622a22a0df771e201d754823586d52b6a4dca8b754fb6fc6bb7973428
 

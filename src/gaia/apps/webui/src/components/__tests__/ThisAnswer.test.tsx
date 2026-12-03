@@ -42,7 +42,7 @@ function rail() {
 }
 
 function Host(props: Parameters<typeof ThisAnswer>[0]) {
-    return <div data-testid="host"><ThisAnswer {...props} /></div>;
+    return <div data-testid="host"><ThisAnswer sessionId="session-1" {...props} /></div>;
 }
 
 beforeEach(() => {
@@ -221,10 +221,10 @@ describe('ThisAnswer', () => {
         }))} />);
         const [md, py] = screen.getAllByRole('listitem');
         await act(async () => { fireEvent.click(within(md).getByRole('button', { name: 'Open' })); });
-        expect(mockedApi.openFileInApp).toHaveBeenCalledWith('C:/out/recommendation.md');
+        expect(mockedApi.openFileInApp).toHaveBeenCalledWith('C:/out/recommendation.md', 'session-1');
         expect(within(py).queryByRole('button', { name: 'Open' })).not.toBeInTheDocument();
         await act(async () => { fireEvent.click(within(py).getByRole('button', { name: /Show in folder/ })); });
-        expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith('C:/out/build.py', true);
+        expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith('C:/out/build.py', true, 'session-1');
     });
 
     it('says so when a file cannot be opened', async () => {
@@ -249,5 +249,22 @@ describe('ThisAnswer', () => {
         render(<Host messages={turn({ cost: { kind: 'unknown' }, error: 'KeyError: model' })} />);
         expect(screen.getByRole('alert')).toHaveTextContent('KeyError: model');
         expect(screen.queryByText('Websites')).not.toBeInTheDocument();
+    });
+});
+
+describe('ThisAnswer marks hidden characters in names', () => {
+    it('shows a right-to-left override in a file or document name as a code', async () => {
+        render(<Host messages={turn(summary({
+            files: [{ path: 'C:/out/invoice\u202Etxt.md', name: 'invoice\u202Etxt.md', openable: true, mtime: 100 }],
+            documents: [{ name: 'plan\u202Efdp.md', path: 'C:/u/plan\u202Efdp.md', pages: [], passages: 1 }],
+        }))} />);
+        await act(async () => { await Promise.resolve(); });
+        const names = [...rail().querySelectorAll('.side-rail-name')];
+        expect(names.map((n) => n.textContent)).toEqual(['plan[U+202E]fdp.md', 'invoice[U+202E]txt.md']);
+        expect(names.map((n) => n.getAttribute('title'))).toEqual(['plan[U+202E]fdp.md', 'C:/out/invoice[U+202E]txt.md']);
+        expect(rail().textContent).not.toContain('\u202E');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+        expect(mockedApi.openFileInApp).toHaveBeenCalledWith('C:/out/invoice\u202Etxt.md', 'session-1');
     });
 });

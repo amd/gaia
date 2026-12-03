@@ -76,22 +76,20 @@ class MyPythonAgent(Agent):
         def greet(name: str) -> str:
             """Greet a person by name."""
             return f"Hello, {name}! Welcome to GAIA."
-
-        self._snapshot_tools()
 ```
 
 Tools register into a registry that every agent in the process shares, so
-`_register_tools()` brackets its own tools: `_TOOL_REGISTRY.clear()` first, so
-this agent doesn't inherit tools another agent registered, and
-`self._snapshot_tools()` last, so the next agent's `clear()` can't wipe this
-agent's tools in a shared process.
+`_register_tools()` starts with `_TOOL_REGISTRY.clear()`: this agent doesn't
+inherit tools another agent registered. Once the agent is built, it keeps its
+own copy of its tools, so a later agent's `clear()` can't take them away. That
+copy includes tools you register in your `__init__` after `super().__init__()`.
 
 The only method a subclass **must** implement is `_register_tools()` (it's abstract
 on the base `Agent`); the other two have sensible defaults you can override:
 
 | Method | Required? | Purpose |
 |--------|-----------|---------|
-| `_register_tools()` | **Yes** | Registers this agent's tools, then freezes them with `self._snapshot_tools()` |
+| `_register_tools()` | **Yes** | Registers this agent's tools |
 | `_get_system_prompt()` | Optional | Returns the system prompt string (defaults to `""`, i.e. mixin prompts only) |
 | `_create_console()` | Optional | Returns the console handler (defaults to `AgentConsole`, or a silent console in silent mode) |
 
@@ -107,6 +105,8 @@ GAIA ships with ready-to-use tool mixins. To enable most of them, inherit the mi
 | `shell` | `gaia.agents.tools.shell_tools.ShellToolsMixin` | `self.register_shell_tools()` |
 | `screenshot` | `gaia.agents.tools.screenshot_tools.ScreenshotToolsMixin` | `self.register_screenshot_tools()` |
 | `wait` | `gaia.agents.tools.wait_tools.WaitToolsMixin` | `self.register_wait_tools()` |
+| `app_help` | `gaia.agents.tools.app_help_tools.AppHelpToolsMixin` | `self.register_app_help_tools()` |
+| `user_input` | `gaia.agents.tools.user_input_tools.UserInputToolsMixin` | `self.register_user_input_tools()` |
 | `reasoning_effort` | `gaia.agents.tools.reasoning_tools.ReasoningEffortToolsMixin` | `self.register_reasoning_effort_tools()` (registers only on a model that grades reasoning, such as gpt-oss) |
 | `sd` | `gaia.sd.mixin.SDToolsMixin` | `self.init_sd()` |
 | `vlm` | `gaia.vlm.mixin.VLMToolsMixin` | `self.init_vlm()` |
@@ -147,6 +147,7 @@ The HTTP API accepts any registered agent. Start the server the way the [Agent U
 
 ```bash
 curl -s http://127.0.0.1:4200/api/sessions \
+  -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" -H 'X-Gaia-UI: 1' \
   -H 'Content-Type: application/json' \
   -d '{"agent_type": "my-python-agent", "title": "Greet Ada"}'
 ```
@@ -155,11 +156,12 @@ The response carries the new session's `id`. Send a message to it to run your ag
 
 ```bash
 curl -s http://127.0.0.1:4200/api/chat/send \
+  -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" -H 'X-Gaia-UI: 1' \
   -H 'Content-Type: application/json' \
   -d '{"session_id": "<id>", "message": "Greet Ada", "stream": false}'
 ```
 
-Creating a session that names an agent that isn't registered is refused with a **422** that lists the ids which do resolve.
+Every request needs the Agent UI's [API token](/sdk/sdks/agent-ui#api-token), and writes also need `X-Gaia-UI: 1`. Creating a session that names an agent that isn't registered is refused with a **422** that lists the ids which do resolve.
 
 <Warning>
   Leave out the `X-Gaia-Client: agent-ui` header. Requests carrying it are held to the GAIA agent and get a **422** for any other `agent_type` — the rule the [Agent UI SDK reference](/sdk/sdks/agent-ui#flagship-only) describes.
@@ -286,7 +288,6 @@ Bundles are validated on import. The receiving end enforces conservative limits 
 
         def _register_tools(self) -> None:
             _TOOL_REGISTRY.clear()
-            self._snapshot_tools()
     ```
   </Accordion>
 
@@ -344,7 +345,6 @@ Bundles are validated on import. The receiving end enforces conservative limits 
             _TOOL_REGISTRY.clear()
             self.register_rag_tools()
             self.register_file_search_tools()
-            self._snapshot_tools()
     ```
   </Accordion>
 
@@ -392,7 +392,6 @@ Bundles are validated on import. The receiving end enforces conservative limits 
             _TOOL_REGISTRY.clear()
             self.register_file_io_tools()
             self.register_shell_tools()
-            self._snapshot_tools()
     ```
   </Accordion>
 </AccordionGroup>

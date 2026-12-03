@@ -294,11 +294,11 @@ _SIDECAR_TOKEN = "test-sidecar-token"
 def live_gaia_sidecar(monkeypatch):
     """The real flagship ``/v1/gaia`` app on a real port, with a gated agent."""
     uvicorn = pytest.importorskip("uvicorn")
-    pytest.importorskip("gaia_agent")
+    pytest.importorskip("gaiapy")
     import requests
-    from gaia_agent import caller_auth
-    from gaia_agent import server as server_mod
-    from gaia_agent import session_registry as sr
+    from gaiapy import caller_auth
+    from gaiapy import server as server_mod
+    from gaiapy import session_registry as sr
 
     from gaia.daemon.sidecars.manager import find_free_port
 
@@ -402,7 +402,7 @@ def test_an_unanswered_prompt_is_denied_and_a_late_answer_reaches_nothing(
 ):
     """Timeout is a no, and the click that arrives after it changes nothing."""
     base_url, agents = live_gaia_sidecar
-    from gaia_agent import stdio
+    from gaiapy import stdio
 
     # The sidecar's own bound for a session prompt (15 minutes in production).
     monkeypatch.setattr(stdio, "ORPHANED_CONFIRM_TIMEOUT_SECONDS", 1.0)
@@ -444,8 +444,8 @@ def test_full_access_relays_a_gated_shell_prompt_to_the_ui(
     from gaia.ui.sidecar.proxy import SidecarProxy
 
     base_url, agents = live_gaia_sidecar
-    from gaia_agent import server as server_mod
-    from gaia_agent import session_registry as sr
+    from gaiapy import server as server_mod
+    from gaiapy import session_registry as sr
 
     def build(**kw):
         agents.append(_GatedShellAgent(**kw))
@@ -496,3 +496,54 @@ def test_a_decision_without_a_confirm_id_is_never_sent():
         SidecarProxy("http://127.0.0.1:9", agent_id="gaia").tool_decision(
             "r1", "allow", ""
         )
+
+
+def test_confirm_tool_clears_buffered_permission_request_from_run_replay(client):
+    """Answering /api/chat/confirm-tool clears permission_request from Run replay immediately."""
+    import json
+
+    from gaia.ui.run_manager import Run, run_manager
+    from gaia.ui.sse_translation import CanonicalTranslator
+
+    proxy = _RecordingProxy()
+    handler = _relaying_handler(proxy)
+    handler.set_relay_confirmation("c-live")
+    sid = f"sess-{uuid.uuid4().hex[:8]}"
+
+    run = Run(sid)
+    run.emit(
+        f'data: {json.dumps({"type": "tool_start", "tool": "run_shell_command"})}\n\n'
+    )
+    run.emit(
+        f'data: {json.dumps({"type": "permission_request", "tool": "run_shell_command", "confirm_id": "c-live"})}\n\n'
+    )
+    helpers._active_sse_handlers[sid] = handler
+    run_manager._runs[sid] = run
+    try:
+        resp = client.post(
+            "/api/chat/confirm-tool",
+            json={"session_id": sid, "approved": True, "confirm_id": "c-live"},
+        )
+        assert resp.status_code == 200
+        # Buffered replay must no longer contain permission_request.
+        replayed = [
+            json.loads(frame.split("\n", 1)[0][6:]) for frame in run._replay_frames()
+        ]
+        assert [ev["type"] for ev in replayed] == ["tool_start"]
+        # Handler also emits permission_resolved and CanonicalTranslator ignores it cleanly.
+        emitted = _drain(handler)
+        assert {
+            "type": "permission_resolved",
+            "confirm_id": "c-live",
+            "approved": True,
+        } in emitted
+        translator = CanonicalTranslator(run_id="r1", agent_id="gaia")
+        assert (
+            translator.translate(
+                {"type": "permission_resolved", "confirm_id": "c-live"}
+            )
+            == []
+        )
+    finally:
+        helpers._active_sse_handlers.pop(sid, None)
+        run_manager._runs.pop(sid, None)
