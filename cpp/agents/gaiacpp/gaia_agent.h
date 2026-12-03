@@ -117,6 +117,7 @@ protected:
     std::optional<std::string> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
     std::string checklistPath() const override;
+    bool turnMadeChanges() const override;
     std::optional<std::string> freshCheckNote(int seconds) override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
@@ -170,6 +171,12 @@ public:
     };
 
     /// The files a turn changed and the commands it ran, for the user, or "" when it did neither.
+    /// A shell command that only looks: each part starts with a reading command and nothing is
+    /// written to a file. Anything unknown counts as a change.
+    static bool onlyLooks(const std::string& command);
+    /// Whether these calls changed anything: a write, a helper's work, or a command that does more
+    /// than look.
+    static bool callsMadeChanges(const std::vector<CallSeen>& calls);
     static std::string describeWork(const std::vector<CallSeen>& calls);
 
     /// When a turn that changed code ran `cargo test` only with -p/--package inside a Cargo

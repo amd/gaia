@@ -92,6 +92,68 @@ TEST(DecisionLedger, ItKeepsAtMostItsLimitAndReplaysThePlainestInStepOrder) {
     EXPECT_EQ(replay.back().step, 500) << "the plainest choice (weighed, settled by taste, naming code) is replayed";
 }
 
+// fixed13 rerun: the replay was 8 early "Hmm, but" lines, and the choices that failed were missing.
+TEST(DecisionLedger, MusingIsNotAChoiceButAQuestionSettledLaterIs) {
+    EXPECT_EQ(DecisionLedger::score("Hmm, but the constructor currently sets `filteredOptions = [...options]`."), 0);
+    EXPECT_EQ(DecisionLedger::score("Hmm, but `_render` is the render function."), 0);
+    DecisionLedger ledger;
+    ledger.setStep(45);
+    // clack: the error display the hidden test checks, left out because the task didn't mention it.
+    ledger.feed("Hmm, but there's a loadError. Should we show the error? The requirement doesn't mention showing "
+                "loadError in the wrapper. Let me not. Now the next part.\n");
+    ledger.setStep(53);
+    // expr: the retry reading the hidden test takes, dismissed as unlikely.
+    ledger.feed("Hmm, but wait, what if the test is `try { retry } catch { \"caught\" }` and expects \"caught\"? "
+                "Unlikely. Let me go with uncatchable.\n");
+    ledger.setStep(70);
+    // bandit: an empty region taken as right.
+    ledger.feed("Hmm, but should auto-end consider the directive line's own indent? E.g., begin at line 5 indent 4. "
+                "Line 6 indent 0 (dedent). Then region ends before line 6, covering nothing. That seems right.\n");
+    ledger.flush();
+    const auto replay = ledger.forReplay(8);
+    ASSERT_EQ(replay.size(), 3u) << ::testing::PrintToString(textsOf(ledger));
+    EXPECT_EQ(replay[0].text,
+              "Should we show the error? The requirement doesn't mention showing loadError in the wrapper.");
+    EXPECT_NE(replay[1].text.find("expects \"caught\"? Unlikely. Let me go with uncatchable."), std::string::npos)
+        << replay[1].text;
+    EXPECT_NE(replay[2].text.find("should auto-end"), std::string::npos) << replay[2].text;
+    EXPECT_NE(replay[2].text.find("That seems right."), std::string::npos) << replay[2].text;
+    for (const auto& p : replay) EXPECT_GE(p.score, 5);
+}
+
+// A question answered from memory: weaker than one settled by taste, but kept when it names code.
+TEST(DecisionLedger, AQuestionAboutTheCodeTakenAsFineIsKept) {
+    DecisionLedger ledger;
+    ledger.setStep(39);
+    ledger.feed("`Predicate.hasProperty(response, Stream.StreamTypeId)` — does `HttpServerResponse` have "
+                "`StreamTypeId`? No. Good.\n");
+    ledger.flush();
+    ASSERT_EQ(ledger.points().size(), 1u);
+    EXPECT_EQ(ledger.points()[0].score, 3);
+    EXPECT_NE(ledger.points()[0].text.find("No. Good."), std::string::npos);
+}
+
+// Early musing must not shut out later decisions: equals go to the later one, and one step gives
+// at most two of the replayed points.
+TEST(DecisionLedger, LaterDecisionsWinTiesAndOneStepCannotFillTheReplay) {
+    DecisionLedger ledger;
+    ledger.setStep(8);
+    for (int i = 0; i < 70; ++i) {
+        const std::string n = std::to_string(i);
+        ledger.feed("Alternatively alpha" + n + " beta" + n + " gamma" + n + " could mean delta" + n + ".\n");
+    }
+    ledger.setStep(90);
+    ledger.feed("Alternatively the omega handler could mean the sigma path for zeta.\n");
+    ledger.flush();
+    ASSERT_EQ(ledger.points().size(), DecisionLedger::kMaxPoints);
+    EXPECT_EQ(ledger.points().back().step, 90) << "a full ledger still takes a later point of equal weight";
+    const auto replay = ledger.forReplay(8);
+    ASSERT_EQ(replay.size(), 3u);
+    EXPECT_EQ(replay[0].step, 8);
+    EXPECT_EQ(replay[1].step, 8);
+    EXPECT_EQ(replay[2].step, 90);
+}
+
 TEST(DecisionLedger, ClearForgetsEverything) {
     DecisionLedger ledger;
     ledger.feed("Alternatively the field could live on the Install action.\n");

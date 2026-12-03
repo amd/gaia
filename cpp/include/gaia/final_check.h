@@ -40,21 +40,26 @@ public:
 
     const std::vector<DecisionPoint>& points() const { return points_; }
 
-    /// Points to replay, at most `maxItems`: the plainest first, then in step order.
+    /// Points to replay, at most `maxItems`: the plainest first (the later of equals), at most
+    /// two from one step, then in step order.
     std::vector<DecisionPoint> forReplay(size_t maxItems) const;
 
     /// How plainly one sentence is a choice between readings, or one settled by taste (0 = not one).
     static int score(const std::string& sentence);
 
-    /// The most points kept; later ones replace the weakest.
+    /// The most points kept; later ones replace the weakest, or the earliest of the weakest.
     static constexpr size_t kMaxPoints = 60;
 
 private:
     void consider(const std::string& sentence);
+    void keep(DecisionPoint point);
 
     int step_ = 0;
     std::string pending_;
     std::vector<DecisionPoint> points_;
+    // The last few sentences of this step: a question is often settled a sentence or four later
+    // ("Should we show the error? The requirement doesn't mention it. Let me not.").
+    std::vector<std::string> recent_;
 };
 
 /// The check-phase text that replays the ledger. "" when there is nothing to replay.

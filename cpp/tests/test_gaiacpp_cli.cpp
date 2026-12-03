@@ -1009,19 +1009,23 @@ TEST_F(GaiacppCli, ATimeLimitIsToldToTheModel) {
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
-// A -p run that did work checks its answer once before it stands; --no-final-check and
-// GAIA_FINAL_CHECK=0 take the first answer as given.
+// A -p run that changed files checks its answer once before it stands; --no-final-check and
+// GAIA_FINAL_CHECK=0 take the first answer as given. A run that only read answers at once.
 TEST_F(GaiacppCli, AHeadlessAnswerAfterWorkIsCheckedOnceUnlessTurnedOff) {
-    const auto calls = [this](const std::string& args, const std::map<std::string, std::string>& env) {
+    const auto calls = [this](const std::string& args, const std::map<std::string, std::string>& env,
+                              const char* tool = "bash_execute",
+                              const char* toolArgs = R"({"command":"echo hi > note.txt"})") {
         bench::MockLlmServer mock;
-        mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+        mock.pushResponse(withUsage(toolCall(tool, toolArgs), 100, 0, 5));
         mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
         mock.pushResponse(withUsage(finalAnswer("checked: all done"), 100, 0, 5));
-        const gaia::ProcessResult r = run(mock, "", args, env);
+        const gaia::ProcessResult r = run(mock, "", " --dangerously-skip-permissions" + args, env);
         EXPECT_EQ(r.exitCode, 0) << args << r.stderr_output;
         return std::make_pair(mock.requestCount(), json::parse(r.stdout_output)["result"].get<std::string>());
     };
     EXPECT_EQ(calls("", {}), std::make_pair(3, std::string("checked: all done")));
     EXPECT_EQ(calls(" --no-final-check", {}), std::make_pair(2, std::string("all done")));
     EXPECT_EQ(calls("", {{"GAIA_FINAL_CHECK", "0"}}), std::make_pair(2, std::string("all done")));
+    EXPECT_EQ(calls("", {}, "file_read", R"({"path":"note.txt"})"), std::make_pair(2, std::string("all done")))
+        << "a question answered by reading gets no check";
 }

@@ -419,6 +419,9 @@ protected:
     /// Unattended check: where the model keeps its requirement checklist, a file outside the
     /// project it can write; "" = the checklist goes in its reply instead.
     virtual std::string checklistPath() const { return ""; }
+    /// Whether this turn changed anything (a file written, a command that does more than look).
+    /// The check before finishing runs only then: a question answered by reading needs none.
+    virtual bool turnMadeChanges() const { return true; }
 
     /// Unattended check, last stage: a check of the final change apart from this conversation
     /// (a clean copy of it, a fresh reviewer) in at most `seconds`, as a note of what failed;

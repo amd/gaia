@@ -3542,6 +3542,42 @@ bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCa
     return firstPass < calls.size() && calls.size() - 1 - firstPass >= quietCalls;
 }
 
+bool GaiaAgent::onlyLooks(const std::string& command) {
+    // A redirect to a file (not 2>&1, not >/dev/null) writes.
+    static const std::regex redirect(R"((?:^|[^>&0-9<])>>?\s*(?!&|/dev/null\b)[^\s&|>])");
+    if (std::regex_search(command, redirect)) return false;
+    static const std::regex writes(R"(\s-(?:delete|exec|execdir|ok|fprint\w*)\b|\bsed\s+(?:-[^\s]*\s+)*-[a-zA-Z]*i)");
+    if (std::regex_search(command, writes)) return false;
+    static const std::regex looker(
+        R"(^\s*(?:cd|pushd|popd|ls|ll|dir|tree|pwd|cat|bat|head|tail|less|more|wc|file|stat|du|df|find|fd|grep|egrep|)"
+        R"(fgrep|rg|ag|ack|sort|uniq|cut|tr|column|nl|diff|cmp|jq|yq|echo|printf|which|type|whereis|command|env|)"
+        R"(printenv|uname|whoami|id|date|hostname|true|readlink|realpath|basename|dirname|sed\s+-n|awk|)"
+        R"(git\s+(?:-C\s+\S+\s+)?(?:log|show|diff|status|branch\s*$|remote|rev-parse|ls-files|ls-tree|blame|grep|describe)))"
+        R"((?:\s|$))");
+    for (const std::string& segment : shellSegments(command)) {
+        if (!std::regex_search(segment, looker)) return false;
+    }
+    return true;
+}
+
+bool GaiaAgent::callsMadeChanges(const std::vector<CallSeen>& calls) {
+    for (const CallSeen& c : calls) {
+        if (c.name == "bash_execute") {
+            const bool hasCommand = c.args.is_object() && c.args.contains("command") && c.args["command"].is_string();
+            if (!hasCommand || !onlyLooks(c.args["command"].get<std::string>())) return true;
+        } else if (c.succeeded && (c.name == "file_write" || c.name == "file_edit" || c.name == "delegate_task")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GaiaAgent::turnMadeChanges() const {
+    std::vector<CallSeen> seen;
+    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, "", c.succeeded});
+    return callsMadeChanges(seen);
+}
+
 std::vector<std::pair<std::string, std::string>> GaiaAgent::passingTestRuns(const std::vector<CallSeen>& calls) {
     const TestRunScan scan = scanTestRuns(calls);
     std::vector<std::pair<std::string, std::string>> out;
@@ -4749,6 +4785,9 @@ std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::s
            "runner. Read one or two existing test files first and follow their helpers and idiom. Put your tests in "
            "new files whose names start with gaia_review_, next to the project's existing tests. Write every "
            "expected value from the task's wording before you run anything, never from what the code returns. "
+           "Build each input by hand from the names the task gives, setting only what the requirement is about "
+           "and leaving the rest empty, never through the change's own helpers or the values they fill in (a "
+           "struct whose two path fields the change always sets equal hides which one a method prints). "
            "Cover:\n"
            "- each example, format, name, field and order the task gives, exactly as given;\n"
            "- each case, error, state or mode it names, in each situation it describes, and the inverse (\"X and Y "
@@ -4756,14 +4795,24 @@ std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::s
            "- error and early-exit paths of every promise it makes (a resource closed, a task cancelled, cleanup "
            "done), not only the success path;\n"
            "- each category or kind it defines, triggered from every source that can produce it, in the task's own "
-           "words;\n"
-           "- each new state of the core shown where users see it (the UI or output layer);\n"
-           "- results that existed before the change, sent through any new branch or dispatch it adds;\n"
+           "words, including an input that carries the task's literal words for it (an error whose message says "
+           "\"type mismatch\" for a type-mismatch category);\n"
+           "- each new state of the core (an error, loading, a status) shown where users see it, the UI or output "
+           "layer, unless the task says it must not be: the task not mentioning the display is no reason to skip "
+           "the test;\n"
+           "- results that existed before the change, sent through any new branch or dispatch it adds (each kind "
+           "of value the old code accepted, such as a ready-made response object, through the new kind of "
+           "endpoint);\n"
+           "- where two of its rules meet on one input (a marker inside a statement that spans lines, a special "
+           "case of a general rule), a test with both at once: a special case keeps the general behaviour unless "
+           "the task says otherwise;\n"
            "- the public API called the loosest way the wording allows (\"a plain object\" is any mapping; each "
            "option given and left out), through the project's type checker if it has one;\n"
            "- the features that existed before, run as before: the same inputs give the same outputs.\n"
            "When a test fails, check it against the task's wording: fix your test where the task doesn't say what "
-           "you assumed; otherwise it is a finding. Don't fix the code.\n\n"
+           "you assumed; otherwise it is a finding. Where the wording allows two readings and the code takes one, "
+           "don't skip it: write the test for the other reading too and report it as a finding marked "
+           "(ambiguous), with the task's words for each reading. Don't fix the code.\n\n"
            "Keep it short: read only what the tests need, write all your tests before you run them, run them, and "
            "report. Once they have run on the change and every failure is explained, stop: don't keep looking for "
            "more cases.\n\n"
@@ -4852,9 +4901,11 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
         }
 
         // 4. A reviewer that knows only the task and the diff writes and runs tests in the copy.
+        // Not for a turn whose change is empty: there is nothing to review.
         const int reviewSeconds = secondsLeft() - 15;
-        if (reviewSeconds >= 120 && !isCancelled()) {
-            const std::string diff = fresh::changeDiff(copy, turnBaseCommit_, 40000);
+        const std::string diff =
+            reviewSeconds >= 120 && !isCancelled() ? fresh::changeDiff(copy, turnBaseCommit_, 40000) : "";
+        if (diff.find_first_not_of(" \t\r\n") != std::string::npos) {
             const std::vector<std::string> before = fresh::statusLines(copy.dir);
             const std::vector<std::string> projectBefore = fresh::statusLines(root);
             AgentConfig rc = config();
@@ -4963,7 +5014,9 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
                                 std::to_string(failures) + (failures == 1 ? " fails" : " fail") +
                                 ". Its report:\n" + headOf(answer, 4000) + shownTests +
                                 "\n\nEach failure is evidence against your reading, not proof: check it against the "
-                                "task's words. Where the task supports the test, change your code (copy the test "
+                                "task's words. For one marked (ambiguous), settle it as the open choices are settled "
+                                "(a standard the task names, then sibling code, then docs; both where both can hold), "
+                                "not by keeping what you have. Where the task supports the test, change your code (copy the test "
                                 "into the project to run it, and remove it before you finish unless the task asks for "
                                 "tests); where the reviewer assumed what the task doesn't say, leave it.");
             }

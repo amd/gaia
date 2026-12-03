@@ -2540,6 +2540,25 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool unresolvedNoted = false;  // the answer claims what isn't there, or tests that didn't pass
     bool lastToolFailed = false;
     bool loopWarned = false;
+    // Unattended, a loop warned about once is not yet the end: the model gets up to two firmer turns
+    // to act before the turn stops. In DeepSWE katex it re-ran one probe after the warning, the
+    // turn stopped after 6 of its 180 minutes with no change made, and no check ran.
+    int stuckNudges = 0;
+    auto stuckButRoom = [&] {
+        if (!cfg.headless || stuckNudges >= 2 || cancelRequested()) return false;
+        if (stepsLimit > 0 && stepsTaken + 10 >= stepsLimit) return false;
+        return !turnDeadline_ || turnClock() < *turnDeadline_ - std::chrono::minutes(5);
+    };
+    const auto stuckNote = [](const std::string& toolName) {
+        return json{{"status", "error"},
+                    {"error", "Not run: you repeated this " + toolName +
+                                  " call again after being told its result won't change. You are stuck "
+                                  "exploring. Stop reading and probing: with your next call, make the first "
+                                  "change the task asks for (write or edit the file that implements it), then "
+                                  "build and test it. Decide what is still unknown from what you have already "
+                                  "read, and say what you assumed."}}
+            .dump();
+    };
     bool emptyNudged = false;
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
@@ -2661,7 +2680,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (std::optional<Message> m = reviewCore(answer)) return m;
         // Room to check and still answer: a few steps, and a quarter of the time (at least a minute).
         // With less, the answer stands rather than risk a check that runs into the step or time limit.
-        if (!cfg.headless || !cfg.finalCheck || toolsWorked == 0 || cancelRequested() ||
+        if (!cfg.headless || !cfg.finalCheck || toolsWorked == 0 || !turnMadeChanges() || cancelRequested() ||
             stepsTaken + 5 > stepsLimit) {
             return std::nullopt;
         }
@@ -3127,6 +3146,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
                 if (const int period = loopPeriod(toolCallHistory, tc.name, toolArgs,
                                                   cfg.maxConsecutiveRepeats)) {
+                    if (loopWarned && stuckButRoom()) {
+                        ++stuckNudges;
+                        console_->printWarning("Repeated tool call after a warning; asking the model to act.");
+                        if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "stuck in a loop: asked to act"}});
+                        Message reply;
+                        reply.role = MessageRole::TOOL;
+                        reply.name = tc.name;
+                        reply.toolCallId = tc.id;
+                        reply.content = stuckNote(tc.name);
+                        messages.push_back(reply);
+                        toolCallHistory.clear();
+                        continue;
+                    }
                     if (loopWarned) {
                         console_->printWarning("Detected repeated tool call loop. Breaking out.");
                         loopDetected = true;
@@ -3412,6 +3444,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // Loop detection — a call, or a short cycle of calls, repeated maxConsecutiveRepeats times
             if (const int period = loopPeriod(toolCallHistory, toolName, toolArgs,
                                               cfg.maxConsecutiveRepeats)) {
+                if (loopWarned && stuckButRoom()) {
+                    ++stuckNudges;
+                    console_->printWarning("Repeated tool call after a warning; asking the model to act.");
+                    if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "stuck in a loop: asked to act"}});
+                    Message nudge;
+                    nudge.role = MessageRole::TOOL;
+                    nudge.name = toolName;
+                    nudge.content = stuckNote(toolName);
+                    messages.push_back(nudge);
+                    toolCallHistory.clear();
+                    continue;
+                }
                 if (loopWarned) {
                     console_->printWarning("Detected repeated tool call loop. Breaking out.");
                     stopReason = "loop";
