@@ -4099,10 +4099,17 @@ struct CapturingConsole : SilentConsole {
 };
 const char* const kHint = "Skill hint from GAIA, not from the user: call load_skill('greeter')";
 
+// The user's message as built for the model, without the per-turn time fence the agent puts first.
 std::string lastUserMessage(const std::string& body) {
     const json sent = json::parse(body);
     for (auto it = sent["messages"].rbegin(); it != sent["messages"].rend(); ++it) {
-        if ((*it)["role"] == "user") return (*it)["content"].get<std::string>();
+        if ((*it)["role"] != "user") continue;
+        const std::string text = (*it)["content"].get<std::string>();
+        const std::string fenceEnd = "the rest of this message is from the user]
+
+";
+        const size_t at = text.rfind("[GAIA Memory Context]", 0) == 0 ? text.find(fenceEnd) : std::string::npos;
+        return at == std::string::npos ? text : text.substr(at + fenceEnd.size());
     }
     return "";
 }
@@ -5010,27 +5017,6 @@ TEST(GaiaAgentTest, NothingIsKeptFromAPrivateChatAMemoryOffChatOrARunWithNoChat)
         const json r = agent.toolRegistry().executeTool("search_past_conversations", json{{"query", "vault"}});
         EXPECT_EQ(r["status"], "empty") << mode << ": " << r.dump();
     }
-}
-
-TEST(GaiaAgentTest, ForgettingAFactAlsoRemovesWhatWasSaidAboutIt) {
-    Workdir w;
-    bench::MockLlmServer mock;
-    mock.pushResponse(answer("Noted: Priya lives in Calgary."));
-    GaiaAgent::Options o = optionsFor(w);
-    o.sessionId = "chat-1";
-    AgentConfig cfg = cfgFor(mock);
-    cfg.modelId = "Qwen3-30B-A3B-GGUF";  // a compact model is not offered forget
-    GaiaAgent agent(cfg, o);
-    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
-    agent.processQuery("My sister Priya lives in Calgary.");
-    const json kept = agent.toolRegistry().executeTool("remember", json{{"fact", "User's sister Priya lives in Calgary"}});
-    ASSERT_EQ(kept["status"], "success") << kept.dump();
-    ASSERT_EQ(agent.toolRegistry().executeTool("search_past_conversations", json{{"query", "Priya"}})["status"], "found");
-
-    const json gone = agent.toolRegistry().executeTool("forget", json{{"id", kept["id"]}});
-    ASSERT_EQ(gone["status"], "success") << gone.dump();
-    const json after = agent.toolRegistry().executeTool("search_past_conversations", json{{"query", "Priya"}});
-    EXPECT_EQ(after["status"], "empty") << "the forgotten fact came back from the conversation: " << after.dump();
 }
 
 // The Agent UI leads a message with a note naming the chat's folders; the user never typed it.

@@ -116,7 +116,7 @@ json skillToolHostConfig(const std::string& command, const std::string& skillDir
         args.push_back("--allow-dir");
         args.push_back(dir);
     }
-    return {{"type", "stdio"}, {"command", command}, {"args", args}, {"timeout", kSkillToolCallSeconds}};
+    return {{"type", "stdio"}, {"command", command}, {"args", args}, {kHostTimeoutKey, kSkillToolCallSeconds}};
 }
 
 std::string skillToolHostServer(const std::string& skill) { return "skill-" + skill; }
@@ -182,7 +182,7 @@ json toolSetHostConfig(const std::string& command, const std::string& set,
     // Transcribing or analysing a long recording may take two hours on the Python agent too.
     // A sign-in waits up to five minutes for the user, as on the Python agent.
     const int timeout = set == "audio" ? 7230 : set == "dictation" ? 3630 : set == "browser_use" ? 390 : kSkillToolCallSeconds;
-    return {{"type", "stdio"}, {"command", command}, {"args", args}, {"timeout", timeout}};
+    return {{"type", "stdio"}, {"command", command}, {"args", args}, {kHostTimeoutKey, timeout}};
 }
 
 std::string speechUnprovenReason(const std::string& platform) {

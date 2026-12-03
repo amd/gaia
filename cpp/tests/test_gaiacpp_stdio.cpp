@@ -2761,7 +2761,17 @@ TEST_F(GaiacppStdioBinary, AReopenedSessionRemembersWhatWasSaidAndIsListedForThe
     ASSERT_EQ(bodies.size(), 2u);
     const json sent = json::parse(bodies[1])["messages"];
     std::string said;
-    for (const auto& m : sent) said += m.value("role", "") + ":" + (m["content"].is_string() ? m["content"].get<std::string>() : "") + "|";
+    for (const auto& m : sent) {
+        std::string text = m["content"].is_string() ? m["content"].get<std::string>() : "";
+        // Each user turn carries the time it was asked, fenced off ahead of the user's words.
+        const std::string fenceEnd = "the rest of this message is from the user]
+
+";
+        if (const size_t at = text.find(fenceEnd); text.rfind("[GAIA Memory Context]", 0) == 0 && at != std::string::npos) {
+            text = text.substr(at + fenceEnd.size());
+        }
+        said += m.value("role", "") + ":" + text + "|";
+    }
     EXPECT_NE(said.find("user:The code word is zanzibar.|assistant:Noted.|user:What was the code word?"), std::string::npos) << said;
 
     std::ifstream metaFile(dir_ / "sessions" / "0a1b2c3d4e5f6a7b.json");

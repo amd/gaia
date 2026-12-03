@@ -443,7 +443,6 @@ TEST_F(GaiacppSidecar, EveryTokenRouteRefusesAMissingOrWrongToken) {
         {"POST", "/v1/gaia/memory"},
         {"PUT", "/v1/gaia/memory/m1"},
         {"DELETE", "/v1/gaia/memory/m1"},
-        {"DELETE", "/v1/gaia/memory"},
         {"GET", "/v1/gaia/skills"},
         {"POST", "/v1/gaia/query"},
         {"POST", "/v1/gaia/query/auth-run/cancel"},

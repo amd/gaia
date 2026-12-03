@@ -28,6 +28,21 @@ namespace gaia {
 
 namespace {
 
+// GAIA's own tool hosts may run a tool for hours; a user's server keeps fromConfig's 600 s cap.
+MCPClient mcpClientFromConfig(const std::string& name, const json& config, bool debug) {
+    int timeout = 30;
+    json clientConfig = config;
+    if (clientConfig.is_object() && clientConfig.contains(kHostTimeoutKey)) {
+        if (!clientConfig[kHostTimeoutKey].is_number_integer()) {
+            throw std::invalid_argument("MCP server '" + name + "': " + kHostTimeoutKey +
+                                        " must be a whole number of seconds");
+        }
+        timeout = std::max(1, std::min(clientConfig[kHostTimeoutKey].get<int>(), 4 * 3600));
+        clientConfig.erase(kHostTimeoutKey);
+    }
+    return MCPClient::fromConfig(name, clientConfig, timeout, debug);
+}
+
 // A missing key fails the first request that needs it, so tools that use no model still run.
 std::string keyIfSet(const AgentConfig& config) {
     try {
@@ -1731,12 +1746,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         debugMode = config_.debug;
     }
     try {
-        // "timeout": seconds one request may take, for a server whose tools run long.
-        int timeout = 30;
-        if (config.is_object() && config.contains("timeout") && config["timeout"].is_number_integer()) {
-            timeout = std::max(1, std::min(config["timeout"].get<int>(), 4 * 3600));
-        }
-        auto client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, timeout, debugMode));
+        auto client = std::make_unique<MCPClient>(mcpClientFromConfig(name, config, debugMode));
         if (!client->connect()) {
             console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
             return false;
@@ -1857,8 +1867,7 @@ bool Agent::reconnectMcpServer(const std::string& name) {
     mcpClients_.erase(name);
 
     try {
-        auto client = std::make_unique<MCPClient>(
-            MCPClient::fromConfig(name, cfgIt->second, 30, debugMode));
+        auto client = std::make_unique<MCPClient>(mcpClientFromConfig(name, cfgIt->second, debugMode));
         if (!client->connect()) {
             console_->printError("MCP reconnect failed for '" + name + "': " + client->lastError());
             return false;

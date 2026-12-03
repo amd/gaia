@@ -927,10 +927,13 @@ void GaiaAgent::registerTools() {
             for (ToolInfo& tool : desktopTools()) toolRegistry().registerTool(std::move(tool));
         }
         if (options_.screenshots) {
-            toolRegistry().registerTool(MediaTools::screenshotTool(
+            ToolInfo shot = MediaTools::screenshotTool(
                 ws ? std::function<std::string(const std::string&)>(
                          [ws](const std::string& p) { return ws->checkPath(p); })
-                   : std::function<std::string(const std::string&)>()));
+                   : std::function<std::string(const std::string&)>());
+            // With image reading off, the model must not be pointed at a tool it doesn't have.
+            if (!options_.vision) shot.description = "Capture the whole screen to a PNG file.";
+            toolRegistry().registerTool(std::move(shot));
         }
         // Both save a .png where the model says, and can replace one: the turn's record says so.
         for (const char* name : {"generate_image", "take_screenshot"}) {

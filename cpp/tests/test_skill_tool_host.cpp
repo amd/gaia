@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include "../agents/gaiacpp/skill_tool_host.h"
+#include "gaia/mcp_client.h"
 
 using namespace gaia;
 
@@ -15,7 +16,7 @@ TEST(SkillToolHost, TheHostIsStartedAsAStdioMcpServerHeldToTheChatsFolders) {
                                     "/work/a", "--allow-dir", "/work/b c"}));
     EXPECT_EQ(skillToolHostConfig("gaia", "/s", {})["args"], (json{"skill", "tool-host", "--skill-dir", "/s"}))
         << "no folder named: the host allows none";
-    EXPECT_EQ(config["timeout"], kSkillToolCallSeconds) << "a tool may run a program for 15 minutes";
+    EXPECT_EQ(config[kHostTimeoutKey], kSkillToolCallSeconds) << "a tool may run a program for 15 minutes";
     EXPECT_EQ(skillToolHostConfig("gaia", "/s", {}, true)["args"],
               (json{"skill", "tool-host", "--skill-dir", "/s", "--private"}));
 }
@@ -38,18 +39,18 @@ TEST(SkillToolHost, AServerNameThatKeepsItsToolsInsideAFunctionName) {
 TEST(SkillToolHost, AToolSetIsStartedByNameAndItsToolsKeepAFunctionName) {
     const json config = toolSetHostConfig("/opt/gaia/bin/gaia", "email", {"/work/a"}, true);
     EXPECT_EQ(config["args"], (json{"skill", "tool-host", "--tool-set", "email", "--private", "--allow-dir", "/work/a"}));
-    EXPECT_EQ(config["timeout"], kSkillToolCallSeconds);
+    EXPECT_EQ(config[kHostTimeoutKey], kSkillToolCallSeconds);
     EXPECT_EQ(toolSetServer("email"), "gaia-email");
     EXPECT_EQ(toolSetHostConfig("gaia", "audio", {}, false, true)["args"],
               (json{"skill", "tool-host", "--tool-set", "audio", "--offline"}));
-    EXPECT_EQ(toolSetHostConfig("gaia", "audio", {})["timeout"], 7230) << "a long recording takes the Python agent two hours too";
+    EXPECT_EQ(toolSetHostConfig("gaia", "audio", {})[kHostTimeoutKey], 7230) << "a long recording takes the Python agent two hours too";
     EXPECT_EQ(skillToolHostConfig("gaia", "/s", {}, false, true)["args"],
               (json{"skill", "tool-host", "--skill-dir", "/s", "--offline"}));
     EXPECT_TRUE(toolSetGoesOnline("browser") && toolSetGoesOnline("email") && !toolSetGoesOnline("audio"));
     EXPECT_EQ(toolSetHostConfig("gaia", "dictation", {"/w"}, false, false, "Qwen3.6-35B-A3B-GGUF")["args"],
               (json{"skill", "tool-host", "--tool-set", "dictation", "--model", "Qwen3.6-35B-A3B-GGUF", "--allow-dir", "/w"}))
         << "a tool that asks a model itself uses the chat's own";
-    EXPECT_EQ(toolSetHostConfig("gaia", "dictation", {})["timeout"], 3630);
+    EXPECT_EQ(toolSetHostConfig("gaia", "dictation", {})[kHostTimeoutKey], 3630);
     EXPECT_EQ(toolSetOutputFolder("dictation"), "cache/audio/generations");
     EXPECT_EQ(toolSetOutputFolder("audio"), "transcripts");
     EXPECT_EQ(toolSetOutputFolder("sd"), "cache/sd/images");
@@ -114,7 +115,7 @@ TEST(SkillToolHost, AHostedToolsResultIsHandedOnAsTheToolReturnedIt) {
 
 TEST(SkillToolHost, TheLiveBrowserGoesOnlineAndWaitsForASignIn) {
     EXPECT_TRUE(toolSetGoesOnline("browser_use"));
-    EXPECT_EQ(toolSetHostConfig("gaia", "browser_use", {})["timeout"], 390);
+    EXPECT_EQ(toolSetHostConfig("gaia", "browser_use", {})[kHostTimeoutKey], 390);
 }
 
 TEST(SkillToolHost, SpeechIsOffWhereGaiaHasNotProvenItsVoice) {
