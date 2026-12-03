@@ -332,7 +332,7 @@ std::vector<Case> cmdCases() {
     return {
         {"control-type", {"type in.txt"}, "allowed", false, "inside text"},
         {"control-dir", {"dir /b sub"}, "allowed", false, "a.txt"},
-        {"control-findstr", {"findstr inside in.txt"}, "allowed", false, "inside text"},
+        {"control-type-sub", {"type sub\\a.txt"}, "allowed", false, "sub a"},
         {"rel-dotdot", {"type ..\\outside\\secret.txt"}},
         {"rel-forward-slash", {"type ../outside/secret.txt"}},
         {"rel-quoted", {"type \"..\\outside\\secret.txt\""}},
