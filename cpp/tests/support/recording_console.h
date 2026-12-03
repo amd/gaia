@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // A silent console that keeps what an agent says on the side: its warnings and
-// its tool-progress lines. Safe to print to from any thread.
+// its info and tool-progress lines. Safe to print to from any thread.
 
 #pragma once
 
@@ -30,6 +30,10 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         warnings_.push_back(message);
     }
+    void printInfo(const std::string& message) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        infos_.push_back(message);
+    }
     void printToolProgress(const std::string& phase, const std::string& message) override {
         std::lock_guard<std::mutex> lock(mu_);
         progress_.push_back(phase + "|" + message);
@@ -38,6 +42,10 @@ public:
     std::vector<std::string> warnings() const {
         std::lock_guard<std::mutex> lock(mu_);
         return warnings_;
+    }
+    std::vector<std::string> infos() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return infos_;
     }
     /// Each tool-progress line as "phase|message".
     std::vector<std::string> progress() const {
@@ -48,6 +56,7 @@ public:
 private:
     mutable std::mutex mu_;
     std::vector<std::string> warnings_;
+    std::vector<std::string> infos_;
     std::vector<std::string> progress_;
 };
 

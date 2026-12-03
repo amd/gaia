@@ -38,6 +38,7 @@
 #else
 #include <cerrno>
 #include <signal.h>
+#include <sys/wait.h>
 #endif
 
 using namespace gaia;
@@ -105,6 +106,18 @@ bool processAlive(long pid) {
     return alive;
 #else
     return kill(static_cast<pid_t>(pid), 0) == 0 || errno != ESRCH;
+#endif
+}
+
+/// True once `pid` has exited. A child of this process is not reaped here, so it is
+/// still seen as exited while the transport keeps it unreaped.
+bool processExited(long pid) {
+#ifdef _WIN32
+    return !processAlive(pid);
+#else
+    siginfo_t info{};
+    if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0) return info.si_pid != 0;
+    return !processAlive(pid);  // not this process's child
 #endif
 }
 
@@ -584,6 +597,77 @@ TEST(MCPAgentLivenessTest, AnMcpCallEndedByTheTurnsTimeLimitSaysSo) {
     EXPECT_TRUE(contains(told, "Stopped waiting for MCP 'tools/call'")) << told;
     EXPECT_TRUE(contains(told, "time_limit_reached")) << told;
     EXPECT_TRUE(contains(told, "the user did not stop it")) << told;
+}
+
+TEST(MCPAgentLivenessTest, AStopRightAfterAReconnectSaysWhyLikeAnyOther) {
+    ServerLog log("agent-reconnect-budget");
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices",
+                            json::array({{{"message",
+                                           {{"role", "assistant"},
+                                            {"content", nullptr},
+                                            {"tool_calls",
+                                             json::array({{{"id", "c1"},
+                                                           {"type", "function"},
+                                                           {"function",
+                                                            {{"name", "mcp_h_get_script"},
+                                                             {"arguments", json{{"script", kHang}}.dump()}}}}})}}}}})}}
+                          .dump());
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    cfg.maxTurnSeconds = 0.5;
+    McpTestAgent agent(cfg);
+    agent.initForTest();
+    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log)));
+
+    // The server exits after this reply, so the turn's call finds it gone and reconnects first.
+    agent.toolRegistry().executeTool("mcp_h_get_script", {{"script", {{{"reply", json::object()}}, {{"exit", 0}}}}});
+    ASSERT_EQ(log.pids().size(), 1u);
+    const long first = log.pids().front();
+    bool exited = false;
+    for (int i = 0; i < 250 && !exited; ++i) {
+        exited = processExited(first);
+        if (!exited) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_TRUE(exited) << "the server did not exit";
+
+    const json r = agent.processQuery("run it");
+    EXPECT_EQ(r.value("stop_reason", ""), "time_limit_reached") << r.dump();
+    std::string told;
+    for (const auto& m : agent.history()) {
+        if (m.role == MessageRole::TOOL) told += m.content;
+    }
+    EXPECT_EQ(log.pids().size(), 2u) << "the call did not reconnect first";
+    EXPECT_TRUE(contains(told, "Stopped waiting for MCP 'tools/call'")) << told;
+    EXPECT_TRUE(contains(told, "time_limit_reached")) << told;
+    EXPECT_TRUE(contains(told, "the user did not stop it")) << told;
+    EXPECT_FALSE(contains(told, "failed after reconnect")) << told;
+}
+
+TEST(MCPAgentLivenessTest, AWithheldMcpToolIsNamedAndNotCounted) {
+    ServerLog log("agent-withheld");
+    ProgressConsole* console = nullptr;
+    auto agent = makeAgent(&console);
+    agent->toolRegistry().withholdTools({"mcp_h_get_*"}, false);
+    ASSERT_TRUE(agent->connectMcpServer("h", hostileConfig(log)));
+    EXPECT_FALSE(agent->toolRegistry().hasTool("mcp_h_get_script"));
+    std::string infos;
+    for (const auto& line : console->infos()) infos += line + "\n";
+    EXPECT_TRUE(contains(infos, "withheld mcp_h_get_script")) << infos;
+    EXPECT_TRUE(contains(infos, "Connected to MCP server 'h' with 0 tools")) << infos;
+
+    ServerLog log2("agent-counted");
+    ProgressConsole* console2 = nullptr;
+    auto agent2 = makeAgent(&console2);
+    ASSERT_TRUE(agent2->connectMcpServer("h", hostileConfig(log2)));
+    std::string infos2;
+    for (const auto& line : console2->infos()) infos2 += line + "\n";
+    EXPECT_TRUE(contains(infos2, "Connected to MCP server 'h' with 1 tools")) << infos2;
+    EXPECT_FALSE(contains(infos2, "withheld")) << infos2;
 }
 
 TEST(MCPAgentLivenessTest, AReconnectKeepsTheServersOwnTimeout) {

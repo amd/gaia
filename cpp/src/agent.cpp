@@ -1620,8 +1620,14 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         // List tools and register them
         auto mcpTools = client->listTools();
         std::set<std::string> allowUsed;
+        size_t registered = 0;
+        std::string withheld;
         for (const auto& mcpTool : mcpTools) {
             ToolInfo toolInfo = mcpTool.toToolInfo(name);
+            if (tools_.isWithheld(toolInfo.name)) {
+                withheld += (withheld.empty() ? "" : ", ") + toolInfo.name;
+                continue;
+            }
 
             // toToolInfo() already stamped CONFIRM unless the server proved the
             // tool read-only. That verdict is a floor: a stricter registry
@@ -1645,6 +1651,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
                                      "' was not registered: " + e.what());
                 continue;
             }
+            ++registered;
             // Matched on this server's own name for the tool, so another server can't borrow the grant.
             for (const auto& pattern : alwaysAllow) {
                 if (!globMatch(pattern, mcpTool.name)) continue;
@@ -1658,8 +1665,10 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
                                    "' matches none of its tools, so it approves nothing.");
         }
 
-        console_->printInfo("Connected to MCP server '" + name + "' with " +
-                           std::to_string(mcpTools.size()) + " tools");
+        if (!withheld.empty()) {
+            console_->printInfo("MCP server '" + name + "': withheld " + withheld + ", so not registered.");
+        }
+        console_->printInfo("Connected to MCP server '" + name + "' with " + std::to_string(registered) + " tools");
 
         // Only now: a Stop left over from the last turn must not fail the handshake or tools/list.
         client->setCancelCheck([this] { return cancelRequested(); });
@@ -1697,14 +1706,18 @@ json Agent::callMcpTool(const std::string& serverName, const std::string& toolNa
 
     MCPClient* client = it->second.get();
 
+    const auto stoppedResult = [this](const MCPCancelledError& e) {
+        json stopped = {{"error", std::string(e.what())}};
+        nameBudgetStop(stopped);
+        return stopped;
+    };
+
     if (client->isConnected()) {
         try {
             return client->callTool(toolName, args);
         } catch (const MCPCancelledError& e) {
             // No reconnect now: the turn is stopping, and a stopped server reconnects on next use.
-            json stopped = {{"error", std::string(e.what())}};
-            nameBudgetStop(stopped);
-            return stopped;
+            return stoppedResult(e);
         } catch (const std::runtime_error& e) {
             // The server may have run the call before the reply was lost, so it is never sent a second time.
             const std::string what = e.what();
@@ -1724,6 +1737,8 @@ json Agent::callMcpTool(const std::string& serverName, const std::string& toolNa
 
     try {
         return mcpClients_[serverName]->callTool(toolName, args);
+    } catch (const MCPCancelledError& e) {
+        return stoppedResult(e);
     } catch (const std::runtime_error& e) {
         return json{{"error", "MCP tool call failed after reconnect: " + std::string(e.what())}};
     }
