@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -55,17 +56,6 @@ using json = nlohmann::json;
 /// verbs both as whole words and — for verbs of 4+ characters — as prefixes,
 /// so `WRITEfile`, `write2file` and `deletes` are all caught.
 GAIA_API bool mcpToolRequiresConfirmation(const std::string& toolName, const json& annotations);
-
-/// The longest "timeout" (seconds) an MCP server's config may ask for; same cap as the
-/// Python client's MAX_SERVER_TIMEOUT_S.
-constexpr int kMcpMaxServerTimeoutSec = 600;
-
-/// The most one MCP call may take, however often the server reports progress (the spec
-/// asks clients for such a limit): 10x the server's timeout, so the 30 s default allows
-/// 5 minutes of reported work, and at most an hour, which the 600 s cap reaches.
-constexpr int mcpTotalCallLimit(int timeoutSec) {
-    return timeoutSec >= 360 ? 3600 : timeoutSec * 10;
-}
 
 /// The server's own `"timeout"` (seconds) from its mcp_servers.json entry, rounded up
 /// to whole seconds, else `fallback`. Mirrors Python server_timeout().
@@ -134,15 +124,22 @@ public:
     /// in flight. Setting one makes tools/call carry `_meta.progressToken`; on
     /// stdio each matching progress also restarts the call's timeout. Over HTTP
     /// the callback runs on the request's helper thread when a cancel check is set.
-    void setProgressCallback(std::function<void(const json&)> onProgress) {
+    virtual void setProgressCallback(std::function<void(const json&)> onProgress) {
         onProgress_ = std::move(onProgress);
     }
 
+    /// For tests only: the most one call may take, in place of 10x the timeout
+    /// (which is at least 10 s), so a test of that limit needn't wait it out.
+    void setTotalCallLimitForTest(std::chrono::milliseconds limit) { totalLimitForTest_ = limit; }
+
 protected:
     bool cancelRequested() const { return cancelCheck_ && cancelCheck_(); }
+    /// The most one call may take with a `timeoutSec` timeout: 10x it, at most an hour.
+    std::chrono::milliseconds totalCallLimit(int timeoutSec) const;
 
     std::function<bool()> cancelCheck_;
     std::function<void(const json&)> onProgress_;
+    std::chrono::milliseconds totalLimitForTest_{0};  // 0 = not set
 };
 
 /// Stdio-based transport using subprocess.

@@ -251,8 +251,6 @@ public:
         return inbox->post(source, payload);
     }
 
-    bool hasPendingEvents() const { return events_->hasPending(); }
-
     /// Run a turn on the waiting events, with no user message. Returns
     /// std::nullopt when none are waiting; throws like processQuery() when a
     /// turn is already running.
@@ -260,7 +258,7 @@ public:
     /// Any turn that throws, or returns without an answer (status other than
     /// "success", or "incomplete" with a "stop_reason"), puts back every event
     /// it took, ahead of newer ones. The ready callback does not fire for them:
-    /// the error or status is the signal, and hasPendingEvents() says they wait.
+    /// the error or status is the signal, and eventInbox()->hasPending() says they wait.
     std::optional<json> processEvents(int maxSteps = 0);
 
     /// See EventInbox::setReadyCallback: schedule processEvents() from it.

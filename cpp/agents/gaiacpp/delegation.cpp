@@ -76,7 +76,7 @@ HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
 HelperAgent::HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace,
                          const std::vector<std::string>& withheld)
     : Agent(config), workspace_(std::move(workspace)) {
-    toolRegistry().inheritWithheld(withheld);
+    toolRegistry().withholdTools(withheld, false);
     // The parent's settings as they are, not as this process's environment would reset them.
     setConfig(config);
     setOutputHandler(std::make_unique<SilentConsole>(true));

@@ -6,6 +6,7 @@
 // told when the client gives up. Stdio cases drive tests/support/mcp_hostile_server,
 // a scriptable server that misbehaves on request; HTTP cases an in-process server.
 
+#include "../src/mcp_limits.h"
 #include "support/mock_llm_server.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
@@ -186,11 +187,11 @@ TEST(MCPServerTimeoutTest, AStdioServersOwnTimeoutReplacesTheDefault) {
 }
 
 TEST(MCPServerTimeoutTest, TheTotalLimitIsTenTimesTheTimeoutAtMostAnHour) {
-    EXPECT_EQ(mcpTotalCallLimit(1), 10);
-    EXPECT_EQ(mcpTotalCallLimit(30), 300);
-    EXPECT_EQ(mcpTotalCallLimit(359), 3590);
-    EXPECT_EQ(mcpTotalCallLimit(360), 3600);
-    EXPECT_EQ(mcpTotalCallLimit(600), 3600);
+    EXPECT_EQ(detail::mcpTotalCallLimit(1), 10);
+    EXPECT_EQ(detail::mcpTotalCallLimit(30), 300);
+    EXPECT_EQ(detail::mcpTotalCallLimit(359), 3590);
+    EXPECT_EQ(detail::mcpTotalCallLimit(360), 3600);
+    EXPECT_EQ(detail::mcpTotalCallLimit(600), 3600);
 }
 
 // ---- Gap 3: progress ----

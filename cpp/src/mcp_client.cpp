@@ -5,7 +5,8 @@
 #include "gaia/json_event_handler.h"  // visible()
 #include "gaia/keyring.h"
 #include "gaia/process.h"
-#include "gaia/tool_registry.h"
+#include "mcp_limits.h"
+#include "tool_limits.h"
 
 #include <algorithm>
 #include <cctype>
@@ -35,6 +36,22 @@ extern char** environ;  // not declared by every libc's unistd.h
 #endif
 
 namespace gaia {
+
+using detail::kMcpMaxServerTimeoutSec;
+
+std::chrono::milliseconds MCPTransport::totalCallLimit(int timeoutSec) const {
+    if (totalLimitForTest_.count() > 0) return totalLimitForTest_;
+    return std::chrono::seconds(detail::mcpTotalCallLimit(timeoutSec));
+}
+
+namespace {
+// "10" for ten seconds, "0.7" for 700 ms.
+std::string secondsText(std::chrono::milliseconds t) {
+    std::ostringstream out;
+    out << t.count() / 1000.0;
+    return out.str();
+}
+}  // namespace
 
 // ---- MCP tool confirmation classifier ----
 
@@ -852,7 +869,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     // server may stay silent; the total limit holds however often it reports.
     const auto idle = std::chrono::seconds(timeout_);
     const auto started = std::chrono::steady_clock::now();
-    const auto totalDeadline = started + std::chrono::seconds(mcpTotalCallLimit(timeout_));
+    const auto totalDeadline = started + totalCallLimit(timeout_);
     auto deadline = started + idle;
     bool sawProgress = false;
     std::string& pending = impl_->pending;
@@ -877,7 +894,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
             abandon();
             throw std::runtime_error(
                 "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
-                ") within the " + std::to_string(mcpTotalCallLimit(timeout_)) +
+                ") within the " + secondsText(totalCallLimit(timeout_)) +
                 "s limit on one call, though it kept reporting progress. The server was stopped; "
                 "reconnect to use it again. The limit is 10x its \"timeout\" in mcp_servers.json, "
                 "at most an hour.");
@@ -1251,8 +1268,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
     SseReplyReader sse(id, url_, token, onProgress_);
     HttpResponse response;
     // The read timeout restarts with every chunk, so a server streaming progress needs this too.
-    const auto totalDeadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(mcpTotalCallLimit(timeout_));
+    const auto totalDeadline = std::chrono::steady_clock::now() + totalCallLimit(timeout_);
     bool overTotal = false;
     try {
         response = http_->postStreaming(
@@ -1292,7 +1308,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
         const std::string failure = cancelOnServer(id, "The client stopped waiting: the call ran too long.");
         throw std::runtime_error(
             "MCP server at " + url_ + " did not answer '" + method + "' (request id " + std::to_string(id) +
-            ") within the " + std::to_string(mcpTotalCallLimit(timeout_)) +
+            ") within the " + secondsText(totalCallLimit(timeout_)) +
             "s limit on one call, though it kept the stream open; it may still have run. " +
             (failure.empty() ? "The server was sent notifications/cancelled for it."
                              : "Telling the server to cancel it failed too: " + failure) +
@@ -1429,7 +1445,7 @@ std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& con
                                         std::string(list[i].type_name()) + ". Fix the entry in your MCP config.");
         }
         const std::string pattern = list[i].get<std::string>();
-        if (const std::string why = ToolRegistry::toolGlobProblem(pattern); !why.empty()) {
+        if (const std::string why = detail::toolGlobProblem(pattern); !why.empty()) {
             throw std::invalid_argument(at + " " + why + ". Name one of the server's tools, or a glob such as "
                                              "\"get_*\". Fix the entry in your MCP config.");
         }

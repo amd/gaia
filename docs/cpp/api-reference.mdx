@@ -399,7 +399,6 @@ public:
     // Returns false when EventInbox::kMaxPending (64) are already waiting;
     // throws std::invalid_argument for a source that isn't 1-64 of [A-Za-z0-9._:/-].
     bool postEvent(const std::string& source, const std::string& payload);
-    bool hasPendingEvents() const;
     // nullopt when none wait. A turn that throws or ends without an answer puts
     // its events back, without calling the ready callback.
     std::optional<json> processEvents(int maxSteps = 0);
@@ -579,9 +578,10 @@ public:
     void clear();
 
     // Remove the tools these globs match, and drop any registered later under a
-    // matching name. Throws std::invalid_argument if a glob matches nothing.
-    std::vector<std::string> withholdTools(const std::vector<std::string>& patterns);
-    void inheritWithheld(const std::vector<std::string>& patterns);  // no match check
+    // matching name. Throws std::invalid_argument if a glob matches nothing,
+    // unless requireMatch is false (a helper taking its parent's globs).
+    std::vector<std::string> withholdTools(const std::vector<std::string>& patterns,
+                                           bool requireMatch = true);
     bool isWithheld(const std::string& name) const;
 
     // Run this CONFIRM tool without asking (DENY and disabled still refuse).
@@ -672,7 +672,7 @@ above 0 and at most 600, rounded up to whole seconds); anything else is an error
 server. Without it a request waits 30 s, the `timeout` argument. It is a limit on *silence*,
 not on the whole call: on stdio each `notifications/progress` for the call restarts it, and
 over HTTP every SSE event does (httplib's read timeout is per read). However often a server
-reports, one call ends after `mcpTotalCallLimit()`: 10× its timeout (5 minutes at the 30 s
+reports, one call ends after 10× its timeout (5 minutes at the 30 s
 default), at most an hour. The HTTP connect timeout is the smaller of the timeout and 30 s.
 A stdio line (one message) over 64 MB stops the server.
 
