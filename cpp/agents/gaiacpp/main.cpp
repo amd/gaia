@@ -139,6 +139,7 @@ struct Cli {
     bool fullAccess = false;
     bool acceptEdits = false;
     std::vector<std::string> allowDirs;
+    std::vector<std::string> disallowedTools;
     bool debug = false;
     bool dev = false;
     bool exposeToolRoutes = false;
@@ -211,6 +212,9 @@ void printUsage() {
         "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
         "                            attachments (for a text-only chat model)\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
+        "  --disallowed-tools TOOLS  Tools the agent may not see or call, comma- or\n"
+        "                            space-separated, with * globs (e.g. 'web_*,mcp_github_*').\n"
+        "                            Repeatable. A name that matches no tool is an error\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory\n"
         "  --full-access             Let the tools reach any path the user can, and run\n"
@@ -349,6 +353,21 @@ void applyYolo(Cli& cli) {
     cli.skipPermissions = true;
 }
 
+// Comma- or space-separated tool names or globs, as the Python agent's --disallowed-tools takes.
+void addToolPatterns(std::vector<std::string>& out, const std::string& value) {
+    const size_t before = out.size();
+    std::string cur;
+    for (const char c : value + ",") {
+        if (c == ',' || std::isspace(static_cast<unsigned char>(c))) {
+            if (!cur.empty()) out.push_back(cur);
+            cur.clear();
+        } else {
+            cur += c;
+        }
+    }
+    if (out.size() == before) usageError("--disallowed-tools needs at least one tool name");
+}
+
 // --bare: none of the features that reach past the model, the files and the shell. The shell
 // keeps the network (that is --no-web's job), so a task that downloads still can.
 void applyBare(Cli& cli) {
@@ -428,6 +447,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-vision") cli.noVision = true;
         else if (a == "--screenshots") cli.screenshots = true;
+        else if (a == "--disallowed-tools") addToolPatterns(cli.disallowedTools, need(i, a));
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
         else if (a == "--dangerously-skip-permissions") cli.skipPermissions = true;
@@ -774,6 +794,17 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
     }
 }
 
+// After the MCP servers connect, so their tools can be named; one connected later can't add one back.
+void withholdDisallowed(gaia::Agent& agent, const Cli& cli) {
+    if (cli.disallowedTools.empty()) return;
+    try {
+        agent.toolRegistry().withholdTools(cli.disallowedTools);
+    } catch (const std::invalid_argument& e) {
+        throw std::runtime_error(std::string("--disallowed-tools: ") + e.what());
+    }
+    agent.rebuildSystemPrompt();
+}
+
 std::string readAll(std::istream& in) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
@@ -862,6 +893,7 @@ int runMcp(const Cli& cli) {
     });
     agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+    withholdDisallowed(agent, cli);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
     server.run();
     return 0;
@@ -909,6 +941,7 @@ int runStdio(const Cli& cli) {
         gaia::GaiaAgent agent(cfg, options);
         pinConfig(agent, cfg);
         if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+        withholdDisallowed(agent, cli);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
@@ -974,6 +1007,7 @@ int runPrint(const Cli& cli) {
         try { connectMcp(agent, settings.mcpConfig); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);
     }
+    withholdDisallowed(agent, cli);
 
     // Opened before the run so a bad path fails before any model time is spent.
     std::ofstream turnLog;
@@ -1077,6 +1111,7 @@ int runServe(const Cli& cli) {
         return gaia::ToolConfirmResult::ALLOW_ONCE;
     });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+    withholdDisallowed(agent, cli);
 
     gaia::ServerOptions opts;
     opts.host = cli.host;
@@ -1134,6 +1169,7 @@ int runInteractive(const Cli& cli) {
         });
     }
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+    withholdDisallowed(agent, cli);
     gaia::ReplRunner repl(agent);
     repl.setSessionStore(std::make_shared<gaia::SessionStore>());
     repl.run();
@@ -1302,6 +1338,10 @@ int main(int argc, char** argv) {
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
         if (cli.mode == Cli::Mode::Interactive &&
             (!gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN_FILE").empty() || !gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN").empty())) {
+            if (!cli.disallowedTools.empty()) {
+                usageError("--disallowed-tools doesn't apply to the GAIA daemon's agent: send disallowed_tools "
+                           "with each /query instead");
+            }
             gaia::SidecarOptions so;
             so.host = cli.host;
             so.port = cli.port;

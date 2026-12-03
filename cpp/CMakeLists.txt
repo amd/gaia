@@ -487,6 +487,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
+        tests/test_tool_approval.cpp
         tests/test_tool_draft.cpp
         tests/test_json_utils.cpp
         tests/test_agent.cpp

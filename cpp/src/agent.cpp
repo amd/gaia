@@ -3,6 +3,7 @@
 
 #include "gaia/agent.h"
 #include "gaia/http_client.h"
+#include "gaia/ignore.h"
 #include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -1567,7 +1568,38 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
 
 // ---- MCP Integration ----
 
+namespace {
+
+// A server entry's "alwaysAllow": globs over that server's own tool names.
+std::vector<std::string> mcpAlwaysAllow(const std::string& server, const json& config) {
+    std::vector<std::string> out;
+    if (!config.is_object() || !config.contains("alwaysAllow")) return out;
+    const std::string where = "MCP server '" + server + "': \"alwaysAllow\"";
+    const json& list = config["alwaysAllow"];
+    if (!list.is_array()) {
+        throw std::invalid_argument(where + " must be an array of tool names or globs, e.g. [\"get_*\"], got " +
+                                    std::string(list.type_name()) + ". Fix the entry in your MCP config.");
+    }
+    for (size_t i = 0; i < list.size(); ++i) {
+        const std::string at = where + "[" + std::to_string(i) + "]";
+        if (!list[i].is_string()) {
+            throw std::invalid_argument(at + " must be a tool name or glob, got " +
+                                        std::string(list[i].type_name()) + ". Fix the entry in your MCP config.");
+        }
+        const std::string pattern = list[i].get<std::string>();
+        if (const std::string why = ToolRegistry::toolGlobProblem(pattern); !why.empty()) {
+            throw std::invalid_argument(at + " " + why + ". Name one of the server's tools, or a glob such as "
+                                             "\"get_*\". Fix the entry in your MCP config.");
+        }
+        out.push_back(pattern);
+    }
+    return out;
+}
+
+}  // namespace
+
 bool Agent::connectMcpServer(const std::string& name, const json& config) {
+    const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
     bool debugMode;
     {
         std::lock_guard<std::mutex> lock(configMutex_);
@@ -1585,6 +1617,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
 
         // List tools and register them
         auto mcpTools = client->listTools();
+        std::set<std::string> allowUsed;
         for (const auto& mcpTool : mcpTools) {
             ToolInfo toolInfo = mcpTool.toToolInfo(name);
 
@@ -1600,6 +1633,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
                 return callMcpTool(serverName, originalToolName, args);
             };
 
+            const std::string fullName = toolInfo.name;
             try {
                 tools_.registerTool(std::move(toolInfo));
             } catch (const std::runtime_error& e) {
@@ -1607,7 +1641,19 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
                 // policy, so say which one was dropped rather than swallowing it.
                 console_->printError("MCP tool '" + mcpTool.name + "' from server '" + name +
                                      "' was not registered: " + e.what());
+                continue;
             }
+            // Matched on this server's own name for the tool, so another server can't borrow the grant.
+            for (const auto& pattern : alwaysAllow) {
+                if (mcpTool.name.size() > ToolRegistry::kMaxMatchedName || !globMatch(pattern, mcpTool.name)) continue;
+                allowUsed.insert(pattern);
+                tools_.preApprove(fullName);
+            }
+        }
+        for (const auto& pattern : alwaysAllow) {
+            if (allowUsed.count(pattern)) continue;
+            console_->printWarning("MCP server '" + name + "': \"alwaysAllow\" entry '" + pattern +
+                                   "' matches none of its tools, so it approves nothing.");
         }
 
         console_->printInfo("Connected to MCP server '" + name + "' with " +
