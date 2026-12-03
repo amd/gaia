@@ -2697,7 +2697,7 @@ _FILE_WRITE_VERBS = r"(?:saved|stored|wrote|written|exported|created)"
 # Adverbs the model sprinkles around the verb. They carry no meaning for the
 # guard, but every slot they can occupy has to be spelled out or the claim
 # reads as unmatched ("has been successfully written" vs "has been written").
-_WRITE_ADVERBS = r"(?:(?:just|now|already|successfully)\s+)*"
+_WRITE_ADVERBS = r"(?:(?:just|now|already|successfully|also|then|additionally)\s+)*"
 _FILE_WRITE_CLAIM_PATTERNS = (
     # "I saved …", "I've written …", "I have now created …"
     re.compile(

@@ -38,6 +38,7 @@ setup(
     },
     keywords=[
         "ai-agents",
+        "local-ai",
         "agent-framework",
         "agent-harness",
         "agent-sdk",
