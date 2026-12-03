@@ -15,6 +15,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -51,6 +52,8 @@ struct StdioOptions {
     // Leave the process the moment the host is known to be gone, without
     // waiting for a model call or a tool that cannot be interrupted.
     bool exitWhenHostGone = false;
+    // The terminal UI answers within its own 10 minutes; this only fires when nobody can.
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
 };
 
 /// How visible() writes a field. Prose keeps its line breaks; Line codes them.

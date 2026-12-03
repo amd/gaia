@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -105,8 +106,10 @@ public:
     /// Validates a trigger's read-only check command; throws std::invalid_argument on refusal.
     static void validateCheckCommand(const std::string& command);
 
-    /// Validates and runs a trigger's check command once (argv only, no shell, 60s timeout).
-    static CheckResult runCheck(const std::string& command);
+    /// Validates and runs a trigger's check command once (argv only, no shell). Past `timeout`
+    /// (60 s by default) its whole process group is killed and the check fails, naming the wait.
+    static CheckResult runCheck(const std::string& command,
+                                std::chrono::milliseconds timeout = std::chrono::seconds(kCheckTimeoutSeconds));
 
     /// Override how trigger trial checks run (used in unit tests).
     void setCheckRunner(CheckRunner runner);
