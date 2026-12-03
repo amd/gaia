@@ -280,7 +280,7 @@ Agent::Agent(const AgentConfig& config)
 
     config_.apiKey = resolveApiKey(config_);
     lemonade_.setApiKey(config_.apiKey);
-    lemonade_.setAbortCheck([this] { return cancelRequested() || reasoningStopped_.load(); });
+    lemonade_.setAbortCheck([this] { return cancelRequested() || reasoningStopped_.load() || pastCallCutoff(); });
 
     // Create console based on config
     if (config_.silentMode) {
@@ -686,7 +686,9 @@ struct ReplyLimitReached : std::runtime_error {
 /// A model call kept failing and the time limit leaves no room for another try: the turn stops
 /// for time, as it would had the call succeeded, not as an error.
 struct TimeLimitReached : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    explicit TimeLimitReached(const std::string& what, std::string partial = "")
+        : std::runtime_error(what), partial(std::move(partial)) {}
+    std::string partial;  // the text of a reply still streaming when the time came
 };
 
 /// A streamed reply stopped because its reasoning passed cfg.reasoningBudget before any answer.
@@ -948,9 +950,19 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
     int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
-    // Under a time limit a model call ends with it: the run is stopped when the time is up.
+    // Under a time limit a model call ends with it, by the wall clock: a reply that keeps streaming
+    // never trips the read timeout. A step's call leaves the closing answer its reserve.
+    struct ClearCutoff {
+        std::atomic<std::chrono::steady_clock::rep>& at;
+        ~ClearCutoff() { at = 0; }
+    } clearCutoff{callCutoff_};
     if (turnDeadline_) {
-        const auto left = std::chrono::duration_cast<std::chrono::seconds>(*turnDeadline_ - turnClock()).count();
+        const auto reserve = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(allowTools ? closingReserveSec(cfg.timeLimitSec) : 0.0));
+        const auto cutoff = *turnDeadline_ - reserve;
+        const double left = std::chrono::duration<double>(cutoff - turnClock()).count();
+        if (left <= 0) throw TimeLimitReached("no time was left for another model call");
+        callCutoff_ = cutoff.time_since_epoch().count();
         timeoutSec = std::clamp(static_cast<int>(left) + 1, 1, timeoutSec);
     }
 
@@ -1042,6 +1054,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 timeoutSec
             );
         } catch (const std::exception& e) {
+            if (pastCallCutoff() && !cancelRequested()) {
+                if (!accumulated.empty()) console_->printStreamEnd();
+                throw TimeLimitReached("the model was still replying when the time limit came", accumulated);
+            }
             if (reasoningStopped_.exchange(false) && !cancelRequested() && accumulated.empty() && !acted) {
                 throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                                " tokens of reasoning with no answer or tool call",
@@ -1134,7 +1150,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
 
     // ---- Non-streaming path ----
-    std::string responseBody = lemonade_.chatCompletions(requestBody, timeoutSec);
+    std::string responseBody;
+    try {
+        responseBody = lemonade_.chatCompletions(requestBody, timeoutSec);
+    } catch (const std::exception&) {
+        if (pastCallCutoff() && !cancelRequested()) {
+            throw TimeLimitReached("the model had not replied when the time limit came");
+        }
+        throw;
+    }
 
     // Parse response
     json responseJson;
@@ -1422,7 +1446,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             }
             return r;
         } catch (const std::exception& e) {
-            if (cancelRequested()) throw;
+            if (cancelRequested() || dynamic_cast<const TimeLimitReached*>(&e)) throw;
             if (const auto* spent = dynamic_cast<const ReasoningBudgetSpent*>(&e)) {
                 LlmResult cut;
                 cut.finishReason = "length";
@@ -1447,7 +1471,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             if (dynamic_cast<const PartialStreamError*>(&e) && !cfg.headless) throw;
             // Lemonade's cloud relay answers 500 with this text when the provider's reply has no
             // content, which is a reply cut off at the length limit while still reasoning: in
-            // Terminal-Bench traces its time grew with max_tokens (9 s at 2048, 2 min at 32768,
+            // traces its time grew with max_tokens (9 s at 2048, 2 min at 32768,
             // 7 min at 131072). Only a reply that ran long enough to fill the limit is taken as
             // one; a quick 500 with the same words is the server failing, and is retried below.
             if (const auto* http = dynamic_cast<const HttpError*>(&e);
@@ -2967,8 +2991,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
             // Unattended, from the second runaway think in a row the budget drops to a quarter (at
             // least 4096) until a tool works again: by then thinking longer has not helped, and the
-            // stopped reasoning is handed on, so the next think starts from its plan. In Terminal-Bench
-            // (adaptive-rejection-sampler) eight thinks of 8-16K tokens each drafted the same file.
+            // stopped reasoning is handed on, so the next think starts from its plan (eight thinks of
+            // 8-16K tokens each have drafted the same file).
             if (cfg.headless && cfg.reasoningBudget > 0 && cutOffsInARow >= 2) {
                 stepCfg.reasoningBudget = (std::min)(cfg.reasoningBudget, (std::max)(4096, cfg.reasoningBudget / 4));
             }
@@ -3262,12 +3286,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             shortNext = atLimit && cfg.compactFeatures();
             // A reply that thought to a limit (the reasoning budget, or the whole reply limit) with no
             // answer: the same request samples a different think, so it is asked again up to three
-            // times before the turn gives up, not once. In Terminal-Bench (dna-insert) a task with
-            // every tool call working ended after two such replies, with time to spare.
+            // times before the turn gives up, not once: a turn with every tool call working has ended
+            // after two such replies, with time to spare.
             const bool thoughtToALimit = capped || atLimit;
             cutOffsInARow = thoughtToALimit ? cutOffsInARow + 1 : 0;
             // Unattended, the run keeps going while steps remain, up to ten in a row (each costs at most
-            // the budget); with someone watching, one ask, as before. In Terminal-Bench 2.1, 6 of 10
+            // the budget); with someone watching, one ask, as before. In one set of runs, 6 of 10
             // tasks ended after 2-3 cut-offs with most of their time left.
             const int asks = cfg.headless ? 10 : 1;
             if (thoughtToALimit ? cutOffsInARow > asks : emptyNudged) {
@@ -3607,13 +3631,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         console_->printFinalAnswer(finalAnswer, totalUsage);
                     }
                 }
+            } catch (const TimeLimitReached& e) {
+                if (cfg.useNativeToolCalls() && e.partial.find_first_not_of(" \t\r\n") != std::string::npos) {
+                    finalAnswer = withUnresolved(e.partial + "\n\n[This answer was cut off at the time limit.]");
+                } else {
+                    console_->printError(std::string("Closing answer failed: ") + e.what());
+                }
             } catch (const std::exception& e) {
                 console_->printError(std::string("Closing answer failed: ") + e.what());
             }
         }
-        if (finalAnswer.empty() && !finishChecks.answerSentBack().empty()) {
-            finalAnswer = finishChecks.answerSentBack();  // the check ran out of room; the answer it checked stands
-        }
+        // The check ran out of room: the answer it checked stands, and the turn finished with it.
+        const bool checkedAnswerStands = finalAnswer.empty() && !finishChecks.answerSentBack().empty();
+        if (checkedAnswerStands) finalAnswer = finishChecks.answerSentBack();
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"
                               ? "Task stopped due to repeated tool call loop."
@@ -3642,6 +3672,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               : "Reached maximum steps limit (" + std::to_string(stepsLimit) + " steps).";
             console_->printWarning(finalAnswer);
             failed = true;
+        } else if (checkedAnswerStands) {
+            stoppedShort = true;  // a caveat on it is not waved through: its check did not finish
         } else if (stopReason != "loop" || lastToolFailed) {
             // A loop the model then answered from is a finished turn, as in the Python agent.
             incomplete = true;

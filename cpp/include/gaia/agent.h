@@ -619,6 +619,13 @@ private:
     std::atomic<bool> cancelled_{false};
     /// Set while a streamed reply's reasoning has passed cfg.reasoningBudget: the stream stops.
     std::atomic<bool> reasoningStopped_{false};
+    // When the model call in flight must end, wall clock (turnClock ticks; 0 = no limit). A reply
+    // that keeps streaming never trips a read timeout, so the stream is stopped at this time.
+    std::atomic<std::chrono::steady_clock::rep> callCutoff_{0};
+    bool pastCallCutoff() const {
+        const auto at = callCutoff_.load();
+        return at != 0 && turnClock().time_since_epoch().count() >= at;
+    }
     std::function<bool()> cancelCheck_;
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
