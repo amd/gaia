@@ -337,19 +337,6 @@ std::string changedFolder(const std::string& key) {
     return fs::u8path(key.substr(family.size(), key.size() - family.size() - 2)).make_preferred().u8string();
 }
 
-std::string grantLabel(const std::string& key) {
-    for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
-        const std::string shell = tool;
-        if (key.rfind(shell, 0) != 0) continue;
-        const std::string scope = key.substr(shell.size());
-        if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
-        if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
-    }
-    const std::string folder = changedFolder(key);
-    if (!folder.empty()) return "changes to files in " + visible(folder, Shown::Name);
-    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
-}
-
 std::string toolCategory(const ToolInfo& t) {
     if (t.mcpServer) return "mcp";
     if (t.name.find('/') != std::string::npos) return "skill";
@@ -372,23 +359,9 @@ std::string toolCategory(const ToolInfo& t) {
 // The Agent UI's own name for the folder card, as the Python agent raises it.
 constexpr const char* kPathAccessPrompt = "allow_path_access";
 
-std::string pathAccessQuestion(const json& args) {
-    const std::string path = visible(args.value("path", ""), Shown::Name);
-    const std::string kind = args.value("kind", "");
-    if (kind == "folder") return "Allow GAIA to use the folder " + path + " and everything in it for this session?";
-    if (kind == "file") return "Allow GAIA to use the file " + path + " for this session?";
-    return "Allow GAIA to use " + path + " for this session?";
-}
-
 bool sameOrInside(const std::string& path, const std::string& folder) {
     if (path.rfind(folder, 0) != 0) return false;
     return path.size() == folder.size() || path[folder.size()] == '/' || path[folder.size()] == '\\';
-}
-
-std::string toolRisk(const std::string& tool) {
-    if (isShellTool(tool)) return "execute";
-    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
-    return "write";
 }
 
 Message messageFromJson(const json& m) {
@@ -913,7 +886,7 @@ private:
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                          : pathAccess ? pathAccessQuestion(args)
+                                          : pathAccess ? approvalSummary(tool, args)
                                                        : !autoSummary.empty() ? autoSummary : "Use " + tool;
         json ev = {{"type", "needs_confirmation"},
                    {"run_id", run->id},

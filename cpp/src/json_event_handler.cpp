@@ -7,6 +7,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -104,21 +105,104 @@ std::string plainPairs(const json& result) {
     return out;
 }
 
-// --- Approval card text -----------------------------------------------------
+// --- Approval card text, shared with gaiacpp's stdio server and sidecar -----
+
+// Cut to about n bytes and count what was left out: a bare "…" reads as the whole value.
+std::string clipCounted(const std::string& s, size_t n) {
+    if (s.size() <= n) return s;
+    size_t cut = n;
+    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+    long long hidden = 0;
+    for (size_t i = cut; i < s.size(); ++i) hidden += (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80;
+    return s.substr(0, cut) + "… [+" + counted(hidden, "more character", "more characters") + " not shown]";
+}
 
 struct CodeRange {
     char32_t low, high;
 };
 
-// Characters that hide or reorder text; a card shows them as [U+XXXX] so it reads as the call.
+// The sets src/gaia/agents/base/person_approval.py shows as a code;
+// tests/unit/test_gaiacpp_hidden_text_parity.py keeps them equal.
+// Every control, format, line/paragraph separator and default-ignorable
+// character except tab, newline, ZWNJ, ZWJ, LRM and RLM, and the variation selectors.
 constexpr CodeRange kHidden[] = {
-    {0x0000, 0x0008}, {0x000B, 0x001F}, {0x007F, 0x009F}, {0x00AD, 0x00AD}, {0x034F, 0x034F},
-    {0x061C, 0x061C}, {0x115F, 0x1160}, {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x200B, 0x200B},
-    {0x200E, 0x200F}, {0x2028, 0x202E}, {0x2060, 0x206F}, {0x3164, 0x3164}, {0xFE00, 0xFE0F},
-    {0xFEFF, 0xFEFF}, {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFFB}, {0xE0000, 0xE0FFF},
+    {0x0000, 0x0008}, {0x000B, 0x001F}, {0x007F, 0x009F}, {0x00AD, 0x00AD},
+    {0x034F, 0x034F}, {0x0600, 0x0605}, {0x061C, 0x061C}, {0x06DD, 0x06DD},
+    {0x070F, 0x070F}, {0x0890, 0x0891}, {0x08E2, 0x08E2}, {0x115F, 0x1160},
+    {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x200B, 0x200B}, {0x2028, 0x202E},
+    {0x2060, 0x206F}, {0x2800, 0x2800}, {0x3164, 0x3164}, {0xFEFF, 0xFEFF},
+    {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFFB}, {0x110BD, 0x110BD}, {0x110CD, 0x110CD},
+    {0x13430, 0x1343F}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A}, {0xE0000, 0xE00FF},
+    {0xE01F0, 0xE0FFF},
+};
+// Extended_Pictographic: an emoji that FE0E/FE0F may follow.
+constexpr CodeRange kPictographic[] = {
+    {0x00A9, 0x00A9}, {0x00AE, 0x00AE}, {0x203C, 0x203C}, {0x2049, 0x2049},
+    {0x2122, 0x2122}, {0x2139, 0x2139}, {0x2194, 0x2199}, {0x21A9, 0x21AA},
+    {0x231A, 0x231B}, {0x2328, 0x2328}, {0x23CF, 0x23CF}, {0x23E9, 0x23F3},
+    {0x23F8, 0x23FA}, {0x24C2, 0x24C2}, {0x25AA, 0x25AB}, {0x25B6, 0x25B6},
+    {0x25C0, 0x25C0}, {0x25FB, 0x25FE}, {0x2600, 0x2604}, {0x260E, 0x260E},
+    {0x2611, 0x2611}, {0x2614, 0x2615}, {0x2618, 0x2618}, {0x261D, 0x261D},
+    {0x2620, 0x2620}, {0x2622, 0x2623}, {0x2626, 0x2626}, {0x262A, 0x262A},
+    {0x262E, 0x262F}, {0x2638, 0x263A}, {0x2640, 0x2640}, {0x2642, 0x2642},
+    {0x2648, 0x2653}, {0x265F, 0x2660}, {0x2663, 0x2663}, {0x2665, 0x2666},
+    {0x2668, 0x2668}, {0x267B, 0x267B}, {0x267E, 0x267F}, {0x2692, 0x2697},
+    {0x2699, 0x2699}, {0x269B, 0x269C}, {0x26A0, 0x26A1}, {0x26A7, 0x26A7},
+    {0x26AA, 0x26AB}, {0x26B0, 0x26B1}, {0x26BD, 0x26BE}, {0x26C4, 0x26C5},
+    {0x26C8, 0x26C8}, {0x26CE, 0x26CF}, {0x26D1, 0x26D1}, {0x26D3, 0x26D4},
+    {0x26E9, 0x26EA}, {0x26F0, 0x26F5}, {0x26F7, 0x26FA}, {0x26FD, 0x26FD},
+    {0x2702, 0x2702}, {0x2705, 0x2705}, {0x2708, 0x270D}, {0x270F, 0x270F},
+    {0x2712, 0x2712}, {0x2714, 0x2714}, {0x2716, 0x2716}, {0x271D, 0x271D},
+    {0x2721, 0x2721}, {0x2728, 0x2728}, {0x2733, 0x2734}, {0x2744, 0x2744},
+    {0x2747, 0x2747}, {0x274C, 0x274C}, {0x274E, 0x274E}, {0x2753, 0x2755},
+    {0x2757, 0x2757}, {0x2763, 0x2764}, {0x2795, 0x2797}, {0x27A1, 0x27A1},
+    {0x27B0, 0x27B0}, {0x27BF, 0x27BF}, {0x2934, 0x2935}, {0x2B05, 0x2B07},
+    {0x2B1B, 0x2B1C}, {0x2B50, 0x2B50}, {0x2B55, 0x2B55}, {0x3030, 0x3030},
+    {0x303D, 0x303D}, {0x3297, 0x3297}, {0x3299, 0x3299}, {0x1F004, 0x1F004},
+    {0x1F02C, 0x1F02F}, {0x1F094, 0x1F09F}, {0x1F0AF, 0x1F0B0}, {0x1F0C0, 0x1F0C0},
+    {0x1F0CF, 0x1F0D0}, {0x1F0F6, 0x1F0FF}, {0x1F170, 0x1F171}, {0x1F17E, 0x1F17F},
+    {0x1F18E, 0x1F18E}, {0x1F191, 0x1F19A}, {0x1F1AE, 0x1F1E5}, {0x1F201, 0x1F20F},
+    {0x1F21A, 0x1F21A}, {0x1F22F, 0x1F22F}, {0x1F232, 0x1F23A}, {0x1F23C, 0x1F23F},
+    {0x1F249, 0x1F25F}, {0x1F266, 0x1F321}, {0x1F324, 0x1F393}, {0x1F396, 0x1F397},
+    {0x1F399, 0x1F39B}, {0x1F39E, 0x1F3F0}, {0x1F3F3, 0x1F3F5}, {0x1F3F7, 0x1F3FA},
+    {0x1F400, 0x1F4FD}, {0x1F4FF, 0x1F53D}, {0x1F549, 0x1F54E}, {0x1F550, 0x1F567},
+    {0x1F56F, 0x1F570}, {0x1F573, 0x1F57A}, {0x1F587, 0x1F587}, {0x1F58A, 0x1F58D},
+    {0x1F590, 0x1F590}, {0x1F595, 0x1F596}, {0x1F5A4, 0x1F5A5}, {0x1F5A8, 0x1F5A8},
+    {0x1F5B1, 0x1F5B2}, {0x1F5BC, 0x1F5BC}, {0x1F5C2, 0x1F5C4}, {0x1F5D1, 0x1F5D3},
+    {0x1F5DC, 0x1F5DE}, {0x1F5E1, 0x1F5E1}, {0x1F5E3, 0x1F5E3}, {0x1F5E8, 0x1F5E8},
+    {0x1F5EF, 0x1F5EF}, {0x1F5F3, 0x1F5F3}, {0x1F5FA, 0x1F64F}, {0x1F680, 0x1F6C5},
+    {0x1F6CB, 0x1F6D2}, {0x1F6D5, 0x1F6E5}, {0x1F6E9, 0x1F6E9}, {0x1F6EB, 0x1F6F0},
+    {0x1F6F3, 0x1F6FF}, {0x1F7DA, 0x1F7FF}, {0x1F80C, 0x1F80F}, {0x1F848, 0x1F84F},
+    {0x1F85A, 0x1F85F}, {0x1F888, 0x1F88F}, {0x1F8AE, 0x1F8AF}, {0x1F8BC, 0x1F8BF},
+    {0x1F8C2, 0x1F8CF}, {0x1F8D9, 0x1F8FF}, {0x1F90C, 0x1F93A}, {0x1F93C, 0x1F945},
+    {0x1F947, 0x1F9FF}, {0x1FA58, 0x1FA5F}, {0x1FA6E, 0x1FAFF}, {0x1FC00, 0x1FFFD},
+};
+// Kept in prose, but coded in a name (Shown::Name): there they only make one name read as another.
+// Tab and line feed, then ZWNJ, ZWJ, LRM and RLM.
+constexpr CodeRange kKeptInProse[] = {
+    {0x0009, 0x000A}, {0x200C, 0x200F},
+};
+constexpr CodeRange kVariationSelectors[] = {
+    {0xFE00, 0xFE0F}, {0xE0100, 0xE01EF},
+};
+// FE0F followed by U+20E3 makes a keycap of one of these.
+constexpr char kKeycapBases[] = "0123456789#*";
+// CJK ideographs, which an ideographic variation selector (E0100-E01EF) may follow.
+constexpr CodeRange kIdeographs[] = {
+    {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xF900, 0xFAFF}, {0x20000, 0x2A6DF},
+    {0x2A700, 0x2B73F}, {0x2B740, 0x2B81F}, {0x2B820, 0x2CEAF}, {0x2CEB0, 0x2EBEF},
+    {0x2EBF0, 0x2EE5F}, {0x2F800, 0x2FA1F}, {0x30000, 0x3134F}, {0x31350, 0x323AF},
 };
 
-// One code point at s[i] and its byte length; length 0 when s[i] starts no valid UTF-8.
+template <size_t N>
+bool among(const CodeRange (&ranges)[N], char32_t cp) {
+    for (const auto& r : ranges) {
+        if (cp >= r.low && cp <= r.high) return true;
+    }
+    return false;
+}
+
+// One code point decoded from s at i, with its byte length; length 0 when s[i] starts no valid UTF-8.
 std::pair<char32_t, size_t> decodeAt(const std::string& s, size_t i) {
     const auto c = static_cast<unsigned char>(s[i]);
     if (c < 0x80) return {c, 1};
@@ -135,46 +219,62 @@ std::pair<char32_t, size_t> decodeAt(const std::string& s, size_t i) {
     return {cp, len};
 }
 
-// `raw` with hidden characters as [U+XXXX]. `multiline` keeps tab and line feed (a CR before
-// one is dropped); otherwise they are coded too, with ZWNJ and ZWJ, so a name stays one line.
-std::string coded(const std::string& raw, bool multiline) {
+// Whether the variation selector at cps[at] does what Unicode defines, so it stays as written.
+bool selectorFits(const std::vector<char32_t>& cps, size_t at) {
+    if (at == 0) return false;
+    const char32_t cp = cps[at], previous = cps[at - 1];
+    if (cp == 0xFE0E || cp == 0xFE0F) {
+        if (among(kPictographic, previous)) return true;
+        const bool keycapBase = previous != 0 && previous < 0x80 &&
+                                std::strchr(kKeycapBases, static_cast<char>(previous)) != nullptr;
+        return cp == 0xFE0F && keycapBase && at + 1 < cps.size() && cps[at + 1] == 0x20E3;
+    }
+    if (cp >= 0xE0100 && cp <= 0xE01EF) return among(kIdeographs, previous);
+    return false;
+}
+
+}  // namespace
+
+std::string visible(const std::string& raw, Shown how) {
+    const bool strict = how == Shown::Name || how == Shown::Command;
+    std::string s;
+    s.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (how != Shown::Name && raw[i] == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n') continue;
+        s += raw[i];
+    }
+    std::vector<char32_t> cps;
+    std::vector<size_t> starts, lengths;
+    for (size_t i = 0; i < s.size();) {
+        const auto [cp, len] = decodeAt(s, i);
+        cps.push_back(len ? cp : 0xFFFD);
+        starts.push_back(i);
+        lengths.push_back(len ? len : 1);
+        i += len ? len : 1;
+    }
     std::string out;
-    out.reserve(raw.size());
-    for (size_t i = 0; i < raw.size();) {
-        const auto [cp, len] = decodeAt(raw, i);
-        if (len == 0) {
-            out += raw[i++];  // dumped as U+FFFD
-            continue;
-        }
+    out.reserve(s.size());
+    for (size_t k = 0; k < cps.size(); ++k) {
+        const char32_t cp = cps[k];
+        const bool decoded = !(cp == 0xFFFD && lengths[k] == 1);
+        const bool selector = among(kVariationSelectors, cp);
         const bool layout = cp == '\t' || cp == '\n';
-        const bool crlf = multiline && cp == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n';
-        bool hide = !(multiline && layout) &&
-                    (layout || (!multiline && (cp == 0x200C || cp == 0x200D)) ||
-                     std::any_of(std::begin(kHidden), std::end(kHidden),
-                                 [cp = cp](const CodeRange& r) { return cp >= r.low && cp <= r.high; }));
-        if (crlf) {
-            hide = false;
-        } else if (hide) {
+        const bool code =
+            decoded && ((cp == '\n' && how == Shown::Line) || among(kHidden, cp) ||
+                        (strict && among(kKeptInProse, cp) && !(how == Shown::Command && layout)) ||
+                        (selector && (strict || !selectorFits(cps, k))));
+        if (code) {
             char buf[16];
             std::snprintf(buf, sizeof buf, "[U+%04X]", static_cast<unsigned>(cp));
             out += buf;
         } else {
-            out.append(raw, i, len);
+            out.append(s, starts[k], lengths[k]);
         }
-        i += len;
     }
     return out;
 }
 
-// Cut to about n bytes and count what was left out: a bare "…" reads as the whole value.
-std::string clipCounted(const std::string& s, size_t n) {
-    if (s.size() <= n) return s;
-    size_t cut = n;
-    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-    long long hidden = 0;
-    for (size_t i = cut; i < s.size(); ++i) hidden += (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80;
-    return s.substr(0, cut) + "… [+" + counted(hidden, "more character", "more characters") + " not shown]";
-}
+namespace {
 
 // Up to 12 lines of text a call would write, indented, with the rest counted.
 std::string shownBlock(const std::string& text) {
@@ -188,7 +288,7 @@ std::string shownBlock(const std::string& text) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             std::string spaced;
             for (const char ch : line) spaced += ch == '\t' ? std::string("    ") : std::string(1, ch);
-            out += "    " + clipCounted(coded(spaced, false), 200) + "\n";
+            out += "    " + clipCounted(visible(spaced), 200) + "\n";
         }
         start = end + 1;
     }
@@ -199,53 +299,82 @@ std::string shownBlock(const std::string& text) {
     return out.empty() ? "    (nothing)" : out;
 }
 
-std::string defaultSummary(const std::string& tool, const json& args) {
-    const auto one = [&args](const char* key) { return coded(argOf(args, key), false); };
-    if (tool == kPathAccessPrompt) return "Allow GAIA to use " + one("path") + " for this session?";
-    // A command is shown whole: a person approves what they read.
-    if (isShellTool(tool)) return coded(argOf(args, "command"), true);
-    if (tool == "file_write") return one("path") + "\n\nWhat will be saved:\n" + shownBlock(argOf(args, "content"));
+// The body of an approval prompt: what the call will do, with no tool name or JSON.
+// The command keeps its line breaks; a path, URL or id is one line, so its
+// own text can't add a line that reads as part of the card, and a joiner or
+// mark in a name can't make it read as another.
+std::string promptSummary(const std::string& tool, const json& args) {
+    const auto one = [&args](const char* key) { return visible(argOf(args, key), Shown::Name); };
+    if (tool == kPathAccessPrompt) {
+        const std::string kind = argOf(args, "kind");
+        if (kind == "folder") return "Allow GAIA to use the folder " + one("path") + " and everything in it for this session?";
+        if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
+        return "Allow GAIA to use " + one("path") + " for this session?";
+    }
+    if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
+    if (tool == "file_write") {
+        return one("path") + "\n\nWhat will be saved:\n" + shownBlock(argOf(args, "content"));
+    }
     if (tool == "file_edit") {
         return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +
                shownBlock(argOf(args, "new_string"));
     }
     if (tool == "web_fetch") return one("url");
     if (tool == "web_search") return one("query");
-    std::string name = coded(tool, false);
+    if (tool == "take_screenshot") {
+        const std::string to = one("output_path");
+        return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
+    }
+    if (tool == "generate_image") {
+        return clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600) + "\nSaved to " + one("output_path");
+    }
+    // An MCP server names its own tools, so the name is coded like any other field.
+    std::string name = visible(tool, Shown::Name);
     std::replace(name.begin(), name.end(), '_', ' ');
     std::string out = "Use " + name;
     if (args.is_object()) {
         for (const auto& [key, value] : args.items()) {
+            if (value.is_string() && value.get<std::string>().find('\n') != std::string::npos) {
+                out += "\n" + visible(key, Shown::Name) + ":\n" + shownBlock(value.get<std::string>());
+                continue;
+            }
             const std::string text = value.is_string() ? value.get<std::string>() : dumps(value);
-            out += "\n" + coded(key, false) + ": " + clipCounted(coded(text, false), 300);
+            out += "\n" + visible(key, Shown::Name) + ": " + clipCounted(visible(text, Shown::Line), 300);
         }
     }
     return out;
 }
 
-// Same risk words as gaiacpp's stdio server and sidecar.
+}  // namespace
+
+std::string approvalSummary(const std::string& tool, const json& args, const std::string& shellNote) {
+    // The person reads the summary as the card's body, so the warning goes under the command.
+    return promptSummary(tool, args) + (shellNote.empty() ? "" : "\n\n" + visible(shellNote, Shown::Line));
+}
+
 std::string toolRisk(const std::string& tool) {
     if (isShellTool(tool)) return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
 
-// What an "always" answer covers, in the stdio server's words.
 std::string grantLabel(const std::string& key) {
     for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
         const std::string shell = tool;
         if (key.rfind(shell, 0) != 0) continue;
         const std::string scope = key.substr(shell.size());
-        if (scope.rfind("cmd:", 0) == 0) return "Run " + coded(scope.substr(4), false) + " commands";
-        if (scope.rfind("exact:", 0) == 0) return "Run `" + coded(scope.substr(6), false) + "`";
+        if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
+        if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
     }
     const std::string family = std::string(FileIOTools::kFileChangeFamily) + ":";
     if (key.rfind(family, 0) == 0 && key.size() >= family.size() + 2) {
         const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
-        return "changes to files in " + coded(std::filesystem::u8path(folder).make_preferred().u8string(), false);
+        return "changes to files in " + visible(std::filesystem::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
-    return "Use " + coded(key.substr(0, key.find(':')), false);
+    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
 }
+
+namespace {
 
 std::string newConfirmId() {
     static std::mutex m;
@@ -321,11 +450,13 @@ std::string toolResultPreview(const std::string& tool, const json& result) {
 // Shared state: the output and the open approvals
 // ---------------------------------------------------------------------------
 
+// The handler keeps no pointer to an agent: the agent holds this state through the callbacks
+// attach() gives it, and only it calls them, so neither can outlive the other's use.
 struct JsonEventOutputHandler::State {
     JsonEventSchema schema = JsonEventSchema::Legacy;
     std::ostream* out = nullptr;
     std::chrono::milliseconds timeout{};
-    std::function<std::string(const std::string&, const json&)> summarize;
+    std::function<std::string(const std::string&)> shellNote;
 
     std::mutex outMutex;
     bool outClosed = false;  // the handler is gone: its stream may be too
@@ -333,11 +464,12 @@ struct JsonEventOutputHandler::State {
     std::mutex m;
     std::condition_variable cv;
     std::map<std::string, std::string> open;  // confirm_id -> decision, "" while waiting
-    bool gone = false;       // handler destroyed or output failed: nobody can answer
-    bool cancelled = false;  // until the next run starts
+    bool gone = false;                        // handler destroyed or output failed: nobody can answer
+    std::atomic<bool> cancelled{false};       // until the next run starts
+    std::atomic<bool> readerLost{false};      // the output failed: the run has nobody to report to
     unsigned long long runs = 0;
     std::string runId;
-    Agent* agent = nullptr;
+    std::string baseUrl;  // the attached agent's model server, for the error a failed run ends in
 
     void write(const json& event) {
         bool failed = false;
@@ -354,34 +486,28 @@ struct JsonEventOutputHandler::State {
         if (failed) readerLeft();
     }
 
-    // Nobody can read a card any more, so none can be answered.
+    // Nobody can read a card any more, so none can be answered, and the run stops.
     void readerLeft() {
-        Agent* a = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(m);
-            if (gone) return;
-            gone = true;
-            a = agent;
-            cv.notify_all();
-        }
-        if (schema == JsonEventSchema::Stdio && a) a->requestCancel();
+        std::lock_guard<std::mutex> lock(m);
+        gone = true;
+        readerLost = true;
+        cv.notify_all();
     }
 
-    ToolConfirmResult confirm(const std::string& tool, const json& args) {
-        Agent* a = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(m);
-            a = agent;
-        }
+    bool stopRequested() const { return cancelled || readerLost; }
+
+    // `agent` is the caller when the attached agent asks; null for an embedder's own prompt.
+    ToolConfirmResult confirm(const std::string& tool, const json& args, Agent* agent) {
         const bool pathAccess = tool == kPathAccessPrompt;
         // "Always" is offered only where the grant is narrower than the tool; a chained line gets
         // it only as the programs it names, as gaiacpp --stdio does.
-        const ToolInfo* info = a ? a->tools().findTool(tool) : nullptr;
+        const ToolInfo* info = agent ? agent->tools().findTool(tool) : nullptr;
         const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
         const bool chained = info && isShellTool(tool) && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
         const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
-        const std::string summary = summarize ? summarize(tool, args) : defaultSummary(tool, args);
+        const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
+        const std::string summary = approvalSummary(tool, args, note);
 
         std::unique_lock<std::mutex> lock(m);
         if (cancelled || gone) return ToolConfirmResult::UNATTENDED;
@@ -398,7 +524,7 @@ struct JsonEventOutputHandler::State {
         // Open before the card goes out, so an answer to it is never early.
         open[id] = "";
         lock.unlock();
-        if (a) a->releaseNpu();
+        if (agent) agent->releaseNpu();
         write(event);
         lock.lock();
         const auto settled = [&] { return !open[id].empty() || cancelled || gone; };
@@ -464,14 +590,9 @@ struct JsonEventOutputHandler::State {
     }
 
     void cancel() {
-        Agent* a = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(m);
-            cancelled = true;
-            a = agent;
-            cv.notify_all();
-        }
-        if (a) a->requestCancel();
+        std::lock_guard<std::mutex> lock(m);
+        cancelled = true;
+        cv.notify_all();
     }
 };
 
@@ -490,7 +611,7 @@ JsonEventOutputHandler::JsonEventOutputHandler(JsonEventOptions options)
     state_->schema = options_.schema;
     state_->out = options_.out ? options_.out : &std::cout;
     state_->timeout = options_.confirmTimeout;
-    state_->summarize = options_.summarize;
+    state_->shellNote = options_.shellNote;
 }
 
 JsonEventOutputHandler::~JsonEventOutputHandler() {
@@ -511,18 +632,21 @@ void JsonEventOutputHandler::attach(Agent& agent) {
     requireStdio(options_.schema, "attach()");
     {
         std::lock_guard<std::mutex> lock(state_->m);
-        state_->agent = &agent;
+        state_->baseUrl = agent.config().baseUrl;
     }
-    // Holds the state, not the handler: a wait can outlive a replaced handler.
+    // Hold the state, not the handler, so a wait can outlive a replaced handler. `self` is only
+    // used when the agent itself calls, so it is alive then.
     std::shared_ptr<State> state = state_;
+    Agent* self = &agent;
     agent.setToolConfirmCallback(
-        [state](const std::string& tool, const json& args) { return state->confirm(tool, args); });
+        [state, self](const std::string& tool, const json& args) { return state->confirm(tool, args, self); });
+    agent.setCancelCheck([state] { return state->stopRequested(); });
 }
 
 ToolConfirmResult JsonEventOutputHandler::requestConfirmation(const std::string& tool, const json& args) {
     requireStdio(options_.schema, "requestConfirmation()");
     flushTokens();
-    return state_->confirm(tool, args);
+    return state_->confirm(tool, args, nullptr);
 }
 
 bool JsonEventOutputHandler::answerConfirmation(const std::string& confirmId, const std::string& decision,
@@ -581,12 +705,12 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
         return;
     }
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
-        Agent* a = nullptr;
+        std::string baseUrl;
         {
             std::lock_guard<std::mutex> lock(state_->m);
-            a = state_->agent;
+            baseUrl = state_->baseUrl;
         }
-        const std::string where = a ? "The model server at " + a->config().baseUrl : std::string("The model server");
+        const std::string where = baseUrl.empty() ? std::string("The model server") : "The model server at " + baseUrl;
         emit({{"type", "error"},
               {"detail", where + " did not answer: " + answer.substr(std::string(kLlmFailure).size())}});
         return;
@@ -628,6 +752,11 @@ void JsonEventOutputHandler::status(const std::string& message) {
 }
 
 void JsonEventOutputHandler::flushTokens() {
+    std::lock_guard<std::mutex> lock(streamMutex_);
+    flushTokensLocked();
+}
+
+void JsonEventOutputHandler::flushTokensLocked() {
     if (pending_.empty()) return;
     emit({{"type", "token"}, {"delta", pending_}});
     pending_.clear();
@@ -635,6 +764,7 @@ void JsonEventOutputHandler::flushTokens() {
 }
 
 void JsonEventOutputHandler::resetStream() {
+    std::lock_guard<std::mutex> lock(streamMutex_);
     inThink_ = false;
     held_.clear();
     pending_.clear();
@@ -874,6 +1004,7 @@ void JsonEventOutputHandler::printStreamToken(const std::string& token) {
               {"content", token}});
         return;
     }
+    std::lock_guard<std::mutex> lock(streamMutex_);
     // Reasoning stays out of the answer. A tag may be split across tokens, so a possible
     // tag prefix is held back.
     std::string text = held_ + token;
@@ -901,14 +1032,17 @@ void JsonEventOutputHandler::printStreamToken(const std::string& token) {
     }
     // One event per token fills a pipe faster than a UI draws it, so tokens go in small batches.
     pending_ += visibleText;
-    if (std::chrono::steady_clock::now() - lastTokens_ >= kTokenBatch) flushTokens();
+    if (std::chrono::steady_clock::now() - lastTokens_ >= kTokenBatch) flushTokensLocked();
 }
 
 void JsonEventOutputHandler::printStreamEnd() {
     // Legacy: no event — stream end is signaled by the answer event.
     if (!stdio()) return;
-    if (!inThink_) pending_ += held_;
-    flushTokens();
+    {
+        std::lock_guard<std::mutex> lock(streamMutex_);
+        if (!inThink_) pending_ += held_;
+        flushTokensLocked();
+    }
     resetStream();
 }
 
