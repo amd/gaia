@@ -506,8 +506,13 @@ json BashTools::doSystemInfo(const json& /*args*/) {
 
     result["cpu_count"] = std::thread::hardware_concurrency();
     const std::optional<CpuTicks> before = cpuTicks();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    const std::optional<CpuTicks> after = cpuTicks();
+    std::optional<CpuTicks> after;
+    // macOS updates its tick counts now and then, so two reads 100 ms apart can be identical.
+    for (int waited = 0; waited < 10; ++waited) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        after = cpuTicks();
+        if (!before || !after || after->total > before->total) break;
+    }
     if (before && after && after->total > before->total) {
         result["cpu_percent"] =
             tenths(100.0 * static_cast<double>(after->busy - before->busy) / static_cast<double>(after->total - before->total));
