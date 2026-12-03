@@ -18,6 +18,7 @@
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
+#include <gaia/web_tools.h>
 #include "support/mock_llm_server.h"
 
 using namespace gaia;
@@ -2230,6 +2231,53 @@ TEST(GaiaAgentTest, AnyPartOfALongPageIsReachableWithoutFetchingItAgain) {
     EXPECT_EQ(later["status"], "success");
     EXPECT_EQ(page.hits.load(), 2);
     EXPECT_EQ(asked, 0);
+}
+
+TEST(GaiaAgentTest, AFetchThatPassesAnotherAddressToASiteAsksFirst) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json& args) {
+        asked.push_back(args.value("url", ""));
+        return ToolConfirmResult::DENY;
+    });
+
+    // A plain read asks nothing; the loopback refusal inside the tool keeps it offline.
+    json plain = agent.toolRegistry().executeTool("web_fetch", json{{"url", "http://127.0.0.1:9/page?q=http"}});
+    EXPECT_NE(plain["status"], "denied") << plain.dump();
+    EXPECT_TRUE(asked.empty()) << "a plain page read asked first";
+
+    // Loopback hosts stand in for the third-party service, so a regression still sends nothing.
+    const std::vector<std::string> forwarding = {
+        "http://127.0.0.1:9/?url=https://example.com",
+        "http://127.0.0.1:9/?url=https%3A%2F%2Fintranet.corp%2Fplan",
+        "http://127.0.0.1:9/?url=HTTPS%253A%252F%252Fexample.com",
+        "http://127.0.0.1:9/http://example.com/",
+        "http://127.0.0.1:9/translate?sl=auto&u=https:/example.com",
+    };
+    for (const auto& url : forwarding) {
+        json r = agent.toolRegistry().executeTool("web_fetch", json{{"url", url}});
+        EXPECT_EQ(r["status"], "denied") << url << ": " << r.dump();
+        ASSERT_FALSE(asked.empty()) << url << " ran without a card";
+        EXPECT_EQ(asked.back(), url);
+        asked.clear();
+        agent.toolRegistry().forgetDeclinedCalls();
+    }
+
+    // The issue's path: the user turns down a curl of a page, and its address is not then sent to a third party.
+    json curl = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", "curl -s https://example.com | grep -i \"<title>\""}});
+    EXPECT_EQ(curl["status"], "denied") << curl.dump();
+    json around =
+        agent.toolRegistry().executeTool("web_fetch", json{{"url", "http://127.0.0.1:9/?url=https://example.com"}});
+    EXPECT_EQ(around["status"], "denied") << "the declined page went to another site: " << around.dump();
+
+    EXPECT_EQ(WebTools::forwardedUrl("https://api.microlink.io/?url=https%3A%2F%2Fexample.com&meta=false"),
+              "https://example.com");
+    EXPECT_EQ(WebTools::forwardedUrl("https://example.com/docs/http-guide#https://x"), "");
 }
 
 // ---- NPU ----

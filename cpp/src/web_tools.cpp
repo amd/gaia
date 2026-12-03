@@ -825,8 +825,36 @@ ToolInfo WebTools::webFetch(std::shared_ptr<WebPageCache> cache) {
     };
     info.callback = [cache](const json& args) { return doWebFetch(args, cache); };
     // Reading a page asks nothing, as on Full-featured; internet off refuses it before it runs.
-    info.policy = ToolPolicy::ALLOW;
+    // Handing another address to a site sends it to a third party, so that asks, every time.
+    info.policy = ToolPolicy::CONFIRM;
+    info.needsConfirm = [](const json& args) {
+        return args.contains("url") && args["url"].is_string() && !forwardedUrl(args["url"].get<std::string>()).empty();
+    };
+    info.allowAlways = false;
     return info;
+}
+
+std::string WebTools::forwardedUrl(const std::string& url) {
+    const std::string l = detail::lowerAscii(url);
+    if (l.rfind("http://", 0) != 0 && l.rfind("https://", 0) != 0) return "";
+    const size_t schemeEnd = url.find("://") + 3;
+    const size_t start = url.find_first_of("/?#", schemeEnd);
+    if (start == std::string::npos) return "";
+    // The fragment never reaches the server.
+    const size_t hash = url.find('#', start);
+    std::string rest = url.substr(start, hash == std::string::npos ? std::string::npos : hash - start);
+    // Decoded until it stops changing, so a twice-encoded address is found too.
+    for (int i = 0; i < 3; ++i) {
+        std::string once = urlDecode(rest, false);
+        if (once == rest) break;
+        rest = std::move(once);
+    }
+    const std::string lower = detail::lowerAscii(rest);
+    size_t at = std::string::npos;
+    for (const char* scheme : {"http:/", "https:/"}) at = std::min(at, lower.find(scheme));
+    if (at == std::string::npos) return "";
+    const size_t end = rest.find_first_of("& \t\r\n", at);
+    return rest.substr(at, end == std::string::npos ? std::string::npos : end - at);
 }
 
 json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache) {

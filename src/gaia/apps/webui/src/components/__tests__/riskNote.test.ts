@@ -29,6 +29,17 @@ describe('riskNoteText', () => {
         expect(stripIsolates(riskNoteText(odd, ar))).toMatch(/^لا يستطيع GAIA التحقق[^:]*\./);
     });
 
+    it('says in each language that a web read sends an address to another site', () => {
+        const sent = 'This sends https://intranet.example/plan to api.microlink.io, another site.';
+        expect(stripIsolates(riskNoteText(sent, en))).toBe(sent);
+        for (const locale of ['ar', 'es-419', 'pt-BR'] as const) {
+            const said = stripIsolates(riskNoteText(sent, translator(locale)));
+            expect(said).not.toBe(sent);
+            expect(said).toContain('https://intranet.example/plan');
+            expect(said).toContain('api.microlink.io');
+        }
+    });
+
     it("shows any other agent's note as written", () => {
         expect(riskNoteText('Sends your commits to the remote repository.', ar)).toBe('Sends your commits to the remote repository.');
     });

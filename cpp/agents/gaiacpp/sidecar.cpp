@@ -32,6 +32,7 @@
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/web_tools.h>
 
 #include "bash_tools.h"
 #include "cli_setup.h"
@@ -379,6 +380,23 @@ std::string pathAccessQuestion(const json& args) {
     if (kind == "folder") return "Allow GAIA to use the folder " + path + " and everything in it for this session?";
     if (kind == "file") return "Allow GAIA to use the file " + path + " for this session?";
     return "Allow GAIA to use " + path + " for this session?";
+}
+
+std::string forwardingQuestion(const json& args) {
+    const std::string url = args.value("url", "");
+    return "Send " + visible(WebTools::forwardedUrl(url), Shown::Name) + " to another site? GAIA would fetch " +
+           visible(url, Shown::Name);
+}
+
+// The card's risk line for a fetch that hands another address to a site; "" for a plain read.
+// The Agent UI matches this wording (riskNote.ts) to show it in the user's language.
+std::string forwardingNote(const std::string& url) {
+    const std::string passed = WebTools::forwardedUrl(url);
+    if (passed.empty()) return "";
+    const size_t from = url.find("://") + 3;
+    std::string site = url.substr(from, url.find_first_of("/?#", from) - from);
+    if (const size_t at = site.rfind('@'); at != std::string::npos) site.erase(0, at + 1);
+    return "This sends " + visible(passed, Shown::Name) + " to " + visible(site, Shown::Name) + ", another site.";
 }
 
 bool sameOrInside(const std::string& path, const std::string& folder) {
@@ -920,6 +938,7 @@ private:
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                           : pathAccess ? pathAccessQuestion(args)
+                                          : tool == "web_fetch" ? forwardingQuestion(args)
                                                        : !autoSummary.empty() ? autoSummary : "Use " + tool;
         json ev = {{"type", "needs_confirmation"},
                    {"run_id", run->id},
@@ -941,6 +960,10 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
+        if (tool == "web_fetch") {
+            const std::string note = forwardingNote(args.value("url", ""));
+            if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
+        }
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();
