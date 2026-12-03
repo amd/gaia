@@ -28,6 +28,7 @@
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
+#include "support/mock_mcp_tools_server.h"
 
 using gaia::json;
 
@@ -217,6 +218,79 @@ TEST_F(GaiacppCli, AnUnreachableMcpServerStopsTheRunUnlessMarkedOptional) {
     EXPECT_NE(started.stderr_output.find("'tools-that-are-down'"), std::string::npos) << started.stderr_output;
     EXPECT_NE(started.stderr_output.find("marked optional"), std::string::npos) << started.stderr_output;
     EXPECT_EQ(lenient.requestCount(), 1);
+}
+
+std::set<std::string> offeredTools(const std::string& body) {
+    std::set<std::string> names;
+    for (const auto& t : json::parse(body).value("tools", json::array())) {
+        names.insert(t["function"]["name"].get<std::string>());
+    }
+    return names;
+}
+
+TEST_F(GaiacppCli, DisallowedToolsAreNeitherOfferedNorRunAndATypoStopsTheRun) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"echo hi"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    // Comma- and space-separated, repeatable, globs: as the Python agent's flag.
+    const gaia::ProcessResult r =
+        run(mock, "", " --yolo --disallowed-tools \"file_w*,bash_execute\" --disallowed-tools \"git_log git_show\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto offered = offeredTools(bodies[0]);
+    for (const char* off : {"file_write", "bash_execute", "git_log", "git_show"}) {
+        EXPECT_FALSE(offered.count(off)) << off << " is still offered";
+    }
+    EXPECT_TRUE(offered.count("file_read"));
+    EXPECT_TRUE(offered.count("git_diff"));
+    EXPECT_EQ(bodies[1].find("exit_code"), std::string::npos) << "the withheld shell ran: " << bodies[1];
+
+    bench::MockLlmServer typo;
+    const gaia::ProcessResult bad = run(typo, "", " --disallowed-tools no_such_tool");
+    EXPECT_EQ(bad.exitCode, 1);
+    EXPECT_NE(bad.stderr_output.find("--disallowed-tools: No tool matches no_such_tool. This agent's tools: "),
+              std::string::npos)
+        << bad.stderr_output;
+    EXPECT_EQ(typo.requestCount(), 0) << "no model call before the flag is settled";
+
+    bench::MockLlmServer empty;
+    const gaia::ProcessResult none = run(empty, "", " --disallowed-tools \" , \"");
+    EXPECT_EQ(none.exitCode, 2) << none.stderr_output;
+    EXPECT_NE(none.stderr_output.find("--disallowed-tools needs at least one tool name"), std::string::npos)
+        << none.stderr_output;
+}
+
+// alwaysAllow lets a headless run use the tools it names; --disallowed-tools
+// still withholds one, and the rest still need --dangerously-skip-permissions.
+TEST_F(GaiacppCli, AnMcpServersAlwaysAllowRunsItsToolsInAHeadlessRun) {
+    bench::MockMcpToolsServer tools({"get_issue", "get_repo", "delete_repo"});
+    const fs::path config = dir_ / "mcp.json";
+    std::ofstream(config) << json{{"mcpServers", {{"gh", tools.config({{"alwaysAllow", {"get_*"}}})}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("mcp_gh_get_issue", "{}"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("mcp_gh_delete_repo", "{}"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const gaia::ProcessResult r =
+        run(mock, "", " --mcp-config \"" + config.string() + "\" --disallowed-tools mcp_gh_get_repo");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(tools.calls("get_issue"), 1) << r.stderr_output;
+    EXPECT_EQ(tools.calls("delete_repo"), 0) << "not in alwaysAllow, and nobody could approve it";
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    const auto offered = offeredTools(bodies[0]);
+    EXPECT_TRUE(offered.count("mcp_gh_get_issue"));
+    EXPECT_FALSE(offered.count("mcp_gh_get_repo")) << "withheld even though alwaysAllow names it";
+    EXPECT_NE(bodies[2].find("dangerously-skip-permissions"), std::string::npos) << bodies[2];
+
+    // A malformed entry stops the run before any model call, naming the server.
+    std::ofstream(config) << json{{"mcpServers", {{"gh", tools.config({{"alwaysAllow", "get_*"}})}}}}.dump();
+    bench::MockLlmServer refused;
+    const gaia::ProcessResult bad = run(refused, "", " --mcp-config \"" + config.string() + "\"");
+    EXPECT_EQ(bad.exitCode, 1);
+    EXPECT_NE(bad.stderr_output.find("MCP server 'gh': \"alwaysAllow\" must be an array"), std::string::npos)
+        << bad.stderr_output;
+    EXPECT_EQ(refused.requestCount(), 0);
 }
 
 // `steps` reads of distinct files, then an answer (also what a closing call gets).

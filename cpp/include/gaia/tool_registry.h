@@ -43,6 +43,7 @@ public:
 
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
+    /// A name withholdTools() matched is dropped without registering.
     /// @throws std::runtime_error if a tool with the same name is already registered.
     void registerTool(ToolInfo info);
 
@@ -71,6 +72,40 @@ public:
     /// Remove a tool from the registry.
     bool removeTool(const std::string& name);
 
+    /// The longest tool-name glob withholdTools() and an MCP server's "alwaysAllow" accept.
+    static constexpr size_t kMaxToolGlob = 256;
+
+    /// The longest tool name a glob is tried against. A star costs a pass over the
+    /// name, so a longer one (only a hostile server sends one) counts as withheld
+    /// while anything is, and is never pre-approved.
+    static constexpr size_t kMaxMatchedName = 1024;
+
+    /// Why `pattern` can't be a tool-name glob ("is empty", too long), "" when it can.
+    static std::string toolGlobProblem(const std::string& pattern);
+
+    /// Remove every tool whose name matches one of `patterns` (bare-name globs:
+    /// `*`, `?`, `[a-z]`, `\x`), and drop any tool registered later under a
+    /// matching name, so an MCP server connected or reconnected afterwards can't
+    /// bring one back. Mirrors the Python agent's deny_tools().
+    /// @return The names removed now, sorted.
+    /// @throws std::invalid_argument naming every pattern that is empty, too long or
+    ///         matches no registered tool, and the tools there are. Nothing is
+    ///         withheld then.
+    std::vector<std::string> withholdTools(const std::vector<std::string>& patterns);
+
+    /// Whether withholdTools() keeps a tool of this name out.
+    bool isWithheld(const std::string& name) const;
+
+    /// Run this CONFIRM tool without asking, as a standing "always allow" grant
+    /// would. A DENY policy and a disabled tool still refuse. Forgotten when the
+    /// tool is removed, so a tool registered later under the same name doesn't
+    /// inherit it.
+    /// @return false when no such tool is registered or it refuses standing grants.
+    bool preApprove(const std::string& name);
+
+    /// Whether preApprove() holds for this registered tool.
+    bool isPreApproved(const std::string& name) const { return preApproved_.count(name) > 0; }
+
     /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
     void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }
 
@@ -83,7 +118,7 @@ public:
     /// Get the number of registered tools.
     size_t size() const;
 
-    /// Clear all registered tools.
+    /// Clear all registered tools. Withheld names stay withheld.
     void clear();
 
     /// Format tools as a string for LLM system prompt.
@@ -179,6 +214,8 @@ private:
     ToolConfirmCallback confirmCallback_;
     ToolPolicy defaultPolicy_ = ToolPolicy::ALLOW;
     std::shared_ptr<AllowedToolsStore> allowedStore_;
+    std::vector<std::string> withheldPatterns_;  // kept so a tool registered later is dropped too
+    std::set<std::string> preApproved_;
 
     /// Convert string to lowercase for case-insensitive matching.
     static std::string toLower(const std::string& s);

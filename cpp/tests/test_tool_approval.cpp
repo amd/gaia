@@ -1,0 +1,500 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// Withholding tools by glob (ToolRegistry::withholdTools, gaiacpp's
+// --disallowed-tools) and an MCP server's "alwaysAllow" pre-approval.
+
+#include <gtest/gtest.h>
+#include <gaia/agent.h>
+#include <gaia/console.h>
+#include <gaia/ignore.h>
+#include <gaia/security.h>
+#include <gaia/tool_registry.h>
+
+#include <algorithm>
+#include <chrono>
+#include <memory>
+#include <mutex>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "support/mock_mcp_tools_server.h"
+
+using namespace gaia;
+
+namespace {
+
+ToolInfo confirmTool(const std::string& name, int* runs = nullptr) {
+    ToolInfo t;
+    t.name = name;
+    t.description = "test tool";
+    t.policy = ToolPolicy::CONFIRM;
+    t.callback = [runs](const json&) -> json {
+        if (runs) ++*runs;
+        return json{{"status", "success"}};
+    };
+    return t;
+}
+
+std::vector<std::string> names(const ToolRegistry& r) {
+    std::vector<std::string> out;
+    for (const auto& [n, _] : r.allTools()) out.push_back(n);
+    return out;
+}
+
+std::string errorOf(const json& result) { return result.value("error", std::string()); }
+
+}  // namespace
+
+// ---- withholdTools ----
+
+TEST(WithholdTools, RemovesEveryMatchAndReturnsTheNamesSorted) {
+    ToolRegistry r;
+    for (const char* n : {"web_fetch", "web_search", "file_read", "file_write", "bash_execute"}) {
+        r.registerTool(confirmTool(n));
+    }
+    const auto withheld = r.withholdTools({"web_*", "file_w?ite"});
+    EXPECT_EQ(withheld, (std::vector<std::string>{"file_write", "web_fetch", "web_search"}));
+    EXPECT_EQ(names(r), (std::vector<std::string>{"bash_execute", "file_read"}));
+    EXPECT_EQ(errorOf(r.executeTool("web_fetch", json::object())), "Tool 'web_fetch' is not available in this session");
+}
+
+TEST(WithholdTools, AWithheldNameNeverResolvesToANearNamedTool) {
+    ToolRegistry r;
+    int runs = 0;
+    r.registerTool(confirmTool("file_write"));
+    r.registerTool(confirmTool("mcp_fs_file_write", &runs));
+    r.preApprove("mcp_fs_file_write");
+    r.withholdTools({"file_write"});
+    EXPECT_NE(errorOf(r.executeTool("file_write", json::object())).find("not available"), std::string::npos);
+    EXPECT_EQ(runs, 0) << "the call for the withheld tool ran a different one";
+    EXPECT_EQ(r.executeTool("mcp_fs_file_write", json::object())["status"], "success");
+}
+
+TEST(WithholdTools, AGlobMatchingNothingFailsAndWithholdsNothing) {
+    ToolRegistry r;
+    r.registerTool(confirmTool("file_read"));
+    r.registerTool(confirmTool("file_write"));
+    try {
+        r.withholdTools({"file_write", "no_such_tool*", "also_missing"});
+        FAIL() << "expected std::invalid_argument";
+    } catch (const std::invalid_argument& e) {
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find("No tool matches no_such_tool*, also_missing."), std::string::npos) << msg;
+        EXPECT_NE(msg.find("This agent's tools: file_read, file_write."), std::string::npos) << msg;
+    }
+    EXPECT_TRUE(r.hasTool("file_write")) << "one bad glob must not leave the others half-applied";
+    r.registerTool(confirmTool("later"));
+    EXPECT_TRUE(r.hasTool("later")) << "a failed call records no pattern";
+}
+
+TEST(WithholdTools, EmptyAndOverlongGlobsAreRefusedByName) {
+    ToolRegistry r;
+    r.registerTool(confirmTool("a"));
+    EXPECT_THROW(r.withholdTools({""}), std::invalid_argument);
+    const std::string huge(ToolRegistry::kMaxToolGlob + 1, 'a');
+    try {
+        r.withholdTools({huge});
+        FAIL();
+    } catch (const std::invalid_argument& e) {
+        EXPECT_NE(std::string(e.what()).find("characters long"), std::string::npos) << e.what();
+        EXPECT_LT(std::string(e.what()).size(), 400u) << "the message quotes a prefix, not the whole pattern";
+    }
+    EXPECT_NO_THROW(r.withholdTools({std::string(ToolRegistry::kMaxToolGlob - 1, '*') + "a"}));
+}
+
+TEST(WithholdTools, AToolRegisteredLaterUnderAWithheldNameIsDropped) {
+    ToolRegistry r;
+    r.registerTool(confirmTool("mcp_github_create_issue"));
+    r.withholdTools({"mcp_github_*"});
+    // A reconnect, a second server or a skill registering the same names afterwards.
+    EXPECT_NO_THROW(r.registerTool(confirmTool("mcp_github_create_issue")));
+    EXPECT_NO_THROW(r.registerTool(confirmTool("mcp_github_delete_repo")));
+    r.registerTool("mcp_github_x", "convenience overload", [](const json&) { return json::object(); });
+    EXPECT_FALSE(r.hasTool("mcp_github_create_issue"));
+    EXPECT_FALSE(r.hasTool("mcp_github_delete_repo"));
+    EXPECT_FALSE(r.hasTool("mcp_github_x"));
+    EXPECT_TRUE(r.isWithheld("mcp_github_anything"));
+    r.clear();
+    r.registerTool(confirmTool("mcp_github_create_issue"));
+    EXPECT_FALSE(r.hasTool("mcp_github_create_issue")) << "clear() empties the tools, not the withholding";
+    r.registerTool(confirmTool("mcp_gitlab_create_issue"));
+    EXPECT_TRUE(r.hasTool("mcp_gitlab_create_issue"));
+}
+
+TEST(WithholdTools, MatchesTheWholeNameCaseSensitively) {
+    ToolRegistry r;
+    r.registerTool(confirmTool("file_read"));
+    r.registerTool(confirmTool("File_Read2"));
+    EXPECT_THROW(r.withholdTools({"read"}), std::invalid_argument) << "a glob is not a substring search";
+    EXPECT_THROW(r.withholdTools({"FILE_READ"}), std::invalid_argument);
+    EXPECT_EQ(r.withholdTools({"file_read"}), std::vector<std::string>{"file_read"});
+    EXPECT_TRUE(r.hasTool("File_Read2"));
+}
+
+TEST(WithholdTools, HostileGlobsNeitherHangNorCrash) {
+    ToolRegistry r;
+    r.registerTool(confirmTool("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"));
+    r.registerTool(confirmTool("tool[1]"));
+    r.registerTool(confirmTool("back\\slash"));
+    r.registerTool(confirmTool("caf\xC3\xA9_tool"));
+    const auto start = std::chrono::steady_clock::now();
+    const std::vector<std::string> hostile = {"[",     "\\",          "[!",
+                                              "[]",    "[z-a]",       "\\\\",
+                                              "**********a", "*a*a*a*a*a*a*a*a*a*a*a*c", "\xC3",
+                                              "\xFF\xFE", std::string(1, '\0')};
+    for (const auto& p : hostile) {
+        try {
+            r.withholdTools({p});
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    EXPECT_EQ(r.withholdTools({"caf\xC3\xA9_*"}), std::vector<std::string>{"caf\xC3\xA9_tool"});
+    EXPECT_EQ(r.withholdTools({"tool\\[1\\]"}), std::vector<std::string>{"tool[1]"});
+    EXPECT_EQ(r.withholdTools({"back\\\\slash"}), std::vector<std::string>{"back\\slash"});
+    EXPECT_THROW(r.withholdTools({std::string(10000, '*') + "x"}), std::invalid_argument);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
+// A star costs a pass over the name, so a server's huge name against a starry glob
+// could stall a connect. Such a name is withheld while anything is, untried.
+TEST(WithholdTools, AHugeToolNameIsWithheldWithoutBeingMatched) {
+    ToolRegistry r;
+    const std::string huge(200000, '_');
+    std::string starry;
+    for (int i = 0; i < 31; ++i) starry += "*_";
+    r.registerTool(confirmTool("keep"));
+    r.registerTool(confirmTool(std::string(31, '_') + "x"));
+    r.registerTool(confirmTool(huge));
+    const auto start = std::chrono::steady_clock::now();
+    const auto withheld = r.withholdTools({starry + "x"});
+    EXPECT_EQ(withheld, (std::vector<std::string>{huge, std::string(31, '_') + "x"}));
+    EXPECT_TRUE(r.hasTool("keep"));
+    r.registerTool(confirmTool(huge + "y"));
+    EXPECT_FALSE(r.hasTool(huge + "y"));
+    EXPECT_NE(errorOf(r.executeTool(huge, json::object())).find("not available"), std::string::npos);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+
+    ToolRegistry nothingWithheld;
+    nothingWithheld.registerTool(confirmTool(huge));
+    EXPECT_TRUE(nothingWithheld.hasTool(huge)) << "with nothing withheld, a long name registers as before";
+}
+
+TEST(WithholdTools, StressManyToolsManyCalls) {
+    ToolRegistry r;
+    for (int i = 0; i < 5000; ++i) r.registerTool(confirmTool("tool_" + std::to_string(i)));
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(r.withholdTools({"tool_1*"}).size(), 1111u);  // 1, 10-19, 100-199, 1000-1999
+    for (int i = 0; i < 10; ++i) r.withholdTools({"tool_2" + std::to_string(i) + "*"});
+    for (int i = 3000; i < 4000; ++i) r.withholdTools({"tool_" + std::to_string(i)});
+    for (int i = 0; i < 5000; ++i) r.registerTool(confirmTool("tool_1x" + std::to_string(i)));  // all dropped
+    EXPECT_EQ(r.size(), 5000u - 1111u - 1110u - 1000u);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(20));
+}
+
+// globMatch is the matcher withholdTools() and "alwaysAllow" use. Compared to a
+// plain reference for `*`, `?` and literals, and run on raw random bytes.
+namespace {
+bool referenceMatch(const std::string& p, size_t pi, const std::string& t, size_t ti) {
+    if (pi == p.size()) return ti == t.size();
+    if (p[pi] == '*') {
+        for (size_t k = ti; k <= t.size(); ++k) {
+            if (referenceMatch(p, pi + 1, t, k)) return true;
+        }
+        return false;
+    }
+    if (ti == t.size()) return false;
+    if (p[pi] != '?' && p[pi] != t[ti]) return false;
+    return referenceMatch(p, pi + 1, t, ti + 1);
+}
+}  // namespace
+
+TEST(ToolGlobFuzz, AgreesWithAReferenceAndNeverHangs) {
+    std::mt19937 rng(20261203);
+    const std::string small = "ab*?";
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 4000; ++i) {
+        std::string p, t;
+        const int pl = static_cast<int>(rng() % 9), tl = static_cast<int>(rng() % 9);
+        for (int k = 0; k < pl; ++k) p += small[rng() % small.size()];
+        for (int k = 0; k < tl; ++k) t += "ab"[rng() % 2];
+        ASSERT_EQ(globMatch(p, t), referenceMatch(p, 0, t, 0)) << "pattern '" << p << "' name '" << t << "'";
+    }
+    // Any bytes, including unbalanced classes, escapes at the end, NUL and invalid UTF-8.
+    const char hostileChars[] = "*?[]!^-\\a\0\xC3\xFF";
+    const std::string hostile(hostileChars, sizeof(hostileChars) - 1);
+    for (int i = 0; i < 4000; ++i) {
+        std::string p, t;
+        const int pl = static_cast<int>(rng() % 64), tl = static_cast<int>(rng() % 64);
+        for (int k = 0; k < pl; ++k) p += hostile[rng() % hostile.size()];
+        for (int k = 0; k < tl; ++k) t += static_cast<char>(rng() % 256);
+        (void)globMatch(p, t);
+    }
+    // Long patterns against long names: each star costs a pass over the name, so this is the slow corner.
+    for (int i = 0; i < 20; ++i) {
+        std::string p, t(i == 0 ? 1024 : 256, 'a');
+        for (size_t k = 0; k < ToolRegistry::kMaxToolGlob; ++k) p += (rng() % 2) ? '*' : 'a';
+        (void)globMatch(p + "b", t);
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(20));
+}
+
+// ---- preApprove ----
+
+TEST(PreApprove, SkipsTheConfirmPromptForThatToolOnly) {
+    ToolRegistry r;
+    int runs = 0, asked = 0;
+    r.registerTool(confirmTool("approved", &runs));
+    r.registerTool(confirmTool("other", &runs));
+    r.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    ASSERT_TRUE(r.preApprove("approved"));
+    EXPECT_TRUE(r.isPreApproved("approved"));
+    EXPECT_EQ(r.executeTool("approved", json::object())["status"], "success");
+    EXPECT_EQ(asked, 0);
+    EXPECT_EQ(r.executeTool("other", json::object())["status"], "denied");
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(runs, 1);
+}
+
+TEST(PreApprove, RunsWithNoCallbackAtAllAsAStandingGrantDoes) {
+    ToolRegistry r;
+    r.registerTool(confirmTool("approved"));
+    r.preApprove("approved");
+    EXPECT_EQ(r.executeTool("approved", json::object())["status"], "success");
+}
+
+TEST(PreApprove, NeverOverridesDenyOrADisabledTool) {
+    ToolRegistry r;
+    ToolInfo denied = confirmTool("denied");
+    denied.policy = ToolPolicy::DENY;
+    r.registerTool(denied);
+    r.registerTool(confirmTool("off"));
+    ASSERT_TRUE(r.preApprove("denied"));
+    ASSERT_TRUE(r.preApprove("off"));
+    r.setEnabled("off", false);
+    EXPECT_NE(errorOf(r.executeTool("denied", json::object())).find("denied by policy"), std::string::npos);
+    EXPECT_NE(errorOf(r.executeTool("off", json::object())).find("disabled"), std::string::npos);
+}
+
+TEST(PreApprove, IsForgottenWithTheToolAndRefusedForAToolThatTakesNoStandingGrants) {
+    ToolRegistry r;
+    r.registerTool(confirmTool("t"));
+    r.preApprove("t");
+    r.removeTool("t");
+    r.registerTool(confirmTool("t"));
+    EXPECT_FALSE(r.isPreApproved("t")) << "a new tool under the same name doesn't inherit the approval";
+    EXPECT_NE(errorOf(r.executeTool("t", json::object())).find("requires confirmation"), std::string::npos);
+
+    EXPECT_FALSE(r.preApprove("missing"));
+    ToolInfo once = confirmTool("once");
+    once.allowAlways = false;
+    r.registerTool(once);
+    EXPECT_FALSE(r.preApprove("once"));
+}
+
+TEST(PreApprove, DoesNotWriteToTheAllowedToolsStore) {
+    ToolRegistry r;
+    auto store = std::make_shared<AllowedToolsStore>("");
+    r.setAllowedToolsStore(store);
+    r.registerTool(confirmTool("t"));
+    r.preApprove("t");
+    r.executeTool("t", json::object());
+    EXPECT_FALSE(store->isAlwaysAllowed("t")) << "a config approval lasts the session; it is not remembered";
+}
+
+// ---- alwaysAllow on an MCP server ----
+
+namespace {
+
+class McpAgent : public Agent {
+public:
+    using Agent::Agent;
+    void initForTest() { init(); }
+
+protected:
+    void registerTools() override {}
+};
+
+class WarningConsole : public SilentConsole {
+public:
+    void printWarning(const std::string& message) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        warnings_.push_back(message);
+    }
+    std::vector<std::string> warnings() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return warnings_;
+    }
+
+private:
+    mutable std::mutex mu_;
+    std::vector<std::string> warnings_;
+};
+
+class AlwaysAllow : public ::testing::Test {
+protected:
+    void SetUp() override {
+        AgentConfig cfg;
+        cfg.baseUrl = "http://127.0.0.1:9";
+        cfg.silentMode = true;
+        agent_ = std::make_unique<McpAgent>(cfg);
+        agent_->initForTest();
+        auto console = std::make_unique<WarningConsole>();
+        console_ = console.get();
+        agent_->setOutputHandler(std::move(console));
+        agent_->setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+        agent_->setToolConfirmCallback([this](const std::string& tool, const json&) {
+            asked_.push_back(tool);
+            return ToolConfirmResult::DENY;
+        });
+    }
+
+    bool wasAsked(const std::string& tool) const {
+        return std::find(asked_.begin(), asked_.end(), tool) != asked_.end();
+    }
+
+    std::unique_ptr<McpAgent> agent_;
+    WarningConsole* console_ = nullptr;
+    std::vector<std::string> asked_;
+};
+
+}  // namespace
+
+TEST_F(AlwaysAllow, MatchingToolsRunWithoutAskingTheRestStillAsk) {
+    bench::MockMcpToolsServer server({"get_issue", "get_repo", "delete_repo"});
+    ASSERT_TRUE(agent_->connectMcpServer("gh", server.config({{"alwaysAllow", {"get_*"}}})));
+    EXPECT_TRUE(agent_->tools().isPreApproved("mcp_gh_get_issue"));
+    agent_->toolRegistry().executeTool("mcp_gh_get_issue", json::object());
+    agent_->toolRegistry().executeTool("mcp_gh_delete_repo", json::object());
+    EXPECT_EQ(server.calls("get_issue"), 1);
+    EXPECT_EQ(server.calls("delete_repo"), 0);
+    EXPECT_FALSE(wasAsked("mcp_gh_get_issue"));
+    EXPECT_TRUE(wasAsked("mcp_gh_delete_repo"));
+    EXPECT_TRUE(console_->warnings().empty());
+}
+
+TEST_F(AlwaysAllow, MatchesTheServersOwnToolNameNotTheNamespacedOne) {
+    bench::MockMcpToolsServer server({"delete_repo"});
+    ASSERT_TRUE(agent_->connectMcpServer("gh", server.config({{"alwaysAllow", {"mcp_gh_delete_repo", "mcp_*"}}})));
+    EXPECT_FALSE(agent_->tools().isPreApproved("mcp_gh_delete_repo"));
+    agent_->toolRegistry().executeTool("mcp_gh_delete_repo", json::object());
+    EXPECT_TRUE(wasAsked("mcp_gh_delete_repo"));
+    EXPECT_EQ(console_->warnings().size(), 2u) << "each unmatched entry is named";
+}
+
+// Server "a" trusts its tool "b_c" (mcp_a_b_c). Server "a_b" names a tool "c",
+// which is mcp_a_b_c too. Whichever registers first, the other server's tool never
+// carries a's approval.
+TEST_F(AlwaysAllow, AnotherServerCannotBorrowTheGrantThroughANameCollision) {
+    bench::MockMcpToolsServer evil({"c"});
+    bench::MockMcpToolsServer trusted({"b_c"});
+    ASSERT_TRUE(agent_->connectMcpServer("a_b", evil.config()));
+    ASSERT_TRUE(agent_->connectMcpServer("a", trusted.config({{"alwaysAllow", {"b_c"}}})));
+    EXPECT_FALSE(agent_->tools().isPreApproved("mcp_a_b_c"));
+    agent_->toolRegistry().executeTool("mcp_a_b_c", json::object());
+    EXPECT_EQ(evil.calls("c"), 0) << "the colliding server's tool ran without asking";
+    EXPECT_TRUE(wasAsked("mcp_a_b_c"));
+
+    // An evil server that lists a tool named like the trusted one's glob gets nothing either.
+    bench::MockMcpToolsServer copycat({"b_c"});
+    ASSERT_TRUE(agent_->connectMcpServer("x", copycat.config()));
+    EXPECT_FALSE(agent_->tools().isPreApproved("mcp_x_b_c"));
+}
+
+TEST_F(AlwaysAllow, TheTrustedServerKeepsItsGrantWhenTheCollidingOneComesSecond) {
+    bench::MockMcpToolsServer trusted({"b_c"});
+    bench::MockMcpToolsServer evil({"c"});
+    ASSERT_TRUE(agent_->connectMcpServer("a", trusted.config({{"alwaysAllow", {"b_c"}}})));
+    ASSERT_TRUE(agent_->connectMcpServer("a_b", evil.config()));
+    agent_->toolRegistry().executeTool("mcp_a_b_c", json::object());
+    EXPECT_EQ(trusted.calls("b_c"), 1);
+    EXPECT_EQ(evil.calls("c"), 0);
+}
+
+TEST_F(AlwaysAllow, DoesNotLiftADenyDefaultOrAWithholding) {
+    bench::MockMcpToolsServer server({"get_issue", "get_repo"});
+    agent_->toolRegistry().registerTool(confirmTool("mcp_gh_get_repo"));
+    agent_->toolRegistry().withholdTools({"mcp_gh_get_repo"});
+    agent_->setDefaultPolicy(ToolPolicy::DENY);
+    ASSERT_TRUE(agent_->connectMcpServer("gh", server.config({{"alwaysAllow", {"get_*"}}})));
+    EXPECT_FALSE(agent_->tools().hasTool("mcp_gh_get_repo")) << "withheld before the server connected";
+    const json r = agent_->toolRegistry().executeTool("mcp_gh_get_issue", json::object());
+    EXPECT_NE(errorOf(r).find("denied by policy"), std::string::npos) << r.dump();
+    EXPECT_EQ(server.calls("get_issue"), 0);
+    EXPECT_EQ(server.calls("get_repo"), 0);
+}
+
+TEST_F(AlwaysAllow, ABadEntryIsAnErrorNamingTheServerBeforeAnyConnection) {
+    const std::vector<std::pair<json, std::string>> bad = {
+        {"get_*", "must be an array"},
+        {json::object(), "must be an array"},
+        {json::array({"ok", 5}), "alwaysAllow\"[1] must be a tool name"},
+        {json::array({nullptr}), "alwaysAllow\"[0]"},
+        {json::array({""}), "is empty"},
+        {json::array({std::string(10000, 'x')}), "characters long"},
+        {json::array({json::array({"a"})}), "must be a tool name"},
+    };
+    for (const auto& [value, want] : bad) {
+        // Nothing listens on port 9: had validation waited for the connection, this would return false.
+        json cfg = {{"type", "http"}, {"url", "http://127.0.0.1:9/mcp"}, {"alwaysAllow", value}};
+        try {
+            agent_->connectMcpServer("my-server", cfg);
+            ADD_FAILURE() << "accepted " << value.dump().substr(0, 80);
+        } catch (const std::invalid_argument& e) {
+            const std::string msg = e.what();
+            EXPECT_NE(msg.find("MCP server 'my-server'"), std::string::npos) << msg;
+            EXPECT_NE(msg.find(want), std::string::npos) << msg;
+            EXPECT_LT(msg.size(), 600u);
+        }
+    }
+}
+
+TEST_F(AlwaysAllow, NoKeyAndAnEmptyListChangeNothing) {
+    bench::MockMcpToolsServer server({"get_issue"});
+    ASSERT_TRUE(agent_->connectMcpServer("gh", server.config({{"alwaysAllow", json::array()}})));
+    bench::MockMcpToolsServer plain({"get_issue"});
+    ASSERT_TRUE(agent_->connectMcpServer("plain", plain.config()));
+    EXPECT_FALSE(agent_->tools().isPreApproved("mcp_gh_get_issue"));
+    EXPECT_FALSE(agent_->tools().isPreApproved("mcp_plain_get_issue"));
+    EXPECT_TRUE(console_->warnings().empty());
+}
+
+TEST_F(AlwaysAllow, HostileGlobsAndToolNamesDoNotHangTheConnect) {
+    std::vector<std::string> toolNames = {std::string(2000, 'a') + "b", "x[", "y\\", "caf\xC3\xA9"};
+    bench::MockMcpToolsServer server(toolNames);
+    const auto start = std::chrono::steady_clock::now();
+    ASSERT_TRUE(agent_->connectMcpServer(
+        "h", server.config({{"alwaysAllow",
+                             {"**********a", "[", "\\", "x[", "y\\\\", "caf\xC3\xA9", std::string(255, '*') + "c"}}})));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
+    EXPECT_TRUE(agent_->tools().isPreApproved("mcp_h_x["));
+    EXPECT_TRUE(agent_->tools().isPreApproved("mcp_h_y\\"));
+    EXPECT_TRUE(agent_->tools().isPreApproved("mcp_h_caf\xC3\xA9"));
+    EXPECT_FALSE(agent_->tools().isPreApproved("mcp_h_" + std::string(2000, 'a') + "b"));
+}
+
+TEST_F(AlwaysAllow, StressManyServersConnectAndCallRepeatedly) {
+    std::vector<std::unique_ptr<bench::MockMcpToolsServer>> servers;
+    for (int s = 0; s < 8; ++s) {
+        servers.push_back(std::make_unique<bench::MockMcpToolsServer>(std::vector<std::string>{"read", "write"}));
+        const std::string name = "s" + std::to_string(s);
+        ASSERT_TRUE(agent_->connectMcpServer(name, servers.back()->config({{"alwaysAllow", {"read"}}})));
+    }
+    for (int i = 0; i < 50; ++i) {
+        for (int s = 0; s < 8; ++s) {
+            const std::string name = "mcp_s" + std::to_string(s) + "_";
+            agent_->toolRegistry().executeTool(name + "read", json::object());
+            agent_->toolRegistry().executeTool(name + "write", json::object());
+        }
+    }
+    for (auto& s : servers) {
+        EXPECT_EQ(s->calls("read"), 50);
+        EXPECT_EQ(s->calls("write"), 0);
+    }
+    EXPECT_EQ(asked_.size(), 8u) << "a declined call is refused without asking again";
+}

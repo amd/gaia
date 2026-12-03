@@ -97,9 +97,14 @@ public:
     /// tools are denied (fail-closed) until one is installed via
     /// setToolConfirmCallback() or the tool is pre-approved in AllowedToolsStore.
     ///
+    /// An optional "alwaysAllow" array of globs pre-approves the tools whose own
+    /// (unprefixed) names match, for this session only (ToolRegistry::preApprove).
+    /// A glob that matches none of the server's tools is a warning, not an error.
+    ///
     /// @param name Friendly name for the server
     /// @param config Config with "command" and optional "args"
     /// @return true if connection succeeded
+    /// @throws std::invalid_argument if "alwaysAllow" is not an array of non-empty strings
     bool connectMcpServer(const std::string& name, const json& config);
 
     /// Connect to an MCP server named by its configured id, resolving the

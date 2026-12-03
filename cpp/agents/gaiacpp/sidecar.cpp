@@ -26,7 +26,6 @@
 #include <gaia/console.h>
 #include <gaia/document_index.h>
 #include <gaia/file_tools.h>
-#include <gaia/ignore.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/security.h>
@@ -1336,26 +1335,11 @@ private:
 
     // Withhold the tools a one-shot's disallowed_tools globs match, as the Python agent's deny_tools does.
     static std::vector<std::string> withholdTools(GaiaAgent& agent, const std::vector<std::string>& patterns) {
-        std::set<std::string> names;
-        for (const auto& [name, info] : agent.tools().allTools()) names.insert(name);
-        std::vector<std::string> unmatched, withheld;
-        for (const auto& p : patterns) {
-            bool any = false;
-            for (const auto& n : names) {
-                if (!globMatch(p, n)) continue;
-                any = true;
-                if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
-            }
-            if (!any) unmatched.push_back(p);
+        try {
+            return agent.toolRegistry().withholdTools(patterns);
+        } catch (const std::invalid_argument& e) {
+            throw BadRequest(400, std::string("disallowed_tools: ") + e.what());
         }
-        if (!unmatched.empty()) {
-            std::string list, all;
-            for (const auto& u : unmatched) list += (list.empty() ? "" : ", ") + u;
-            for (const auto& n : names) all += (all.empty() ? "" : ", ") + n;
-            throw BadRequest(400, "disallowed_tools: No tool matches " + list + ". This agent's tools: " + all + ".");
-        }
-        for (const auto& n : withheld) agent.toolRegistry().removeTool(n);
-        return withheld;
     }
 
     // What a caller may do with the store, which the Python agent shares.

@@ -3,9 +3,12 @@
 
 #include "gaia/tool_registry.h"
 
+#include "gaia/ignore.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -39,6 +42,7 @@ std::string grantKeyOf(const ToolInfo& tool, const json& args) {
 }
 
 void ToolRegistry::registerTool(ToolInfo info) {
+    if (isWithheld(info.name)) return;
     if (tools_.count(info.name)) {
         throw std::runtime_error("Tool already registered: " + info.name);
     }
@@ -119,7 +123,64 @@ bool ToolRegistry::hasTool(const std::string& name) const {
 }
 
 bool ToolRegistry::removeTool(const std::string& name) {
+    preApproved_.erase(name);
     return tools_.erase(name) > 0;
+}
+
+std::string ToolRegistry::toolGlobProblem(const std::string& pattern) {
+    if (pattern.empty()) return "is empty";
+    if (pattern.size() > kMaxToolGlob) {
+        return "is " + std::to_string(pattern.size()) + " characters long; a tool-name glob is at most " +
+               std::to_string(kMaxToolGlob);
+    }
+    return "";
+}
+
+std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::string>& patterns) {
+    for (const auto& p : patterns) {
+        if (const std::string why = toolGlobProblem(p); !why.empty()) {
+            throw std::invalid_argument("The tool glob '" + p.substr(0, 64) + (p.size() > 64 ? "..." : "") + "' " +
+                                        why + ". Name a tool, or a glob such as 'web_*'.");
+        }
+    }
+    std::vector<std::string> problems;
+    std::set<std::string> matched;
+    for (const auto& p : patterns) {
+        bool any = false;
+        for (const auto& [name, _] : tools_) {
+            if (name.size() > kMaxMatchedName) {
+                matched.insert(name);
+                continue;
+            }
+            if (!globMatch(p, name)) continue;
+            any = true;
+            matched.insert(name);
+        }
+        if (!any) problems.push_back(p);
+    }
+    if (!problems.empty()) {
+        std::string list, all;
+        for (const auto& u : problems) list += (list.empty() ? "" : ", ") + u;
+        for (const auto& [name, _] : tools_) all += (all.empty() ? "" : ", ") + name;
+        throw std::invalid_argument("No tool matches " + list + ". This agent's tools: " + all + ".");
+    }
+    withheldPatterns_.insert(withheldPatterns_.end(), patterns.begin(), patterns.end());
+    for (const auto& n : matched) removeTool(n);
+    return {matched.begin(), matched.end()};
+}
+
+bool ToolRegistry::isWithheld(const std::string& name) const {
+    if (withheldPatterns_.empty()) return false;
+    if (name.size() > kMaxMatchedName) return true;
+    return std::any_of(withheldPatterns_.begin(), withheldPatterns_.end(),
+                       [&](const std::string& p) { return globMatch(p, name); });
+}
+
+bool ToolRegistry::preApprove(const std::string& name) {
+    const ToolInfo* tool = findTool(name);
+    if (!tool || !tool->allowAlways) return false;
+    preApproved_.insert(name);
+    return true;
 }
 
 std::string ToolRegistry::offNotice(const std::string& name) const {
@@ -137,6 +198,7 @@ size_t ToolRegistry::size() const {
 
 void ToolRegistry::clear() {
     tools_.clear();
+    preApproved_.clear();
 }
 
 bool ToolRegistry::setEnabled(const std::string& name, bool enabled) {
@@ -247,6 +309,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     if (const std::string off = offNotice(name); !off.empty()) {
         return json{{"status", "error"}, {"error", off}, {"executed", false}};
     }
+    if (isWithheld(name)) {
+        return json{{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};
+    }
     const ToolInfo* tool = findTool(name);
     if (!tool) {
         std::string resolved = resolveName(name);
@@ -300,7 +365,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     if (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs))) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
         const std::string grantKey = tool->grantScope ? grantKeyOf(*tool, effectiveArgs) : resolvedName;
-        if (tool->allowAlways && allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey)) {
+        if (tool->allowAlways && (preApproved_.count(resolvedName) ||
+                                  (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey)))) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
