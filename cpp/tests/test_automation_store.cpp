@@ -393,4 +393,11 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     json listed = agent.toolRegistry().executeTool("list_automations", json::object());
     ASSERT_EQ(listed.value("status", ""), "success");
     EXPECT_EQ(listed.value("count", 0), 2);
+
+    // Before approval: nothing delivers an automation until Discord is paired.
+    EXPECT_NE(agent.automationDeliveryWarning("create_automation").find("only through Discord"), std::string::npos);
+    EXPECT_EQ(agent.automationDeliveryWarning("list_automations"), "");
+    fs::create_directories(dir.path / "discord");
+    std::ofstream(dir.path / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), "");
 }

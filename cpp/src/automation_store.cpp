@@ -1273,6 +1273,8 @@ std::string AutomationStore::confirmSummaryNamed(const std::string& tool, const 
     return confirmSummary(tool, shown);
 }
 
+bool AutomationStore::delivers() const { return discordPaired(resolvePath()); }
+
 bool AutomationStore::discordPaired(const std::string& storePath) const {
     const fs::path bridge = fs::u8path(storePath).parent_path().parent_path() / "discord" / "bridge.json";
     std::error_code ec;

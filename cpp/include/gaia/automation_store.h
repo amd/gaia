@@ -136,6 +136,9 @@ public:
     /// pause_automation, resume_automation, remove_automation.
     void registerTools(ToolRegistry& registry);
 
+    /// Whether anything can deliver an automation now: Discord is paired.
+    bool delivers() const;
+
 private:
     std::string resolvePath() const;
     bool discordPaired(const std::string& storePath) const;

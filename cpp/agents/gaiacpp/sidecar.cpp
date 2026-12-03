@@ -941,6 +941,8 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
+        const std::string undelivered = s.agent ? s.agent->automationDeliveryWarning(tool) : "";
+        if (!undelivered.empty()) ev["prompt_context"]["risk_note"] = undelivered;
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();

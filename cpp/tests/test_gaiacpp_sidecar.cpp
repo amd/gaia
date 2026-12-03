@@ -1483,6 +1483,29 @@ TEST_F(GaiacppSidecar, AnUncheckedShellCommandCarriesARiskNote) {
 }
 #endif
 
+// #9784: the desktop card says before approval that nothing delivers a reminder until Discord is paired.
+TEST_F(GaiacppSidecar, AnAutomationNothingCanDeliverCarriesARiskNote) {
+    const json call = {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}};
+    for (int i = 0; i < 2; ++i) {
+        mock().pushResponse(toolReply("create_automation", call));
+        mock().pushResponse(answerReply("ok"));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.string()});
+
+    auto unpaired = runTurn(*this, port_, "run-auto1", "chat-auto", allowed, "deny");
+    ASSERT_TRUE(unpaired);
+    const std::string note = (*unpaired)["prompt_context"].value("risk_note", "");
+    EXPECT_NE(note.find("only through Discord, which isn't connected"), std::string::npos) << unpaired->dump();
+
+    fs::create_directories(root_ / "home" / "discord");
+    std::ofstream(root_ / "home" / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    auto paired = runTurn(*this, port_, "run-auto2", "chat-auto", allowed, "deny");
+    ASSERT_TRUE(paired);
+    EXPECT_FALSE(paired->contains("prompt_context") && (*paired)["prompt_context"].contains("risk_note"))
+        << paired->dump();
+}
+
 TEST_F(GaiacppSidecar, AlwaysOnAShellCommandCoversThatScopeInThatChatOnly) {
     // mkdir changes the disk, so it asks on every shell (bash, Git Bash, cmd.exe), and its grant is "mkdir commands".
     for (const char* command : {"mkdir sub1", "mkdir sub2", "rmdir sub1", "mkdir sub3", "mkdir sub4"}) {
