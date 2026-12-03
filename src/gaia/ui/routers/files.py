@@ -20,17 +20,25 @@ import threading
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from starlette.requests import ClientDisconnect
 
 from gaia.audio.media import MEDIA_EXTENSIONS, prune_older_than
 from gaia.env import child_env
-from gaia.upload_names import place_copy, reserve_copy_path, upload_copy_stem
+from gaia.security import AllowedPathsEnvError, read_block
+from gaia.upload_names import (
+    place_copy,
+    reserve_copy_path,
+    upload_copy_stem,
+    upload_url_name,
+)
 from gaia.utils.text_decoding import file_encoding
 from gaia.utils.user_folders import documents_dir
 
 from .. import generated_media, session_environment
+from ..database import ChatDatabase
+from ..dependencies import get_db
 from ..models import (
     BrowseResponse,
     FileEntry,
@@ -41,6 +49,7 @@ from ..models import (
     FileStatusRequest,
     FileStatusResponse,
     FileUploadResponse,
+    FolderRefusal,
     OpenFileRequest,
 )
 from ..turn_summary import is_openable
@@ -98,6 +107,16 @@ SEARCH_SETUP_ALLOWANCE_SEC = 1.0
 router = APIRouter(tags=["files"])
 
 
+def _refuse_secret(resolved: Path) -> None:
+    """403 when *resolved* holds credentials or keys, before it is opened."""
+    blocked, _ = read_block(str(resolved))
+    if blocked:
+        raise HTTPException(
+            status_code=403,
+            detail="This file holds credentials, so GAIA won't preview it.",
+        )
+
+
 # ── Upload ───────────────────────────────────────────────────────────────────
 
 
@@ -137,7 +156,7 @@ async def upload_media(request: Request, name: str = Query(..., min_length=1)):
             f"{upload_root} for this recording.",
         )
 
-    stem = upload_copy_stem(name)[:_MEDIA_NAME_CHARS].rstrip("._-")
+    stem = upload_copy_stem(name)[:_MEDIA_NAME_CHARS].rstrip(" ._-") or "attachment"
     dest_path: Optional[Path] = None
     file_size = 0
     try:
@@ -179,7 +198,7 @@ async def upload_media(request: Request, name: str = Query(..., min_length=1)):
     return FileUploadResponse(
         filename=unique_name,
         original_name=name,
-        url=f"/api/files/uploads/{unique_name}",
+        url=f"/api/files/uploads/{upload_url_name(unique_name)}",
         size=file_size,
         content_type="application/octet-stream",
         is_image=False,
@@ -289,7 +308,7 @@ async def upload_file(file: UploadFile = File(...)):
     return FileUploadResponse(
         filename=unique_name,
         original_name=original_name,
-        url=f"/api/files/uploads/{unique_name}",
+        url=f"/api/files/uploads/{upload_url_name(unique_name)}",
         size=file_size,
         content_type=content_type,
         is_image=is_image,
@@ -329,7 +348,10 @@ async def browse_files(path: Optional[str] = None):
 
     # Security: reject null bytes
     if "\x00" in path:
-        raise HTTPException(status_code=400, detail="Invalid path")
+        raise HTTPException(
+            status_code=400,
+            detail={"status": "invalid_path", "message": "Invalid path"},
+        )
 
     raw_path = Path(path)
 
@@ -344,7 +366,11 @@ async def browse_files(path: Optional[str] = None):
     try:
         if raw_path.is_symlink():
             raise HTTPException(
-                status_code=400, detail="Symbolic links are not supported"
+                status_code=400,
+                detail={
+                    "status": "symlink_not_supported",
+                    "message": "Symbolic links are not supported",
+                },
             )
     except PermissionError:
         raise HTTPException(
@@ -353,7 +379,10 @@ async def browse_files(path: Optional[str] = None):
         )
 
     if not resolved.is_dir():
-        raise HTTPException(status_code=404, detail="Directory not found")
+        raise HTTPException(
+            status_code=404,
+            detail={"status": "directory_not_found", "message": "Directory not found"},
+        )
 
     # Determine parent path (clamped to home directory)
     home = Path.home()
@@ -427,8 +456,18 @@ async def browse_files(path: Optional[str] = None):
     try:
         session_environment.check_folder(str(resolved))
         folder_refusal = None
+        folder_refusal_detail = None
     except session_environment.EnvironmentChangeError as e:
         folder_refusal = str(e)
+        folder_refusal_detail = (
+            FolderRefusal(
+                code=e.code,
+                target=e.target,
+                protected_path=e.protected_path,
+            )
+            if e.code and e.target
+            else None
+        )
 
     return BrowseResponse(
         current_path=str(resolved),
@@ -436,6 +475,7 @@ async def browse_files(path: Optional[str] = None):
         entries=entries,
         quick_links=quick_links,
         folder_refusal=folder_refusal,
+        folder_refusal_detail=folder_refusal_detail,
     )
 
 
@@ -443,7 +483,9 @@ async def browse_files(path: Optional[str] = None):
 
 
 @router.post("/api/files/open")
-async def open_file_or_folder(request: OpenFileRequest):
+async def open_file_or_folder(
+    request: OpenFileRequest, db: ChatDatabase = Depends(get_db)
+):
     """Open a file or its containing folder in the system file explorer.
 
     Args:
@@ -452,6 +494,8 @@ async def open_file_or_folder(request: OpenFileRequest):
                        (default: true for files, ignored for folders).
         request.launch: If true, open the file itself in its default app.
                        Refused for anything but documents, data and images.
+        request.session_id: The chat asking; paths inside the folders it was
+                       granted open even when they sit outside the home folder.
     """
     import subprocess
 
@@ -462,7 +506,13 @@ async def open_file_or_folder(request: OpenFileRequest):
     raw_path = Path(file_path)
     reveal = request.reveal
 
-    resolved = raw_path.resolve(strict=False)
+    try:
+        resolved = raw_path.resolve(strict=False)
+    except (ValueError, OSError) as e:  # too long for the OS
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid path: {session_environment.path_error_reason(e)}",
+        ) from e
 
     # Security: restrict to user's home directory FIRST, before ANY
     # filesystem operations (is_symlink/exists can throw PermissionError
@@ -471,10 +521,11 @@ async def open_file_or_folder(request: OpenFileRequest):
     try:
         resolved.relative_to(home)
     except ValueError:
-        raise HTTPException(
-            status_code=403,
-            detail="Access restricted to files under user home directory",
-        )
+        if not await _within_chat_scope(db, request.session_id, resolved):
+            raise HTTPException(
+                status_code=403,
+                detail="Access restricted to files under user home directory",
+            )
 
     # Check symlink after home restriction
     try:
@@ -482,10 +533,16 @@ async def open_file_or_folder(request: OpenFileRequest):
             raise HTTPException(
                 status_code=400, detail="Symbolic links are not supported"
             )
+        exists = resolved.exists()
     except PermissionError:
         raise HTTPException(status_code=403, detail="Access denied")
+    except OSError as e:  # POSIX resolve() lets a too-long path through
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid path: {session_environment.path_error_reason(e)}",
+        ) from e
 
-    if not resolved.exists():
+    if not exists:
         raise HTTPException(status_code=404, detail="Path not found")
 
     if request.launch:
@@ -517,6 +574,32 @@ async def open_file_or_folder(request: OpenFileRequest):
             status_code=500,
             detail="Failed to open file or folder. Check server logs for details.",
         )
+
+
+async def _within_chat_scope(
+    db: ChatDatabase, session_id: Optional[str], resolved: Path
+) -> bool:
+    """Whether *resolved* sits inside a folder or file this chat was granted.
+
+    ``resolved`` has already followed symlinks, so a link out of a granted
+    folder lands outside it and is refused.
+    """
+    if not session_id:
+        return False
+    session = db.get_session(session_id)
+    if session is None:
+        return False
+    try:
+        scope = await asyncio.to_thread(session_environment.describe, db, session)
+    except AllowedPathsEnvError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    try:
+        return any(
+            session_environment.within(str(resolved), entry["path"])
+            for entry in scope["folders"]
+        )
+    except (OSError, ValueError):
+        return False
 
 
 def _launch_file(resolved: Path) -> dict:
@@ -851,6 +934,7 @@ async def preview_file(path: str, lines: int = 50):
 
     if not resolved.is_file():
         raise HTTPException(status_code=400, detail="Path is not a file")
+    _refuse_secret(resolved)
 
     lines = min(max(lines, 1), 200)
     stat = resolved.stat()
@@ -954,6 +1038,7 @@ async def serve_local_image(path: str):
 
     if not resolved.exists() or not resolved.is_file():
         raise HTTPException(status_code=404, detail="Image file not found")
+    _refuse_secret(resolved)
 
     ext = resolved.suffix.lower()
     if ext not in PREVIEWABLE_IMAGE_EXTENSIONS:
@@ -972,7 +1057,9 @@ async def serve_local_image(path: str):
         ".svg": "image/svg+xml",
     }
     media_type = media_types.get(ext, "application/octet-stream")
-    return FileResponse(path=str(resolved), media_type=media_type)
+    return harden_served_file(
+        FileResponse(path=str(resolved), media_type=media_type), resolved.name
+    )
 
 
 # ── Serve Generated Media ────────────────────────────────────────────────────

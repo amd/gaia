@@ -4,8 +4,6 @@
 package chat
 
 import (
-	"strings"
-
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -76,11 +74,11 @@ func (m ChatModel) armFullAccess() (tea.Model, tea.Cmd) {
 		Content: "[!] Full access would let " + m.agentName +
 			" run every tool with no prompt — shell commands, file writes, " +
 			"anything it decides to do — for the rest of this session.\n" +
-			"    It also takes the shell guardrails off: it can redirect " +
-			"output, and the read-only allowlist is replaced by a developer set " +
-			"(node, npm, make, go, cargo, python, pytest, gh, git) that can " +
-			"execute arbitrary code in this directory. git is unrestricted " +
-			"there, including push and history rewrites.\n" +
+			"    It also takes the shell guardrails off: it can run any " +
+			"program, delete files, redirect output and reach any folder, " +
+			"and nothing is refused. That is arbitrary code execution with " +
+			"your account. git is unrestricted, including push and history " +
+			"rewrites.\n" +
 			"    Type /full-access confirm to turn it on, or /full-access off at any " +
 			"time to turn it back off. Once it has been on, Shift+Tab switches " +
 			"straight to it.\n" +
@@ -182,21 +180,6 @@ func (m ChatModel) applyLaunchFullAccess() ChatModel {
 		Content: "[!] " + reason + ": " + m.agentName + " runs tools without asking.\n    " + undo,
 	})
 	return m
-}
-
-// isFullAccessCommand reports whether a composed line is one of the full-access
-// forms, so the composer never sends it to the agent as a question.
-//
-// The retired /bypass forms are recognised too, so they get a rename notice
-// instead of reaching the agent as a question.
-func isFullAccessCommand(query string) bool {
-	switch strings.TrimSpace(query) {
-	case "/full-access", "/full-access on", "/full-access off", "/full-access confirm",
-		"/full-access always", "/full-access never",
-		"/bypass", "/bypass on", "/bypass off", "/bypass confirm":
-		return true
-	}
-	return false
 }
 
 // setFullAccessDefault persists the preference so it survives this session.

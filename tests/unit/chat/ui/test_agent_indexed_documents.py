@@ -18,7 +18,7 @@ from gaia.agents.tools.rag_tools import RAGToolsMixin
 from gaia.ui._chat_helpers import _add_indexed_documents_to_library, _done_event
 from gaia.ui.agent_documents import add_indexed_documents, not_yet_indexed
 from gaia.ui.database import ChatDatabase
-from gaia.ui.email_sidecar.relay import _dispatch_one
+from gaia.ui.sidecar.relay import _dispatch_one
 from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.sse_translation import CanonicalTranslator
 from gaia.ui.turn_summary import TurnLedger
@@ -203,7 +203,8 @@ def test_a_content_match_elsewhere_is_named_instead_of_copied(tmp_path, home, db
     [library_doc] = db.list_documents()
     assert Path(library_doc["filepath"]) == inside.resolve()
     [notice] = added.notices
-    assert "same content" in notice and str(inside.resolve()) in notice
+    assert "same content" in notice and "plant_manual.md" in notice
+    assert str(inside.parent) not in notice
     assert "copy" not in notice
 
 
@@ -219,7 +220,8 @@ def test_two_library_files_with_the_same_content_are_named(home, db):
     added = add_indexed_documents(db, session["id"], [(str(second), 3)])
 
     [notice] = added.notices
-    assert str(first.resolve()) in notice and "same content" in notice
+    assert "harbor.md" in notice and "same content" in notice
+    assert str(first.parent) not in notice
 
 
 def test_the_library_copy_of_an_indexed_file_is_not_indexed_again(tmp_path, home, db):
@@ -331,3 +333,60 @@ def test_a_failed_copy_leaves_no_placeholder_that_forces_an_id_prefix(
     add_indexed_documents(db, session["id"], [(str(outside), 3)])
     [library_doc] = db.list_documents()
     assert Path(library_doc["filepath"]).name == "plant_manual.md"
+
+
+def test_the_same_content_note_names_files_without_paths_and_isolates_them(
+    tmp_path, home, db
+):
+    from gaia.upload_names import place_copy
+
+    uploads = tmp_path / "gaia-home" / "chat" / "uploads"
+    uploads.mkdir(parents=True)
+    arabic = "2026 \u062a\u0642\u0631\u064a\u0631 \u0627\u0644\u0645\u0628\u064a\u0639\u0627\u062a"
+    long_stem = (
+        "Quarterly planning review meeting notes for the Alder project final version v7"
+    )
+    library_file = home / "Documents" / "notes.txt"
+    library_file.parent.mkdir()
+    library_file.write_text("Budget approved", encoding="utf-8")
+    first = place_copy(uploads, arabic, ".txt", b"Budget approved")
+    second = place_copy(
+        uploads,
+        long_stem + " reviewed by finance and legal",
+        ".txt",
+        b"Budget approved",
+    )
+    session = db.create_session()
+    add_indexed_documents(db, session["id"], [(str(library_file), 3)])
+
+    added = add_indexed_documents(
+        db, session["id"], [(str(first), 3), (str(second), 3)]
+    )
+
+    arabic_note, long_note = added.notices
+    assert (
+        f"Your file \u2068{arabic}.txt\u2069 has the same content as \u2068notes.txt\u2069"
+        in arabic_note
+    )
+    assert f"\u2068{long_stem} reviewed by finance and\u2026.txt\u2069" in long_note
+    assert str(tmp_path) not in arabic_note + long_note
+
+
+def test_a_reattached_file_with_new_content_keeps_the_name_the_user_gave(
+    tmp_path, home, db
+):
+    from gaia.ui.agent_documents import add_chat_uploads
+    from gaia.upload_names import place_copy
+
+    uploads = tmp_path / "gaia-home" / "chat" / "uploads"
+    uploads.mkdir(parents=True)
+    first = place_copy(uploads, "notes", ".txt", b"budget 40k")
+    second = place_copy(uploads, "notes", ".txt", b"budget 55k")
+    assert second.name != first.name  # the id prefix is only the disk name
+    session = db.create_session()["id"]
+
+    add_chat_uploads(db, session, [str(first)])
+    add_chat_uploads(db, session, [str(second)])
+
+    names = sorted(d["filename"] for d in db.get_session_documents(session))
+    assert names == ["notes (2).txt", "notes.txt"]

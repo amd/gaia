@@ -1,9 +1,10 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { AgentActivity } from '../AgentActivity';
+import { AgentActivity, failureText, toolRowText } from '../AgentActivity';
+import { translator } from '../../i18n/useT';
 import type { AgentStep } from '../../types';
 
 vi.mock('../../services/api');
@@ -25,27 +26,34 @@ it.each([
     expect(screen.queryByText('Used tool')).toBeNull();
 });
 
-it.each(['remember', 'recall', 'update_memory', 'forget'])(
-    'keeps a successful %s step out of the activity list',
-    (tool) => {
-        const steps = [step(tool), { ...step('find_files'), id: 2 }];
-        render(<AgentActivity steps={steps} isActive={false} />);
+it.each([
+    ['remember', 'Saved to memory'],
+    ['update_memory', 'Updated memory'],
+    ['forget', 'Deleted from memory'],
+])('shows a successful %s memory write step in the activity list', (tool, label) => {
+    render(<AgentActivity steps={[step(tool)]} isActive={false} />);
 
-        expect(screen.getByText('Found files')).toBeInTheDocument();
-        expect(screen.queryByText(/memory/i)).toBeNull();
-    },
-);
+    expect(screen.getByText(label)).toBeInTheDocument();
+});
 
-it('shows nothing when memory was the only activity', () => {
+it('keeps a successful recall step out of the activity list', () => {
+    const steps = [step('recall'), { ...step('find_files'), id: 2 }];
+    render(<AgentActivity steps={steps} isActive={false} />);
+
+    expect(screen.getByText('Found files')).toBeInTheDocument();
+    expect(screen.queryByText(/memory/i)).toBeNull();
+});
+
+it('shows nothing when recall was the only activity', () => {
     const { container } = render(
-        <AgentActivity steps={[step('remember')]} isActive={false} />,
+        <AgentActivity steps={[step('recall')]} isActive={false} />,
     );
 
     expect(container).toBeEmptyDOMElement();
 });
 
-it('still shows a memory step that failed', () => {
-    render(<AgentActivity steps={[step('remember', false, false)]} isActive={false} />);
+it('still shows a background recall step that failed', () => {
+    render(<AgentActivity steps={[step('recall', false, false)]} isActive={false} />);
 
     expect(screen.getByText(/memory/i)).toBeInTheDocument();
 });
@@ -82,11 +90,18 @@ it('names a running GAIA agent step in the present tense', () => {
     expect(screen.getByText('Asking you')).toBeInTheDocument();
 });
 
-it('leaves hidden memory steps out of a folded summary', () => {
-    const steps = [step('remember'), { ...step('find_files'), id: 2 }, { ...step('read_file'), id: 3 }];
+it('leaves hidden recall steps out of a folded summary', () => {
+    const steps = [step('recall'), { ...step('find_files'), id: 2 }, { ...step('read_file'), id: 3 }];
     render(<AgentActivity steps={steps} isActive={false} />);
 
     expect(screen.getByRole('button', { name: /^Found files, read file$/ })).toBeInTheDocument();
+});
+
+it('includes memory writes in a folded summary', () => {
+    const steps = [step('remember'), { ...step('find_files'), id: 2 }];
+    render(<AgentActivity steps={steps} isActive={false} />);
+
+    expect(screen.getByRole('button', { name: /^Saved to memory, found files$/ })).toBeInTheDocument();
 });
 
 it('names a tool it has no label for, rather than "Used tool"', () => {
@@ -118,6 +133,40 @@ it('says the user declined a call, not that it failed, even with a narration', (
     expect(screen.getByText('You declined: Running Python')).toBeInTheDocument();
     expect(screen.queryByText(/failed|denied by the user/)).toBeNull();
     expect(container.querySelector('.flow-tool')).not.toHaveClass('error');
+});
+
+it('says GAIA did not run a call its own rule stopped, not that the user declined', () => {
+    const refused: AgentStep = {
+        ...step('run_shell_command', false, false), refused: true, narration: 'Running git clone',
+        result: 'Not run: this reaches github.com, and `git clone` was refused earlier in this request.',
+    };
+    const { container } = render(<AgentActivity steps={[refused]} isActive={false} />);
+
+    expect(screen.getByText('Blocked by GAIA: Running command')).toBeInTheDocument();
+    expect(screen.queryByText(/failed|declined/i)).toBeNull();
+    expect(container.querySelector('.flow-tool')).not.toHaveClass('error');
+});
+
+it('names a call GAIA did not run in a folded summary, not as a decline', () => {
+    const steps: AgentStep[] = [
+        { ...step('read_file'), id: 1, detail: 'a' },
+        { ...step('run_shell_command', false, false), id: 2, refused: true },
+    ];
+    render(<AgentActivity steps={steps} isActive={false} />);
+
+    const summary = screen.getByRole('button', { name: /^Read file, a step was blocked by GAIA$/ });
+    expect(summary.querySelector('.lucide-ban')).not.toBeNull();
+});
+
+it('says how many of a folded run of calls failed, not only how many ran', () => {
+    const steps: AgentStep[] = [
+        { ...step('run_shell_command'), id: 1, detail: 'a' },
+        { ...step('run_shell_command', false, false), id: 2, detail: 'b' },
+        { ...step('run_shell_command'), id: 3, detail: 'c' },
+    ];
+    render(<AgentActivity steps={steps} isActive={false} />);
+
+    expect(screen.getByRole('button', { name: /^Ran command ×3 \(1 failed\)$/ })).toBeInTheDocument();
 });
 
 it('says a call nobody answered timed out and never ran', () => {
@@ -175,4 +224,76 @@ it('names a declined call in a folded summary', () => {
     const summary = screen.getByRole('button', { name: /^Read file, you declined a step$/ });
     expect(summary.querySelector('.lucide-ban')).not.toBeNull();
     expect(summary.querySelector('.lucide-circle-check')).toBeNull();
+});
+
+it('summarizes automation tools in past tense and gives completed rows past-tense labels with Clock/Bell icons', () => {
+    const steps: AgentStep[] = [
+        { ...step('list_automations'), id: 1, narration: 'Listing automations' },
+        { ...step('create_automation'), id: 2, narration: 'Creating automation' },
+        { ...step('edit_automation'), id: 3, narration: 'Editing automation' },
+        { ...step('pause_automation'), id: 4, narration: 'Pausing automation' },
+        { ...step('resume_automation'), id: 5, narration: 'Resuming automation' },
+        { ...step('remove_automation'), id: 6, narration: 'Removing automation' },
+    ];
+    const { container } = render(<AgentActivity steps={steps} isActive={false} />);
+
+    const summary = screen.getByRole('button', { name: /^Listed automations, created automation, edited automation and 3 more$/ });
+    fireEvent.click(summary);
+    for (const expected of [
+        'Listed automations',
+        'Created automation',
+        'Edited automation',
+        'Paused automation',
+        'Resumed automation',
+        'Removed automation',
+    ]) {
+        expect(screen.getByText(expected)).toBeInTheDocument();
+    }
+    const icons = [...container.querySelectorAll('.flow-tool-left .step-glyph > svg')].map((svg) => svg.getAttribute('class') ?? '');
+    expect(icons.filter((c) => c.includes('lucide-clock'))).toHaveLength(5);
+    expect(icons.filter((c) => c.includes('lucide-bell'))).toHaveLength(1);
+    expect(container.querySelector('.flow-tool .lucide-wrench')).toBeNull();
+});
+
+it('keeps an in-progress automation row in present tense until it finishes', () => {
+    render(<AgentActivity steps={[{ ...step('edit_automation', true), narration: 'Editing automation' }]} isActive={true} />);
+
+    expect(screen.getByText('Editing automation')).toBeInTheDocument();
+});
+
+it('shows short "Searching web failed" on a collapsed failed search_web row and full reason when expanded', () => {
+    const reason = "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
+    const failedSearch: AgentStep = {
+        ...step('search_web', false, false),
+        narration: 'Searching web: boiling point of water',
+        result: reason,
+    };
+    render(<AgentActivity steps={[failedSearch]} isActive={false} />);
+
+    const rowBtn = screen.getByRole('button');
+    expect(rowBtn).toHaveTextContent('Searching web: boiling point of water');
+    expect(rowBtn).toHaveTextContent('Searching web failed');
+    expect(rowBtn).not.toHaveTextContent("didn't search the web");
+
+    fireEvent.click(rowBtn);
+    expect(screen.getByText(reason)).toBeInTheDocument();
+});
+
+it('keeps Arabic bracketed glosses unnested on failed search_web rows', () => {
+    const tAr = translator('ar');
+    const text = failureText({ ...step('search_web', false, false), result: 'offline' }, tAr);
+    expect(text).toContain('Searching web failed');
+    expect(text).not.toMatch(/\([^)]*\(/);
+});
+
+it('reads a finished command in past tense and keeps what it ran', () => {
+    const ran: AgentStep = { ...step('run_shell_command'), narration: 'Running command: echo hello-from-shell', result: 'hello-from-shell' };
+
+    expect(toolRowText(ran)).toBe('Ran command: echo hello-from-shell');
+    expect(toolRowText({ ...ran, active: true, success: undefined, result: undefined })).toBe('Running command: echo hello-from-shell');
+
+    const arabic = toolRowText(ran, translator('ar'));
+    expect(arabic).toContain('نفّذ أمرًا');
+    expect(arabic).toContain('echo hello-from-shell');
+    expect(arabic).not.toContain('Running');
 });

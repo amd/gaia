@@ -377,7 +377,8 @@ func StubDefaultStartForTest(fn func(context.Context) (*exec.Cmd, error)) (resto
 func gaiaDaemonStart(ctx context.Context) (*exec.Cmd, error) {
 	bin, err := gaiainit.ResolveCLI()
 	if err != nil {
-		return nil, &StartError{Reason: unresolvableGaiaReason(findInstalledButUnresolvable())}
+		ev := findInstalledButUnresolvable()
+		return nil, &StartError{Reason: unresolvableGaiaReason(ev), NoCLI: !ev.runnable}
 	}
 	return exec.CommandContext(ctx, bin, "daemon", "start"), nil
 }
@@ -558,8 +559,8 @@ func quoteOutput(s string) string {
 // Request is one authenticated call against the daemon.
 type Request struct {
 	Method string
-	// Path is daemon-root-relative, e.g. "/daemon/v1/agents/email/ensure" or
-	// "/v1/email/query".
+	// Path is daemon-root-relative, e.g. "/daemon/v1/agents/gaia/ensure" or
+	// "/v1/gaia/query".
 	Path string
 	// Body is the raw request body, nil for none. It is retained so the call can
 	// be replayed after a token refresh.
@@ -569,7 +570,7 @@ type Request struct {
 	// HTTPClient overrides the client used for this call. Required for a
 	// streaming call, and for anything that can outlast defaultRequestTimeout.
 	HTTPClient *http.Client
-	// Op names the operation for error messages, e.g. "stream the 'email' query".
+	// Op names the operation for error messages, e.g. "stream the 'gaia' query".
 	Op string
 	// RunScoped marks a call about state held by a running sidecar (a run or a
 	// session). A restarted daemon starts fresh sidecars, so such a call is not
@@ -851,8 +852,6 @@ func (c *Client) ensureOn(ctx context.Context, inst *Instance, agentID string) (
 // agent that has no mode switch. Only registered built-in agents have one.
 func ModeEnvVar(agentID string) string {
 	switch agentID {
-	case "email":
-		return "GAIA_EMAIL_AGENT_MODE"
 	case "gaia":
 		return "GAIA_GAIA_AGENT_MODE"
 	}
@@ -906,6 +905,24 @@ func callerDevSrcDir(agentID string) (string, error) {
 	return filepath.Join(root, "hub", "agents", agentID, "python"), nil
 }
 
+// SavedFlagshipHarness returns the saved flagship_agent, "" when none was
+// chosen. The CLI sets it: this package can't read config.json without an
+// import cycle. Left nil, dev mode always resolves a checkout.
+var SavedFlagshipHarness func() (string, error)
+
+// DevModeApplies mirrors the daemon's dev_mode_applies: gaiacpp starts the same
+// way in either mode, so dev mode resolves no checkout for it.
+func DevModeApplies(agentID string) (bool, error) {
+	if agentID != "gaia" || SavedFlagshipHarness == nil {
+		return true, nil
+	}
+	harness, err := SavedFlagshipHarness()
+	if err != nil {
+		return false, err
+	}
+	return harness != "gaiacpp", nil
+}
+
 func ensureRequestBody(agentID string) ([]byte, error) {
 	body := map[string]string{}
 	mode, explicit := CallerMode(agentID)
@@ -915,7 +932,14 @@ func ensureRequestBody(agentID string) ([]byte, error) {
 		return json.Marshal(body)
 	}
 	body["mode"] = mode
-	if mode == "dev" {
+	if mode != "dev" {
+		return json.Marshal(body)
+	}
+	applies, err := DevModeApplies(agentID)
+	if err != nil {
+		return nil, err
+	}
+	if applies {
 		devSrcDir, err := callerDevSrcDir(agentID)
 		if err != nil {
 			return nil, err

@@ -56,7 +56,7 @@ jobs:
         # It defaults to the same model the real jobs use (claude-opus-5-5) so the
         # scheduled run exercises the actual path, not a cheaper proxy that could stay
         # green while every real job fails to resolve its model.
-        uses: anthropics/claude-code-action@61a9c274fa7110a66dfafc1bbbced03833eb25fe  # v1.0.269
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
         with:
           anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -79,11 +79,27 @@ jobs:
             --model ${{ github.event.inputs.model || 'claude-opus-5-5' }}
             --allowedTools Read
 
+      # Both probes write the SAME $RUNNER_TEMP/claude-execution-output.json, so the
+      # secondary would overwrite the primary's log and the primary got judged on the
+      # secondary's "ok" (run 46598482036 misread a quota rejection as a bad token).
+      - name: Keep the primary probe's log before the secondary overwrites it
+        id: primary_log
+        if: ${{ !cancelled() }}
+        env:
+          LOG: ${{ steps.primary.outputs.execution_file }}
+        run: |
+          set -euo pipefail
+          if [ -n "$LOG" ] && [ -f "$LOG" ]; then
+            kept="$RUNNER_TEMP/claude-probe-primary.json"
+            mv "$LOG" "$kept"
+            echo "path=$kept" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Authenticate the secondary account and run a trivial prompt
         id: secondary
         if: env.HAS_SECONDARY == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@61a9c274fa7110a66dfafc1bbbced03833eb25fe  # v1.0.269
+        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -108,7 +124,7 @@ jobs:
         id: assert
         env:
           PRIMARY_CONCLUSION: ${{ steps.primary.outputs.conclusion }}
-          PRIMARY_LOG: ${{ steps.primary.outputs.execution_file }}
+          PRIMARY_LOG: ${{ steps.primary_log.outputs.path }}
           SECONDARY_CONCLUSION: ${{ steps.secondary.outputs.conclusion }}
           SECONDARY_LOG: ${{ steps.secondary.outputs.execution_file }}
         run: |

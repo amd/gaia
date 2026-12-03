@@ -7,14 +7,16 @@
 // This file is a hand-maintained mirror of the ``model_id`` -> ``tool_calling``
 // column of that table. When a model is added, removed, or has its
 // ``tool_calling`` flag flipped in Python, mirror the change here in the same
-// commit. ``ModelGateTest.MirrorsThePythonModelTableExactly`` in
-// ``cpp/tests/test_native_tool_calls.cpp`` pins the current contents so a silent
-// drift shows up as a test edit in review.
+// commit. ``tests/unit/test_cpp_model_registry_mirror.py`` fails when the two
+// tables differ.
 
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "gaia/export.h"
 
@@ -43,5 +45,40 @@ GAIA_API const std::vector<ModelCapability>& knownModels();
 /// opts in explicitly with ``AgentConfig::nativeToolCalls =
 /// NativeToolCalls::Always``.
 GAIA_API bool isToolCallingModel(const std::string& modelId);
+
+/// What the table says about ``modelId``, or nothing when it is not listed.
+/// An agent with a server to ask (Agent::processQuery) settles an unlisted
+/// model from the server's own catalog, or a llama.cpp server's /props, instead
+/// of assuming "no".
+GAIA_API std::optional<bool> knownToolCalling(const std::string& modelId);
+
+/// What a llama.cpp server's ``/props`` says about native tool calls:
+/// ``chat_template_caps.supports_tools`` when it is a boolean, else whether
+/// ``chat_template`` uses a ``tools`` variable. Nothing when it says neither,
+/// so an agent keeps its no-tools default for a server that reports nothing.
+GAIA_API std::optional<bool> propsToolCalling(const nlohmann::json& props);
+
+/// Whether ``modelId`` runs with thinking on, sent as
+/// ``chat_template_kwargs.enable_thinking`` on every request. Mirrors
+/// ``thinking`` in Python's ``MODELS`` and matches ids the way Python does:
+/// case-insensitive, with or without a ``user.`` prefix. Nothing for a model
+/// whose template has no such switch, so the request carries none.
+GAIA_API std::optional<bool> knownThinking(const std::string& modelId);
+
+/// The sampling ``modelId``'s card publishes for the mode it runs in (temperature,
+/// top_p, top_k, min_p and penalties), or nothing for a model without a profile.
+/// Mirrors ``MODEL_SAMPLING_PROFILES`` in Python and picks the mode the way
+/// ``CardSampling.select`` does: the ``knownThinking`` choice, else the model's default.
+GAIA_API std::optional<nlohmann::json> knownSampling(const std::string& modelId);
+
+/// True for a small model that gets the compact feature set: fewer tools and no
+/// prose copy of the tool list, so every step re-reads a shorter prompt. Mirrors
+/// ``feature_tier="compact"`` in Python's ``MODELS``, plus the small local models
+/// gaiacpp has been measured on. Unlisted models get the full set.
+GAIA_API bool isCompactModel(const std::string& modelId);
+
+/// Tools a compact model is not offered: each has a shell or file-tool
+/// equivalent, and their schemas cost every step.
+GAIA_API const std::vector<std::string>& compactWithheldTools();
 
 } // namespace gaia

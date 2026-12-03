@@ -58,10 +58,12 @@
 .flow-steps-text {
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
     min-width: 0;
 }
-.flow-steps-done { color: var(--text-muted); flex-shrink: 0; }
+.flow-steps-done { color: var(--accent-cyan); flex-shrink: 0; }
 
 .flow-steps-rows {
     display: flex;
@@ -100,7 +102,7 @@
 }
 .flow-done > svg {
     flex-shrink: 0;
-    color: var(--accent-green);
+    color: var(--accent-cyan);
 }
 
 .flow-live-line {
@@ -165,7 +167,7 @@
 .flow-tool-thought-mark {
     display: inline-flex;
     margin-inline-end: 6px;
-    color: var(--text-muted);
+    color: var(--accent-cyan);
 }
 .flow-tool-thought {
     display: flex;
@@ -190,7 +192,6 @@
 
 
 /* Picking up a skill changes how the agent works from here, so it stands out. */
-.flow-tool.skill .flow-tool-left > svg:not(.flow-tool-spinner),
 .flow-tool.skill .flow-tool-label {
     color: var(--accent);
 }
@@ -224,19 +225,9 @@
     min-width: 0;
 }
 
-/* Smooth transition for spinner → checkmark/error icon swap */
-.flow-tool-left > svg {
-    transition: transform var(--duration) var(--ease), color var(--duration) var(--ease);
-    flex-shrink: 0;
-}
-.flow-steps.live .flow-tool-left > svg:not(.flow-tool-spinner) {
-    animation: toolStatusPop var(--duration) var(--ease);
-}
-
-@keyframes toolStatusPop {
-    0% { transform: scale(0.6); opacity: 0; }
-    60% { transform: scale(1.15); }
-    100% { transform: scale(1); opacity: 1; }
+/* A step's icon changes colour smoothly, e.g. when it turns out to have failed. */
+.flow-tool-left .step-glyph > svg {
+    transition: color var(--duration) var(--ease);
 }
 
 .flow-tool-right {
@@ -253,16 +244,42 @@
 
 .flow-tool-icon {
     flex-shrink: 0;
+    color: var(--accent-cyan);
+}
+.flow-tool-icon.is-muted {
     color: var(--text-muted);
+}
+.flow-tool-icon.is-error {
+    color: var(--danger);
 }
 
 .flow-tool-label {
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
     color: var(--text-secondary);
     font-size: 13px;
     min-width: 0;
+}
+/* The verb stays whole; only the detail after it is cut, from its own end. */
+.flow-tool-label:has(.flow-tool-arg) {
+    display: flex;
+    gap: 0.3em;
+    animation: none;
+}
+.flow-tool-lead {
+    flex-shrink: 0;
+}
+.flow-tool-arg {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
 }
 .flow-tool.active .flow-tool-label {
     color: var(--text-primary);
@@ -272,7 +289,7 @@
 .flow-tool-count {
     flex-shrink: 0;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     padding: 0 6px;
     border-radius: 999px;
     background: var(--bg-hover);
@@ -284,7 +301,9 @@
     color: var(--danger);
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
     /* Takes only what the label leaves, so the page's site name is never the part that gets cut. */
     flex: 1 1 0;
     min-width: 12ch;
@@ -318,7 +337,7 @@
     padding: 1px 6px;
     border-radius: 2px;
     background: var(--bg-tertiary);
-    color: var(--text-muted);
+    color: var(--text-secondary);
     white-space: nowrap;
     border: 1px solid var(--border-light);
 }
@@ -433,7 +452,7 @@
     align-items: center;
     gap: 6px;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     color: var(--text-secondary);
     margin-bottom: 4px;
 }
@@ -466,7 +485,9 @@
 .flow-plan-text {
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
     min-width: 0;
 }
 .flow-plan-item.running .flow-plan-text {
@@ -543,7 +564,7 @@
     gap: 6px;
     color: var(--accent-yellow);
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 500;
     text-transform: uppercase;
     letter-spacing: 0.7px;
 }
@@ -603,7 +624,7 @@
 .detail-section-label {
     display: block;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     font-family: var(--font-mono);
     text-transform: uppercase;
     letter-spacing: 0.8px;
@@ -642,7 +663,7 @@
 .arg-key {
     font-family: var(--font-mono);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     color: var(--text-muted);
     flex-shrink: 0;
     min-width: 60px;
@@ -657,6 +678,8 @@
     font-size: 12px;
     color: var(--text-primary);
     word-break: break-word;
+    white-space: pre-wrap;
+    unicode-bidi: plaintext;
     line-height: 1.6;
 }
 
@@ -769,18 +792,20 @@
 .chunk-source {
     font-family: var(--font-mono);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     color: var(--text-primary);
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
     max-width: 200px;
 }
 
 .chunk-page {
     font-family: var(--font-mono);
     font-size: 12px;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     padding: 0 4px;
     border-radius: 2px;
     background: var(--bg-tertiary);
@@ -834,7 +859,9 @@
     font-style: italic;
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
 }
 
 .chunk-content {
@@ -902,7 +929,7 @@
 
 .cmd-header-title {
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     color: var(--text-code);
     text-transform: uppercase;
     letter-spacing: 0.5px;
@@ -913,7 +940,9 @@
     color: var(--text-code-dim);
     max-width: 200px;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
     white-space: nowrap;
 }
 
@@ -930,7 +959,7 @@
 
 .cmd-exit-code {
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
     color: var(--code-danger);
     padding: 0 4px;
     border-radius: 2px;
@@ -959,6 +988,9 @@
 .cmd-copy.copied {
     color: var(--code-success);
 }
+.cmd-copy.failed {
+    color: var(--code-danger);
+}
 
 .cmd-line {
     display: flex;
@@ -970,7 +1002,7 @@
 
 .cmd-prompt {
     color: var(--code-accent);
-    font-weight: 700;
+    font-weight: 500;
     flex-shrink: 0;
     user-select: none;
 }
@@ -1050,9 +1082,7 @@
         animation: none;
     }
 
-    .flow-tool-left > svg,
-    .flow-steps.live .flow-tool-left > svg:not(.flow-tool-spinner) {
-        animation: none;
+    .flow-tool-left .step-glyph > svg {
         transition: none;
     }
 

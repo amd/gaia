@@ -26,7 +26,7 @@ import pytest
 # whole module when a framework-only env lacks it. Must run BEFORE the optional-
 # dep stubbing below — otherwise a skip would leave MagicMock stand-ins for
 # faiss/sentence_transformers in sys.modules and poison later modules in the run.
-pytest.importorskip("gaia_agent")
+pytest.importorskip("gaiapy")
 
 # Stub heavy optional deps only when genuinely absent (mirrors the budget test).
 _stubbed: list[str] = []
@@ -36,7 +36,7 @@ for _mod in ("faiss", "sentence_transformers", "pdfplumber", "pypdf", "pypdfium2
     sys.modules[_mod] = MagicMock()
     _stubbed.append(_mod)
 
-from gaia_agent.chat_agent import (  # noqa: E402
+from gaiapy.chat_agent import (  # noqa: E402
     MAX_TOOL_SEARCH_CHARS,
     MAX_TOOL_SEARCHES,
     ChatAgent,
@@ -69,33 +69,45 @@ def _bare_agent(**attrs) -> ChatAgent:
 # ── construction gating ───────────────────────────────────────────────────
 
 
+def test_mcp_only_profile_honours_base_schema_thinning(monkeypatch):
+    agent = _bare_agent(config=SimpleNamespace(prompt_profile="web"))
+    monkeypatch.setattr(Agent, "_thin_tool_schemas", lambda self: True)
+
+    assert agent._thin_tool_schemas() is True
+
+
 @pytest.mark.parametrize(
-    ("profile", "dynamic", "expect_loader"),
+    ("profile", "dynamic", "expect"),
     [
-        ("doc", True, True),
-        ("doc", False, False),
+        ("doc", True, "profile"),
+        ("doc", False, None),
         # "full" gained a loader once FULL_CORE_TOOLS/FULL_BUNDLES covered its
         # whole registry; without that coverage its unbundled tools would have
         # become permanently invisible, which is why it was excluded before.
-        ("full", True, True),
-        ("full", False, False),
-        # Everything else has no PROFILE_TOOL_CONFIGS entry and stays on the
-        # full-registry legacy path even with the toggle on.
-        ("chat", True, False),
-        ("file", True, False),
-        ("data", True, False),
-        ("web", True, False),
+        ("full", True, "profile"),
+        ("full", False, None),
+        # Everything else has no PROFILE_TOOL_CONFIGS entry: its loader gates
+        # MCP tools only, and every other tool is core (#1972).
+        # "chat" registers no MCP tools, so there is nothing to gate.
+        ("chat", True, None),
+        ("file", True, "mcp_only"),
+        ("data", True, "mcp_only"),
+        ("web", True, "mcp_only"),
+        ("web", False, None),
     ],
 )
-def test_loader_built_only_for_configured_profiles_with_toggle_on(
-    monkeypatch, profile, dynamic, expect_loader
+def test_the_toggle_builds_a_loader_and_the_profile_picks_its_kind(
+    monkeypatch, profile, dynamic, expect
 ):
     monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
     a = _bare_agent(
         config=ChatAgentConfig(prompt_profile=profile, dynamic_tools=dynamic)
     )
     loader = a._maybe_build_tool_loader()
-    assert (loader is not None) == expect_loader
+    if expect is None:
+        assert loader is None
+    else:
+        assert loader.mcp_only is (expect == "mcp_only")
 
 
 def test_env_toggle_overrides_config(monkeypatch):
@@ -110,7 +122,7 @@ def test_env_override_helper_none_when_unset(monkeypatch):
     """``dynamic_tools_env_override`` returns ``None`` so callers fall back to
     the persisted/config value — the single source of truth the UI router and
     the agent resolver both read (#1798)."""
-    from gaia_agent.chat_agent import dynamic_tools_env_override
+    from gaiapy.chat_agent import dynamic_tools_env_override
 
     monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
     assert dynamic_tools_env_override() is None
@@ -133,7 +145,7 @@ def test_env_override_helper_none_when_unset(monkeypatch):
 def test_env_override_helper_parses_truthy_set(monkeypatch, raw, expected):
     """Same truthy set the resolver used to inline — pinned so the UI toggle
     and the agent never disagree on what counts as "on"."""
-    from gaia_agent.chat_agent import dynamic_tools_env_override
+    from gaiapy.chat_agent import dynamic_tools_env_override
 
     monkeypatch.setenv("GAIA_DYNAMIC_TOOLS", raw)
     assert dynamic_tools_env_override() is expected
@@ -358,7 +370,7 @@ class TestSelectToolsForTurn:
 
     def test_the_query_is_the_current_message_alone(self):
         a = _selecting_agent(self.NAMES)
-        a.tool_loader = MagicMock(session_disabled=False, turns=1)
+        a.tool_loader = MagicMock(session_disabled=False, turns=1, mcp_only=False)
         a._select_tools_for_turn("summarize it")
         assert a.tool_loader.select.call_args.args[0] == "summarize it"
 
@@ -794,8 +806,7 @@ def test_the_cap_and_sent_docs_reset_each_turn(searching):
     for _ in range(MAX_TOOL_SEARCHES):
         _search(agent)
 
-    with patch.object(Agent, "_on_task_start"):
-        agent._on_task_start("next turn")
+    agent._on_task_start("next turn")
 
     assert agent._tool_searches == 0
     assert agent._tool_docs_sent == set()
@@ -898,3 +909,22 @@ def test_skill_body_filter_runs_before_the_turn_tool_filter(monkeypatch):
         agent._process_query_impl("read me an rss feed")
 
     assert order == ["bodies", "tools"]
+
+
+def test_a_withheld_tool_is_never_found(searching):
+    agent, _ = searching({"analyze_data_file": 0.9, "read_file": 0.5})
+    agent.deny_tools(["analyze_data_file"])
+
+    result = _search(agent)
+
+    assert result["tools"] == ["read_file"]
+    assert "analyze_data_file" not in result.get("docs", "")
+
+
+def test_no_skills_are_found_once_load_skill_is_withheld(searching):
+    agent, _ = searching(
+        {"pdf-tricks": 0.9}, {"pdf-tricks": SimpleNamespace(description="PDFs")}
+    )
+    agent._denied_tool_patterns = ("load_skill",)
+
+    assert _search(agent)["skills"] == []

@@ -1,7 +1,9 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { useChatStore } from '../../stores/chatStore';
+import { LONGEST_MOOD_MS } from '../../utils/gaiaEyes';
 import { describe, expect, it, vi } from 'vitest';
 import {
     AgentActivity,
@@ -12,6 +14,7 @@ import {
     readableListValue,
     thoughtDurations,
     thoughtLabel,
+    timelineShowsFinalGlyph,
 } from '../AgentActivity';
 import type { AgentStep } from '../../types';
 import activityCss from '../AgentActivity.css?raw';
@@ -142,6 +145,23 @@ describe('identical calls', () => {
         expect(screen.getByLabelText('3 identical calls')).toHaveTextContent('×3');
     });
 
+    it('marks a group whose every call failed as failed, not done', () => {
+        const steps = [failedRead(1), retryThought(2), failedRead(3)];
+        render(<AgentActivity steps={steps} isActive={false} />);
+        const summary = screen.getByRole('button', { name: /^Reading web page failed ×2$/ });
+
+        expect(summary.querySelector('.is-error')).not.toBeNull();
+        expect(summary.querySelector('.flow-steps-done')).toBeNull();
+    });
+
+    it('keeps the done check on a group where a call worked', () => {
+        const steps = [failedRead(1), retryThought(2), call(3, 'Reading file: a.txt')];
+        const { container } = render(<AgentActivity steps={steps} isActive={false} />);
+        const summary = container.querySelector('.flow-steps-summary')!;
+
+        expect(summary.querySelector('.is-error')).toBeNull();
+    });
+
     it('keeps calls with different arguments apart', () => {
         const rows = consolidateSteps([call(1, 'Reading file: a.txt'), call(2, 'Reading file: b.txt')], false);
 
@@ -182,6 +202,108 @@ describe('plain step lines', () => {
         const row = screen.getByRole('button', { name: /Reading file: notes.txt/ });
         expect(within(row).getByText('12s')).toBeInTheDocument();
         expect(screen.queryByText('Thinking')).toBeNull();
+    });
+
+    it("puts GAIA's eyes in a running call's icon slot, and the call's blue icon there once it ends", () => {
+        const running = call(1, 'Reading file: notes.txt', { active: true, success: undefined, result: undefined });
+        const { container, rerender } = render(<AgentActivity steps={[running]} isActive running />);
+
+        const glyph = () => container.querySelector('.flow-tool .step-glyph')!;
+        expect(glyph().querySelector('.gaia-eyes')?.getAttribute('data-eyes')).toBe('read');
+        expect(container.querySelector('.flow-tool-spinner')).toBeNull();
+
+        rerender(<AgentActivity steps={[{ ...running, active: false, success: true }]} isActive running />);
+        expect(glyph().querySelector('.gaia-eyes')).toBeNull();
+        expect(glyph().querySelector('svg.flow-tool-icon')).not.toBeNull();
+        expect(glyph().classList.contains('is-settling')).toBe(true);
+    });
+
+    it('turns the eyes of a live thought into a brain once it ends', () => {
+        const thought = { id: 1, type: 'thinking', label: 'Thinking', detail: 'Weigh it up.', active: true, timestamp: Date.now() } as const;
+        const { container, rerender } = render(<AgentActivity steps={[thought]} isActive running />);
+
+        const eyes = () => container.querySelector('.flow-reasoning .step-glyph .gaia-eyes')!;
+        expect(eyes().getAttribute('data-eyes')).toBe('think');
+
+        rerender(<AgentActivity steps={[{ ...thought, active: false }]} isActive running />);
+        expect(eyes().getAttribute('data-eyes')).toBe('brain');
+    });
+
+    it('shows a finished thought from history as the brain, without playing it', () => {
+        const thought = { id: 1, type: 'thinking', label: 'Thinking', detail: 'Weigh it up.', active: false, timestamp: Date.now() } as const;
+        const { container } = render(<AgentActivity steps={[thought]} isActive={false} />);
+
+        const glyph = container.querySelector('.flow-reasoning .step-glyph')!;
+        expect(glyph.querySelector('.gaia-eyes')?.getAttribute('data-eyes')).toBe('brain');
+        expect(glyph.classList.contains('is-settling')).toBe(false);
+    });
+
+    it("puts GAIA's final icon on the thought that led to the answer, still and named, after a reload", () => {
+        const thought = { id: 1, type: 'thinking', label: 'Thinking', detail: 'They were kind.', active: false, timestamp: Date.now() } as const;
+        const { container } = render(<AgentActivity steps={[thought]} isActive={false} finalGlyph="heart" />);
+
+        const icon = container.querySelector('.flow-reasoning .final-glyph')!;
+        expect(icon.getAttribute('data-glyph')).toBe('heart');
+        expect(icon.getAttribute('aria-label')).toBe('GAIA is touched');
+        expect(icon.querySelector('.gaia-eyes')!.getAttribute('data-eyes')).toBe('heart');
+        expect(container.querySelector('.step-glyph.is-settling')).toBeNull();
+        expect(timelineShowsFinalGlyph([thought])).toBe(true);
+    });
+
+    it("turns a live thought's eyes into the final icon when it ends", () => {
+        const thought = { id: 1, type: 'thinking', label: 'Thinking', detail: 'They were kind.', active: true, timestamp: Date.now() } as const;
+        const { container, rerender } = render(<AgentActivity steps={[thought]} isActive running finalGlyph="heart" />);
+        expect(container.querySelector('.flow-reasoning .step-glyph .gaia-eyes')!.getAttribute('data-eyes')).toBe('think');
+
+        rerender(<AgentActivity steps={[{ ...thought, active: false }]} isActive running finalGlyph="heart" />);
+        const glyph = container.querySelector('.flow-reasoning .step-glyph')!;
+        expect(glyph.querySelector('.final-glyph')!.getAttribute('data-glyph')).toBe('heart');
+        expect(glyph.classList.contains('is-settling')).toBe(true);
+    });
+
+    it("waits for GAIA's mood to finish before the eyes become the icon, so they are never in two places", () => {
+        vi.useFakeTimers();
+        try {
+            const thought = { id: 1, type: 'thinking', label: 'Thinking', detail: 'They were kind.', active: true, timestamp: Date.now() } as const;
+            const { container, rerender } = render(<AgentActivity steps={[thought]} isActive running />);
+            act(() => { useChatStore.getState().setGaiaMood('love'); });
+            // The mood plays on the live line; this row keeps the brain meanwhile.
+            rerender(<AgentActivity steps={[{ ...thought, active: false }]} isActive={false} running finalGlyph="heart" />);
+            expect(container.querySelector('.flow-reasoning .gaia-eyes')!.getAttribute('data-eyes')).toBe('brain');
+            act(() => { vi.advanceTimersByTime(LONGEST_MOOD_MS + 100); });
+            expect(container.querySelector('.flow-reasoning .final-glyph')!.getAttribute('data-glyph')).toBe('heart');
+        } finally {
+            act(() => { useChatStore.getState().resetStreaming(); });
+            vi.useRealTimers();
+        }
+    });
+
+    it('shows the final icon on a folded group that ends in the thought, in place of its check', () => {
+        const steps: AgentStep[] = [
+            call(1, 'Reading file: notes.txt'),
+            { id: 2, type: 'thinking', label: 'Thinking', detail: 'Three dates.', active: false, timestamp: Date.now() },
+        ];
+        const { container } = render(<AgentActivity steps={steps} isActive={false} finalGlyph="question" />);
+
+        const summary = container.querySelector('.flow-steps-summary')!;
+        expect(summary.querySelector('.final-glyph')!.getAttribute('data-glyph')).toBe('question');
+        expect(summary.querySelector('.lucide-circle-check')).toBeNull();
+        expect(timelineShowsFinalGlyph(steps)).toBe(true);
+    });
+
+    it('keeps the check on a folded group when the reply settles on the brain', () => {
+        const steps: AgentStep[] = [
+            call(1, 'Reading file: notes.txt'),
+            { id: 2, type: 'thinking', label: 'Thinking', detail: 'Three dates.', active: false, timestamp: Date.now() },
+        ];
+        const { container } = render(<AgentActivity steps={steps} isActive={false} />);
+        expect(container.querySelector('.flow-steps-summary .lucide-circle-check')).not.toBeNull();
+        expect(container.querySelector('.flow-steps-summary .final-glyph')).toBeNull();
+    });
+
+    it('leaves the final icon to a line of its own when the turn ended on a tool call', () => {
+        expect(timelineShowsFinalGlyph([call(1, 'Reading file: notes.txt')])).toBe(false);
+        expect(timelineShowsFinalGlyph([])).toBe(false);
     });
 
     it('shows the live line between steps, where the next one will appear', () => {
@@ -343,20 +465,30 @@ describe('expanded view order', () => {
 });
 
 describe('background memory calls', () => {
-    const memory = (id: number, success: boolean): AgentStep =>
-        call(id, 'Remembering: owner', { tool: 'remember', success });
+    const recall = (id: number, success: boolean): AgentStep =>
+        call(id, 'Recalling memory: owner', { tool: 'recall', success });
+    const remember = (id: number, success: boolean): AgentStep =>
+        call(id, 'Saving to memory: owner', { tool: 'remember', success });
 
-    it('stay out of the rows and do not split identical calls', () => {
+    it('keep successful recall out of the rows and do not split identical calls', () => {
         const rows = consolidateSteps([
-            call(1, 'Reading file: a.txt'), memory(2, true), call(3, 'Reading file: a.txt'),
+            call(1, 'Reading file: a.txt'), recall(2, true), call(3, 'Reading file: a.txt'),
         ], false);
 
         expect(rows.map((r) => [r.tool, r.count ?? 1])).toEqual([['read_file', 2]]);
     });
 
-    it('show when they fail, and keep the calls around them apart', () => {
+    it('show recall when it fails, and keep the calls around it apart', () => {
         const rows = consolidateSteps([
-            call(1, 'Reading file: a.txt'), memory(2, false), call(3, 'Reading file: a.txt'),
+            call(1, 'Reading file: a.txt'), recall(2, false), call(3, 'Reading file: a.txt'),
+        ], false);
+
+        expect(rows.map((r) => r.tool)).toEqual(['read_file', 'recall', 'read_file']);
+    });
+
+    it('keep successful memory writes visible in the rows', () => {
+        const rows = consolidateSteps([
+            call(1, 'Reading file: a.txt'), remember(2, true), call(3, 'Reading file: a.txt'),
         ], false);
 
         expect(rows.map((r) => r.tool)).toEqual(['read_file', 'remember', 'read_file']);
@@ -458,7 +590,7 @@ describe('timeline review fixes', () => {
     it('filters a lone call between notes like any other', () => {
         const many = [1, 2, 3, 4, 5, 6].map((i) => call(i, `Reading file: ${i}.txt`, i === 1 ? { success: false } : {}));
         render(<AgentActivity steps={[...many, note(7, 'One more.'), call(8, 'Reading file: last.txt')]} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /^Read file ×6$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Read file ×6 \(1 failed\)$/ }));
         expect(screen.getByText('Reading file: last.txt')).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'error' } });
@@ -533,7 +665,7 @@ describe('step icons', () => {
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
         fireEvent.click(screen.getByRole('button', { name: /^Searched web, read web page$/ }));
 
-        const icons = [...container.querySelectorAll('.flow-tool-left > svg')].map((svg) => svg.getAttribute('class'));
+        const icons = [...container.querySelectorAll('.flow-tool-left .step-glyph > svg')].map((svg) => svg.getAttribute('class'));
         expect(icons[0]).toContain('lucide-globe');
         expect(icons[1]).toContain('lucide-link');
         expect(container.querySelector('.flow-tool .lucide-circle-check')).toBeNull();
@@ -544,7 +676,7 @@ describe('step icons', () => {
             <AgentActivity steps={[call(1, 'Reading web page: nps.gov', { tool: 'fetch_page', success: false })]} isActive={false} />,
         );
 
-        expect(container.querySelector('.flow-tool-left > svg')?.getAttribute('class')).toContain('lucide-circle-alert');
+        expect(container.querySelector('.flow-tool-left .step-glyph > svg')?.getAttribute('class')).toContain('lucide-circle-alert');
     });
 });
 
