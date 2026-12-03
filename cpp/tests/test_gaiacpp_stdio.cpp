@@ -1966,7 +1966,7 @@ TEST_F(GaiacppStdio, MemoryDumpSentinelAnswersWithTheStoredMemories) {
     EXPECT_EQ(dump["shown"], 2);
     EXPECT_EQ(dump["stats"]["total_knowledge"], 2);
     EXPECT_EQ(dump["stats"]["by_category"]["preference"], 1);
-    EXPECT_EQ(dump["stats"]["by_context"]["work"], 1);
+    EXPECT_EQ(dump["stats"]["by_context"]["global"], 2);
     EXPECT_EQ(dump["stats"]["entity_count"], 1) << "counted from the store";
     EXPECT_FALSE(dump["stats"].contains("avg_confidence")) << "the store keeps no confidence to report";
     ASSERT_TRUE(dump["contexts"].is_array());

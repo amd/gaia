@@ -9,6 +9,7 @@
 export interface ApiSchemas {
   AccountUpdateRequest: AccountUpdateRequest;
   ActivationRequest: ActivationRequest;
+  AddProviderRequest: AddProviderRequest;
   AdminClearRequest: AdminClearRequest;
   AdminSeedItem: AdminSeedItem;
   AdminSeedRequest: AdminSeedRequest;
@@ -212,6 +213,16 @@ export interface AccountUpdateRequest {
  */
 export interface ActivationRequest {
   scopes?: string[] | null;
+}
+/**
+ * An OpenAI-compatible provider to add: its name, API address and key.
+ */
+export interface AddProviderRequest {
+  api_key: string;
+  auth_header_name?: string | null;
+  auth_header_prefix?: string | null;
+  base_url: string;
+  name: string;
 }
 /**
  * Request body for the eval-only :func:`admin_clear` endpoint.

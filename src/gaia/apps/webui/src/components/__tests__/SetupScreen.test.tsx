@@ -335,11 +335,11 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         mockedApi.startSetup.mockResolvedValue({ state: 'failed', server_only: true, error: 'Lemonade did not start within 20 seconds.', steps: [] });
         renderSetup();
         await screen.findByRole('alert');
-        // "Having trouble?" opens itself a render after the failure shows.
+        // "Having trouble?" opens a render after the alert, and the PC line waits on the preflight.
         fireEvent.click(await screen.findByRole('button', { name: 'Checks log' }));
-        const text = document.querySelector('.setup-log-pre')?.textContent ?? '';
-        expect(text).toMatch(/^This PC: GPU and NPU not read \(no model server answered\)/);
-        expect(text).not.toMatch(/no GPU reported/);
+        const log = () => document.querySelector('.setup-log-pre')?.textContent ?? '';
+        await waitFor(() => expect(log()).toMatch(/^This PC: GPU and NPU not read \(no model server answered\)/));
+        expect(log()).not.toMatch(/no GPU reported/);
     });
 
     describe("when GAIA's own engine won't start (a broken build)", () => {

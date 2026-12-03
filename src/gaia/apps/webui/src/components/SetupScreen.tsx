@@ -904,7 +904,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     }, [customize, running, stepTo, viewing, where]);
 
     // Chat already runs in the cloud: carry on there rather than recommend a local download.
-    const inUseCloud = useModelStore((s) => (s.active?.remote && s.active.provider !== 'local' ? s.active.provider : null));
+    // Setup's key step knows only the built-in providers; an added one is managed in Settings.
+    const inUseCloud = useModelStore((s) => {
+        const p = s.active?.remote ? s.active.provider : null;
+        return p === 'fireworks' ? 'fireworks' : p === 'amd' ? 'amd' : null;
+    });
     const inUseModel = useModelStore((s) => (s.active?.remote ? s.active.model : null));
 
     const toCloud = useCallback((provider: 'fireworks' | 'amd') => {

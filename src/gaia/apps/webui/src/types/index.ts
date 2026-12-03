@@ -309,7 +309,8 @@ export interface InferenceStats {
     steps?: number | null;
     /** The model that wrote the answer; absent on answers saved before it was recorded. */
     model?: string | null;
-    /** Set when the answer came from Retry with…: how long its model took, loading included. */
+    /** How long the answer took, from the turn's opening message less `waiting_seconds`; absent on
+     *  answers saved before it was recorded. From Retry with…: how long its model took, loading included. */
     seconds?: number | null;
     /** True only for an answer kept from Retry with…. */
     retried?: boolean | null;
@@ -984,13 +985,16 @@ export interface McpOutput {
 
 // ── AI providers (GET /api/providers) ─────────────────────────────────────
 
-export type ProviderId = 'local' | 'fireworks' | 'amd';
+/** Built-in providers, or the id of one the user added (`custom` in its info). */
+export type ProviderId = 'local' | 'fireworks' | 'amd' | (string & {});
 
 export interface ProviderInfo {
     id: ProviderId;
     name: string;
     remote: boolean;
     privacy_notice: string;
+    /** A provider the user added, rather than one built in; it can be removed. */
+    custom?: boolean;
     registered?: boolean;
     /** Where Lemonade's key comes from; null when none is configured. */
     key_source?: 'environment' | 'lemonade' | 'stored' | null;
@@ -1351,6 +1355,14 @@ export interface ChatSpending {
     };
     today: { usd: number; answers: number; unpriced_answers: number; chats: number; since: string };
     price_source: string;
+}
+
+export interface AddProviderBody {
+    name: string;
+    base_url: string;
+    api_key: string;
+    auth_header_name?: string;
+    auth_header_prefix?: string;
 }
 
 export interface ConnectProviderBody {

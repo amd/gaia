@@ -157,3 +157,40 @@ def test_ctx_check_targets_the_local_model_set_up_even_with_a_cloud_default():
         cmd._verify_setup()
 
     assert ready.call_args.kwargs["model"] == "Gemma-4-E4B-it-GGUF"
+
+
+def _run_ctx_check(requested, loaded):
+    cmd = InitCommand(profile="chat", yes=True)
+    cmd.console = MagicMock()
+    client_instance = MagicMock()
+    client_instance.health_check.return_value = {"status": "ok"}
+    with (
+        patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client_instance),
+        patch(
+            "gaia.llm.lemonade_client.fit_ctx_to_free_memory", return_value=requested
+        ),
+        patch(
+            "gaia.llm.lemonade_manager.LemonadeManager.ensure_ready", return_value=True
+        ),
+        patch(
+            "gaia.llm.lemonade_manager.LemonadeManager.get_context_size",
+            return_value=loaded,
+        ),
+        patch.object(cmd, "_test_model_inference", return_value=(True, None)),
+        patch.object(cmd, "_print_success") as success,
+    ):
+        cmd._verify_setup()
+    return [str(c.args[0]) for c in success.call_args_list]
+
+
+def test_ctx_check_reports_the_window_a_capped_model_loaded_at():
+    """A model whose trained context is below the request loads at its cap;
+    init must say so, not claim the requested window was verified."""
+    printed = _run_ctx_check(requested=65536, loaded=40960)
+    assert any("40960 tokens, the most this model supports" in p for p in printed)
+    assert not any("verified: 65536" in p for p in printed)
+
+
+def test_ctx_check_reports_verified_when_the_full_window_loaded():
+    printed = _run_ctx_check(requested=65536, loaded=65536)
+    assert any("Context size verified: 65536 tokens" in p for p in printed)

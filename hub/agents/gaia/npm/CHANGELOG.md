@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Requires the `gaia` Python CLI 0.27.2+ on `PATH`, released with GAIA 0.27.2.
+
 ## [0.3.8]
 
 Released with GAIA 0.27.1, and requires the `gaia` Python CLI 0.27.1+ on `PATH`.

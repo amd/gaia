@@ -1422,7 +1422,10 @@ def _cli_denial_verdict(final: Dict[str, Any], handler: Any) -> Dict[str, Any]:
         {"status": status, "result": final.get("answer", "")}, handler
     )
     if judged["status"] == status:
-        return {**final, "answer": judged["result"]}
+        updated = {**final, "answer": judged["result"]}
+        if judged.get("skipped_tools"):
+            updated["skipped_tools"] = list(judged["skipped_tools"])
+        return updated
     return {**final, "failed": True, "answer": judged["result"]}
 
 

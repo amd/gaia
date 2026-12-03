@@ -1958,6 +1958,20 @@ def test_a_real_save_claim_on_a_read_only_question_still_has_a_gap(tmp_path):
     assert "renewal.txt" in " ".join(ledger.gaps(answer, _claims_file_write))
 
 
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "I also saved the old list to `todo_old.txt`.",
+        "I then saved the old list to `todo_old.txt`.",
+        "I have also saved the old list to `todo_old.txt`.",
+        "I additionally exported the old list to `todo_old.txt`.",
+    ],
+)
+def test_an_additional_unwritten_file_is_reported(tmp_path, claim):
+    ledger = CompletionEvidence("What changed in todo.txt?", str(tmp_path))
+    assert "todo_old.txt" in " ".join(ledger.gaps(claim, _claims_file_write))
+
+
 # rc18 round 2: a read-only answer that mentions a stored memory.
 _WAREHOUSE_QUERY = (
     "Read the whole file C:/docs/big_8.txt and tell me the warehouse code "

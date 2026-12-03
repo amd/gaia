@@ -102,7 +102,12 @@ def _npm_ci_lines(step):
     run = step.get("run", "")
     if not isinstance(run, str):
         return []
-    return [line.strip() for line in run.splitlines() if NPM_CI.search(line)]
+    return [
+        # A retry loop runs `<install> && break`; the install is what is pinned.
+        line.strip().removesuffix(" && break")
+        for line in run.splitlines()
+        if NPM_CI.search(line)
+    ]
 
 
 @pytest.mark.parametrize(("workflow_path", "job_name", "cache_path"), CASES)
