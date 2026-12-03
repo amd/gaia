@@ -20,7 +20,9 @@
 #include <string>
 #include <vector>
 
+#include "../src/tool_limits.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/recording_console.h"
 
 using namespace gaia;
 
@@ -94,7 +96,7 @@ TEST(WithholdTools, EmptyAndOverlongGlobsAreRefusedByName) {
     ToolRegistry r;
     r.registerTool(confirmTool("a"));
     EXPECT_THROW(r.withholdTools({""}), std::invalid_argument);
-    const std::string huge(ToolRegistry::kMaxToolGlob + 1, 'a');
+    const std::string huge(detail::kMaxToolGlob + 1, 'a');
     try {
         r.withholdTools({huge});
         FAIL();
@@ -102,7 +104,7 @@ TEST(WithholdTools, EmptyAndOverlongGlobsAreRefusedByName) {
         EXPECT_NE(std::string(e.what()).find("characters long"), std::string::npos) << e.what();
         EXPECT_LT(std::string(e.what()).size(), 400u) << "the message quotes a prefix, not the whole pattern";
     }
-    EXPECT_NO_THROW(r.withholdTools({std::string(ToolRegistry::kMaxToolGlob - 1, '*') + "a"}));
+    EXPECT_NO_THROW(r.withholdTools({std::string(detail::kMaxToolGlob - 1, '*') + "a"}));
 }
 
 TEST(WithholdTools, AToolRegisteredLaterUnderAWithheldNameIsDropped) {
@@ -160,7 +162,7 @@ TEST(WithholdTools, HostileGlobsNeitherHangNorCrash) {
 
 TEST(WithholdTools, ANameOverTheCapIsRefusedAtRegistration) {
     ToolRegistry r;
-    EXPECT_NO_THROW(r.registerTool(confirmTool(std::string(ToolRegistry::kMaxToolName, 'a'))));
+    EXPECT_NO_THROW(r.registerTool(confirmTool(std::string(detail::kMaxToolName, 'a'))));
     try {
         r.registerTool(confirmTool(std::string(200000, '_')));
         FAIL();
@@ -207,12 +209,14 @@ TEST(WithholdTools, InheritedGlobsNeedNotMatchAndCoverLaterTools) {
     parent.registerTool(confirmTool("bash_execute"));
     parent.registerTool(confirmTool("file_read"));
     parent.withholdTools({"bash_*", "file_read"});
-    helper.inheritWithheld(parent.withheldPatterns());  // the helper has no shell: no error
+    EXPECT_TRUE(helper.withholdTools(parent.withheldPatterns(), false).empty());  // no shell here: no error
     helper.registerTool(confirmTool("file_read"));
     helper.registerTool(confirmTool("file_search"));
     EXPECT_FALSE(helper.hasTool("file_read"));
     EXPECT_TRUE(helper.hasTool("file_search"));
-    EXPECT_THROW(helper.inheritWithheld({""}), std::invalid_argument);
+    EXPECT_THROW(helper.withholdTools({""}, false), std::invalid_argument);
+    helper.registerTool(confirmTool("web_search"));
+    EXPECT_EQ(helper.withholdTools({"web_*", "nothing_*"}, false), (std::vector<std::string>{"web_search"}));
 }
 
 TEST(WithholdTools, StressManyToolsManyCalls) {
@@ -268,7 +272,7 @@ TEST(ToolGlobFuzz, AgreesWithAReferenceAndNeverHangs) {
     // Long patterns against long names: each star costs a pass over the name, so this is the slow corner.
     for (int i = 0; i < 20; ++i) {
         std::string p, t(i == 0 ? 1024 : 256, 'a');
-        for (size_t k = 0; k < ToolRegistry::kMaxToolGlob; ++k) p += (rng() % 2) ? '*' : 'a';
+        for (size_t k = 0; k < detail::kMaxToolGlob; ++k) p += (rng() % 2) ? '*' : 'a';
         (void)globMatch(p + "b", t);
     }
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(20));
@@ -369,22 +373,6 @@ protected:
     void registerTools() override {}
 };
 
-class WarningConsole : public SilentConsole {
-public:
-    void printWarning(const std::string& message) override {
-        std::lock_guard<std::mutex> lock(mu_);
-        warnings_.push_back(message);
-    }
-    std::vector<std::string> warnings() const {
-        std::lock_guard<std::mutex> lock(mu_);
-        return warnings_;
-    }
-
-private:
-    mutable std::mutex mu_;
-    std::vector<std::string> warnings_;
-};
-
 class AlwaysAllow : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -393,9 +381,7 @@ protected:
         cfg.silentMode = true;
         agent_ = std::make_unique<McpAgent>(cfg);
         agent_->initForTest();
-        auto console = std::make_unique<WarningConsole>();
-        console_ = console.get();
-        agent_->setOutputHandler(std::move(console));
+        console_ = bench::RecordingConsole::attach(*agent_);
         agent_->setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
         agent_->setToolConfirmCallback([this](const std::string& tool, const json&) {
             asked_.push_back(tool);
@@ -415,7 +401,7 @@ protected:
     }
 
     std::unique_ptr<McpAgent> agent_;
-    WarningConsole* console_ = nullptr;
+    bench::RecordingConsole* console_ = nullptr;
     std::vector<std::string> asked_;
 };
 

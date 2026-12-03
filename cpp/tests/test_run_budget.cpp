@@ -25,6 +25,7 @@
 #include <gaia/json_event_handler.h>
 
 #include "support/mock_llm_server.h"
+#include "support/recording_console.h"
 
 using namespace gaia;
 
@@ -40,9 +41,21 @@ public:
     std::function<void(BudgetAgent&)> duringNap;
 
     void initForTest() { init(); }
+    bool tokenBudgetSpent() const { return turnTokenBudgetSpent(); }
 
 protected:
     void registerTools() override {
+        // Ends the way a stopped command does: when the turn is asked to stop.
+        toolRegistry().registerTool(
+            "hold", "Wait for a stop",
+            [this](const json&) -> json {
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                while (!isCancelled() && std::chrono::steady_clock::now() < until) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                return json{{"exit_code", -1}, {"cancelled", isCancelled()}};
+            },
+            {});
         toolRegistry().registerTool(
             "add", "Add two numbers",
             [this](const json& args) -> json {
@@ -61,16 +74,6 @@ protected:
             {});
     }
     std::string getSystemPrompt() const override { return "test"; }
-};
-
-// Keeps every warning the agent prints.
-class WarningLog : public SilentConsole {
-public:
-    explicit WarningLog(std::vector<std::string>& into) : into_(into) {}
-    void printWarning(const std::string& message) override { into_.push_back(message); }
-
-private:
-    std::vector<std::string>& into_;
 };
 
 AgentConfig cfgFor(const bench::MockLlmServer& mock) {
@@ -128,6 +131,113 @@ struct HeldReply {
 };
 
 }  // namespace
+
+// ---- the RunBudget class ----
+
+TEST(RunBudgetClass, NothingStopsWithNoLimitsOrOutsideATurn) {
+    RunBudget budget;
+    budget.addTokens(1000000);
+    EXPECT_FALSE(budget.tokensSpent());
+    EXPECT_FALSE(budget.stopped());
+    {
+        RunBudget::Turn turn(budget, 0, 0);
+        budget.addTokens(1000000);
+        EXPECT_FALSE(budget.tokensSpent());
+        EXPECT_FALSE(budget.stopped());
+    }
+    EXPECT_EQ(budget.stop(), RunBudget::Stop::None);
+    budget.latch(RunBudget::Stop::Time);
+    EXPECT_FALSE(budget.stopped()) << "nothing latches outside a turn";
+}
+
+TEST(RunBudgetClass, AChecksRacingTheEndOfATurnLeaveNoLatchBehind) {
+    RunBudget budget;
+    std::atomic<bool> done{false};
+    std::vector<std::thread> checkers;
+    for (int t = 0; t < 4; ++t) {
+        checkers.emplace_back([&] {
+            while (!done.load()) {
+                budget.stopped();
+                if (budget.tokensSpent()) budget.latch(RunBudget::Stop::Tokens);
+            }
+        });
+    }
+    int stale = 0;
+    for (int round = 0; round < 3000; ++round) {
+        {
+            RunBudget::Turn turn(budget, 1, 1e-9);  // both limits are passed at once
+            budget.addTokens(1);
+            std::this_thread::yield();
+        }
+        // No turn is open: a checker caught mid-latch clears it at once, so it never stays.
+        bool cleared = false;
+        for (int spin = 0; spin < 1000000 && !cleared; ++spin) cleared = budget.stop() == RunBudget::Stop::None;
+        stale += !cleared;
+    }
+    done = true;
+    for (auto& th : checkers) th.join();
+    EXPECT_EQ(stale, 0);
+    EXPECT_FALSE(budget.stopped());
+}
+
+TEST(RunBudgetClass, TheFirstLimitLatchedIsTheOneReported) {
+    RunBudget budget;
+    RunBudget::Turn turn(budget, 100, 1e9);
+    budget.addTokens(99);
+    EXPECT_FALSE(budget.tokensSpent());
+    budget.addTokens(1);
+    EXPECT_TRUE(budget.tokensSpent());
+    EXPECT_FALSE(budget.stopped()) << "reaching the limit latches nothing by itself";
+    budget.latch(RunBudget::Stop::Tokens);
+    budget.latch(RunBudget::Stop::Time);
+    EXPECT_TRUE(budget.stopped());
+    EXPECT_EQ(budget.stop(), RunBudget::Stop::Tokens);
+    EXPECT_STREQ(RunBudget::reason(budget.stop()), "token_limit_reached");
+}
+
+TEST(RunBudgetClass, APassedDeadlineLatchesTimeAndClosingTheTurnClearsIt) {
+    RunBudget budget;
+    {
+        RunBudget::Turn turn(budget, 0, 0.001);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT_TRUE(budget.stopped());
+        EXPECT_EQ(budget.stop(), RunBudget::Stop::Time);
+        budget.latch(RunBudget::Stop::Tokens);
+        EXPECT_EQ(budget.stop(), RunBudget::Stop::Time);
+    }
+    EXPECT_FALSE(budget.stopped());
+    EXPECT_EQ(budget.stop(), RunBudget::Stop::None);
+    RunBudget::Turn next(budget, 5, 0);
+    EXPECT_EQ(budget.tokens(), 0) << "each turn starts with the whole budget";
+}
+
+TEST(RunBudgetClass, ReasonsAndDescriptionsNameTheLimit) {
+    EXPECT_STREQ(RunBudget::reason(RunBudget::Stop::None), "");
+    EXPECT_STREQ(RunBudget::reason(RunBudget::Stop::Time), "time_limit_reached");
+    EXPECT_EQ(RunBudget::describe(RunBudget::Stop::None, 5, 2), "");
+    EXPECT_EQ(RunBudget::describe(RunBudget::Stop::Tokens, 5, 2), "Stopped at the turn's token limit of 5");
+    EXPECT_EQ(RunBudget::describe(RunBudget::Stop::Time, 5, 0.25), "Stopped at the turn's time limit of 0.25 s");
+}
+
+TEST(RunBudgetClass, TokensCountedFromManyThreadsAddUpAndOneReasonWins) {
+    RunBudget budget;
+    RunBudget::Turn turn(budget, 8 * 5000, 0);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([&budget, t] {
+            for (int i = 0; i < 5000; ++i) {
+                budget.addTokens(1);
+                if (budget.tokensSpent()) budget.latch(t % 2 ? RunBudget::Stop::Tokens : RunBudget::Stop::Time);
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    EXPECT_EQ(budget.tokens(), 8 * 5000);
+    const RunBudget::Stop first = budget.stop();
+    EXPECT_NE(first, RunBudget::Stop::None);
+    budget.latch(first == RunBudget::Stop::Tokens ? RunBudget::Stop::Time : RunBudget::Stop::Tokens);
+    EXPECT_EQ(budget.stop(), first);
+}
 
 // ---- config ----
 
@@ -273,13 +383,12 @@ TEST(RunBudgetTokens, AServerThatCountsNoTokensIsWarnedAboutOnce) {
     cfg.maxTurnTokens = 10;
     BudgetAgent agent(cfg);
     agent.initForTest();
-    std::vector<std::string> warnings;
-    agent.setOutputHandler(std::make_unique<WarningLog>(warnings));
+    const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
 
     const json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "success") << "the limit can't be kept, so the turn runs";
     int told = 0;
-    for (const auto& w : warnings) told += w.find("reports no token counts") != std::string::npos;
+    for (const auto& w : console->warnings()) told += w.find("reports no token counts") != std::string::npos;
     EXPECT_EQ(told, 1);
 }
 
@@ -403,6 +512,183 @@ TEST(RunBudgetTime, AFastTurnIsNotRelabelled) {
     EXPECT_FALSE(r.contains("stop_reason"));
 }
 
+// ---- helpers: their tokens are the turn's ----
+
+namespace {
+// Runs a second agent's turn from inside `parent`'s nap tool, the way delegate_task runs a helper.
+void runHelperDuringNap(BudgetAgent& parent, bench::MockLlmServer& mock, bool counted) {
+    parent.duringNap = [&mock, counted](BudgetAgent& self) {
+        BudgetAgent helper(cfgFor(mock));
+        helper.initForTest();
+        if (counted) helper.countTokensToward(self);
+        EXPECT_EQ(helper.processQuery("look it up")["status"], "success");
+    };
+}
+}  // namespace
+
+TEST(RunBudgetHelpers, AHelpersModelCallsCountTowardTheTurnThatRunsIt) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "nap", json::object(), 10, 5));
+    mock.pushResponse(answer("the helper's answer", 400, 100));
+    mock.pushResponse(answer("never asked"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnTokens = 200;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    runHelperDuringNap(agent, mock, true);
+
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["stop_reason"], "token_limit_reached") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2) << "the helper's 500 tokens spent the parent's 200";
+}
+
+TEST(RunBudgetHelpers, AnAgentThatIsNotCountedLeavesTheTurnsBudgetAlone) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "nap", json::object(), 10, 5));
+    mock.pushResponse(answer("the helper's answer", 400, 100));
+    mock.pushResponse(answer("done", 10, 5));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnTokens = 200;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    runHelperDuringNap(agent, mock, false);
+
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 3);
+}
+
+TEST(RunBudgetHelpers, HelpersOnManyThreadsAreCountedExactly) {
+    constexpr int kHelpers = 8, kTurns = 20;
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "nap", json::object()));
+    for (int i = 0; i < kHelpers * kTurns; ++i) mock.pushResponse(answer("ok", 3, 2));
+    mock.pushResponse(answer("never asked"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnTokens = kHelpers * kTurns * 5;  // spent by the last helper call, not one sooner
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    std::atomic<int> spentEarly{0};
+    agent.duringNap = [&](BudgetAgent& self) {
+        std::vector<std::thread> threads;
+        for (int h = 0; h < kHelpers; ++h) {
+            threads.emplace_back([&] {
+                BudgetAgent helper(cfgFor(mock));
+                helper.initForTest();
+                helper.countTokensToward(self);
+                for (int k = 0; k < kTurns; ++k) {
+                    if (self.tokenBudgetSpent()) ++spentEarly;
+                    helper.processQuery("again");
+                }
+            });
+        }
+        for (auto& th : threads) th.join();
+        EXPECT_TRUE(self.tokenBudgetSpent());
+    };
+
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(spentEarly.load(), 0) << "no helper saw the budget spent before the last token";
+    EXPECT_EQ(r["stop_reason"], "token_limit_reached") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 1 + kHelpers * kTurns);
+}
+
+// ---- why a stop: stopReason() and what a stopped tool is told ----
+
+namespace {
+std::string toolMessages(const Agent& agent) {
+    std::string all;
+    for (const auto& m : agent.history()) {
+        if (m.role == MessageRole::TOOL) all += m.content + "\n";
+    }
+    return all;
+}
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+}  // namespace
+
+TEST(RunBudgetStopReason, NamesTheUserTheClockOrTheTokensAndNothingWhenIdle) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnSeconds = 0.05;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.stopReason(), "");
+
+    std::string during;
+    agent.napMs = 200;
+    agent.duringNap = [&during](BudgetAgent& a) { during = a.stopReason(); };
+    mock.pushResponse(call("c1", "nap", json::object()));
+    agent.processQuery("nap");
+    EXPECT_EQ(during, "time_limit_reached");
+    EXPECT_EQ(agent.stopReason(), "") << "the limit was the turn's";
+
+    cfg.maxTurnSeconds = 0;
+    cfg.maxTurnTokens = 10;
+    agent.setConfig(cfg);
+    agent.napMs = 0;
+    agent.duringNap = [&during](BudgetAgent& a) {
+        during = a.stopReason();
+        EXPECT_TRUE(a.tokenBudgetSpent());
+        during += "," + a.stopReason();
+    };
+    mock.pushResponse(call("c2", "nap", json::object(), 10, 5));
+    agent.processQuery("nap");
+    EXPECT_EQ(during, ",token_limit_reached") << "named once something asked whether the tokens were spent";
+
+    agent.setCancelCheck([] { return true; });
+    EXPECT_EQ(agent.stopReason(), "cancelled");
+}
+
+TEST(RunBudgetStopReason, AToolStoppedByTheTimeLimitIsToldItWasNotTheUser) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "hold", json::object()));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnSeconds = 0.1;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+
+    const json r = agent.processQuery("hold");
+    EXPECT_EQ(r["stop_reason"], "time_limit_reached") << r.dump();
+    const std::string told = toolMessages(agent);
+    EXPECT_TRUE(has(told, "\"cancelled\":true")) << told;
+    EXPECT_TRUE(has(told, "\"stop_reason\":\"time_limit_reached\"")) << told;
+    EXPECT_TRUE(has(told, "The turn reached its time limit; the user did not stop it.")) << told;
+}
+
+TEST(RunBudgetStopReason, AToolTheUserStoppedCarriesNoBudgetReason) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "hold", json::object()));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnSeconds = 600;
+    cfg.maxTurnTokens = 1000000;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    // The user's stop lands while the tool waits, as a time limit would.
+    const auto stopAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+    agent.setCancelCheck([stopAt] { return std::chrono::steady_clock::now() >= stopAt; });
+
+    const json r = agent.processQuery("hold");
+    EXPECT_EQ(r["status"], "cancelled") << r.dump();
+    const std::string told = toolMessages(agent);
+    EXPECT_TRUE(has(told, "\"cancelled\":true")) << told;
+    EXPECT_FALSE(has(told, "stop_reason")) << told;
+    EXPECT_FALSE(has(told, "stopped_by")) << told;
+}
+
+TEST(RunBudgetStopReason, AToolThatWasNotStoppedIsLeftAsItIs) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "nap", json::object()));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.maxTurnSeconds = 0.05;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    agent.napMs = 200;
+
+    agent.processQuery("nap");
+    const std::string told = toolMessages(agent);
+    EXPECT_TRUE(has(told, "\"ok\":true")) << told;
+    EXPECT_FALSE(has(told, "stopped_by")) << "the nap finished; only the turn stopped: " << told;
+}
+
 // ---- a user's cancel and the budget ----
 
 TEST(RunBudgetCancel, ACancelSeenAtTheSameCheckAsTheBudgetWins) {
@@ -511,8 +797,7 @@ TEST(AutoToolCallingNotice, AServerAnsweringNoProbeIsToldOncePerModel) {
     cfg.modelId = "some-third-party-model";
     BudgetAgent agent(cfg);
     agent.initForTest();
-    std::vector<std::string> warnings;
-    agent.setOutputHandler(std::make_unique<WarningLog>(warnings));
+    const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
 
     testing::internal::CaptureStderr();
     agent.processQuery("one", 1);
@@ -522,7 +807,7 @@ TEST(AutoToolCallingNotice, AServerAnsweringNoProbeIsToldOncePerModel) {
     const std::string err = testing::internal::GetCapturedStderr();
 
     std::vector<std::string> told;
-    for (const auto& w : warnings) {
+    for (const auto& w : console->warnings()) {
         if (w.find("didn't say whether") != std::string::npos) told.push_back(w);
     }
     ASSERT_EQ(told.size(), 2u) << "once per model, not every turn";
@@ -583,10 +868,9 @@ TEST(AutoToolCallingNotice, AnAnsweringServerOrAnExplicitSettingSaysNothing) {
         if (explicitSetting) cfg.nativeToolCalls = NativeToolCalls::Never;
         BudgetAgent agent(cfg);
         agent.initForTest();
-        std::vector<std::string> warnings;
-        agent.setOutputHandler(std::make_unique<WarningLog>(warnings));
+        const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
 
         agent.processQuery("one", 1);
-        for (const auto& w : warnings) EXPECT_EQ(w.find("didn't say whether"), std::string::npos) << w;
+        for (const auto& w : console->warnings()) EXPECT_EQ(w.find("didn't say whether"), std::string::npos) << w;
     }
 }

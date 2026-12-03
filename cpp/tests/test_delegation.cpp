@@ -665,6 +665,13 @@ TEST(DelegateTask, HelpersStopWhenTheTurnsTokenBudgetIsSpent) {
     // Eight helper calls fit beside the parent's one; the four helpers may each have one more in flight.
     EXPECT_LE(helperCalls.load(), 8 + 4) << "four helpers of 30 steps would make 120 calls unchecked";
     EXPECT_LE(r["usage"]["total_tokens"].get<int>(), 1000 + 4 * 110);
+    // The helpers are told what stopped them: the budget, not the user.
+    std::string told;
+    for (const auto& m : agent.history()) {
+        if (m.role == MessageRole::TOOL) told += m.content;
+    }
+    EXPECT_TRUE(has(told, "token_limit_reached")) << told;
+    EXPECT_FALSE(has(told, "\"reason\":\"cancelled\"")) << told;
 }
 
 TEST(DelegateTask, ALongAnswerIsClippedAndTheRestKeptForReadToolOutput) {

@@ -9,6 +9,7 @@
 #include "gaia/secrets.h"
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
+#include "gaia/utf8.h"
 
 #include <algorithm>
 #include <cctype>
@@ -182,7 +183,7 @@ bool Agent::drainFollowupsOrSeal(std::vector<Message>& messages, bool canContinu
     return true;
 }
 
-void Agent::drainEvents(std::vector<Message>& messages) {
+void Agent::drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken) {
     std::vector<AgentEvent> events = events_->take();
     if (events.empty()) return;
     Message m;
@@ -190,8 +191,7 @@ void Agent::drainEvents(std::vector<Message>& messages) {
     m.content = EventInbox::frame(events);
     messages.push_back(std::move(m));
     console_->printInfo("Picked up " + std::to_string(events.size()) + " event(s), first from " + events[0].source);
-    turnEvents_->insert(turnEvents_->end(), std::make_move_iterator(events.begin()),
-                        std::make_move_iterator(events.end()));
+    taken.insert(taken.end(), std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
 }
 
 std::optional<json> Agent::processEvents(int maxSteps) {
@@ -207,7 +207,7 @@ std::optional<json> Agent::processEvents(int maxSteps) {
 Agent::Agent(const AgentConfig& config)
     : config_(config),
       lemonade_(LemonadeClientConfig{config.baseUrl, config.modelId, config.contextSize, config.debug}) {
-    config.validateRunBudget();
+    RunBudget::validate(config.maxTurnTokens, config.maxTurnSeconds);
 
     // GAIA_BASE_URL / GAIA_CPP_BASE_URL (deprecated fallback)
     std::string envUrl = getEnvVar("GAIA_BASE_URL");
@@ -1416,13 +1416,6 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
 namespace {
 constexpr size_t kMaxStoredToolOutputs = 64;
 constexpr int kReadToolOutputDefaultChars = 12000;
-
-// Move pos back to the start of the UTF-8 character it falls in.
-size_t utf8Boundary(const std::string& s, size_t pos) {
-    if (pos >= s.size()) return s.size();
-    while (pos > 0 && (static_cast<unsigned char>(s[pos]) & 0xC0) == 0x80) --pos;
-    return pos;
-}
 } // namespace
 
 std::string Agent::recordToolOutput(const json& toolResult, int maxChars) {
@@ -1549,9 +1542,7 @@ std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
     std::string text = args.dump(-1, ' ', false, json::error_handler_t::replace);
     if (text.size() <= kMax) return text;
-    size_t cut = kMax;
-    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-    return text.substr(0, cut) + "...";
+    return utf8Clip(text, kMax) + "...";
 }
 } // namespace
 
@@ -1567,6 +1558,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     } catch (const std::exception& e) {
         result = json{{"status", "error"}, {"error", std::string("Tool '") + toolName + "' failed: " + e.what()}};
     }
+    if (result.is_object() && result.contains("cancelled") && result["cancelled"] == true) nameBudgetStop(result);
     const double wall =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     const std::string resolved = tools_.resolveName(toolName);
@@ -1592,84 +1584,6 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
 
 // ---- MCP Integration ----
 
-namespace {
-
-// A server entry's "alwaysAllow": globs over that server's own tool names.
-std::vector<std::string> mcpAlwaysAllow(const std::string& server, const json& config) {
-    std::vector<std::string> out;
-    if (!config.is_object() || !config.contains("alwaysAllow")) return out;
-    const std::string where = "MCP server '" + server + "': \"alwaysAllow\"";
-    const json& list = config["alwaysAllow"];
-    if (!list.is_array()) {
-        throw std::invalid_argument(where + " must be an array of tool names or globs, e.g. [\"get_*\"], got " +
-                                    std::string(list.type_name()) + ". Fix the entry in your MCP config.");
-    }
-    for (size_t i = 0; i < list.size(); ++i) {
-        const std::string at = where + "[" + std::to_string(i) + "]";
-        if (!list[i].is_string()) {
-            throw std::invalid_argument(at + " must be a tool name or glob, got " +
-                                        std::string(list[i].type_name()) + ". Fix the entry in your MCP config.");
-        }
-        const std::string pattern = list[i].get<std::string>();
-        if (const std::string why = ToolRegistry::toolGlobProblem(pattern); !why.empty()) {
-            throw std::invalid_argument(at + " " + why + ". Name one of the server's tools, or a glob such as "
-                                             "\"get_*\". Fix the entry in your MCP config.");
-        }
-        out.push_back(pattern);
-    }
-    return out;
-}
-
-// One line for a server's notifications/progress: "server: message (3/10)". The text is the
-// server's, so it is clipped and kept free of control characters before a console shows it.
-std::string describeMcpProgress(const std::string& server, const json& params) {
-    std::string message;
-    const auto text = params.find("message");
-    if (text != params.end() && text->is_string()) message = text->get<std::string>();
-    if (message.size() > 200) message.resize(utf8Boundary(message, 200));
-    for (char& c : message) {
-        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
-    }
-    const auto number = [&params](const char* key) -> std::string {
-        const auto it = params.find(key);
-        if (it == params.end() || !it->is_number()) return "";
-        const double v = it->get<double>();
-        if (!std::isfinite(v)) return "";
-        std::ostringstream out;
-        out << v;
-        return out.str();
-    };
-    const std::string progress = number("progress");
-    const std::string total = number("total");
-    std::string count = progress.empty() ? "" : total.empty() ? progress : progress + "/" + total;
-    std::string line = server + ":";
-    if (!message.empty()) line += " " + message;
-    if (!count.empty()) line += message.empty() ? " " + count : " (" + count + ")";
-    if (message.empty() && count.empty()) line += " working";
-    return line;
-}
-
-// At most one progress line every 250 ms per server: one may send thousands a second, and
-// each line becomes a status event in the apps.
-std::function<void(const json&)> throttledMcpProgress(const std::string& server,
-                                                      std::function<void(const std::string&)> show) {
-    struct Last {
-        std::mutex mu;
-        std::optional<std::chrono::steady_clock::time_point> shown;
-    };
-    auto last = std::make_shared<Last>();
-    return [server, show = std::move(show), last](const json& params) {
-        {
-            std::lock_guard<std::mutex> lock(last->mu);
-            const auto now = std::chrono::steady_clock::now();
-            if (last->shown && now - *last->shown < std::chrono::milliseconds(250)) return;
-            last->shown = now;
-        }
-        show(describeMcpProgress(server, params));
-    };
-}
-} // namespace
-
 bool Agent::connectMcpServer(const std::string& name, const json& config) {
     const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
     bool debugMode;
@@ -1683,8 +1597,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
             console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
             return false;
         }
-        client->setProgressCallback(throttledMcpProgress(
-            name, [this](const std::string& line) { console_->printToolProgress("mcp", line); }));
+        client->setProgressLineCallback(
+            [this](const std::string& line) { console_->printToolProgress("mcp", line); });
 
         // Store config for potential reconnect later
         mcpServerConfigs_[name] = config;
@@ -1774,7 +1688,9 @@ json Agent::callMcpTool(const std::string& serverName, const std::string& toolNa
             return client->callTool(toolName, args);
         } catch (const MCPCancelledError& e) {
             // No reconnect now: the turn is stopping, and a stopped server reconnects on next use.
-            return json{{"error", std::string(e.what())}};
+            json stopped = {{"error", std::string(e.what())}};
+            nameBudgetStop(stopped);
+            return stopped;
         } catch (const std::runtime_error& e) {
             // The server may have run the call before the reply was lost, so it is never sent a second time.
             const std::string what = e.what();
@@ -1820,8 +1736,8 @@ bool Agent::reconnectMcpServer(const std::string& name) {
             return false;
         }
         client->setCancelCheck([this] { return cancelRequested(); });
-        client->setProgressCallback(throttledMcpProgress(
-            name, [this](const std::string& line) { console_->printToolProgress("mcp", line); }));
+        client->setProgressLineCallback(
+            [this](const std::string& line) { console_->printToolProgress("mcp", line); });
         mcpClients_.emplace(name, std::move(client));
         console_->printInfo("Reconnected to MCP server '" + name + "'");
         return true;
@@ -2238,7 +2154,7 @@ const char* const kStoppedReplyNote =
 const char* const kBudgetStoppedReplyNote =
     "(This reply stopped at its run limit before it finished. Don't continue it unless the user asks again.)";
 
-void appendStopNote(std::vector<Message>& messages, const char* stopNote = kStoppedReplyNote) {
+void appendStopNote(std::vector<Message>& messages, const char* stopNote) {
     if (!messages.empty() && messages.back().role == MessageRole::ASSISTANT &&
         messages.back().toolCalls.empty() && !messages.back().parts.has_value()) {
         Message& last = messages.back();
@@ -2280,30 +2196,25 @@ void Agent::setHistory(std::vector<Message> history) {
     conversationHistory_ = std::move(history);
 }
 
-namespace {
-long long steadyNowNs() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-}  // namespace
-
-bool Agent::budgetStopped() const {
-    if (budgetStop_.load() != kNoBudgetStop) return true;
-    const long long deadline = turnDeadlineNs_.load();
-    if (deadline == 0 || steadyNowNs() < deadline) return false;
-    int none = kNoBudgetStop;
-    budgetStop_.compare_exchange_strong(none, kTimeBudgetStop);
-    return true;
+std::string Agent::stopReason() const {
+    if (!cancelRequested()) return "";
+    const RunBudget::Stop budget = budget_.stop();
+    return budget == RunBudget::Stop::None ? "cancelled" : RunBudget::reason(budget);
 }
 
-bool Agent::turnTokenBudgetSpent(long long elsewhere) const {
-    const long long budget = turnTokenBudget_.load();
-    if (budget <= 0) return false;
-    const UsageStats side = sideUsage();
-    if (turnOwnTokens_.load() + side.promptTokens + side.completionTokens + elsewhere < budget) return false;
-    int none = kNoBudgetStop;
-    if (!userCancelRequested()) budgetStop_.compare_exchange_strong(none, kTokenBudgetStop);
+// A run-budget stop ends a tool the way a user's Stop does, so its result says which it was.
+void Agent::nameBudgetStop(json& toolResult) const {
+    const RunBudget::Stop budget = budget_.stop();
+    if (budget == RunBudget::Stop::None || !toolResult.is_object()) return;
+    toolResult["stop_reason"] = RunBudget::reason(budget);
+    toolResult["stopped_by"] = std::string("The turn reached its ") +
+                               (budget == RunBudget::Stop::Tokens ? "token" : "time") +
+                               " limit; the user did not stop it.";
+}
+
+bool Agent::turnTokenBudgetSpent() const {
+    if (!budget_.tokensSpent()) return false;
+    if (!userCancelRequested()) budget_.latch(RunBudget::Stop::Tokens);
     return true;
 }
 
@@ -2403,11 +2314,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Re-entrancy guard (RAII — releases on any exit path incl. exceptions).
     InFlightGuard guard(inFlight_);
-    turnEvents_ = &eventTurn.taken;
-    struct TurnEventsSink {
-        std::vector<AgentEvent>*& sink;
-        ~TurnEventsSink() { sink = nullptr; }
-    } turnEventsSink{turnEvents_};
     struct NpuTurnRelease {
         std::unique_ptr<MachineLock>& lock;
         ~NpuTurnRelease() { lock.reset(); }
@@ -2440,20 +2346,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         cfg = config_;
     }
     // Each turn gets the whole run budget; none of it outlives the turn.
-    budgetStop_.store(kNoBudgetStop);
-    turnOwnTokens_.store(0);
-    turnTokenBudget_.store(cfg.maxTurnTokens);
-    turnDeadlineNs_.store(cfg.maxTurnSeconds > 0
-                              ? steadyNowNs() + static_cast<long long>(cfg.maxTurnSeconds * 1e9)
-                              : 0);
-    struct BudgetScope {
-        Agent& a;
-        ~BudgetScope() {
-            a.turnDeadlineNs_.store(0);
-            a.turnTokenBudget_.store(0);
-            a.budgetStop_.store(kNoBudgetStop);
-        }
-    } budgetScope{*this};
+    RunBudget::Turn budgetTurn(budget_, cfg.maxTurnTokens, cfg.maxTurnSeconds);
 
     // The server may serve a larger window than the configured one, so only what none can hold.
     size_t requestBytes = 0;
@@ -2565,7 +2458,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json llmCallLog = json::array();
     auto logLlmCall = [&llmCallLog, this](int step, std::chrono::steady_clock::time_point started,
                                           const UsageStats& u) {
-        turnOwnTokens_ += static_cast<long long>(u.promptTokens) + u.completionTokens;
+        const long long spent = static_cast<long long>(u.promptTokens) + u.completionTokens;
+        budget_.addTokens(spent);
+        if (paidBy_) paidBy_->addTokens(spent);
         // A streamed call is timed from its last attempt, as ttft_s is, so retries and backoff
         // don't count as decode time.
         const auto from = requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_ ? *requestSentAt_ : started;
@@ -2699,27 +2594,23 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         return answer + "\n\n" + notes;
     };
     // A run-budget stop ends the turn as a cancel does, under its own name; an answer is never relabelled.
-    int budgetStop = kNoBudgetStop;  // the budget that ended the turn, fixed when it stopped
+    RunBudget::Stop budgetStop = RunBudget::Stop::None;  // the limit that ended the turn, fixed when it stopped
     bool toldNoUsage = false;
     const auto stopRequested = [&] {
         if (cfg.maxTurnTokens <= 0) return cancelRequested();
-        if (!llmCallLog.empty() && turnOwnTokens_.load() == 0 && !toldNoUsage) {
+        if (!llmCallLog.empty() && budget_.tokens() == 0 && !toldNoUsage) {
             toldNoUsage = true;
             console_->printWarning("The model server reports no token counts, so the turn's token limit of " +
                                    std::to_string(cfg.maxTurnTokens) + " can't be kept.");
         }
-        turnTokenBudgetSpent(0);
+        turnTokenBudgetSpent();
         return cancelRequested();
     };
     const auto halt = [&](bool warn) {
-        const int budget = budgetStop = budgetStop_.load();
-        std::ostringstream seconds;
-        seconds << cfg.maxTurnSeconds;
-        const std::string why = budget == kTokenBudgetStop
-                                    ? "Stopped at the turn's token limit of " + std::to_string(cfg.maxTurnTokens)
-                                : budget == kTimeBudgetStop
-                                    ? "Stopped at the turn's time limit of " + seconds.str() + " s"
-                                    : "Cancelled";
+        budgetStop = budget_.stop();
+        const bool budget = budgetStop != RunBudget::Stop::None;
+        const std::string why =
+            budget ? RunBudget::describe(budgetStop, cfg.maxTurnTokens, cfg.maxTurnSeconds) : "Cancelled";
         if (warn) console_->printWarning(budget ? why : "Cancelled by user");
         finalAnswer = "[" + why + " after " + std::to_string(stepsTaken) + " step(s)]";
     };
@@ -2734,7 +2625,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // Drain queued follow-ups after the cancel check so a cancelled turn
         // never consumes input it cannot answer; close intake on the last step.
         drainFollowups(messages);
-        drainEvents(messages);
+        drainEvents(messages, eventTurn.taken);
         if (stepsTaken + 1 >= stepsLimit) {
             std::lock_guard<std::mutex> lock(followupMutex_);
             acceptingFollowups_ = false;
@@ -3445,38 +3336,34 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     }
     repairToolCallPairing(messages);
-    const bool stopped = budgetStop == kNoBudgetStop && userCancelRequested();
-    if (stopped) appendStopNote(messages);
-    if (budgetStop != kNoBudgetStop) appendStopNote(messages, kBudgetStoppedReplyNote);
+    const bool budgetStopped = budgetStop != RunBudget::Stop::None;
+    const bool stopped = !budgetStopped && userCancelRequested();
+    if (stopped || budgetStopped) appendStopNote(messages, stopped ? kStoppedReplyNote : kBudgetStoppedReplyNote);
     conversationHistory_ = messages;
 
     json result = {
         {"result", finalAnswer},
         {"steps_taken", stepsTaken},
         {"steps_limit", stepsLimit},
-        {"status", stopped                       ? "cancelled"
-                   : budgetStop != kNoBudgetStop ? "incomplete"
-                   : failed                      ? "error"
-                   : incomplete                  ? "incomplete"
-                                                 : "success"},
+        {"status", stopped         ? "cancelled"
+                   : budgetStopped ? "incomplete"
+                   : failed        ? "error"
+                   : incomplete    ? "incomplete"
+                                   : "success"},
         {"tool_errors", errorCount},
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()}
     };
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
-    if (budgetStop != kNoBudgetStop) {
-        result["stop_reason"] = budgetStop == kTokenBudgetStop ? "token_limit_reached" : "time_limit_reached";
-    }
+    if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
     json toolCallLog = json::array();
     for (const auto& call : turnToolCalls_) {
         // Arguments are what make a trace readable; capped so one huge write can't bloat the log.
         std::string args = call.args.dump(-1, ' ', false, json::error_handler_t::replace);
         constexpr size_t kMaxLoggedArgs = 2000;
         if (args.size() > kMaxLoggedArgs) {
-            size_t cut = kMaxLoggedArgs;
-            while (cut > 0 && (static_cast<unsigned char>(args[cut]) & 0xC0) == 0x80) --cut;
-            args = args.substr(0, cut) + "... (" + std::to_string(args.size()) + " bytes)";
+            args = utf8Clip(args, kMaxLoggedArgs) + "... (" + std::to_string(args.size()) + " bytes)";
         }
         toolCallLog.push_back({{"step", call.step},
                                {"name", call.name},

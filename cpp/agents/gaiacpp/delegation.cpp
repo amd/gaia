@@ -13,6 +13,7 @@
 
 #include <gaia/file_tools.h>
 #include <gaia/security.h>
+#include <gaia/utf8.h>
 
 #include "gaia_agent.h"
 
@@ -29,14 +30,6 @@ std::string lowered(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
-}
-
-// text cut to at most `max` bytes on a UTF-8 character boundary.
-std::string clipped(const std::string& text, size_t max) {
-    if (text.size() <= max) return text;
-    size_t cut = max;
-    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-    return text.substr(0, cut);
 }
 
 std::string trimmed(const std::string& text) {
@@ -76,7 +69,7 @@ HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
 HelperAgent::HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace,
                          const std::vector<std::string>& withheld)
     : Agent(config), workspace_(std::move(workspace)) {
-    toolRegistry().inheritWithheld(withheld);
+    toolRegistry().withholdTools(withheld, false);
     // The parent's settings as they are, not as this process's environment would reset them.
     setConfig(config);
     setOutputHandler(std::make_unique<SilentConsole>(true));
@@ -358,25 +351,26 @@ json GaiaAgent::delegateTasks(const json& args) {
     std::vector<std::string> answers(tasks.size());
     std::atomic<size_t> next{0};
     size_t finished = 0, failedSoFar = 0;  // under helperMu_
-    std::atomic<long long> spentSoFar{0};  // these helpers' tokens, as each model call returns
 
     auto runOne = [&](size_t i) {
         const auto t0 = std::chrono::steady_clock::now();
-        json rec = {{"id", i + 1}, {"task", clipped(trimmed(tasks[i].label()), kTaskEchoChars)}};
+        json rec = {{"id", i + 1}, {"task", utf8Clip(trimmed(tasks[i].label()), kTaskEchoChars)}};
         auto fail = [&rec](const std::string& reason, const std::string& detail) {
             rec["status"] = "failed";
             rec["reason"] = reason;
-            if (!detail.empty()) rec["error"] = clipped(detail, 600);
+            if (!detail.empty()) rec["error"] = utf8Clip(detail, 600);
         };
         try {
-            if (isCancelled()) {
-                fail("cancelled", "");
+            if (const std::string why = stopReason(); !why.empty()) {
+                fail(why, "");
             } else {
                 HelperAgent helper(cfg, workspace_, withheld);
                 const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
                 std::atomic<bool> timedOut{false};
-                helper.setCancelCheck([this, deadline, &timedOut, &spentSoFar] {
-                    if (isCancelled() || turnTokenBudgetSpent(spentSoFar.load())) return true;
+                // The run budget is this turn's: each helper's tokens count toward it as they are spent.
+                helper.countTokensToward(*this);
+                helper.setCancelCheck([this, deadline, &timedOut] {
+                    if (isCancelled() || turnTokenBudgetSpent()) return true;
                     if (std::chrono::steady_clock::now() < deadline) return false;
                     timedOut.store(true);
                     return true;
@@ -388,10 +382,7 @@ json GaiaAgent::delegateTasks(const json& args) {
                     const long long seconds = static_cast<long long>(left.count()) + 1;
                     return static_cast<int>(seconds < 1 ? 1 : seconds);
                 });
-                helper.setStepLogger([this, i, &spentSoFar](const json& step) {
-                    if (step.value("kind", "") == "llm") {
-                        spentSoFar += step.value("input_tokens", 0LL) + step.value("output_tokens", 0LL);
-                    }
+                helper.setStepLogger([this, i](const json& step) {
                     json line = step;
                     line["helper"] = i + 1;
                     std::lock_guard<std::mutex> lock(helperMu_);
@@ -422,7 +413,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                 if (timedOut.load() || std::chrono::steady_clock::now() >= deadline) {
                     fail("timeout", "No answer within " + std::to_string(options_.helperTimeoutSeconds) + " s.");
                 } else if (status == "cancelled") {
-                    fail("cancelled", "");
+                    // The helper stopped because this turn did: by the user, or at its run budget.
+                    const std::string why = stopReason();
+                    fail(why.empty() ? "cancelled" : why, "");
                 } else if (status == "error") {
                     fail(stopped, answer);
                 } else if (answer.empty()) {
@@ -456,8 +449,8 @@ json GaiaAgent::delegateTasks(const json& args) {
                      {"input_tokens", usages[i].promptTokens},
                      {"cached_tokens", usages[i].cachedTokens},
                      {"output_tokens", usages[i].completionTokens},
-                     {"task", clipped(trimmed(tasks[i].label()), 120)},
-                     {"conclusion", clipped(answers[i], 300)}});
+                     {"task", utf8Clip(trimmed(tasks[i].label()), 120)},
+                     {"conclusion", utf8Clip(answers[i], 300)}});
             ++finished;
             if (status == "failed") ++failedSoFar;
             std::string progress = std::to_string(finished) + " of " + std::to_string(tasks.size()) +
@@ -563,9 +556,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                                    {120, 40},                          {80, 40}};
     for (const Sizes& size : kSteps) {
         for (size_t i = 0; i < records.size(); ++i) {
-            records[i]["task"] = clipped(trimmed(tasks[i].label()), size.task);
+            records[i]["task"] = utf8Clip(trimmed(tasks[i].label()), size.task);
             if (answers[i].empty()) continue;
-            records[i]["conclusion"] = clipped(answers[i], size.conclusion);
+            records[i]["conclusion"] = utf8Clip(answers[i], size.conclusion);
             if (answers[i].size() > size.conclusion) {
                 if (stored[i] == 0) stored[i] = storeToolOutput(answers[i]);
                 records[i]["detail"] = "clipped; read_tool_output output_id=" + std::to_string(stored[i]) +

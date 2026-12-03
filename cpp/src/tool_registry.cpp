@@ -4,6 +4,7 @@
 #include "gaia/tool_registry.h"
 
 #include "gaia/ignore.h"
+#include "tool_limits.h"
 
 #include <algorithm>
 #include <cctype>
@@ -42,10 +43,10 @@ std::string grantKeyOf(const ToolInfo& tool, const json& args) {
 }
 
 void ToolRegistry::registerTool(ToolInfo info) {
-    if (info.name.size() > kMaxToolName) {
+    if (info.name.size() > detail::kMaxToolName) {
         throw std::runtime_error("Tool name '" + info.name.substr(0, 64) + "...' is " +
                                  std::to_string(info.name.size()) + " characters long; a tool name is at most " +
-                                 std::to_string(kMaxToolName) + ".");
+                                 std::to_string(detail::kMaxToolName) + ".");
     }
     if (isWithheld(info.name)) return;
     if (tools_.count(info.name)) {
@@ -132,18 +133,10 @@ bool ToolRegistry::removeTool(const std::string& name) {
     return tools_.erase(name) > 0;
 }
 
-std::string ToolRegistry::toolGlobProblem(const std::string& pattern) {
-    if (pattern.empty()) return "is empty";
-    if (pattern.size() > kMaxToolGlob) {
-        return "is " + std::to_string(pattern.size()) + " characters long; a tool-name glob is at most " +
-               std::to_string(kMaxToolGlob);
-    }
-    return "";
-}
-
-std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::string>& patterns) {
+std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::string>& patterns,
+                                                     bool requireMatch) {
     for (const auto& p : patterns) {
-        if (const std::string why = toolGlobProblem(p); !why.empty()) {
+        if (const std::string why = detail::toolGlobProblem(p); !why.empty()) {
             throw std::invalid_argument("The tool glob '" + p.substr(0, 64) + (p.size() > 64 ? "..." : "") + "' " +
                                         why + ". Name a tool, or a glob such as 'web_*'.");
         }
@@ -160,7 +153,7 @@ std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::stri
         }
         if (!any) problems.push_back(p);
     }
-    if (!problems.empty()) {
+    if (requireMatch && !problems.empty()) {
         std::string list, all;
         for (const auto& u : problems) list += (list.empty() ? "" : ", ") + u;
         for (const auto& [name, _] : tools_) all += (all.empty() ? "" : ", ") + name;
@@ -169,20 +162,6 @@ std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::stri
     withheldPatterns_.insert(withheldPatterns_.end(), patterns.begin(), patterns.end());
     for (const auto& n : matched) removeTool(n);
     return {matched.begin(), matched.end()};
-}
-
-void ToolRegistry::inheritWithheld(const std::vector<std::string>& patterns) {
-    for (const auto& p : patterns) {
-        if (const std::string why = toolGlobProblem(p); !why.empty()) {
-            throw std::invalid_argument("The tool glob '" + p.substr(0, 64) + "' " + why + ".");
-        }
-    }
-    withheldPatterns_.insert(withheldPatterns_.end(), patterns.begin(), patterns.end());
-    std::vector<std::string> now;
-    for (const auto& [name, _] : tools_) {
-        if (isWithheld(name)) now.push_back(name);
-    }
-    for (const auto& n : now) removeTool(n);
 }
 
 bool ToolRegistry::isWithheld(const std::string& name) const {
@@ -328,7 +307,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         return json{{"status", "error"}, {"error", off}, {"executed", false}};
     }
     // Any case: resolveName() folds case, so "Web_Fetch" would otherwise reach mcp_x_web_fetch.
-    if (!tools_.count(name) && name.size() <= kMaxToolName &&
+    if (!tools_.count(name) && name.size() <= detail::kMaxToolName &&
         std::any_of(withheldPatterns_.begin(), withheldPatterns_.end(),
                     [&](const std::string& p) { return globMatch(p, name, GlobOptions{false, true}); })) {
         return json{{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};

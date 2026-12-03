@@ -264,6 +264,7 @@ add_library(gaia_core
     src/lemonade_client.cpp
     src/agent.cpp
     src/agent_events.cpp
+    src/run_budget.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
@@ -467,7 +468,20 @@ if(GAIA_BUILD_GAIA_AGENT)
     )
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
     # and the release checks read it back from `gaiacpp --version`.
-    set(GAIACPP_VERSION "${PROJECT_VERSION}" CACHE STRING "Version gaiacpp reports")
+    # Left alone it follows PROJECT_VERSION on every configure, so a build directory
+    # made before a version bump doesn't go on reporting the old one; a value set with
+    # -DGAIACPP_VERSION=... (or in ccmake) stays. The last clause adopts a directory an
+    # older CMakeLists configured, which cached its default under that help text.
+    get_property(_gaiacpp_version_help CACHE GAIACPP_VERSION PROPERTY HELPSTRING)
+    if(NOT DEFINED CACHE{GAIACPP_VERSION}
+       OR "$CACHE{GAIACPP_VERSION}" STREQUAL "$CACHE{GAIACPP_VERSION_DEFAULTED_TO}"
+       OR (NOT DEFINED CACHE{GAIACPP_VERSION_DEFAULTED_TO}
+           AND _gaiacpp_version_help STREQUAL "Version gaiacpp reports"))
+        set(GAIACPP_VERSION "${PROJECT_VERSION}" CACHE STRING
+            "Version gaiacpp reports; follows the project's version unless set" FORCE)
+        set(GAIACPP_VERSION_DEFAULTED_TO "${PROJECT_VERSION}" CACHE INTERNAL
+            "The default GAIACPP_VERSION was last given; a different value was set by hand")
+    endif()
     target_compile_definitions(gaiacpp PRIVATE GAIACPP_VERSION="${GAIACPP_VERSION}")
     target_link_libraries(gaiacpp PRIVATE gaia::gaia_core)
     if(httplib_FOUND)
@@ -541,6 +555,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_agent.cpp
         tests/test_agent_vlm.cpp
         tests/test_agent_events.cpp
+        tests/test_utf8.cpp
         tests/test_mcp_client.cpp
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp

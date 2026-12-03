@@ -45,10 +45,12 @@ Your application should check the `status` field (`success`, `incomplete` when t
 
 `maxTurnTokens` and `maxTurnSeconds` cap one `processQuery()` turn; 0 (the default) is no limit, and each turn starts with the whole budget.
 
-- **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
+- **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent; an agent your own tool runs inside a turn counts once you call `helper.countTokensToward(parent)`. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
 - **Seconds** count from the start of the turn, and also end a model call or shell command in flight.
 
 A trip ends the turn like a cancel, with no closing call: `status` is `incomplete`, `stop_reason` is `token_limit_reached` or `time_limit_reached`, and `result` says where it stopped, for example `[Stopped at the turn's token limit of 5000 after 3 step(s)]`. An answer that reaches the agent is never relabelled: it stands, as `success`. If a user's cancel and a budget trip both land, the one the agent sees first wins, and a cancel seen at the same check wins; a cancel is always `status: "cancelled"` with no budget reason.
+
+While a turn is being stopped, `isCancelled()` is true whichever it was, and `stopReason()` names it: `cancelled`, `token_limit_reached` or `time_limit_reached`. A tool the limit ended is told the same: an MCP call or shell command stopped by the budget carries `"stop_reason"` and `"stopped_by": "The turn reached its time limit; the user did not stop it."` in its result, and a gaiacpp helper's `reason` is the limit, not `cancelled`.
 
 ## Tool Calling Protocols
 
@@ -364,6 +366,10 @@ cmake -B build -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
 
 ## API Quick Reference
 
+<Note>
+New in this release and **Experimental** for it, whichever header they are in: events, the run budget, `withholdTools` / `preApprove`, the MCP progress, cancel and `alwaysAllow` hooks, `JsonEventOutputHandler`'s `Stdio` schema, and `gaia_testing`. Their names may still change; see [which headers are stable](/cpp/integration).
+</Note>
+
 ### Agent
 
 ```cpp
@@ -386,6 +392,12 @@ public:
     // with "status": "cancelled". Safe from any thread. Cleared when the next
     // processQuery() starts.
     void requestCancel();
+    // Why a turn is being stopped: "cancelled", "token_limit_reached" or
+    // "time_limit_reached"; "" while it isn't. Safe from any thread.
+    std::string stopReason() const;
+    // Call on a helper agent that one of `parent`'s tools runs: the helper's
+    // model calls then count toward `parent`'s maxTurnTokens too.
+    void countTokensToward(Agent& parent);
 
     // Events from the host, not the user: a finished job, a changed file,
     // fresh state. A running turn appends them at its next step boundary;
@@ -393,12 +405,11 @@ public:
     // Returns false when EventInbox::kMaxPending (64) are already waiting;
     // throws std::invalid_argument for a source that isn't 1-64 of [A-Za-z0-9._:/-].
     bool postEvent(const std::string& source, const std::string& payload);
-    bool hasPendingEvents() const;
     // nullopt when none wait. A turn that throws or ends without an answer puts
     // its events back, without calling the ready callback.
     std::optional<json> processEvents(int maxSteps = 0);
     void setEventReadyCallback(std::function<void()> cb);  // must only schedule
-    std::shared_ptr<EventInbox> eventInbox() const;       // outlives the agent
+    std::shared_ptr<EventInbox> eventInbox() const;       // outlives the agent; ->hasPending()
 
     // MCP server management
     // Discovered tools are registered with ToolPolicy::CONFIRM unless the
@@ -573,9 +584,10 @@ public:
     void clear();
 
     // Remove the tools these globs match, and drop any registered later under a
-    // matching name. Throws std::invalid_argument if a glob matches nothing.
-    std::vector<std::string> withholdTools(const std::vector<std::string>& patterns);
-    void inheritWithheld(const std::vector<std::string>& patterns);  // no match check
+    // matching name. Throws std::invalid_argument if a glob matches nothing,
+    // unless requireMatch is false (a helper taking its parent's globs).
+    std::vector<std::string> withholdTools(const std::vector<std::string>& patterns,
+                                           bool requireMatch = true);
     bool isWithheld(const std::string& name) const;
 
     // Run this CONFIRM tool without asking (DENY and disabled still refuse).
@@ -657,6 +669,8 @@ public:
 
     void setCancelCheck(std::function<bool()> check);                   // MCPCancelledError
     void setProgressCallback(std::function<void(const json&)> onProgress);
+    // The same, as one console line per report: "server: message (3/10)".
+    void setProgressLineCallback(std::function<void(const std::string&)> show);
 };
 ```
 
@@ -665,14 +679,16 @@ above 0 and at most 600, rounded up to whole seconds); anything else is an error
 server. Without it a request waits 30 s, the `timeout` argument. It is a limit on *silence*,
 not on the whole call: on stdio each `notifications/progress` for the call restarts it, and
 over HTTP every SSE event does (httplib's read timeout is per read). However often a server
-reports, one call ends after `mcpTotalCallLimit()`: 10× its timeout (5 minutes at the 30 s
+reports, one call ends after 10× its timeout (5 minutes at the 30 s
 default), at most an hour. The HTTP connect timeout is the smaller of the timeout and 30 s.
 A stdio line (one message) over 64 MB stops the server.
 
 The agent passes its Stop check (after the handshake, so a Stop left from the last turn
 can't fail a connect) and a progress callback to every server it connects. Stop ends a call
 within about half a second; progress shows through `printToolProgress("mcp", …)`, at most
-one line every 250 ms per server. A progress callback makes `tools/call` carry
+one line every 250 ms per server (`setProgressLineCallback()`). The message is the server's
+text, so it is clipped to 200 bytes and its hidden, reordering and control characters are
+written as `[U+XXXX]`, as on an approval card. A progress callback makes `tools/call` carry
 `_meta.progressToken`; without one the request is unchanged.
 
 **When the client gives up**, on a timeout, the total limit or a cancel:

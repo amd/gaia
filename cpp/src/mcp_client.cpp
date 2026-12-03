@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/mcp_client.h"
+#include "gaia/approval_text.h"  // visible()
 #include "gaia/keyring.h"
 #include "gaia/process.h"
+#include "gaia/utf8.h"
+#include "mcp_limits.h"
+#include "tool_limits.h"
 
 #include <algorithm>
 #include <cctype>
@@ -12,6 +16,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -31,6 +37,22 @@ extern char** environ;  // not declared by every libc's unistd.h
 #endif
 
 namespace gaia {
+
+using detail::kMcpMaxServerTimeoutSec;
+
+std::chrono::milliseconds MCPTransport::totalCallLimit(int timeoutSec) const {
+    if (totalLimitForTest_.count() > 0) return totalLimitForTest_;
+    return std::chrono::seconds(detail::mcpTotalCallLimit(timeoutSec));
+}
+
+namespace {
+// "10" for ten seconds, "0.7" for 700 ms.
+std::string secondsText(std::chrono::milliseconds t) {
+    std::ostringstream out;
+    out << t.count() / 1000.0;
+    return out.str();
+}
+}  // namespace
 
 // ---- MCP tool confirmation classifier ----
 
@@ -848,7 +870,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     // server may stay silent; the total limit holds however often it reports.
     const auto idle = std::chrono::seconds(timeout_);
     const auto started = std::chrono::steady_clock::now();
-    const auto totalDeadline = started + std::chrono::seconds(mcpTotalCallLimit(timeout_));
+    const auto totalDeadline = started + totalCallLimit(timeout_);
     auto deadline = started + idle;
     bool sawProgress = false;
     std::string& pending = impl_->pending;
@@ -873,7 +895,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
             abandon();
             throw std::runtime_error(
                 "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
-                ") within the " + std::to_string(mcpTotalCallLimit(timeout_)) +
+                ") within the " + secondsText(totalCallLimit(timeout_)) +
                 "s limit on one call, though it kept reporting progress. The server was stopped; "
                 "reconnect to use it again. The limit is 10x its \"timeout\" in mcp_servers.json, "
                 "at most an hour.");
@@ -1016,9 +1038,7 @@ namespace {
 std::string snippet(const std::string& s) {
     constexpr size_t kMax = 300;
     if (s.size() <= kMax) return s;
-    size_t cut = kMax;
-    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-    return s.substr(0, cut) + "... (truncated)";
+    return utf8Clip(s, kMax) + "... (truncated)";
 }
 
 bool startsWith(const std::string& s, const char* prefix) {
@@ -1247,8 +1267,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
     SseReplyReader sse(id, url_, token, onProgress_);
     HttpResponse response;
     // The read timeout restarts with every chunk, so a server streaming progress needs this too.
-    const auto totalDeadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(mcpTotalCallLimit(timeout_));
+    const auto totalDeadline = std::chrono::steady_clock::now() + totalCallLimit(timeout_);
     bool overTotal = false;
     try {
         response = http_->postStreaming(
@@ -1288,7 +1307,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
         const std::string failure = cancelOnServer(id, "The client stopped waiting: the call ran too long.");
         throw std::runtime_error(
             "MCP server at " + url_ + " did not answer '" + method + "' (request id " + std::to_string(id) +
-            ") within the " + std::to_string(mcpTotalCallLimit(timeout_)) +
+            ") within the " + secondsText(totalCallLimit(timeout_)) +
             "s limit on one call, though it kept the stream open; it may still have run. " +
             (failure.empty() ? "The server was sent notifications/cancelled for it."
                              : "Telling the server to cancel it failed too: " + failure) +
@@ -1407,6 +1426,31 @@ int mcpServerTimeout(const std::string& name, const json& config, int fallback) 
                                     std::to_string(kMcpMaxServerTimeoutSec) + ". Fix it in mcp_servers.json.");
     }
     return static_cast<int>(std::ceil(it->get<double>()));
+}
+
+std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& config) {
+    std::vector<std::string> out;
+    if (!config.is_object() || !config.contains("alwaysAllow")) return out;
+    const std::string where = "MCP server '" + name + "': \"alwaysAllow\"";
+    const json& list = config["alwaysAllow"];
+    if (!list.is_array()) {
+        throw std::invalid_argument(where + " must be an array of tool names or globs, e.g. [\"get_*\"], got " +
+                                    std::string(list.type_name()) + ". Fix the entry in your MCP config.");
+    }
+    for (size_t i = 0; i < list.size(); ++i) {
+        const std::string at = where + "[" + std::to_string(i) + "]";
+        if (!list[i].is_string()) {
+            throw std::invalid_argument(at + " must be a tool name or glob, got " +
+                                        std::string(list[i].type_name()) + ". Fix the entry in your MCP config.");
+        }
+        const std::string pattern = list[i].get<std::string>();
+        if (const std::string why = detail::toolGlobProblem(pattern); !why.empty()) {
+            throw std::invalid_argument(at + " " + why + ". Name one of the server's tools, or a glob such as "
+                                             "\"get_*\". Fix the entry in your MCP config.");
+        }
+        out.push_back(pattern);
+    }
+    return out;
 }
 
 MCPClient MCPClient::fromConfig(const std::string& name, const json& config,
@@ -1648,6 +1692,57 @@ void MCPClient::setCancelCheck(std::function<bool()> check) {
 
 void MCPClient::setProgressCallback(std::function<void(const json&)> onProgress) {
     transport_->setProgressCallback(std::move(onProgress));
+}
+
+namespace {
+// One line for a server's notifications/progress: "server: message (3/10)". The text is the
+// server's, so it is clipped and its hidden characters coded before a console shows it.
+std::string describeMcpProgress(const std::string& server, const json& params) {
+    constexpr size_t kMax = 200;
+    std::string message;
+    const auto text = params.find("message");
+    // Clipped before coding too, so a huge message costs nothing.
+    if (text != params.end() && text->is_string()) message = utf8Clip(text->get<std::string>(), kMax);
+    message = utf8Clip(visible(message, Shown::Line), kMax);
+    // What the coding leaves as written (a tab) must not move a console's cursor either.
+    for (char& c : message) {
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
+    }
+    const auto number = [&params](const char* key) -> std::string {
+        const auto it = params.find(key);
+        if (it == params.end() || !it->is_number()) return "";
+        const double v = it->get<double>();
+        if (!std::isfinite(v)) return "";
+        std::ostringstream out;
+        out << v;
+        return out.str();
+    };
+    const std::string progress = number("progress");
+    const std::string total = number("total");
+    std::string count = progress.empty() ? "" : total.empty() ? progress : progress + "/" + total;
+    std::string line = server + ":";
+    if (!message.empty()) line += " " + message;
+    if (!count.empty()) line += message.empty() ? " " + count : " (" + count + ")";
+    if (message.empty() && count.empty()) line += " working";
+    return line;
+}
+}  // namespace
+
+void MCPClient::setProgressLineCallback(std::function<void(const std::string&)> show) {
+    struct Last {
+        std::mutex mu;
+        std::optional<std::chrono::steady_clock::time_point> shown;
+    };
+    auto last = std::make_shared<Last>();
+    setProgressCallback([server = name_, show = std::move(show), last](const json& params) {
+        {
+            std::lock_guard<std::mutex> lock(last->mu);
+            const auto now = std::chrono::steady_clock::now();
+            if (last->shown && now - *last->shown < std::chrono::milliseconds(250)) return;
+            last->shown = now;
+        }
+        show(describeMcpProgress(server, params));
+    });
 }
 
 json MCPClient::request(const std::string& method, const json& params) {

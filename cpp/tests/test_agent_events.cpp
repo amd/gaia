@@ -153,14 +153,14 @@ TEST(AgentEvents, IdleAgentHoldsEventsAndRunsATurnOnThem) {
     ASSERT_TRUE(agent.postEvent("build", "finished: 0 errors"));
     ASSERT_TRUE(agent.postEvent("watcher", "src/a.cpp changed"));
     EXPECT_EQ(ready, 1);  // only the first post into an empty queue wakes the host
-    EXPECT_TRUE(agent.hasPendingEvents());
+    EXPECT_TRUE(agent.eventInbox()->hasPending());
     EXPECT_EQ(mock.requestCount(), 0);  // held, not run
 
     const std::optional<json> res = agent.processEvents();
     ASSERT_TRUE(res.has_value());
     EXPECT_EQ((*res)["status"], "success");
     EXPECT_EQ((*res)["result"], "Noted the build.");
-    EXPECT_FALSE(agent.hasPendingEvents());
+    EXPECT_FALSE(agent.eventInbox()->hasPending());
     ASSERT_EQ(mock.requestCount(), 1);
     const json req = json::parse(mock.receivedBodies()[0]);
     const json& last = req["messages"].back();
@@ -286,7 +286,7 @@ TEST(AgentEvents, EventPostedByAToolLandsAtTheNextStepBoundary) {
     const json res = agent.processQuery("start the job");
     EXPECT_EQ(res["status"], "success");
     EXPECT_EQ(ready, 0);  // the running turn took it; nothing to wake
-    EXPECT_FALSE(agent.hasPendingEvents());
+    EXPECT_FALSE(agent.eventInbox()->hasPending());
     ASSERT_EQ(mock.requestCount(), 2);
     const json msgs = json::parse(mock.receivedBodies()[1])["messages"];
     EXPECT_EQ(msgs.back()["role"], "user");
@@ -349,7 +349,7 @@ TEST(AgentEvents, TheAgentIsFreeWhenTheTurnEndCallbackFires) {
     EXPECT_EQ(error, "");
     ASSERT_TRUE(eventTurn.has_value());
     EXPECT_EQ((*eventTurn)["result"], "Handled the event.");
-    EXPECT_FALSE(agent.hasPendingEvents());
+    EXPECT_FALSE(agent.eventInbox()->hasPending());
 }
 
 // ---- A turn that doesn't answer gives its events back ----
@@ -386,7 +386,7 @@ TEST(AgentEvents, AThrowingEventTurnPutsItsEventsBackWithoutWakingTheHost) {
     }
     breakAt = 0;
     ASSERT_TRUE(agent.processEvents().has_value());
-    EXPECT_FALSE(agent.hasPendingEvents());
+    EXPECT_FALSE(agent.eventInbox()->hasPending());
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["messages"].back()["content"],
               EventInbox::frame({{"s", "one"}, {"s", "two"}}));
 }
@@ -567,11 +567,11 @@ TEST(AgentEvents, SixteenProducersLoseNothingAndKeepOrder) {
 
     int turns = 0;
     bool lostWakeup = false;
-    while (producersLeft.load() > 0 || agent.hasPendingEvents()) {
+    while (producersLeft.load() > 0 || agent.eventInbox()->hasPending()) {
         {
             std::unique_lock<std::mutex> lock(mu);
             if (!cv.wait_for(lock, std::chrono::seconds(10), [&] { return woken; })) {
-                lostWakeup = agent.hasPendingEvents();
+                lostWakeup = agent.eventInbox()->hasPending();
                 if (lostWakeup) break;
                 continue;
             }
@@ -602,7 +602,7 @@ TEST(AgentEvents, SixteenProducersLoseNothingAndKeepOrder) {
     }
     EXPECT_EQ(seen.size(), static_cast<size_t>(kProducers * kPerProducer));
     EXPECT_GT(turns, 1);
-    EXPECT_FALSE(agent.hasPendingEvents());
+    EXPECT_FALSE(agent.eventInbox()->hasPending());
 }
 
 // ---- Fuzz ----

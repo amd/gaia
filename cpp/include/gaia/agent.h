@@ -30,6 +30,7 @@
 #include "mcp_client.h"
 #include "mcp_registry.h"
 #include "process.h"
+#include "run_budget.h"
 #include "security.h"
 #include "skill_sets.h"
 #include "tool_registry.h"
@@ -250,8 +251,6 @@ public:
         return inbox->post(source, payload);
     }
 
-    bool hasPendingEvents() const { return events_->hasPending(); }
-
     /// Run a turn on the waiting events, with no user message. Returns
     /// std::nullopt when none are waiting; throws like processQuery() when a
     /// turn is already running.
@@ -259,7 +258,7 @@ public:
     /// Any turn that throws, or returns without an answer (status other than
     /// "success", or "incomplete" with a "stop_reason"), puts back every event
     /// it took, ahead of newer ones. The ready callback does not fire for them:
-    /// the error or status is the signal, and hasPendingEvents() says they wait.
+    /// the error or status is the signal, and eventInbox()->hasPending() says they wait.
     std::optional<json> processEvents(int maxSteps = 0);
 
     /// See EventInbox::setReadyCallback: schedule processEvents() from it.
@@ -284,6 +283,15 @@ public:
 
     /// Check whether a cancel has been requested, or the running turn's run budget is spent.
     bool isCancelled() const { return cancelRequested(); }
+
+    /// Why isCancelled() is true: "cancelled" (requestCancel() or the cancel check),
+    /// "token_limit_reached" or "time_limit_reached" (the run budget); "" while it is false.
+    /// The same name the turn's result will carry. Safe from any thread.
+    std::string stopReason() const;
+
+    /// For an agent a tool of `parent` runs inside its turn (a helper): this agent's model
+    /// calls also count toward that turn's maxTurnTokens. `parent` must outlive this agent.
+    void countTokensToward(Agent& parent) { paidBy_ = &parent.budget_; }
 
     /// Get a mutable reference to the tool registry (for subclass tool registration).
     ToolRegistry& toolRegistry() { return tools_; }
@@ -470,10 +478,10 @@ protected:
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
 
-    /// For work a tool runs inside a turn (helpers): true once this turn's own model calls,
-    /// sideUsage() and `elsewhere` tokens reach maxTurnTokens, which then ends the turn too.
-    /// Safe from any thread; false with no token budget or outside a turn.
-    bool turnTokenBudgetSpent(long long elsewhere) const;
+    /// For work a tool runs inside a turn (helpers): true once the turn's model calls, and
+    /// those of agents that countTokensToward() this one, reach maxTurnTokens, which then
+    /// ends the turn too. Safe from any thread; false with no token budget or outside a turn.
+    bool turnTokenBudgetSpent() const;
 
     /// One tool call made during the current query.
     struct ToolCallRecord {
@@ -624,12 +632,9 @@ private:
     std::vector<std::function<bool()>> addedCancelChecks_;
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
-    // The running turn's run budget (AgentConfig::maxTurnTokens / maxTurnSeconds).
-    enum BudgetStop : int { kNoBudgetStop = 0, kTokenBudgetStop = 1, kTimeBudgetStop = 2 };
-    mutable std::atomic<int> budgetStop_{kNoBudgetStop};  // latched when first seen
-    std::atomic<long long> turnDeadlineNs_{0};            // steady_clock ns; 0 = no limit
-    std::atomic<long long> turnTokenBudget_{0};           // 0 = no limit
-    std::atomic<long long> turnOwnTokens_{0};             // this turn's own model calls, input plus output
+    RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
+    RunBudget* paidBy_ = nullptr;  // countTokensToward()
+    void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const {
         if (cancelled_.load() || (cancelCheck_ && cancelCheck_())) return true;
         for (const auto& check : addedCancelChecks_) {
@@ -637,9 +642,8 @@ private:
         }
         return false;
     }
-    bool budgetStopped() const;
     // A user's stop is checked first, so one seen at the same moment as the budget wins.
-    bool cancelRequested() const { return userCancelRequested() || budgetStopped(); }
+    bool cancelRequested() const { return userCancelRequested() || budget_.stopped(); }
 
     // Mid-turn follow-up queue guarded by followupMutex_.
     mutable std::mutex followupMutex_;
@@ -648,8 +652,8 @@ private:
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
-    std::vector<AgentEvent>* turnEvents_ = nullptr;  // the running turn's, set while it holds inFlight_
-    void drainEvents(std::vector<Message>& messages);
+    /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.
+    void drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken);
 
     AgentState executionState_ = AgentState::PLANNING;
     json currentPlan_;
