@@ -489,6 +489,11 @@ private:
         std::string finishReason;
         /// The reply carried reasoning text, whether or not it answered.
         bool reasoned = false;
+        /// The reply was stopped part-way because its reasoning passed cfg.reasoningBudget.
+        bool reasoningCapped = false;
+        /// When stopped at the budget: the last part of the reasoning (at most about 16 KB, from a line
+        /// start), so the next ask can act on the plan or draft instead of working it out again.
+        std::string stoppedReasoning;
         /// Set when the server reported a reply cut off at the limit as an error instead of a
         /// "length" finish: what it said, so the user sees the server's own words.
         std::string cutOffReport;
@@ -571,6 +576,8 @@ private:
     // Cancel flag — set by requestCancel(), checked between loop steps.
     // Reset at the start of each processQuery().
     std::atomic<bool> cancelled_{false};
+    /// Set while a streamed reply's reasoning has passed cfg.reasoningBudget: the stream stops.
+    std::atomic<bool> reasoningStopped_{false};
     std::function<bool()> cancelCheck_;
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
