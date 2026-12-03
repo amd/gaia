@@ -1733,7 +1733,7 @@ private:
                 ensureAgent(*s, server);
                 if (s->temporary) {
                     // A launch flag withholds as much as the run's own.
-                    if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search"});
+                    if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
                     if ((s->noSkills || opts_.noSkills) && !SkillLibrary().skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
