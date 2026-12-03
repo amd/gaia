@@ -1522,6 +1522,14 @@ class TestSessionTitleRequest:
 
         assert "never translate" in ch._TITLE_INSTRUCTION.lower()
 
+    def test_the_prompt_keeps_a_secret_the_user_shared_out_of_the_title(self):
+        from gaia.ui import _chat_helpers as ch
+
+        rule = ch._TITLE_INSTRUCTION.lower()
+        assert "never put a password, pin, code, key or account number" in rule
+        sent = self._prompt_for("Remember my locker code copper-heron-58", "Saved.")
+        assert "Never put a password" in sent
+
     @staticmethod
     def _prompt_for(user_msg, assistant_msg):
         from gaia.ui import _chat_helpers as ch
@@ -1826,7 +1834,13 @@ class TestEchoedInstructionTitles:
 
     @pytest.mark.parametrize(
         "title",
-        ["Read notes.txt file", "Translate the task for a user", "Plain Words Title"],
+        [
+            "Read notes.txt file",
+            "Translate the task for a user",
+            "Plain Words Title",
+            "Reset account password code key",
+            "Saving locker code instead",
+        ],
     )
     def test_titles_sharing_a_few_prompt_words_are_kept(self, title):
         assert self._title_reply(title) == title
@@ -2102,3 +2116,91 @@ class TestRunsOnThisPc:
         ):
             with pytest.raises(lc.LemonadeClientError):
                 _runs_on_this_pc("opencode.big-model")
+
+
+class TestTitlesHideSecrets:
+    """A chat title sits in the sidebar for anyone at the screen: no secret the user typed."""
+
+    SECRETS = [
+        ("Please remember that my locker code is copper-heron-58.", "copper-heron-58"),
+        ("My wifi password is tulip-orbit-7731, save it please", "tulip-orbit-7731"),
+        ("Remember my bank PIN 4471 for later", "4471"),
+        ("My OTP code 829301 just arrived", "829301"),
+        ("Mein Passwort lautet Sonne123", "Sonne123"),
+        ("My account number is 12345678 at the credit union", "12345678"),
+        (
+            "Store my API key sk-test-9f8e7d6c5b4a3f2e1d for the weather service",
+            "sk-test-9f8e7d6c5b4a3f2e1d",
+        ),
+        ("La contraseña es Girasol77", "Girasol77"),
+        (
+            "Merk dir bitte, dass mein Spindcode Kupfer-Reiher-58 ist",
+            "Kupfer-Reiher-58",
+        ),
+    ]
+    ORDINARY = [
+        "Plan a 3-day trip to Kyoto in May 2025",
+        "Upgrade from v0.27.1 to 0.27.2",
+        "password reset steps for Gmail",
+        "Fix the code in main.py",
+        "What does HTTP 404 mean",
+        "What does error code 404 mean",
+        "Fix the barcode scanner",
+        "How to encode UTF-8 in Python",
+        "What is new in Unicode 15.1",
+        "Convert zipcode 90210 to a city",
+        "Install Xcode 16.2 on macOS",
+        "What does opcode 0x90 do",
+    ]
+
+    @pytest.mark.parametrize("question, secret", SECRETS)
+    def test_the_question_title_hides_the_secret(self, question, secret):
+        from gaia.ui import _chat_helpers as ch
+
+        title = ch._title_from_question(question)
+        assert title and secret.lower() not in title.lower()
+
+    def test_only_the_value_is_masked(self):
+        from gaia.ui import _chat_helpers as ch
+
+        assert (
+            ch._title_from_question("My wifi password is tulip-orbit-7731, save it")
+            == "My wifi password is •••, save it"
+        )
+
+    def test_the_prompt_gives_no_english_example_title(self):
+        from gaia.ui import _chat_helpers as ch
+
+        assert "Saving" not in ch._TITLE_INSTRUCTION
+
+    @pytest.mark.parametrize("question", ORDINARY)
+    def test_an_ordinary_question_title_is_unchanged(self, question):
+        from gaia.ui import _chat_helpers as ch
+
+        assert ch._title_from_question(question) == question
+
+    @pytest.mark.parametrize("question, secret", SECRETS)
+    def test_a_model_title_that_repeats_the_secret_is_masked(self, question, secret):
+        from gaia.ui import _chat_helpers as ch
+
+        client = _resident_title_client("some-model", f"Saved {secret}")
+        with patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client):
+            title = asyncio.run(
+                ch._generate_session_title(
+                    "http://localhost:13305/api/v1", "some-model", question, "ok"
+                )
+            )
+        assert title and secret.lower() not in title.lower()
+
+    @pytest.mark.parametrize("title", ORDINARY)
+    def test_an_ordinary_model_title_is_kept(self, title):
+        from gaia.ui import _chat_helpers as ch
+
+        client = _resident_title_client("some-model", title)
+        with patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client):
+            got = asyncio.run(
+                ch._generate_session_title(
+                    "http://localhost:13305/api/v1", "some-model", title, "ok"
+                )
+            )
+        assert got == title
