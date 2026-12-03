@@ -548,9 +548,11 @@ public:
     // Remove the tools these globs match, and drop any registered later under a
     // matching name. Throws std::invalid_argument if a glob matches nothing.
     std::vector<std::string> withholdTools(const std::vector<std::string>& patterns);
+    void inheritWithheld(const std::vector<std::string>& patterns);  // no match check
     bool isWithheld(const std::string& name) const;
 
     // Run this CONFIRM tool without asking (DENY and disabled still refuse).
+    // Throws for a tool approved per command or folder.
     bool preApprove(const std::string& name);
 };
 ```

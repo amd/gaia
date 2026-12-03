@@ -103,7 +103,7 @@ To run a trusted server's tools without asking, list them in its config entry:
 
 This is a convenience, not a security boundary: it trusts the server to name its tools honestly, and a hostile server can put a destructive action behind an approved name. Only pre-approve servers you control or have vetted.
 
-`ToolRegistry::preApprove(name)` does the same for one registered tool from code, and `ToolRegistry::withholdTools(globs)` takes tools away, now and when registered later.
+`ToolRegistry::preApprove(name)` does the same for one registered tool from code (not for a tool approved per command or folder, such as `bash_execute`, which it refuses), and `ToolRegistry::withholdTools(globs)` takes tools away, now and when registered later.
 
 ### Changing the Default Policy
 

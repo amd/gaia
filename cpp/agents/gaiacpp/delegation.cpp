@@ -73,8 +73,10 @@ HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
 
 // ---- HelperAgent ----
 
-HelperAgent::HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace)
+HelperAgent::HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace,
+                         const std::vector<std::string>& withheld)
     : Agent(config), workspace_(std::move(workspace)) {
+    toolRegistry().inheritWithheld(withheld);
     // The parent's settings as they are, not as this process's environment would reset them.
     setConfig(config);
     setOutputHandler(std::make_unique<SilentConsole>(true));
@@ -346,6 +348,7 @@ json GaiaAgent::delegateTasks(const json& args) {
     // A helper on the NPU needs the lock this turn holds; it comes back with the next model call.
     releaseNpu();
 
+    const std::vector<std::string> withheld = tools().withheldPatterns();
     const auto began = std::chrono::steady_clock::now();
     std::vector<json> records(tasks.size());
     std::vector<UsageStats> usages(tasks.size());
@@ -365,7 +368,7 @@ json GaiaAgent::delegateTasks(const json& args) {
             if (isCancelled()) {
                 fail("cancelled", "");
             } else {
-                HelperAgent helper(cfg, workspace_);
+                HelperAgent helper(cfg, workspace_, withheld);
                 const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
                 std::atomic<bool> timedOut{false};
                 helper.setCancelCheck([this, deadline, &timedOut] {
