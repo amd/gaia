@@ -184,7 +184,10 @@ private:
     void registerHandlers() {
         server_->Get("/api/v1/health", [this](const httplib::Request& req, httplib::Response& res) {
             std::lock_guard<std::mutex> lk(mu_);
-            receivedHealthAuth_.push_back(req.get_header_value("Authorization"));
+            // The mock's own readiness probe isn't a client request.
+            if (!req.has_header("X-Gaia-Mock-Ready")) {
+                receivedHealthAuth_.push_back(req.get_header_value("Authorization"));
+            }
             const std::string& fixed = reportModelLoaded_ ? kHealthOk : kHealthNoModel;
             res.set_content(health_.empty() ? fixed : health_, "application/json");
         });
@@ -361,7 +364,7 @@ private:
         cli.set_read_timeout(1);
 
         for (int attempt = 0; attempt < 50; ++attempt) {
-            auto res = cli.Get("/api/v1/health");
+            auto res = cli.Get("/api/v1/health", {{"X-Gaia-Mock-Ready", "1"}});
             if (res && res->status == 200) {
                 return;
             }

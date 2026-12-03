@@ -514,7 +514,9 @@ TEST(GaiaSetupDisplay, AnUnreachableServerIsNamedWithoutItsSignInPart) {
             std::streambuf* const saved = std::cerr.rdbuf(log.rdbuf());
             const std::string reason = serverDownReason(client, ServerOrigin{source, "--base-url"}, surface);
             std::cerr.rdbuf(saved);
-            EXPECT_NE(reason.find(std::to_string(closedPort)), std::string::npos) << "names where it looked";
+            // The app's banner for GAIA's own server leaves the address to the log.
+            EXPECT_NE((reason + log.str()).find(std::to_string(closedPort)), std::string::npos)
+                << "names where it looked";
             EXPECT_EQ(reason.find("pw-example"), std::string::npos) << "the reason shows the sign-in part";
             EXPECT_EQ(log.str().find("pw-example"), std::string::npos) << "the log shows the sign-in part";
         }
