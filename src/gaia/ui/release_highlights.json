@@ -1,17 +1,13 @@
 {
-  "version": "0.27.1",
-  "url": "https://amd-gaia.ai/docs/releases/v0.27.1",
+  "version": "0.27.2",
+  "url": "https://amd-gaia.ai/docs/releases/v0.27.2",
   "new": [
-    "Choose Local or Cloud instead of a model",
-    "Ask GAIA how to use GAIA",
-    "Documents GAIA writes open beside the chat",
-    "GAIA's eyes replace the step spinner",
-    "Fast and light searches the web again"
+    "Scripts can see which tools a gaia -p run skipped"
   ],
   "fixed": [
-    "gaia -p keeps an answer it reached after a denied step",
-    "The installed packages start the GAIA agent",
-    "gaia init passes on a low-memory PC"
+    "gaia init --lemonade-url leaves your own Lemonade alone on an NPU PC",
+    "gaia init reports the context window a model actually loaded at",
+    "First-run setup no longer reads 100% while the GAIA assistant is still downloading"
   ],
-  "more": 28
+  "more": 3
 }
