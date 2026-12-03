@@ -68,6 +68,12 @@ def test_bundle_keeps_the_approval_gate_and_the_folder_scope():
         assert flag not in args
 
 
+def test_bundle_says_pdf_search_needs_pdftotext_off_mac():
+    long_description = mcpb.manifest(VERSION)["long_description"]
+    assert "pdftotext" in long_description
+    assert "Windows and Linux" in long_description
+
+
 def test_server_json_names_the_bundle_by_release_url_and_digest(tmp_path):
     out = tmp_path / "out"
     mcpb.build(_assets(tmp_path), TAG, VERSION, out)
