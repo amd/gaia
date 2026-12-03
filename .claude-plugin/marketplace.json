@@ -1,0 +1,12 @@
+{
+  "name": "amd-gaia",
+  "description": "Plugins from AMD GAIA, the open-source framework for local AI agents",
+  "owner": { "name": "AMD" },
+  "plugins": [
+    {
+      "name": "gaia",
+      "source": "./plugins/gaia",
+      "description": "Add a local AI agent to an app with AMD GAIA: which way in fits, the commands, and the limits"
+    }
+  ]
+}

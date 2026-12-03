@@ -137,6 +137,7 @@ const LINK_SECTIONS: { title: string; links: DocLink[] }[] = [
       { title: 'C++ integration', path: 'cpp/integration', note: 'add the C++ framework to a CMake project' },
       { title: 'gaiacpp', path: 'cpp/gaia-agent', note: 'the native agent binary and its server mode (beta)' },
       { title: 'MCP', path: 'integrations/mcp', note: 'expose GAIA to MCP clients' },
+      { title: 'Claude Code plugin', path: 'integrations/claude-code', note: 'a skill that tells Claude Code how to add GAIA to an app' },
       { title: 'The two harnesses', path: 'reference/harnesses', note: 'gaiapy and gaiacpp, and how they differ' },
     ],
   },
@@ -153,6 +154,7 @@ const LINK_SECTIONS: { title: string; links: DocLink[] }[] = [
     title: 'Project',
     links: [
       { title: 'Releases and stability', path: 'reference/stability', note: 'release channels, what a stable release passes, how to pin a version' },
+      { title: 'How GAIA compares', path: 'reference/compare', note: 'GAIA next to other open-source local agents and agent SDKs, and where it is not the right choice' },
       { title: 'Release notes', path: 'releases', note: 'what changed in each version' },
     ],
   },

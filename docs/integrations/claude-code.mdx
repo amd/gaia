@@ -1,0 +1,43 @@
+---
+title: "Claude Code plugin"
+description: "Install the GAIA plugin in Claude Code so it knows how to add a local AI agent to your app with GAIA: which way in fits, the commands, and the limits"
+icon: "plug"
+---
+
+The GAIA plugin for [Claude Code](https://claude.com/claude-code) teaches it how to
+add a local AI agent to an app with GAIA. With it installed, asking Claude Code to
+"add an on-device agent to this Electron app" gets an answer built from GAIA's own
+guide: whether GAIA fits, which way in to use, and the commands to start.
+
+## Install
+
+In a Claude Code session:
+
+```text
+/plugin marketplace add amd/gaia
+/plugin install gaia@amd-gaia
+```
+
+## What it adds
+
+| Skill | What it does |
+|---|---|
+| `/gaia:embed` | Checks that GAIA fits the app, picks one of the [ways to embed it](/guides/embed), and gives the first commands. It says so when GAIA is the wrong choice |
+
+Claude Code also loads the skill by itself when a request matches it, so you
+rarely need to type its name.
+
+The plugin holds instructions only. It installs nothing on your machine, starts no
+server and sends nothing anywhere; Claude Code asks you before it runs any command
+the skill suggests.
+
+## Other agents
+
+The skill is a plain `SKILL.md` file at
+[`plugins/gaia/skills/embed/`](https://github.com/amd/gaia/tree/main/plugins/gaia/skills/embed),
+the format several coding agents read. Any agent can also read
+[amd-gaia.ai/llms.txt](https://amd-gaia.ai/llms.txt), a short summary of GAIA
+written for agents.
+
+To give another agent GAIA's tools instead of instructions, see
+[MCP](/integrations/mcp).

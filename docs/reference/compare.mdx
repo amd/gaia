@@ -1,0 +1,140 @@
+---
+title: "How GAIA compares"
+description: "GAIA next to other open-source local AI agents: terminal agents such as OpenCode, Goose, Aider and Qwen Code, agent SDKs such as the Vercel AI SDK, Mastra and LangGraph.js, and small native agents. Where GAIA is the better choice, and where it is not"
+icon: "scale-balanced"
+---
+
+GAIA is a local AI agent: the agent, its tools and, by default, the model all run
+on your own PC. Many good open-source projects overlap with it. This page says
+plainly where GAIA is the better choice and where another project is.
+
+<Note>
+  Facts about other projects were read from their own documentation and
+  repositories on 2 December 2026, linked in [Sources](#sources). Projects change;
+  if a line here is out of date, please
+  [open an issue](https://github.com/amd/gaia/issues) and it will be corrected.
+</Note>
+
+## The short version
+
+| You want | Look at | Why |
+|---|---|---|
+| An assistant for your own files and documents, on your PC, that works after one install | **GAIA** | A desktop app and a terminal app over one agent, with document search, web search and an approval step built in, and nothing to sign up for |
+| The most popular terminal coding agent, with the widest choice of model providers | OpenCode, Goose | Communities many times the size of GAIA's, and long provider lists |
+| A pair programmer that lives in your git repository | Aider | Mature and built around commits |
+| A toolkit to build your own agent inside a TypeScript app | Vercel AI SDK, Mastra, LangGraph.js | They run in your app's process and leave the design to you |
+| A finished local agent to run beside your app, on the user's machine | **GAIA** | The tools and the approval flow are already built; your app talks to it over HTTP |
+| An agent on an AMD Ryzen AI PC, using its NPU or integrated GPU | **GAIA** | Built and tested on that hardware |
+
+## GAIA at a glance
+
+| | GAIA |
+|---|---|
+| Licence | MIT |
+| What it is | A ready-made agent, and the Python and C++ SDKs it is built with |
+| Runs on | Windows x64, macOS (Apple Silicon; the agent also has an Intel build), Linux x64 |
+| Models | Local by default, served by [Lemonade](https://lemonade-server.ai/). Cloud models (Fireworks AI, the AMD LLM Gateway) only when you choose one. See [Choose an AI provider](/guides/ai-providers) |
+| File and shell tools | Built in, and by default limited to the folders you allow |
+| Web search | Built in, with no API key and no account |
+| Document search | Built in and indexed on your PC. It starts switched off on a PC with 16 GB of RAM or less running a local model, or 32 GB or less running the smallest one |
+| Asks before it acts | Yes, by default: writing or editing a file, and running a command or code, wait for your approval |
+| MCP | Client and server |
+| Apps | A desktop app and a terminal app, over the same agent |
+| Maturity | Version 0.x; a much smaller community than the projects below. See [Releases and stability](/reference/stability) |
+
+## Next to terminal agents
+
+OpenCode, Goose, Aider and Qwen Code are agents you run in a terminal, mostly for
+writing code.
+
+| | GAIA | OpenCode | Goose | Aider | Qwen Code |
+|---|---|---|---|---|---|
+| Licence | MIT | MIT | Apache-2.0 | Apache-2.0 | Apache-2.0 |
+| Main use | General assistant: files, documents, web, code | Coding | General and coding | Pair programming in a git repository | Coding |
+| Local models | Yes, set up for you | Yes: Ollama, LM Studio or any OpenAI-compatible server you run | Yes: Ollama, LM Studio or an OpenAI-compatible server | Yes: any OpenAI-compatible server | Yes: Ollama or vLLM |
+| Web search with no key or account | Yes | No: you choose a search provider, and most need a key | Not documented | No: it fetches a page you name | Not without a sign-in, a key or an extra MCP server |
+| Document search | Built in | Not documented | Not documented | No; it maps the code in a repository | Not documented |
+| Asks before acting, by default | Yes | No: the default allows everything except reading `.env` files | No: the default mode is autonomous | Yes | Yes, with several modes |
+| MCP | Client and server | Client | Client | Not documented | Client |
+| Desktop app | Yes | Yes (beta) | Yes | No | Yes |
+
+**Choose one of them when** coding in a terminal is the whole job, you want the
+largest community and the most model providers, or you already run Ollama or LM
+Studio and want an agent that plugs into it.
+
+**Choose GAIA when** you want one install that sets up the model as well, the work
+is as much documents and files as code, you want the agent to ask before it
+changes anything without configuring that, or the PC is an AMD Ryzen AI machine.
+
+## Next to agent SDKs for apps
+
+The Vercel AI SDK, Mastra and LangGraph.js are TypeScript libraries for building an
+agent inside your own application. GAIA takes the other approach: a finished agent
+that runs beside your app as a local service. See
+[Embed GAIA in your app](/guides/embed).
+
+| | GAIA | Vercel AI SDK | Mastra | LangGraph.js |
+|---|---|---|---|---|
+| Licence | MIT | Apache-2.0 | Apache-2.0, with enterprise-licensed directories | MIT |
+| What you get | A finished agent you start and call over HTTP, or Python and C++ base classes | A toolkit; you write the agent | A framework for agents and workflows | A low-level framework for stateful agents |
+| Runs | As a separate local process | Inside your Node process | Inside your Node process | Inside your Node process |
+| File and shell tools | Built in | You write them | An opt-in workspace with file and command tools | You write them |
+| Document search | Built in | You add it | Built in | You add it |
+| Approval before a tool runs | Built in; arrives as events your interface answers | A tool-approval option | A per-tool approval option | Human-in-the-loop interrupts |
+| Local models | Set up for you | Any OpenAI-compatible server you run | Ollama, through a provider package | Ollama, through a package |
+
+**Choose one of them when** you want the agent in your app's own process, in
+TypeScript, and you want to decide its design yourself, or you need more than a
+0.x project promises.
+
+**Choose GAIA when** you would rather not build the tool loop, the file and
+document tools and the approval flow, and a local service your app starts is
+acceptable. The costs: one more process, a download of the agent on first use, and
+no build of the agent for arm64 Linux or arm64 Windows.
+
+## Next to small native agents
+
+[`gaiacpp`](/cpp/gaia-agent) is the GAIA agent as one native binary with no Python
+runtime. It is in beta and has fewer tools than the Python agent.
+
+| | gaiacpp | llama-agent | Zeph |
+|---|---|---|---|
+| Licence | MIT | MIT | MIT or Apache-2.0 |
+| Written in | C++17 | C++, as part of a llama.cpp fork | Rust |
+| Model | A separate server that speaks the OpenAI API | In the same process, or a llama-server | Ollama, a built-in engine or an OpenAI-compatible server |
+| File and shell tools | Yes | Yes | Yes |
+| Asks before acting | Yes, when run interactively. Headless and MCP runs refuse risky tools, and `serve` runs them without asking | Yes | Yes |
+| MCP | Client and server | Client | Client |
+| Headless runs for scripts | Yes, with a JSON record of each run | Yes | Not documented |
+| Serves the OpenAI API itself | Yes | It has an HTTP API | Not documented |
+| Memory use | Typically under 30 MB, measured and held under a limit in CI | Not published | Not published |
+
+**Choose llama-agent when** you want the model and the agent in one process with
+nothing else to run. **Choose Zeph when** long-running memory is the point.
+**Choose gaiacpp when** you want measured memory use, an agent that other programs
+can call over the OpenAI API or MCP, and the option of the full Python agent behind
+the same interface later.
+
+## Where GAIA is not the right choice
+
+- **You need a hosted, multi-user service.** GAIA runs one person's agent on one
+  machine.
+- **You are on a phone or in a browser tab,** or need the agent on arm64 Linux or
+  arm64 Windows, where it has no build.
+- **The PC has less than 8 GB of RAM and you want a local model.**
+- **You need a 1.0 API promise today.** GAIA is on version 0.x; pin a version and
+  read [Releases and stability](/reference/stability).
+- **You want the biggest community.** Several projects on this page have tens or
+  hundreds of times more users and contributors.
+
+## Sources
+
+- OpenCode: [repository](https://github.com/sst/opencode), [tools](https://opencode.ai/docs/tools/), [permissions](https://opencode.ai/docs/permissions/), [providers](https://opencode.ai/docs/providers/)
+- Goose: [repository](https://github.com/block/goose), [permissions](https://goose-docs.ai/docs/guides/managing-tools/goose-permissions), [providers](https://goose-docs.ai/docs/getting-started/providers)
+- Aider: [repository](https://github.com/Aider-AI/aider), [OpenAI-compatible servers](https://aider.chat/docs/llms/openai-compat.html), [commands](https://aider.chat/docs/usage/commands.html)
+- Qwen Code: [repository](https://github.com/QwenLM/qwen-code), [web search](https://qwenlm.github.io/qwen-code-docs/en/developers/tools/web-search/), [approval modes](https://qwenlm.github.io/qwen-code-docs/en/users/features/approval-mode/)
+- Vercel AI SDK: [repository](https://github.com/vercel/ai), [tools](https://ai-sdk.dev/docs/ai-sdk-core/tools-and-tool-calling)
+- Mastra: [repository](https://github.com/mastra-ai/mastra), [approval](https://mastra.ai/docs/agents/agent-approval), [workspace](https://mastra.ai/docs/workspace/overview), [document search](https://mastra.ai/docs/rag/overview)
+- LangGraph.js: [repository](https://github.com/langchain-ai/langgraphjs), [interrupts](https://docs.langchain.com/oss/javascript/langgraph/interrupts)
+- llama-agent: [repository](https://github.com/gary149/llama-agent)
+- Zeph: [repository](https://github.com/bug-ops/zeph)
