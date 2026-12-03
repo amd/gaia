@@ -46,6 +46,39 @@ function toQuery(params: Record<string, unknown>): string {
     return parts.length ? `?${parts.join('&')}` : '';
 }
 
+// ── Which agent's memory ────────────────────────────────────────────────────
+
+export type MemoryAgent = 'gaiapy' | 'gaiacpp';
+
+/** What the selected agent can do with the memory both agents share. */
+export interface MemoryStoreSupports {
+    /** Background goals run on Full-featured only. */
+    goals: boolean;
+}
+
+/** The selected agent; both read and write the one memory the endpoints below serve. */
+export interface MemoryStore {
+    agent: MemoryAgent;
+    supports: MemoryStoreSupports;
+}
+
+/** The backend answered without naming an agent. */
+export class MemoryStoreUnknownError extends Error {
+    constructor() {
+        super('The memory store answer names no agent');
+        this.name = 'MemoryStoreUnknownError';
+    }
+}
+
+export async function getMemoryStore(): Promise<MemoryStore> {
+    const store = await memFetch<MemoryStore>('GET', '/memory/store');
+    const known = store && (store.agent === 'gaiapy' || store.agent === 'gaiacpp')
+        && store.supports && typeof store.supports.goals === 'boolean';
+    // An older backend has no such endpoint; guessing an agent would show the wrong memory.
+    if (!known) throw new MemoryStoreUnknownError();
+    return store;
+}
+
 // ── Stats & Activity ────────────────────────────────────────────────────────
 
 export function getMemoryStats() {
@@ -396,6 +429,10 @@ export function rejectGoal(goalId: string) {
 
 export function cancelGoal(goalId: string) {
     return memFetch<Goal>('PUT', `/goals/${encodeURIComponent(goalId)}/cancel`);
+}
+
+export function retryGoal(goalId: string) {
+    return memFetch<Goal>('PUT', `/goals/${encodeURIComponent(goalId)}/retry`);
 }
 
 export function deleteGoal(goalId: string) {

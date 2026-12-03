@@ -17,8 +17,10 @@ export interface SetupModelProgress {
     eta_s: number | null;
     error: string | null;
     /** `verify`: the file didn't load, so Retry deletes and downloads it again. A test kind
-     *  (`memory`, `stuck`, `answer`, `window`) leaves the file alone: Retry tests it again. */
-    error_kind: 'network' | 'disk_full' | 'path_too_long' | 'lemonade' | 'verify' | 'memory' | 'stuck' | 'answer' | 'window' | null;
+     *  (`memory`, `memory_in_use`, `stuck`, `answer`, `window`) leaves the file alone: Retry tests it again. */
+    error_kind: 'network' | 'disk_full' | 'path_too_long' | 'lemonade' | 'verify' | 'memory' | 'memory_in_use' | 'stuck' | 'answer' | 'window' | null;
+    in_use_models?: string[];
+    in_use_chats?: string[];
     can_retry: boolean;
     /** Unix seconds while a keep-trying wait runs; the state stays `downloading`. */
     retrying_until: number | null;
@@ -70,7 +72,13 @@ export interface SetupTest {
     state: 'running' | 'passed' | 'failed' | 'skipped';
     error: string | null;
     /** Why it failed. Only `broken`, a model file that didn't load, offers a fresh download. */
-    kind: 'memory' | 'stuck' | 'broken' | 'answer' | 'window' | 'missing' | 'agent' | null;
+    kind: 'memory' | 'memory_in_use' | 'stuck' | 'broken' | 'answer' | 'window' | 'missing' | 'agent' | null;
+    /** Set on a failed chat test that ran on gaiacpp: that agent, not the model, failed it. */
+    agent?: 'gaiacpp' | null;
+    /** What that agent said went wrong. */
+    agent_error?: string | null;
+    /** Set with `agent` when the chosen gaiacpp is missing or damaged: the new-chat screen's fixes apply. */
+    agent_problem?: AgentProblem | null;
     seconds: number | null;
 }
 

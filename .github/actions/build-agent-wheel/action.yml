@@ -22,7 +22,8 @@ runs:
     - uses: actions/setup-python@v6
       with:
         python-version: ${{ inputs.python-version }}
-        cache: 'pip'
+        # Release builds restore no cache: any job that writes main's cache could poison them.
+        cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'pip' || '' }}
 
     - name: Build wheel + sdist
       shell: bash

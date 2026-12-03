@@ -208,6 +208,127 @@ TEST(ShellCommandScopeTest, ProgramOrSubcommandOrExact) {
     EXPECT_EQ(shellCommandScope("mkdir -p out"), "cmd:mkdir");
 }
 
+// The shape a coding turn sends over and over: cd into the project, one command, 2>&1.
+TEST(ShellCommandScopeTest, ACdIntoAFolderAndMergedOutputKeepTheCommandsOwnGrant) {
+    ASSERT_TRUE(isReadOnlyShellCommand("cd /work/repo", true)) << "cd alone runs without a card";
+    EXPECT_EQ(shellCommandScope("cd /work/repo && go test ./... 2>&1"), "cmd:go test");
+    EXPECT_EQ(shellCommandScope("go test ./pkg -run TestX 2>&1"), "cmd:go test");
+    EXPECT_EQ(shellCommandScope("cd /work/repo && make tests 2>&1"), "cmd:make tests");
+    EXPECT_EQ(shellCommandScope("cd /work/repo && git log --oneline -10"), "cmd:git log");
+    EXPECT_EQ(shellCommandScope("cd /work/repo && npm test"), "cmd:npm test");
+    EXPECT_EQ(shellCommandScope("cd /work/repo && gcc -std=c89 -Wall -I. -Itests -c tests/misc_tests.c -o tests/misc_tests.o"),
+              "cmd:gcc");
+    EXPECT_EQ(shellCommandScope("gcc -c a.c"), "cmd:gcc");
+    EXPECT_EQ(shellCommandScope("clang++ -std=c++17 -O2 main.cpp -o app 2>&1"), "cmd:clang++");
+
+    // A part that can't be granted on its own makes the whole line exact.
+    for (const char* line : {
+             "cd /work/repo && gcc -c a.c && ./a.out",
+             "cd /work/repo; rm -rf build",
+             "cd /work/repo && ./cJSON_test 2>&1",
+             "cd /work/repo && python3 -m pytest tests",
+             "cd .. && rm -rf build",
+             "cd ~/elsewhere && rm notes.txt",
+             "cd /work/* && rm notes.txt",
+             "cd \"/work/my repo\" && make test",
+             "cd /work/repo && cd .. && rm x",
+             "cd /work/repo || rm x",
+             "go test ./... > out.txt 2>&1",
+             "go test ./... 2>&1 | tee log",
+             "make test 2>&1; rm -rf build",
+             "pytest 2>&1 &",
+             "gcc -c a.c -o ../../outside.o",
+             "gcc -c a.c -o../outside.o",
+             "gcc @flags.rsp",
+             "gcc -wrapper ./evil a.c",
+             "gcc -fplugin=./evil.so a.c",
+             "gcc -specs=evil.specs a.c",
+             "gcc -B./bin a.c",
+             "gcc a.c -Wl,--plugin=./evil.so",
+             "clang -Xclang -load -Xclang ./evil.so a.c",
+             "gcc -fuse-ld=./evil a.c",
+         }) {
+        EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
+    }
+    EXPECT_EQ(shellCommandScope("  go test ./...   2>&1 > out.txt "), "exact:go test ./...   2>&1 > out.txt")
+        << "an exact grant is for the line as the user saw it";
+}
+
+// A line of several commands is granted as every program in it, as Full-featured does.
+TEST(ShellCommandScopeTest, AChainIsGrantedAsEveryProgramInIt) {
+    EXPECT_EQ(shellCommandScope("mkdir archive && cp notes.txt archive/notes-backup.txt"), "cmd:mkdir, cp");
+    EXPECT_EQ(shellCommandScope("mkdir a; cp x a/ && mkdir b"), "cmd:mkdir, cp") << "each program once, in order";
+    EXPECT_EQ(shellCommandScope("ls nope || mkdir b"), "cmd:ls, mkdir");
+    EXPECT_EQ(shellCommandScope("cd /work/repo && make clean && make tests"), "cmd:make clean, make tests");
+    // cd and a read filter don't change what the line does.
+    EXPECT_EQ(shellCommandScope("cd /work/repo && git log | head -20"), "cmd:git log");
+    EXPECT_EQ(shellCommandScope("pytest -q 2>&1 | tail -5"), "cmd:pytest");
+    EXPECT_EQ(shellCommandScope("cat a.txt | head"), "cmd:cat") << "a line that only reads is its first program";
+    EXPECT_NE(shellCommandScope("mkdir a && cp x a"), shellCommandScope("mkdir a")) << "one program's grant is not the pair's";
+
+    for (const char* line : {"mkdir a && rm -rf b", "mkdir a; rmdir a", "cd /work/repo && rm x", "touch x && git clean -fd",
+                             "git add . && git push --force", "mkdir a && ./run.sh", "mkdir a & cp x a", "mkdir a |& cat",
+                             "mkdir a ;; cp x a", "mkdir a &&", "|| mkdir a", "echo 'a && b' | cp x y",
+                             "mkdir a && cp x ../out", "mkdir a && cp x a > log", "mkdir a\ncp x a", "cat a | sh"}) {
+        EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
+    }
+}
+
+// A second line is a second command, whatever else the line holds; Full-featured offers no "always".
+TEST(ShellCommandScopeTest, ALineBreakIsApprovedOnlyAsWritten) {
+    for (const char* line : {"ls 2>&1\nrm -rf x", "ls 2>&1\r\nmkdir y", "ls 2>&1\rmkdir y", "mkdir a 2>&1\ncp x a",
+                             "ls\nmkdir y", "ls\rmkdir y"}) {
+        EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
+    }
+}
+
+// cd and a read filter leave the label only where that part would run without a card on its own.
+TEST(ShellCommandScopeTest, AFilterThatWouldAskStaysInTheLabel) {
+    // A key-file read asks on its own, so the line names the program.
+    EXPECT_EQ(shellCommandScope("mkdir a && cat .env"), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("git log | grep -f id_rsa"), "cmd:git log, grep");
+    EXPECT_NE(shellCommandScope("mkdir a && cat .env"), shellCommandScope("mkdir a && cat notes.txt"))
+        << "a grant for the plain read does not cover the key-file read";
+    // A network share asks on its own too.
+    EXPECT_EQ(shellCommandScope("mkdir a && cat //host/share/x"), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("cd //host/share && make tests"), "cmd:cd, make tests");
+
+    // cmd.exe trusts only its built-ins: cmd runs a head.bat in the current folder before the real head.
+    EXPECT_EQ(shellCommandScope("git log | head -20", false), "cmd:git log, head");
+    EXPECT_EQ(shellCommandScope("mkdir a && cat x", false), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("make tests | grep FAIL", false), "cmd:make tests, grep");
+    EXPECT_EQ(shellCommandScope("cd work && make tests", false), "cmd:make tests") << "cd is a cmd built-in";
+    EXPECT_EQ(shellCommandScope("mkdir a && echo done", false), "cmd:mkdir") << "echo is a cmd built-in";
+    // The same lines under bash leave the filter out.
+    EXPECT_EQ(shellCommandScope("git log | head -20", true), "cmd:git log");
+    EXPECT_EQ(shellCommandScope("make tests | grep FAIL", true), "cmd:make tests");
+}
+
+TEST(ShellCommandScopeTest, AKeyFileReadIsNotCoveredByTheLinesGrant) {
+    const std::string dir = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia-grant-filter-test")).string();
+    std::filesystem::remove_all(dir);
+    ToolRegistry reg;
+    reg.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(dir));
+    ToolInfo sh;
+    sh.name = "sh";
+    sh.policy = ToolPolicy::CONFIRM;
+    sh.parameters = {{"command", ToolParamType::STRING, true, ""}};
+    sh.callback = [](const json&) { return json{{"status", "success"}}; };
+    sh.grantScope = [](const json& a) { return shellCommandScope(a.value("command", "")); };
+    reg.registerTool(sh);
+
+    int asked = 0;
+    reg.setConfirmCallback([&asked](const std::string&, const json&) {
+        return ++asked == 1 ? ToolConfirmResult::ALWAYS_ALLOW : ToolConfirmResult::DENY;
+    });
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | tail -5"}})["status"], "success");
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | grep FAIL"}})["status"], "success");
+    EXPECT_EQ(asked, 1) << "a read filter that would run unasked rides on the grant";
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | cat .env"}})["status"], "denied");
+    EXPECT_EQ(asked, 2) << "a key-file read asks on its own, so the make grant does not cover it";
+    std::filesystem::remove_all(dir);
+}
+
 TEST(ShellCommandScopeTest, AlwaysAllowCoversOnlyThatCommand) {
     const std::string dir = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia-grant-scope-test")).string();
     std::filesystem::remove_all(dir);
@@ -230,8 +351,10 @@ TEST(ShellCommandScopeTest, AlwaysAllowCoversOnlyThatCommand) {
     EXPECT_EQ(reg.executeTool("sh", json{{"command", "pytest -q"}})["status"], "success");
     EXPECT_EQ(reg.executeTool("sh", json{{"command", "pytest -x"}})["status"], "success");
     EXPECT_EQ(asked, 1) << "the same program is approved";
-    EXPECT_EQ(reg.executeTool("sh", json{{"command", "rm -rf build"}})["status"], "error");
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "rm -rf build"}})["status"], "denied");
     EXPECT_EQ(asked, 2) << "a different program is asked about again";
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "pytest -q 2>&1\nmkdir out"}})["status"], "denied");
+    EXPECT_EQ(asked, 3) << "a second line is asked about, not covered by the first line's grant";
     std::filesystem::remove_all(dir);
 }
 
@@ -283,11 +406,19 @@ TEST(ReadOnlyShellCommandTest, CmdExeTrustsOnlyBuiltins) {
 TEST(InternetRefusalTest, RefusesWhatGoesOnline) {
     ToolInfo web;
     web.name = "web_fetch";
-    EXPECT_NE(internetRefusal(web, {{"url", "https://example.com"}}), "");
+    const std::string fetchWhy = internetRefusal(web, {{"url", "https://example.com"}});
+    EXPECT_NE(fetchWhy, "");
+    EXPECT_EQ(fetchWhy.find("web_fetch"), std::string::npos) << fetchWhy;
     EXPECT_EQ(internetRefusal(web, {{"url", "http://localhost:8000/x"}}), "");
     EXPECT_EQ(internetRefusal(web, {{"url", "http://127.0.0.1:8000/x"}}), "");
     EXPECT_NE(internetRefusal(web, {{"url", "http://127.0.0.1.evil.com/"}}), "");
     EXPECT_NE(internetRefusal(web, {{"url", "http://localhost@evil.com/"}}), "");
+
+    ToolInfo search;
+    search.name = "web_search";
+    const std::string searchWhy = internetRefusal(search, {{"query", "boiling point of water"}});
+    EXPECT_NE(searchWhy, "");
+    EXPECT_EQ(searchWhy.find("web_search"), std::string::npos) << searchWhy;
 
     ToolInfo mcp;
     mcp.name = "search";
@@ -891,7 +1022,7 @@ TEST(ReadOnlyShellCommandTest, NeedsConfirmSkipsTheQuestion) {
     });
     EXPECT_EQ(reg.executeTool("sh", json{{"command", "ls -la"}})["status"], "success");
     EXPECT_EQ(asked, 0);
-    EXPECT_EQ(reg.executeTool("sh", json{{"command", "rm -rf build"}})["status"], "error");
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "rm -rf build"}})["status"], "denied");
     EXPECT_EQ(asked, 1);
 }
 
@@ -1032,4 +1163,75 @@ TEST(ReadOnlyShellCommandTest, CmdExeEndsAnArgumentAtACommaToo) {
     EXPECT_FALSE(isReadOnlyShellCommand("dir ..,", false));
     EXPECT_FALSE(isReadOnlyShellCommand("dir ..;sub", false));
     EXPECT_TRUE(isReadOnlyShellCommand("dir sub", false));
+}
+
+// ---- --no-web: comments ----------------------------------------------------------------------
+// From a Terminal-Bench run (configure-git-webserver): a setup script was refused because its
+// comment named a remote address. A comment is now skipped, as a POSIX shell skips it.
+
+namespace {
+std::string noWebWhy(const std::string& command, const std::string& cwd = "") {
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    return webFetchRefusal(sh, {{"command", command}}, {}, cwd);
+}
+}  // namespace
+
+TEST(WebFetchRefusalTest, ACommentIsNotACommand) {
+    const std::string setup =
+        "set -e\n# 2. bare repo at /git/server  (matches: git clone user@server:/git/server)\n"
+        "mkdir -p /git\ngit init --bare --initial-branch=master /git/server\n";
+    EXPECT_EQ(noWebWhy(setup), "");
+    EXPECT_EQ(noWebWhy("ls  # then: curl https://example.com"), "");
+    EXPECT_EQ(noWebWhy("cd /srv;# git clone git@github.com:org/repo"), "");
+    // A comment ends at its line; # inside a word, or after a carriage return (bash reads that as
+    // part of the word), is no comment; and cmd.exe has none, so one holding its operators, or
+    // a # after a parenthesis, is read.
+    for (const char* online : {"# note\ncurl https://example.com", "echo a#b; curl https://example.com",
+                               "curl https://example.com # fetch it", "echo '# x'; git clone https://example.com/r",
+                               "x=1 #\ngit clone git@github.com:org/repo", "true\r# ; curl https://example.com",
+                               "# x & curl https://example.com", "# a | wget https://example.com/f",
+                               "cmd /c 'if 1==2 (#) else (git clone https://example.com/r)'",
+                               "cmd /c \"if 1==2 (#) else (curl https://example.com)\"",
+                               "cmd /c 'if 1==2 (echo #) else (git clone https://example.com/r)'",
+                               "cmd /c 'if 1==2 (echo #) else (python -c \"import urllib.request as u;"
+                               "u.urlopen(\\\"http://e.com\\\")\")'",
+                               "cmd //c \"python -c \\\"import urllib.request as u;u.urlopen('http://e.com')\\\"\"",
+                               "cmd //c 'if 1==2 (echo #) else (python -c \"import urllib.request as u;"
+                               "u.urlopen(\\\"http://e.com\\\")\")'"}) {
+        EXPECT_NE(noWebWhy(online), "") << online;
+    }
+}
+
+// Every push stays refused: where a push lands depends on git settings, hooks and remotes the
+// command line doesn't show (an adversarial review found nine ways a path-named push could still
+// leave the PC), so --no-web doesn't try to tell.
+TEST(WebFetchRefusalTest, APushStaysRefusedEvenToAPath) {
+    for (const char* push : {"git push origin master", "git push /srv/repo.git main", "git push file:///srv/repo main",
+                             "git push ../bare.git HEAD"}) {
+        EXPECT_NE(noWebWhy(push), "") << push;
+    }
+}
+
+// A folder named beside a remote address doesn't make the command local.
+TEST(WebFetchRefusalTest, APathBesideARemoteAddressIsStillOnline) {
+    for (const char* online :
+         {"git clone https://github.com/o/r ./here", "git clone git@github.com:o/r /tmp/x",
+          "git fetch https://github.com/o/r ../c", "git pull https://github.com/o/r file:///srv/x",
+          "git push https://github.com/o/r file:///srv/x", "git push origin file:///srv/x",
+          "git send-email --to a@b.c file:///x", "git pull -s . origin main", "git pull -X . origin main",
+          "git ls-remote https://github.com/o/r ./x", "git clone --reference ./x https://github.com/o/r w",
+          "git fetch --upload-pack ./x origin", "git pull -o ./x origin", "git clone --recurse-submodules /srv/a w",
+          "git fetch $R ./x", "git clone file:///srv/a w", "git fetch file:///srv/a",
+          "git clone -b $B https://github.com/o/r", "git clone --depth 1 https://github.com/o/r ./w",
+          "git fetch -b main ./x https://github.com/o/r"}) {
+        EXPECT_NE(noWebWhy(online), "") << online;
+    }
+    for (const char* local : {"git clone /srv/a w", "git clone ./a b", "git fetch /srv/repo main",
+                              "git pull --ff-only ../other main", "git clone --bare -q /srv/a w.git",
+                              "git clone -s -n /srv/a w", "git fetch -q --prune ../x", "git pull --rebase ./o main",
+                              "git ls-remote --heads /srv/a", "git clone -b main --depth 1 /srv/a w",
+                              "git clone --branch=main --origin up /srv/a w"}) {
+        EXPECT_EQ(noWebWhy(local), "") << local;
+    }
 }

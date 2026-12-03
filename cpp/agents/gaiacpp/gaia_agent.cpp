@@ -4,6 +4,7 @@
 #include "gaia_agent.h"
 
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
@@ -15,15 +16,21 @@
 #include <sstream>
 
 #include <gaia/file_tools.h>
+#include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
+#include <gaia/shell_guard.h>
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
 #include "bash_tools.h"
+#include "cli_setup.h"
+#include "delegation.h"
+#include "tool_search.h"
+#include "wait_condition.h"
 
 namespace gaia {
 
@@ -48,6 +55,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                                      "with --no-memory to work without one.");
         }
     }
+    if (options_.automations) {
+        automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
+    }
     if (options_.documents) {
         EmbedFunction embed;
         if (!options_.embeddingModel.empty()) {
@@ -70,15 +80,50 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 
 GaiaAgent::~GaiaAgent() = default;
 
+void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
+    if (!memory_ || memoryOff() || memoryPrivate()) return;
+    memory_->storeTurn(sessionId, "user", request);
+    memory_->storeTurn(sessionId, "assistant", answer);
+}
+
+const char* GaiaAgent::documentsOffNotice() {
+    return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
+           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+}
+
+const char* GaiaAgent::visionOffNotice() {
+    return "Image reading is turned off (--no-vision), so GAIA can't look at images. "
+           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+}
+
+std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& paths) {
+    static const std::set<std::string> kImage = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"};
+    std::vector<std::string> out;
+    for (const auto& p : paths) {
+        std::string ext = fs::u8path(p).extension().u8string();
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (kImage.count(ext)) out.push_back(p);
+    }
+    return out;
+}
+
 void GaiaAgent::registerTools() {
-    std::shared_ptr<const Workspace> ws;
+    std::shared_ptr<Workspace> ws;
+    // A read-only command whose every path is a granted file or inside a granted folder.
+    std::function<bool(const std::string&)> readStaysInside;
+    std::function<std::string()> shellFolder;
+    ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     if (options_.fullAccess) {
         FileIOTools::registerAll(toolRegistry());
         GitTools::registerAll(toolRegistry());
-        toolRegistry().registerTool(BashTools::bashExecute(options_.shell));
+        shellTool = BashTools::bashExecute(options_.shell);
+        toolRegistry().registerTool(shellTool);
         toolRegistry().registerTool(BashTools::envInspect());
+        toolRegistry().registerTool(BashTools::getShellState(options_.shell));
+        toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
     } else {
-        ws = std::make_shared<const Workspace>(options_.workspaceRoots);
+        ws = std::make_shared<Workspace>(options_.workspaceRoots);
         auto& reg = toolRegistry();
         reg.registerTool(Workspace::confine(FileIOTools::fileRead(), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
@@ -88,15 +133,16 @@ void GaiaAgent::registerTools() {
         reg.registerTool(Workspace::confine(GitTools::gitDiff(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitLog(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitShow(), ws, {"path"}));
-        ToolInfo sh = Workspace::confineShell(BashTools::bashExecute(options_.shell), ws, "command",
-                                              !BashTools::detectShell().empty());
         const std::shared_ptr<ShellSession> shell = options_.shell;
-        // A read skips the approval card only while it stays in the chat's folders.
-        sh.needsConfirm = [ws, shell](const json& args) {
+        shellFolder = [shell] { return (shell ? *shell : BashTools::defaultSession()).cwd(); };
+        readStaysInside = [ws, shell](const std::string& command) {
             const bool posix = !BashTools::detectShell().empty();
-            std::string cmd = " " + args.value("command", "") + " ";
-            if (!isReadOnlyShellCommand(cmd, posix)) return true;
+            std::string cmd = " " + command + " ";
+            if (!isReadOnlyShellCommand(cmd, posix)) return false;
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
+            if (posix && !judgeShellCommand(command, session.cwd(), session.environment(), ws.get()).inside()) {
+                return false;
+            }
             // An exported PATH or preload decides which program `ls` is.
             for (const auto& [name, value] : session.environment()) {
                 static const std::set<std::string> steering = {
@@ -105,31 +151,89 @@ void GaiaAgent::registerTools() {
                 std::string upper = name;
                 std::transform(upper.begin(), upper.end(), upper.begin(),
                                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-                if (steering.count(upper)) return true;
+                if (steering.count(upper)) return false;
             }
             for (const char* q : {" 2>/dev/null ", " >/dev/null ", " 2>nul ", " >nul ", " 2>&1 "}) {
                 for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
             }
             std::vector<std::vector<std::string>> segments;
-            if (!splitShellCommand(cmd, posix, segments)) return true;
-            return !ws->readsStayInside(segments, session.cwd());
+            if (!splitShellCommand(cmd, posix, segments)) return false;
+            return ws->readsStayInside(segments, session.cwd());
         };
+        // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
+        const auto proven = [check = readStaysInside](const json& args) { return check(args.value("command", "")); };
+        ToolInfo sh = Workspace::confineShell(BashTools::bashExecute(options_.shell), ws, "command",
+                                              !BashTools::detectShell().empty(), proven, shellFolder);
+        // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
+        ToolCallback runShell = std::move(sh.callback);
+        sh.callback = [ws, shell, runShell](const json& args) -> json {
+            ShellSession& session = shell ? *shell : BashTools::defaultSession();
+            returnShellInside(*ws, session);
+            json result = runShell(args);
+            const std::string left = returnShellInside(*ws, session);
+            if (!left.empty() && result.is_object()) {
+                result["cwd"] = session.cwd();
+                result["note"] = "The command left the shell in " + left + ", outside the folders this agent may "
+                                 "use, so the shell was moved back to " + session.cwd() + ".";
+            }
+            return result;
+        };
+        sh.needsConfirm = [proven](const json& args) { return !proven(args); };
+        shellTool = sh;
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
+        reg.registerTool(BashTools::getShellState(options_.shell));
+        reg.registerTool(BashTools::resetShellSession(options_.shell));
     }
+    toolRegistry().registerTool(BashTools::systemInfo());
+    toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
-    if (options_.webTools) WebTools::registerAll(toolRegistry());
+    if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_);
     if (docs_) {
         docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(
                                                       [ws](const std::string& p) { return ws->checkPath(p); })
                                                 : std::function<std::string(const std::string&)>());
     }
-    if (skills_ && !skills_->skills().empty()) skills_->registerTools(toolRegistry());
+    if (skills_ && !skills_->skills().empty()) {
+        skills_->registerTools(toolRegistry());
+        skillToolsRegistered_ = true;
+    }
     if (memory_) memory_->registerTools(toolRegistry());
+    toolRegistry().registerTool(checkCliSetupTool());
+    {
+        CliSetupHost host = realCliSetupHost();
+        host.request = [this] { return turnRequest(); };
+        toolRegistry().registerTool(installCliTool(std::move(host)));
+    }
+    registerLoopControlTools();
+    if (options_.documentsOff) {
+        for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
+                                 "search_code"}) {
+            toolRegistry().setOffNotice(name, documentsOffNotice());
+        }
+    }
+    if (options_.visionOff) toolRegistry().setOffNotice("analyze_image", visionOffNotice());
+    if (automations_) automations_->registerTools(toolRegistry());
+    toolRegistry().registerTool(searchToolsTool(
+        toolRegistry(),
+        [this] {
+            std::map<std::string, std::string> unloaded;
+            if (skills_) {
+                for (const auto& [name, skill] : skills_->skills()) {
+                    if (!skills_->isLoaded(name)) unloaded[name] = skill.description;
+                }
+            }
+            return unloaded;
+        },
+        [this] {
+            int n = 0;
+            for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
+            return n;
+        }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
-        if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
+        if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
             !args["command"].is_string()) {
             return;
         }
@@ -145,15 +249,85 @@ void GaiaAgent::registerTools() {
         }
         args["command"] = keepScriptDollars(args["command"].get<std::string>(), ran);
     });
-    toolRegistry().setPreCheck([this, ws](const ToolInfo& tool, const json& args) -> std::optional<json> {
+    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
+                                                                         const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        // Installing software is a person's call: a switch that answers every prompt does not stand in for one.
+        if (options_.unattended && needsPersonToApprove(tool.name)) {
+            const std::string binary = args.value("binary", "");
+            const std::string command = cliInstallCommand(binary, realCliSetupHost().platform);
+            return json{{"status", "error"},
+                        {"error", "Not run: installing '" + binary + "' needs a person's approval, and nobody can be "
+                                  "asked in this run." + (command.empty() ? "" : " To do it yourself, run: " + command)},
+                        {"has_errors", true},
+                        {"executed", false},
+                        {"hint", "Tell the user what is missing and give them that command. Do not reach the same "
+                                 "result another way."}};
+        }
         if (!ws) return std::nullopt;
+        // Asks the user about each outside place the call names; "" once it may run.
+        const auto openOutside = [this, &ws](const std::function<Workspace::Outside()>& judge) -> std::string {
+            std::string asked;
+            for (;;) {
+                const Workspace::Outside out = judge();
+                if (out.refusal.empty()) return "";
+                if (!askPathAccess_ || out.askPath.empty() || out.askPath == asked) return out.refusal;
+                asked = out.askPath;
+                if (!askPathAccess_(asked)) {
+                    return "Refused: the user did not allow GAIA to use " + asked +
+                           ". Don't ask again or reach it another way this turn. Tell the user what you "
+                           "could not do without it. That no is for this turn only: if the user asks for it "
+                           "again in a later message, try again so they can be asked.";
+                }
+                ws->addRoot(asked);
+                std::lock_guard<std::mutex> lock(turnListingMu_);
+                openedFolders_.push_back(asked);
+            }
+        };
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
-        if (tool.name == "bash_execute") {
+        bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
+        if (isShellTool(tool.name)) {
+            if (tool.name == "wait_for_condition" && args.contains("working_directory") &&
+                args["working_directory"].is_string() && !args["working_directory"].get<std::string>().empty()) {
+                why = openOutside([&] { return ws->judgePath(args["working_directory"].get<std::string>()); });
+            }
+            // A wait's probe runs from its working_directory, so that is where its paths are judged from.
+            const bool hasCommand = args.contains("command") && args["command"].is_string();
+            const std::string asRun = !hasCommand                          ? ""
+                                      : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
+                                                                          : args["command"].get<std::string>();
+            if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
+                why = openOutside([&] {
+                    return ws->judgeCommand(asRun, !BashTools::detectShell().empty(), shellFolder ? shellFolder() : "");
+                });
+                // What the command reaches once the shell has expanded and resolved its words.
+                if (why.empty()) {
+                    ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+                    returnShellInside(*ws, session);
+                    ShellJudgement judged;
+                    why = openOutside([&] {
+                        judged = judgeShell(asRun);
+                        if (judged.outsideWord.empty()) return Workspace::Outside{};
+                        if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
+                        return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
+                                                  judged.outsidePath};
+                    });
+                    if (why.empty() && !judged.opaque.empty() && options_.unattended) {
+                        const std::string command = args["command"].get<std::string>();
+                        size_t cut = std::min<size_t>(command.size(), 80);
+                        while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
+                        why = "Not run: `" + command.substr(0, cut) +
+                              "` needs a person's approval, because " + judged.opaque +
+                              ", so GAIA can't check that it stays inside the folders this agent may use. Nobody "
+                              "can approve it in this run. Do the task with the file tools or with commands GAIA "
+                              "can check (ls, cat, grep, cp, mv, mkdir and the like, on paths inside those "
+                              "folders). If that can't be done, tell the user the exact command to run "
+                              "themselves, or to start gaiacpp with --full-access.";
+                    }
+                }
+            }
             if (args.contains("command") && args["command"].is_string()) {
-                why = ws->checkCommand(args["command"].get<std::string>(),
-                                       !BashTools::detectShell().empty());
                 if (why.empty()) {
                     std::vector<std::string> names;
                     {
@@ -162,20 +336,58 @@ void GaiaAgent::registerTools() {
                     }
                     why = unquotedHostileName(args["command"].get<std::string>(), names);
                 }
-                if (why.empty()) why = pastedDataRefusal(args["command"].get<std::string>(), options_.workspaceRoots);
-                if (why.empty()) why = oneLineBlockRefusal(args["command"].get<std::string>());
+                // Advice, not safety: these read the command with any very long word cut short, since
+                // their patterns cost the square of one.
+                const std::string advised = textForChecks(args["command"].get<std::string>(), 64 * 1024, 1024);
+                if (why.empty()) why = pastedDataRefusal(advised, foldersInUse());
+                if (why.empty()) why = oneLineBlockRefusal(advised);
                 if (why.empty()) {
                     std::vector<CallSeen> seen;
                     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output});
-                    std::vector<std::string> places = options_.workspaceRoots;
+                    std::vector<std::string> places = foldersInUse();
                     std::error_code ec;
                     places.push_back(fs::current_path(ec).u8string());
-                    const std::string table = unreadTable(args["command"].get<std::string>(), seen, places);
+                    const std::string table = unreadTable(advised, seen, places);
                     std::lock_guard<std::mutex> lock(turnListingMu_);
                     if (!table.empty() && turnTablesPointedAt_.insert(table).second) {
+                        redirected = true;
                         why = "Not run yet. " + table + " is a small table: read it with file_read first. That "
                               "returns its rows that are not data and totals computed from every row, which is "
                               "often all the request needs. Run a script after that only for what it doesn't give.";
+                    }
+                }
+                if (why.empty() && docs_) {
+                    auto mentionsFilename = [](const std::string& cmd, const std::string& name) {
+                        auto isNameChar = [](unsigned char c) {
+                            return std::isalnum(c) || c == '_' || c == '-' || c == '.';
+                        };
+                        size_t pos = 0;
+                        while ((pos = cmd.find(name, pos)) != std::string::npos) {
+                            const bool leftOk = pos == 0 || !isNameChar(static_cast<unsigned char>(cmd[pos - 1]));
+                            const size_t after = pos + name.size();
+                            const bool rightOk = after == cmd.size() || !isNameChar(static_cast<unsigned char>(cmd[after]));
+                            if (leftOk && rightOk) return true;
+                            pos += 1;
+                        }
+                        return false;
+                    };
+                    for (const auto& [path, _] : docs_->files()) {
+                        const fs::path p = fs::u8path(path);
+                        std::string ext = p.extension().u8string();
+                        std::transform(ext.begin(), ext.end(), ext.begin(),
+                                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                        if (ext != ".pdf" && ext != ".docx") continue;
+                        const std::string name = p.filename().u8string();
+                        if (name.empty() || !mentionsFilename(advised, name)) continue;
+                        std::lock_guard<std::mutex> lock(turnListingMu_);
+                        if (turnIndexedDocsPointedAt_.insert(name).second) {
+                            redirected = true;
+                            why = "Not run yet. " + name +
+                                  " is already indexed: use query_documents to read it and answer directly from its "
+                                  "passages. If the user asked to copy, move, rename, convert or edit the file, or "
+                                  "for raw metadata query_documents does not return, run the command again.";
+                            break;
+                        }
                     }
                 }
                 if (why.empty()) {
@@ -188,11 +400,11 @@ void GaiaAgent::registerTools() {
                         }
                         earlier.push_back({c.name, ranArgs, c.output});
                     }
-                    why = repeatedCommandRefusal(args["command"].get<std::string>(), earlier);
+                    why = repeatedCommandRefusal(advised, earlier);
                 }
             }
         } else if (args.contains("path") && args["path"].is_string()) {
-            why = ws->checkPath(args["path"].get<std::string>());
+            why = openOutside([&] { return ws->judgePath(args["path"].get<std::string>()); });
             if (why.empty() && tool.name == "file_write") {
                 const std::string beside = besidePath(turnRequest(), args["path"].get<std::string>());
                 if (!beside.empty()) {
@@ -200,6 +412,9 @@ void GaiaAgent::registerTools() {
                           args["path"].get<std::string>() + " would land in the working folder instead. Write it to " +
                           beside + ".";
                 }
+            }
+            if (why.empty() && (tool.name == "file_write" || tool.name == "file_edit")) {
+                why = ws->sharedFileRefusal(args["path"].get<std::string>());
             }
             // Whole words: a folder named locked_config is not the user acknowledging a lock.
             static const std::regex mentionsLock(R"(\b(?:lock|locked|lockfile|managed|anyway)\b)",
@@ -215,6 +430,9 @@ void GaiaAgent::registerTools() {
             }
         }
         if (why.empty()) return std::nullopt;
+        if (redirected) {
+            return json{{"status", "denied"}, {"declined_by", "agent"}, {"error", why}, {"executed", false}};
+        }
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     });
     if (code_) registerCodeTools(ws);
@@ -243,14 +461,176 @@ void GaiaAgent::registerTools() {
     }
 }
 
+void GaiaAgent::registerLoopControlTools() {
+    ToolInfo info;
+    info.name = "set_loop_state";
+    info.description =
+        "Report to GAIA's background goal loop on the goal it is running now: finished, check back later, "
+        "or pause. Use it only in a background goal run. It does not create, save or schedule a goal, and "
+        "in a chat it is refused; the user adds goals in the Agent UI under Memory > Goals.";
+    info.policy = ToolPolicy::ALLOW;
+    info.parameters = {
+        {"state",
+         ToolParamType::STRING,
+         true,
+         "\"idle\" (nothing more to do right now), \"scheduled\" (wake up in wake_in_seconds seconds), "
+         "or \"paused\" (stop the autonomous loop until the user restarts it).",
+         json{{"type", "string"}, {"enum", json::array({"idle", "scheduled", "paused"})}}},
+        {"reason",
+         ToolParamType::STRING,
+         false,
+         "Human-readable explanation shown in the activity log and goal progress notes."},
+        {"wake_in_seconds",
+         ToolParamType::INTEGER,
+         false,
+         "Seconds until next wakeup when state is \"scheduled\" (clamped to 30..86400)."},
+        {"goal_outcome",
+         ToolParamType::STRING,
+         false,
+         "\"done\" if the goal is achieved, \"failed\" if it cannot be done (explain why in reason), "
+         "or \"\" if unfinished.",
+         json{{"type", "string"}, {"enum", json::array({"", "done", "failed"})}}},
+    };
+    info.callback = [this](const json& args) -> json {
+        if (!goalRunCheck_ || !goalRunCheck_()) {
+            return json{{"status", "error"},
+                        {"error", "No background goal is running, so nothing was set or marked. set_loop_state "
+                                  "only reports on a goal GAIA's background loop is already running; it does not "
+                                  "create one."},
+                        {"executed", false},
+                        {"hint", "Do not say a goal was set, scheduled or completed. The user adds goals in "
+                                 "the Agent UI under Memory > Goals; if you did the work now, say that instead."}};
+        }
+        const std::string state = args.value("state", "");
+        if (state != "idle" && state != "scheduled" && state != "paused") {
+            return json{{"status", "error"},
+                        {"error", "Invalid state '" + state +
+                                      "'. Must be one of: ['idle', 'paused', 'scheduled']"}};
+        }
+        const std::string goalOutcome = args.value("goal_outcome", "");
+        if (goalOutcome != "" && goalOutcome != "done" && goalOutcome != "failed") {
+            return json{{"status", "error"},
+                        {"error", "Invalid goal_outcome '" + goalOutcome +
+                                      "'. Must be one of: ['', 'done', 'failed']"}};
+        }
+        const std::string reason = args.value("reason", "");
+        int64_t wakeInSeconds = 0;
+        if (state == "scheduled") {
+            const int64_t rawWake =
+                args.contains("wake_in_seconds") ? args["wake_in_seconds"].get<int64_t>() : 0;
+            wakeInSeconds = std::clamp<int64_t>(rawWake, 30, 86400);
+        }
+
+        std::string msg = "Loop state set to '" + state + "'.";
+        if (!goalOutcome.empty()) msg += " Goal marked " + goalOutcome + ".";
+        if (!reason.empty()) msg += " Reason: " + reason;
+        if (state == "scheduled") msg += " Next wakeup in " + std::to_string(wakeInSeconds) + "s.";
+
+        return json{
+            {"status", "ok"},
+            {"state", state},
+            {"reason", reason},
+            {"wake_in_seconds", wakeInSeconds},
+            {"goal_outcome", goalOutcome},
+            {"message", msg},
+        };
+    };
+    toolRegistry().registerTool(std::move(info));
+}
+
+std::string GaiaAgent::returnShellInside(const Workspace& ws, ShellSession& session) {
+    const std::string at = session.cwd();
+    if (ws.locate(at, "").allowed || !ws.attachedFileFolder(at).empty()) return "";
+    const std::string start = session.startCwd();
+    session.setCwd(ws.locate(start, "").allowed ? start : ws.roots().front());
+    return at;
+}
+
+ShellJudgement GaiaAgent::judgeShell(const std::string& command) const {
+    ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+    if (BashTools::detectShell().empty()) {
+        // cmd.exe: only its plain reads are understood.
+        ShellJudgement out;
+        if (!isReadOnlyShellCommand(command, false)) out.opaque = "cmd.exe runs it, and GAIA reads only bash commands";
+        return out;
+    }
+    return judgeShellCommand(command, session.cwd(), session.environment(), workspace_.get());
+}
+
+std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
+    if (!workspace_) return "";
+    const ShellJudgement judged = judgeShell(command);
+    if (judged.opaque.empty()) return "";
+    return "GAIA can't check where this command reads or writes: " + judged.opaque +
+           ". It can reach files outside the folders this chat may use" +
+           (options_.webOff ? ", and GAIA can't tell whether it goes online." : ".");
+}
+
+std::vector<std::string> GaiaAgent::foldersInUse() const {
+    std::vector<std::string> folders = options_.workspaceRoots;
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    folders.insert(folders.end(), openedFolders_.begin(), openedFolders_.end());
+    return folders;
+}
+
+void GaiaAgent::setRemovedDocuments(std::vector<std::string> paths) {
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    removedDocuments_ = std::move(paths);
+}
+
+void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
+    if (ask) {
+        ask = [this, ask = std::move(ask)](const std::string& path) {
+            const auto asked = std::chrono::steady_clock::now();
+            const bool granted = ask(path);
+            addApprovalWait(std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+            return granted;
+        };
+    }
+    askPathAccess_ = std::move(ask);
+    if (workspace_ && askPathAccess_) {
+        workspace_->setRemedy("That location can't be opened from this chat: if the user needs it, tell them so.");
+    }
+}
+
+std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl) {
+    if (!isHostedModel(modelId, baseUrl)) {
+        // GAIA's own routing only: Lemonade could still send a plainly named model upstream.
+        return "Chat inference runs through Lemonade on this machine, model `" + modelId +
+               "`. GAIA is not sending this conversation to any cloud provider.";
+    }
+    std::string provider = "Fireworks AI";
+    if (modelId.rfind("amd.", 0) == 0) provider = "the AMD LLM Gateway";
+    const bool viaLemonade = modelId.rfind("fireworks.", 0) == 0 || modelId.rfind("amd.", 0) == 0;
+    return "Chat inference runs on " + provider + (viaLemonade ? " via Lemonade" : "") +
+           " — a cloud provider — using model `" + modelId +
+           "`. Everything in this conversation is sent there to be answered, including whatever you read out "
+           "of files, documents or memory. Those are stored and searched on this machine.";
+}
+
 std::string GaiaAgent::getSystemPrompt() const {
-    return R"(You are GAIA, an AI agent running locally on the user's PC. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place.
+    // Step 3 names the document tools only while they exist.
+    const std::string documentStep = options_.documentsOff
+        ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+)"
+        : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+)";
+    const AgentConfig cfg = config();
+    const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl);
+    return std::string("You are GAIA, an AI agent ") +
+           (hosted ? "on the user's PC, thinking on a cloud model this session"
+                   : "running locally on the user's PC") +
+           R"(. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
+
+## Where this session is processed
+)" + inferenceLocation(cfg.modelId, cfg.baseUrl) +
+           R"( Your tools (files, shell, documents) run on this machine either way.
+Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 
 ## How to work
 1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.
-2. Use tools to do the work, not to describe it. A request to create, fix, convert or save something is done only when the file exists on disk; write it with file_write or a program, then confirm it is there.
-3. For formats you cannot read as text (PDF, Word, Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with pypdf/pdfplumber, python-docx, openpyxl/pandas or python-pptx, or pdftotext. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
-4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source.
+2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
+)" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum the user states outright, with no file or data behind it (17 times 23), is not data work: answer it yourself, with no tool.
 5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
 6. Keep going until the task is finished or you are truly blocked, then answer.
 
@@ -263,6 +643,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 - Do not destroy work: no deleting, overwriting or resetting files, uncommitted changes or git history unless the user asked for exactly that. Change a copy when the user asks you to keep the original.
 - A file guarded by a lock or a notice (a `.lock` beside it, a header saying another program owns it or that edits are discarded): do not edit around it, even when the lock looks stale. Tell the user what holds it, quote its documented release step, and ask before editing.
 - Remove personal data completely when asked to redact; check the result.
+- Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. set_loop_state creates nothing; the user adds goals in the Agent UI under Memory > Goals.
 
 ## Final answer
 Lead with the result. Name the files you created or changed. Cite where facts came from (file and page, sheet or line) when the user asked about documents. State plainly anything you could not do or verify. Keep it concise. A summary the user calls brief or short is two to four sentences on what was decided and what happens next, never a list that walks through each section.)" +
@@ -282,7 +663,17 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
                 : std::string()) +
+           (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
+                ? std::string(
+                      "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
+                      "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
+                      "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
+                      "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
+                      "at, and say. If create_automation notes that Discord is not connected yet, mention that "
+                      "automations deliver through Discord under Settings > Messaging.")
+                : std::string()) +
            systemContext() +
+           turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
 }
@@ -291,26 +682,50 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     auto refuse = [](const std::string& why) {
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     };
+    // What an earlier command exported decides which program a later `$TOOL` is.
+    std::map<std::string, std::string> shellEnv;
+    std::string shellDir;
+    if (tool.name == "bash_execute" &&
+        ((options_.internetOff && options_.internetOff->load()) || options_.webOff)) {
+        ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+        shellEnv = session.environment();
+        shellDir = session.cwd();
+    }
     if (options_.internetOff && options_.internetOff->load()) {
-        const std::string why = internetRefusal(tool, args);
+        const std::string why = internetRefusal(tool, args, shellEnv, shellDir);
         if (!why.empty()) return refuse(why);
     }
     if (options_.webOff) {
-        const std::string why = webFetchRefusal(tool, args);
+        const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir);
         if (!why.empty()) return refuse(why);
     }
-    static const std::set<std::string> reads = {"recall"};
+    static const std::set<std::string> reads = {"recall", "search_past_conversations"};
     static const std::set<std::string> writes = {"remember", "update_memory", "forget"};
     if (memoryOff() && (reads.count(tool.name) || writes.count(tool.name))) {
         return refuse("Memory is off for this chat: nothing is read from or saved to it.");
     }
-    if (options_.memoryPrivate && options_.memoryPrivate->load() && writes.count(tool.name)) {
+    if (memoryPrivate() && writes.count(tool.name)) {
         return refuse("This chat is private: nothing from it is saved to memory.");
     }
     return std::nullopt;
 }
 
+std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const json& args) const {
+    return automations_ ? automations_->confirmSummaryNamed(tool, args) : AutomationStore::confirmSummary(tool, args);
+}
+
 namespace {
+// The user's profile folder, "" when the environment names none.
+std::string userHomeFolder() {
+#ifdef _WIN32
+    // Read wide: the narrow environment is in the code page, not UTF-8.
+    const wchar_t* profile = _wgetenv(L"USERPROFILE");
+    return profile ? fs::path(profile).u8string() : std::string();
+#else
+    return getEnvVar("HOME");
+#endif
+}
+
 // What is in `dir`, two levels deep, for the prompt. Empty for the home folder
 // or a drive root: those names are the user's business until they ask.
 std::string folderListing(const fs::path& dir) {
@@ -479,14 +894,156 @@ std::string GaiaAgent::textSizeOf(const fs::path& dir) {
     return "about " + digits + " tokens of text in " + std::to_string(files) + " files";
 }
 
+std::optional<std::pair<std::string, std::string>> GaiaAgent::splitResearchCommand(const std::string& text) {
+    auto trim = [](std::string s) {
+        const size_t first = s.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::string();
+        const size_t last = s.find_last_not_of(" \t\r\n");
+        return s.substr(first, last - first + 1);
+    };
+    size_t pos = 0;
+    size_t notesEnd = 0;
+    while (pos < text.size()) {
+        size_t p = pos;
+        while (p < text.size() && (text[p] == ' ' || text[p] == '\t' || text[p] == '\r' || text[p] == '\n')) ++p;
+        if (p >= text.size() || text[p] != '[') break;
+        const size_t nl = text.find('\n', p);
+        if (nl == std::string::npos) break;
+        size_t r = nl;
+        while (r > p && (text[r - 1] == ' ' || text[r - 1] == '\t' || text[r - 1] == '\r')) --r;
+        if (r == p || text[r - 1] != ']') break;
+        pos = nl + 1;
+        notesEnd = pos;
+    }
+    const std::string notes = trim(text.substr(0, notesEnd));
+    size_t restStart = notesEnd;
+    while (restStart < text.size() && std::isspace(static_cast<unsigned char>(text[restStart]))) ++restStart;
+    const std::string rest = text.substr(restStart);
+    std::string lowerRest = rest;
+    std::transform(lowerRest.begin(), lowerRest.end(), lowerRest.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const char* cmd : {"/research-report", "/research"}) {
+        const size_t len = std::strlen(cmd);
+        if (lowerRest.rfind(cmd, 0) != 0) continue;
+        if (rest.size() == len || std::isspace(static_cast<unsigned char>(rest[len]))) {
+            return std::make_pair(notes, trim(rest.substr(len)));
+        }
+    }
+    return std::nullopt;
+}
+
+std::string GaiaAgent::researchMessage(const std::string& notes, const std::string& topic) {
+    const std::string body = topic.empty() ? std::string("/research") : topic;
+    return notes.empty() ? body : notes + "\n\n" + body;
+}
+
+void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
+    turnResearchBrief_.clear();
+    Message* target = nullptr;
+    for (auto it = userMessages.rbegin(); it != userMessages.rend(); ++it) {
+        if (it->role == MessageRole::USER) {
+            target = &(*it);
+            break;
+        }
+    }
+    if (!target) return;
+
+    std::string* textField = &target->content;
+    if (target->parts.has_value()) {
+        textField = nullptr;
+        for (auto& part : *target->parts) {
+            if (part.kind == ContentPart::Kind::TEXT) {
+                textField = &part.text;
+                break;
+            }
+        }
+        if (!textField) return;
+    }
+
+    auto split = splitResearchCommand(*textField);
+    if (!split) return;
+    const auto& [notes, topic] = *split;
+    if (!topic.empty()) {
+        std::vector<std::string> missing;
+        for (const char* name : {"web_search", "web_fetch"}) {
+            if (!toolRegistry().hasTool(name) || !toolRegistry().isEnabled(name)) missing.push_back(name);
+        }
+        if (!missing.empty()) {
+            std::string list;
+            for (const auto& m : missing) list += (list.empty() ? "" : ", ") + m;
+            throw std::runtime_error(
+                "Research needs web search and page reading, and this agent has no " + list +
+                " tool. Start a regular GAIA chat to research a topic.");
+        }
+        if (!skills_) {
+            throw std::runtime_error(
+                "Research needs the research-report skill, and skills are off for this run (--no-skills).");
+        }
+        skills_->refresh();
+        if (!skills_->isLoaded("research-report") && !skills_->loadSkill("research-report")) {
+            throw std::runtime_error(
+                "Research needs the research-report skill, and it could not be loaded. "
+                "Install it with `gaia skill install research-report`.");
+        }
+        turnResearchBrief_ =
+            "\n\n## Research mode\n"
+            "Research request: the user's message is the topic. Follow the research-report skill: "
+            "break the topic into the questions it really asks, search the web for each with "
+            "web_search, read the most authoritative sources with web_fetch (use web_search and "
+            "web_fetch wherever skill instructions name search_web or fetch_page), check for "
+            "developments newer than your sources, and write the report in your reply: the answer "
+            "first, a section per question, every factual claim cited inline with a Markdown link "
+            "to a page you fetched in this conversation, a brief note on what you could not "
+            "confirm, and a Sources list at the end.";
+    } else {
+        turnResearchBrief_ =
+            "\n\n## Research mode\n"
+            "The user switched on research mode without naming a topic. Ask them, in one short "
+            "sentence, what they would like researched. Do not search yet.";
+    }
+    *textField = researchMessage(notes, topic);
+    rebuildSystemPrompt();
+}
+
+void GaiaAgent::onTurnEnd() {
+    if (!turnResearchBrief_.empty()) {
+        turnResearchBrief_.clear();
+        rebuildSystemPrompt();
+    }
+}
+
 void GaiaAgent::onTurnStart() {
+    // A page read last turn may have changed, and fetching it again is the user's call.
+    webPages_->clear();
+    // Rescan installed skills so skills added or removed mid-chat take effect immediately.
+    if (skills_) {
+        skills_->refresh();
+        const bool hasSkills = !skills_->skills().empty();
+        if (hasSkills && !skillToolsRegistered_) {
+            skills_->registerTools(toolRegistry());
+            skillToolsRegistered_ = true;
+        }
+        for (const char* name : {"list_skills", "load_skill"}) {
+            if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != hasSkills) {
+                toolRegistry().setEnabled(name, hasSkills);
+            }
+        }
+        rebuildSystemPrompt();
+    }
     // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();
-    for (const auto& name : compactWithheldTools()) {
+    // Memory tools also follow the chat's switch, so the model isn't offered a tool it would be refused.
+    const bool memOff = memoryOff();
+    const bool memPrivate = memoryPrivate();
+    const auto& withheld = compactWithheldTools();
+    std::set<std::string> gated(withheld.begin(), withheld.end());
+    gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget"});
+    for (const auto& name : gated) {
+        bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
+        if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
+        if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
-        if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) == compact) {
-            toolRegistry().setEnabled(name, !compact);
-        }
+        if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);
     }
     // A compact model gets helpers only when asked for by number: its evals have not earned them.
     if (toolRegistry().hasTool("delegate_task")) {
@@ -503,12 +1060,38 @@ void GaiaAgent::onTurnStart() {
     std::string size = toolRegistry().hasTool("delegate_task") && toolRegistry().isEnabled("delegate_task")
                            ? textSizeOf(fs::current_path(ec))
                            : std::string();
-    std::vector<std::string> hostile = hostileNames(options_.workspaceRoots);
+    std::vector<std::string> hostile = hostileNames(foldersInUse());
     std::lock_guard<std::mutex> lock(turnListingMu_);
     turnListing_ = std::move(listing);
     turnTextSize_ = std::move(size);
+    turnStartedAt_ = std::time(nullptr);
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
+    turnIndexedDocsPointedAt_.clear();
+}
+
+std::tm GaiaAgent::turnLocalTime() const {
+    std::time_t now = 0;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        now = turnStartedAt_;
+    }
+    if (now == 0) now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    return local;
+}
+
+std::string GaiaAgent::turnContext() const {
+    // Worded as the Python harness words it (memory.py), fixed for the turn's steps.
+    const std::tm local = turnLocalTime();
+    char current[64];
+    std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
+    return std::string("Current time: ") + current;
 }
 
 std::string GaiaAgent::systemContext() const {
@@ -517,6 +1100,11 @@ std::string GaiaAgent::systemContext() const {
     std::error_code ec;
     // UTF-8, not the code page: the prompt goes into a JSON request body.
     out << "- Working directory: " << fs::current_path(ec).u8string() << "\n";
+    if (const std::string home = userHomeFolder(); !home.empty()) {
+        out << "- The user's own folders (Documents, Desktop, Downloads) are under " << home
+            << ". When the user names one of them, use its full path there, not the working directory, even "
+               "when that has a similar name.\n";
+    }
     // A small model guesses at file names and concludes a file is missing; this shows it what is there.
     std::optional<std::string> listing;
     {
@@ -534,20 +1122,76 @@ std::string GaiaAgent::systemContext() const {
         out << "- How much there is to read: " << textSize << ". Your context window holds "
             << config().contextSize << " tokens.\n";
     }
-    const std::time_t now = std::time(nullptr);
+    // Only what holds all day: the time of day goes with each turn (turnContext), so this prompt stays cacheable.
+    const std::tm local = turnLocalTime();
     char date[32];
-    std::strftime(date, sizeof date, "%Y-%m-%d (%A)", std::localtime(&now));
+    char zone[64];
+    char offset[16];
+    std::strftime(date, sizeof date, "%Y-%m-%d (%A)", &local);
+    std::strftime(zone, sizeof zone, "%Z", &local);
+    std::strftime(offset, sizeof offset, "%z", &local);
     out << "- Today: " << date << "\n";
+    out << "- Timezone: " << zone << " (UTC" << offset << ")\n";
     if (!options_.fullAccess) {
         out << "- Folders you may use:";
         if (options_.workspaceRoots.empty()) out << " " << fs::current_path(ec).u8string();
         for (const auto& r : options_.workspaceRoots) out << " " << r;
+        {
+            std::lock_guard<std::mutex> lock(turnListingMu_);
+            for (const auto& opened : openedFolders_) out << " " << opened << " (the user allowed it in this chat)";
+        }
         out << ". Tools refuse other locations, so don't search the whole disk or the home "
                "folder. If a file the user needs isn't in these folders, say so.\n";
+    }
+    if (docs_) {
+        const auto indexed = docs_->files();
+        if (!indexed.empty()) {
+            constexpr size_t kMaxListedDocs = 20;
+            out << "- Indexed documents (already indexed; use query_documents to answer questions about them, not bash_execute):";
+            size_t shown = 0;
+            for (const auto& [path, chunks] : indexed) {
+                if (shown >= kMaxListedDocs) break;
+                out << " " << fs::path(path).filename().u8string() << " (" << chunks
+                    << (chunks == 1 ? " passage" : " passages") << ")";
+                ++shown;
+            }
+            if (indexed.size() > kMaxListedDocs) {
+                out << " and " << (indexed.size() - kMaxListedDocs) << " more (search them with query_documents)";
+            }
+            out << ".\n";
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (!removedDocuments_.empty()) {
+            out << "- The user removed these files from this chat:";
+            for (const auto& p : removedDocuments_) out << " " << fs::u8path(p).filename().u8string();
+            out << ". Don't index, search or read them again. If the user asks about one, say it was removed from "
+                   "the chat and that they can attach it again.\n";
+        }
+    }
+    if (options_.documentsOff) {
+        out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "
+               "their documents, tell them document search is turned off, and that Settings > Features in the "
+               "app or /features in the terminal UI turns it back on.\n";
+    }
+    if (options_.visionOff) {
+        out << "- Image reading is off for this run: you cannot look at images, photos, screenshots or scans. If "
+               "the user asks about one, do not guess at what it shows: tell them image reading is turned off, "
+               "and that Settings > Features in the app or /features in the terminal UI turns it back on.\n";
     }
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
                "answers through the shell or a script either. Installing a package the task needs is fine.\n";
+    }
+    if (memoryOff()) {
+        out << "- Memory is off for this chat: nothing is read from or saved to memory. Do not search "
+               "local files to substitute for memory; tell the user memory is off.\n";
+    } else if (memoryPrivate()) {
+        out << "- This chat is private: you may recall earlier memories, but nothing from this chat is "
+               "saved to memory. When the user asks you to remember, change or forget something, tell "
+               "them this chat is private, so nothing from it is saved. Do not look for tools, skills or "
+               "files to save it another way.\n";
     }
     if (pythonCommand().empty()) {
         out << "- Python: none found on PATH. Don't plan around it; say so if a task needs it.\n";
@@ -631,6 +1275,46 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         return {{"status", "success"}, {"results", results}};
     };
     toolRegistry().registerTool(std::move(search));
+
+    ToolInfo status;
+    status.name = "get_index_status";
+    status.description =
+        "Return the current status of the code index: whether the codebase is indexed, "
+        "total chunks, files tracked, and retrieval mode.";
+    status.parameters = {};
+    status.policy = ToolPolicy::ALLOW;
+    status.callback = [this](const json& /*a*/) -> json {
+        const auto files = code_->files();
+        size_t totalChunks = 0;
+        for (const auto& [_, count] : files) totalChunks += count;
+        json out = {
+            {"status", "success"},
+            {"indexed", !files.empty()},
+            {"files_tracked", files.size()},
+            {"total_chunks", totalChunks},
+            {"mode", code_->usesEmbeddings() ? "hybrid" : "keyword"},
+        };
+        if (!code_->embeddingModel().empty()) out["embedding_model"] = code_->embeddingModel();
+        return out;
+    };
+    toolRegistry().registerTool(std::move(status));
+
+    ToolInfo clear;
+    clear.name = "clear_code_index";
+    clear.description =
+        "Remove the in-memory code index so the next index_codebase call builds a fresh index.";
+    clear.parameters = {};
+    clear.policy = ToolPolicy::ALLOW;
+    clear.callback = [this](const json& /*a*/) -> json {
+        const size_t clearedFiles = code_->files().size();
+        code_->clear();
+        return {
+            {"status", "success"},
+            {"message", clearedFiles ? "Code index cleared." : "Code index was already empty."},
+            {"files_cleared", clearedFiles},
+        };
+    };
+    toolRegistry().registerTool(std::move(clear));
 }
 
 void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
@@ -657,27 +1341,151 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         }
         const AgentConfig c = this->config();
         const std::string model = options_.visionModel.empty() ? c.modelId : options_.visionModel;
+        {
+            std::lock_guard<std::mutex> lock(visionOffMu_);
+            if (visionStateModel_ != model) {
+                visionStateModel_ = model;
+                visionOffWhy_.clear();
+                visionFailures_ = 0;
+                visionSuccesses_ = 0;
+            }
+            if (!visionOffWhy_.empty()) {
+                return {{"status", "error"},
+                        {"error", visionOffWhy_ + " analyze_image is off for the rest of this run: don't call it "
+                                  "again. Work from the image's file name, its metadata or other files, or say what "
+                                  "you could not see."}};
+            }
+        }
         visionClient_->setBaseUrl(c.baseUrl);
         visionClient_->setApiKey(c.apiKey);
         Message m = Message::fromUser(args.value("question", ""), {*img});
+        // A reasoning model thinks before it describes: 2048 tokens were all spent thinking about a
+        // chess board in Terminal-Bench. Room up to the agent's own reply limit, capped so one
+        // look at an image can't take minutes.
+        // The agent's own limit fits only the agent's own model: a separate --vision-model keeps 2048.
+        const int limit = model == c.modelId ? (std::max)(2048, (std::min)(c.replyTokenLimit(), 8192)) : 2048;
         json body = {{"model", model},
-                     {"max_tokens", 2048},
+                     {"max_tokens", limit},
                      {"temperature", 0.1},
                      {"messages", json::array({m.toJson()})}};
-        try {
-            const json resp = json::parse(visionClient_->chatCompletions(body));
-            const json& msg = resp.at("choices").at(0).at("message");
-            const std::string text = msg.value("content", "");
-            if (text.empty()) {
+        // Same per-model choice as the main request and Python's vision path.
+        if (const auto thinking = knownThinking(model)) {
+            body["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
+        }
+        // A failure, with the run's tally: two with none that worked, or a model that can't take
+        // images at all, turn the tool off so no more time goes into it.
+        // `modelsFault`: the model gave no description. A server that is down, busy or still loading
+        // the model is not the model's failure and never turns the tool off.
+        const auto failed = [&](const std::string& why, bool cannotSeeImages, bool modelsFault = true) -> json {
+            std::lock_guard<std::mutex> lock(visionOffMu_);
+            if (visionStateModel_ != model) return {{"status", "error"}, {"error", why}};  // the model changed meanwhile
+            const int failures = modelsFault ? ++visionFailures_ : visionFailures_;
+            if (cannotSeeImages || (modelsFault && failures >= 2 && visionSuccesses_ == 0)) {
+                if (visionOffWhy_.empty()) visionOffWhy_ = why;
                 return {{"status", "error"},
-                        {"error", "The model " + model + " returned no description; it may not accept "
-                                  "images. Set --vision-model to a model that does."}};
+                        {"error", why + " analyze_image is now off for the rest of this run: don't call it again. "
+                                  "Work from the image's file name, its metadata or other files, or say what you "
+                                  "could not see."}};
             }
-            return {{"status", "success"}, {"model", model}, {"answer", stripReasoning(text)}};
+            return {{"status", "error"}, {"error", why}};
+        };
+        // Why a call failed, from the server's status (-1: an error body sent with HTTP 200, which
+        // Lemonade does) and its words. One reading for every path, so a 500, a 200 and a 400 that
+        // say the same thing are judged the same.
+        const auto classify = [&](int status, const std::string& raw, const std::string& what) -> json {
+            // The server's own message, when the body is JSON: {"error":{"message":..}}, {"error":".."}
+            // or {"message":..}. Else the text as given.
+            std::string said = raw;
+            try {
+                const json j = json::parse(raw);
+                const json* m = nullptr;
+                if (j.is_object() && j.contains("error")) {
+                    const json& err = j["error"];
+                    m = err.is_object() && err.contains("message") ? &err["message"] : &err;
+                } else if (j.is_object() && j.contains("message")) {
+                    m = &j["message"];
+                }
+                if (m && m->is_string()) said = m->get<std::string>();
+            } catch (const std::exception&) {
+            }
+            std::string lower;
+            for (const char ch : said) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+            const std::string clipped = lower.substr(0, 2000);
+            // Lemonade answers 500 (or 200 with an error) with this when a reply had no content: most
+            // likely cut off while reasoning.
+            if (clipped.find("type must be string, but is null") != std::string::npos) {
+                return failed("The model " + model + " gave no description: it probably spent its whole " +
+                                  std::to_string(limit) + "-token reply reasoning about the image (the server "
+                                  "reported a reply with no content).",
+                              false);
+            }
+            // Only wording that says the model takes no images: "image input is not supported",
+            // "does not support images", "text-only model", "modality", "image_url is only supported
+            // by certain models", "missing data required for image input", "At most 0 image(s)". Not a
+            // bad or oversized image ("Supported formats are png...", "exceeds the maximum supported
+            // size"), and not an unknown model name ("model Llama-Vision-X is not supported").
+            static const std::regex noImages(
+                R"((?:image|vision|multimodal|multi-modal)[^.]{0,40}\b(?:is|are)\s+(?:not\s+(?:supported|accepted|allowed)|only\s+supported\s+by))"
+                R"(|(?:does\s+not|doesn't|cannot|can't|do\s+not|don't)\s+(?:support|accept|process|handle|take)\s+(?:\w+\s+){0,2}(?:image|vision|multimodal))"
+                R"(|\btext[- ]only\b|\bonly\s+supports?\s+text\b|\bmodalit(?:y|ies)\b|\bnot\s+a\s+(?:vision|multimodal)\b)"
+                R"(|missing\s+data\s+required\s+for\s+image|\bat\s+most\s+0\s+images?\b)",
+                std::regex::icase);
+            static const std::regex notTheModel(
+                R"(\b(?:formats?|size|exceeds?|too\s+large|resolution|dimensions?|pixels?|corrupt(?:ed)?|decode|decoding|invalid\s+image|bad\s+image)\b)"
+                R"(|\bmodel\s+[`'"]?[\w./:@-]+[`'"]?\s+(?:is\s+not\s+supported|not\s+found|does\s+not\s+exist|is\s+unknown|is\s+invalid))"
+                R"(|\b(?:unknown|invalid|unsupported)\s+model\b)",
+                std::regex::icase);
+            if (std::regex_search(clipped, noImages) && !std::regex_search(clipped, notTheModel)) {
+                return failed("The model " + model + " can't read images: the server said " + said.substr(0, 200) + ".",
+                              true);
+            }
+            if (status == 501) {
+                return failed("The server can't run image input for " + model + " (HTTP 501: " + said.substr(0, 200) +
+                                  ").",
+                              true);
+            }
+            // A reply that never came within the read timeout is the model's: one that thinks that long
+            // about every image would take that long each time.
+            const bool timedOut = status == 0 && (what.find("read timeout") != std::string::npos ||
+                                                  what.find("no data for") != std::string::npos);
+            // A 5xx, 429, no connection, or a server still loading or busy is the server's state, not
+            // the model's, and never turns the tool off.
+            static const std::regex busy(R"(\b(?:loading|busy|overloaded|unavailable|try\s+again|rate\s+limit)\w*)",
+                                         std::regex::icase);
+            const bool serversState = !timedOut && (status == 0 || status == 429 || status >= 500 ||
+                                                    std::regex_search(clipped, busy));
+            const std::string advice = serversState ? " The server may be busy: try again later, or describe what you "
+                                                      "need from the image another way."
+                                                    : " Describe what you need from the image another way.";
+            std::string shown = what.substr(0, 300);
+            while (!shown.empty() && (shown.back() == '.' || shown.back() == ' ')) shown.pop_back();
+            return failed("Image analysis with " + model + " failed: " + shown + "." + advice, false, !serversState);
+        };
+        try {
+            const json resp = json::parse(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
+            const json& choice = resp.at("choices").at(0);
+            const json& msg = choice.at("message");
+            const std::string text = msg.contains("content") && msg["content"].is_string()
+                                         ? stripReasoning(msg["content"].get<std::string>())
+                                         : std::string();
+            if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+                const bool cutOff = choice.contains("finish_reason") && choice["finish_reason"].is_string() &&
+                                    choice["finish_reason"].get<std::string>() == "length";
+                return failed(cutOff ? "The model " + model + " spent its whole " + std::to_string(limit) +
+                                           "-token reply reasoning about the image and gave no description."
+                                     : "The model " + model + " returned no description; it may not accept images.",
+                              false);
+            }
+            {
+                std::lock_guard<std::mutex> lock(visionOffMu_);
+                if (visionStateModel_ == model) ++visionSuccesses_;
+            }
+            return {{"status", "success"}, {"model", model}, {"answer", text}};
+        } catch (const HttpError& e) {
+            return classify(e.status(), e.body(), e.what());
         } catch (const std::exception& e) {
-            return {{"status", "error"},
-                    {"error", "Image analysis with " + model + " failed: " + e.what() +
-                              ". If the model doesn't accept images, set --vision-model."}};
+            // An error body with HTTP 200 (Lemonade) arrives here, as the client's description of it.
+            return classify(-1, e.what(), e.what());
         }
     };
     toolRegistry().registerTool(std::move(info));
@@ -796,46 +1604,354 @@ std::vector<std::string> requestPaths(const std::string& request) {
     return out;
 }
 
+// Source files: a coding answer that says it wrote main.c is checked like one that says it saved report.md.
+const std::string kCodeKinds =
+    "c|h|cc|cpp|hpp|cs|java|kt|go|rs|rb|php|swift|js|jsx|mjs|cjs|ts|tsx|css|scss|sql|toml|bat|ps1|ipynb";
+
+const std::string kFileExts =
+    "(?:md|csv|tsv|xlsx|xls|docx|pptx|txt|json|html|py|pdf|png|jpg|svg|yaml|yml|sh|ics|xml|" + kCodeKinds + ")";
+
+std::string asciiLower(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// Node.js, Vue.js: a library with a file's ending, not a file the answer says it made.
+bool isLibraryName(const std::string& name) {
+    static const std::set<std::string> libraries = {"node.js",  "next.js",  "nuxt.js",  "vue.js",   "react.js",
+                                                    "three.js", "d3.js",    "express.js", "nest.js", "chart.js",
+                                                    "p5.js",    "alpine.js", "ember.js", "backbone.js", "moment.js",
+                                                    "discord.js", "angular.js", "svelte.js", "solid.js",
+                                                    "electron.js", "jquery.js", "preact.js", "knockout.js"};
+    return libraries.count(asciiLower(name)) > 0;
+}
+
+std::string normalizeQuotes(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text.compare(i, 3, "\xE2\x80\x98") == 0 || text.compare(i, 3, "\xE2\x80\x99") == 0) {
+            out += '\'';
+            i += 2;
+        } else if (text.compare(i, 3, "\xE2\x80\x9C") == 0 || text.compare(i, 3, "\xE2\x80\x9D") == 0) {
+            out += '"';
+            i += 2;
+        } else {
+            out += text[i];
+        }
+    }
+    return out;
+}
+
+bool hasKnownFileExt(const std::string& path) {
+    static const std::regex ext(R"(\.)" + kFileExts + R"($)", std::regex::icase);
+    std::smatch m;
+    if (!std::regex_search(path, m, ext)) return false;
+    const size_t dot = static_cast<size_t>(m.position(0));
+    if (dot == 0) return false;
+    // The stem must contain at least one visible filename character, not only separators.
+    for (size_t i = 0; i < dot; ++i) {
+        const unsigned char c = static_cast<unsigned char>(path[i]);
+        if (c > ' ' && c != '/' && c != '\\' && c != '.') return true;
+    }
+    return false;
+}
+
+bool validDelimitedPath(const std::string& inner) {
+    if (inner.empty() || inner.size() > 220) return false;
+    if (std::isspace(static_cast<unsigned char>(inner.front())) ||
+        std::isspace(static_cast<unsigned char>(inner.back()))) {
+        return false;
+    }
+    for (const char c : inner) {
+        if (c == '\n' || c == '\r' || c == '<' || c == '>' || c == '|' || c == '*') return false;
+    }
+    if (inner.find("; ") != std::string::npos) return false;
+    return hasKnownFileExt(inner);
+}
+
+bool opensQuotedPath(const std::string& s, size_t at) {
+    if (at == 0) return true;
+    const unsigned char prev = static_cast<unsigned char>(s[at - 1]);
+    return std::isspace(prev) || prev == '(' || prev == '[' || prev == ':' || prev == '=' || prev == ',';
+}
+
+bool isThirdPartyAgentAfterPassive(const std::string& text, size_t afterVerb) {
+    static const std::regex byThirdParty(
+        R"(\s+by\s+(?!(?:me|us|gaia|(?:the\s+)?(?:agent|assistant|script|command|tool|code|program|python|pipeline|build|system))\b|\w+ing\b)[A-Za-z])",
+        std::regex::icase);
+    return std::regex_search(text.begin() + static_cast<std::ptrdiff_t>(afterVerb), text.end(), byThirdParty,
+                             std::regex_constants::match_continuous);
+}
+
+bool isThirdPartyPronoun(const std::string& w) {
+    static const std::set<std::string> pronouns = {
+        "he", "she", "they", "who", "someone", "somebody", "anyone", "anybody", "everyone", "everybody", "nobody"};
+    return pronouns.count(w) > 0;
+}
+
+std::string stripWordEdgeRaw(std::string w) {
+    auto isEdge = [](unsigned char c) { return !std::isalnum(c) && c != '_' && c != '\''; };
+    while (!w.empty() && isEdge(static_cast<unsigned char>(w.front()))) w.erase(w.begin());
+    while (!w.empty() && isEdge(static_cast<unsigned char>(w.back()))) w.pop_back();
+    return w;
+}
+
+std::vector<std::string> splitRawWords(const std::string& s) {
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        const size_t start = i;
+        while (i < s.size() && !std::isspace(static_cast<unsigned char>(s[i]))) ++i;
+        if (i > start) {
+            std::string w = stripWordEdgeRaw(s.substr(start, i - start));
+            if (!w.empty()) out.push_back(std::move(w));
+        }
+    }
+    return out;
+}
+
+// "In 1920, the explorer wrote journal.txt": a third-person actor is prose, not a claim that GAIA saved a file.
+bool isThirdPartyWrite(const std::string& text, size_t verb, size_t verbEnd) {
+    constexpr size_t kReach = 200;
+    size_t sentStart = verb;
+    while (sentStart > 0 && verb - sentStart < kReach && !endsSentence(text, sentStart - 1)) --sentStart;
+
+    size_t clauseStart = verb;
+    while (clauseStart > sentStart) {
+        const char c = text[clauseStart - 1];
+        if (c == ',' || c == ';' || c == ':' || c == '(' || c == '[') break;
+        --clauseStart;
+    }
+
+    const std::string verbWord = asciiLower(text.substr(verb, verbEnd - verb));
+    std::vector<std::string> rawWords = splitRawWords(text.substr(clauseStart, verb - clauseStart));
+    std::vector<std::string> words;
+    words.reserve(rawWords.size());
+    for (const auto& w : rawWords) words.push_back(asciiLower(w));
+
+    static const std::set<std::string> adverbs = {
+        "now", "already", "just", "also", "then", "successfully", "finally", "actually", "still", "automatically",
+        "recently", "quickly", "quietly", "secretly", "carefully"};
+    while (!words.empty() && adverbs.count(words.back())) {
+        words.pop_back();
+        rawWords.pop_back();
+    }
+
+    static const std::set<std::string> passiveAux = {"was", "were", "is", "are", "been", "be", "got", "gets"};
+    if (!words.empty() && passiveAux.count(words.back())) {
+        return isThirdPartyAgentAfterPassive(text, verbEnd);
+    }
+
+    static const std::set<std::string> perfAux = {"have", "has", "had"};
+    while (!words.empty() && (perfAux.count(words.back()) || adverbs.count(words.back()))) {
+        words.pop_back();
+        rawWords.pop_back();
+    }
+
+    if (words.empty()) return false;
+
+    const std::string& last = words.back();
+    if (last == "i" || last == "we" || last == "i've" || last == "we've" || last == "i'd" || last == "we'd") {
+        return false;
+    }
+    if (isThirdPartyPronoun(last)) return true;
+
+    // Reduced passive ("File created: x.xlsx", "Presentation created with 5 slides in deck.pptx").
+    if (verbWord != "wrote") {
+        static const std::regex reducedPassive(
+            R"(^\s*(?::|(?:to|in|into|at|as|with|for|from|using|via)\b|by\s+\w+ing\b))", std::regex::icase);
+        if (std::regex_search(text.begin() + static_cast<std::ptrdiff_t>(verbEnd), text.end(), reducedPassive,
+                              std::regex_constants::match_continuous)) {
+            return false;
+        }
+    }
+
+    static const std::set<std::string> conjunctions = {"and", "but", "or", "so", "then"};
+    if (conjunctions.count(last)) {
+        const std::vector<std::string> prior = splitRawWords(text.substr(sentStart, clauseStart - sentStart));
+        if (!prior.empty() && isThirdPartyPronoun(asciiLower(prior.front()))) return true;
+        if (words.size() > 1 && isThirdPartyPronoun(words.front())) return true;
+        return false;
+    }
+
+    static const std::set<std::string> agentSubjects = {
+        "gaia",     "agent",     "assistant", "script",   "command",   "tool",     "code",      "program",
+        "python",   "node",      "bash",      "shell",    "compiler",  "build",    "step",      "job",
+        "process",  "run",       "pipeline",  "converter","generator", "exporter", "parser",    "renderer",
+        "helper",   "worker",    "handler",   "system",   "model",     "it",       "this",      "that",
+        "file_write", "bash_execute", "file", "files",    "report",    "summary",  "output",    "result",
+        "results",  "table",     "chart",     "document", "draft",     "notes",    "data",      "copy",
+        "backup",   "log",       "nothing",   "none"};
+    if (agentSubjects.count(last) > 0) return false;
+
+    static const std::set<std::string> determiners = {
+        "the", "a", "an", "my", "his", "her", "their", "our", "that", "this", "each", "every", "one", "some",
+        "another"};
+    if ((words.size() >= 2 && determiners.count(words[words.size() - 2])) ||
+        (words.size() >= 3 && determiners.count(words[words.size() - 3]))) {
+        return true;
+    }
+
+    const bool startsUpper = !rawWords.back().empty() &&
+                             std::isupper(static_cast<unsigned char>(rawWords.back().front())) != 0;
+    if (startsUpper && (words.size() >= 2 || verbWord == "wrote")) return true;
+
+    return false;
+}
+
+struct ExtractedPath {
+    size_t start = std::string::npos;
+    size_t end = 0;
+    std::string path;
+};
+
+ExtractedPath findNextClaimedPath(const std::string& prose, size_t from) {
+    constexpr size_t kWindow = 180;
+    const size_t limit = std::min(prose.size(), from + kWindow);
+    size_t stop = from;
+    while (stop < limit && prose[stop] != '\n' && !endsSentence(prose, stop)) ++stop;
+    const std::string window = prose.substr(from, stop - from);
+
+    ExtractedPath best;
+
+    // 1. Delimited filenames (`...`, "...", '...', **...**) preserve spaces and special characters.
+    auto considerDelimited = [&](size_t openPos, const std::string& closeDelim, size_t innerStart) {
+        if (openPos >= best.start) return;
+        const size_t closePos = window.find(closeDelim, innerStart);
+        if (closePos == std::string::npos) return;
+        const std::string inner = window.substr(innerStart, closePos - innerStart);
+        if (!validDelimitedPath(inner)) return;
+        best = {openPos, closePos + closeDelim.size(), inner};
+    };
+
+    for (size_t i = 0; i < window.size() && i < best.start; ++i) {
+        const char c = window[i];
+        if (c == '`') {
+            considerDelimited(i, "`", i + 1);
+        } else if (c == '"' && opensQuotedPath(window, i)) {
+            considerDelimited(i, "\"", i + 1);
+        } else if (c == '\'' && opensQuotedPath(window, i)) {
+            considerDelimited(i, "'", i + 1);
+        } else if (c == '*' && i + 1 < window.size() && window[i + 1] == '*' && opensQuotedPath(window, i)) {
+            considerDelimited(i, "**", i + 2);
+        }
+    }
+
+    // 2. Bare/unquoted filename or path token.
+    static const std::regex bare(
+        R"(([A-Za-z]:[\\/][^\s`'"*<>|]+?|(?:[A-Za-z0-9_~./\\$&-][A-Za-z0-9_~./\\$&+@#%()-]*)?[A-Za-z0-9_~)&-])\.)" +
+            kFileExts + R"(\b)",
+        std::regex::icase);
+    std::smatch m;
+    if (std::regex_search(window, m, bare)) {
+        const size_t start = static_cast<size_t>(m.position(0));
+        if (start < best.start) {
+            std::string p = m[0].str();
+            while (!p.empty() && (p.back() == '.' || p.back() == ',')) p.pop_back();
+            best = {start, start + static_cast<size_t>(m.length(0)), std::move(p)};
+        }
+    }
+
+    return best;
+}
+
+std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t beforePos) {
+    size_t end = beforePos;
+    while (end > 0 && std::isspace(static_cast<unsigned char>(prose[end - 1]))) --end;
+    if (end == 0) return std::nullopt;
+
+    const size_t minStart = end > 220 ? end - 220 : 0;
+    auto scanDelimited = [&](const std::string& delim, bool checkOpen) -> std::optional<std::string> {
+        if (end < delim.size() || prose.compare(end - delim.size(), delim.size(), delim) != 0) return std::nullopt;
+        const size_t innerEnd = end - delim.size();
+        for (size_t i = innerEnd; i-- > minStart;) {
+            if (prose[i] == '\n') break;
+            if (i + delim.size() <= innerEnd && prose.compare(i, delim.size(), delim) == 0) {
+                if (checkOpen && !opensQuotedPath(prose, i)) continue;
+                const std::string inner = prose.substr(i + delim.size(), innerEnd - (i + delim.size()));
+                if (validDelimitedPath(inner)) return inner;
+                return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    };
+
+    if (auto p = scanDelimited("`", false)) return p;
+    if (auto p = scanDelimited("\"", true)) return p;
+    if (auto p = scanDelimited("'", true)) return p;
+    if (auto p = scanDelimited("**", true)) return p;
+
+    // Unquoted token immediately before passive verb (also handling parenthesized `(b.txt)`).
+    if (prose[end - 1] == ')') {
+        size_t open = end - 1;
+        while (open > minStart && prose[open] != '(' && prose[open] != '\n') --open;
+        if (prose[open] == '(' && open + 1 < end - 1) {
+            const std::string inside = prose.substr(open + 1, end - 1 - (open + 1));
+            if (inside.find_first_of(" \t\r\n") == std::string::npos && hasKnownFileExt(inside)) {
+                return inside;
+            }
+        }
+    }
+
+    size_t start = end;
+    while (start > minStart) {
+        const char c = prose[start - 1];
+        if (std::isspace(static_cast<unsigned char>(c)) || c == '`' || c == '"' || c == '\'' || c == '*' ||
+            c == '<' || c == '>' || c == '|') {
+            break;
+        }
+        if (c == '(' && start == end) break;
+        --start;
+    }
+    std::string token = prose.substr(start, end - start);
+    while (!token.empty() && (token.front() == '(' || token.front() == '[')) token.erase(token.begin());
+    while (!token.empty() && (token.back() == '.' || token.back() == ',')) token.pop_back();
+    if (hasKnownFileExt(token)) return token;
+    return std::nullopt;
+}
+
 }  // namespace
 
 std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
-    static const std::regex claim(
-        R"(\b)" + kWriteVerbs + R"(\b[^\n]{0,80}?)"
-        R"(([A-Za-z]:[\\/][^\s`'"*<>|]+|[A-Za-z0-9_~./\\-]*[A-Za-z0-9_-]\.)"
-        R"((md|csv|tsv|xlsx|xls|docx|pptx|txt|json|html|py|pdf|png|jpg|svg|yaml|yml|sh|ics|xml))\b)",
-        std::regex::icase);
-    static const std::regex verbEnd(kWriteVerbs, std::regex::icase);
-    const std::string prose = dropCounterfactual(plainPunctuation(answer, ";"));
+    static const std::regex verbRe(R"(\b)" + kWriteVerbs + R"(\b)", std::regex::icase);
+    const std::string prose = dropCounterfactual(normalizeQuotes(plainPunctuation(answer, ";")));
     std::vector<std::string> out;
     size_t pos = 0;
     std::smatch m;
     while (pos < prose.size() &&
-           std::regex_search(prose.begin() + static_cast<std::ptrdiff_t>(pos), prose.end(), m, claim,
+           std::regex_search(prose.begin() + static_cast<std::ptrdiff_t>(pos), prose.end(), m, verbRe,
                              pos ? std::regex_constants::match_prev_avail
                                  : std::regex_constants::match_default)) {
         const size_t verb = pos + static_cast<size_t>(m.position(0));
-        std::smatch v;
-        std::regex_search(prose.begin() + static_cast<std::ptrdiff_t>(verb), prose.end(), v, verbEnd,
-                          std::regex_constants::match_continuous);
-        const size_t afterVerb = verb + static_cast<size_t>(v.length(0));
-        if (isDeniedWrite(prose, verb, afterVerb)) {
-            pos = afterVerb;  // a later verb in the same span may still claim a save
+        const size_t afterVerb = verb + static_cast<size_t>(m.length(0));
+        if (isDeniedWrite(prose, verb, afterVerb) || isThirdPartyWrite(prose, verb, afterVerb)) {
+            pos = afterVerb;
             continue;
         }
-        std::string p = m[1].str();
-        while (!p.empty() && (p.back() == '.' || p.back() == ',')) p.pop_back();
-        if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
-        pos = verb + static_cast<size_t>(m.length(0));
+        const ExtractedPath found = findNextClaimedPath(prose, afterVerb);
+        if (found.start != std::string::npos) {
+            if (!isLibraryName(found.path) && std::find(out.begin(), out.end(), found.path) == out.end()) {
+                out.push_back(found.path);
+            }
+            pos = afterVerb + found.end;
+        } else {
+            pos = afterVerb;
+        }
     }
-    // "`summary.md` has been created": the file comes before the verb.
-    static const std::regex passive(
-        R"(([A-Za-z]:[\\/][^\s`'"*<>|]+|[A-Za-z0-9_~./\\-]*[A-Za-z0-9_-]\.)"
-        R"((?:md|csv|tsv|xlsx|xls|docx|pptx|txt|json|html|py|pdf|png|jpg|svg|yaml|yml|sh|ics|xml))[`'"*]*\s+)"
-        R"((?:has been|have been|has now been|is now|was)\s+(?:successfully\s+)?)" + kWriteVerbs + R"(\b)",
+
+    // "`summary.md` has been created": find the passive verb first so scanning stays linear.
+    static const std::regex passiveVerb(
+        R"(\s+(?:has been|have been|has now been|is now|was)\s+(?:successfully\s+)?)" + kWriteVerbs + R"(\b)",
         std::regex::icase);
-    for (auto it = std::sregex_iterator(prose.begin(), prose.end(), passive); it != std::sregex_iterator(); ++it) {
-        const std::string p = (*it)[1].str();
-        if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+    for (auto it = std::sregex_iterator(prose.begin(), prose.end(), passiveVerb); it != std::sregex_iterator(); ++it) {
+        const size_t vStart = static_cast<size_t>(it->position(0));
+        const size_t vEnd = vStart + static_cast<size_t>(it->length(0));
+        if (isThirdPartyAgentAfterPassive(prose, vEnd)) continue;
+        if (auto p = extractPrecedingPath(prose, vStart)) {
+            if (!isLibraryName(*p) && std::find(out.begin(), out.end(), *p) == out.end()) out.push_back(std::move(*p));
+        }
     }
     return out;
 }
@@ -1032,6 +2148,81 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
            "say which files you checked.";
 }
 
+namespace {
+
+bool hasLookupTarget(const std::string& request, const std::string& answer) {
+    if (!GaiaAgent::namedFiles(request).empty() || !requestPaths(request).empty()) return true;
+
+    // Code, script, config, or media file names beyond namedFiles() (excluding bare JS brand names).
+    static const std::regex extraFile(
+        R"((?:^|[\s`'"(\\/])([A-Za-z0-9_-][\w.-]*)\.(?:py|pyw|cc|cpp|cxx|hh|hpp|hxx|cs|go|rs|java|kt|swift|rb|php|pl|sh|bash|zsh|bat|cmd|ps1|sql|lua|ts|tsx|jsx|mjs|cjs|js|css|scss|sass|less|vue|svelte|env|cfg|conf|properties|gradle|cmake|mk|lock|rtf|odt|ods|odp|png|jpg|jpeg|gif|svg|webp|bmp|ico|mp3|wav|mp4|mov|db|sqlite|sqlite3|parquet|gz|tar|tgz|bz2|xz|7z|rar|pem|crt|key|pub|ics)\b)"
+        R"(|(?:^|[\s`'"(\\/])([A-Za-z0-9_-]{2,})\.(?:c|h|r)\b)",
+        std::regex::icase);
+    static const std::set<std::string> jsBrands = {
+        "node",   "next",   "vue",   "react", "nuxt",   "nest",  "express",  "three", "chart", "d3",
+        "p5",     "alpine", "ember", "svelte","solid",  "astro", "remix",    "angular",
+        "electron", "bun",  "deno",
+    };
+    for (auto it = std::sregex_iterator(request.begin(), request.end(), extraFile);
+         it != std::sregex_iterator(); ++it) {
+        const std::string full = lowered((*it)[0].str());
+        const std::string stem = lowered((*it)[1].matched ? (*it)[1].str() : (*it)[2].str());
+        const bool hasSlash = full.find('/') != std::string::npos || full.find('\\') != std::string::npos;
+        const bool isJs = full.size() >= 3 && full.compare(full.size() - 3, 3, ".js") == 0;
+        if (!hasSlash && isJs && jsBrands.count(stem)) continue;
+        return true;
+    }
+
+    static const std::regex requestTarget(
+        R"((?:^|[\s`'"(])(?:~[\\/]\S|\.\.?[\\/]\S|https?://\S))"
+        R"(|\b(?:readme|makefile|dockerfile|jenkinsfile|procfile|gemfile|rakefile|vagrantfile|cmakelists|license|changelog|contributing)\b)"
+        R"(|(?:^|[\s`'"(])\.(?:gitignore|gitattributes|env|dockerignore|editorconfig|bashrc|zshrc|npmrc|eslintrc|prettierrc)\b)"
+        R"(|\b(?:this|the|my|our|your|current|working|local)\s+(?:[\w-]+\s+){0,2}?(?:folders?|director(?:y|ies)|workspace|repo(?:sitory)?|project|codebase)\b)"
+        R"(|\b(?:current|working)\s+(?:folder|directory|dir)\b)"
+        R"(|\b(?:my|this|these|our|your|attached|uploaded|indexed)\s+(?:[\w-]+\s+){0,2}?(?:files?|documents?|docs?|spreadsheets?|sheets?|reports?|notes?|logs?|configs?|configurations?|scripts?|datasets?|tables?|invoices?|receipts?|contracts?|leases?|budgets?|resumes?|csvs?|pdfs?)\b)"
+        R"(|\b(?:read|open|check|inspect|search|list|summarize|summarise|total|sum|parse|load|scan|grep|find|edit|update|fix|delete|remove|show)\s+(?:[\w-]+\s+){0,2}?the\s+(?:[\w-]+\s+){0,2}?(?:files?|documents?|docs?|spreadsheets?|sheets?|reports?|notes?|logs?|configs?|configurations?|scripts?|datasets?|tables?|invoices?|receipts?|contracts?|leases?|budgets?|resumes?|csvs?|pdfs?)\b)"
+        R"(|\b(?:my|the|this|installed|available|loaded|gaia)\s+skills?\b|\b(?:list|load|run|use)\s+(?:the\s+)?(?:[\w-]+\s+)?skills?\b|\bskills?\s+(?:are\s+)?(?:installed|available|loaded)\b)"
+        R"(|\b(?:do\s+you\s+remember|what\s+do\s+you\s+remember|did\s+i\s+(?:tell|ask)\s+you\s+to\s+remember|saved\s+in\s+memory|in\s+(?:your|my)\s+memory|memory\s+store|recall)\b)"
+        R"(|\bmcp\b)"
+        R"(|\ba\s+file\s+(?:called|named)\b|\bin\s+here\b|\bwhere\s+(?:is|are)\s+my\b)",
+        std::regex::icase);
+    if (std::regex_search(request, requestTarget)) return true;
+
+    // Even on a brief request, claiming absence in the user's folder, or of the user's own things, needs a check.
+    static const std::regex localAbsence(
+        R"(\b(?:in|under|inside|from)\s+(?:the|this|your|our)\s+(?:working\s+|current\s+|project\s+)?(?:folder|directory|workspace|repo(?:sitory)?|project)\b)"
+        R"(|\b(?:the|this|your)\s+(?:working\s+|current\s+)?(?:folder|directory|workspace)\s+(?:does(?:n't| not)\s+(?:have|contain)|has\s+no|is\s+empty)\b)"
+        R"(|\bcould(?:n't| not)\s+find\s+(?:any\s+)?(?:of\s+)?your\b)",
+        std::regex::icase);
+    return std::regex_search(answer, localAbsence);
+}
+
+}  // namespace
+
+std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& request,
+                                                         const std::string& answer,
+                                                         const std::vector<CallSeen>& calls) {
+    if (asksForNoAction(request)) return std::nullopt;
+    static const std::set<std::string> lookupTools = {
+        "file_search", "file_read", "bash_execute", "list_skills", "query_documents",
+        "index_document", "read_mcp_resource", "list_mcp_resources", "web_fetch", "web_search", "recall",
+    };
+    if (std::any_of(calls.begin(), calls.end(),
+                    [](const CallSeen& c) { return lookupTools.count(c.name) > 0; })) {
+        return std::nullopt;
+    }
+    static const std::regex absentClaim(
+        R"(\b(does(n't| not) exist|do(n't| not) exist|is(n't| not) (there|present|in the folder)|)"
+        R"(could(n't| not) find|no such file|not found|is missing|are missing)\b)",
+        std::regex::icase);
+    const std::string plain = plainPunctuation(answer, "-");
+    if (!std::regex_search(plain, absentClaim)) return std::nullopt;
+    if (!hasLookupTarget(plainPunctuation(request, "-"), plain)) return std::nullopt;
+    return "Your answer says something is missing or not found, but you didn't "
+           "look. Check (list the folder, search, or read the file) before "
+           "saying it isn't there.";
+}
+
 std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, const std::vector<CallSeen>& calls) {
     static const std::regex offer(
         R"(\b(?:would you like (?:me )?to|do you want me to|shall i|should i|want me to)"
@@ -1213,13 +2404,13 @@ bool reportsOutstandingFailure(const std::string& text) {
 // Sentence by sentence and clause by clause, as the Python agent reads it: a negation or a
 // piece of advice ("run pytest to confirm the tests pass") only covers its own clause, and a
 // sentence that also reports a failure still standing is an honest mixed report.
-std::string passingTestClaim(const std::string& answer) {
+std::string passingTestClaim(const std::string& answer, bool allowShorthand) {
     // "Pass" with an object is the verb of a call, not a result: "the test passes an empty list".
 #define GAIA_PASS                                                                                              \
     R"(pass(?:es|ed|ing)?\b(?!\s+(?:a|an|the|to|into|through|along|none|null|nil|true|false|it|them|this|that|)" \
     R"(these|those|its|their|his|her|my|our|your|some|every|one|two|three|several)\b|\s+[`'"]))"
-    static const std::regex claim(
-        R"(\b(?:\d+\s+(?:(?:sub)?tests?\s+)" GAIA_PASS R"(|pass(?:ed|ing)\b))"
+    static const std::regex explicitClaim(
+        R"(\b(?:\d+\s+(?:sub)?tests?\s+)" GAIA_PASS
         R"(|(?:sub)?tests?:?(?:\s+(?:in|for|of)\s+\S+)?\s+(?:suite\s+)?)"
         R"((?:(?:are|is|all|now|still|were|have|has|both|each|successfully)\s+)*(?:)" GAIA_PASS
         R"(|green|succeed(?:s|ed)?))"
@@ -1229,14 +2420,17 @@ std::string passingTestClaim(const std::string& answer) {
         R"(|test\s+results?:?\s+(?:(?:are|is|all|now)\s+)*(?:green\b|)" GAIA_PASS R"())"
         R"(|confirmed\s+(?:[\w-]+\s+){0,3}?by\s+(?:re-?)?running\s+the\s+(?:unit\s+)?tests?)"
         R"(|(?:test\s+)?suite\s+(?:is\s+)?(?:green|)" GAIA_PASS R"())"
-        R"(|everything\s+(?:is\s+)?(?:green\b|)" GAIA_PASS R"())"
-        R"(|all\s+green\b)"
-        R"(|tests?\s+(?:were|was)\s+(?:run|executed)\b(?:[^.!?\n]|[.](?!\s)){0,80}?\band\s+(?:(?:they|all|both|each)\s+)*pass(?:ed)?)"
+        R"(|tests?\s+(?:were|was)\s+(?:(?:then|also|again|subsequently|afterwards?)\s+)?(?:re-?run|run|executed)\b)"
+        R"((?:[^.!?\n]|[.](?!\s)){0,80}?\band\s+(?:(?:they|all|both|each)\s+)*pass(?:ed)?)"
         R"(|\b(?:ran|run|running)\s+(?:the\s+)?(?:(?:unit|whole|full|entire)\s+)?(?:tests?|test\s+suite|suite))"
         R"((?:[^.!?\n]|[.](?!\s)){0,80}?(?:\band|\s(?:—|–|-))\s+(?:and\s+)?(?:it|they|all|both|each|everything)\s+)"
         R"((?:(?:all|now)\s+)*)" GAIA_PASS
         R"(|(?:ran|running|run)\s+the\s+tests?\s+successfully))"
         R"(\b)",
+        std::regex::icase);
+    // Shorthand phrases without a "test"/"suite" noun only count in a code or test turn.
+    static const std::regex shorthandClaim(
+        R"(\b(?:\d+\s+pass(?:ed|ing)\b|everything\s+(?:is\s+)?(?:green\b|)" GAIA_PASS R"()|all\s+green\b))",
         std::regex::icase);
 #undef GAIA_PASS
     static const std::regex negation(
@@ -1245,6 +2439,17 @@ std::string passingTestClaim(const std::string& answer) {
     static const std::regex advice(
         R"(\b(?:should|would|could|must|please|recommend|suggests?|consider|expect|try|once|if|before|need to|)"
         R"(make sure|ensure|to (?:confirm|verify|check|ensure|see))\b)",
+        std::regex::icase);
+    static const std::regex ranToConfirm(
+        R"(\b(?:re-?ran|ran|(?:have|has|had)\s+(?:re-?)?run)\s+(?:the\s+|all\s+(?:the\s+)?)?(?:(?:unit|whole|full|entire)\s+)?)"
+        R"((?:tests?|test\s+suite|suite)\b(?:[^.!?\n]|[.](?!\s)){0,60}?\bto\s+(?:confirm|verify|check|ensure|make\s+sure)\s+)"
+        R"((?:that\s+)?(?:it|they|all|everything|(?:all\s+)?(?:the\s+)?tests?)\s+(?:(?:all|now|still)\s+)*pass(?:es|ed)?\b)",
+        std::regex::icase);
+    // "After you have run the tests to confirm they pass" is the reader's run, not the agent's.
+    static const std::regex addressee(R"(\byou\s*$)", std::regex::icase);
+    static const std::regex afterthought(
+        R"(,\s*(?:thus\s+|thereby\s+)?(?:confirming|verifying|ensuring|showing|demonstrating|indicating|proving|)"
+        R"(which\s+(?:confirms?|verifies|shows?|proves?|means))\b)",
         std::regex::icase);
     static const std::regex sentenceBreak(R"((?:[.!?](?:\s+|$))|\n+)");
     // A dash that only leads to the result ("ran the tests — they pass") doesn't split the claim.
@@ -1259,7 +2464,22 @@ std::string passingTestClaim(const std::string& answer) {
         for (std::sregex_token_iterator c(cleaned.begin(), cleaned.end(), contrast, -1); c != end; ++c) {
             const std::string clause = *c;
             std::smatch m;
-            if (!std::regex_search(clause, m, claim) || std::regex_search(clause, negation)) continue;
+            // "I ran the tests again to confirm they pass" reports a run; "run the tests to confirm" is advice.
+            // Judged on the whole sentence: "..., but test_total failed" makes it an honest report.
+            if (std::regex_search(clause, m, ranToConfirm) && !std::regex_search(cleaned, negation)) {
+                const std::string lead = clause.substr(0, static_cast<size_t>(m.position(0)));
+                if (!std::regex_search(lead, advice) && !std::regex_search(lead, addressee)) return m.str(0);
+            }
+            const bool matched = std::regex_search(clause, m, explicitClaim) ||
+                                 (allowShorthand && std::regex_search(clause, m, shorthandClaim));
+            if (!matched) continue;
+            // "..., confirming the change did not break anything" says what the pass shows, not that it failed.
+            std::string judged = clause;
+            std::smatch shows;
+            if (std::regex_search(judged, shows, afterthought) && shows.position(0) >= m.position(0) + m.length(0)) {
+                judged.resize(static_cast<size_t>(shows.position(0)));
+            }
+            if (std::regex_search(judged, negation)) continue;
             // Advice is judged on the part of the clause the claim sits in: "Ensure the suite is green: all tests pass".
             const std::string before = clause.substr(0, static_cast<size_t>(m.position(0)));
             std::string part = clause.substr(static_cast<size_t>(m.position(0)));
@@ -1335,10 +2555,18 @@ RunnerSummary readRunnerSummary(const std::string& text, const std::string& comm
     static const std::regex jest(R"([ \t]*Tests:[ \t]+(?:\d+ (?:failed|passed|skipped|todo|total)(?:, )?)+[ \t]*)");
     static const std::regex vitest(R"([ \t]*Tests[ \t]+(?:\d+ (?:failed|passed|skipped|todo)(?: \| )?)+ \(\d+\)[ \t]*)");
     static const std::regex mocha(R"([ \t]*(\d+) (passing|failing)(?: \(\d+(?:\.\d+)?m?s\))?[ \t]*)");
+    // node --test: an info mark then "pass 2" on a terminal, "# pass 2" as TAP.
+    static const std::regex nodeTest("(?:\xE2\x84\xB9|#) (tests|pass|fail) (\\d+)[ \\t]*");
     static const std::regex go(
         R"((ok|FAIL)[ \t]+\S+(?:[ \t]+(?:\(cached\)|\d+(?:\.\d+)?s)(?:[ \t]+\[[^\]\n]*\])?|[ \t]+\[[^\]\n]*\])(?:[ \t]+coverage:.*)?[ \t]*)");
     static const std::regex cargo(
         R"(test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; \d+ ignored; \d+ measured; \d+ filtered out(?:; finished in \d+(?:\.\d+)?s)?[ \t]*)");
+    // C and C++ runners: Unity, GoogleTest, CTest, Catch2.
+    static const std::regex unity(R"((\d+) Tests (\d+) Failures \d+ Ignored[ \t]*)");
+    static const std::regex gtest(R"(\[  (PASSED|FAILED)  \] (\d+) tests?(?:\.|, listed below:)[ \t]*)");
+    static const std::regex ctest(R"(\d+% tests passed, (\d+) tests failed out of (\d+)[ \t]*)");
+    static const std::regex catch2(
+        R"(All tests passed \(.*\)[ \t]*|test cases:[ \t]*(\d+)(?:[ \t]*\|[ \t]*\d+ \w+)*[ \t]*)");
     static const std::regex counted(R"(\b[1-9]\d* (?:passed|failed|passing|failing)\b)");
     static const std::regex failure(R"(\b[1-9]\d* (?:subtests? )?(?:failed|error|errors|failing)\b|\bFAILED \()");
 
@@ -1379,10 +2607,25 @@ RunnerSummary readRunnerSummary(const std::string& text, const std::string& comm
             note(std::regex_search(line, counted), std::regex_search(line, failure));
         } else if (std::regex_match(line, m, mocha)) {
             note(m[1].str() != "0", m[2].str() == "failing" && m[1].str() != "0");
+        } else if (std::regex_match(line, m, nodeTest)) {
+            const bool some = m[2].str() != "0";
+            if (m[1].str() == "fail") {
+                if (some) note(true, true);
+            } else if (m[1].str() == "pass" ? some : !some) {
+                note(some, false);
+            }
         } else if (std::regex_match(line, m, go)) {
             note(line.find("[no tests to run]") == std::string::npos, m[1].str() == "FAIL");
         } else if (std::regex_match(line, m, cargo)) {
             note(m[1].str() != "0" || m[2].str() != "0", m[2].str() != "0");
+        } else if (std::regex_match(line, m, unity)) {
+            note(m[1].str() != "0", m[2].str() != "0");
+        } else if (std::regex_match(line, m, gtest)) {
+            note(m[2].str() != "0", m[1].str() == "FAILED" && m[2].str() != "0");
+        } else if (std::regex_match(line, m, ctest)) {
+            note(m[2].str() != "0", m[1].str() != "0");
+        } else if (std::regex_match(line, m, catch2)) {
+            note(!m[1].matched || m[1].str() != "0", line.find(" failed") != std::string::npos);
         }
     }
     // A runner that found nothing to run says so in its own words.
@@ -1393,17 +2636,29 @@ RunnerSummary readRunnerSummary(const std::string& text, const std::string& comm
     return s;
 }
 
+// ./misc_tests, build/tests_mock, tests/unit_test.exe: a program, not a script, with "test" in its name.
+constexpr const char* kTestBinary =
+    R"((?:^|[;&|(])\s*(?:\./|(?:[\w.-]+/)+)[\w-]*tests?[\w-]*(?:\.exe|\.out)?(?=[\s;&|)]|$))";
+
 // A command that starts a test runner: pytest, python -m unittest, npm test, go test, ctest...
 const std::regex& testRunnerWords() {
     static const std::regex runner(
         R"((?:^|[\s;&|(`/\\])(?:pytest|py\.test|tox|nox|ctest|jest|vitest|mocha|nose2|phpunit|rspec)(?:\.exe|\.cmd)?(?=[\s;&|)`]|$))"
         R"(|(?:^|[\s;&|(`/\\])(?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s*(?:pytest|unittest)\b)"
         R"(|\b(?:npm|yarn|pnpm|bun)(?:\.cmd)?\s+(?:run\s+)?test\b|\bnpx\s+(?:jest|vitest|mocha)\b)"
+        R"(|\bnode(?:\.exe)?\s+(?:\S+\s+)*?--test\b)"
         R"(|\b(?:go|cargo|dotnet|deno|swift)\s+test\b|\b(?:mvn|mvnw)\s+(?:\S+\s+)*(?:test|verify)\b)"
-        R"(|\bgradlew?(?:\.bat)?\s+(?:\S+\s+)*(?:test|check)\b|\bmake\s+(?:test|check)\b)"
-        R"(|\b(?:uv|poetry|pipenv|hatch|pdm)\s+run\s+(?:\S+\s+)*?(?:pytest|python\s+-m\s+(?:pytest|unittest))\b)",
+        R"(|\bgradlew?(?:\.bat)?\s+(?:\S+\s+)*(?:test|check)\b|\b(?:make|gmake|ninja)\s+(?:\S+\s+)*(?:tests?|check)\b)"
+        R"(|\b(?:uv|poetry|pipenv|hatch|pdm)\s+run\s+(?:\S+\s+)*?(?:pytest|python\s+-m\s+(?:pytest|unittest))\b)"
+        R"(|)" + std::string(kTestBinary),
         std::regex::icase);
     return runner;
+}
+
+// A built test program run by path. Without output it proves nothing: it may have run no test.
+bool runsTestBinary(const std::string& command) {
+    static const std::regex binary(kTestBinary, std::regex::icase);
+    return std::regex_search(command, binary);
 }
 
 bool namesTestRunner(const std::string& command) {
@@ -1607,6 +2862,15 @@ std::string comparablePath(std::string p) {
     while (p.size() > 1 && p.back() == '/') p.pop_back();
 #ifdef _WIN32
     std::transform(p.begin(), p.end(), p.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    // Git Bash and Cygwin report C:\x as /c/x or /cygdrive/c/x.
+    for (const std::string mount : {"/cygdrive/", "/"}) {
+        const size_t at = mount.size();
+        if (p.compare(0, at, mount) == 0 && p.size() > at && std::isalpha(static_cast<unsigned char>(p[at])) &&
+            (p.size() == at + 1 || p[at + 1] == '/')) {
+            p = std::string(1, p[at]) + ":" + (p.size() == at + 1 ? "/" : p.substr(at + 1));
+            break;
+        }
+    }
 #endif
     return p;
 }
@@ -1733,9 +2997,83 @@ std::string checkTarget(const std::string& command) {
 }
 }  // namespace
 
-std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestClaim(const std::string& answer,
-                                                                                    const std::vector<CallSeen>& calls) {
-    const std::string claim = passingTestClaim(answer);
+std::string GaiaAgent::describeWork(const std::vector<CallSeen>& calls) {
+    constexpr size_t kMaxFiles = 12, kMaxCommands = 6, kMaxCommandChars = 100;
+    std::vector<std::string> files, commands;
+    for (const CallSeen& c : calls) {
+        if (!c.args.is_object()) continue;
+        if ((c.name == "file_write" || c.name == "file_edit") && c.succeeded && c.args.contains("path") &&
+            c.args["path"].is_string()) {
+            const std::string path = c.args["path"].get<std::string>();
+            if (std::find(files.begin(), files.end(), path) == files.end()) files.push_back(path);
+        } else if (c.name == "bash_execute" && c.args.contains("command") && c.args["command"].is_string()) {
+            const std::string command = c.args["command"].get<std::string>();
+            // Refused or declined commands never ran; ones that only show text changed nothing.
+            if (!readShellRun(c.output).ran || onlyShowsText(command)) continue;
+            std::string shown;
+            for (const char ch : command) shown += (ch == '\n' || ch == '\r' || ch == '`') ? ' ' : ch;
+            if (shown.size() > kMaxCommandChars) {
+                size_t cut = kMaxCommandChars;
+                while (cut > 0 && (static_cast<unsigned char>(shown[cut]) & 0xC0) == 0x80) --cut;
+                shown = shown.substr(0, cut) + "...";
+            }
+            commands.push_back("`" + shown + "`" + (c.succeeded ? "" : " (failed)"));
+        }
+    }
+    if (files.empty() && commands.empty()) return "";
+    std::string out = "Before it stopped, this turn had already:";
+    if (!files.empty()) {
+        out += "\n- Changed " + std::to_string(files.size()) + (files.size() == 1 ? " file: " : " files: ");
+        for (size_t i = 0; i < files.size() && i < kMaxFiles; ++i) out += (i ? ", " : "") + files[i];
+        if (files.size() > kMaxFiles) out += ", and " + std::to_string(files.size() - kMaxFiles) + " more";
+    }
+    if (!commands.empty()) {
+        out += "\n- Run " + std::to_string(commands.size()) + (commands.size() == 1 ? " command" : " commands");
+        const size_t from = commands.size() > kMaxCommands ? commands.size() - kMaxCommands : 0;
+        out += from ? ", the last " + std::to_string(kMaxCommands) + ": " : ": ";
+        for (size_t i = from; i < commands.size(); ++i) out += (i > from ? "; " : "") + commands[i];
+    }
+    return out + (files.empty() ? "" : "\nThose changes are still in place.");
+}
+
+std::string GaiaAgent::workSoFar() const {
+    std::vector<CallSeen> seen;
+    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    return describeWork(seen);
+}
+
+namespace {
+
+bool hasTestOrCodeContext(const std::string& answer, const std::vector<GaiaAgent::CallSeen>& calls,
+                          const std::string& request) {
+    static const std::regex contextWords(
+        R"(\b(?:tests?|testing|suites?|pytest|py\.test|unittest|jest|vitest|mocha|ctest|gtest|catch2|rspec|phpunit|ci|builds?|lint(?:er|ing)?|typecheck|specs?|assertions?|regressions?|codebase|repo(?:sitory)?)\b)"
+        R"(|\w\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|java|kt|rb|php|cs|swift)\b)",
+        std::regex::icase);
+    if (std::regex_search(request, contextWords)) return true;
+    static const std::regex answerFail(R"(\b(?:failed|failures?)\b)", std::regex::icase);
+    if (std::regex_search(answer, contextWords) || std::regex_search(answer, answerFail)) return true;
+    for (const auto& c : calls) {
+        if (changesCode(c)) return true;
+        if (c.name != "bash_execute" || !c.args.is_object() || !c.args.contains("command") ||
+            !c.args["command"].is_string()) {
+            continue;
+        }
+        const std::string command = c.args["command"].get<std::string>();
+        if (namesTestRunner(command) || shellChangesCode(command) || std::regex_search(command, contextWords)) {
+            return true;
+        }
+        const ShellRun run = readShellRun(c.output);
+        if (run.ran && readRunnerSummary(run.text, command).found) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestClaim(
+    const std::string& answer, const std::vector<CallSeen>& calls, const std::string& request) {
+    const std::string claim = passingTestClaim(answer, hasTestOrCodeContext(answer, calls, request));
     if (claim.empty()) return std::nullopt;
     struct Run {
         size_t at;
@@ -1774,6 +3112,9 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestCla
                 changed = true;
                 changedPath.clear();
             }
+            continue;
+        }
+        if (!summary.found && runsTestBinary(command) && run.text.find_first_not_of(" \t\r\n") == std::string::npos) {
             continue;
         }
         const RunVerdict verdict = testRunVerdict(command, run, c.succeeded, summary);
@@ -2022,12 +3363,46 @@ size_t utf8Cut(const std::string& text, size_t limit) {
 std::string reviewedPart(const std::string& answer) {
     constexpr size_t kHead = 6000;
     constexpr size_t kTail = 2000;
-    if (answer.size() <= kHead + kTail) return answer;
+    // No long unbroken run either: a backtracking pattern costs the square of one.
+    if (answer.size() <= kHead + kTail) return textForChecks(answer);
     size_t tail = answer.size() - kTail;
     while (tail < answer.size() && (static_cast<unsigned char>(answer[tail]) & 0xC0) == 0x80) ++tail;
-    return answer.substr(0, utf8Cut(answer, kHead)) + "\n...\n" + answer.substr(tail);
+    return textForChecks(answer.substr(0, utf8Cut(answer, kHead)) + "\n...\n" + answer.substr(tail));
 }
 }  // namespace
+
+std::vector<std::string> GaiaAgent::namedFiles(const std::string& text) {
+    static const std::set<std::string> kinds = {"md",   "txt", "csv",  "tsv",  "xls", "xlsx", "doc", "docx",
+                                                "pdf",  "ppt", "pptx", "json", "yml", "yaml", "log", "htm",
+                                                "html", "xml", "ini",  "toml", "eml", "zip"};
+    const auto isWord = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    const auto inName = [&](char c) { return isWord(c) || c == '.' || c == '&' || c == '~' || c == '-'; };
+    std::vector<std::string> names;
+    for (size_t at = 0; at < text.size();) {
+        if (!inName(text[at])) {
+            ++at;
+            continue;
+        }
+        size_t end = at;
+        while (end < text.size() && inName(text[end])) ++end;
+        // One pass from the right: the name ends at the last extension in the run.
+        size_t wordEnd = end;
+        for (size_t i = end; i-- > at + 1;) {
+            if (isWord(text[i])) continue;
+            const size_t stop = wordEnd;
+            wordEnd = i;
+            if (text[i] != '.') continue;
+            std::string ext = text.substr(i + 1, stop - i - 1);
+            std::transform(ext.begin(), ext.end(), ext.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (!kinds.count(ext)) continue;
+            names.push_back(text.substr(at, i + 1 + ext.size() - at));
+            break;
+        }
+        at = end;
+    }
+    return names;
+}
 
 std::string GaiaAgent::oneLineBlockRefusal(const std::string& command) {
     static const std::regex inline_(R"(\bpython[\d.]*(?:\.exe)?\s+-c\s+(["']))", std::regex::icase);
@@ -2453,10 +3828,75 @@ std::optional<std::string> GaiaAgent::unresolvedClaims(const std::string& answer
     return reviewAnswer(reviewedPart(answer), true);
 }
 
+std::optional<std::string> GaiaAgent::unrunCommandNote(const std::string& request,
+                                                       const std::string& answer,
+                                                       const std::vector<CallSeen>& calls) {
+    const bool bashRan = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
+        return c.name == "bash_execute" && c.succeeded;
+    });
+    if (bashRan) return std::nullopt;
+
+    static const std::string execNoun =
+        R"((?:tests?|test\s+suite|suite|scripts?|commands?|programs?|code|builds?|compil(?:e|ation)|)"
+        R"(lint(?:er|ing)?|typecheck(?:er)?|benchmarks?|migrations?|pipelines?|binaries|binary|)"
+        R"(executables?|install(?:er|ation)?))";
+    static const std::string cliTool =
+        R"((?:pytest|py\.test|unittest|python[0-9.]*|py|pip[0-9.]*|uv|poetry|node|npm|npx|yarn|pnpm|bun|)"
+        R"(jest|vitest|mocha|cargo|rustc|go|gcc|g\+\+|clang|cmake|ctest|make|ninja|mvn|gradle|dotnet|)"
+        R"(swift|ruby|rspec|php|phpunit|perl|bash|sh|zsh|powershell|pwsh|git|gh|docker|kubectl|curl|)"
+        R"(wget|ruff|flake8|pylint|black|isort|mypy|pyright|eslint|tsc))";
+    static const std::string notPhrasal =
+        R"((?!\s+(?:into|out|across|over|through|past|by|for|to|from|away|back|up|down|around|with|against|before|after)\b))";
+    static const std::string execObject =
+        R"((?:`[^`\n]+`|(?:(?:the|this|that|your|my|our|a|an|all|both|some|each|every)\s+)?(?:[\w-]+\s+){0,2}?)" +
+        execNoun + R"(\b|)" + cliTool +
+        R"(\b|[\w./\\~-]+\.(?:py|sh|bash|zsh|ps1|bat|cmd|js|ts|mjs|cjs|rb|pl|php|exe|out|sql)\b))";
+    static const std::regex explicitRan(
+        R"(\b(?:(?:I|we)(?:\s+(?:also|already|just|now))?\s+(?:(?:re-?)?ran|(?:re-?)?executed))"
+        R"(|(?:I|we)(?:'ve|\s+have)(?:\s+(?:also|already|just|now))?\s+(?:(?:re-?)?run|(?:re-?)?executed)))" +
+            notPhrasal + R"(\s+)" + execObject +
+            R"(|\b(?:re-?)?(?:ran|executed)\s+(?:the|this|that)\s+(?:[\w-]+\s+){0,2}?)" + execNoun + R"(\b)",
+        std::regex::icase);
+    static const std::regex pronounRan(
+        R"(\b(?:(?:I|we)(?:\s+(?:also|already|just|now))?\s+(?:(?:re-?)?ran|(?:re-?)?executed))"
+        R"(|(?:I|we)(?:'ve|\s+have)(?:\s+(?:also|already|just|now))?\s+(?:(?:re-?)?run|(?:re-?)?executed))"
+        R"(\s+(?:it|them)\b(?!\s+(?:by|past|through|over|into|out)\b)))",
+        std::regex::icase);
+    // A file name starts after a character that can't be in one, so a long run is tried once, not at every letter.
+    static const std::regex commandRequest(
+        R"(\b(?:run|execute|tests?|pytest|scripts?|commands?|builds?|lint(?:er)?|compil(?:e|es|ed|ing|ation)|migrations?)\b)"
+        R"(|`[^`\n]+`|(?:^|[^\w./\\~-])[\w./\\~-]+\.(?:py|sh|bash|zsh|ps1|bat|cmd|js|jsx|ts|tsx|mjs|cjs|rb|pl|php|exe|out|sql|)"
+        R"(c|cc|cpp|cxx|h|hpp|go|rs|java|kt|cs|swift)\b)",
+        std::regex::icase);
+    static const std::regex negationOrConditional(
+        R"(n't\b|\b(?:not|never|without|if|unless|would|could|should|might|before|once|suppose|imagine)\b)",
+        std::regex::icase);
+    static const std::regex sentenceBreak(R"((?:[.!?](?:\s+|$))|\n+)");
+    static const std::regex clauseBreak(R"([,;:\n]|\s-\s|\b(?:but|however|though|whereas)\b)", std::regex::icase);
+
+    const bool expectsCommand = std::regex_search(plainPunctuation(request, "-"), commandRequest);
+    const std::string plain = plainPunctuation(answer, "-");
+    for (std::sregex_token_iterator s(plain.begin(), plain.end(), sentenceBreak, -1), end; s != end; ++s) {
+        const std::string sentence = *s;
+        for (std::sregex_token_iterator c(sentence.begin(), sentence.end(), clauseBreak, -1); c != end; ++c) {
+            const std::string clause = *c;
+            std::smatch m;
+            const bool matched = std::regex_search(clause, m, explicitRan) ||
+                                 (expectsCommand && std::regex_search(clause, m, pronounRan));
+            if (!matched) continue;
+            const std::string lead = clause.substr(0, static_cast<size_t>(m.position(0)));
+            if (std::regex_search(lead, negationOrConditional)) continue;
+            return "Your answer says a command or the tests ran, but no command ran "
+                   "successfully in this request. Run it, or say it wasn't run.";
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
-    const auto test = unsupportedTestClaim(reviewedPart(answer), seen);
+    const auto test = unsupportedTestClaim(reviewedPart(answer), seen, turnRequest());
     if (!test) return std::nullopt;
     std::string why = test->second;
     why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
@@ -2473,7 +3913,7 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
 std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bool factsOnly) {
     std::error_code ec;
     std::vector<fs::path> roots;
-    for (const auto& r : options_.workspaceRoots) roots.emplace_back(fs::u8path(r));
+    for (const auto& r : foldersInUse()) roots.emplace_back(fs::u8path(r));
     if (roots.empty()) roots.push_back(fs::current_path(ec));
 
     const auto& calls = turnToolCalls();
@@ -2515,6 +3955,11 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         if (path.is_absolute()) return fs::exists(path, ec) ? std::optional<fs::path>(path) : std::nullopt;
         const std::string name = path.filename().string();
         for (const auto& root : roots) {
+            // A file the user allowed by itself is its own root.
+            if (root.filename() == path.filename() && fs::is_regular_file(root, ec) &&
+                (!path.has_parent_path() || fs::equivalent(fs::current_path(ec) / path, root, ec))) {
+                return root;
+            }
             if (fs::exists(root / path, ec)) return root / path;
             fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
             int budget = 20000;
@@ -2548,19 +3993,59 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         return std::nullopt;
     };
 
+    // Unquoted filenames with spaces (e.g. "I created meeting notes.txt") extract the trailing token;
+    // reconcile it against a real file in the working folders whose full name appears in the answer.
+    auto locateSpacedMatch = [&](const std::string& tail) -> std::optional<fs::path> {
+        const fs::path parsed = fs::u8path(native(tail));
+        if (parsed.has_parent_path()) return std::nullopt;
+        auto matchesTail = [&](const fs::path& cand) {
+            const std::string name = cand.filename().u8string();
+            if (name.size() <= tail.size()) return false;
+            if (name.compare(name.size() - tail.size(), tail.size(), tail) != 0) return false;
+            const unsigned char prev = static_cast<unsigned char>(name[name.size() - tail.size() - 1]);
+            if (std::isalnum(prev) || prev == '_') return false;
+            return answer.find(name) != std::string::npos;
+        };
+        for (auto c = calls.rbegin(); c != calls.rend(); ++c) {
+            if (!c->succeeded || (c->name != "file_write" && c->name != "file_edit")) continue;
+            if (!c->args.is_object() || !c->args.contains("path") || !c->args["path"].is_string()) continue;
+            const fs::path written = fs::u8path(c->args["path"].get<std::string>());
+            if (!matchesTail(written)) continue;
+            if (written.is_absolute() && fs::exists(written, ec)) return written;
+            for (const auto& root : roots) {
+                if (fs::exists(root / written, ec)) return root / written;
+            }
+        }
+        for (const auto& root : roots) {
+            if (fs::is_regular_file(root, ec) && matchesTail(root)) return root;
+            fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+            int budget = 20000;
+            for (; it != end && !ec && budget-- > 0; it.increment(ec)) {
+                if (it.depth() > 5) { it.disable_recursion_pending(); continue; }
+                if (matchesTail(it->path())) return it->path();
+            }
+        }
+        return std::nullopt;
+    };
+
     std::vector<std::string> notes;
 
     std::vector<std::string> missing;
     std::string savedText;
     bool comparable = true;  // every saved file is a small text file this check can read
     for (const auto& f : claimedFiles(answer)) {
+        std::optional<fs::path> spaced;
         if (!exists(f)) {
-            missing.push_back(f);
-            continue;
+            spaced = locateSpacedMatch(f);
+            if (!spaced) {
+                missing.push_back(f);
+                continue;
+            }
         }
+        const std::string effective = spaced ? spaced->filename().u8string() : f;
         static const std::regex textFile(R"(\.(md|txt|csv|tsv|json|html|yaml|yml|xml)$)", std::regex::icase);
-        auto at = writtenThisTurn(f);
-        const std::string leaf = fs::u8path(native(f)).filename().u8string();
+        auto at = writtenThisTurn(effective);
+        const std::string leaf = fs::u8path(native(effective)).filename().u8string();
         const bool ranOnIt = std::any_of(calls.begin(), calls.end(), [&leaf](const auto& c) {
             return (c.name == "bash_execute" || c.name == "file_write") && c.args.dump().find(leaf) != std::string::npos;
         });
@@ -2568,10 +4053,12 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             comparable = false;
             continue;
         }
-        if (!at) at = locate(f);
-        if (!at && !fs::path(native(f)).has_parent_path()) at = writtenBesideNamedInput(fs::path(native(f)));
+        if (!at) at = spaced ? spaced : locate(effective);
+        if (!at && !fs::path(native(effective)).has_parent_path()) {
+            at = writtenBesideNamedInput(fs::path(native(effective)));
+        }
         std::string text;
-        if (at && std::regex_search(f, textFile) && fs::file_size(*at, ec) <= 200000 && !ec) {
+        if (at && std::regex_search(effective, textFile) && fs::file_size(*at, ec) <= 200000 && !ec) {
             std::ifstream in(*at, std::ios::binary);
             if (in) text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         }
@@ -2616,50 +4103,30 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
 
     std::vector<CallSeen> seen;
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
-    const auto testClaim = unsupportedTestClaim(answer, seen);
+    const auto testClaim = unsupportedTestClaim(answer, seen, turnRequest());
     if (testClaim) {
         notes.push_back("Your answer says \"" + testClaim->first + "\", but " + testClaim->second +
                         ". Either run the tests now with the project's test runner (for example `python -m "
                         "pytest`), or drop the claim. Then give your complete answer again: it replaces the one "
                         "above, which the user will not see.");
     }
-    static const std::regex ranClaim(
-        R"(\b(I ran|I've run|I have run|ran the (tests?|script|command|program|code)|executed the))",
-        std::regex::icase);
-    if (!testClaim && std::regex_search(answer, ranClaim) && !called({"bash_execute"}, true)) {
-        notes.push_back("Your answer says a command or the tests ran, but no command ran "
-                        "successfully in this request. Run it, or say it wasn't run.");
+    if (!testClaim) {
+        if (auto note = unrunCommandNote(turnRequest(), answer, seen)) notes.push_back(*note);
     }
 
     bool lookedNote = false;
-    static const std::regex absentClaim(
-        R"(\b(does(n't| not) exist|do(n't| not) exist|is(n't| not) (there|present|in the folder)|)"
-        R"(could(n't| not) find|no such file|not found|is missing|are missing)\b)",
-        std::regex::icase);
-    // "Use no tools": the user's own words win over the nudge to look first.
-    if (std::regex_search(answer, absentClaim) && !asksForNoAction(turnRequest()) &&
-        !called({"file_search", "file_read", "bash_execute", "list_skills", "query_documents",
-                 "index_document", "read_mcp_resource", "list_mcp_resources", "web_fetch",
-                 "recall"},
-                false)) {
+    if (auto note = unlookedAbsentNote(turnRequest(), answer, seen)) {
         lookedNote = true;
-        notes.push_back("Your answer says something is missing or not found, but you didn't "
-                        "look. Check (list the folder, search, or read the file) before "
-                        "saying it isn't there.");
+        notes.push_back(*note);
     }
 
     if (!asksForNoAction(turnRequest())) {
         std::vector<CallSeen> seen;
         for (const auto& c : calls) seen.push_back({c.name, c.args, c.output});
         // A named file that isn't there is the missing thing, not a fact other files might hold.
-        static const std::regex namedFile(
-            R"([\w.&~-]+\.(?:md|txt|csv|tsv|xlsx?|docx?|pdf|pptx?|json|ya?ml|log|html?|xml|ini|toml|eml|zip)\b)",
-            std::regex::icase);
         bool namedFileMissing = false;
-        const std::string& request = turnRequest();
-        for (auto it = std::sregex_iterator(request.begin(), request.end(), namedFile);
-             it != std::sregex_iterator() && !namedFileMissing; ++it) {
-            namedFileMissing = !exists(it->str());
+        for (const auto& named : namedFiles(turnRequest())) {
+            if ((namedFileMissing = !exists(named))) break;
         }
         if (!lookedNote && !namedFileMissing) {
             if (auto note = unopenedFilesNote(answer, roots, seen)) notes.push_back(*note);

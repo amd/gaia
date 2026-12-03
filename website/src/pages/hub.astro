@@ -11,8 +11,7 @@ import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
 import SkillCatalog from '../components/SkillCatalog.astro';
 import { getHubSkills } from '../data/hub';
-
-const DOCS = 'https://amd-gaia.ai/docs';
+import { DOCS } from '../data/site';
 
 const skills = await getHubSkills();
 ---
@@ -20,6 +19,7 @@ const skills = await getHubSkills();
 <Layout
   title="GAIA Hub — skills for the GAIA agent"
   description="Browse the skills published for GAIA and install one with a single command."
+  markdown="/hub.md"
 >
   <Header />
   <main id="main-content">

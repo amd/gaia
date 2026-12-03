@@ -41,6 +41,8 @@ on:
       - 'pyproject.toml'
       - 'hub/agents/gaia/python/pyproject.toml'
       - 'hub/agents/gaia/python/packaging/**'
+      # How sherpa-onnx is loaded depends on freeze.py's ALSA relink.
+      - 'src/gaia/audio/diarize.py'
       - '.github/workflows/build_gaiapy.yml'
   schedule:
     - cron: '0 7 * * 1'
@@ -109,6 +111,8 @@ jobs:
             # image's glibc: check_glibc.py holds the binary to it.
             container: rockylinux/rockylinux:9
             glibc_floor: '2.34'
+            # The container has no alsa-lib, so speaker labelling must name it.
+            smoke_args: --alsa missing
           # darwin-x64 (Intel) BEST-EFFORT — see the job-level comment above.
           - os: macos-26-intel
             platform: darwin-x64
@@ -143,8 +147,19 @@ jobs:
         with:
           python-version: '3.12'
 
+      # setup-uv has no retry, and its "fetch failed" has failed the macOS legs;
+      # pip retries a dropped connection itself.
       - name: Install uv
+        if: ${{ !matrix.container }}
+        shell: bash
+        run: python -m pip install --disable-pip-version-check uv
+
+      - name: Install uv (glibc-floor container)
+        if: matrix.container
         uses: astral-sh/setup-uv@v7
+        with:
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
 
       - name: Install deps + PyInstaller (frozen-binary env)
         shell: bash
@@ -170,6 +185,10 @@ jobs:
           #
           # tiktoken is named rather than left to arrive through tavily-python:
           # freeze.py bundles its cl100k_base data and fails the build without it.
+          #
+          # patchelf (a build tool, never bundled) lets freeze.py relink
+          # sherpa-onnx to the host's ALSA instead of shipping the LGPL copy
+          # its Linux wheel vendors.
           uv pip install --python .venv-freeze \
             -e ".[api,rag,diarize,browser]" \
             -e hub/agents/gaia/python \
@@ -177,7 +196,8 @@ jobs:
             pandas \
             matplotlib \
             tiktoken \
-            pyinstaller
+            pyinstaller \
+            $([ "$RUNNER_OS" = "Linux" ] && echo patchelf)
 
       - name: Freeze one-file binary
         shell: bash
@@ -187,7 +207,8 @@ jobs:
           "$PY" "${PACKAGING}/freeze.py" --onefile
 
       # GAIA must not ship GPL/AGPL code: PyInstaller's own package, GNU
-      # Readline, GNU dbm, or PyMuPDF. Read off the built archive itself.
+      # Readline, GNU dbm, or PyMuPDF; nor LGPL libkeyutils, which the stdlib
+      # nis module drags in. Read off the built archive itself.
       - name: Check the binary bundles no copyleft code
         shell: bash
         run: |
@@ -212,7 +233,7 @@ jobs:
         run: |
           set -euo pipefail
           PY=.venv-freeze/$([ "$RUNNER_OS" = "Windows" ] && echo Scripts || echo bin)/python
-          "$PY" "${PACKAGING}/smoke_test.py" "${FREEZE_DIST}/${{ matrix.frozen }}"
+          "$PY" "${PACKAGING}/smoke_test.py" "${FREEZE_DIST}/${{ matrix.frozen }}" ${{ matrix.smoke_args }}
 
       - name: Stage artifact + compute SHA-256 / size
         shell: bash
@@ -248,7 +269,8 @@ jobs:
 
   # The Linux binary on the distros it has to run on, oldest glibc first, plus
   # the newest LTS for regression. Containers are bare, so each installs the
-  # harness's Python and the CA store a desktop already has.
+  # harness's Python and the CA store a desktop already has. The smoke test
+  # makes a verified HTTPS request from inside the binary on each of them.
   distro-smoke:
     name: Smoke-test linux-x64 on ${{ matrix.name }}
     needs: freeze
@@ -259,16 +281,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: RHEL 9 (Rocky 9), image: 'rockylinux/rockylinux:9', pkg: dnf}
-          - {name: Ubuntu 22.04, image: 'ubuntu:22.04', pkg: apt}
-          - {name: Debian 12, image: 'debian:12', pkg: apt}
-          - {name: Ubuntu 24.04, image: 'ubuntu:24.04', pkg: apt}
+          - {name: RHEL 9 (Rocky 9), image: 'rockylinux/rockylinux:9', pkg: dnf, alsa: alsa-lib}
+          - {name: Ubuntu 22.04, image: 'ubuntu:22.04', pkg: apt, alsa: libasound2}
+          - {name: Debian 12, image: 'debian:12', pkg: apt, alsa: libasound2}
+          - {name: Ubuntu 24.04, image: 'ubuntu:24.04', pkg: apt, alsa: libasound2t64}
     steps:
       - name: Install the harness's Python
         shell: sh
         run: |
           set -eu
           if [ "${{ matrix.pkg }}" = apt ]; then
+            # Use the Azure mirror for Ubuntu package sources on GitHub-hosted runners.
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+              [ -f "$f" ] && sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' "$f"
+            done
             apt-get -o Acquire::Retries=5 update
             DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y \
               --no-install-recommends python3 ca-certificates git
@@ -298,9 +324,29 @@ jobs:
           name: gaia-agent-linux-x64
           path: agent
 
-      - name: Smoke-test the frozen binary
+      # The bare image has no ALSA: the agent must still start, and speaker
+      # labelling must name the package to install.
+      - name: Smoke-test the frozen binary (no system ALSA)
         shell: bash
         run: |
           set -euo pipefail
           chmod +x agent/gaia-agent-linux-x64
-          python3 "${PACKAGING}/smoke_test.py" agent/gaia-agent-linux-x64
+          python3 "${PACKAGING}/smoke_test.py" agent/gaia-agent-linux-x64 --alsa missing
+
+      - name: Install the system ALSA library
+        shell: sh
+        run: |
+          set -eu
+          if [ "${{ matrix.pkg }}" = apt ]; then
+            DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y \
+              --no-install-recommends "${{ matrix.alsa }}"
+          else
+            dnf install -y --setopt=install_weak_deps=False "${{ matrix.alsa }}"
+          fi
+
+      # The binary ships no ALSA, so this diarizes against the host's copy.
+      - name: Diarize with the system ALSA library
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "${PACKAGING}/smoke_test.py" agent/gaia-agent-linux-x64 --speakers-only --diarize

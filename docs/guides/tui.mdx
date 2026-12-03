@@ -1,6 +1,6 @@
 ---
 title: "Terminal UI"
-description: "gaia-cli boots straight into the flagship GAIA agent's chat — a splash, a readiness gate that fixes what it can, then the conversation. No terminal required to leave."
+description: "gaia-cli is a free, open-source AI agent for your terminal that runs on a local model on your own PC, with no account. It reads and edits files, runs commands and searches the web, and asks before it acts."
 icon: "terminal"
 ---
 
@@ -341,8 +341,10 @@ block:
   `continue anyway`.
 - **Vision:** with a chat model that can't read images and no vision model, GAIA
   can't read images or screenshots. It asks before downloading one.
-- **Fit unknown:** `[?] fit unknown` when GAIA couldn't read this PC's memory. It
-  never shows a guessed number.
+- **Fit unknown:** `[?] fit unknown` when GAIA can't judge the fit. If the PC's
+  memory is known but the model's need isn't, it says GAIA doesn't know how much
+  memory this model needs. If GAIA couldn't read the PC's memory, it says
+  GAIA couldn't read this PC's memory. It never shows a guessed number.
 
 The one thing that stops `Enter` is no chat model at all with chat on this PC:
 the screen says "Pick at least one chat model, or choose a cloud provider in
@@ -561,7 +563,7 @@ the same work.
 Once the gate clears, GAIA starts the agent and drops you into the conversation:
 
 ```
-GAIA │ agent gaia v0.2.0 │ Gemma-4-E4B-it-GGUF
+GAIA │ agent gaia v0.2.0 │ Local · Gemma-4-E4B-it-GGUF
 ────────────────────────────────────────────────────────────────────────────────
 Welcome to GAIA
 Connected to: agent gaia v0.2.0 (GAIA core 0.25.0)
@@ -596,8 +598,9 @@ can name a different build than the one answering.
 On a narrow terminal this segment is the first thing to give way, never the model
 chip next to it.
 
-The model chip names the chat model from the moment the chat opens, local
-included: the one the startup check loaded, until the agent reports the model it
+The model chip says where chat runs, **Local** or **Cloud**, then names the chat
+model (a cloud model with its provider, `Cloud · Fireworks AI · glm-5p3-flash`). It
+does so from the moment the chat opens, local included: the one the startup check loaded, until the agent reports the model it
 actually runs. The model you last picked is restored on the next launch, and the
 status bar says `restoring <model>…` until it is; if it can't be, the chat says
 so in one line and opens the provider picker. See
@@ -773,6 +776,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/models` | The models on this PC: tick one to download it, untick to stop using it, `x` removes one (it asks first), `c` picks the chat model, `a` applies. Downloads keep going when you close it, and the status line shows `downloading 38%` |
 | `/gpu` | Give the GPU more memory so bigger models fit. Offered only on a PC with an integrated GPU |
 | `/memory` | See what the agent has stored about you — read-only, `Esc` to dismiss |
+| `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Each mode remembers its own chat model, and switching runs that model through `/model`. Bare `/mode` lists both modes and the model each uses. Cloud moves chat only; reading images, speech, image creation and documents stay on this PC. The Agent UI's Local/Cloud switch saves the same choice, so the two stay in step. See [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) |
 | `/model` | Switch the flagship agent's live model. Bare `/model` lists what you can switch to |
 | `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and cannot add one yet: add it in the Agent UI under Settings › Skills, then type `/skills` again to see it |
 | `/research <topic>` | Research a topic: GAIA searches the web, reads the sources and writes a report that cites each page it read. `/research-report <topic>` does the same. Bare `/research` switches research mode on, so every message is researched until you type `/research` again or `/clear` (a `/<skill>` command for an installed skill still runs that skill); the header shows `research` while it is on. A message you type while GAIA is still answering steers that answer and is not researched on its own. See [Deep research](/guides/gaia#deep-research) |
@@ -782,7 +786,8 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/automations` | List the reminders, summaries, alerts and triggers GAIA runs on its own, numbered. `/automations pause 2`, `resume 2` or `remove 2` changes one; a name works too. See [Automations](/guides/automations) |
 | `/connectors` | List your connected apps (Gmail, Slack, GitHub…). A connector with several accounts lists each one, marking the default and any whose sign-in expired. Also a clickable entry in the status bar. See [Connectors](/connectors) |
 | `/connectors personalize <id>` | Optional: let GAIA read a connected app's recent activity, save what it learns to memory, and suggest automations. Told only to read; creates no schedules. GAIA keeps access to the app afterwards |
-| `/connectors revoke <id>` | Turn off GAIA's access to a tool-server connector (Slack, Notion…), such as the access Personalize leaves on. Google and Microsoft access comes with signing in, so use `/connectors remove` for those |
+| `/connectors revoke <id>` | Turn off GAIA's access to a tool-server connector (Slack, Notion…) or an MCP server you added yourself, such as the access Personalize leaves on. Google and Microsoft access comes with signing in, so use `/connectors remove` for those |
+| `/connectors allow <id>` | Let GAIA use a connected tool server that `/connectors` shows as off for GAIA. It takes effect with your next message |
 | `/connectors remove <id> [address]` | Sign a Google or Microsoft account out of GAIA. With several accounts connected, name the one to remove, or GAIA lists them |
 | `/connectors add <id>` | Sign another Google or Microsoft account in beside the ones already connected. Your browser opens the provider's account picker; GAIA waits up to 15 minutes |
 | `/connectors reconnect <id> <address>` | Sign an account in again after its sign-in expired. `/connectors` marks expired accounts |
@@ -800,11 +805,14 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/copy` | Pick any message with `↑` / `↓` and copy it with `Enter` (`Esc` cancels) |
 | `/copy all` | Copy the whole conversation as markdown |
 | `/agent` | Show the two programs that can answer as GAIA and which one is running. `/agent gaiapy` or `/agent gaiacpp` saves that choice and switches to it, offering to download `gaiacpp` (Beta) first when it isn't on this PC — see [Which agent program answers](#which-agent-program-answers) |
+| `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. The first time GAIA picks less than Full on its own, the chat says so once and names what is off; any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings › Features — see [Features](/guides/features) |
 | `/agents` | List agents installed on this machine and switch to one, without quitting |
+| `/developer` | Developer settings: turn developer mode on or off (space), read what it does, choose who does a fix (GAIA or Claude Code) and whether small models get every tool (↑↓ to move, space to change), and see whether this launch has diagnostics, a trace or the control API. Developer mode runs only on DeepSeek on Fireworks with `gaiapy`, and a change applies when GAIA is restarted — see [Improve GAIA while using it](/guides/harness-engineering) |
 | `/update` | Check for a newer GAIA. `/update now` installs the newest, `/update v0.25.0` installs and pins that exact one, `/update back` returns to the version before the last update, `/update auto on` installs new releases when you quit (off by default), `/update rc on` offers release candidates too. See [Updating GAIA](/guides/install#updating-gaia) |
 | `/sessions` | Reopen a past session — see [Reopening a session](#reopening-a-session) |
 | `/sessions all` | The same list with eval and scheduled runs included |
-| `/<skill-name>` | Run an installed skill on the rest of the line, as in Claude Code: `/pdf turn notes.md into a report`. The palette lists your skills after the commands above. See [Skills](/guides/gaia#skills) |
+| `/quit` | Quit, like `Ctrl+C`. `/exit` does the same |
+| `/<skill-name>` | Run an installed skill, as in Claude Code: at the start, on the rest of the line (`/pdf turn notes.md into a report`), or named later in it (`turn notes.md into a report with /pdf`). The palette lists your skills after the commands above. See [Skills](/guides/gaia#skills) |
 
 ### How full the context is
 
@@ -832,9 +840,22 @@ session's saved history, and GAIA's memory and document search are how it finds
 them again.
 
 Commands the current agent can't run drop out of `/help` and the `/` palette on
-their own — `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`
+their own — `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`
 needs a peer new enough to serve it (see the [memory guide](/guides/memory#terminal-ui-memory)).
 `/agents` is always available.
+
+On `gaiacpp`, the native agent, `/sessions`, `/context`, `/skills` and `/image`
+are not available yet. They drop out of `/help` and the palette
+too, and typing one answers with a line that names the Python agent
+(`/agent gaiapy` switches to it). Every other command works on both programs.
+
+With the GAIA agent, a line that starts with `/` and one word is read as a command and is
+never sent to the model. If it is not a command or an installed skill, the answer
+is `Unknown command /name; /help lists commands`. The word may hold letters,
+digits, `-` and `_`, in any case, so `/Help` runs `/help`. A path such as
+`/etc/hosts` or `/Users/me/notes.txt summarise this` has a second `/` and is sent
+as a message. A single-folder path on its own (`/tmp`) looks like a command: start
+the message with another word (`look at /tmp`) to send it.
 
 Selecting a different agent from `/agents` reconnects in place and re-runs the
 readiness gate for it; the transcript stays on screen with a divider noting the
@@ -1145,12 +1166,12 @@ The list shows chats only; `a` in the list (or `/sessions all`) adds eval and
 scheduled runs. Sessions are kept by the GAIA agent the TUI starts itself,
 under `~/.gaia/tui/history/`. When the agent is an installed binary that runs
 through the background service instead, it doesn't keep them yet: `/sessions`
-and `--resume` say so rather than showing an empty list. The native agent, `gaiacpp`, doesn't keep sessions yet either: `--resume` with it stops and names the Python agent to use instead.
+and `--resume` say so rather than showing an empty list. `gaiacpp`, the Fast and light agent, doesn't keep sessions yet either: `--resume` with it stops and names Full-featured to use instead, and so does `/sessions`.
 
 ## Which agent program answers
 
-GAIA's agent comes as two programs: `gaiacpp`, the native one, and `gaia-agent`,
-the Python one. The terminal installers and the one-line installers put `gaiacpp` next
+GAIA's agent comes as two programs: `gaiacpp`, which is Fast and light, and
+`gaia-agent`, which is Full-featured. The terminal installers and the one-line installers put `gaiacpp` next
 to `gaia-cli` on Windows x64, Linux x64 and Apple silicon, alongside `gaia-agent`. The
 terminal UI runs `gaia-agent` until you choose `gaiacpp`, the same default as the Agent UI,
 so `--use-claude` and `--resume` keep working. Once chosen, `gaiacpp` is looked for in `~/.gaia/bin`
@@ -1163,7 +1184,7 @@ is a Beta:
  GAIA  │ agent gaia v0.25.4 (gaiacpp · Beta) │ Gemma-4-E4B-it-GGUF
 ```
 
-Without `(gaiacpp · Beta)` the Python agent is answering, as it does on an Intel Mac,
+Without `(gaiacpp · Beta)` Full-featured is answering, as it does on an Intel Mac,
 Windows on Arm or Linux on Arm, where no `gaiacpp` is built.
 
 ### Choosing one
@@ -1173,8 +1194,8 @@ which one you saved:
 
 | Choice | Good at | Trade-off |
 |---|---|---|
-| `gaiapy` — the Python agent, `gaia-agent` | Mature and well tested, with every tool and feature | Heavier: slower to start and uses more memory |
-| `gaiacpp` — the native C++ agent (**Beta**) | Fast and light: starts quickly and uses little memory | Fewer tools and features so far, and less tested |
+| `gaiapy`, **Full-featured** (the Python agent, `gaia-agent`) | Every tool and feature, and well tested | Heavier: slower to start and uses more memory |
+| `gaiacpp`, **Fast and light** (the native C++ agent, **Beta**) | Starts quickly and uses little memory | Fewer tools and features so far, and less tested |
 
 `/agent gaiapy` and `/agent gaiacpp` switch. The agent restarts on the other
 program right away: the readiness check runs for it, the transcript stays on
@@ -1212,10 +1233,10 @@ opens on a short screen instead of stopping with an error. It says why and
 waits for you to pick:
 
 - **Download gaiacpp again**, with a progress bar, then GAIA starts on it
-- **Use the Python agent**, which saves `gaiapy` as your choice (`/agent gaiacpp` switches back)
+- **Use Full-featured**, which saves `gaiapy` as your choice (`/agent gaiacpp` switches back)
 - **Quit**
 
-GAIA never moves you to the Python agent by itself. `?` shows the full error,
+GAIA never moves you to Full-featured by itself. `?` shows the full error,
 including where it looked. When the release has no `gaiacpp` to download, the
 first row says so and can't be picked.
 
@@ -1246,15 +1267,15 @@ A `gaiacpp` the Agent UI downloaded has a record of its checksum next to it
 (`gaiacpp.install.json`), and the terminal UI checks the file against it before
 every run. If the file no longer matches, or the record is damaged, GAIA does
 not run it: a saved choice opens the same screen, offering the download again or
-the Python agent, and a flag or variable stops the launch and names the file. It
+Full-featured, and a flag or variable stops the launch and names the file. It
 does not run another copy or the other program instead. A `flagship_agent`
 value other than `gaiapy` or `gaiacpp` also stops the launch, naming the file
 and the key.
 
-The native agent has no Claude provider. `--use-claude` is refused at launch
+The Fast and light agent (`gaiacpp`) has no Claude provider. `--use-claude` is refused at launch
 with it, and `/model` with a Claude model is refused in the chat, leaving the
 session on its current model. Use `/provider` to pick a model on this PC or a
-cloud provider that Lemonade offers, or run the Python agent for Claude. The
+cloud provider that Lemonade offers, or run Full-featured for Claude. The
 developer manual has the [full comparison](/reference/tui-dev#which-agent-program-runs).
 
 ## Running an agent by id
@@ -1326,6 +1347,13 @@ the GPU (`gaia config set llamacpp_backend vulkan`, or Settings → Advanced →
 Model server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI
 NPU, chosen by picking that model. It applies the next time the chat model
 loads.
+
+## Asking GAIA about the terminal app
+
+Ask how to do something in the terminal app, such as "how do I switch models?"
+or "how do I reopen a session?", and GAIA looks the answer up in this guide
+before it replies. It names the key or command to use. It can't change a
+setting for you.
 
 ## Next steps
 
