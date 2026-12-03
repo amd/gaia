@@ -1102,16 +1102,170 @@ TEST(JsonEventConfirm, TheCardCodesHiddenCharactersAndKeepsTheCommandWhole) {
     EXPECT_EQ(s.find("\xE2\x80\xAE"), std::string::npos);
     EXPECT_NE(s.find(std::string(5000, 'a')), std::string::npos) << "a command is never cut";
 
-    // A custom summary is used as given.
+}
+
+// ---- the card is gaiacpp --stdio's card ----
+
+TEST(JsonEventCard, AShellCardCarriesTheWarningUnderTheCommand) {
+    LineSink sink;
+    std::ostream out(&sink);
     JsonEventOptions o = stdioOptions(out);
-    o.summarize = [](const std::string& tool, const json&) { return "custom " + tool; };
-    JsonEventOutputHandler custom(o);
-    std::thread a2([&] { custom.requestConfirmation("write", json::object()); });
-    const json c2 = sink.waitFor("needs_confirmation", 2);
-    custom.answerConfirmation("", "deny");
-    a2.join();
-    ASSERT_TRUE(c2.is_object());
-    EXPECT_EQ(c2["summary"], "custom write");
+    std::vector<std::string> asked;
+    o.shellNote = [&asked](const std::string& command) {
+        asked.push_back(command);
+        return std::string("GAIA can't check where this command reads or writes:\x1b[2K it is opaque.");
+    };
+    JsonEventOutputHandler h(o);
+    std::thread asker([&] { h.requestConfirmation("bash_execute", {{"command", "make all"}}); });
+    const json card = sink.waitFor("needs_confirmation");
+    h.answerConfirmation("", "deny");
+    asker.join();
+    ASSERT_TRUE(card.is_object());
+    EXPECT_EQ(card["summary"], "make all\n\nGAIA can't check where this command reads or writes:[U+001B][2K it is opaque.");
+    EXPECT_EQ(asked, std::vector<std::string>{"make all"});
+
+    // Only a shell command is given a note.
+    std::thread other([&] { h.requestConfirmation("write", {{"path", "a"}}); });
+    const json second = sink.waitFor("needs_confirmation", 2);
+    h.answerConfirmation("", "deny");
+    other.join();
+    ASSERT_TRUE(second.is_object());
+    EXPECT_EQ(second["summary"], "Use write\npath: a");
+    EXPECT_EQ(asked.size(), 1u);
+}
+
+TEST(JsonEventCard, TheSummaryIsTheStdioServersForEveryKindOfCall) {
+    EXPECT_EQ(approvalSummary("take_screenshot", json::object()), "The whole screen");
+    EXPECT_EQ(approvalSummary("take_screenshot", {{"output_path", "s.png"}}), "The whole screen, saved to s.png");
+    EXPECT_EQ(approvalSummary("generate_image", {{"prompt", "a cat\non a mat"}, {"output_path", "c.png"}}),
+              "a cat[U+000A]on a mat\nSaved to c.png");
+    // A generic tool's multi-line string is shown as an indented block, not one coded line.
+    EXPECT_EQ(approvalSummary("send_note", {{"body", "line one\nline two"}, {"to", "ops"}}),
+              "Use send note\nbody:\n    line one\n    line two\nto: ops");
+    EXPECT_EQ(approvalSummary("allow_path_access", {{"path", "/data"}, {"kind", "folder"}}),
+              "Allow GAIA to use the folder /data and everything in it for this session?");
+    EXPECT_EQ(approvalSummary("bash_execute", {{"command", "ls"}}, "a note"), "ls\n\na note");
+    // A tool name an MCP server chose can't reorder or hide part of the card.
+    EXPECT_EQ(approvalSummary("rm_\xE2\x80\xAEtxt.exe\x1b", json::object()), "Use rm [U+202E]txt.exe[U+001B]");
+    EXPECT_EQ(toolRisk("wait_for_condition"), "execute");
+    EXPECT_EQ(toolRisk("take_screenshot"), "read");
+    EXPECT_EQ(grantLabel("bash_execute:cmd:git status"), "Run git status commands");
+    EXPECT_EQ(grantLabel("bash_execute:exact:make all"), "Run `make all`");
+    EXPECT_EQ(grantLabel("mcp_tool:x"), "Use mcp_tool");
+}
+
+// ---- lifetimes: the handler keeps no pointer to the agent ----
+
+TEST(JsonEventLifetime, TheAgentMayGoFirstAndTheHandlerStaysUsable) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    std::string url;
+    {
+        bench::MockLlmServer mock;
+        url = mock.baseUrl();
+        GatedAgent agent(mockConfig(mock));
+        agent.initForTest();
+        h.attach(agent);
+    }
+    // Each of these used to reach through a pointer to the destroyed agent.
+    h.cancelConfirmations();
+    h.emitRunResult({{"status", "error"}, {"result", "Unable to complete task due to LLM error: gone"}});
+    EXPECT_EQ(sink.waitFor("error")["detail"], "The model server at " + url + " did not answer: gone");
+    h.printProcessingStart("q", 1, "m");
+    std::thread asker([&] { EXPECT_EQ(h.requestConfirmation("write", json::object()), ToolConfirmResult::DENY); });
+    ASSERT_TRUE(sink.waitFor("needs_confirmation").is_object());
+    EXPECT_TRUE(h.answerConfirmation("", "deny"));
+    asker.join();
+}
+
+TEST(JsonEventLifetime, AFailedWriteAfterTheAgentIsGoneTouchesNoAgent) {
+    std::ostringstream dead;
+    dead.setstate(std::ios::badbit);
+    JsonEventOutputHandler h(stdioOptions(dead));
+    {
+        bench::MockLlmServer mock;
+        GatedAgent agent(mockConfig(mock));
+        agent.initForTest();
+        h.attach(agent);
+    }
+    h.printInfo("nobody reads this");  // a failed write stops the run it was attached to
+    EXPECT_EQ(h.requestConfirmation("write", json::object()), ToolConfirmResult::UNATTENDED);
+}
+
+TEST(JsonEventLifetime, TheHandlerMayGoFirstAndTheAgentStillRuns) {
+    bench::MockLlmServer mock;
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    LineSink sink;
+    std::ostream out(&sink);
+    {
+        JsonEventOutputHandler h(stdioOptions(out));
+        h.attach(agent);
+    }
+    mock.pushResponse(toolCall("write", {{"path", "a.txt"}}));
+    mock.pushResponse(answerReply("Not saved."));
+    const json result = agent.processQuery("save");
+    EXPECT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(agent.ran.load(), 0) << "a gone handler refuses the call";
+    EXPECT_EQ(sink.count("needs_confirmation"), 0u);
+}
+
+TEST(JsonEventLifetime, CancelRacingTheAgentsDestructionIsSafe) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 200; ++i) {
+        auto agent = std::make_unique<GatedAgent>(mockConfig(mock));
+        h.attach(*agent);
+        std::atomic<bool> go{true};
+        std::thread canceller([&] {
+            while (go) h.cancelConfirmations();
+        });
+        agent.reset();
+        go = false;
+        canceller.join();
+    }
+    SUCCEED();
+}
+
+// ---- requestConfirmation from another thread while tokens stream ----
+
+TEST(JsonEventThreads, CardsFromOtherThreadsDoNotTearTheStreamedAnswer) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    std::atomic<bool> done{false};
+    std::thread denier([&] {
+        while (!done) {
+            h.answerConfirmation("", "deny");
+            std::this_thread::yield();
+        }
+    });
+    std::vector<std::thread> askers;
+    for (int t = 0; t < 4; ++t) {
+        askers.emplace_back([&] {
+            for (int k = 0; k < 50; ++k) h.requestConfirmation("write", {{"path", "p"}});
+        });
+    }
+    std::string sent;
+    for (int i = 0; i < 20000; ++i) {
+        const std::string token = "t" + std::to_string(i) + " ";
+        sent += token;
+        h.printStreamToken(token);
+    }
+    h.printStreamEnd();
+    for (auto& a : askers) a.join();
+    done = true;
+    denier.join();
+    std::string said;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "token") said += e["delta"].get<std::string>();
+    }
+    EXPECT_EQ(said, sent) << "every token once, in order";
+    EXPECT_EQ(sink.count("needs_confirmation"), 200u);
 }
 
 // Random tool names, arguments, results and tokens: every line stays one valid JSON object.

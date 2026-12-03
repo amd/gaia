@@ -48,9 +48,33 @@ struct JsonEventOptions {
     std::ostream* out = nullptr;
     /// How long an approval waits before it is refused as unanswered.
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
-    /// The approval card's body for a call; unset = a built-in summary that codes hidden characters.
-    std::function<std::string(const std::string& tool, const json& args)> summarize;
+    /// The warning a shell command's card carries under the command, "" for none. With
+    /// gaiacpp's GaiaAgent: `[&agent](const std::string& c) { return agent.shellApprovalNote(c); }`.
+    std::function<std::string(const std::string& command)> shellNote;
 };
+
+/// How visible() writes a field. Prose keeps its line breaks; Line codes them.
+/// Name (a path, URL, id, program or "always allow" label) codes every character
+/// kept in prose and every variation selector too, CR included, as Python's
+/// visible_strict does; Command does the same to a command's words but keeps
+/// its tabs and line breaks.
+enum class Shown { Prose, Line, Name, Command };
+
+/// Characters that hide or reorder text written as [U+XXXX], as the Python agent's
+/// approval cards show them, so the card reads as the call. Bytes that aren't
+/// UTF-8 pass through unchanged. Every approval card goes through it.
+GAIA_API std::string visible(const std::string& raw, Shown how = Shown::Prose);
+
+/// The body of an approval card: what the call will do, with no tool name or JSON,
+/// and `shellNote` (see JsonEventOptions::shellNote) under a command.
+GAIA_API std::string approvalSummary(const std::string& tool, const json& args,
+                                     const std::string& shellNote = "");
+
+/// A card's `risk`: execute, read or write.
+GAIA_API std::string toolRisk(const std::string& tool);
+
+/// What an "always" answer covers, as a card's `always_scope` says it, from its grant key.
+GAIA_API std::string grantLabel(const std::string& key);
 
 /// The one-line `narration` of a tool_call event, "" for a tool with none.
 GAIA_API std::string toolNarration(const std::string& tool, const json& args);
@@ -60,9 +84,9 @@ GAIA_API std::string toolResultPreview(const std::string& tool, const json& resu
 
 /// Emits structured JSONL events for gaia-tui, the Agent UI, or any embedder.
 ///
-/// Thread-safe: lines are written whole under a mutex, and answerConfirmation(),
-/// applyControl() and cancelConfirmations() may be called from any thread while
-/// the handler exists.
+/// Thread-safe: lines are written whole under a mutex, and requestConfirmation(),
+/// answerConfirmation(), applyControl() and cancelConfirmations() may be called
+/// from any thread while the handler exists.
 class GAIA_API JsonEventOutputHandler : public OutputHandler {
 public:
     JsonEventOutputHandler();
@@ -75,14 +99,16 @@ public:
 
     // --- Approvals (Stdio schema) ---
 
-    /// Route the agent's CONFIRM-policy tools through needs_confirmation events.
-    /// Replaces any confirm callback the agent had. The agent must outlive this
-    /// handler's use of it. Throws std::logic_error under the Legacy schema.
+    /// Route the agent's CONFIRM-policy tools through needs_confirmation events,
+    /// and stop its run on cancelConfirmations() or a failed output. Replaces the
+    /// agent's confirm callback and cancel check (Agent::setCancelCheck). The
+    /// handler keeps no reference to the agent, so either may be destroyed first.
+    /// Throws std::logic_error under the Legacy schema.
     void attach(Agent& agent);
 
     /// Emit needs_confirmation for one call and block until it is answered,
-    /// cancelled, timed out or the handler is destroyed. attach() wires this as
-    /// the agent's confirm callback; an embedder may call it for its own prompts.
+    /// cancelled, timed out or the handler is destroyed. For an embedder's own
+    /// prompts, from any thread; its cards offer no "always".
     ToolConfirmResult requestConfirmation(const std::string& tool, const json& args);
 
     /// Answer an open approval, as the `tool_decision` control does:
@@ -101,13 +127,14 @@ public:
     bool applyControl(const json& message, std::string* why = nullptr);
 
     /// Refuse every open approval, and every new one until the next run starts.
-    /// With an attached agent, also asks it to stop (Agent::requestCancel()).
+    /// An attached agent stops its run at its next cancel check.
     void cancelConfirmations();
 
     // --- Run boundaries (Stdio schema) ---
 
     /// Emit the run's one terminal event from Agent::processQuery()'s result:
-    /// `final` with `usage`, an empty `final` when cancelled, or `error` when
+    /// `final` with `usage`, an empty `final` when cancelled, or `error` naming
+    /// the model server the agent had when attached, when
     /// the model server could not answer.
     void emitRunResult(const json& result);
 
@@ -160,6 +187,7 @@ private:
     // Stdio schema: a non-empty status line, after any held answer text.
     void status(const std::string& message);
     void flushTokens();
+    void flushTokensLocked();
     void resetStream();
 
     JsonEventOptions options_;
@@ -170,7 +198,9 @@ private:
     int stepsLimit_ = 0;
     int toolsUsed_ = 0;
 
-    // Stdio schema: answer text held back from <think> tags and batched.
+    // Stdio schema: answer text held back from <think> tags and batched, under streamMutex_
+    // because requestConfirmation() may flush it from another thread.
+    std::mutex streamMutex_;
     bool inThink_ = false;
     std::string held_;
     std::string pending_;
