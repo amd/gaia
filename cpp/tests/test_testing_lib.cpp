@@ -7,7 +7,6 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
-#include <future>
 #include <random>
 #include <string>
 #include <thread>
@@ -81,12 +80,11 @@ TEST(GaiaTestingMock, AnEmptyQueueGivesTheDefaultAnswer) {
 TEST(GaiaTestingMock, LoadAndHealthKnobsForward) {
     MockLlmServer mock(/*reportModelLoaded=*/false);
     mock.setLoadStatus(500);
-    mock.setLoadError(R"({"error":"no room"})");
     EchoAgent agent(cfgFor(mock));
     json r = agent.processQuery("go");
     EXPECT_GE(mock.loadRequestCount(), 1);
     EXPECT_EQ(mock.requestCount(), 0) << "a refused load must not reach chat";
-    EXPECT_NE(r.dump().find("no room"), std::string::npos) << r.dump();
+    EXPECT_NE(r.value("status", ""), "success") << r.dump();
 }
 
 // ---- Adversarial ----
@@ -114,15 +112,14 @@ TEST(GaiaTestingMock, ErrorStatusesAndAuthHeadersForward) {
     EXPECT_EQ(mock.receivedAuthorization()[0], "Bearer secret-key");
 }
 
-TEST(GaiaTestingMock, HoldNextResponseBlocksUntilReleased) {
+TEST(GaiaTestingMock, ClearQueueFallsBackToTheDefaultAnswer) {
     MockLlmServer mock;
-    std::promise<void> release;
-    mock.holdNextResponse(release.get_future().share());
+    mock.pushResponses(gaia::testing::chatAnswer("queued"), 3);
+    mock.clearQueue();
     EchoAgent agent(cfgFor(mock));
-    auto done = std::async(std::launch::async, [&] { return agent.processQuery("go"); });
-    EXPECT_EQ(done.wait_for(std::chrono::milliseconds(200)), std::future_status::timeout);
-    release.set_value();
-    EXPECT_FALSE(done.get()["result"].get<std::string>().empty());
+    json r = agent.processQuery("go");
+    EXPECT_NE(r["result"], "queued");
+    EXPECT_EQ(mock.requestCount(), 1);
 }
 
 // ---- Stress ----

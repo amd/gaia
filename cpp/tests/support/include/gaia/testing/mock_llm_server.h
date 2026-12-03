@@ -15,7 +15,6 @@
 
 #pragma once
 
-#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -44,18 +43,9 @@ public:
     /// Queue the body the next /chat/completions request gets. With the queue
     /// empty, a request gets defaultAnswer().
     void pushResponse(const std::string& body, int status = 200);
-    /// Queue a reply sent `delayMs` after the request arrives.
-    void pushDelayedResponse(const std::string& body, int status, int delayMs);
     /// Queue `n` copies of the same 200 reply.
     void pushResponses(const std::string& body, int n);
-    /// Queue defaultAnswer(), held back until `release` is ready.
-    void holdNextResponse(std::shared_future<void> release);
     void clearQueue();
-
-    /// Answer a request that asks for `"stream":true` as server-sent events.
-    void enableSseStreaming(bool enabled);
-    /// Queue a raw SSE body for the next streamed request.
-    void pushSseStream(const std::string& rawSse);
 
     /// Body GET /api/v1/health answers with from now on.
     void setHealth(const std::string& body);
@@ -63,8 +53,6 @@ public:
     void setModelsList(const std::string& body);
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status);
-    /// Body a refused POST /api/v1/load answers with.
-    void setLoadError(const std::string& body);
 
     /// /chat/completions requests seen so far.
     int requestCount() const;

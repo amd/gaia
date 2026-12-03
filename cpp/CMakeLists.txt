@@ -407,8 +407,8 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# gaia_testing: the mock LLM server tests use, packaged for embedders. The
-# header hides httplib, so a consumer of the installed tree needs nothing extra.
+# gaia_testing: the mock LLM server tests use, packaged for embedders. Its
+# header hides httplib, so a consumer never includes it.
 # ---------------------------------------------------------------------------
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" ON)
@@ -771,6 +771,14 @@ if(GAIA_JSON_FETCHED)
     set(GAIA_REQUIRE_FIND_JSON FALSE)
 else()
     set(GAIA_REQUIRE_FIND_JSON TRUE)
+endif()
+
+# A system cpp-httplib is linked as a target, which a static gaia_core and
+# gaia_testing carry into their exported link interface; a fetched one is not.
+if(httplib_FOUND)
+    set(GAIA_REQUIRE_FIND_HTTPLIB TRUE)
+else()
+    set(GAIA_REQUIRE_FIND_HTTPLIB FALSE)
 endif()
 
 configure_package_config_file(

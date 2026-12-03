@@ -19,6 +19,12 @@ endif()
 # library so it appears in the exported link interface either way.
 find_dependency(yaml-cpp REQUIRED)
 
+# A system cpp-httplib reaches the exported link interface the same way; a
+# fetched one is compiled in and needs nothing here.
+if(@GAIA_REQUIRE_FIND_HTTPLIB@)
+    find_dependency(httplib REQUIRED)
+endif()
+
 # FTXUI (the TUI) is linked the same way when gaia_core was built with it.
 if(@GAIA_BUILD_TUI@)
     find_dependency(ftxui REQUIRED)
