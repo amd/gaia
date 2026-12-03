@@ -42,6 +42,11 @@ struct GAIA_API Automation {
     bool repeats() const { return everySeconds > 0; }
 };
 
+/// The approval card's note on a reminder while Discord isn't paired; the Agent UI
+/// translates it by this exact text (webui components/riskNote.ts).
+inline constexpr const char* kUndeliveredNote =
+    "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
+
 class GAIA_API AutomationStore {
 public:
     static constexpr int kMaxAutomations = 25;

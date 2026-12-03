@@ -717,7 +717,7 @@ std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const j
 std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
     if (tool != "create_automation" || !automations_) return "";
     if (automations_->delivers()) return "";
-    return "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
+    return kUndeliveredNote;
 }
 
 namespace {
