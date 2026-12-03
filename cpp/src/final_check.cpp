@@ -87,12 +87,12 @@ struct Marks {
 Marks marksOf(const std::string& sentence) {
     Marks m;
     const std::string s = lowered(sentence);
-    // Weighing one reading against another. "Hmm, but" alone is narration: in DeepSWE clack 7 of
-    // the 8 replayed lines were "Hmm, but `x` does y", and the choice that failed was not among them.
+    // Weighing one reading against another. "Hmm, but" alone is narration ("Hmm, but `x` does y"),
+    // and replaying it crowds out the choices that matter.
     static const std::regex weighing(
         R"(\b(?:alternatively|or should\b|or maybe\b|or does (?:it|the|this)|or is (?:it|the|this)|or would\b)"
         R"(|either\b.*\bor\b|either way|ambigu\w*|interpretation|could (?:also )?mean|could also be|)"
-        R"(might (?:expect|want|check)|hidden tests? (?:might|may|could|would|will probably|probably)|)"
+        R"(might (?:expect|want|check)|tests? (?:might|may|could|would) (?:expect|want|check|call|use)|)"
         R"(not sure (?:whether|if|which)|unclear (?:whether|if|which)|on the other hand|)"
         R"(two (?:options|ways|readings)|which one\b|should it (?:be|return|raise)|do they (?:want|mean)|)"
         R"(does the (?:spec|task) (?:mean|want|say)|or (?:instead|rather)\b|maybe (?:it|we|i|this) should\b|)"
@@ -105,8 +105,8 @@ Marks marksOf(const std::string& sentence) {
         R"((?:won'?t|don'?t) (?:bother|worry)|let me (?:stop|skip|drop|leave)\b|no need to\b|to be safe|)"
         R"((?:final )?decision:|final decision|i'?ve decided|(?:that|this|it) seems (?:right|fine|ok|correct|reasonable)|)"
         R"(doesn'?t (?:mention|say|require|specify|ask)|(?:isn'?t|is not|not) (?:mentioned|required|specified|asked)))");
-    // Taking an answer as fine with nothing checked: weaker, since a check read from the code ends
-    // the same way, but it is how effect ("No. Good.") and etree ("it's the same. Good.") settled.
+    // Taking an answer as fine with nothing checked ("No. Good.", "it's the same. Good."): weaker,
+    // since a check read from the code ends the same way.
     static const std::regex accepting(R"((?:^|\. )(?:no|yes|ok)?\.? ?good\.?$|(?:that'?s|it'?s) (?:the same|fine)\b)");
     // A question about what the code or task should do: "Should we show the error?", "does `X`
     // have `Y`?" (effect, answered from memory, wrongly).
@@ -122,8 +122,8 @@ Marks marksOf(const std::string& sentence) {
     static const std::regex concrete(R"(`|\w_\w|\w\(|::|\w/\w|\w\.\w|--\w)");
     m.concrete = std::regex_search(sentence, concrete);
     static const std::regex task(
-        R"(\b(?:the (?:task|spec|requirements?|contract|description|instructions?|wording)|hidden tests?|a grader|)"
-        R"((?:the|a) (?:hidden )?tests? (?:is|might|may|would|could|will|expects?|checks?)))");
+        R"(\b(?:the (?:task|spec|requirements?|contract|description|instructions?|wording)|)"
+        R"((?:the|a) tests? (?:is|might|may|would|could|will|expects?|checks?)))");
     m.aboutTask = std::regex_search(s, task);
     return m;
 }
@@ -353,25 +353,39 @@ std::string requirementsCheckNote(const std::string& checklistPath, const std::v
     const std::string first =
         checklistPath.empty()
             ? std::string("1) First, briefly, list the checklist")
-            : "1) First, with one tool call and little reasoning, write the checklist to the file " + checklistPath +
-                  " (outside the project, so it is not part of your change)";
+            : "1) First, with one tool call and little reasoning, write the checklist to the file `" + checklistPath +
+                  "` (outside the project, so it is not part of your change)";
     const std::string replay = decisionReplayNote(choices);
-    return "[Check before finishing] Nobody checks this run's work after you, so check it once now. " + first +
+    return "[Check before finishing] Check this turn's work once now, before you finish. " + first +
            ": one line for each requirement, limit and output the task states, as `R1 | \"the task's own words\" | "
-           "test: <the test or command that checks it> | status: "
-           "untested`. 2) Take the items a few per reply: test each with a tool and set its status to pass or "
-           "fail. Test from the task's words, not from your code: each expected value written from the task "
-           "before you run the code, never copied from what it returns; each example the task gives, exactly as "
-           "given; each exact format and name it gives; each case it names, the default case (an option off, "
-           "empty input) and the error paths as well as the main one; the features it lists used together; and, "
-           "where it names concurrency or two ends, both running at once. Use the repository's own test helpers. "
-           "Where the task gives a command or formula for a measurement, run exactly that on the final output. A "
-           "failing check is real until the task's words show otherwise: change the work, don't explain it away. "
-           "3) Confirm each output file the task names is where it says, meet any time limit it states (never by "
-           "doing less of the work), and run the project's whole existing test suite, every package of it, not "
-           "only your own tests, on exactly what you leave.\n\n" +
+           "test: <the test or command that checks it> | status: untested`. 2) Take the items a few per reply: "
+           "test each with a tool and set its status to pass or fail. Write each expected value from the task's "
+           "words before you run the code, never from what it returns; cover each example, format and name the "
+           "task gives, exactly as given, each case it names, the default case and the error paths. Use the "
+           "repository's own test helpers. A failing check is real until the task's words show otherwise: change "
+           "the work, don't explain it away. 3) Confirm each output the task names is where it says and within any "
+           "limit it states, and run the project's whole existing test suite, every package of it, on exactly "
+           "what you leave.\n\n" +
            (replay.empty() ? "" : replay + " ") + openChoiceRules() +
            "\n\nThen give your whole final answer again, with the result itself in it.";
+}
+
+std::optional<FinishChecks::SendBack> FinishChecks::next(const std::string& answer) {
+    while (done_ < stages_.size()) {
+        const Stage& stage = stages_[done_++].second;
+        if (std::optional<SendBack> back = stage(answer)) {
+            answerSentBack_ = answer;
+            return back;
+        }
+    }
+    return std::nullopt;
+}
+
+bool FinishChecks::ran(const std::string& name) const {
+    for (size_t i = 0; i < done_ && i < stages_.size(); ++i) {
+        if (stages_[i].first == name) return true;
+    }
+    return false;
 }
 
 }  // namespace gaia

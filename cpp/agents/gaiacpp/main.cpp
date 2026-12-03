@@ -178,10 +178,10 @@ void printUsage() {
         "                            stops for a closing answer just before (0 = none, the\n"
         "                            default; env GAIA_TIME_LIMIT)\n"
         "  --check off|basic|full    With -p, how an answer after changes is checked before\n"
-        "                            it stands. full (the default): against the task, then\n"
-        "                            the passing tests run again in a clean copy of the\n"
-        "                            change and a reviewer writes tests from the task alone.\n"
-        "                            basic: against the task only. off: the first answer\n"
+        "                            it stands. basic (the default): against the task. full:\n"
+        "                            also the passing tests run again in a clean copy of the\n"
+        "                            change, and a reviewer writes tests from the task alone\n"
+        "                            (more model calls and time). off: the first answer\n"
         "                            stands (env GAIA_CHECK; --no-final-check is off,\n"
         "                            --no-fresh-review is basic)\n"
         "Run:\n"
@@ -522,7 +522,7 @@ Settings buildSettings(const Cli& cli) {
     // wrong address fails fast. A settings file's "llmRetries" still wins.
     if (cli.mode == Cli::Mode::Print) merged["llmRetries"] = 6;
     // A headless run has nobody to stop a think that never ends: DeepSeek V4.1 Flash reasoned
-    // 32768 and 131072 tokens on one Terminal-Bench step without a tool call. A file, the
+    // 32768 and 131072 tokens on one step without a tool call. A file, the
     // environment or the flag still sets it.
     if (cli.mode == Cli::Mode::Print) merged["reasoningBudget"] = 16384;
     std::string mcpConfig;
@@ -929,8 +929,8 @@ int runPrint(const Cli& cli) {
     checkModelOnDisk(cli, settings);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;  // stdout carries only the answer
-    // Streamed: bytes flow from the first second, so a proxy that drops idle connections (Harbor's
-    // egress sidecar dropped a 60 s non-streamed reply on DeepSWE) keeps the call, and only a
+    // Streamed: bytes flow from the first second, so a proxy that drops idle connections (one egress
+    // proxy dropped a 60 s non-streamed reply) keeps the call, and only a
     // streamed reply can be stopped at the reasoning budget. stdout is the answer's alone: what
     // streams goes to stderr with the rest of the run's progress.
     cfg.streaming = true;

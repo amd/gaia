@@ -250,9 +250,9 @@ TEST(Checklist, GapsNameEachItemWithNoPassingTest) {
 
 TEST(RequirementsCheck, TheChecklistComesFirstInOneToolCall) {
     const std::string withFile = requirementsCheckNote("/tmp/gaia-checklist-1.md");
-    EXPECT_EQ(withFile.rfind("[Check before finishing] Nobody checks", 0), 0u);
+    EXPECT_EQ(withFile.rfind("[Check before finishing] Check this turn's work", 0), 0u);
     EXPECT_NE(withFile.find("with one tool call and little reasoning, write the checklist to the file "
-                            "/tmp/gaia-checklist-1.md"),
+                            "`/tmp/gaia-checklist-1.md`"),
               std::string::npos)
         << withFile;
     EXPECT_NE(withFile.find("R1 | \"the task's own words\" | test:"), std::string::npos);
@@ -267,8 +267,9 @@ TEST(RequirementsCheck, TheChecklistComesFirstInOneToolCall) {
 TEST(RequirementsCheck, TheNoteIsShortGeneralAndAsksForTheWholeSuiteOnce) {
     const std::string note = requirementsCheckNote("/tmp/gaia-checklist-1.md");
     EXPECT_LT(note.size(), 2000u) << note.size();
-    for (const char* residue : {"cargo", "grader", "hundreds of KB", "buffer", "hidden tests may replace",
-                                "part of a sequence", "remove them", "Hidden tests"}) {
+    for (const char* residue : {"cargo", "grader", "grade", "hundreds of KB", "buffer", "hidden tests may replace",
+                                "part of a sequence", "remove them", "Hidden tests", "Nobody", "concurrency",
+                                "formula", "two ends"}) {
         EXPECT_EQ(note.find(residue), std::string::npos) << residue;
     }
     size_t suites = 0;
@@ -285,4 +286,33 @@ TEST(RequirementsCheck, TheNoteIsShortGeneralAndAsksForTheWholeSuiteOnce) {
     EXPECT_LT(withChoices.find("While working"), withChoices.find("Where the task leaves"));
     EXPECT_EQ(withChoices.rfind("Then give your whole final answer again, with the result itself in it."),
               withChoices.size() - 70);
+}
+
+// The stages run once each, in their order: the first with something sends the answer back, and the
+// next answer goes on from the stage after it.
+TEST(FinishChecks, EachStageRunsOnceInOrder) {
+    std::vector<std::string> calls;
+    const auto stage = [&calls](const std::string& name, bool sends) {
+        return std::make_pair(name, FinishChecks::Stage([&calls, name, sends](const std::string& answer)
+                                                            -> std::optional<FinishChecks::SendBack> {
+                                  calls.push_back(name + ":" + answer);
+                                  if (!sends) return std::nullopt;
+                                  return FinishChecks::SendBack{"message " + name, name};
+                              }));
+    };
+    FinishChecks checks({stage("a", false), stage("b", true), stage("c", true), stage("d", false)});
+    EXPECT_FALSE(checks.ran("a"));
+    const auto first = checks.next("one");
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first->message, "message b");
+    EXPECT_TRUE(checks.ran("b"));
+    EXPECT_FALSE(checks.ran("c"));
+    EXPECT_EQ(checks.answerSentBack(), "one");
+    const auto second = checks.next("two");
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->logged, "c");
+    EXPECT_FALSE(checks.next("three"));
+    EXPECT_FALSE(checks.next("four"));
+    EXPECT_EQ(calls, (std::vector<std::string>{"a:one", "b:one", "c:two", "d:three"})) << "each once";
+    EXPECT_EQ(checks.answerSentBack(), "two") << "the last answer sent back";
 }

@@ -2319,28 +2319,32 @@ TEST(GaiaAgentTest, ACodeCommentThatNamesAnAgentIsNotAddressedToOne) {
     }
 }
 
-// The check before finishing is for work: a question answered by reading gets none.
-TEST(GaiaAgentTest, OnlyATurnThatChangedSomethingIsChecked) {
-    for (const char* look : {"cat notes.txt", "cd /app && ls -la src && grep -rn TODO src | head -20",
-                             "git log --oneline -5 && git status", "find . -name '*.py' | wc -l",
-                             "sed -n 1,40p a.py", "uname -a 2>&1", "echo hi >/dev/null",
-                             "curl -s -L https://example.com/page", "wget -qO - https://example.com | head"}) {
-        EXPECT_TRUE(GaiaAgent::onlyLooks(look)) << look;
-    }
-    for (const char* change : {"echo x > out.txt", "sed -i s/a/b/ f.py", "python gen.py", "make",
-                               "pytest -q", "find . -name '*.pyc' -delete", "git commit -am wip",
-                               "cat a >> b", "npm install", "curl -sLo lib.tgz https://x/lib.tgz",
-                               "curl -O https://x/a.py", "wget https://x/a.py"}) {
-        EXPECT_FALSE(GaiaAgent::onlyLooks(change)) << change;
-    }
-    using C = GaiaAgent::CallSeen;
-    const C read{"file_read", {{"path", "notes.txt"}}, "hello", true};
-    const C ls{"bash_execute", {{"command", "ls -la"}}, "", true};
-    EXPECT_FALSE(GaiaAgent::callsMadeChanges({read, ls}));
-    EXPECT_TRUE(GaiaAgent::callsMadeChanges({read, C{"file_write", {{"path", "a.py"}}, "ok", true}}));
-    EXPECT_FALSE(GaiaAgent::callsMadeChanges({C{"file_write", {{"path", "a.py"}}, "denied", false}}));
-    EXPECT_TRUE(GaiaAgent::callsMadeChanges({ls, C{"bash_execute", {{"command", "make test"}}, "", false}}))
-        << "a command that failed may still have changed files";
+// The fresh reviewer is confined in code: its file tools and the paths its commands name stay in its
+// folder, while a test program GAIA has no rule for still runs there.
+TEST(GaiaAgentTest, TheReviewerIsConfinedToItsFolderButRunsTestPrograms) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the test program is a POSIX shell script";
+#else
+    Workdir w;
+    Workdir project;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.reviewer = true;
+    o.unattended = true;
+    o.shell = BashTools::newSession(w.path.u8string());
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const fs::path outside = project.path / "src.py";
+    json r = agent.toolRegistry().executeTool("file_write", json{{"path", outside.u8string()}, {"content", "x"}});
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "echo x > " + outside.u8string()}});
+    EXPECT_FALSE(fs::exists(outside)) << r.dump();
+    std::ofstream(w.path / "run_tests") << "#!/bin/sh\necho ran > ran.txt\n";
+    fs::permissions(w.path / "run_tests", fs::perms::owner_all);
+    r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "./run_tests"}});
+    EXPECT_TRUE(fs::exists(w.path / "ran.txt")) << r.dump();
+#endif
 }
 
 // The fresh reviewer stops once its tests pass after its last edit and a few calls change nothing.
@@ -4362,7 +4366,7 @@ TEST(GaiaAgentTest, TestsOfOnePackageInACargoWorkspaceAreSentBackForTheWhole) {
     // DeepSWE pest on fixed11: offline the workspace didn't build whole, and rustc against cached
     // rlibs passed the old code.
     EXPECT_NE(note->find("--exclude <package>` for only the packages that can't build"), std::string::npos) << *note;
-    EXPECT_NE(note->find("never test through hand-run rustc or prebuilt artifacts"), std::string::npos) << *note;
+    EXPECT_NE(note->find("test through cargo, not files built earlier"), std::string::npos) << *note;
     // Run from a member folder, the workspace above it is found.
     EXPECT_TRUE(GaiaAgent::partialWorkspaceTestNote({edited, ran("cargo test -p meta", "/app/meta")}, ws));
     // Nothing to say: the whole workspace ran; no -p; no workspace; nothing changed; no cargo test.
@@ -4624,24 +4628,23 @@ TEST(GaiaAgentTest, PassingTestRunsAreTheLatestPassesAfterTheLastChange) {
 TEST(GaiaAgentTest, TheFreshReviewerSeesOnlyTheTaskAndTheDiff) {
     const std::string brief = GaiaAgent::freshReviewBrief("/tmp/gaia-clean-1", "Add async options to autocomplete.",
                                                           "diff --git a/x.ts b/x.ts\n+export const loadError = 1;");
-    EXPECT_NE(brief.find("Work only inside /tmp/gaia-clean-1"), std::string::npos);
+    EXPECT_NE(brief.find("/tmp/gaia-clean-1: work only there"), std::string::npos) << brief;
     EXPECT_NE(brief.find("Add async options to autocomplete."), std::string::npos);
     EXPECT_NE(brief.find("+export const loadError = 1;"), std::string::npos);
     EXPECT_NE(brief.find("gaia_review_"), std::string::npos);
     EXPECT_NE(brief.find("never from what the code returns"), std::string::npos);
     EXPECT_NE(brief.find("FAILING: <number of failing tests>"), std::string::npos);
     EXPECT_NE(brief.find("Don't fix the code."), std::string::npos);
-    // The gaps the DeepSWE trace analyses found: the inverse (gql), error paths (httpx-streaming), state
-    // shown to users (clack), old inputs through a new path (effect), the loosest call (cliffy), inputs
-    // built by hand (etree), the task's literal words (expr), rules that meet (bandit), ambiguity reported.
-    for (const char* rule : {"and the inverse", "error and early-exit paths", "new state shown where users see it",
-                             "sent through any new path", "the loosest way the wording allows",
-                             "Build each input by hand", "the task's literal words", "where two of its rules meet",
-                             "marked (ambiguous)"}) {
+    for (const char* rule : {"error paths as well as success", "what worked before", "build inputs by hand",
+                             "exactly as given", "mark it (ambiguous)"}) {
         EXPECT_NE(brief.find(rule), std::string::npos) << rule;
     }
+    // One reading of the rules, and no grading words: not "the inverse" beside "the loosest way".
+    for (const char* gone : {"grade", "the inverse", "loosest", "hidden"}) {
+        EXPECT_EQ(brief.find(gone), std::string::npos) << gone;
+    }
     // Short: the old brief was about 3,300 characters around the task and the diff.
-    EXPECT_LT(brief.size(), 2400u) << brief.size();
+    EXPECT_LT(brief.size(), 1500u) << brief.size();
 
 }
 
@@ -4681,6 +4684,7 @@ TEST(GaiaAgentTest, ARerunThatTimesOutInTheCleanCopyIsNotAFailure) {
     AgentConfig cfg = cfgFor(mock);
     cfg.headless = true;
     cfg.maxSteps = 40;
+    cfg.freshReview = true;
     cfg.timeLimitSec = 250;  // leaves the rerun about half a minute
     GaiaAgent::Options o;
     o.skills = false;
@@ -4749,6 +4753,7 @@ TEST(GaiaAgentTest, NoReviewerIsAskedAboutAnEmptyChange) {
         AgentConfig cfg = cfgFor(mock);
         cfg.headless = true;
         cfg.maxSteps = 40;
+        cfg.freshReview = true;
         GaiaAgent::Options o;
         o.skills = false;
         o.webTools = false;
@@ -4813,11 +4818,25 @@ TEST(GaiaAgentTest, TheFreshCheckRerunsPassingTestsInACleanCopyAndAsksAReviewer)
     mock.pushResponse(answer("Done. All tests pass."));
     mock.pushResponse(answer("Checked."));                          // after the requirements check
     mock.pushResponse(answer("Still checked."));                    // after the checklist note
+    {
+        // The reviewer tries to write into the project: refused, it may write only in its copy.
+        const json args = {{"path", (repo / "calc.sh").u8string()}, {"content", "x=99\n"}};
+        mock.pushResponse(json{{"choices",
+                                json::array({{{"message",
+                                               {{"role", "assistant"},
+                                                {"content", nullptr},
+                                                {"tool_calls", json::array({{{"id", "r1"},
+                                                                             {"type", "function"},
+                                                                             {"function", {{"name", "file_write"},
+                                                                                           {"arguments", args.dump()}}}}})}}}}})}}
+                              .dump());
+    }
     mock.pushResponse(answer("Review done.\nFAILING: 0"));          // the reviewer
     mock.pushResponse(answer("Fixed: the change is in calc.sh."));  // after the fresh check
     AgentConfig cfg = cfgFor(mock);
     cfg.headless = true;
     cfg.maxSteps = 40;
+    cfg.freshReview = true;
     GaiaAgent::Options o;
     o.skills = false;
     o.webTools = false;
@@ -4838,7 +4857,7 @@ TEST(GaiaAgentTest, TheFreshCheckRerunsPassingTestsInACleanCopyAndAsksAReviewer)
 
     EXPECT_EQ(r["result"], "Fixed: the change is in calc.sh.") << r.dump(-1, ' ', false, json::error_handler_t::replace);
     const auto bodies = mock.receivedBodies();
-    ASSERT_EQ(bodies.size(), 7u);
+    ASSERT_EQ(bodies.size(), 8u);
     // The reviewer starts fresh: the task and the diff, in the copy, none of the agent's turn.
     const json reviewerMessages = json::parse(bodies[5])["messages"];
     std::string brief;
@@ -4856,7 +4875,7 @@ TEST(GaiaAgentTest, TheFreshCheckRerunsPassingTestsInACleanCopyAndAsksAReviewer)
     EXPECT_EQ(bodies[5].find("[Time]"), std::string::npos);
     // What the main agent hears: the ignored file it rebuilt, and the run that fails without it.
     std::string note;
-    const json lastRequest = json::parse(bodies[6]);
+    const json lastRequest = json::parse(bodies[7]);
     for (const auto& msg : lastRequest["messages"]) {
         if (msg.value("role", "") == "user" && msg["content"].is_string()) note = msg["content"].get<std::string>();
     }
@@ -4869,8 +4888,12 @@ TEST(GaiaAgentTest, TheFreshCheckRerunsPassingTestsInACleanCopyAndAsksAReviewer)
     // The copy is gone; the project, and what it ignores, are as the run left them.
     // The turn's private folder (the checklist, the copy, the reviewer's tests) is gone with the turn.
     std::smatch m;
-    ASSERT_TRUE(std::regex_search(note, m, std::regex(R"((/[^\s:()]*gaia-check-[^/\s]+)/clean)"))) << note;
+    ASSERT_TRUE(std::regex_search(brief, m, std::regex(R"((/[^\s:()]*gaia-check-[^/\s]+)/clean)"))) << brief;
     EXPECT_FALSE(fs::exists(fs::u8path(m[1].str()))) << m[1].str();
+    std::ifstream calc(repo / "calc.sh");
+    EXPECT_EQ(std::string((std::istreambuf_iterator<char>(calc)), std::istreambuf_iterator<char>()), "x=2\n")
+        << "the reviewer's write into the project was refused";
+    EXPECT_EQ(note.find("The reviewer may have changed files"), std::string::npos) << note;
     std::ifstream out(repo / "gen" / "out.txt");
     std::string text((std::istreambuf_iterator<char>(out)), std::istreambuf_iterator<char>());
     EXPECT_EQ(text, "new");

@@ -37,7 +37,7 @@ int git(const fs::path& repo, const std::string& args) {
     return ProcessRunner::run("git -C " + fresh::shellQuoted(repo.u8string()) + " " + args, 30000).exitCode;
 }
 
-// A repository like DeepSWE eicrud's: tracked source, a git-ignored compiled copy, dependencies.
+// A repository with tracked source, a git-ignored compiled copy and dependencies.
 struct Repo {
     fs::path root;
     explicit Repo(const std::string& name) {
@@ -132,7 +132,9 @@ TEST(FreshCheck, TheDiffIsAgainstTheProjectAsTheTurnBegan) {
     if (!haveGit()) GTEST_SKIP() << "git is not installed";
     Repo repo("gaia_fresh_dirty");
     write(repo.root / "src" / "app.ts", "import { A } from '../shared/CrudErrors';\n// the user's own edit\n");
-    const std::string base = fresh::turnBase(repo.root.u8string());
+    const fresh::TreeState start = fresh::treeState(repo.root.u8string(), repo.root.u8string());
+    ASSERT_TRUE(start.trackedChanges);
+    const std::string base = fresh::turnBase(repo.root.u8string(), start);
     EXPECT_NE(base, fresh::headCommit(repo.root.u8string())) << "a dirty tree is snapshotted";
     EXPECT_EQ(read(repo.root / "src" / "app.ts"), "import { A } from '../shared/CrudErrors';\n// the user's own edit\n")
         << "taking the snapshot changes nothing";
@@ -149,7 +151,10 @@ TEST(FreshCheck, TheDiffIsAgainstTheProjectAsTheTurnBegan) {
     fs::remove_all(dest, ec);
 
     Repo clean("gaia_fresh_clean_base");
-    EXPECT_EQ(fresh::turnBase(clean.root.u8string()), fresh::headCommit(clean.root.u8string()));
+    const fresh::TreeState cleanStart = fresh::treeState(clean.root.u8string(), clean.root.u8string());
+    EXPECT_FALSE(cleanStart.trackedChanges);
+    EXPECT_EQ(fresh::turnBase(clean.root.u8string(), cleanStart), fresh::headCommit(clean.root.u8string()))
+        << "a clean tree needs no stash";
 }
 
 // What a clean copy can't hold, or would take too long to make, is not checked rather than misjudged.
@@ -209,4 +214,66 @@ TEST(FreshCheck, NoRepositoryNoCopy) {
     if (fresh::gitRoot(plain.u8string()).empty()) EXPECT_FALSE(copy.error.empty());
     std::error_code ec;
     fs::remove_all(plain, ec);
+}
+
+// Whether a turn changed anything is read from the tree, not from its commands: a write, an edit or a
+// deletion counts; reading, and writing only what git ignores (dependencies, builds), doesn't.
+TEST(FreshCheck, TheTreeTellsWhetherATurnChangedAnything) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    Repo repo("gaia_fresh_tree");
+    const std::string root = repo.root.u8string();
+    const fresh::TreeState start = fresh::treeState(root, root);
+    ASSERT_TRUE(start.known);
+    EXPECT_FALSE(fresh::treeChanged(start, fresh::treeState(root, root))) << "nothing done";
+    (void)read(repo.root / "src" / "app.ts");
+    write(repo.root / "node_modules" / "dep" / "extra.js", "1\n");
+    write(repo.root / "shared" / "CrudErrors.js", "exports.A = 2;\n");  // ignored build output
+    EXPECT_FALSE(fresh::treeChanged(start, fresh::treeState(root, root))) << "only what git ignores";
+    write(repo.root / "src" / "new.ts", "export {};\n");
+    const fresh::TreeState added = fresh::treeState(root, root);
+    EXPECT_TRUE(fresh::treeChanged(start, added)) << "a new file";
+    write(repo.root / "src" / "new.ts", "export const b = 1;\n");
+    EXPECT_TRUE(fresh::treeChanged(added, fresh::treeState(root, root))) << "a file already new, edited again";
+    fs::remove(repo.root / "src" / "new.ts");
+    fs::remove(repo.root / "src" / "app.ts");
+    EXPECT_TRUE(fresh::treeChanged(start, fresh::treeState(root, root))) << "a tracked file deleted";
+    EXPECT_TRUE(fresh::treeChanged(fresh::TreeState{}, start)) << "not known: taken as changed";
+}
+
+// Outside git, every file but scratch paths is stamped.
+TEST(FreshCheck, OutsideGitEveryFileButScratchIsStamped) {
+    const fs::path dir = fs::temp_directory_path() / perProcess("gaia_fresh_nogit");
+    fs::remove_all(dir);
+    write(dir / "a.py", "x = 1\n");
+    const fresh::TreeState start = fresh::treeState(dir.u8string(), "");
+    ASSERT_TRUE(start.known);
+    write(dir / "__pycache__" / "a.cpython-312.pyc", "bytes");
+    EXPECT_FALSE(fresh::treeChanged(start, fresh::treeState(dir.u8string(), ""))) << "bytecode is scratch";
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    write(dir / "a.py", "x = 22\n");
+    EXPECT_TRUE(fresh::treeChanged(start, fresh::treeState(dir.u8string(), "")));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Untracked files the user had before the turn, untouched, are not the turn's change.
+TEST(FreshCheck, UntrackedFilesFromBeforeTheTurnAreNotTheChange) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    Repo repo("gaia_fresh_untracked");
+    const std::string root = repo.root.u8string();
+    write(repo.root / "notes" / "mine.md", "the user's own notes\n");
+    const fresh::TreeState start = fresh::treeState(root, root);
+    write(repo.root / "src" / "added.ts", "export const added = 1;\n");  // the agent's change
+    const std::vector<std::string> untouched = fresh::untouchedSince(start, fresh::treeState(root, root));
+    EXPECT_EQ(untouched, std::vector<std::string>{"notes/mine.md"});
+    const fs::path dest = fs::temp_directory_path() / perProcess("gaia_fresh_untracked_copy");
+    const fresh::CleanCopy copy = fresh::makeCleanCopy(root, dest.u8string(), {});
+    ASSERT_TRUE(copy.error.empty()) << copy.error;
+    EXPECT_TRUE(fs::exists(dest / "notes" / "mine.md")) << "the copy still has it";
+    const std::string diff = fresh::changeDiff(copy, fresh::turnBase(root, start), 100000, untouched);
+    EXPECT_NE(diff.find("+export const added = 1;"), std::string::npos) << diff;
+    EXPECT_EQ(diff.find("the user's own notes"), std::string::npos) << diff;
+    EXPECT_FALSE(copy.linked.empty()) << "what the copy links to in the project is listed";
+    std::error_code ec;
+    fs::remove_all(dest, ec);
 }

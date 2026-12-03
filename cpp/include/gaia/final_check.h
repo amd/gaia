@@ -3,16 +3,17 @@
 //
 // The unattended check before finishing (gaiacpp -p), in stages: a requirement checklist the
 // model keeps in a file, the either/or choices it weighed while working (read from its own
-// reasoning), and what a fresh check of its final diff found.
-//
-// In DeepSWE v1.1, 12 of 19 failed tasks had the passing reading in the model's own reasoning
-// and dropped it "to keep it simple". One long check message also made the model think past
-// its reply limit before it wrote anything (cliffy, effect, expr).
+// reasoning), and what a fresh check of its final diff found. A model often has the right
+// reading of a task in its own reasoning and drops it "to keep it simple"; and one long check
+// message can make it think past its reply limit before it writes anything, so each stage is short.
 
 #pragma once
 
 #include <cstddef>
+#include <functional>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gaia/export.h"
@@ -91,5 +92,32 @@ GAIA_API std::string requirementsCheckNote(const std::string& checklistPath,
 
 /// The rules for choices the task leaves open.
 GAIA_API std::string openChoiceRules();
+
+/// The stages an unattended answer goes through before it stands. Each runs at most once a turn, in
+/// the order given; the first that has something sends the answer back, and the next answer goes on
+/// from the stage after it.
+class GAIA_API FinishChecks {
+public:
+    struct SendBack {
+        std::string message;  // what the model is told
+        std::string logged;   // what the log and the user see
+    };
+    /// One stage: what it sends back for this answer, or nothing.
+    using Stage = std::function<std::optional<SendBack>(const std::string& answer)>;
+
+    explicit FinishChecks(std::vector<std::pair<std::string, Stage>> stages) : stages_(std::move(stages)) {}
+
+    /// The next stage's send-back for `answer`, or nothing once no stage has one.
+    std::optional<SendBack> next(const std::string& answer);
+    /// Whether the stage of this name has run this turn.
+    bool ran(const std::string& name) const;
+    /// The last answer sent back: it stands when the check runs out of steps or time.
+    const std::string& answerSentBack() const { return answerSentBack_; }
+
+private:
+    std::vector<std::pair<std::string, Stage>> stages_;
+    size_t done_ = 0;  // stages run so far
+    std::string answerSentBack_;
+};
 
 }  // namespace gaia

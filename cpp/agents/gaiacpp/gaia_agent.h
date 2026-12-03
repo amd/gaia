@@ -24,6 +24,8 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
+#include "fresh_check.h"
+
 #include <atomic>
 #include <ctime>
 #include <filesystem>
@@ -173,12 +175,6 @@ public:
     };
 
     /// The files a turn changed and the commands it ran, for the user, or "" when it did neither.
-    /// A shell command that only looks: each part starts with a reading command and nothing is
-    /// written to a file. Anything unknown counts as a change.
-    static bool onlyLooks(const std::string& command);
-    /// Whether these calls changed anything: a write, a helper's work, or a command that does more
-    /// than look.
-    static bool callsMadeChanges(const std::vector<CallSeen>& calls);
     static std::string describeWork(const std::vector<CallSeen>& calls);
 
     /// When a turn that changed code ran `cargo test` only with -p/--package inside a Cargo
@@ -207,7 +203,8 @@ public:
     /// shown (the stat comes first, so a long change is still named in full).
     static constexpr int kReviewMaxSteps = 40;
     static constexpr int kReviewMinSeconds = 120;
-    static constexpr size_t kReviewDiffChars = 12000;
+    static constexpr size_t kReviewDiffChars = 8000;
+    static constexpr size_t kReviewTaskChars = 12000;
 
     /// Why the turn's record doesn't back the answer's report that tests passed: no test
     /// ran, the latest run of each failed, the latest run of some test command after the
@@ -338,6 +335,8 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    // The OS, its shell and the Python command: the environment lines a reviewer needs too.
+    std::string platformLines() const;
     std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
     /// The chat's switches, checked before a tool can ask for approval.
@@ -368,6 +367,8 @@ private:
     std::string turnChecklist_;
     std::string turnGitRoot_;                    // "" when the working folder is in no git work tree
     std::string turnBaseCommit_;                 // the project as the turn began (fresh::turnBase)
+    std::string turnFolder_;                     // the working folder as the turn began
+    fresh::TreeState turnTree_;                  // its files as the turn began, for turnMadeChanges
     std::filesystem::file_time_type turnFileClock_{};  // file time as the turn began
     std::unique_ptr<SkillLibrary> skills_;
     bool skillToolsRegistered_ = false;

@@ -2549,15 +2549,12 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole existing test suite, every package of it"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("output file the task names is where it says"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("never copied from what it returns"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("each example the task gives, exactly as given"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("each output the task names is where it says"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("never from what it returns"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("each example, format and name the task gives, exactly as given"), std::string::npos) << ask;
             EXPECT_NE(ask.find("the default case"), std::string::npos) << ask;
             EXPECT_NE(ask.find("the error paths"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("the features it lists used together"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("both running at once"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("run exactly that on the final output"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("never by doing less of the work"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("within any limit it states"), std::string::npos) << ask;
             EXPECT_NE(ask.find("exactly what you leave"), std::string::npos) << ask;
             EXPECT_NE(ask.find("don't explain it away"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
@@ -2921,7 +2918,7 @@ TEST(AgentHeadlessChecks, APartialTestRunIsSentBackOnceBeforeTheCheck) {
     ASSERT_EQ(bodies.size(), 4u);
     EXPECT_NE(lastUserText(bodies[2]).find("[Check before finishing] run `cargo test --workspace`"), std::string::npos)
         << lastUserText(bodies[2]);
-    EXPECT_NE(lastUserText(bodies[3]).find("[Check before finishing] Nobody checks"), std::string::npos)
+    EXPECT_NE(lastUserText(bodies[3]).find("[Check before finishing] Check this turn's work"), std::string::npos)
         << "then the general check, once: " << lastUserText(bodies[3]);
     EXPECT_EQ(agent.asked, 1);
 }
@@ -3008,7 +3005,7 @@ TEST(AgentHeadlessChecks, TheChoicesItsReasoningWeighedAreReplayedAtTheCheck) {
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 3u) << "one send-back, not one per stage";
     const std::string first = lastUserText(bodies[2]);
-    EXPECT_EQ(first.rfind("[Check before finishing] Nobody checks", 0), 0u) << first;
+    EXPECT_EQ(first.rfind("[Check before finishing] Check this turn's work", 0), 0u) << first;
     EXPECT_NE(first.find("Alternatively, the selector could point at the parent element"), std::string::npos) << first;
     EXPECT_NE(first.find("- step "), std::string::npos) << first;
     EXPECT_NE(first.find("Where the task leaves a choice open"), std::string::npos) << first;
@@ -3048,7 +3045,7 @@ TEST(AgentHeadlessChecks, AChecklistFileWithOpenItemsIsSentBackOnce) {
         agent.initForTest();
         const json r = agent.processQuery("fix it");
         const auto bodies = mock.receivedBodies();
-        EXPECT_NE(lastUserText(bodies[2]).find("write the checklist to the file " + path), std::string::npos)
+        EXPECT_NE(lastUserText(bodies[2]).find("write the checklist to the file `" + path + "`"), std::string::npos)
             << lastUserText(bodies[2]);
         if (complete) {
             EXPECT_EQ(r["result"], "Checked.") << r.dump();

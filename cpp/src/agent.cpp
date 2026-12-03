@@ -2563,8 +2563,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool lastToolFailed = false;
     bool loopWarned = false;
     // Unattended, a loop warned about once is not yet the end: the model gets up to two firmer turns
-    // to act before the turn stops. In DeepSWE katex it re-ran one probe after the warning, the
-    // turn stopped after 6 of its 180 minutes with no change made, and no check ran.
+    // to act before the turn stops: one warning has ended a turn a few minutes into hours, with no
+    // change made and no check run.
     int stuckNudges = 0;
     auto stuckButRoom = [&] {
         if (!cfg.headless || stuckNudges >= 2 || cancelRequested()) return false;
@@ -2688,15 +2688,73 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         m.content = "[Check before answering] " + *note;
         return m;
     };
-    // Unattended, the first answer of a turn that did work goes back once to be checked against
-    // the task: in DeepSWE all five failures ended "success" with tests still failing, and in
-    // Terminal-Bench dna-insert the primers broke limits the task stated.
-    bool checkAsked = false;
-    bool checklistChecked = false;
-    bool freshChecked = false;
-    bool claimRetried = false;
-    bool wholeSuiteAsked = false;
-    std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
+    // Unattended, the first answer of a turn that changed something goes back to be checked against
+    // the task, in short stages (FinishChecks): answers often ended "success" with tests still failing,
+    // or with limits the task stated broken.
+    FinishChecks finishChecks({
+        // The record, not the answer's word: tests that ran on part of a multi-package project are sent
+        // back once with the command for the whole of it (`cargo test -p` a dozen times, never the
+        // workspace, can leave the one existing test a change broke unrun).
+        {"whole suite",
+         [&](const std::string&) -> std::optional<FinishChecks::SendBack> {
+             if (const std::optional<std::string> note = partialSuiteNote()) {
+                 return FinishChecks::SendBack{"[Check before finishing] " + *note, *note};
+             }
+             return std::nullopt;
+         }},
+        // 1. Requirements into a checklist file, each tested from the task's words; and the either/or
+        // choices the reasoning weighed, each settled by evidence.
+        {"requirements",
+         [&](const std::string&) -> std::optional<FinishChecks::SendBack> {
+             ledger_.flush();
+             const std::vector<DecisionPoint> points = ledger_.forReplay(kReplayedChoices);
+             return FinishChecks::SendBack{requirementsCheckNote(checklistPath(), points),
+                                           "check before finishing; open choices replayed: " +
+                                               std::to_string(points.size())};
+         }},
+        // 2. Every requirement on the checklist has a test and a pass. Only a checklist kept in a file
+        // is held to: one in a reply would stay in the answer.
+        {"checklist",
+         [&](const std::string&) -> std::optional<FinishChecks::SendBack> {
+             const std::string path = checklistPath();
+             if (path.empty()) return std::nullopt;
+             std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+             const std::string text =
+                 in ? std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()) : "";
+             const std::string gaps = checklistGaps(parseChecklist(text), path);
+             if (gaps.empty()) return std::nullopt;
+             return FinishChecks::SendBack{"[Check before finishing: checklist] " + gaps, "checklist: " + gaps};
+         }},
+        // 3. The final change checked apart from this conversation: a clean copy of it, a fresh reviewer.
+        {"fresh",
+         [&](const std::string&) -> std::optional<FinishChecks::SendBack> {
+             if (!cfg.freshReview) return std::nullopt;
+             int seconds = 600;
+             if (turnDeadline_) {
+                 const auto left =
+                     std::chrono::duration_cast<std::chrono::seconds>(*turnDeadline_ - turnClock()).count();
+                 const long long reserve = (std::max)(120, cfg.timeLimitSec / 4);
+                 seconds = static_cast<int>((std::min)(600LL, (left - reserve) / 2));
+             }
+             if (seconds < 60) return std::nullopt;
+             if (const std::optional<std::string> note = freshCheckNote(seconds)) {
+                 return FinishChecks::SendBack{*note, "fresh check found problems"};
+             }
+             return std::nullopt;
+         }},
+        // 4. A claim the record doesn't show: one more turn to show it, rather than ending incomplete.
+        // "No tests were run" alone is a caveat to report, not a claim to retry.
+        {"claim",
+         [&](const std::string& answer) -> std::optional<FinishChecks::SendBack> {
+             const std::optional<ClaimGap> gap = unconfirmedClaims(answer);
+             if (!gap || gap->text.empty() || gap->kind == ClaimGap::Kind::NoTestRun) return std::nullopt;
+             return FinishChecks::SendBack{"[Check before answering] " + gap->text +
+                                               " Run the exact command that shows it now, from the project's own "
+                                               "folder, on exactly what you leave, and fix what fails; or say plainly "
+                                               "in your answer what isn't confirmed. Then give your whole answer again.",
+                                           "claim not shown: " + gap->text};
+         }},
+    });
     auto reviewStages = [&](const std::string& answer) -> std::optional<Message> {
         if (std::optional<Message> m = reviewCore(answer)) return m;
         // Room to check and still answer: a few steps, and a quarter of the time (at least a minute).
@@ -2709,84 +2767,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                  *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
             return std::nullopt;
         }
-        // The record, not the answer's word: tests that ran on part of a multi-package project are
-        // sent back once with the command for the whole of it (DeepSWE pest: `cargo test -p` a
-        // dozen times, never the workspace, and the one existing test it broke never ran).
-        if (!wholeSuiteAsked) {
-            wholeSuiteAsked = true;
-            if (const std::optional<std::string> note = partialSuiteNote()) {
-                answerBeforeCheck = answer;  // kept in case the run it asks for uses up the room
-                if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
-                console_->printAnswerRetracted("Answer sent back: " + *note);
-                Message m;
-                m.role = MessageRole::USER;
-                m.content = "[Check before finishing] " + *note;
-                return m;
-            }
-        }
-        const auto sendBack = [&](const std::string& note, const std::string& logged) {
-            answerBeforeCheck = answer;  // kept in case the check runs out of room
-            if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", logged}});
-            console_->printAnswerRetracted("Answer sent back: " + logged);
-            Message m;
-            m.role = MessageRole::USER;
-            m.content = note;
-            return std::optional<Message>(m);
-        };
-        // The check runs in stages, each a short message the model acts on before the next: one long
-        // message made it think past its reply limit before writing anything (DeepSWE cliffy, effect).
-        // 1. Requirements into a checklist file, each tested from the task's words; and the either/or
-        // choices the reasoning weighed, each settled by evidence (in DeepSWE, 12 of 19 failures had the
-        // passing reading in the model's own reasoning and dropped it).
-        if (!checkAsked) {
-            checkAsked = true;
-            ledger_.flush();
-            const std::vector<DecisionPoint> points = ledger_.forReplay(kReplayedChoices);
-            return sendBack(requirementsCheckNote(checklistPath(), points),
-                            "check before finishing; open choices replayed: " + std::to_string(points.size()));
-        }
-        // 2. Every requirement on the checklist has a test and a pass.
-        if (!checklistChecked) {
-            checklistChecked = true;
-            const std::string path = checklistPath();
-            std::string text;
-            if (!path.empty()) {
-                std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
-                text = in ? std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()) : "";
-            }
-            // Only a checklist kept in a file is held to: one in a reply would stay in the answer.
-            const std::string gaps = path.empty() ? std::string() : checklistGaps(parseChecklist(text), path);
-            if (!gaps.empty()) return sendBack("[Check before finishing: checklist] " + gaps, "checklist: " + gaps);
-        }
-        // 3. The final change checked apart from this conversation: a clean copy of it, a fresh reviewer.
-        if (!freshChecked && cfg.freshReview) {
-            freshChecked = true;
-            int seconds = 600;
-            if (turnDeadline_) {
-                const auto left = std::chrono::duration_cast<std::chrono::seconds>(*turnDeadline_ - turnClock()).count();
-                const long long reserve = (std::max)(120, cfg.timeLimitSec / 4);
-                seconds = static_cast<int>((std::min)(600LL, (left - reserve) / 2));
-            }
-            if (seconds >= 60) {
-                if (const std::optional<std::string> note = freshCheckNote(seconds)) {
-                    return sendBack(*note, "fresh check found problems");
-                }
-            }
-        }
-        // 4. A claim the record doesn't show: one more turn to show it, rather than ending incomplete.
-        if (!claimRetried) {
-            claimRetried = true;
-            // "No tests were run" alone is a caveat to report, not a claim to retry.
-            const std::optional<ClaimGap> unconfirmed = unconfirmedClaims(answer);
-            if (unconfirmed && !unconfirmed->text.empty() && unconfirmed->kind != ClaimGap::Kind::NoTestRun) {
-                return sendBack("[Check before answering] " + unconfirmed->text +
-                                    " Run the exact command that shows it now, from the project's own folder, on "
-                                    "exactly what you leave, and fix what fails; or say plainly in your answer what "
-                                    "isn't confirmed. Then give your whole answer again.",
-                                "claim not shown: " + unconfirmed->text);
-            }
-        }
-        return std::nullopt;
+        const std::optional<FinishChecks::SendBack> back = finishChecks.next(answer);
+        if (!back) return std::nullopt;
+        if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", back->logged}});
+        console_->printAnswerRetracted("Answer sent back: " + back->logged);
+        Message m;
+        m.role = MessageRole::USER;
+        m.content = back->message;
+        return m;
     };
     // The checks are there to improve an answer, never to lose one: one that throws lets the answer stand.
     auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
@@ -2798,8 +2786,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     };
     // Unattended, an answer cut off at the reply limit is asked for again, twice at most, rather than
-    // taken as it stands: in DeepSWE the reply right after the check often thought to the limit (cliffy,
-    // effect, expr), and the checklist it was to write never was.
+    // taken as it stands: the reply right after the check often thinks to the limit, and the
+    // checklist it was to write never is.
     int cutAnswerAsks = 0;
     auto askAfterCutAnswer = [&](const std::string& finishReason) -> std::optional<Message> {
         if (!cfg.headless || finishReason != "length" || cutAnswerAsks >= 2 || stepsTaken >= stepsLimit ||
@@ -2816,7 +2804,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         m.content = "[Your reply was cut off at the reply limit of " + std::to_string(cfg.replyTokenLimit()) +
                     " tokens, so its end is missing.] Don't work everything out again in one reply: take the next "
                     "step with one tool call" +
-                    std::string(checkAsked ? " (the next item of your checklist)" : "") +
+                    std::string(finishChecks.ran("requirements") ? " (the next item of your checklist)" : "") +
                     ", keeping any reasoning short; once nothing is left to do, give your whole final answer "
                     "again, shorter.";
         return m;
@@ -3623,8 +3611,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->printError(std::string("Closing answer failed: ") + e.what());
             }
         }
-        if (finalAnswer.empty() && !answerBeforeCheck.empty()) {
-            finalAnswer = answerBeforeCheck;  // the check ran out of room; the answer it checked stands
+        if (finalAnswer.empty() && !finishChecks.answerSentBack().empty()) {
+            finalAnswer = finishChecks.answerSentBack();  // the check ran out of room; the answer it checked stands
         }
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"

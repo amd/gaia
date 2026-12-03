@@ -4,6 +4,7 @@
 #include "fresh_check.h"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <random>
 #include <iterator>
@@ -34,9 +35,20 @@ struct GitOut {
     std::string out;
 };
 
-GitOut git(const std::string& dir, const std::string& args, size_t maxBytes = kListBytes) {
-    const ProcessResult r = ProcessRunner::run("git -C " + shellQuoted(dir) + " " + args, kGitTimeoutMs, "", {}, maxBytes);
+GitOut git(const std::string& dir, const std::string& args, size_t maxBytes = kListBytes, int timeoutMs = kGitTimeoutMs) {
+    const ProcessResult r = ProcessRunner::run("git -C " + shellQuoted(dir) + " " + args, timeoutMs, "", {}, maxBytes);
     return {r.timedOut ? -1 : r.exitCode, r.stdout_output};
+}
+
+// Size and change time: enough to tell that a file was written.
+std::string stampOf(const fs::path& p) {
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(p, ec);
+    if (ec || !fs::exists(st)) return "-";
+    if (fs::is_symlink(st)) return "link:" + fs::read_symlink(p, ec).u8string();
+    const auto size = fs::is_regular_file(st) ? fs::file_size(p, ec) : 0;
+    const auto time = fs::last_write_time(p, ec).time_since_epoch().count();
+    return std::to_string(size) + ":" + std::to_string(static_cast<long long>(time));
 }
 
 std::string firstLine(const std::string& text) {
@@ -89,31 +101,59 @@ void collectChanged(const fs::path& root, const fs::path& entry, fs::file_time_t
     }
 }
 
+// `src` at `dst` as a link. A symbolic link needs a privilege on Windows: there a folder is linked
+// as a junction, and a file as a hard link or else copied.
+bool linkOne(const fs::path& src, const fs::path& dst) {
+    std::error_code ec;
+    fs::create_directories(dst.parent_path(), ec);
+    const bool folder = fs::is_directory(src, ec);
+    ec.clear();
+    if (folder) {
+        fs::create_directory_symlink(src, dst, ec);
+    } else {
+        fs::create_symlink(src, dst, ec);
+    }
+    if (!ec) return true;
+#ifdef _WIN32
+    if (folder) {
+        return ProcessRunner::run("cmd /c mklink /J " + shellQuoted(dst.u8string()) + " " + shellQuoted(src.u8string()),
+                                  30000)
+                   .exitCode == 0;
+    }
+    ec.clear();
+    fs::create_hard_link(src, dst, ec);
+    if (!ec) return true;
+    ec.clear();
+    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+    return !ec;
+#else
+    return false;
+#endif
+}
+
 // Links `src` at `dst`, or, where something under it is left out, makes the folder and links
-// each of its entries except those.
-void linkTree(const fs::path& src, const fs::path& dst, const std::string& rel, const std::vector<std::string>& leaveOut) {
+// each of its entries except those. Each link made is added to `linked`; false when one couldn't be.
+bool linkTree(const fs::path& src, const fs::path& dst, const std::string& rel, const std::vector<std::string>& leaveOut,
+              std::vector<std::string>& linked) {
     std::error_code ec;
     for (const auto& out : leaveOut) {
-        if (within(rel, out)) return;  // left out whole
+        if (within(rel, out)) return true;  // left out whole
     }
     const bool holdsLeftOut = std::any_of(leaveOut.begin(), leaveOut.end(), [&](const std::string& out) {
         return within(out, rel) && out != rel;
     });
     if (!holdsLeftOut || !fs::is_directory(src, ec) || fs::is_symlink(src, ec)) {
-        fs::create_directories(dst.parent_path(), ec);
-        if (fs::is_directory(src, ec)) {
-            fs::create_directory_symlink(src, dst, ec);
-        } else {
-            fs::create_symlink(src, dst, ec);
-        }
-        return;
+        if (!linkOne(src, dst)) return false;
+        linked.push_back(src.u8string());
+        return true;
     }
     fs::create_directories(dst, ec);
     for (fs::directory_iterator it(src, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
          it.increment(ec)) {
         const std::string name = it->path().filename().u8string();
-        linkTree(it->path(), dst / it->path().filename(), rel + "/" + name, leaveOut);
+        if (!linkTree(it->path(), dst / it->path().filename(), rel + "/" + name, leaveOut, linked)) return false;
     }
+    return true;
 }
 
 }  // namespace
@@ -143,8 +183,63 @@ std::string headCommit(const std::string& root) {
     return r.exitCode == 0 ? firstLine(r.out) : "";
 }
 
-std::string turnBase(const std::string& root) {
-    const GitOut stash = git(root, "stash create", 65536);
+TreeState treeState(const std::string& folder, const std::string& gitRoot, int timeoutMs) {
+    TreeState state;
+    const auto started = std::chrono::steady_clock::now();
+    if (!gitRoot.empty()) {
+        const GitOut status = git(gitRoot, "status --porcelain=v1 -z -uall --no-renames", kListBytes, timeoutMs);
+        if (status.exitCode != 0) return state;
+        const fs::path base = fs::u8path(gitRoot);
+        for (const std::string& entry : splitNul(status.out)) {
+            if (entry.size() < 4) continue;
+            const std::string code = entry.substr(0, 2);
+            const std::string rel = entry.substr(3);
+            if (code != "??") state.trackedChanges = true;
+            state.files[rel] = code + " " + stampOf(base / fs::u8path(rel));
+        }
+        state.known = true;
+        return state;
+    }
+    // No git: every file but scratch paths, up to a bound.
+    constexpr size_t kMaxFiles = 20000;
+    std::error_code ec;
+    const fs::path base = fs::u8path(folder);
+    fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const std::string rel = slashed(fs::relative(it->path(), base, ec));
+        if (ec) return state;
+        if (isScratchPath(rel)) {
+            if (it->is_directory(ec)) it.disable_recursion_pending();
+            continue;
+        }
+        if (it->is_directory(ec) && !it->is_symlink(ec)) continue;
+        if (state.files.size() >= kMaxFiles ||
+            std::chrono::steady_clock::now() - started > std::chrono::milliseconds(timeoutMs)) {
+            return state;  // too large to stamp: not known
+        }
+        state.files[rel] = stampOf(it->path());
+    }
+    state.known = !ec;
+    return state;
+}
+
+bool treeChanged(const TreeState& before, const TreeState& after) {
+    return !before.known || !after.known || before.files != after.files;
+}
+
+std::vector<std::string> untouchedSince(const TreeState& before, const TreeState& after) {
+    std::vector<std::string> out;
+    for (const auto& [rel, stamp] : after.files) {
+        if (stamp.rfind("?? ", 0) != 0) continue;
+        const auto was = before.files.find(rel);
+        if (was != before.files.end() && was->second == stamp) out.push_back(rel);
+    }
+    return out;
+}
+
+std::string turnBase(const std::string& root, const TreeState& start) {
+    if (!start.trackedChanges) return headCommit(root);
+    const GitOut stash = git(root, "stash create", 65536, 30000);
     const std::string made = stash.exitCode == 0 ? firstLine(stash.out) : "";
     return made.empty() ? headCommit(root) : made;
 }
@@ -286,7 +381,12 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
     for (const auto& entry : splitNul(ignored.out)) {
         const std::string rel = withoutSlash(entry);
         if (rel.empty()) continue;
-        linkTree(fs::u8path(root) / fs::u8path(rel), fs::u8path(dest) / fs::u8path(rel), rel, leaveOut);
+        // A copy missing a dependency folder would fail its tests for a reason that isn't the change.
+        if (!linkTree(fs::u8path(root) / fs::u8path(rel), fs::u8path(dest) / fs::u8path(rel), rel, leaveOut,
+                      copy.linked)) {
+            copy.error = "could not link " + rel + " into the copy";
+            return copy;
+        }
     }
     copy.dir = dest;
     return copy;
@@ -309,15 +409,22 @@ std::string movedCommand(const std::string& command, const std::string& root, co
     return out + command.substr(i);
 }
 
-std::string changeDiff(const CleanCopy& copy, const std::string& base, size_t maxChars) {
+std::string changeDiff(const CleanCopy& copy, const std::string& base, size_t maxChars,
+                       const std::vector<std::string>& notChanged) {
     if (copy.dir.empty()) return "";
     const std::string list = copy.dir + ".paths";
+    const std::set<std::string> skip(notChanged.begin(), notChanged.end());
+    size_t listed = 0;
     {
         std::ofstream paths(fs::u8path(list), std::ios::binary);
-        for (const auto& rel : copy.untracked) paths << rel << '\0';
+        for (const auto& rel : copy.untracked) {
+            if (skip.count(rel)) continue;
+            paths << rel << '\0';
+            ++listed;
+        }
     }
     git(copy.dir, "add -u");
-    if (!copy.untracked.empty()) {
+    if (listed > 0) {
         git(copy.dir, "add -f --pathspec-from-file=" + shellQuoted(list) + " --pathspec-file-nul");
     }
     std::error_code ec;
