@@ -320,6 +320,29 @@ TEST(FreshCheck, RemovingACopyLeavesWhatItsLinksPointTo) {
     fs::remove_all(dir, ec);
 }
 
+// Where only `*.pyc` is ignored, git lists `__pycache__/` and the files in it: the folder is linked
+// once and the copy is made (linking a file through the linked folder failed, and no copy was made).
+TEST(FreshCheck, AFolderGitListsWithFilesInsideIsLinkedOnce) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_pyc");
+    fs::remove_all(root);
+    write(root / ".gitignore", "*.pyc\n");
+    write(root / "pkg" / "__init__.py", "x = 1\n");
+    git(root, "init -q");
+    git(root, "-c user.email=t@t -c user.name=t add -A");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    write(root / "pkg" / "__pycache__" / "__init__.cpython-312.pyc", "bytes");
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
+    const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
+    EXPECT_FALSE(copy.dir.empty()) << copy.error;
+    EXPECT_TRUE(copy.notLinked.empty());
+    EXPECT_TRUE(fs::exists(dest / "pkg" / "__pycache__" / "__init__.cpython-312.pyc"));
+    fresh::removeTree(dest.u8string());
+    EXPECT_TRUE(fs::exists(root / "pkg" / "__pycache__" / "__init__.cpython-312.pyc"));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 // Untracked files the user had before the turn, untouched, are not the turn's change.
 TEST(FreshCheck, UntrackedFilesFromBeforeTheTurnAreNotTheChange) {
     if (!haveGit()) GTEST_SKIP() << "git is not installed";

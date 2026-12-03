@@ -435,15 +435,19 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         copy.untracked.push_back(rel);
     }
     // What git ignores, as it is in the project (dependencies, builds), less what this run changed.
+    // git can list a folder and files inside it (`__pycache__/` and its `.pyc` files when only `*.pyc`
+    // is ignored): what is inside a linked folder is already there. One that can't be linked is left
+    // out and said: the copy is still made, and what needs it (a rerun) is skipped.
     const GitOut ignored = git(root, "ls-files -z --others --ignored --exclude-standard --directory");
+    std::vector<std::string> done;
     for (const auto& entry : splitNul(ignored.out)) {
         const std::string rel = withoutSlash(entry);
         if (rel.empty()) continue;
-        // A copy missing a dependency folder would fail its tests for a reason that isn't the change.
+        if (std::any_of(done.begin(), done.end(), [&](const std::string& d) { return within(rel, d); })) continue;
+        done.push_back(rel);
         if (!linkTree(fs::u8path(root) / fs::u8path(rel), fs::u8path(dest) / fs::u8path(rel), rel, leaveOut,
                       copy.linked)) {
-            copy.error = "could not link " + rel + " into the copy";
-            return copy;
+            copy.notLinked.push_back(rel);
         }
     }
     copy.dir = dest;

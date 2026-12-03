@@ -4715,6 +4715,28 @@ TEST(GaiaAgentTest, AWholeSuiteRunAtTheRootIsNotInADifferentFolder) {
               "the tests that passed ran in a different folder from the last change");
 }
 
+// An edit whose files are all under a temp folder (a checklist, notes) is not a change: the test
+// runs before it still cover the project. One that touches a project file is.
+TEST(GaiaAgentTest, AnEditUnderATempFolderLeavesTheTestRunsCurrent) {
+    const std::string ok = "4 passed in 0.02s\n";
+    const auto runsAfter = [&](const std::string& command) {
+        return GaiaAgent::passingTestRuns(
+            {edit("/p/stats.py"), shellRunIn("/p", "pytest -q", 0, ok), shellRunIn("/p", command, 0, "")});
+    };
+    for (const std::string& temp :
+         {std::string("sed -i 's/status: untested/status: pass/g' /tmp/gaia-check-x/checklist.md"),
+          std::string("cd /p && sed -i -e 's/a/b/' /tmp/notes/a.py /var/tmp/b.py"),
+          std::string("perl -pi -e 's/a/b/' /tmp/scratch/a.py"), std::string("echo 'x = 1' > /tmp/try.py")}) {
+        EXPECT_EQ(runsAfter(temp).size(), 1u) << temp;
+    }
+    for (const std::string& project :
+         {std::string("sed -i 's/1/2/' stats.py"), std::string("sed -i 's/1/2/' /p/stats.py"),
+          std::string("sed -i 's/a/b/' /tmp/x/a.py stats.py"), std::string("git checkout -- stats.py"),
+          std::string("echo 'x = 1' > /p/a.py"), std::string("sed -i 's/a/b/' /tmp/x/a.py && sed -i 's/a/b/' b.py")}) {
+        EXPECT_TRUE(runsAfter(project).empty()) << project;
+    }
+}
+
 TEST(GaiaAgentTest, PassingTestRunsAreTheLatestPassesAfterTheLastChange) {
     const std::string ok = "4 passed in 0.02s\n";
     const auto runs = GaiaAgent::passingTestRuns({
@@ -4820,9 +4842,8 @@ TEST(GaiaAgentTest, ARerunThatTimesOutInTheCleanCopyIsNotAFailure) {
 #endif
 }
 
-// A turn whose change is empty (it rebuilt only what git ignores) has nothing for a reviewer, nor has one
-// where no test passed; and a changed ignored file whose tests still pass in the clean copy is no reason
-// to send the answer back.
+// A turn whose change is empty (it rebuilt only what git ignores) has nothing for a reviewer; and a
+// changed ignored file whose tests still pass in the clean copy is no reason to send the answer back.
 TEST(GaiaAgentTest, NoReviewerIsAskedAboutAnEmptyChange) {
 #ifdef _WIN32
     GTEST_SKIP() << "the fake runner is a POSIX shell script";
@@ -4846,10 +4867,9 @@ TEST(GaiaAgentTest, NoReviewerIsAskedAboutAnEmptyChange) {
               0);
     fs::last_write_time(repo / "gen" / "out.txt", fs::file_time_type::clock::now() - std::chrono::hours(1));
 
-    // An empty change with a passing test; then a real change that no test ran on.
+    // An empty change with a passing test.
     for (const std::vector<std::string>& commands :
-         {std::vector<std::string>{"cd " + q + " && printf new > gen/out.txt", "cd " + q + " && ./bin/pytest"},
-          std::vector<std::string>{"cd " + q + " && echo x=2 > calc.sh"}}) {
+         {std::vector<std::string>{"cd " + q + " && printf new > gen/out.txt", "cd " + q + " && ./bin/pytest"}}) {
         bench::MockLlmServer mock;
         for (const std::string& c : commands) mock.pushResponse(shellCall(c));
         for (const char* a : {"Done.", "Checked.", "Still checked.", "Last answer.", "Spare.", "Spare."}) {
@@ -5014,6 +5034,132 @@ TEST(GaiaAgentTest, OutsideGitWhatTheTurnRanDecidesTheCheck) {
 // DeepSWE eicrud, end to end: the tests pass in the project only because the run rebuilt a file git
 // ignores. The fresh check finds the file, reruns the passing tests in a clean copy where they fail,
 // asks a reviewer that sees only the task and the diff, and sends the findings back once.
+namespace {
+
+// A git repository at a fresh temp path with a fake pytest in bin/ (it passes) and calc.sh, committed
+// on branch `base`.
+fs::path freshRepo(const std::string& name) {
+    const fs::path repo = fs::temp_directory_path() / testsupport::perProcess(name);
+    fs::remove_all(repo);
+    fs::create_directories(repo / "bin");
+    std::ofstream(repo / "calc.sh") << "x=1\n";
+    std::ofstream(repo / "bin" / "pytest") << "#!/bin/sh\necho '1 passed in 0.01s'\n";
+    fs::permissions(repo / "bin" / "pytest", fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read);
+    const std::string q = "'" + repo.u8string() + "'";
+    EXPECT_EQ(ProcessRunner::run("git -C " + q + " init -q -b base && git -C " + q +
+                                     " -c user.email=t@t -c user.name=t add -A && git -C " + q +
+                                     " -c user.email=t@t -c user.name=t commit -q -m base",
+                                 30000)
+                  .exitCode,
+              0);
+    return repo;
+}
+
+struct FreshTurn {
+    std::vector<std::string> bodies;
+    std::vector<json> steps;
+};
+
+// One unattended turn in `repo` with the fresh check on: `commands` in the agent's shell, then
+// answers, the reviewer's report among them.
+FreshTurn freshTurn(const fs::path& repo, const std::vector<std::string>& commands) {
+    bench::MockLlmServer mock;
+    for (const std::string& c : commands) mock.pushResponse(shellCall(c));
+    for (const char* a : {"Done.", "Checked.", "Still checked.", "Review done.\nFAILING: 0", "Last answer.", "Spare.",
+                          "Spare."}) {
+        mock.pushResponse(answer(a));
+    }
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 40;
+    cfg.freshReview = true;
+    GaiaAgent::Options o;
+    o.skills = false;
+    o.webTools = false;
+    o.memoryPath = ":memory:";
+    o.fullAccess = true;
+    o.unattended = true;
+    o.shell = BashTools::newSession(repo.u8string());
+    FreshTurn turn;
+    const fs::path before = fs::current_path();
+    fs::current_path(repo);
+    {
+        GaiaAgent agent(cfg, o);
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        agent.setStepLogger([&turn](const json& step) { turn.steps.push_back(step); });
+        agent.processQuery("Make x 2 in calc.sh.");
+    }
+    fs::current_path(before);
+    turn.bodies = mock.receivedBodies();
+    return turn;
+}
+
+bool reviewerAsked(const FreshTurn& turn) {
+    bool brief = false, status = false;
+    for (const std::string& body : turn.bodies) brief |= body.find("FAILING: <number of failing tests>") != std::string::npos;
+    for (const json& step : turn.steps) status |= step.contains("reviewer_status");
+    return brief && status;
+}
+
+}  // namespace
+
+// A change no test passed on still gets the reviewer: it writes its own tests from the task. Only
+// the rerun in the clean copy needs a passing run.
+TEST(GaiaAgentTest, AChangeNoTestPassedOnStillGetsAReviewer) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the commands are POSIX shell";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const fs::path repo = freshRepo("gaia_fresh_norun");
+    const std::string q = "'" + repo.u8string() + "'";
+    const FreshTurn turn = freshTurn(repo, {"cd " + q + " && echo x=2 > calc.sh"});
+    EXPECT_TRUE(reviewerAsked(turn));
+    for (const json& step : turn.steps) EXPECT_FALSE(step.contains("rerun")) << "no passing run to rerun";
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+#endif
+}
+
+// The clean copy reruns the test part of a passing command, not what follows it (`| tail`, a commit,
+// `git log base..`, which fail in the copy for their own reasons); and the agent ticking off its
+// checklist in a temp folder afterwards leaves that run current.
+TEST(GaiaAgentTest, TheCleanCopyRerunsOnlyTheTestPartOfACommand) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the commands are POSIX shell";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const fs::path repo = freshRepo("gaia_fresh_part");
+    const std::string q = "'" + repo.u8string() + "'";
+    const fs::path notes = fs::temp_directory_path() / testsupport::perProcess("gaia_fresh_notes");
+    fs::create_directories(notes);
+    std::ofstream(notes / "list.md") << "R1 | status: untested\n";
+    const FreshTurn turn = freshTurn(
+        repo, {"cd " + q + " && git checkout -q -b fix && echo x=2 > calc.sh",
+               "cd " + q + " && ./bin/pytest | tail -3 && git -c user.email=t@t -c user.name=t commit -qam fix && "
+               "git log --oneline base..",
+               "sed -i 's/status: untested/status: pass/g' '" + (notes / "list.md").u8string() + "'"});
+    int reruns = 0;
+    for (const json& step : turn.steps) {
+        if (!step.contains("rerun")) continue;
+        ++reruns;
+        const std::string rerun = step["rerun"].get<std::string>();
+        EXPECT_EQ(rerun.find("git"), std::string::npos) << rerun;
+        EXPECT_NE(rerun.find("./bin/pytest"), std::string::npos) << rerun;
+        EXPECT_EQ(step["exit_code"], 0) << rerun;
+        EXPECT_EQ(step["passed"], true) << rerun;
+    }
+    EXPECT_EQ(reruns, 1) << "the run before the checklist edit is still current";
+    for (const std::string& body : turn.bodies) {
+        EXPECT_EQ(body.find("but run again in a clean copy"), std::string::npos);
+    }
+    EXPECT_TRUE(reviewerAsked(turn));
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+    fs::remove_all(notes, ec);
+#endif
+}
+
 TEST(GaiaAgentTest, TheFreshCheckRerunsPassingTestsInACleanCopyAndAsksAReviewer) {
 #ifdef _WIN32
     GTEST_SKIP() << "the fake runner is a POSIX shell script";

@@ -67,6 +67,7 @@ struct CleanCopy {
     std::string error;  // why not
     std::vector<std::string> untracked;  // files copied in that git doesn't track yet (relative)
     std::vector<std::string> linked;     // what the copy links to in the project (ignored files and folders)
+    std::vector<std::string> notLinked;  // ignored files or folders that could not be linked (relative)
 };
 
 /// A copy of `root` as git would hand it on: HEAD, then the changes not committed yet, then the
@@ -74,8 +75,8 @@ struct CleanCopy {
 /// those in `leaveOut` (relative paths), which the copy doesn't have. Where a symbolic link can't be
 /// made (Windows without the privilege), a folder is linked as a junction and a file as a hard link
 /// or a copy; remove the copy with removeTree, which leaves what a junction points to. No copy (an error) for a repository too large to copy in time, one with submodules or
-/// LFS files (the copy would lack them), new files too large to copy, or a file that could not be
-/// copied or linked.
+/// LFS files (the copy would lack them), new files too large to copy, or a new file that could not be
+/// copied. An ignored file or folder that could not be linked is left out and listed in `notLinked`.
 CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const std::vector<std::string>& leaveOut);
 
 /// `command` with each mention of `root` (as a whole path or its start) pointed at `copy`.

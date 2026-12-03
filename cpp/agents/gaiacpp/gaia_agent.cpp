@@ -3412,9 +3412,11 @@ bool copiesOverCode(const std::string& segment) {
     return std::regex_search(dest, source) || (recursive && std::regex_match(words[0], copyVerb));
 }
 
-// A shell command that rewrites code in place: sed -i, a patch, a git checkout, a redirect, a copy,
+bool shellWritesOnlyTemp(const std::string& command);
+
+// A shell command that edits files in place: sed -i, a patch, a git checkout, a redirect, a copy,
 // move or tee into a source file. `git checkout -b name` only makes a branch at the current commit.
-bool shellChangesCode(const std::string& command) {
+bool shellEditsFiles(const std::string& command) {
     static const std::regex edit(
         R"(\bsed\s+(?:-[^\s]*\s+)*-[a-zA-Z]*i|\bperl\s+-[a-zA-Z]*i)"
         R"(|\bgit\s+(?:apply|am|checkout(?!\s+-[bB]\s+[^\s;&|]+\s*(?:$|[;&|\n]))|restore|revert|cherry-pick|)"
@@ -3431,6 +3433,12 @@ bool shellChangesCode(const std::string& command) {
     return false;
 }
 #undef GAIA_SOURCE_EXT
+
+// A shell command that rewrites the project's code: one that edits files, unless every file it
+// edits is under a temp folder (notes, a checklist, scratch copies are not the change).
+bool shellChangesCode(const std::string& command) {
+    return shellEditsFiles(command) && !shellWritesOnlyTemp(command);
+}
 
 // A write a test run could depend on; docs and notes leave an earlier run standing.
 bool changesCode(const GaiaAgent::CallSeen& c) {
@@ -3469,6 +3477,69 @@ bool isUnder(const std::string& path, const std::string& folder) {
     if (path == folder) return true;
     const std::string prefix = folder.back() == '/' ? folder : folder + "/";
     return path.compare(0, prefix.size(), prefix) == 0;
+}
+
+// Whether `path` (absolute) is under a temp folder: /tmp, /var/tmp, /dev/shm or the system's.
+bool underTempFolder(const std::string& rawPath) {
+    const std::string path = comparablePath(rawPath);
+    if (!isAbsolutePath(path)) return false;
+    std::vector<std::string> temps = {"/tmp", "/var/tmp", "/dev/shm"};
+    std::error_code ec;
+    const std::string sysTemp = comparablePath(fs::temp_directory_path(ec).u8string());
+    if (!ec && !sysTemp.empty()) temps.push_back(sysTemp);
+    return std::any_of(temps.begin(), temps.end(), [&](const std::string& t) { return isUnder(path, t); });
+}
+
+// Whether each part of a command that edits files names only files under a temp folder:
+// `sed -i 's/a/b/' /tmp/x/list.md`, `perl -pi -e '...' /tmp/a.py`, `echo x > /tmp/a.py`, `tee /tmp/a.py`.
+// A git command, a relative path or no file named at all: no.
+bool shellWritesOnlyTemp(const std::string& command) {
+    static const std::regex word(R"((?:"[^"]*"|'[^']*'|\S)+)");
+    static const std::regex inPlace(R"(^(?:sed|perl|tee)$)");
+    static const std::regex redirect(R"(^[0-9&]?>>?(.*)$)");
+    bool any = false;
+    for (const std::string& segment : shellSegments(command)) {
+        if (!shellEditsFiles(segment)) continue;
+        std::vector<std::string> words;
+        for (std::sregex_iterator it(segment.begin(), segment.end(), word), end; it != end; ++it) {
+            std::string w = it->str();
+            w.erase(std::remove_if(w.begin(), w.end(), [](char ch) { return ch == '"' || ch == '\''; }), w.end());
+            words.push_back(w);
+        }
+        if (words.empty()) return false;
+        const bool edits = std::regex_match(words[0], inPlace);
+        const bool takesScript = words[0] != "tee";
+        std::vector<std::string> files;
+        bool scriptSeen = false;
+        for (size_t i = 1; i < words.size(); ++i) {
+            const std::string& w = words[i];
+            std::smatch m;
+            if (std::regex_match(w, m, redirect)) {
+                const std::string target = m[1].str();
+                if (!target.empty()) files.push_back(target);
+                else if (i + 1 < words.size()) files.push_back(words[++i]);
+                continue;
+            }
+            if (!edits) continue;  // `echo text > file`: only the redirect writes
+            if (w == "-e" || w == "--expression" || w == "-E") {
+                ++i;  // its script
+                scriptSeen = true;
+                continue;
+            }
+            if (w.size() > 1 && w[0] == '-') continue;
+            if (takesScript && !scriptSeen) {
+                scriptSeen = true;  // the first word that isn't an option: the script
+                continue;
+            }
+            files.push_back(w);
+        }
+        if (files.empty()) return false;
+        for (const std::string& f : files) {
+            if (!underTempFolder(f)) return false;
+        }
+        any = true;
+    }
+    return any;
 }
 
 std::string parentOf(const std::string& p) {
@@ -3759,13 +3830,7 @@ bool isNamed(const std::vector<std::string>& named, const std::string& command) 
 // from the last change".
 bool isScratchWrite(const GaiaAgent::CallSeen& c) {
     if (!c.args.is_object() || !c.args.contains("path") || !c.args["path"].is_string()) return false;
-    const std::string path = comparablePath(c.args["path"].get<std::string>());
-    if (!isAbsolutePath(path)) return false;
-    std::vector<std::string> temps = {"/tmp", "/var/tmp", "/dev/shm"};
-    std::error_code ec;
-    const std::string sysTemp = comparablePath(fs::temp_directory_path(ec).u8string());
-    if (!ec && !sysTemp.empty()) temps.push_back(sysTemp);
-    return std::any_of(temps.begin(), temps.end(), [&](const std::string& t) { return isUnder(path, t); });
+    return underTempFolder(c.args["path"].get<std::string>());
 }
 
 TestRunScan scanTestRuns(const std::vector<GaiaAgent::CallSeen>& calls, const std::vector<std::string>& named = {}) {
@@ -5142,6 +5207,22 @@ std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::s
            "(quoted), and what happened. Last, a line exactly `FAILING: <number of failing tests>`.";
 }
 
+// The part of a test command to run again: up to the end of the part that starts the runner, with
+// what sets it up before (`cd`, `export`). What follows (`| tail -3`, `&& git commit`, `&& git log
+// main..`) is not the test, and in the copy may fail for its own reasons. The whole command when
+// cutting it would split a quoted string.
+std::string rerunPart(const std::string& command) {
+    const std::optional<RunnerAt> runner = runnerAt(command);
+    if (!runner || runner->partTo >= command.size()) return command;
+    std::string part = command.substr(0, runner->partTo);
+    if (std::count(part.begin(), part.end(), '\'') % 2 != 0 || std::count(part.begin(), part.end(), '"') % 2 != 0 ||
+        std::count(part.begin(), part.end(), '(') != std::count(part.begin(), part.end(), ')')) {
+        return command;
+    }
+    while (!part.empty() && std::isspace(static_cast<unsigned char>(part.back()))) part.pop_back();
+    return part.empty() ? command : part;
+}
+
 std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
     if (turnGitRoot_.empty() || seconds < 60) return std::nullopt;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
@@ -5155,12 +5236,11 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
     // (a cache or a build folder the run touched is no problem when the tests pass without it).
     std::string ignoredNote;
 
-    // Only a passing test run gives the copy something to rerun and the reviewer a runner known to
-    // work: without one, no copy is made.
+    // The test runs that passed after the last change are rerun in the copy; with none, only the
+    // reviewer runs there.
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
     std::vector<std::pair<std::string, std::string>> runs = passingTestRuns(seen);
-    if (runs.empty()) return std::nullopt;
     if (runs.size() > 3) runs.erase(runs.begin(), runs.end() - 3);
 
     // 1. Files git ignores that this run changed: not in the change, so nobody else has them.
@@ -5185,11 +5265,13 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
         std::string dir;
         ~RemoveCopy() { fresh::removeTree(dir); }  // links are removed, never what they point to
     } removeCopy{dest};
-    logStep({{"kind", "fresh_check"}, {"copy", copy.dir}, {"error", copy.error}, {"ignored_changed", ignored.size()}});
+    logStep({{"kind", "fresh_check"}, {"copy", copy.dir}, {"error", copy.error}, {"ignored_changed", ignored.size()},
+             {"passing_runs", runs.size()}, {"not_linked", copy.notLinked.size()}});
 
     if (!copy.dir.empty()) {
-        // 3. The tests that passed in the project, run again in the copy.
-        for (const auto& [command, folder] : runs) {
+        // 3. The tests that passed in the project, run again in the copy: not where an ignored file or
+        // folder could not be linked into it (a run would fail for that, not for the change).
+        for (const auto& [command, folder] : copy.notLinked.empty() ? runs : decltype(runs){}) {
             const int budget = (std::min)(600, secondsLeft() / 2);
             if (budget < 30 || isCancelled()) break;
             const std::string where = folder.empty() ? copy.dir : fresh::movedCommand(folder, root, copy.dir);
@@ -5201,7 +5283,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             for (const auto& [name, value] : agentShell.environment()) {
                 shell.setEnv(name, fresh::movedCommand(value, root, copy.dir));
             }
-            const std::string moved = fresh::movedCommand(command, root, copy.dir);
+            const std::string moved = fresh::movedCommand(rerunPart(command), root, copy.dir);
             const ProcessResult r = shell.run(moved, budget * 1000, 400000);
             const json shown = {{"cwd", shell.cwd()},
                                 {"exit_code", r.exitCode},
@@ -5211,7 +5293,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             const ShellRun run = readShellRun(shown.dump(-1, ' ', false, json::error_handler_t::replace));
             const RunVerdict verdict = testRunVerdict(moved, run, r.exitCode == 0 && !r.timedOut,
                                                       readRunnerSummary(run.text, moved));
-            logStep({{"kind", "fresh_check"}, {"rerun", headOf(command, 200)}, {"exit_code", r.exitCode},
+            logStep({{"kind", "fresh_check"}, {"rerun", headOf(moved, 200)}, {"exit_code", r.exitCode},
                      {"passed", verdict == RunVerdict::Passed}, {"timed_out", r.timedOut}});
             // Out of time is not checked, not failed: the copy may just be slower to build from cold.
             if (verdict == RunVerdict::Passed || r.timedOut) continue;
@@ -5224,8 +5306,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
         }
 
         // 4. A reviewer that knows only the task and the diff writes and runs tests in the copy. Not for
-        // a turn whose change is empty (nothing to review), nor one where no test passed: with no runner
-        // known to work, the reviewer spends its time setting one up.
+        // a turn whose change is empty (nothing to review).
         const int reviewSeconds = secondsLeft() - 15;
         const bool reviewerCanRun = options_.fullAccess && options_.unattended;  // else each command is refused
         // Untracked files that were there before the turn and are untouched are not its change.
