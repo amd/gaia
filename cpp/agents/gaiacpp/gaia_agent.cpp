@@ -80,6 +80,12 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 
 GaiaAgent::~GaiaAgent() = default;
 
+void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
+    if (!memory_ || memoryOff() || memoryPrivate()) return;
+    memory_->storeTurn(sessionId, "user", request);
+    memory_->storeTurn(sessionId, "assistant", answer);
+}
+
 const char* GaiaAgent::documentsOffNotice() {
     return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
            "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
@@ -693,7 +699,7 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir);
         if (!why.empty()) return refuse(why);
     }
-    static const std::set<std::string> reads = {"recall"};
+    static const std::set<std::string> reads = {"recall", "search_past_conversations"};
     static const std::set<std::string> writes = {"remember", "update_memory", "forget"};
     if (memoryOff() && (reads.count(tool.name) || writes.count(tool.name))) {
         return refuse("Memory is off for this chat: nothing is read from or saved to it.");
@@ -1031,10 +1037,10 @@ void GaiaAgent::onTurnStart() {
     const bool memPrivate = memoryPrivate();
     const auto& withheld = compactWithheldTools();
     std::set<std::string> gated(withheld.begin(), withheld.end());
-    gated.insert({"recall", "remember", "update_memory", "forget"});
+    gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget"});
     for (const auto& name : gated) {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
-        if (name == "recall") on = on && !memOff;
+        if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
         if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);

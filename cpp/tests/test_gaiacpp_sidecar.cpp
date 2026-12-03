@@ -1754,8 +1754,8 @@ TEST_F(GaiacppSidecar, RunIdEqualToAChatsIdDoesNotTakeOverThatChat) {
     EXPECT_EQ(still->status, 200) << "the chat was dropped with the one-off turn: " << still->body;
 }
 
-// The Memory page works on gaiacpp's own store: list, search, add, edit, forget.
-TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInGaiacppsOwnStore) {
+// The memory routes list, search, add, edit and forget in the store both agents share.
+TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInTheSharedStore) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
     auto empty = send("GET", "/v1/gaia/memory", bearer());
@@ -1782,8 +1782,8 @@ TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInGaiacppsOwnSto
     EXPECT_EQ(lj["available"], true);
     EXPECT_EQ(lj["total"], 2);
     EXPECT_EQ(lj["store"]["agent"], "gaiacpp");
-    EXPECT_NE(fs::path(lj["store"]["path"].get<std::string>()).filename().string().find("memory-cpp"),
-              std::string::npos);
+    EXPECT_EQ(fs::path(lj["store"]["path"].get<std::string>()).filename().string(), "memory.db")
+        << "the Python agent's store: one memory for both agents";
 
     auto found = send("GET", "/v1/gaia/memory?q=Odalys", bearer());
     ASSERT_TRUE(found);

@@ -65,6 +65,8 @@ _SCRUBBED_ENV = (
     "GAIA_LEMONADE_EMBEDDED",
     "LEMONADE_BASE_URL",
     "LEMONADE_API_KEY",
+    "GAIA_UI_TOKEN_FILE",
+    "GAIA_UI_ALLOWED_HOSTS",
 )
 
 #: A small built-in model: these bugs are about lifecycle, not model size.

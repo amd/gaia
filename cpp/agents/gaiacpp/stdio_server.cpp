@@ -1092,7 +1092,7 @@ json StdioServer::memoryDump() {
     int sensitive = 0;
     std::set<std::string> entities;
     for (const auto& e : entries) {
-        const std::string ctx = e.domain.empty() ? "global" : e.domain;
+        const std::string& ctx = e.context;
         json item = {{"id", e.id}, {"category", e.category}, {"content", e.content}, {"context", ctx},
                      {"sensitive", e.sensitive}, {"created_at", e.createdAt}, {"updated_at", e.updatedAt}};
         if (!e.entity.empty()) {
