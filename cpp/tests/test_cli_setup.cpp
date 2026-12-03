@@ -311,7 +311,7 @@ public:
     }
     bool ok() const { return ok_; }
     bool setPath(bool machine, const std::string& value) const {
-        const wchar_t* sub = machine ? L"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+        const wchar_t* sub = machine ? L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
                                      : L"Environment";
         HKEY key = nullptr;
         if (RegCreateKeyExW(machine ? machine_ : user_, sub, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) !=
@@ -350,7 +350,7 @@ TEST(CliSetupRealHostTest, RefreshPathAddsTheRegistrysNewFoldersOnly) {
         PrivateRegistry registry(dir);
         ASSERT_TRUE(registry.ok()) << "could not map the registry to private hives";
         ASSERT_TRUE(registry.setPath(true, machinebin + ";" + already + ";"));
-        ASSERT_TRUE(registry.setPath(false, userbin + ";relative\bin;" + missing + ";%GAIA_TEST_UNSET_9931%\x;" +
+        ASSERT_TRUE(registry.setPath(false, userbin + ";relative\\bin;" + missing + ";%GAIA_TEST_UNSET_9931%\\x;" +
                                                 machinebin));
         ScopedPathVar path(already);
         const CliSetupHost host = realCliSetupHost();
