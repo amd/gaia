@@ -6,6 +6,9 @@ cpp/tests/fixtures/*.jpg binary
 # would change the hash and fail the vectors on Windows only.
 tests/fixtures/skill_audit_digest/** -text
 
+# gaiacpp undo-record blobs are checked by SHA-256, byte for byte.
+tests/fixtures/gaiacpp_turn_record/blobs/** -text
+
 # Chunk-boundary fixtures are a byte-exact cross-runtime contract; a CRLF
 # checkout rewrites the documents the committed chunks were generated from.
 cpp/tests/fixtures/chunking/* -text
