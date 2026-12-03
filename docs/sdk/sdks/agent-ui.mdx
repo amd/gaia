@@ -1834,7 +1834,10 @@ agent at once, so they take effect on its next step.
 
     Refusals carry `detail.status`: `not_in_chat` or `gone` (**404**),
     `symlink` (**400**), `protected` or `outside` (**403**), `too_large`
-    (**413**, over 1 MB) and `not_text` (**415**).
+    (**413**, over 1 MB) and `not_text` (**415**). `outside` means the file is
+    neither under the document roots (home and `GAIA_DOCUMENT_ROOTS`) nor in a
+    folder this chat was given, so a document GAIA wrote on another drive the
+    chat may use still opens.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">
