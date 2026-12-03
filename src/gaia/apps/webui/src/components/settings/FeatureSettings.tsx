@@ -44,6 +44,9 @@ function withSlot(text: string, node: ReactNode): ReactNode {
 
 const Size = ({ text }: { text: string }) => <bdi dir="ltr">{text}</bdi>;
 
+/** A change on its way to the server: shown at once, since applying it reloads models. */
+type Pending = { mode: HarnessUpdate['mode'] } | { part: HarnessPartId; on: boolean };
+
 /** The parts that differ from `mode`, which is what the server keeps as overrides. */
 function overridesFor(view: HarnessView, mode: HarnessModeId, parts: HarnessParts): Partial<HarnessParts> {
     const shipped = view.modes[mode];
@@ -86,6 +89,7 @@ export function FeatureSettings() {
     // Shown beside the control that was used, so it isn't off screen.
     const [saveError, setSaveError] = useState<{ at: 'modes' | 'parts'; text: string } | null>(null);
     const [saving, setSaving] = useState(false);
+    const [pending, setPending] = useState<Pending | null>(null);
     const inFlight = useRef(false);
 
     const load = useCallback(async () => {
@@ -108,10 +112,11 @@ export function FeatureSettings() {
         return () => clearInterval(timer);
     }, [busy]);
 
-    const save = async (at: 'modes' | 'parts', body: HarnessUpdate) => {
+    const save = async (at: 'modes' | 'parts', body: HarnessUpdate, shown: Pending) => {
         if (inFlight.current) return;
         inFlight.current = true;
         setSaving(true);
+        setPending(shown);
         setSaveError(null);
         const modelBefore = useModelStore.getState().active?.model ?? null;
         try {
@@ -127,6 +132,7 @@ export function FeatureSettings() {
         } finally {
             inFlight.current = false;
             setSaving(false);
+            setPending(null);
         }
     };
 
@@ -157,6 +163,12 @@ export function FeatureSettings() {
     const modeName = ref(view.auto ? 'features.mode.auto.name' : `features.mode.${view.mode}.name`);
     const agentName = ref(view.harness === 'gaiacpp' ? 'setup.agent.gaiacpp' : 'setup.agent.gaiapy');
     const noTextBuild = !view.image_reading_available;
+    const pendingMode = pending && 'mode' in pending ? pending.mode : null;
+    const pendingPart = pending && 'part' in pending ? pending : null;
+    const shownAuto = pendingMode ? pendingMode === 'auto' : view.auto;
+    // What Automatic resolves to before the server says: the mode it would pick.
+    const shownMode = pendingMode && pendingMode !== 'auto' ? pendingMode : pendingMode === 'auto' && !view.auto ? view.recommended : view.mode;
+    const spinner = <Loader2 size={13} className="spin" aria-hidden="true" />;
     // On Full-featured, Memory keeps the search model loaded while it is on.
     const docsOffFrees = view.harness === 'gaiacpp' || !view.parts.memory;
 
@@ -180,22 +192,24 @@ export function FeatureSettings() {
                 <button
                     type="button"
                     role="radio"
-                    aria-checked={view.auto}
-                    className={`features-mode features-mode-auto${view.auto ? ' is-active' : ''}`}
+                    aria-checked={shownAuto}
+                    className={`features-mode features-mode-auto${shownAuto ? ' is-active' : ''}`}
                     data-mode="auto"
                     disabled={locked}
                     aria-busy={saving}
-                    onClick={() => { if (!view.auto || customized) void save('modes', { mode: 'auto', overrides: {} }); }}
+                    onClick={() => { if (!view.auto || customized) void save('modes', { mode: 'auto', overrides: {} }, { mode: 'auto' }); }}
                 >
                     <span className="features-mode-name">
                         <Wand2 size={15} aria-hidden="true" /> {t('features.mode.auto.name')}
+                        {pendingMode === 'auto' && spinner}
                     </span>
                     <span className="features-mode-what">{autoText(view, t)}</span>
                 </button>
                 {MODES.map((mode) => {
                     const Icon = MODE_ICON[mode];
-                    const picked = !view.auto && view.mode === mode;
-                    const inUse = view.auto && view.mode === mode;
+                    const chosen = !view.auto && view.mode === mode;
+                    const picked = !shownAuto && shownMode === mode;
+                    const inUse = shownAuto && shownMode === mode;
                     const recommended = view.recommended === mode;
                     const saved = view.mode_saved_mb[mode] ?? 0;
                     return (
@@ -208,10 +222,11 @@ export function FeatureSettings() {
                             data-mode={mode}
                             disabled={locked}
                             aria-busy={saving}
-                            onClick={() => { if (!picked || customized) void save('modes', { mode, overrides: {} }); }}
+                            onClick={() => { if (!chosen || customized) void save('modes', { mode, overrides: {} }, { mode }); }}
                         >
                             <span className="features-mode-name">
                                 <Icon size={15} aria-hidden="true" /> {t(`features.mode.${mode}.name`)}
+                                {pendingMode === mode && spinner}
                             </span>
                             {inUse && <span className="features-tag is-in-use">{t('features.tag.inUse')}</span>}
                             {recommended && (
@@ -236,7 +251,7 @@ export function FeatureSettings() {
                         type="button"
                         className="btn-secondary"
                         disabled={locked}
-                        onClick={() => void save('modes', { mode: target, overrides: {} })}
+                        onClick={() => void save('modes', { mode: target, overrides: {} }, { mode: target })}
                     >
                         <RotateCcw size={13} aria-hidden="true" /> {t('features.resetTo', { mode: modeName })}
                     </button>
@@ -247,6 +262,7 @@ export function FeatureSettings() {
                 <h3 className="features-parts-title" id="features-customize">{t('features.customize')}</h3>
                 {view.part_ids.map((part) => {
                     const on = view.parts[part];
+                    const shownOn = pendingPart?.part === part ? pendingPart.on : on;
                     const applies = view.applies_to[part]?.includes(view.harness) ?? false;
                     const noted = part === 'image_reading' && noTextBuild;
                     const id = `features-part-${part}`;
@@ -277,11 +293,11 @@ export function FeatureSettings() {
                                     id={id}
                                     type="checkbox"
                                     role="switch"
-                                    checked={on}
+                                    checked={shownOn}
                                     disabled={locked}
                                     aria-busy={saving}
                                     aria-describedby={noted ? `${id}-what ${id}-note` : `${id}-what`}
-                                    onChange={() => void save('parts', { mode: target, overrides: overridesFor(view, view.mode, { ...view.parts, [part]: !on }) })}
+                                    onChange={() => void save('parts', { mode: target, overrides: overridesFor(view, view.mode, { ...view.parts, [part]: !on }) }, { part, on: !on })}
                                 />
                                 <span className="toggle-track" />
                             </span>
@@ -292,7 +308,7 @@ export function FeatureSettings() {
 
             {saveError?.at === 'parts' && <p className="settings-error" role="alert">{saveError.text}</p>}
             <div className="features-status" role="status">
-                {saving && <Loader2 size={13} className="spin" aria-hidden="true" />}
+                {saving && spinner}
                 {view.chat_model_changed && (
                     <span className="features-model-changed">{t('features.chatModelNow', { model: view.chat_model_changed.to })}</span>
                 )}

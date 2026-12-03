@@ -161,6 +161,59 @@ describe('FeatureSettings', () => {
         expect(light).toHaveFocus();
     });
 
+    it('selects the clicked mode at once, with a spinner on it, while the models reload', async () => {
+        let answer: (v: HarnessView) => void = () => {};
+        mockedApi.updateHarness.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+        render(<FeatureSettings />);
+        const light = await screen.findByRole('radio', { name: /^Light/ });
+        fireEvent.click(light);
+        expect(light).toHaveAttribute('aria-checked', 'true');
+        expect(light).toHaveClass('is-active');
+        expect(light.querySelector('.spin')).not.toBeNull();
+        expect(radio(/^Full/)).toHaveAttribute('aria-checked', 'false');
+        expect(radio(/^Full/).querySelector('.spin')).toBeNull();
+        await act(async () => { answer(harnessView('light')); });
+        expect(light).toHaveAttribute('aria-checked', 'true');
+        expect(light.querySelector('.spin')).toBeNull();
+    });
+
+    it('choosing Automatic marks it and the mode it would pick at once', async () => {
+        let answer: (v: HarnessView) => void = () => {};
+        mockedApi.getHarness.mockResolvedValue(harnessView('balanced', {}, { recommended: 'light' }));
+        mockedApi.updateHarness.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+        render(<FeatureSettings />);
+        const auto = await screen.findByRole('radio', { name: /^Automatic/ });
+        fireEvent.click(auto);
+        expect(auto).toHaveAttribute('aria-checked', 'true');
+        expect(radio(/^Balanced/)).toHaveAttribute('aria-checked', 'false');
+        expect(radio(/^Light/)).toHaveTextContent('In use');
+        await act(async () => { answer(autoView('light')); });
+        expect(auto.querySelector('.spin')).toBeNull();
+    });
+
+    it('a failed mode change goes back to what the server has', async () => {
+        let fail: (e: unknown) => void = () => {};
+        mockedApi.updateHarness.mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
+        render(<FeatureSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /^Light/ }));
+        expect(radio(/^Light/)).toHaveAttribute('aria-checked', 'true');
+        await act(async () => { fail(new TypeError('Failed to fetch')); });
+        await waitFor(() => expect(radio(/^Full/)).toHaveAttribute('aria-checked', 'true'));
+        expect(radio(/^Light/)).toHaveAttribute('aria-checked', 'false');
+    });
+
+    it('a switched part shows its new state at once', async () => {
+        let answer: (v: HarnessView) => void = () => {};
+        mockedApi.getHarness.mockResolvedValue(harnessView('light'));
+        mockedApi.updateHarness.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Light/ });
+        fireEvent.click(toggle('Memory'));
+        expect(toggle('Memory')).toBeChecked();
+        await act(async () => { answer(harnessView('light', { memory: true })); });
+        expect(toggle('Memory')).toBeChecked();
+    });
+
     it('a customized mode says so and resets to the mode', async () => {
         mockedApi.getHarness.mockResolvedValue(harnessView('balanced', { media: true }));
         mockedApi.updateHarness.mockResolvedValue(harnessView('balanced'));
