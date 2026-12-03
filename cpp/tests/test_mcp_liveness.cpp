@@ -1,0 +1,771 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// How long an MCP call may run, and how it ends early: the per-server "timeout",
+// cancellation (Stop), progress notifications as liveness, and what the server is
+// told when the client gives up. Stdio cases drive tests/support/mcp_hostile_server,
+// a scriptable server that misbehaves on request; HTTP cases an in-process server.
+
+#include "support/unique_temp.h"
+#include <gtest/gtest.h>
+#include <gaia/agent.h>
+#include <gaia/console.h>
+#include <gaia/mcp_client.h>
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <mutex>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <httplib.h>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <signal.h>
+#endif
+
+using namespace gaia;
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+
+double secondsSince(Clock::time_point start) {
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+::testing::AssertionResult contains(const std::string& haystack, const std::string& needle) {
+    if (haystack.find(needle) != std::string::npos) return ::testing::AssertionSuccess();
+    return ::testing::AssertionFailure() << "expected \"" << needle << "\" in:\n" << haystack;
+}
+
+#ifdef _WIN32
+constexpr bool kWindows = true;
+#else
+constexpr bool kWindows = false;
+#endif
+
+std::string hostileCommand() { return StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, kWindows); }
+
+/// A fresh log file per test; the server appends every line it reads to it.
+class ServerLog {
+public:
+    explicit ServerLog(const std::string& tag)
+        : dir_(fs::temp_directory_path() / testsupport::perProcess("gaia-mcp-liveness-" + tag)) {
+        fs::create_directories(dir_);
+        path_ = dir_ / "server.log";
+        fs::remove(path_);
+    }
+    ~ServerLog() {
+        std::error_code ec;
+        fs::remove_all(dir_, ec);
+    }
+    std::string path() const { return path_.string(); }
+    std::vector<std::string> lines() const {
+        std::vector<std::string> out;
+        std::ifstream in(path_);
+        for (std::string line; std::getline(in, line);) out.push_back(line);
+        return out;
+    }
+    std::vector<long> pids() const {
+        std::vector<long> out;
+        for (const auto& line : lines()) {
+            if (line.rfind("pid ", 0) == 0) out.push_back(std::stol(line.substr(4)));
+        }
+        return out;
+    }
+
+private:
+    fs::path dir_;
+    fs::path path_;
+};
+
+bool processAlive(long pid) {
+#ifdef _WIN32
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (h == nullptr) return false;
+    const bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    CloseHandle(h);
+    return alive;
+#else
+    return kill(static_cast<pid_t>(pid), 0) == 0 || errno != ESRCH;
+#endif
+}
+
+json hostileConfig(const ServerLog& log, json extra = json::object()) {
+    json config = {{"command", hostileCommand()}, {"args", {log.path()}}};
+    for (auto& [k, v] : extra.items()) config[k] = v;
+    return config;
+}
+
+json call(const json& script) { return {{"name", "get_script"}, {"arguments", {{"script", script}}}}; }
+
+/// A cancel check that fires `ms` after it is made.
+std::function<bool()> cancelAfterMs(int ms) {
+    const auto at = Clock::now() + std::chrono::milliseconds(ms);
+    return [at] { return Clock::now() >= at; };
+}
+
+const json kHang = json::array({{{"hang", true}}});
+
+}  // namespace
+
+// ---- Gap 1: the per-server timeout ----
+
+TEST(MCPServerTimeoutTest, AbsentOrNullKeepsTheFallback) {
+    EXPECT_EQ(mcpServerTimeout("s", json::object(), 30), 30);
+    EXPECT_EQ(mcpServerTimeout("s", {{"timeout", nullptr}}, 30), 30);
+    EXPECT_EQ(mcpServerTimeout("s", {{"command", "x"}}, 7), 7);
+}
+
+TEST(MCPServerTimeoutTest, PositiveNumbersUpTo600AreRoundedUpToWholeSeconds) {
+    EXPECT_EQ(mcpServerTimeout("s", {{"timeout", 1}}, 30), 1);
+    EXPECT_EQ(mcpServerTimeout("s", {{"timeout", 120}}, 30), 120);
+    EXPECT_EQ(mcpServerTimeout("s", {{"timeout", 600}}, 30), 600);
+    EXPECT_EQ(mcpServerTimeout("s", {{"timeout", 600.0}}, 30), 600);
+    EXPECT_EQ(mcpServerTimeout("s", {{"timeout", 0.001}}, 30), 1);
+    EXPECT_EQ(mcpServerTimeout("s", {{"timeout", 2.5}}, 30), 3);
+    EXPECT_EQ(mcpServerTimeout("s", {{"timeout", 599.01}}, 30), 600);
+}
+
+TEST(MCPServerTimeoutTest, EveryOtherValueIsAnErrorNamingTheServerAndTheFile) {
+    const double inf = std::numeric_limits<double>::infinity();
+    const std::vector<json> bad = {
+        "30",  "",    true,      false,      0,       0.0,      -0.0,   -1,   -600,
+        600.0000001, 601, 1e308, inf, -inf, std::nan(""), json::array({30}), json::object(),
+        json(std::numeric_limits<uint64_t>::max()), json(std::numeric_limits<int64_t>::min())};
+    for (const json& value : bad) {
+        try {
+            mcpServerTimeout("weather", {{"timeout", value}}, 30);
+            ADD_FAILURE() << "accepted timeout " << value.dump();
+        } catch (const std::invalid_argument& e) {
+            EXPECT_TRUE(contains(e.what(), "'weather'"));
+            EXPECT_TRUE(contains(e.what(), "mcp_servers.json"));
+            EXPECT_TRUE(contains(e.what(), "at most 600"));
+        }
+    }
+}
+
+TEST(MCPServerTimeoutTest, FromConfigRejectsABadTimeoutForEitherTransport) {
+    EXPECT_THROW(MCPClient::fromConfig("s", {{"command", "x"}, {"timeout", "60"}}), std::invalid_argument);
+    EXPECT_THROW(MCPClient::fromConfig("s", {{"url", "http://127.0.0.1:9/mcp"}, {"timeout", -5}}),
+                 std::invalid_argument);
+    EXPECT_THROW(MCPClient::fromConfig("s", {{"type", "http"}, {"url", "http://127.0.0.1:9/mcp"},
+                                             {"timeout", 601}}),
+                 std::invalid_argument);
+    EXPECT_NO_THROW(MCPClient::fromConfig("s", {{"url", "http://127.0.0.1:9/mcp"}, {"timeout", 600}}));
+}
+
+TEST(MCPServerTimeoutTest, AStdioServersOwnTimeoutReplacesTheDefault) {
+    ServerLog log("own-timeout");
+    MCPClient client = MCPClient::fromConfig("h", hostileConfig(log, {{"timeout", 1}}), 30);
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    const auto start = Clock::now();
+    try {
+        client.callTool("get_script", {{"script", kHang}});
+        FAIL() << "a hung call must time out";
+    } catch (const std::runtime_error& e) {
+        EXPECT_TRUE(contains(e.what(), "within 1s"));
+        EXPECT_TRUE(contains(e.what(), "request id"));
+    }
+    EXPECT_LT(secondsSince(start), 10.0) << "the 30 s default was used, not the server's 1 s";
+}
+
+// ---- Gap 3: progress ----
+
+TEST(MCPProgressTest, NoCallbackMeansNoProgressTokenIsSent) {
+    ServerLog log("no-token");
+    StdioTransport transport(hostileCommand(), {log.path()}, 5, false);
+    ASSERT_TRUE(transport.connect());
+    transport.sendRequest("tools/call", call(json::array({{{"reply", {{"ok", true}}}}})));
+    transport.setProgressCallback([](const json&) {});
+    transport.sendRequest("tools/call", call(json::array({{{"reply", {{"ok", true}}}}})));
+    transport.sendRequest("tools/list");
+    transport.disconnect();
+
+    std::vector<json> requests;
+    for (const auto& line : log.lines()) {
+        if (line.rfind("pid", 0) != 0) requests.push_back(json::parse(line));
+    }
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_FALSE(requests[0]["params"].contains("_meta")) << "off must mean byte-for-byte what it was";
+    EXPECT_EQ(requests[1]["params"]["_meta"]["progressToken"], "gaia-1");
+    EXPECT_FALSE(requests[2]["params"].contains("_meta")) << "only tools/call asks for progress";
+}
+
+TEST(MCPProgressTest, AProgressTokenKeepsTheCallersOtherMeta) {
+    ServerLog log("meta");
+    StdioTransport transport(hostileCommand(), {log.path()}, 5, false);
+    transport.setProgressCallback([](const json&) {});
+    ASSERT_TRUE(transport.connect());
+    json params = call(json::array({{{"reply", json::object()}}}));
+    params["_meta"] = {{"trace", "abc"}};
+    transport.sendRequest("tools/call", params);
+    transport.disconnect();
+    const json sent = json::parse(log.lines().at(1));
+    EXPECT_EQ(sent["params"]["_meta"]["trace"], "abc");
+    EXPECT_EQ(sent["params"]["_meta"]["progressToken"], "gaia-0");
+}
+
+TEST(MCPProgressTest, StdioProgressIsSurfacedAndRestartsTheTimeout) {
+    ServerLog log("progress");
+    StdioTransport transport(hostileCommand(), {log.path()}, 1, false);
+    std::vector<json> seen;
+    transport.setProgressCallback([&](const json& p) { seen.push_back(p); });
+    ASSERT_TRUE(transport.connect());
+    json script = json::array();
+    for (int i = 1; i <= 6; ++i) {
+        script.push_back({{"sleep_ms", 400}});
+        script.push_back({{"progress", {{"own_token", true},
+                                        {"params", {{"progress", i}, {"total", 6}, {"message", "step"}}}}}});
+    }
+    script.push_back({{"reply", {{"done", true}}}});
+    const auto start = Clock::now();
+    const json reply = transport.sendRequest("tools/call", call(script));
+    EXPECT_GT(secondsSince(start), 2.0) << "the call outlived its 1 s timeout only because it reported progress";
+    EXPECT_EQ(reply["result"]["done"], true);
+    ASSERT_EQ(seen.size(), 6u);
+    for (int i = 0; i < 6; ++i) EXPECT_EQ(seen[i]["progress"], i + 1);
+}
+
+TEST(MCPProgressTest, ProgressForAnotherTokenNeitherSurfacesNorKeepsTheCallAlive) {
+    ServerLog log("wrong-token");
+    StdioTransport transport(hostileCommand(), {log.path()}, 1, false);
+    int seen = 0;
+    transport.setProgressCallback([&](const json&) { ++seen; });
+    ASSERT_TRUE(transport.connect());
+    json script = json::array();
+    const std::vector<json> wrong = {"gaia-1", "gaia-00", 0, nullptr, false, json::array({"gaia-0"})};
+    for (int i = 0; i < 12; ++i) {
+        script.push_back({{"sleep_ms", 250}});
+        json params = {{"progress", i}};
+        if (i % 7 != 6) params["progressToken"] = wrong[i % wrong.size()];
+        script.push_back({{"progress", {{"params", params}}}});
+    }
+    script.push_back({{"reply", json::object()}});
+    EXPECT_THROW(transport.sendRequest("tools/call", call(script)), std::runtime_error);
+    EXPECT_EQ(seen, 0);
+    EXPECT_FALSE(transport.isConnected());
+}
+
+TEST(MCPProgressTest, AProgressFloodWithTheRightTokenStillEndsOnCancel) {
+    ServerLog log("flood");
+    StdioTransport transport(hostileCommand(), {log.path()}, 2, false);
+    size_t seen = 0;
+    transport.setProgressCallback([&](const json&) { ++seen; });
+    transport.setCancelCheck(cancelAfterMs(500));
+    ASSERT_TRUE(transport.connect());
+    const json script = json::array(
+        {{{"repeat", 2000000}, {"progress", {{"own_token", true}, {"params", {{"progress", 1}}}}}}});
+    const auto start = Clock::now();
+    EXPECT_THROW(transport.sendRequest("tools/call", call(script)), MCPCancelledError);
+    EXPECT_LT(secondsSince(start), 5.0);
+    EXPECT_GT(seen, 0u);
+    EXPECT_FALSE(transport.isConnected());
+}
+
+// ---- Gap 2: cancellation over stdio ----
+
+TEST(MCPCancelTest, StdioCancelEndsAHungCallPromptlyAndStopsTheServer) {
+    ServerLog log("cancel");
+    StdioTransport transport(hostileCommand(), {log.path()}, 60, false);
+    ASSERT_TRUE(transport.connect());
+    transport.setCancelCheck(cancelAfterMs(300));
+    const auto start = Clock::now();
+    try {
+        transport.sendRequest("tools/call", call(kHang));
+        FAIL() << "the call must end on cancel";
+    } catch (const MCPCancelledError& e) {
+        EXPECT_TRUE(contains(e.what(), "cancelled"));
+        EXPECT_TRUE(contains(e.what(), "request id 0"));
+    }
+    EXPECT_LT(secondsSince(start), 3.0);
+    EXPECT_FALSE(transport.isConnected());
+    for (long pid : log.pids()) EXPECT_FALSE(processAlive(pid)) << pid;
+}
+
+TEST(MCPCancelTest, AlreadyCancelledEndsTheCallAtOnce) {
+    ServerLog log("precancelled");
+    StdioTransport transport(hostileCommand(), {log.path()}, 60, false);
+    ASSERT_TRUE(transport.connect());
+    transport.setCancelCheck([] { return true; });
+    const auto start = Clock::now();
+    EXPECT_THROW(transport.sendRequest("tools/call", call(kHang)), MCPCancelledError);
+    EXPECT_LT(secondsSince(start), 2.0);
+}
+
+TEST(MCPCancelTest, ALateReplyAfterCancelIsNeverTakenForTheNextAnswer) {
+    ServerLog log("late");
+    MCPClient client = MCPClient::fromConfig("h", hostileConfig(log), 30);
+    ASSERT_TRUE(client.connect());
+    client.setCancelCheck(cancelAfterMs(200));
+    EXPECT_THROW(client.callTool("get_script", {{"script", {{{"hang", true}, {"late_reply", true}}}}}),
+                 MCPCancelledError);
+    client.setCancelCheck(nullptr);
+    ASSERT_TRUE(client.connect());
+    const json result = client.callTool("get_script", {{"script", {{{"reply", {{"mine", true}}}}}}});
+    EXPECT_EQ(result.value("mine", false), true) << result.dump();
+    EXPECT_FALSE(result.contains("late"));
+}
+
+TEST(MCPCancelTest, StressCancelDuringACallLeavesNoServerRunning) {
+    ServerLog log("stress");
+    MCPClient client = MCPClient::fromConfig("h", hostileConfig(log), 30);
+    constexpr int kRounds = 25;
+    for (int i = 0; i < kRounds; ++i) {
+        client.setCancelCheck(nullptr);
+        ASSERT_TRUE(client.connect()) << "round " << i << ": " << client.lastError();
+        client.setCancelCheck(cancelAfterMs(i % 5 * 20));
+        const auto start = Clock::now();
+        EXPECT_THROW(client.callTool("get_script", {{"script", kHang}}), MCPCancelledError) << "round " << i;
+        EXPECT_LT(secondsSince(start), 3.0) << "round " << i;
+        EXPECT_FALSE(client.isConnected()) << "round " << i;
+    }
+    const auto pids = log.pids();
+    EXPECT_EQ(pids.size(), static_cast<size_t>(kRounds));
+    for (long pid : pids) EXPECT_FALSE(processAlive(pid)) << pid;
+}
+
+// ---- A hostile stdio server ----
+
+TEST(MCPHostileServerTest, ANonJsonLineIsALoudErrorNamingTheRule) {
+    ServerLog log("garbage");
+    StdioTransport transport(hostileCommand(), {log.path()}, 5, false);
+    ASSERT_TRUE(transport.connect());
+    try {
+        transport.sendRequest("tools/call", call(json::array({{{"line", "Starting server on port 8080"}}})));
+        FAIL() << "garbage must not be skipped silently";
+    } catch (const std::runtime_error& e) {
+        EXPECT_TRUE(contains(e.what(), "non-JSON"));
+        EXPECT_TRUE(contains(e.what(), "stderr"));
+    }
+    try {
+        transport.sendRequest("tools/call", call(json::array({{{"garbage_bytes", 1 << 20}}})));
+        FAIL() << "a megabyte of garbage must not be skipped silently";
+    } catch (const std::runtime_error& e) {
+        EXPECT_LT(std::string(e.what()).size(), 2000u) << "the error quotes the line, clipped";
+    }
+}
+
+TEST(MCPHostileServerTest, HugeLinesAndNoiseAroundTheReplyAreReadThrough) {
+    ServerLog log("huge");
+    StdioTransport transport(hostileCommand(), {log.path()}, 10, false);
+    ASSERT_TRUE(transport.connect());
+    const json script = json::array({{{"big_note", 8 << 20}},
+                                      {{"line", ""}},
+                                      {{"line", "   \t"}},
+                                      {{"line", "[1,2,3]"}},
+                                      {{"line", "42"}},
+                                      {{"server_request", 0}},
+                                      {{"stale", 7}},
+                                      {{"line", R"({"jsonrpc":"2.0","id":0.0,"result":{}})"}},
+                                      {{"big_note", 3 << 20}},
+                                      {{"reply", {{"which", "mine"}}}}});
+    const auto start = Clock::now();
+    const json reply = transport.sendRequest("tools/call", call(script));
+    EXPECT_EQ(reply["result"]["which"], "mine");
+    EXPECT_LT(secondsSince(start), 8.0);
+}
+
+TEST(MCPHostileServerTest, LinesWrittenAheadOfTheNextRequestStayForIt) {
+    // The server answers request 1 before it is sent; the transport must keep that line.
+    ServerLog log("ahead");
+    StdioTransport transport(hostileCommand(), {log.path()}, 5, false);
+    ASSERT_TRUE(transport.connect());
+    const json reply0 = transport.sendRequest(
+        "tools/call", call(json::array({{{"reply", {{"n", 0}}}},
+                                        {{"line", R"({"jsonrpc":"2.0","id":1,"result":{"n":1}})"}}})));
+    EXPECT_EQ(reply0["result"]["n"], 0);
+    const json reply1 = transport.sendRequest("tools/call", call(json::array({{{"sleep_ms", 1}}})));
+    EXPECT_EQ(reply1["result"]["n"], 1);
+}
+
+TEST(MCPHostileServerTest, ServerExitMidCallIsAnErrorNotAHang) {
+    ServerLog log("exit");
+    StdioTransport transport(hostileCommand(), {log.path()}, 30, false);
+    ASSERT_TRUE(transport.connect());
+    const auto start = Clock::now();
+    EXPECT_THROW(transport.sendRequest("tools/call", call(json::array({{{"exit", 3}}}))), std::runtime_error);
+    EXPECT_LT(secondsSince(start), 5.0);
+}
+
+// Seeded random JSON-RPC streams around each reply: the transport must return exactly the
+// reply to the request it sent and surface exactly the progress meant for it.
+TEST(MCPHostileServerTest, FuzzRandomStreamsAroundTheReply) {
+    ServerLog log("fuzz");
+    StdioTransport transport(hostileCommand(), {log.path()}, 10, false);
+    std::vector<json> seen;
+    transport.setProgressCallback([&](const json& p) { seen.push_back(p); });
+    ASSERT_TRUE(transport.connect());
+
+    std::mt19937 rng(20261203);
+    const auto pick = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+    constexpr int kIterations = 2000;
+    for (int id = 0; id < kIterations; ++id) {
+        json script = json::array();
+        int expected = 0;
+        const int noise = pick(9);
+        for (int k = 0; k < noise; ++k) {
+            switch (pick(12)) {
+                case 0:
+                case 1:
+                    script.push_back({{"progress", {{"own_token", true}, {"params", {{"progress", expected}}}}}});
+                    ++expected;
+                    break;
+                case 2: {
+                    const std::vector<json> wrong = {"gaia-" + std::to_string(id + 1), id, nullptr, true,
+                                                     "gaia-" + std::to_string(id) + " ", json::object()};
+                    script.push_back({{"progress", {{"params", {{"progressToken", wrong[pick(6)]}}}}}});
+                    break;
+                }
+                case 3:
+                    script.push_back({{"line", pick(2) ? R"({"jsonrpc":"2.0","method":"notifications/progress","params":5})"
+                                                       : R"({"jsonrpc":"2.0","method":"notifications/progress"})"}});
+                    break;
+                case 4:
+                    script.push_back({{"line", R"({"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}})"}});
+                    break;
+                case 5:
+                    script.push_back({{"stale", pick(2) ? json(id + 1 + pick(100)) : json(std::to_string(id))}});
+                    break;
+                case 6:
+                    script.push_back({{"server_request", id}});
+                    break;
+                case 7:
+                    script.push_back({{"line", pick(2) ? "" : " \t "}});
+                    break;
+                case 8: {
+                    const char* odd[] = {"5", "[]", "null", "\"x\"", "true", "[{\"id\":0}]"};
+                    script.push_back({{"line", odd[pick(6)]}});
+                    break;
+                }
+                case 9:
+                    script.push_back({{"big_note", pick(20000)}});
+                    break;
+                case 10:
+                    script.push_back({{"line", "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ".5,\"result\":{}}"}});
+                    break;
+                default:
+                    if (id > 0) script.push_back({{"stale", id - 1 - pick(id)}});
+                    break;
+            }
+        }
+        const bool errorReply = pick(10) == 0;
+        if (errorReply) {
+            script.push_back({{"line", "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) +
+                                           ",\"error\":{\"code\":-1,\"message\":\"no\"}}"}});
+        } else {
+            script.push_back({{"reply", {{"n", id}}}});
+        }
+
+        seen.clear();
+        const json reply = transport.sendRequest("tools/call", call(script));
+        ASSERT_EQ(reply["id"], id) << "iteration " << id << " script " << script.dump();
+        if (errorReply) {
+            ASSERT_TRUE(reply.contains("error")) << id;
+        } else {
+            ASSERT_EQ(reply["result"]["n"], id) << id;
+        }
+        ASSERT_EQ(seen.size(), static_cast<size_t>(expected)) << "iteration " << id << " script " << script.dump();
+        for (int k = 0; k < expected; ++k) ASSERT_EQ(seen[k]["progress"], k) << id;
+    }
+}
+
+// ---- Agent wiring ----
+
+namespace {
+class ProgressConsole : public SilentConsole {
+public:
+    void printToolProgress(const std::string& phase, const std::string& message) override {
+        std::lock_guard<std::mutex> lock(mu);
+        lines.push_back(phase + "|" + message);
+    }
+    std::mutex mu;
+    std::vector<std::string> lines;
+};
+
+class McpTestAgent : public Agent {
+public:
+    using Agent::Agent;
+    void initForTest() { init(); }
+
+protected:
+    void registerTools() override {}
+};
+
+std::unique_ptr<McpTestAgent> makeAgent(ProgressConsole** console = nullptr) {
+    AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:9";
+    cfg.silentMode = true;
+    auto agent = std::make_unique<McpTestAgent>(cfg);
+    agent->initForTest();
+    auto handler = std::make_unique<ProgressConsole>();
+    if (console) *console = handler.get();
+    agent->setOutputHandler(std::move(handler));
+    return agent;
+}
+}  // namespace
+
+TEST(MCPAgentLivenessTest, StopEndsAnMcpCallAndTheServerComesBackOnNextUse) {
+    ServerLog log("agent-stop");
+    auto agent = makeAgent();
+    ASSERT_TRUE(agent->connectMcpServer("h", hostileConfig(log)));
+    const size_t tools = agent->toolRegistry().allTools().size();
+
+    std::atomic<bool> stop{false};
+    agent->setCancelCheck([&stop] { return stop.load(); });
+    for (int i = 0; i < 15; ++i) {
+        stop = false;
+        std::thread stopper([&stop] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            stop = true;
+        });
+        const auto start = Clock::now();
+        const json result = agent->toolRegistry().executeTool("mcp_h_get_script", {{"script", kHang}});
+        stopper.join();
+        EXPECT_LT(secondsSince(start), 3.0) << "round " << i;
+        EXPECT_TRUE(contains(result.dump(), "cancelled")) << "round " << i;
+        EXPECT_EQ(agent->toolRegistry().allTools().size(), tools) << "round " << i;
+    }
+    stop = false;
+    const json result = agent->toolRegistry().executeTool(
+        "mcp_h_get_script", {{"script", {{{"reply", {{"content", {{{"type", "text"}, {"text", "back"}}}}}}}}}});
+    EXPECT_TRUE(contains(result.dump(), "back"));
+    agent->disconnectAllMcp();
+    for (long pid : log.pids()) EXPECT_FALSE(processAlive(pid)) << pid;
+}
+
+TEST(MCPAgentLivenessTest, AReconnectKeepsTheServersOwnTimeout) {
+    ServerLog log("agent-timeout");
+    auto agent = makeAgent();
+    ASSERT_TRUE(agent->connectMcpServer("h", hostileConfig(log, {{"timeout", 1}})));
+    for (int i = 0; i < 2; ++i) {
+        const auto start = Clock::now();
+        const json result = agent->toolRegistry().executeTool("mcp_h_get_script", {{"script", kHang}});
+        EXPECT_TRUE(contains(result.dump(), "within 1s")) << "call " << i;
+        EXPECT_LT(secondsSince(start), 8.0) << "call " << i << " ran on the 30 s default";
+    }
+}
+
+TEST(MCPAgentLivenessTest, ProgressReachesTheConsoleClippedAndWithoutControlCharacters) {
+    ServerLog log("agent-progress");
+    ProgressConsole* console = nullptr;
+    auto agent = makeAgent(&console);
+    ASSERT_TRUE(agent->connectMcpServer("h", hostileConfig(log)));
+    const json script = json::array(
+        {{{"progress", {{"own_token", true}, {"params", {{"progress", 2}, {"total", 5}, {"message", "Indexing"}}}}}},
+         {{"progress", {{"own_token", true},
+                        {"params", {{"progress", "x"}, {"message", "\x1b[2Jboom\nnext " + std::string(500, 'a')}}}}}},
+         {{"progress", {{"own_token", true}, {"params", {{"progress", 7}}}}}},
+         {{"progress", {{"own_token", true}, {"params", json::object()}}}},
+         {{"reply", json::object()}}});
+    agent->toolRegistry().executeTool("mcp_h_get_script", {{"script", script}});
+    ASSERT_EQ(console->lines.size(), 4u);
+    EXPECT_EQ(console->lines[0], "mcp|h: Indexing (2/5)");
+    EXPECT_EQ(console->lines[1].find('\x1b'), std::string::npos);
+    EXPECT_EQ(console->lines[1].find('\n'), std::string::npos);
+    EXPECT_LT(console->lines[1].size(), 260u);
+    EXPECT_EQ(console->lines[2], "mcp|h: 7");
+    EXPECT_EQ(console->lines[3], "mcp|h: working");
+}
+
+// ---- HTTP: timeout, cancel, progress ----
+
+namespace {
+/// An MCP endpoint whose tools/call answers slowly over SSE, as scripted per test.
+class SlowMcpHttpServer {
+public:
+    std::atomic<int> progressEvents{0};  // sent every progressGapMs before the reply
+    std::atomic<int> progressGapMs{400};
+    std::atomic<int> holdMs{0};          // silence before anything is sent
+
+    SlowMcpHttpServer() : server_(std::make_unique<httplib::Server>()) {
+        server_->Post("/mcp", [this](const httplib::Request& req, httplib::Response& res) { handle(req, res); });
+        port_ = server_->bind_to_any_port("127.0.0.1");
+        if (port_ <= 0) throw std::runtime_error("SlowMcpHttpServer: bind failed");
+        thread_ = std::thread([this] { server_->listen_after_bind(); });
+        while (!server_->is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ~SlowMcpHttpServer() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stopping_ = true;
+        }
+        cv_.notify_all();
+        server_->stop();
+        if (thread_.joinable()) thread_.join();
+    }
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/mcp"; }
+    std::vector<json> seen() {
+        std::lock_guard<std::mutex> lock(mu_);
+        return seen_;
+    }
+    /// The requestIds of every notifications/cancelled received, waiting up to 3 s for the first.
+    std::vector<json> cancelledIds() {
+        std::unique_lock<std::mutex> lock(mu_);
+        cv_.wait_for(lock, std::chrono::seconds(3), [this] { return !cancelled_.empty(); });
+        return cancelled_;
+    }
+
+private:
+    void handle(const httplib::Request& req, httplib::Response& res) {
+        const json body = json::parse(req.body, nullptr, false);
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            seen_.push_back(body);
+            if (body.value("method", "") == "notifications/cancelled") cancelled_.push_back(body["params"]["requestId"]);
+        }
+        cv_.notify_all();
+        if (!body.contains("id")) {
+            res.status = 202;
+            return;
+        }
+        const std::string method = body.value("method", "");
+        if (method != "tools/call") {
+            res.set_content(json{{"jsonrpc", "2.0"}, {"id", body["id"]},
+                                 {"result", {{"protocolVersion", "2025-06-18"}, {"capabilities", json::object()}}}}
+                                .dump(),
+                            "application/json");
+            return;
+        }
+        const json token = body["params"].value("_meta", json::object()).value("progressToken", json());
+        const json id = body["id"];
+        res.set_chunked_content_provider("text/event-stream", [this, id, token](size_t, httplib::DataSink& sink) {
+            if (waitOrStop(holdMs)) return false;
+            for (int i = 1; i <= progressEvents; ++i) {
+                json params = {{"progress", i}};
+                if (!token.is_null()) params["progressToken"] = token;
+                const std::string event =
+                    "data: " + json{{"jsonrpc", "2.0"}, {"method", "notifications/progress"}, {"params", params}}.dump() +
+                    "\n\n";
+                if (!sink.write(event.data(), event.size())) return false;
+                if (waitOrStop(progressGapMs)) return false;
+            }
+            const std::string reply =
+                "data: " + json{{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"done", true}}}}.dump() + "\n\n";
+            sink.write(reply.data(), reply.size());
+            sink.done();
+            return true;
+        });
+    }
+    /// True when the server is shutting down.
+    bool waitOrStop(int ms) {
+        std::unique_lock<std::mutex> lock(mu_);
+        return cv_.wait_for(lock, std::chrono::milliseconds(ms), [this] { return stopping_; });
+    }
+
+    std::unique_ptr<httplib::Server> server_;
+    std::thread thread_;
+    int port_ = 0;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool stopping_ = false;
+    std::vector<json> seen_;
+    std::vector<json> cancelled_;
+};
+
+json toolCall() { return {{"name", "work"}, {"arguments", json::object()}}; }
+}  // namespace
+
+// The read timeout is per socket read, so it bounds silence, not the whole call: a server
+// that keeps an SSE stream moving outlives it. (Answers the open question in gap 1.)
+TEST(MCPHttpLivenessTest, TheHttpTimeoutIsResetByEverySseEvent) {
+    SlowMcpHttpServer server;
+    server.progressEvents = 6;
+    server.progressGapMs = 400;
+    HttpTransport transport(server.url(), {}, 1, false);
+    ASSERT_TRUE(transport.connect());
+    const auto start = Clock::now();
+    const json reply = transport.sendRequest("tools/call", toolCall());
+    EXPECT_GT(secondsSince(start), 2.0);
+    EXPECT_EQ(reply["result"]["done"], true);
+}
+
+TEST(MCPHttpLivenessTest, HttpProgressIsSurfacedForItsOwnTokenOnly) {
+    SlowMcpHttpServer server;
+    server.progressEvents = 3;
+    server.progressGapMs = 10;
+    HttpTransport transport(server.url(), {}, 5, false);
+    ASSERT_TRUE(transport.connect());
+    transport.sendRequest("tools/call", toolCall());
+    EXPECT_FALSE(server.seen().back()["params"].contains("_meta"));
+
+    std::vector<json> seen;
+    transport.setProgressCallback([&](const json& p) { seen.push_back(p); });
+    transport.sendRequest("tools/call", toolCall());
+    EXPECT_EQ(server.seen().back()["params"]["_meta"]["progressToken"], "gaia-1");
+    ASSERT_EQ(seen.size(), 3u);
+    EXPECT_EQ(seen[2]["progress"], 3);
+}
+
+TEST(MCPHttpLivenessTest, ATimedOutHttpCallNamesItsIdAndTheServerIsToldToCancel) {
+    SlowMcpHttpServer server;
+    server.holdMs = 4000;
+    HttpTransport transport(server.url(), {}, 1, false);
+    ASSERT_TRUE(transport.connect());
+    transport.sendRequest("initialize", json::object());
+    try {
+        transport.sendRequest("tools/call", toolCall());
+        FAIL() << "a silent server must time out";
+    } catch (const MCPCancelledError&) {
+        FAIL() << "a timeout is not a cancel";
+    } catch (const std::runtime_error& e) {
+        EXPECT_TRUE(contains(e.what(), "request id 1"));
+        EXPECT_TRUE(contains(e.what(), "may still have run"));
+        EXPECT_TRUE(contains(e.what(), "notifications/cancelled"));
+    }
+    const auto ids = server.cancelledIds();
+    ASSERT_EQ(ids.size(), 1u);
+    EXPECT_EQ(ids[0], 1);
+    EXPECT_TRUE(transport.isConnected());
+}
+
+TEST(MCPHttpLivenessTest, HttpCancelReturnsPromptlyAndTellsTheServer) {
+    SlowMcpHttpServer server;
+    server.holdMs = 10000;
+    HttpTransport transport(server.url(), {}, 60, false);
+    ASSERT_TRUE(transport.connect());
+    transport.setCancelCheck(cancelAfterMs(300));
+    const auto start = Clock::now();
+    try {
+        transport.sendRequest("tools/call", toolCall());
+        FAIL() << "the call must end on cancel";
+    } catch (const MCPCancelledError& e) {
+        EXPECT_TRUE(contains(e.what(), "request id 0"));
+    }
+    EXPECT_LT(secondsSince(start), 2.5) << "cancel must not wait for the blocked read on Windows";
+    const auto ids = server.cancelledIds();
+    ASSERT_EQ(ids.size(), 1u);
+    EXPECT_EQ(ids[0], 0);
+}
+
+TEST(MCPHttpLivenessTest, StressHttpCancelThenTheTransportStillWorks) {
+    SlowMcpHttpServer server;
+    server.holdMs = 5000;
+    HttpTransport transport(server.url(), {}, 60, false);
+    ASSERT_TRUE(transport.connect());
+    constexpr int kRounds = 15;
+    for (int i = 0; i < kRounds; ++i) {
+        transport.setCancelCheck(cancelAfterMs(i % 3 * 50));
+        const auto start = Clock::now();
+        EXPECT_THROW(transport.sendRequest("tools/call", toolCall()), MCPCancelledError) << i;
+        EXPECT_LT(secondsSince(start), 2.5) << i;
+    }
+    EXPECT_EQ(server.cancelledIds().size(), static_cast<size_t>(kRounds));
+    transport.setCancelCheck(nullptr);
+    server.holdMs = 0;
+    EXPECT_EQ(transport.sendRequest("tools/call", toolCall())["result"]["done"], true);
+}

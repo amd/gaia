@@ -1595,6 +1595,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
 // ---- MCP Integration ----
 
 namespace {
+<<<<<<< HEAD
 
 // A server entry's "alwaysAllow": globs over that server's own tool names.
 std::vector<std::string> mcpAlwaysAllow(const std::string& server, const json& config) {
@@ -1623,6 +1624,37 @@ std::vector<std::string> mcpAlwaysAllow(const std::string& server, const json& c
 }
 
 }  // namespace
+=======
+// One line for a server's notifications/progress: "server: message (3/10)". The text is the
+// server's, so it is clipped and kept free of control characters before a console shows it.
+std::string describeMcpProgress(const std::string& server, const json& params) {
+    std::string message;
+    const auto text = params.find("message");
+    if (text != params.end() && text->is_string()) message = text->get<std::string>();
+    if (message.size() > 200) message.resize(utf8Boundary(message, 200));
+    for (char& c : message) {
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
+    }
+    const auto number = [&params](const char* key) -> std::string {
+        const auto it = params.find(key);
+        if (it == params.end() || !it->is_number()) return "";
+        const double v = it->get<double>();
+        if (!std::isfinite(v)) return "";
+        std::ostringstream out;
+        out << v;
+        return out.str();
+    };
+    const std::string progress = number("progress");
+    const std::string total = number("total");
+    std::string count = progress.empty() ? "" : total.empty() ? progress : progress + "/" + total;
+    std::string line = server + ":";
+    if (!message.empty()) line += " " + message;
+    if (!count.empty()) line += message.empty() ? " " + count : " (" + count + ")";
+    if (message.empty() && count.empty()) line += " working";
+    return line;
+}
+} // namespace
+>>>>>>> worktree-agent-a8d654aeb4c4c4e67
 
 bool Agent::connectMcpServer(const std::string& name, const json& config) {
     const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
@@ -1637,6 +1669,11 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
             console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
             return false;
         }
+        // After connect: a Stop left over from the last turn must not fail the handshake.
+        client->setCancelCheck([this] { return cancelRequested(); });
+        client->setProgressCallback([this, name](const json& params) {
+            console_->printToolProgress("mcp", describeMcpProgress(name, params));
+        });
 
         // Store config for potential reconnect later
         mcpServerConfigs_[name] = config;
@@ -1722,6 +1759,9 @@ json Agent::callMcpTool(const std::string& serverName, const std::string& toolNa
     if (client->isConnected()) {
         try {
             return client->callTool(toolName, args);
+        } catch (const MCPCancelledError& e) {
+            // No reconnect now: the turn is stopping, and a stopped server reconnects on next use.
+            return json{{"error", std::string(e.what())}};
         } catch (const std::runtime_error& e) {
             // The server may have run the call before the reply was lost, so it is never sent a second time.
             const std::string what = e.what();
@@ -1766,6 +1806,10 @@ bool Agent::reconnectMcpServer(const std::string& name) {
             console_->printError("MCP reconnect failed for '" + name + "': " + client->lastError());
             return false;
         }
+        client->setCancelCheck([this] { return cancelRequested(); });
+        client->setProgressCallback([this, name](const json& params) {
+            console_->printToolProgress("mcp", describeMcpProgress(name, params));
+        });
         mcpClients_.emplace(name, std::move(client));
         console_->printInfo("Reconnected to MCP server '" + name + "'");
         return true;

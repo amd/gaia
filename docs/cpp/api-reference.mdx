@@ -160,6 +160,7 @@ If an MCP server disconnects mid-session (process crash, timeout), the agent **r
 ```
 server found disconnected → reconnect → send the tool call
 tool call sent → fails (timeout, unreadable reply) → reconnect → return an error, do not send it again
+tool call sent → Stop → return an error now, reconnect on next use
 ```
 
 A call that failed after it was sent is never sent a second time: the server may already have run it, and repeating a `create_issue` or `send_message` would do it twice. The error tells the model so. The subprocess is re-launched and re-initialized either way; if reconnection fails, the tool call returns an error and the LLM is notified.
@@ -651,8 +652,31 @@ public:
 
     std::vector<MCPToolSchema> listTools(bool refresh = false);
     json callTool(const std::string& toolName, const json& arguments);
+
+    void setCancelCheck(std::function<bool()> check);                   // MCPCancelledError
+    void setProgressCallback(std::function<void(const json&)> onProgress);
 };
 ```
+
+**How long a call may run.** A server entry may set `"timeout"` in seconds (a number
+above 0 and at most 600, rounded up to whole seconds); anything else is an error naming the
+server. Without it a request waits 30 s, the `timeout` argument. It is a limit on *silence*,
+not on the whole call: on stdio each `notifications/progress` for the call restarts it, and
+over HTTP every SSE event does (httplib's read timeout is per read). The HTTP connect timeout
+is the smaller of it and 30 s. The agent passes its Stop check and a progress callback to
+every server it connects, so Stop ends a call within about half a second and progress shows
+through `printToolProgress("mcp", …)`. A progress callback makes `tools/call` carry
+`_meta.progressToken`; without one the request is unchanged.
+
+**When the client gives up** — on the timeout or on cancel — it sends the server
+`notifications/cancelled` with the request id, then:
+
+| | stdio | HTTP |
+|---|---|---|
+| The server | Stopped, so a late reply can't be taken for a later answer. It restarts on next use. | Left running: the call may finish unobserved. The session stays open. |
+| The error | Names the method and the JSON-RPC request id. | Names the request id and says the call may still have run, so the model can check before repeating it. |
+
+A cancel throws `MCPCancelledError`; the agent returns it to the model without reconnecting.
 
 ### McpStdioServer
 
