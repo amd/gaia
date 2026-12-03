@@ -375,7 +375,7 @@ RESOLVE = [
         ],
     ),
     (
-        "values that are not text are skipped, numbers are written out",
+        "values that are not text are skipped, numbers included",
         SKILL,
         [
             _row(

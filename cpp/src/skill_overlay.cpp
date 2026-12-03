@@ -121,20 +121,14 @@ std::string joinLines(const std::vector<std::string>& lines) {
     return out;
 }
 
-// A payload value as text: a string as it is, a number as written. false for anything else.
+// A payload value as text. false when it is anything but text; a missing key is empty text.
 bool payloadText(const json& payload, const char* key, std::string& out) {
     out.clear();
     if (!payload.contains(key)) return true;
     const json& v = payload[key];
-    if (v.is_string()) {
-        out = v.get<std::string>();
-        return true;
-    }
-    if (v.is_number()) {
-        out = v.dump();
-        return true;
-    }
-    return false;
+    if (!v.is_string()) return false;
+    out = v.get<std::string>();
+    return true;
 }
 
 bool knownKind(const std::string& kind) {

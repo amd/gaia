@@ -1248,7 +1248,7 @@
    ]
   },
   {
-   "name": "values that are not text are skipped, numbers are written out",
+   "name": "values that are not text are skipped, numbers included",
    "body": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
    "rows": [
     {
@@ -1350,10 +1350,8 @@
      "approved_at": "2026-01-05T00:00:00"
     }
    ],
-   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 50` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
-   "applied": [
-    "d4"
-   ],
+   "resolved": "Use this when the user asks for a morning brief.\n\n## Brief shape\n\nOpen with the three most urgent items, then\nlist the rest by sender.\n\n## Commands\n\nRun `gh issue list --limit 20` to read the backlog.\nRun `gh pr list` after it.\n\n```markdown\n# Not a heading\n## Also not a heading\n```\n\n## Sign-off\n\nEnd with one line on what to do next.\n",
+   "applied": [],
    "notes": [
     [
      "d5",
@@ -1373,7 +1371,7 @@
     [
      "d4",
      "commands",
-     "applied"
+     "malformed_payload"
     ],
     [
      "d1",
