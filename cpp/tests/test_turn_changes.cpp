@@ -147,7 +147,7 @@ TEST(TurnRecorder, ACreatedFileNamesTheFoldersItMadeAndADeletedOneIsMarkedGone) 
     const json& created = m["files"][0];
     EXPECT_EQ(created["existed"], false);
     EXPECT_TRUE(created["before_blob"].is_null());
-    EXPECT_EQ(created["created_dirs"], json::array({tmp.work("a").u8string(), tmp.work("a/b").u8string()}))
+    EXPECT_EQ(created["created_dirs"], json::array({tmp.work("a").u8string(), (tmp.work("a") / "b").u8string()}))
         << "outermost first";
     EXPECT_EQ(created["after_exists"], true);
     const json& deleted = m["files"][1];

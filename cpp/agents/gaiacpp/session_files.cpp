@@ -274,8 +274,12 @@ SessionIndex::SessionIndex(const std::string& historyPath, const std::string& ki
     meta_ = {{"version", kIndexVersion}, {"id", id_},        {"title", ""},     {"kind", kind}, {"status", "done"},
              {"created_at", t},          {"updated_at", t},  {"pid", processId()}, {"turns", 0}};
     if (fs::exists(fs::u8path(metaPath_), ec)) {
-        std::ifstream in(fs::u8path(metaPath_), std::ios::binary);
-        const json saved = json::parse(in, nullptr, false);
+        json saved;
+        {
+            // Closed before save(): Windows won't replace a file that is still open.
+            std::ifstream in(fs::u8path(metaPath_), std::ios::binary);
+            saved = json::parse(in, nullptr, false);
+        }
         if (!saved.is_object()) {
             closed();
             throw std::runtime_error("cannot reopen session " + id_ + ": its index " + metaPath_ +
