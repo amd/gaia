@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -394,3 +395,124 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     ASSERT_EQ(listed.value("status", ""), "success");
     EXPECT_EQ(listed.value("count", 0), 2);
 }
+
+// ---- The trigger check's own runner, on each OS ----
+
+namespace {
+
+// PATH for one test, put back after it.
+struct ScopedPath {
+#ifdef _WIN32
+    std::wstring prev;
+    explicit ScopedPath(const fs::path& only) {
+        if (const wchar_t* v = _wgetenv(L"PATH")) prev = v;
+        _wputenv_s(L"PATH", only.wstring().c_str());
+    }
+    ~ScopedPath() { _wputenv_s(L"PATH", prev.c_str()); }
+#else
+    std::string prev;
+    explicit ScopedPath(const fs::path& only) {
+        if (const char* v = std::getenv("PATH")) prev = v;
+        setenv("PATH", only.string().c_str(), 1);  // the fake scripts use shell builtins only
+    }
+    ~ScopedPath() { setenv("PATH", prev.c_str(), 1); }
+#endif
+};
+
+#ifndef _WIN32
+// An executable `gh` shell script in `dir`.
+void writeFakeGh(const fs::path& dir, const std::string& body) {
+    const fs::path gh = dir / "gh";
+    std::ofstream(gh, std::ios::binary) << "#!/bin/sh\n" << body;
+    fs::permissions(gh, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec,
+                    fs::perm_options::replace);
+}
+#endif
+
+}  // namespace
+
+TEST(AutomationCheckRunTest, ACheckWhoseProgramIsNotOnPathFailsAndNamesIt) {
+    TempDir empty;
+    ScopedPath path(empty.path);
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/gaia");
+    EXPECT_FALSE(r.ok);
+    EXPECT_NE(r.output.find("`gh` is not installed on this PC as a program."), std::string::npos) << r.output;
+}
+
+#ifdef GAIACPP_BIN
+// A real program in gh's place: its exit code and its error come back, on every OS. gaiacpp
+// refuses the word `pr` and exits 2.
+TEST(AutomationCheckRunTest, ARealProgramsExitCodeAndErrorComeBack) {
+    TempDir dir;
+    const fs::path bin = fs::u8path(GAIACPP_BIN);
+#ifdef _WIN32
+    fs::copy_file(bin, dir.path / "gh.exe");
+    // The DLLs the build placed beside it.
+    for (const auto& entry : fs::directory_iterator(bin.parent_path())) {
+        if (entry.path().extension() == ".dll") fs::copy_file(entry.path(), dir.path / entry.path().filename());
+    }
+#else
+    fs::copy_file(bin, dir.path / "gh");
+    fs::permissions(dir.path / "gh", fs::perms::owner_all, fs::perm_options::replace);
+#endif
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/gaia");
+    EXPECT_FALSE(r.ok) << r.output;
+    EXPECT_NE(r.output.find("`gh pr view 12 --repo amd/gaia` exited with 2"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("unknown argument 'pr'"), std::string::npos) << "its stderr is the reason: " << r.output;
+}
+#endif
+
+#ifdef _WIN32
+// Only a program runs: a gh.cmd or gh.bat would go through cmd.exe's own parsing.
+TEST(AutomationCheckRunTest, ABatchFileNamedGhIsNeverRun) {
+    TempDir dir;
+    const fs::path marker = dir.path / "ran.txt";
+    for (const char* name : {"gh.cmd", "gh.bat"}) {
+        std::ofstream(dir.path / name, std::ios::binary)
+            << "@echo off\r\necho ran> \"" << marker.string() << "\"\r\necho [{\"number\":1}]\r\n";
+    }
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh pr list --repo amd/gaia");
+    EXPECT_FALSE(r.ok) << r.output;
+    EXPECT_NE(r.output.find("is not installed on this PC as a program"), std::string::npos) << r.output;
+    EXPECT_FALSE(fs::exists(marker)) << "the batch file ran";
+}
+#else
+// The check's words reach gh as written, one argument each, with no shell in between.
+TEST(AutomationCheckRunTest, TheCheckGetsItsArgumentsAsWritten) {
+    TempDir dir;
+    writeFakeGh(dir.path, "for a in \"$@\"; do printf '[%s]\n' \"$a\"; done\n");
+    ScopedPath path(dir.path);
+    const auto r =
+        AutomationStore::runCheck(R"(gh issue list --repo amd/gaia --search "is:open label:bug" --json number)");
+    ASSERT_TRUE(r.ok) << r.output;
+    EXPECT_EQ(r.output, "[issue]\n[list]\n[--repo]\n[amd/gaia]\n[--search]\n[is:open label:bug]\n[--json]\n[number]");
+}
+
+TEST(AutomationCheckRunTest, AFailingCheckWithNoOutputSaysHowItFailed) {
+    TempDir dir;
+    writeFakeGh(dir.path, "echo 'HTTP 404: Not Found' >&2\nexit 4\n");
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/nope");
+    EXPECT_FALSE(r.ok) << r.output;
+    EXPECT_NE(r.output.find("exited with 4"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find("HTTP 404: Not Found"), std::string::npos) << r.output;
+}
+
+TEST(AutomationCheckRunTest, ALongCheckOutputIsClipped) {
+    TempDir dir;
+    // 100 x 50 = 5,000 characters, from shell builtins only.
+    writeFakeGh(dir.path,
+                "i=0\nwhile [ \"$i\" -lt 100 ]; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; "
+                "i=$((i+1)); done\n");
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh run list --repo amd/gaia");
+    ASSERT_TRUE(r.ok) << r.output.substr(0, 200);
+    EXPECT_EQ(r.output.substr(0, AutomationStore::kMaxCheckOutputChars),
+              std::string(AutomationStore::kMaxCheckOutputChars, 'x'));
+    EXPECT_NE(r.output.find("(1000 more chars)"), std::string::npos)
+        << r.output.substr(r.output.size() > 3990 ? 3990 : 0);
+    EXPECT_LT(r.output.size(), AutomationStore::kMaxCheckOutputChars + 40);
+}
+#endif

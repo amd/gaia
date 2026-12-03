@@ -73,6 +73,11 @@ on:
         required: false
         type: string
         default: ""
+      allow_fork_prs:
+        description: "'true' to run on pull requests from forks. The action skips them by default since v1.0.290. Pass it only from jobs whose permissions are contents: read, so Claude can't push a branch built from fork commits."
+        required: false
+        type: string
+        default: "false"
       generate_evidence:
         description: "true to run the gaia-testing skill and write evidence-bundle.md before the Claude call, for the reviewer to fold in. Gated in-step to SAME-REPO PRs touching a testable surface — it never runs on fork code (fork execution with secrets is the boundary this repo forbids)."
         required: false
@@ -466,6 +471,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
+          allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
           claude_args: ${{ inputs.claude_args }}
 
@@ -488,6 +494,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
+          allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
           claude_args: ${{ inputs.claude_args }}
 
@@ -548,6 +555,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
+          allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
           claude_args: ${{ inputs.claude_args }}
 
