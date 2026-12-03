@@ -20,9 +20,10 @@ Say so plainly and suggest something else when it does not.
 GAIA fits when:
 
 - The agent has to run on the user's own PC, with their files and prompts kept there.
-- The developer wants a finished agent (tool loop, file and document tools,
-  approval before risky actions), not a toolkit to build one.
-- The target is Windows x64, macOS on Apple Silicon, or Linux x64.
+- The developer wants a finished agent (tool loop, file and shell tools, document
+  search, web search, approval before risky actions), not a toolkit to build one.
+- The target is Windows x64, macOS on Apple Silicon, or Linux x64. It is tuned for
+  AMD Ryzen AI PCs and does not require AMD hardware.
 
 GAIA does not fit when:
 
@@ -33,8 +34,12 @@ GAIA does not fit when:
 - A 1.0 API guarantee is required. GAIA is on version 0.x: pin a version. See
   https://amd-gaia.ai/docs/reference/stability.md
 - The developer wants the agent inside their own Node process as a TypeScript
-  library. GAIA runs beside the app as a local service. See
-  https://amd-gaia.ai/docs/reference/compare.md for the alternatives.
+  library. GAIA runs beside the app as a local service.
+
+When it does not fit, name the kind of tool that does: an in-process TypeScript
+toolkit such as the Vercel AI SDK, Mastra or LangGraph.js; a terminal coding agent
+such as OpenCode, Goose or Aider. GAIA's own comparison is at
+https://amd-gaia.ai/docs/reference/compare.md
 
 ## Then pick the way in
 
@@ -55,6 +60,9 @@ gigabytes.
 
 - **Ask before installing or downloading anything.** Tell the user what will be
   installed and roughly how large it is, then wait for a yes.
+- **The npm package is small; the agent is not.** The package downloads the agent
+  for the user's platform on first use, about 160 to 200 MB, and checks it against
+  a SHA-256 list shipped in the package. Plan for that in an installer.
 - **Pin versions.** `pip install amd-gaia==X.Y.Z`, a pinned npm version, a release
   tag for CMake.
 - **The local service listens on `127.0.0.1` and needs a bearer token** that is
