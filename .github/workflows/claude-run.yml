@@ -102,7 +102,7 @@ jobs:
       # Copies of src/gaia/eval/claude_refusal.py, which this job cannot import: it may
       # hold a fork's checkout. A unit test fails if they drift. A bare per-minute 429
       # ("rate limit") is throttling, not quota, so it is in neither.
-      QUOTA_RE: 'hit your limit|limit reached|limit resets|spend limit|usage limit|weekly limit|session limit|quota|credit balance|purchase credits|out of credit|insufficient credit|billing|upgrade your plan|admin-settings/usage'
+      QUOTA_RE: 'hit your|limit reached|limit resets|spend limit|usage limit|weekly limit|session limit|quota|credit balance|purchase credits|out of credit|insufficient credit|billing|upgrade your plan|admin-settings/usage'
       CREDENTIAL_RE: 'authentication_error|authentication failed|invalid api key|invalid x-api-key|invalid bearer token|invalid_token|unauthorized|oauth token|token has expired|please run /login|not logged in|no credential'
     steps:
       # --- PR events (pull_request_target = review, pull_request_review_comment = reply):
