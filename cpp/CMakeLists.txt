@@ -13,8 +13,10 @@ endif()
 # Must be included before project() so the toolchain is set in time.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/vcpkg-auto-setup.cmake)
 
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/gaia_version.cmake)
+
 # C is required for the vendored SQLite amalgamation (third_party/sqlite).
-project(gaia-cpp VERSION 0.1.0 LANGUAGES C CXX)
+project(gaia-cpp VERSION ${GAIA_RELEASE_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -405,6 +407,47 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# gaia_testing: the mock LLM server tests use, packaged for embedders. The
+# header hides httplib, so a consumer of the installed tree needs nothing extra.
+# ---------------------------------------------------------------------------
+if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
+    option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" ON)
+else()
+    option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" OFF)
+endif()
+if(GAIA_BUILD_TESTING_LIB)
+    add_library(gaia_testing STATIC tests/support/mock_llm_server.cpp)
+    add_library(gaia::gaia_testing ALIAS gaia_testing)
+    target_include_directories(gaia_testing PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/support/include>
+        $<INSTALL_INTERFACE:include>
+    )
+    set_target_properties(gaia_testing PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    if(GAIA_JSON_FETCHED)
+        target_include_directories(gaia_testing PRIVATE $<BUILD_INTERFACE:${GAIA_JSON_INCLUDE_DIR}>)
+    else()
+        target_link_libraries(gaia_testing PRIVATE nlohmann_json::nlohmann_json)
+    endif()
+    if(httplib_FOUND)
+        target_link_libraries(gaia_testing PRIVATE httplib::httplib)
+    else()
+        target_include_directories(gaia_testing SYSTEM PRIVATE
+            $<TARGET_PROPERTY:httplib::httplib,INTERFACE_INCLUDE_DIRECTORIES>)
+    endif()
+    # httplib's classes must match gaia_core's build of them (ODR).
+    if(OpenSSL_FOUND)
+        target_compile_definitions(gaia_testing PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+        target_link_libraries(gaia_testing PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    endif()
+    if(UNIX)
+        target_link_libraries(gaia_testing PUBLIC pthread)
+    endif()
+    if(WIN32)
+        target_link_libraries(gaia_testing PRIVATE ws2_32)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # gaiacpp: the general-purpose GAIA agent (headless, serve, interactive)
 # ---------------------------------------------------------------------------
 option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
@@ -476,6 +519,9 @@ if(GAIA_BUILD_EXAMPLES)
 
     add_executable(vlm_agent examples/vlm_agent.cpp)
     target_link_libraries(vlm_agent PRIVATE gaia::gaia_core)
+
+    add_executable(plan_review_agents examples/plan_review_agents.cpp)
+    target_link_libraries(plan_review_agents PRIVATE gaia::gaia_core)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -541,10 +587,16 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_sets.cpp
         tests/test_database.cpp
         tests/test_api_server.cpp
+        tests/test_plan_review_example.cpp
+        tests/test_testing_lib.cpp
     )
 
+    if(NOT TARGET gaia_testing)
+        message(FATAL_ERROR "GAIA_BUILD_TESTS needs GAIA_BUILD_TESTING_LIB=ON: the tests use gaia::gaia_testing.")
+    endif()
     target_link_libraries(tests_mock PRIVATE
         gaia::gaia_core
+        gaia::gaia_testing
         GTest::gtest_main
         GTest::gmock
     )
@@ -718,14 +770,33 @@ configure_package_config_file(
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gaia_core
 )
 
+# GAIA is 0.x: a minor release may break the API, a patch release must not (a
+# breaking change forces a minor). So find_package(gaia_core 0.27) accepts any 0.27.x.
 write_basic_package_version_file(
-    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreVersion.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfigVersion.cmake
     VERSION     ${PROJECT_VERSION}
-    COMPATIBILITY AnyNewerVersion
+    COMPATIBILITY SameMinorVersion
 )
 
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfig.cmake
-    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreVersion.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gaia_core
 )
+
+# The mock LLM server, for embedders' own tests: find_package(gaia_core COMPONENTS testing).
+if(GAIA_BUILD_TESTING_LIB)
+    install(TARGETS gaia_testing
+        EXPORT  gaia_testingTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    )
+    install(DIRECTORY tests/support/include/gaia/testing
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gaia
+    )
+    install(EXPORT gaia_testingTargets
+        FILE      gaia_testingTargets.cmake
+        NAMESPACE gaia::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gaia_core
+    )
+endif()
