@@ -44,7 +44,8 @@ public:
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
     /// A name withholdTools() matched is dropped without registering.
-    /// @throws std::runtime_error if a tool with the same name is already registered.
+    /// @throws std::runtime_error if a tool with the same name is already registered,
+    ///         or the name is longer than kMaxToolName.
     void registerTool(ToolInfo info);
 
     /// Register a tool with individual parameters (convenience overload).
@@ -75,10 +76,10 @@ public:
     /// The longest tool-name glob withholdTools() and an MCP server's "alwaysAllow" accept.
     static constexpr size_t kMaxToolGlob = 256;
 
-    /// The longest tool name a glob is tried against. A star costs a pass over the
-    /// name, so a longer one (only a hostile server sends one) counts as withheld
-    /// while anything is, and is never pre-approved.
-    static constexpr size_t kMaxMatchedName = 1024;
+    /// The longest tool name registerTool() accepts: room for an MCP tool name at the
+    /// spec's 128 characters plus its `mcp_<server>_` prefix. A native tool call
+    /// already refuses past 64, and the cap keeps a glob's cost on a name bounded.
+    static constexpr size_t kMaxToolName = 256;
 
     /// Why `pattern` can't be a tool-name glob ("is empty", too long), "" when it can.
     static std::string toolGlobProblem(const std::string& pattern);
@@ -89,9 +90,16 @@ public:
     /// bring one back. Mirrors the Python agent's deny_tools().
     /// @return The names removed now, sorted.
     /// @throws std::invalid_argument naming every pattern that is empty, too long or
-    ///         matches no registered tool, and the tools there are. Nothing is
-    ///         withheld then.
+    ///         matches no registered tool (a glob already withheld counts as matched),
+    ///         and the tools there are. Nothing is withheld then.
     std::vector<std::string> withholdTools(const std::vector<std::string>& patterns);
+
+    /// Withhold `patterns` without checking that they match anything here: for an
+    /// agent this one starts (a helper), whose tools a parent's globs must also cover.
+    void inheritWithheld(const std::vector<std::string>& patterns);
+
+    /// The globs withholdTools() and inheritWithheld() keep.
+    const std::vector<std::string>& withheldPatterns() const { return withheldPatterns_; }
 
     /// Whether withholdTools() keeps a tool of this name out.
     bool isWithheld(const std::string& name) const;
@@ -101,10 +109,9 @@ public:
     /// tool is removed, so a tool registered later under the same name doesn't
     /// inherit it.
     /// @return false when no such tool is registered or it refuses standing grants.
+    /// @throws std::invalid_argument for a tool granted per scope (a command, a
+    ///         folder), which this would approve for every scope.
     bool preApprove(const std::string& name);
-
-    /// Whether preApprove() holds for this registered tool.
-    bool isPreApproved(const std::string& name) const { return preApproved_.count(name) > 0; }
 
     /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
     void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }

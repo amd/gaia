@@ -42,6 +42,11 @@ std::string grantKeyOf(const ToolInfo& tool, const json& args) {
 }
 
 void ToolRegistry::registerTool(ToolInfo info) {
+    if (info.name.size() > kMaxToolName) {
+        throw std::runtime_error("Tool name '" + info.name.substr(0, 64) + "...' is " +
+                                 std::to_string(info.name.size()) + " characters long; a tool name is at most " +
+                                 std::to_string(kMaxToolName) + ".");
+    }
     if (isWithheld(info.name)) return;
     if (tools_.count(info.name)) {
         throw std::runtime_error("Tool already registered: " + info.name);
@@ -146,12 +151,9 @@ std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::stri
     std::vector<std::string> problems;
     std::set<std::string> matched;
     for (const auto& p : patterns) {
-        bool any = false;
+        // Withholding the same glob twice is not a typo.
+        bool any = std::find(withheldPatterns_.begin(), withheldPatterns_.end(), p) != withheldPatterns_.end();
         for (const auto& [name, _] : tools_) {
-            if (name.size() > kMaxMatchedName) {
-                matched.insert(name);
-                continue;
-            }
             if (!globMatch(p, name)) continue;
             any = true;
             matched.insert(name);
@@ -169,9 +171,21 @@ std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::stri
     return {matched.begin(), matched.end()};
 }
 
+void ToolRegistry::inheritWithheld(const std::vector<std::string>& patterns) {
+    for (const auto& p : patterns) {
+        if (const std::string why = toolGlobProblem(p); !why.empty()) {
+            throw std::invalid_argument("The tool glob '" + p.substr(0, 64) + "' " + why + ".");
+        }
+    }
+    withheldPatterns_.insert(withheldPatterns_.end(), patterns.begin(), patterns.end());
+    std::vector<std::string> now;
+    for (const auto& [name, _] : tools_) {
+        if (isWithheld(name)) now.push_back(name);
+    }
+    for (const auto& n : now) removeTool(n);
+}
+
 bool ToolRegistry::isWithheld(const std::string& name) const {
-    if (withheldPatterns_.empty()) return false;
-    if (name.size() > kMaxMatchedName) return true;
     return std::any_of(withheldPatterns_.begin(), withheldPatterns_.end(),
                        [&](const std::string& p) { return globMatch(p, name); });
 }
@@ -179,6 +193,10 @@ bool ToolRegistry::isWithheld(const std::string& name) const {
 bool ToolRegistry::preApprove(const std::string& name) {
     const ToolInfo* tool = findTool(name);
     if (!tool || !tool->allowAlways) return false;
+    if (tool->grantScope) {
+        throw std::invalid_argument("Tool '" + name + "' is approved per command or folder, so it can't be "
+                                    "pre-approved as a whole. Approve its calls as they come instead.");
+    }
     preApproved_.insert(name);
     return true;
 }
@@ -309,7 +327,10 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     if (const std::string off = offNotice(name); !off.empty()) {
         return json{{"status", "error"}, {"error", off}, {"executed", false}};
     }
-    if (isWithheld(name)) {
+    // Any case: resolveName() folds case, so "Web_Fetch" would otherwise reach mcp_x_web_fetch.
+    if (!tools_.count(name) && name.size() <= kMaxToolName &&
+        std::any_of(withheldPatterns_.begin(), withheldPatterns_.end(),
+                    [&](const std::string& p) { return globMatch(p, name, GlobOptions{false, true}); })) {
         return json{{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};
     }
     const ToolInfo* tool = findTool(name);

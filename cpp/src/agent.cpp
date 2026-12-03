@@ -1719,7 +1719,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
             }
             // Matched on this server's own name for the tool, so another server can't borrow the grant.
             for (const auto& pattern : alwaysAllow) {
-                if (mcpTool.name.size() > ToolRegistry::kMaxMatchedName || !globMatch(pattern, mcpTool.name)) continue;
+                if (!globMatch(pattern, mcpTool.name)) continue;
                 allowUsed.insert(pattern);
                 tools_.preApprove(fullName);
             }
