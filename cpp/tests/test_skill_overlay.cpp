@@ -43,7 +43,8 @@ const char* kSkill =
 }  // namespace
 
 TEST(SkillOverlayParity, SectionsMatchThePythonParser) {
-    for (const auto& c : pythonCases()["sections"]) {
+    const json cases = pythonCases()["sections"];
+    for (const auto& c : cases) {
         const std::string body = c["body"].get<std::string>();
         const auto sections = parseSkillSections(body);
         ASSERT_EQ(sections.size(), c["sections"].size()) << body;
@@ -68,14 +69,16 @@ TEST(SkillOverlayParity, DigestsMatchPythonAtEveryPaddingBoundary) {
 }
 
 TEST(SkillOverlayParity, SlugsMatchThePythonSlugger) {
-    for (const auto& c : pythonCases()["slugs"]) {
+    const json cases = pythonCases()["slugs"];
+    for (const auto& c : cases) {
         EXPECT_EQ(slugifyHeading(c["heading"].get<std::string>()), c["slug"].get<std::string>())
             << c["heading"].get<std::string>();
     }
 }
 
 TEST(SkillOverlayParity, SnippetSpansMatchThePythonMatcher) {
-    for (const auto& c : pythonCases()["snippets"]) {
+    const json cases = pythonCases()["snippets"];
+    for (const auto& c : cases) {
         const auto spans = findSnippetSpans(c["text"].get<std::string>(), c["snippet"].get<std::string>());
         json got = json::array();
         for (const auto& s : spans) got.push_back({s.first, s.second});
