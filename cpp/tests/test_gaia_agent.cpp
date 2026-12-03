@@ -4205,7 +4205,8 @@ TEST(GaiaAgentTest, AMaskedRunThatShowsNoTestRanIsUnconfirmedNotFailed) {
 // Out-of-source builds and test packages beside the source are in the same repository: a run there
 // covers the change.
 TEST(GaiaAgentTest, ARunAnywhereInTheRepositoryCoversTheChange) {
-    const fs::path repo = fs::temp_directory_path() / testsupport::perProcess("gaia_covers_repo");
+    // Not under the temp folder: a write there is a scratch check, not a change.
+    const fs::path repo = fs::current_path() / testsupport::perProcess("gaia_covers_repo");
     fs::create_directories(repo / ".git");
     fs::create_directories(repo / "build");
     const std::string src = (repo / "src" / "foo.cpp").u8string();
