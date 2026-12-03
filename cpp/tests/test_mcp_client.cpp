@@ -9,6 +9,7 @@
 #include <gaia/security.h>
 #include <gaia/tool_registry.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -232,6 +233,34 @@ TEST(MCPClientTest, MCPClientFromConfig) {
 TEST(MCPClientTest, MCPClientFromConfigMissingCommand) {
     json config = {{"args", {"hello"}}};
     EXPECT_THROW(MCPClient::fromConfig("test", config), std::invalid_argument);
+}
+
+TEST(MCPClientTest, MCPClientFromConfigRejectsABadTimeout) {
+    for (const json& timeout : {json(0), json(-5), json(601), json("30"), json(true),
+                                json::array()}) {
+        json config = {{"command", "echo"}, {"timeout", timeout}};
+        EXPECT_THROW(MCPClient::fromConfig("test", config), std::invalid_argument)
+            << config.dump();
+    }
+    for (const json& timeout : {json(1), json(0.5), json(600), json(nullptr)}) {
+        json config = {{"command", "echo"}, {"timeout", timeout}};
+        EXPECT_NO_THROW(MCPClient::fromConfig("test", config)) << config.dump();
+    }
+}
+
+TEST(MCPClientTest, MCPClientFromConfigUsesTheServerTimeoutOverTheArgument) {
+#ifdef _WIN32
+    json config = {{"command", "powershell"},
+                   {"args", {"-NoProfile", "-Command", "Start-Sleep 20"}},
+                   {"timeout", 1}};
+#else
+    json config = {{"command", "sleep"}, {"args", {"20"}}, {"timeout", 1}};
+#endif
+    // The agent passes 30 on connect and reconnect; the config's 1 must win.
+    MCPClient client = MCPClient::fromConfig("silent", config, 30, false);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(client.connect());
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
 }
 
 TEST(MCPClientTest, MCPClientFromCommand) {
