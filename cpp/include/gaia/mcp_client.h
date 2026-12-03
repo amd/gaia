@@ -13,8 +13,10 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <optional>
 #include <string>
 #include <vector>
@@ -54,6 +56,25 @@ using json = nlohmann::json;
 /// so `WRITEfile`, `write2file` and `deletes` are all caught.
 GAIA_API bool mcpToolRequiresConfirmation(const std::string& toolName, const json& annotations);
 
+/// The longest "timeout" (seconds) an MCP server's config may ask for; same cap as the
+/// Python client's MAX_SERVER_TIMEOUT_S.
+constexpr int kMcpMaxServerTimeoutSec = 600;
+
+/// The server's own `"timeout"` (seconds) from its mcp_servers.json entry, rounded up
+/// to whole seconds, else `fallback`. Mirrors Python server_timeout().
+/// @throws std::invalid_argument naming the server when `timeout` is set but is not a
+///         number in (0, 600]: a string, a boolean, 0, a negative number, NaN or more.
+GAIA_API int mcpServerTimeout(const std::string& name, const json& config, int fallback);
+
+/// A request the caller stopped waiting for (its cancel check returned true). The
+/// message names the method and the JSON-RPC request id, and the server was sent
+/// `notifications/cancelled` for that id (never for `initialize`, which the spec
+/// forbids cancelling).
+class GAIA_API MCPCancelledError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 /// Represents an MCP tool with its JSON Schema.
 /// Mirrors Python MCPTool dataclass.
 struct GAIA_API MCPToolSchema {
@@ -91,6 +112,25 @@ public:
     /// The default throws std::logic_error: a transport that cannot notify must
     /// not let MCPClient::connect() believe the handshake completed.
     virtual void sendNotification(const std::string& method, const json& params = json::object());
+
+    /// Polled while a request waits for its reply. When it returns true the wait
+    /// ends: the server is sent `notifications/cancelled` and sendRequest throws
+    /// MCPCancelledError. Unset (the default), a request waits out its timeout.
+    virtual void setCancelCheck(std::function<bool()> check) { cancelCheck_ = std::move(check); }
+
+    /// Receives the `params` of each `notifications/progress` for the tools/call
+    /// in flight. Setting one makes tools/call carry `_meta.progressToken`; on
+    /// stdio each matching progress also restarts the call's timeout. Over HTTP
+    /// the callback runs on the request's helper thread when a cancel check is set.
+    void setProgressCallback(std::function<void(const json&)> onProgress) {
+        onProgress_ = std::move(onProgress);
+    }
+
+protected:
+    bool cancelRequested() const { return cancelCheck_ && cancelCheck_(); }
+
+    std::function<bool()> cancelCheck_;
+    std::function<void(const json&)> onProgress_;
 };
 
 /// Stdio-based transport using subprocess.
@@ -184,12 +224,18 @@ public:
     /// Protocol version the server answered `initialize` with (empty before).
     const std::string& protocolVersion() const { return protocolVersion_; }
 
+    void setCancelCheck(std::function<bool()> check) override;
+
 private:
     HttpHeaders requestHeaders() const;
-    [[noreturn]] void rethrowHttpError(const HttpError& e, const std::string& method);
+    [[noreturn]] void rethrowHttpError(const HttpError& e, const std::string& method,
+                                       const std::string& note = "");
+    /// Best-effort `notifications/cancelled` for `id`; returns what went wrong, or "".
+    std::string cancelOnServer(int id, const std::string& reason);
 
     std::string url_;
     int timeout_;
+    int connectTimeout_;
     bool debug_;
     int requestId_ = 0;
     bool connected_ = false;
@@ -226,9 +272,11 @@ public:
     ///          "headers": {"Authorization": "Bearer ${LEMONADE_API_KEY}"}}`;
     ///        `type` may be omitted when the entry has a `url` and no
     ///        `command`. Header values expand `${VAR}` (see expandMcpEnvVars()).
+    /// Either may set `"timeout"` (seconds, at most 600); `timeout` is used only
+    /// when it does not (see mcpServerTimeout()).
     /// @throws std::invalid_argument on an unknown `type`, a missing `command`
     ///         or `url`, an entry carrying both without a `type`, non-string
-    ///         headers, or an unset `${VAR}`.
+    ///         headers, an unset `${VAR}`, or a bad `"timeout"`.
     static MCPClient fromConfig(const std::string& name, const json& config,
                                 int timeout = 30, bool debug = false);
 
@@ -270,6 +318,12 @@ public:
 
     /// prompts/get — {description, messages} with `arguments` filled in. Throws on error.
     json getPrompt(const std::string& name, const json& arguments = json::object());
+
+    /// See MCPTransport::setCancelCheck(): a call in flight ends with MCPCancelledError.
+    void setCancelCheck(std::function<bool()> check);
+
+    /// See MCPTransport::setProgressCallback().
+    void setProgressCallback(std::function<void(const json&)> onProgress);
 
     /// Get the server name.
     const std::string& name() const { return name_; }

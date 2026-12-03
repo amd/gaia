@@ -496,6 +496,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_stdio_server.cpp
         tests/test_secrets.cpp
         tests/test_mcp_http.cpp
+        tests/test_mcp_liveness.cpp
         tests/test_agent_resilience.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
@@ -569,6 +570,13 @@ if(GAIA_BUILD_TESTS)
         GAIA_CPP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     )
     target_include_directories(tests_mock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+
+    # A scriptable, misbehaving MCP stdio server the transport tests drive.
+    add_executable(mcp_hostile_server tests/support/mcp_hostile_server.cpp)
+    target_link_libraries(mcp_hostile_server PRIVATE nlohmann_json::nlohmann_json)
+    add_dependencies(tests_mock mcp_hostile_server)
+    target_compile_definitions(tests_mock PRIVATE
+        MCP_HOSTILE_SERVER_BIN="$<TARGET_FILE:mcp_hostile_server>")
 
     # Runs the built gaiacpp program end to end against the mock model server:
     # the CLI, and the sidecar HTTP + SSE API the Agent UI and the TUI use.
