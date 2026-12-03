@@ -180,9 +180,7 @@ func TestAFailedScriptDownloadSaysWhy(t *testing.T) {
 	t.Cleanup(Cancel)
 	srv := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(srv.Close)
-	prevPS, prevSH := installPS1URL, installSHURL
-	installPS1URL, installSHURL = srv.URL+"/install.ps1", srv.URL+"/install.sh"
-	t.Cleanup(func() { installPS1URL, installSHURL = prevPS, prevSH })
+	withScriptURL(t, srv.URL+"/%s/%s")
 
 	Schedule(Plan{Tag: "v0.26.0", Kind: KindScript, Pin: true})
 	err := RunPending(context.Background(), io.Discard, io.Discard)
@@ -201,9 +199,7 @@ func serveInstallScript(t *testing.T) {
 		fmt.Fprintln(w, "exit 0")
 	}))
 	t.Cleanup(srv.Close)
-	prevPS, prevSH := installPS1URL, installSHURL
-	installPS1URL, installSHURL = srv.URL+"/install.ps1", srv.URL+"/install.sh"
-	t.Cleanup(func() { installPS1URL, installSHURL = prevPS, prevSH })
+	withScriptURL(t, srv.URL+"/%s/%s")
 }
 
 func TestAnUpdateRemembersTheWayBack(t *testing.T) {
