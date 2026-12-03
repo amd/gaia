@@ -34,6 +34,7 @@
 
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "learning.h"
 #include "sidecar.h"
 #include "stdio_server.h"
 
@@ -133,6 +134,7 @@ struct Cli {
     bool bareWeb = false;  // --bare: no web_search/web_fetch, shell fetches still allowed
     bool noSkills = false;
     bool noLearnedSkills = false;
+    bool learning = false;
     bool noMemory = false;
     bool noDocuments = false;
     bool noVision = false;
@@ -207,6 +209,9 @@ void printUsage() {
         "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills\n"
         "  --no-learned-skills       Run skills as written, without corrections saved in memory\n"
+        "  --learning                As the daemon's sidecar: while idle, suggest skill corrections\n"
+        "                            from what you typed; nothing applies until you approve it\n"
+        "                            (also GAIA_LEARNING=1). Off by default\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
         "  --no-documents            No document search: leave out index_document, query_documents\n"
         "                            and code search, and never load the embedding model\n"
@@ -427,6 +432,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-web") cli.noWeb = true;
         else if (a == "--no-skills") cli.noSkills = true;
         else if (a == "--no-learned-skills") cli.noLearnedSkills = true;
+        else if (a == "--learning") cli.learning = true;
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-vision") cli.noVision = true;
@@ -1013,6 +1019,7 @@ int runPrint(const Cli& cli) {
     std::streambuf* stdoutBuf = std::cout.rdbuf(std::cerr.rdbuf());
     gaia::json result;
     try {
+        const gaia::TurnMarker busy;  // another gaiacpp holds off its idle review while this run has the model
         result = agent.processQuery(prompt);
     } catch (...) {
         std::cout.rdbuf(stdoutBuf);
@@ -1328,10 +1335,18 @@ int main(int argc, char** argv) {
             so.noWeb = cli.noWeb;
             so.noSkills = cli.noSkills;
             so.noLearnedSkills = cli.noLearnedSkills;
+            so.learning = cli.learning || gaia::SkillLearner::enabledByEnvironment();
+            if (const std::string idle = trimmed(gaia::getEnvVar("GAIA_LEARNING_IDLE_SECONDS")); !idle.empty()) {
+                so.learningIdleSeconds = toPositiveInt("GAIA_LEARNING_IDLE_SECONDS", idle);
+            }
             so.noDocuments = cli.noDocuments;
             so.noVision = cli.noVision;
             so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();
             return gaia::runSidecar(so);
+        }
+        if (cli.learning) {
+            usageError("--learning only works when gaiacpp runs as the GAIA daemon's sidecar, which is how the "
+                       "Agent UI starts it. Set GAIA_LEARNING=1 for the daemon instead.");
         }
         if (!cli.cwd.empty()) {
             std::error_code ec;

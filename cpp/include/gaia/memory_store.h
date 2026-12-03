@@ -94,9 +94,31 @@ public:
 
     // ---- learned skill changes: the skill_deltas table, shared with the Python agent ----
 
+    /// Stores `delta` staged (inert until approveDelta) and returns its new id.
+    /// With `eraseCount` (eraseCount() as read when the work behind the delta
+    /// began), nothing is stored and "" comes back if memory was erased since.
+    /// Throws std::invalid_argument when it names no skill, scope or section.
+    std::string putDelta(const SkillDelta& delta, const std::string& baseRoot = "",
+                         const std::string& baseVersion = "",
+                         std::optional<std::int64_t> eraseCount = std::nullopt);
+
+    /// How many times the user has erased all of memory.
+    std::int64_t eraseCount();
+    /// Whether the user deleted this chat.
+    bool sessionDeleted(const std::string& sessionId);
+
     /// Rows oldest first, the order they resolve in. Empty filters match everything.
     std::vector<SkillDelta> searchDeltas(const std::string& baseName, const std::vector<std::string>& scopes,
                                          const std::string& status = "", bool includeSuperseded = false);
+
+    std::optional<SkillDelta> findDelta(const std::string& id);
+
+    /// staged -> active. false when the row is not a live staged one.
+    bool approveDelta(const std::string& id);
+    /// Retires `id` in favour of `by`; the row is kept. false when already retired.
+    bool supersedeDelta(const std::string& id, const std::string& by);
+    /// Stops a row applying without a replacement; the row is kept. false when nothing changed.
+    bool archiveDelta(const std::string& id);
 
     /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none).
     std::string promptBlock(int limit = 10);

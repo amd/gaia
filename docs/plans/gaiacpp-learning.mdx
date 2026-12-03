@@ -1,0 +1,104 @@
+---
+title: "gaiacpp Skill Learning"
+description: "How the native agent applies saved skill corrections and, with learning switched on, suggests new ones while idle for a person to approve"
+icon: "graduation-cap"
+---
+
+# gaiacpp skill learning
+
+> **Status:** Steps 1 and 2 are built. Steps 3 to 5 are proposed.
+>
+> **Builds on:** [Adaptive Skills](/plans/adaptive-skills), which defines the learned
+> overlay both agents share, and [Adaptive Memory](/plans/adaptive-memory).
+
+## The problem
+
+`gaiacpp` could follow a skill but never get better at it. It ignored corrections the
+Python agent had saved, so one skill behaved differently in the two agents on the same
+PC, and it had no way to learn a correction of its own.
+
+## What is built
+
+**1. Saved corrections apply in gaiacpp.** A correction to a skill lives in the shared
+memory file, never in `SKILL.md`. `gaiacpp` composes those corrections over the
+skill's text when it loads, with the same rules as the Python agent. On by default;
+`--no-learned-skills` or `GAIA_NO_LEARNED_SKILLS=1` turns it off.
+
+**2. Learning, off by default.** With `--learning` or `GAIA_LEARNING=1` on the
+daemon's sidecar, `gaiacpp` reads what you typed after a chat goes quiet and, when
+your message corrects how a skill should work, stores a *suggestion*. Nothing changes
+until you approve it.
+
+- **Only while idle.** A review starts after the sidecar has had no turn for a while.
+  A turn that arrives stops the review at once; the review goes back in the queue and
+  runs again when the sidecar is idle.
+- **Only your words.** The reviewing model is given your message and the skill's text.
+  It never sees what a tool returned, so a web page, a file or an email read in the
+  same chat can't become a standing instruction.
+- **Only a person approves.** Approving a suggestion always shows a card with the exact
+  change. Full access, skipped permissions and "always allow" do not answer it, and an
+  unattended run is refused.
+- **Small and checked in code.** One suggestion per message. See the next section.
+
+## What a suggestion may be
+
+Every rule here is enforced in code, on the way in and again when you approve.
+
+| Rule | Why |
+|---|---|
+| It replaces words in one place, in one section, of a skill GAIA installed | A change that hits every match, or part of a longer word, is not what the card shows. A skill from the folder you have open is not learned on: its text is whatever that folder holds. |
+| It may add only words you wrote or the section already had | The model can't add an instruction you didn't give. It can still drop words, which is why you see the exact change. |
+| Each side fits on one line of at most 300 characters, with no hidden or right-to-left characters | What is applied is exactly what the card showed. |
+| It adds no shell syntax (`|`, `;`, `&`, `<`, `>`, `$`, backtick) the old words didn't have | A sentence must not turn into a command. |
+| It holds nothing shaped like a credential, keeps the section's heading, and stays inside the overlay's size limit | The limits the Python agent's corrections already have. |
+| It names the chat it came from, never the message | Memory keeps the lesson, not what you typed. |
+
+A suggestion is thrown away when you delete its chat or erase all of memory.
+
+## What is not built, and why
+
+| Step | What | Why it waits |
+|---|---|---|
+| 3 | A review screen and a settings switch in the Agent UI and the TUI | Today a suggestion is approved from a card in chat, and learning is switched on with an environment variable. It stays that way until it has an eval of its own and the apps can show and undo what was learned. |
+| 4 | New skills written by the agent | A skill's description is read in every chat, so a new skill needs a screen where a person reads all of it before it is installed. |
+| 5 | Learning from email, calendar and messages | In the apps `gaiacpp` has no connectors yet. Both agents also paste remembered facts into their instructions, so a fact learned from outside content would steer later chats until both can keep such facts out. |
+| - | An automatic level with no approval | A background review has no moment to tell you what it changed. |
+
+## How a review runs
+
+1. A chat turn ends. If learning is on, memory is on for that chat, the turn had a
+   person in it and the chat was given at least one installed skill, your message is
+   queued. The queue is in memory, holds 20 turns, and is never written to disk.
+2. When no turn has run for the idle time (`GAIA_LEARNING_IDLE_SECONDS`, default 60)
+   and no other `gaiacpp` using the same GAIA folder is mid-turn, the sidecar asks the
+   chat's model one question: does this message correct a skill? Most answers are "no".
+3. A proposed correction is checked against the rules above. One that fails is dropped
+   and the reason is logged.
+4. One that passes is stored as a *staged* row in `skill_deltas`, the table the Python
+   agent uses. A staged row is inert.
+5. Your next turn says a suggestion is waiting. `review_skill_suggestion` opens the
+   approval card; `dismiss_skill_suggestion` throws one away; `undo_skill_changes`
+   returns a skill to its text as written. Nothing is deleted: dismissed and undone
+   changes are kept on file.
+
+## Limits to know
+
+- **Local models take one request at a time.** A review can replace the cached prompt
+  of your conversation on the model server, so the first reply after a review may be
+  slower. This is the main reason learning is opt-in.
+- **Other programs are not detected.** A Python-agent chat or another app using the
+  same model server does not pause a review.
+- **A review never loads a model.** When the chat's model is not the one loaded, the
+  review is given up.
+- **Compact-tier models don't learn.** The reviewer's accuracy is not measured on them.
+- **A cloud model reads the review** when the chat itself runs on one.
+- **`gaiacpp --stdio` and one-shot runs don't learn.** They mark themselves busy, so a
+  sidecar's review waits for them, but they suggest nothing.
+
+## Proving it
+
+Unit, contract, mock-model integration, interruption, adversarial (planted
+instructions, invented words, hidden characters, credentials, oversized and malformed
+replies) and real-model checks are listed in the pull request. Before learning is
+offered in the apps it needs an eval of its own: how often it suggests when it should
+not, and how often it misses a real correction.

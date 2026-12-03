@@ -39,6 +39,8 @@ public:
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
         bool learnedSkills = true;
+        // The tools to review, dismiss and undo skill corrections suggested while idle. Off unless asked for.
+        bool learning = false;
         // Folders the tools may touch; empty = the working directory. Ignored
         // with fullAccess, which lets the tools reach anywhere the user can.
         std::vector<std::string> workspaceRoots;
@@ -115,6 +117,16 @@ public:
 
     /// `authored` with this agent's learned changes composed in. Never throws.
     ResolvedSkill learnedSkillBody(const Skill& authored) const;
+
+    /// Whether this chat may learn right now: learning on, memory on and not private, and a
+    /// model whose tier has it. Read per turn, as the chat's switches and model can change.
+    bool learningAllowed() const;
+
+    /// The skills whose instructions the turn in progress was given.
+    std::vector<std::string> skillsInPlay() const;
+
+    /// The approval card's text for a call that changes learned skills; "" for any other tool.
+    std::string learningConfirmSummary(const std::string& tool, const json& args) const;
 
     /// What the user is told when document search or image reading is needed while switched off.
     static const char* documentsOffNotice();
@@ -341,6 +353,7 @@ private:
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
     void registerLoopControlTools();
+    void registerLearningTools();
     std::unique_ptr<MemoryStore> memory_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;

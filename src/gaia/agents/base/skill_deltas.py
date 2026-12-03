@@ -305,18 +305,15 @@ def resolve_skill_body(
 
 
 def _payload_text(payload: Dict[str, Any], key: str) -> Optional[str]:
-    """A payload value as text, or ``None`` when it is neither text nor a number.
+    """A payload value as text, or ``None`` when it is not text.
 
     ``put_delta`` only ever stores text, so anything else is a hand-edited row.
-    ``str()`` would turn ``null`` into the instruction "None"; skipping the row
-    is also what gaiacpp does, and both agents must give the same skill.
+    ``str()`` would turn ``null`` into the instruction "None" and print a large
+    number differently from gaiacpp; skipping the row is what gaiacpp does too,
+    and both agents must give the same skill.
     """
     value = payload.get(key, "")
-    if isinstance(value, str):
-        return value
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return str(value)
-    return None
+    return value if isinstance(value, str) else None
 
 
 def _apply_bucket(

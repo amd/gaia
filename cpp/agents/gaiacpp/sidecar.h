@@ -26,6 +26,9 @@ struct SidecarOptions {
     bool noDocuments = false;  // no document or code search, and no embedding model
     bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
     int ctxSize = 0;  // context window; 0 = 32768
+    // Suggest skill corrections from what the user typed, while no chat is running. A person approves each one.
+    bool learning = false;
+    int learningIdleSeconds = 60;  // how long the sidecar is quiet before a review starts
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing
