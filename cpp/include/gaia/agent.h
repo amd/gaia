@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "agent_events.h"
 #include "console.h"
 #include "json_utils.h"
 #include "lemonade_client.h"
@@ -228,6 +229,36 @@ public:
     /// Framing prepended to each mid-turn follow-up so the model finishes the
     /// work in progress before addressing the addition.
     static const std::string FOLLOWUP_PREAMBLE;
+
+    // ---- Events: input from the host, not the user ----
+
+    /// Hand the agent an event from `source` (a finished job, a changed file,
+    /// fresh state). A running turn appends it at its next step boundary; an
+    /// idle agent holds it for processEvents(). It reaches the model as a
+    /// user-role message that says it is not from the user (EventInbox::frame).
+    /// Returns false when kMaxPending events are already waiting or the agent
+    /// is gone; throws std::invalid_argument for a malformed source. Safe from
+    /// any thread, from a tool, and from the ready callback.
+    bool postEvent(const std::string& source, const std::string& payload) {
+        // Its own reference: a ready callback may destroy this agent mid-post.
+        const std::shared_ptr<EventInbox> inbox = events_;
+        return inbox->post(source, payload);
+    }
+
+    bool hasPendingEvents() const { return events_->hasPending(); }
+    size_t pendingEventCount() const { return events_->pendingCount(); }
+
+    /// Run a turn on the waiting events, with no user message. Returns
+    /// std::nullopt when none are waiting; throws like processQuery() when a
+    /// turn is already running. If the turn throws, its events are queued again.
+    std::optional<json> processEvents(int maxSteps = 0);
+
+    /// See EventInbox::setReadyCallback: schedule processEvents() from it.
+    void setEventReadyCallback(std::function<void()> cb) { events_->setReadyCallback(std::move(cb)); }
+
+    /// For background work that may outlive this agent: posts to it after the
+    /// agent is destroyed return false.
+    std::shared_ptr<EventInbox> eventInbox() const { return events_; }
 
     /// Also stop when `check` returns true. Unlike requestCancel(), it isn't
     /// reset when a run starts, so a Stop that lands just before one holds.
@@ -582,6 +613,8 @@ private:
     bool acceptingFollowups_ = false;
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
+    std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
+    void drainEvents(std::vector<Message>& messages);
 
     AgentState executionState_ = AgentState::PLANNING;
     json currentPlan_;

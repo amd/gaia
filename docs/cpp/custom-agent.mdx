@@ -566,6 +566,66 @@ agent.setOutputHandler(std::move(ui));
 **Thread safety:** The `OutputHandler` methods are called from the thread running `processQuery()`. If your callbacks update a GUI, you must post to the UI thread (e.g., `QMetaObject::invokeMethod` in Qt, `Dispatcher.Invoke` in WPF, `PostMessage` in Win32).
 </Note>
 
+### Events from background work
+
+A tool doesn't have to finish its work before it returns. It can start the work, return an id, and post the result as an event when it's done. An event reaches the model framed as coming from its source, not from the user:
+
+- **A turn is running:** the event is appended at the next step boundary. Earlier messages and the system prompt are never rewritten, so the server keeps its prompt cache.
+- **The agent is idle:** the event waits. The ready callback tells you, and `processEvents()` runs a turn on everything waiting, with no user message.
+
+```cpp
+class BuildAgent : public gaia::Agent {
+protected:
+    void registerTools() override {
+        toolRegistry().registerTool(
+            "start_build",
+            "Start a build in the background. Returns a job id at once; the "
+            "result arrives later as an event from build:<id>.",
+            [this](const gaia::json&) -> gaia::json {
+                const int id = ++nextJob_;
+                // Hold the inbox, not the agent: after the agent is gone, post() returns false.
+                std::thread([inbox = eventInbox(), id] {
+                    inbox->post("build:" + std::to_string(id), runBuild());
+                }).detach();
+                return {{"job_id", id}, {"status", "started"}};
+            });
+    }
+    std::atomic<int> nextJob_{0};
+};
+```
+
+Run every turn on one thread, and have the ready callback wake it. The callback runs on whichever thread posted or finished a turn, so it must only schedule:
+
+```cpp
+std::mutex mu;
+std::condition_variable cv;
+bool eventsWaiting = false;
+agent.setEventReadyCallback([&] {
+    { std::lock_guard<std::mutex> lock(mu); eventsWaiting = true; }
+    cv.notify_one();
+});
+
+// The scheduler thread, which runs the user's queries too.
+for (;;) {
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        cv.wait(lock, [&] { return eventsWaiting; });
+        eventsWaiting = false;
+    }
+    if (std::optional<gaia::json> r = agent.processEvents()) showToUser((*r)["result"]);
+}
+```
+
+The limits are fixed and loud, not silent:
+
+| Limit | Value | What happens |
+|-------|-------|--------------|
+| Events waiting | 64 | `postEvent()` returns `false`; nothing queued is dropped |
+| Payload | 4 KiB | Cut at a UTF-8 boundary, ending `[truncated: N more bytes]` |
+| Source | 1-64 of `A-Z a-z 0-9 . _ : / -` | `std::invalid_argument` |
+
+Invalid UTF-8 in a payload becomes U+FFFD. An event that arrives after a turn's last step boundary is not lost: it waits, and the callback fires when that turn ends. If a `processEvents()` turn throws, its events are queued again.
+
 ### Multiple Agents
 
 Each `Agent` instance is independent. You can run multiple agents concurrently on separate threads — each with its own tools, MCP connections, and output handler:
