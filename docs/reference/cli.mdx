@@ -622,7 +622,7 @@ discrete GPU is judged on its own memory.
 
 Each needs its weights, vision projector and a 64K context cache. A model's context
 window also grows only into memory other apps can spare. The Qwen3.5 models run with
-thinking off and read images themselves, so on those PCs `gaia init` downloads them
+thinking off (the 2B thinks on the first reply of each turn) and read images themselves, so on those PCs `gaia init` downloads them
 alone, without Gemma. Any model can still be chosen on a PC it fits, with
 `gaia config set default_model <id>` or in the model pickers; the pickers mark a model
 that would leave other apps little memory, and setup asks before using one. A model on
