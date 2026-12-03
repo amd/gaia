@@ -265,6 +265,7 @@ add_library(gaia_core
     src/agent.cpp
     src/agent_events.cpp
     src/run_budget.cpp
+    src/secure_random.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
@@ -564,6 +565,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_liveness.cpp
         tests/test_agent_resilience.cpp
         tests/test_run_budget.cpp
+        tests/test_secure_random.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
         tests/test_workspace.cpp

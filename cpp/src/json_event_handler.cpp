@@ -8,10 +8,10 @@
 #include <condition_variable>
 #include <iostream>
 #include <map>
-#include <random>
 #include <stdexcept>
 
 #include "gaia/agent.h"
+#include "gaia/secure_random.h"
 #include "gaia/shell_guard.h"
 #include "gaia/tool_registry.h"
 #include "gaia/utf8.h"
@@ -34,19 +34,8 @@ std::string argOf(const json& args, const char* key) {
     return "";
 }
 
-std::string newConfirmId() {
-    static std::mutex m;
-    // Drawn from the OS each time: an id seen on one card must not predict the next.
-    static std::random_device device;
-    static const char* hex = "0123456789abcdef";
-    std::lock_guard<std::mutex> lock(m);
-    std::string s;
-    for (int i = 0; i < 4; ++i) {
-        unsigned int word = device();
-        for (int k = 0; k < 4; ++k, word >>= 4) s.push_back(hex[word & 0xF]);
-    }
-    return s;
-}
+// Drawn from the OS each time: an id seen on one card must not predict the next.
+std::string newConfirmId() { return secureRandomHex(16); }
 
 bool isDecision(const std::string& d) { return d == "allow" || d == "deny" || d == "always" || d == "timeout"; }
 
