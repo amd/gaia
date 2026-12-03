@@ -3430,6 +3430,52 @@ TEST_F(GaiacppSidecar, SearchingAfterTheOnlyDocumentIsDetachedNeverSaysToIndexIt
         << "the prompt names the removed file from the turn's first request";
 }
 
+// A file taken off the chat while its folder stays attached is still the user's to read: the prompt
+// names only files that are really gone.
+TEST_F(GaiacppSidecar, AFileRemovedFromAFolderStillAttachedIsNotCalledRemoved) {
+    const fs::path folder = root_ / "outside" / "proj";
+    fs::create_directories(folder);
+    const fs::path plan = folder / "plan.txt", lone = root_ / "outside" / "lone.txt";
+    std::ofstream(plan) << "Plan text 7731.\n";
+    std::ofstream(lone) << "Lone text 8842.\n";
+    mock().pushResponse(answerReply("Read both."));
+    mock().pushResponse(answerReply("Still here."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json firstTurn;
+    {
+        Turn t(port_, queryBody("run-rmf-1", "read both",
+                                {{"session_id", "chat-rm-folder"},
+                                 {"turns", json::array()},
+                                 {"allowed_paths", json::array({work_.string(), folder.string(), lone.string()})},
+                                 {"documents", json::array({plan.string(), lone.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        firstTurn = events.back()["model_messages"];
+    }
+    const size_t sent = mock().receivedBodies().size();
+    {
+        Turn t(port_, queryBody("run-rmf-2", "what is left?",
+                                {{"session_id", "chat-rm-folder"},
+                                 {"turns", json::array({firstTurn})},
+                                 {"allowed_paths", json::array({work_.string(), folder.string()})},
+                                 {"documents", json::array()}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto bodies = mock().receivedBodies();
+    ASSERT_GT(bodies.size(), sent);
+    const std::string prompt =
+        json::parse(bodies[sent])["messages"][0]["content"].get<std::string>();
+    const std::string marker = "The user removed these files from this chat:";
+    const size_t at = prompt.find(marker);
+    ASSERT_NE(at, std::string::npos) << "lone.txt is gone and must be named: " << prompt.substr(0, 3000);
+    const std::string line = prompt.substr(at, prompt.find('\n', at) - at);
+    EXPECT_NE(line.find("lone.txt"), std::string::npos) << line;
+    EXPECT_EQ(line.find("plan.txt"), std::string::npos) << "plan.txt is still in an attached folder: " << line;
+}
+
 TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
     const fs::path doc = root_ / "outside" / "only.txt";
     std::ofstream(doc) << "Attached only 5512";
