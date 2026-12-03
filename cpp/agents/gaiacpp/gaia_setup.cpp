@@ -439,10 +439,10 @@ std::string serverDownReason(LemonadeClient& client, const ServerOrigin& origin,
     // A server busy with a load can miss one health check; one that answered has not.
     for (int attempt = 1; attempt < 3 && !h.error.empty() && !h.errorStatus; ++attempt) h = client.healthCheck();
     if (h.running) return "";
-    if (h.errorStatus) return answeredWrong(client.baseUrl(), origin, h.errorStatus, h.errorBody, surface);
-    if (h.error.empty()) return answeredWrong(client.baseUrl(), origin, 0, "not JSON", surface);
+    if (h.errorStatus) return answeredWrong(client.displayUrl(), origin, h.errorStatus, h.errorBody, surface);
+    if (h.error.empty()) return answeredWrong(client.displayUrl(), origin, 0, "not JSON", surface);
     if (nothingAnswered) *nothingAnswered = true;
-    return unreachable(client.baseUrl(), origin, h.error, surface);
+    return unreachable(client.displayUrl(), origin, h.error, surface);
 }
 
 void noteKeySource(ServerOrigin& origin, const AgentConfig& cfg, bool gaiaKey) {
@@ -459,7 +459,7 @@ DownloadPrompt terminalPrompt() { return {readsTerminal(), &std::cin, &std::cerr
 
 void checkServerAndModel(LemonadeClient& client, const std::string& model, const ServerOrigin& origin,
                          bool yes, const DownloadPrompt& prompt) {
-    const std::string url = client.baseUrl();
+    const std::string url = client.displayUrl();
     if (!isLemonadeUrl(url)) return;
 
     json catalog;

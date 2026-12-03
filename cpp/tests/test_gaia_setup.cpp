@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -498,3 +499,38 @@ TEST_F(ModelCheck, NothingFoundNeverSaysToStartAServerOnTheStandardPort) {
 }
 
 }  // namespace
+
+TEST(GaiaSetupDisplay, AnUnreachableServerIsNamedWithoutItsSignInPart) {
+    int closedPort = 0;
+    {
+        bench::MockLlmServer gone;  // bound, then closed: nothing listens there now
+        closedPort = gone.port();
+    }
+    LemonadeClient client(LemonadeClientConfig{"http://user:pw-example@127.0.0.1:" + std::to_string(closedPort)});
+    for (const ServerSource source :
+         {ServerSource::GaiaRunning, ServerSource::GaiaStopped, ServerSource::LemonadeEnv, ServerSource::Flag}) {
+        for (const Surface surface : {Surface::Terminal, Surface::App}) {
+            std::ostringstream log;
+            std::streambuf* const saved = std::cerr.rdbuf(log.rdbuf());
+            const std::string reason = serverDownReason(client, ServerOrigin{source, "--base-url"}, surface);
+            std::cerr.rdbuf(saved);
+            EXPECT_NE(reason.find(std::to_string(closedPort)), std::string::npos) << "names where it looked";
+            EXPECT_EQ(reason.find("pw-example"), std::string::npos) << "the reason shows the sign-in part";
+            EXPECT_EQ(log.str().find("pw-example"), std::string::npos) << "the log shows the sign-in part";
+        }
+    }
+}
+
+TEST(GaiaSetupDisplay, AModelCheckNamesTheServerWithoutItsSignInPart) {
+    bench::MockLlmServer mock;
+    LemonadeClient client(LemonadeClientConfig{"http://user:pw-example@127.0.0.1:" + std::to_string(mock.port())});
+    try {
+        checkServerAndModel(client, "no-such-model", ServerOrigin{ServerSource::Flag, "--base-url"}, false,
+                            DownloadPrompt{});
+        FAIL() << "expected an unknown-model error";
+    } catch (const std::runtime_error& e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("127.0.0.1"), std::string::npos) << "names the server";
+        EXPECT_EQ(what.find("pw-example"), std::string::npos) << "the error shows the sign-in part";
+    }
+}

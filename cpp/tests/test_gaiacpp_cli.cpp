@@ -1345,3 +1345,33 @@ TEST_F(GaiacppCli, TheDefaultSettingsFileIsFoundWhereThisOsKeepsIt) {
     runWith(dir_ / "home" / ".config" / "gaiacpp" / "config.json", 0.75, env);
 #endif
 }
+
+// A user:password@ part in the model-server address authenticates requests and never reaches output.
+TEST_F(GaiacppCli, TheModelServerAddressIsShownWithoutItsSignInPart) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " -p hi -m mock-model --base-url http://user:pw-example@127.0.0.1:1/api/v1"
+                                  " --output-format json --no-memory --no-skills --no-web";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    EXPECT_NE(r.exitCode, 0);
+    EXPECT_NE((r.stdout_output + r.stderr_output).find("127.0.0.1:1"), std::string::npos) << "names the address";
+    EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
+    EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
+}
+
+TEST_F(GaiacppCli, AModelServerAddressSignInPartIsSentAsBasicAuthorization) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("signed in")}}})}}.dump());
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string url = "http://user:pw-example@127.0.0.1:" + std::to_string(mock.port());
+    const std::string cmd = bin + " -p hi -m mock-model --base-url " + url +
+                            " --native-tools always --output-format json --no-memory --no-skills --no-web";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << "run failed";
+    EXPECT_EQ(json::parse(r.stdout_output)["result"], "signed in");
+    ASSERT_FALSE(mock.receivedAuthorization().empty());
+    EXPECT_EQ(mock.receivedAuthorization()[0], "Basic dXNlcjpwdy1leGFtcGxl");
+    EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
+    EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
+}
