@@ -428,6 +428,11 @@ protected:
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
 
+    /// For work a tool runs inside a turn (helpers): true once this turn's own model calls,
+    /// sideUsage() and `elsewhere` tokens reach maxTurnTokens, which then ends the turn too.
+    /// Safe from any thread; false with no token budget or outside a turn.
+    bool turnTokenBudgetSpent(long long elsewhere) const;
+
     /// One tool call made during the current query.
     struct ToolCallRecord {
         std::string name;
@@ -578,6 +583,8 @@ private:
     enum BudgetStop : int { kNoBudgetStop = 0, kTokenBudgetStop = 1, kTimeBudgetStop = 2 };
     mutable std::atomic<int> budgetStop_{kNoBudgetStop};  // latched when first seen
     std::atomic<long long> turnDeadlineNs_{0};            // steady_clock ns; 0 = no limit
+    std::atomic<long long> turnTokenBudget_{0};           // 0 = no limit
+    std::atomic<long long> turnOwnTokens_{0};             // this turn's own model calls, input plus output
     bool userCancelRequested() const { return cancelled_.load() || (cancelCheck_ && cancelCheck_()); }
     bool budgetStopped() const;
     // A user's stop is checked first, so one seen at the same moment as the budget wins.

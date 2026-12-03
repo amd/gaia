@@ -2858,6 +2858,25 @@ TEST_F(GaiacppSidecar, ATurnInsideItsTimeLimitAnswersNormally) {
     EXPECT_FALSE(events.back().contains("time_limit_reached")) << t.describe();
 }
 
+TEST_F(GaiacppSidecar, ATimeLimitedRunNeverWaitsOnAnApprovalCard) {
+    // time_limit needs a one-shot request, and one with no session has nobody to answer a card,
+    // so the limit never has to end an approval wait.
+    const fs::path target = work_ / "limited.txt";
+    mock().pushResponse(toolReply("file_write", writeArgs(target, "x")));
+    mock().pushResponse(answerReply("unused"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto t0 = std::chrono::steady_clock::now();
+    Turn t(port_, queryBody("run-limit-card", "write limited.txt",
+                            {{"time_limit", 600}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone(seconds(20))) << t.describe();
+    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 15.0);
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << t.describe();
+    EXPECT_FALSE(events.back().contains("time_limit_reached")) << t.describe();
+    EXPECT_FALSE(fs::exists(target));
+}
+
 TEST_F(GaiacppSidecar, DisallowedToolsAreWithheldAndNamedOnTheFinal) {
     const fs::path target = work_ / "blocked.md";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "x")));

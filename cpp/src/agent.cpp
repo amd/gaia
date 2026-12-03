@@ -184,6 +184,7 @@ bool Agent::drainFollowupsOrSeal(std::vector<Message>& messages, bool canContinu
 Agent::Agent(const AgentConfig& config)
     : config_(config),
       lemonade_(LemonadeClientConfig{config.baseUrl, config.modelId, config.contextSize, config.debug}) {
+    config.validateRunBudget();
 
     // GAIA_BASE_URL / GAIA_CPP_BASE_URL (deprecated fallback)
     std::string envUrl = getEnvVar("GAIA_BASE_URL");
@@ -2167,6 +2168,16 @@ bool Agent::budgetStopped() const {
     return true;
 }
 
+bool Agent::turnTokenBudgetSpent(long long elsewhere) const {
+    const long long budget = turnTokenBudget_.load();
+    if (budget <= 0) return false;
+    const UsageStats side = sideUsage();
+    if (turnOwnTokens_.load() + side.promptTokens + side.completionTokens + elsewhere < budget) return false;
+    int none = kNoBudgetStop;
+    if (!userCancelRequested()) budgetStop_.compare_exchange_strong(none, kTokenBudgetStop);
+    return true;
+}
+
 bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
     if (auto known = knownToolCalling(cfg.modelId)) return *known;
     const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
@@ -2214,10 +2225,11 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
     if (!answer) {
         if (!toldNoProbeAnswer_[key]) {
             toldNoProbeAnswer_[key] = true;
-            std::cerr << "[agent] " << cfg.baseUrl << " didn't say whether " << cfg.modelId
-                      << " takes native tool calls (no model details, model catalog or /props answered), so "
-                         "tools are called through the JSON text protocol. Set nativeToolCalls to always or "
-                         "never (gaiacpp: --native-tools) to choose; run with debug on to see each probe's error.\n";
+            console_->printWarning(cfg.baseUrl + " didn't say whether " + cfg.modelId +
+                                   " takes native tool calls (no model details, model catalog or /props answered), "
+                                   "so tools are called through the JSON text protocol. Set nativeToolCalls to "
+                                   "always or never (gaiacpp: --native-tools) to choose; run with debug on to see "
+                                   "each probe's error.");
         }
         return false;
     }
@@ -2283,8 +2295,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         cfg = config_;
     }
     // Each turn gets the whole run budget; none of it outlives the turn.
-    if (cfg.maxTurnTokens < 0 || !(cfg.maxTurnSeconds >= 0.0 && cfg.maxTurnSeconds <= 1e9)) cfg.validate();
     budgetStop_.store(kNoBudgetStop);
+    turnOwnTokens_.store(0);
+    turnTokenBudget_.store(cfg.maxTurnTokens);
     turnDeadlineNs_.store(cfg.maxTurnSeconds > 0
                               ? steadyNowNs() + static_cast<long long>(cfg.maxTurnSeconds * 1e9)
                               : 0);
@@ -2292,6 +2305,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Agent& a;
         ~BudgetScope() {
             a.turnDeadlineNs_.store(0);
+            a.turnTokenBudget_.store(0);
             a.budgetStop_.store(kNoBudgetStop);
         }
     } budgetScope{*this};
@@ -2406,6 +2420,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json llmCallLog = json::array();
     auto logLlmCall = [&llmCallLog, this](int step, std::chrono::steady_clock::time_point started,
                                           const UsageStats& u) {
+        turnOwnTokens_ += static_cast<long long>(u.promptTokens) + u.completionTokens;
         // A streamed call is timed from its last attempt, as ttft_s is, so retries and backoff
         // don't count as decode time.
         const auto from = requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_ ? *requestSentAt_ : started;
@@ -2543,18 +2558,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool toldNoUsage = false;
     const auto stopRequested = [&] {
         if (cfg.maxTurnTokens <= 0) return cancelRequested();
-        UsageStats used = totalUsage;
-        used += sideUsage();
-        const long long tokens = static_cast<long long>(used.promptTokens) + used.completionTokens;
-        if (!llmCallLog.empty() && tokens == 0 && !toldNoUsage) {
+        if (!llmCallLog.empty() && turnOwnTokens_.load() == 0 && !toldNoUsage) {
             toldNoUsage = true;
             console_->printWarning("The model server reports no token counts, so the turn's token limit of " +
                                    std::to_string(cfg.maxTurnTokens) + " can't be kept.");
         }
-        int none = kNoBudgetStop;
-        if (tokens >= cfg.maxTurnTokens && !userCancelRequested()) {
-            budgetStop_.compare_exchange_strong(none, kTokenBudgetStop);
-        }
+        turnTokenBudgetSpent(0);
         return cancelRequested();
     };
     const auto halt = [&](bool warn) {
