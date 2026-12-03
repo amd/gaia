@@ -260,8 +260,8 @@ Run at most 3 at once (see "Infra realities"). Each subagent's prompt should car
 8. **Large PRs (roughly >5k lines or a full subsystem rewrite):** resolve them to a
    clean, CI-green, conflict-free state and do the full conflict and bug-hunting work.
    Then they follow the same merge bar as anything else: an approving review, addressed
-   comments, and green or unrelated-red CI. The maintainer has authorised merging ready
-   PRs without a separate sign-off, so size alone doesn't hold a PR.
+   comments, and green or unrelated-red CI. Size alone doesn't hold a PR, but one that is
+   massive and complex and carries real risk is held, not merged, even with green CI.
 9. **Security-sensitive PRs** (permission prompts, confirmation gating, path-scope
    enforcement, anything in the "ask before doing X" family) get the same
    fail-closed scrutiny every time. Trace what happens:

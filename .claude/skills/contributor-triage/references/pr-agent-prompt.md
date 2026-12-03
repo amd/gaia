@@ -53,7 +53,8 @@ Per PR
    permission/confirmation change fails its fail-closed trace (timeout, malformed or late
    answer, grant wider than shown); scope excludes it (leave without comment). A large PR
    (>5k lines, a subsystem rewrite) gets the full conflict and bug hunt first, then the same
-   bar; size alone doesn't hold it.
+   bar; size alone doesn't hold it, but a PR that is massive and complex and carries real
+   risk is a HOLD even with green CI.
 8. Do not merge, and do not enqueue. Report READY with the head SHA; the orchestrating session
    merges after the independent verifier says enqueue.
 9. Make "Closes #N" match reality; confirm the linked issue closed.

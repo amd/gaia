@@ -133,7 +133,8 @@ minutes per PR are too slow.
    change whose fail-closed trace finds a real gap (a suspected vulnerability is never
    discussed publicly: follow [`github-issue-response`](../github-issue-response/SKILL.md)
    and [`security-assessment`](../security-assessment/SKILL.md)). When the mechanism checks
-   out it merges under the normal bar, and size alone doesn't hold a PR.
+   out it merges under the normal bar. Size alone doesn't hold a PR; massive and complex with
+   real risk does, even with green CI.
 7. **LLM-affecting diffs** (system prompt, tool docstring/schema/registration, retry or
    grounding logic, error classification): the maintainer's current policy is that flagship
    evals run on RC and release tags, not per PR. Don't hold on it, but name the categories in
