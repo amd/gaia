@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,8 @@ struct SidecarOptions {
     std::string skillSet;
     std::vector<std::string> disallowedTools;
     std::string settingsFile;  // where they came from, for a message
+    // How long an approval card waits before the call is refused; GAIA_CONFIRM_TIMEOUT_MS sets it.
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(10);
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing
