@@ -15,7 +15,7 @@ namespace {
 std::string cleanPayload(const std::string& raw) {
     static const std::string kReplacement = "\xEF\xBF\xBD";
     std::string out;
-    out.reserve(std::min(raw.size(), EventInbox::kMaxPayloadBytes));
+    out.reserve((std::min)(raw.size(), EventInbox::kMaxPayloadBytes));
     size_t i = 0;
     while (i < raw.size()) {
         const size_t len = utf8SequenceLength(raw, i);

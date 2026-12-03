@@ -879,7 +879,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     struct Consumed {    // lines this request read are gone however it ends
         std::string& buffer;
         size_t& upTo;
-        ~Consumed() { buffer.erase(0, std::min(upTo, buffer.size())); }
+        ~Consumed() { buffer.erase(0, (std::min)(upTo, buffer.size())); }
     } consumed{pending, head};
     std::vector<char> chunk(64 * 1024);
     bool dataDue = true;  // just after the request, or more output has just arrived
@@ -1146,7 +1146,7 @@ private:
 
 HttpTransport::HttpTransport(std::string url, HttpHeaders headers, int timeout, bool debug)
     // A long call timeout must not also mean waiting that long for a server that is not there.
-    : url_(std::move(url)), timeout_(timeout), connectTimeout_(std::min(timeout, 30)), debug_(debug) {
+    : url_(std::move(url)), timeout_(timeout), connectTimeout_((std::min)(timeout, 30)), debug_(debug) {
     if (!startsWith(url_, "http://") && !startsWith(url_, "https://")) {
         throw std::invalid_argument("MCP HTTP transport needs an http:// or https:// URL, got \"" +
                                     url_ + "\".");

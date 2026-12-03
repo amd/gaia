@@ -149,7 +149,7 @@ TEST(MCPServerTimeoutTest, EveryOtherValueIsAnErrorNamingTheServerAndTheFile) {
     const std::vector<json> bad = {
         "30",  "",    true,      false,      0,       0.0,      -0.0,   -1,   -600,
         600.0000001, 601, 1e308, inf, -inf, std::nan(""), json::array({30}), json::object(),
-        json(std::numeric_limits<uint64_t>::max()), json(std::numeric_limits<int64_t>::min())};
+        json((std::numeric_limits<uint64_t>::max)()), json((std::numeric_limits<int64_t>::min)())};
     for (const json& value : bad) {
         try {
             mcpServerTimeout("weather", {{"timeout", value}}, 30);

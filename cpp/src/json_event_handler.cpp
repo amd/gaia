@@ -159,7 +159,7 @@ struct JsonEventOutputHandler::State {
         const auto now = std::chrono::steady_clock::now();
         // A timeout past the clock's end would overflow now + timeout: it means no deadline.
         if (timeout >= std::chrono::duration_cast<std::chrono::milliseconds>(
-                           std::chrono::steady_clock::time_point::max() - now)) {
+                           (std::chrono::steady_clock::time_point::max)() - now)) {
             cv.wait(lock, settled);
         } else {
             cv.wait_until(lock, now + timeout, settled);

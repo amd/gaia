@@ -1061,7 +1061,7 @@ TEST(JsonEventConfirm, AnEndlessTimeoutStillWaitsForTheAnswer) {
     LineSink sink;
     std::ostream out(&sink);
     JsonEventOptions o = stdioOptions(out);
-    o.confirmTimeout = std::chrono::milliseconds::max();
+    o.confirmTimeout = (std::chrono::milliseconds::max)();
     JsonEventOutputHandler h(o);
     ToolConfirmResult r = ToolConfirmResult::UNATTENDED;
     std::thread asker([&] { r = h.requestConfirmation("write", json::object()); });

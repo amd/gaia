@@ -263,9 +263,9 @@ TEST(RunBudgetConfig, NegativeNanInfiniteAndHugeValuesAreRefused) {
     AgentConfig cfg;
     cfg.maxTurnTokens = -1;
     EXPECT_THROW(cfg.validate(), std::invalid_argument);
-    cfg.maxTurnTokens = std::numeric_limits<long long>::min();
+    cfg.maxTurnTokens = (std::numeric_limits<long long>::min)();
     EXPECT_THROW(cfg.validate(), std::invalid_argument);
-    cfg.maxTurnTokens = std::numeric_limits<long long>::max();
+    cfg.maxTurnTokens = (std::numeric_limits<long long>::max)();
     cfg.maxTurnSeconds = 1e9;
     EXPECT_NO_THROW(cfg.validate());
     EXPECT_THROW(AgentConfig::fromJson(json{{"maxTurnTokens", -5}}), std::invalid_argument);
