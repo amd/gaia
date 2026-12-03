@@ -2948,7 +2948,7 @@ TEST_F(GaiacppStdioBinary, YoloAsksNothingButKeepsTheToolsInTheFolder) {
     mock.pushResponse(toolCall("file_write", {{"path", (outside / "w.txt").string()}, {"content", "out"}}));
     mock.pushResponse(toolCall("file_read", {{"path", (outside / "secret.txt").string()}}));
     mock.pushResponse(toolCall("bash_execute",
-                               {{"command", posix ? "cat ../outside/secret.txt" : "type ..\outside\secret.txt"}}));
+                               {{"command", posix ? "cat ../outside/secret.txt" : "type ..\\outside\\secret.txt"}}));
     mock.pushResponse(answer("done"));
     auto child = spawn(mock.baseUrl(), {"--yolo"});
     child->send(json{{"gaia_query", "write and read around"}}.dump());
