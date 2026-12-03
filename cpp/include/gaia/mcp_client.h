@@ -60,6 +60,13 @@ GAIA_API bool mcpToolRequiresConfirmation(const std::string& toolName, const jso
 /// Python client's MAX_SERVER_TIMEOUT_S.
 constexpr int kMcpMaxServerTimeoutSec = 600;
 
+/// The most one MCP call may take, however often the server reports progress (the spec
+/// asks clients for such a limit): 10x the server's timeout, so the 30 s default allows
+/// 5 minutes of reported work, and at most an hour, which the 600 s cap reaches.
+constexpr int mcpTotalCallLimit(int timeoutSec) {
+    return timeoutSec >= 360 ? 3600 : timeoutSec * 10;
+}
+
 /// The server's own `"timeout"` (seconds) from its mcp_servers.json entry, rounded up
 /// to whole seconds, else `fallback`. Mirrors Python server_timeout().
 /// @throws std::invalid_argument naming the server when `timeout` is set but is not a
@@ -67,9 +74,9 @@ constexpr int kMcpMaxServerTimeoutSec = 600;
 GAIA_API int mcpServerTimeout(const std::string& name, const json& config, int fallback);
 
 /// A request the caller stopped waiting for (its cancel check returned true). The
-/// message names the method and the JSON-RPC request id, and the server was sent
-/// `notifications/cancelled` for that id (never for `initialize`, which the spec
-/// forbids cancelling).
+/// message names the method and the JSON-RPC request id. A stdio server was stopped;
+/// an HTTP server was sent `notifications/cancelled` for that id (never for
+/// `initialize`, which the spec forbids cancelling).
 class GAIA_API MCPCancelledError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
@@ -114,8 +121,7 @@ public:
     virtual void sendNotification(const std::string& method, const json& params = json::object());
 
     /// Polled while a request waits for its reply. When it returns true the wait
-    /// ends: the server is sent `notifications/cancelled` and sendRequest throws
-    /// MCPCancelledError. Unset (the default), a request waits out its timeout.
+    /// ends with MCPCancelledError (see it for what the server is told). Unset (the default), a request waits out its timeout.
     virtual void setCancelCheck(std::function<bool()> check) { cancelCheck_ = std::move(check); }
 
     /// Receives the `params` of each `notifications/progress` for the tools/call
