@@ -14,6 +14,7 @@
 #include "gaia/agent.h"
 #include "gaia/shell_guard.h"
 #include "gaia/tool_registry.h"
+#include "gaia/utf8.h"
 
 namespace gaia {
 
@@ -25,12 +26,7 @@ constexpr size_t kMaxEventData = 20000;
 
 std::string dumps(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
 
-std::string clip(const std::string& s, size_t n) {
-    if (s.size() <= n) return s;
-    size_t cut = n;
-    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-    return s.substr(0, cut) + "…";
-}
+std::string clip(const std::string& s, size_t n) { return s.size() <= n ? s : utf8Clip(s, n) + "…"; }
 
 std::string argOf(const json& args, const char* key) {
     if (args.is_object() && args.contains(key) && args[key].is_string()) return args[key].get<std::string>();
