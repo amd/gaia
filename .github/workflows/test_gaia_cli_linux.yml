@@ -87,7 +87,8 @@ jobs:
           # re-raised after it if the cause was anything else.
           set -o pipefail
           add_apt_rc=0
-          sudo add-apt-repository -y ppa:lemonade-team/stable 2>&1 | tee add-apt.log || add_apt_rc=$?
+          # --no-update: a 503 in add-apt's own refresh would outlive the retried update below.
+          sudo add-apt-repository -y --no-update ppa:lemonade-team/stable 2>&1 | tee add-apt.log || add_apt_rc=$?
 
           # Launchpad 503s come in short bursts. Re-run a command only while
           # its log shows a 5xx from the PPA, at most 4 tries; if the last one
