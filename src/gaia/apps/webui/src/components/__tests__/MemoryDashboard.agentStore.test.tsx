@@ -27,8 +27,16 @@ function nativeRow(over: Record<string, unknown>) {
     };
 }
 
+/** A week out at 09:00 local, so the reminder always has a future due date whenever the suite runs. */
+function nextWeekAtNine(): string {
+    const d = new Date();
+    d.setDate(d.getDate() + 7);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T09:00:00`;
+}
+
 const ODALYS = nativeRow({ id: 'n1', content: 'Sister Odalys lives in Trondheim' });
-const STANDUP = nativeRow({ id: 'n2', category: 'reminder', content: 'Stand-up moves to nine', due_at: '2099-12-01T09:00:00' });
+const STANDUP = nativeRow({ id: 'n2', category: 'reminder', content: 'Stand-up moves to nine', due_at: nextWeekAtNine() });
 
 /** Every call the gaiacpp store answers 409 to. */
 const PYTHON_ONLY = [
