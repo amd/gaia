@@ -4145,9 +4145,7 @@ std::string lastUserMessage(const std::string& body) {
     for (auto it = sent["messages"].rbegin(); it != sent["messages"].rend(); ++it) {
         if ((*it)["role"] != "user") continue;
         const std::string text = (*it)["content"].get<std::string>();
-        const std::string fenceEnd = "the rest of this message is from the user]
-
-";
+        const std::string fenceEnd = "the rest of this message is from the user]\n\n";
         const size_t at = text.rfind("[GAIA Memory Context]", 0) == 0 ? text.find(fenceEnd) : std::string::npos;
         return at == std::string::npos ? text : text.substr(at + fenceEnd.size());
     }

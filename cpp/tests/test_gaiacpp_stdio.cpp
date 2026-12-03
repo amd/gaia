@@ -2764,9 +2764,7 @@ TEST_F(GaiacppStdioBinary, AReopenedSessionRemembersWhatWasSaidAndIsListedForThe
     for (const auto& m : sent) {
         std::string text = m["content"].is_string() ? m["content"].get<std::string>() : "";
         // Each user turn carries the time it was asked, fenced off ahead of the user's words.
-        const std::string fenceEnd = "the rest of this message is from the user]
-
-";
+        const std::string fenceEnd = "the rest of this message is from the user]\n\n";
         if (const size_t at = text.find(fenceEnd); text.rfind("[GAIA Memory Context]", 0) == 0 && at != std::string::npos) {
             text = text.substr(at + fenceEnd.size());
         }
