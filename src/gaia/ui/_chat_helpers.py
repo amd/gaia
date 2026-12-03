@@ -877,7 +877,7 @@ def _foreign_words(title: str, source: str) -> set:
 _TITLE_SECRET_VALUE_RE = _re.compile(
     r"\b(?:pin|otp|passcode|password|passwort|kennwort|contrase(?:ñ|n)a|senha"
     r"|(?:locker|door|alarm|gate|safe|access|entry|lock|security|verification|"
-    r"otp|2fa|wifi|wi-fi)\s+code|[^\W\d_]+code|account\s+number|card\s+number|iban"
+    r"otp|2fa|wifi|wi-fi)\s+code|(?:spind|t(?:ü|ue)r|tresor|zugangs|sicherheits|schloss|safe|alarm)code|account\s+number|card\s+number|iban"
     r"|kontonummer)s?"
     r"(?:\s+(?:is|was|ist|lautet|es|est|é|era))?\s*[:=]?\s*"
     r"(?P<value>[^\s,;!?()\"'`]*\d[^\s,;!?()\"'`]*)",

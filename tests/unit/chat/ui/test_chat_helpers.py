@@ -2146,6 +2146,11 @@ class TestTitlesHideSecrets:
         "What does HTTP 404 mean",
         "What does error code 404 mean",
         "Fix the barcode scanner",
+        "How to encode UTF-8 in Python",
+        "What is new in Unicode 15.1",
+        "Convert zipcode 90210 to a city",
+        "Install Xcode 16.2 on macOS",
+        "What does opcode 0x90 do",
     ]
 
     @pytest.mark.parametrize("question, secret", SECRETS)
