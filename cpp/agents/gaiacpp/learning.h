@@ -31,7 +31,7 @@ struct LearningItem {
     std::string userMessage;          // what the user typed, and nothing else
     std::vector<std::string> skills;  // skills whose instructions this chat was given
     std::string modelId;              // the chat's model, which reads it
-    std::int64_t eraseCount = 0;      // the store's erase counter as the turn ended
+    std::int64_t eraseCount = 0;      // the store's erase counter as the turn began
     // Asked again just before the review: false once the chat's memory was switched off or private. Unset = yes.
     std::function<bool()> stillAllowed;
     int failures = 0;
@@ -128,6 +128,9 @@ public:
     static std::string onCard(const std::string& text);
 
 private:
+    Outcome reviewItem(LearningItem& item, MemoryStore& store, const SkillLibrary& skills, const Complete& complete,
+                       const std::function<bool()>& interrupted, std::string* detail);
+
     mutable std::mutex mu_;
     std::deque<LearningItem> queue_;
 };
@@ -149,5 +152,7 @@ private:
 /// Whether another gaiacpp process sharing this GAIA folder is mid-turn. A marker
 /// no process holds any more is removed and not counted.
 bool anotherGaiacppIsBusy() noexcept;
+/// The same, as the process with id `self` would see it.
+bool gaiacppBusyOtherThan(long long self) noexcept;
 
 }  // namespace gaia

@@ -43,7 +43,7 @@ until you approve it.
 ## What a suggestion may be
 
 Every rule here is enforced in code when a suggestion is stored. All but the second
-are checked again when you approve, against the skill as it is then.
+and the last are checked again when you approve, against the skill as it is then.
 
 | Rule | Why |
 |---|---|
@@ -54,9 +54,10 @@ are checked again when you approve, against the skill as it is then.
 | It holds nothing shaped like a credential, keeps the section's heading, and stays inside the overlay's size limit | The limits the Python agent's corrections already have. |
 | It names the chat it came from, never the message | Memory keeps the lesson, not what you typed. |
 
-Approving applies the card you were shown and no other: if the suggestion, the skill
-or its other corrections changed while the card was open, nothing is applied and you
-are asked again.
+Approving applies the card you were shown and no other: if a change to the suggestion,
+the skill or its other corrections would make the card read differently by the time
+you answer, nothing is applied and the agent has to show it to you again. A change
+elsewhere in the skill that leaves the card as it was does not stop it.
 
 A suggestion you never approved is deleted, text and all, when you throw it away,
 when a newer suggestion for the same words replaces it, and when you delete its chat

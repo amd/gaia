@@ -524,6 +524,43 @@ TEST(SkillLearningReview, AFailedReviewIsTriedOnceMoreThenGivenUp) {
     EXPECT_TRUE(store.searchDeltas("", {}, "", true).empty());
 }
 
+TEST(SkillLearningReview, AnErrorPartWayThroughDoesNotLoseTheTurn) {
+    Home home;
+    MemoryStore store(home.memory());
+    const SkillLibrary skills = SkillLearner::library();
+    SkillLearner learner;
+    LearningItem item = turn(store, kAsksForFifty);
+    int asked = 0;
+    item.stillAllowed = [&]() -> bool {
+        if (++asked == 1) throw std::runtime_error("the chat could not be read");
+        return true;
+    };
+    learner.enqueue(item);
+    std::string why;
+    EXPECT_EQ(learner.reviewNext(store, skills, answers("null"), kNever, &why), SkillLearner::Outcome::Failed);
+    EXPECT_NE(why.find("could not be read"), std::string::npos);
+    EXPECT_EQ(learner.queued(), 1u);
+    EXPECT_EQ(learner.reviewNext(store, skills, answers(lessonJson(limitFifty())), kNever, &why),
+              SkillLearner::Outcome::Suggested);
+}
+
+TEST(SkillLearningStage, WordsInOtherAlphabetsAndAccentsAreKept) {
+    Home home;
+    const std::string body = "## Steps\n\nGreet the team in the caf\xC3\xA9 channel.";
+    home.skill("steps-skill", body);
+    MemoryStore store(home.memory());
+    LearningItem item = turn(store, "Greet the team in the \xD0\xBA\xD0\xB0\xD1\x84\xD0\xB5 channel.");
+    item.skills = {"steps-skill"};
+    EXPECT_EQ(SkillLearner::stage(item, {"steps-skill", "steps", "caf\xC3\xA9", "\xD0\xBA\xD0\xB0\xD1\x84\xD0\xB5"}, store,
+                                  SkillLearner::library()),
+              "");
+    // A zero-width space is not drawn, so the card could not show it.
+    item.userMessage = "Greet the te\xE2\x80\x8B" "am in the lobby channel.";
+    EXPECT_NE(SkillLearner::stage(item, {"steps-skill", "steps", "team", "te\xE2\x80\x8B" "am"}, store,
+                                  SkillLearner::library()),
+              "");
+}
+
 TEST(SkillLearningReview, ATurnFromADeletedChatOrBeforeAnEraseIsNeverRead) {
     Home home;
     MemoryStore store(home.memory());
@@ -926,6 +963,21 @@ TEST(SkillLearningTools, ASuggestionAppliesOnlyWhenThePersonSaysYes) {
     EXPECT_EQ(asked, 1);
     EXPECT_EQ(store.findDelta(id)->status, SkillDelta::kStaged) << "a no leaves it waiting";
 
+    // The card that was turned down is not kept for a later yes that shows no card.
+    {
+        GaiaAgent agent2(fullTier(mock), learningOn(home));
+        agent2.setToolConfirmCallback([&](const std::string& tool, const json& args) {
+            agent2.learningConfirmSummary(tool, args);
+            return ToolConfirmResult::DENY;
+        });
+        agent2.toolRegistry().executeTool("review_skill_suggestion", {{"id", id}});
+        agent2.toolRegistry().forgetDeclinedCalls();
+        agent2.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        r = agent2.toolRegistry().executeTool("review_skill_suggestion", {{"id", id}});
+        EXPECT_NE(r.dump().find("nothing was applied"), std::string::npos) << r.dump();
+        EXPECT_EQ(store.findDelta(id)->status, SkillDelta::kStaged);
+    }
+
     // A no holds for the rest of that chat: the same call is not put to the user again.
     r = agent.toolRegistry().executeTool("review_skill_suggestion", {{"id", id}});
     EXPECT_EQ(asked, 1);
@@ -1088,6 +1140,7 @@ TEST(SkillLearningIdle, AnotherProcessMidTurnIsSeenAndThisOnesOwnTurnsAreNot) {
     {
         TurnMarker mine;
         EXPECT_FALSE(anotherGaiacppIsBusy()) << "a process does not wait for itself";
+        EXPECT_TRUE(gaiacppBusyOtherThan(-1)) << "any other process sees it held";
         EXPECT_FALSE(fs::is_empty(marks));
     }
     EXPECT_TRUE(fs::is_empty(marks)) << "the marker goes when the turn ends";

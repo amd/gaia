@@ -442,6 +442,12 @@ void GaiaAgent::registerTools() {
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
                                                                          const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
+            args["id"].is_string()) {
+            // A card from an earlier ask is not this ask's card.
+            std::lock_guard<std::mutex> lock(shownCardsMu_);
+            shownCards_.erase(args["id"].get<std::string>());
+        }
         if (options_.unattended && changesLearnedSkills(tool.name)) {
             return json{{"status", "error"},
                         {"error", "Not run: changing what GAIA learned about a skill needs a person's approval, and "

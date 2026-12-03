@@ -514,6 +514,22 @@ SkillLearner::Outcome SkillLearner::reviewNext(MemoryStore& store, const SkillLi
         item = std::move(queue_.front());
         queue_.pop_front();
     }
+    try {
+        return reviewItem(item, store, skills, complete, interrupted, detail);
+    } catch (const std::exception& e) {
+        // The turn is already off the queue: an error here must not lose it.
+        if (detail) *detail = e.what();
+        if (++item.failures < kMaxFailures) {
+            std::lock_guard<std::mutex> lock(mu_);
+            queue_.push_back(item);
+        }
+        return Outcome::Failed;
+    }
+}
+
+SkillLearner::Outcome SkillLearner::reviewItem(LearningItem& item, MemoryStore& store, const SkillLibrary& skills,
+                                               const Complete& complete, const std::function<bool()>& interrupted,
+                                               std::string* detail) {
     auto say = [&](const std::string& text) {
         if (detail) *detail = text;
     };
@@ -640,7 +656,14 @@ TurnMarker::TurnMarker() noexcept {
         if (held != INVALID_HANDLE_VALUE) handle_ = reinterpret_cast<std::intptr_t>(held);
 #else
         const int held = ::open(file.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
-        if (held >= 0 && ::flock(held, LOCK_EX | LOCK_NB) == 0) {
+        // Waits: the only other holder is a process checking the marker, for a moment.
+        int locked = -1;
+        if (held >= 0) {
+            do {
+                locked = ::flock(held, LOCK_EX);
+            } while (locked != 0 && errno == EINTR);
+        }
+        if (locked == 0) {
             handle_ = held;
         } else if (held >= 0) {
             ::close(held);
@@ -673,13 +696,15 @@ TurnMarker::~TurnMarker() {
 #endif
 }
 
-bool anotherGaiacppIsBusy() noexcept {
+bool anotherGaiacppIsBusy() noexcept { return gaiacppBusyOtherThan(thisProcess()); }
+
+bool gaiacppBusyOtherThan(long long self) noexcept {
     static std::atomic<bool> said{false};
     try {
         const fs::path folder = markerFolder();
         std::error_code ec;
         if (folder.empty() || !fs::is_directory(folder, ec)) return false;
-        const std::string own = kMarkerPrefix + std::to_string(thisProcess()) + "-";
+        const std::string own = kMarkerPrefix + std::to_string(self) + "-";
         const auto now = fs::file_time_type::clock::now();
         bool busy = false;
         std::vector<fs::path> left;
