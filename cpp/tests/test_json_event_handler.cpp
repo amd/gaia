@@ -1290,6 +1290,73 @@ TEST(JsonEventLifetime, ManyAddedCancelChecksAllCount) {
     EXPECT_FALSE(agent.isCancelled());
 }
 
+TEST(JsonEventLifetime, AnOwnedCancelCheckIsReplacedAndDroppedWithItsOwner) {
+    bench::MockLlmServer mock;
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    auto owner = std::make_shared<int>(0);
+    std::atomic<int> calls{0};
+    for (int i = 0; i < 100; ++i) {
+        agent.addCancelCheck([&calls] { ++calls; return false; }, owner);
+    }
+    EXPECT_FALSE(agent.isCancelled());
+    EXPECT_EQ(calls.load(), 1) << "adding for the same owner must replace, not pile up";
+    owner.reset();
+    agent.addCancelCheck([] { return false; });  // any add drops checks whose owner is gone
+    calls = 0;
+    EXPECT_FALSE(agent.isCancelled());
+    EXPECT_EQ(calls.load(), 0) << "a check outlived its owner";
+}
+
+TEST(JsonEventLifetime, AttachingTheSameHandlerAgainKeepsOneWorkingCheck) {
+    bench::MockLlmServer mock;
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    LineSink sink;
+    std::ostream out(&sink);
+    {
+        JsonEventOutputHandler h(stdioOptions(out));
+        for (int i = 0; i < 1000; ++i) h.attach(agent);
+        EXPECT_FALSE(agent.isCancelled());
+        h.cancelConfirmations();
+        EXPECT_TRUE(agent.isCancelled());
+    }
+    EXPECT_FALSE(agent.isCancelled()) << "a destroyed handler's stop outlived it";
+    JsonEventOutputHandler next(stdioOptions(out));
+    next.attach(agent);
+    next.attach(agent);
+    EXPECT_FALSE(agent.isCancelled());
+    next.cancelConfirmations();
+    EXPECT_TRUE(agent.isCancelled());
+}
+
+TEST(JsonEventLifetime, AddingCancelChecksWhileOtherThreadsCheckIsSafe) {
+    bench::MockLlmServer mock;
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    std::atomic<bool> done{false};
+    std::vector<std::thread> readers;
+    for (int t = 0; t < 4; ++t) {
+        readers.emplace_back([&] {
+            while (!done.load()) EXPECT_FALSE(agent.isCancelled());
+        });
+    }
+    std::vector<std::shared_ptr<int>> owners;
+    for (int i = 0; i < 600; ++i) {
+        owners.push_back(std::make_shared<int>(i));
+        agent.addCancelCheck([] { return false; }, owners.back());
+        agent.addCancelCheck([] { return false; });
+        if (i % 3 == 0) owners[static_cast<size_t>(i / 2)].reset();
+    }
+    done = true;
+    for (auto& r : readers) r.join();
+    std::atomic<bool> stop{false};
+    agent.addCancelCheck([&stop] { return stop.load(); });
+    EXPECT_FALSE(agent.isCancelled());
+    stop = true;
+    EXPECT_TRUE(agent.isCancelled());
+}
+
 // ---- the embedder's policy around a card, and its own sink ----
 
 TEST(JsonEventPolicy, ThePolicySettlesACallWithNoCardOrAsks) {

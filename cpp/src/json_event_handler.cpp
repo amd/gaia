@@ -269,12 +269,15 @@ void JsonEventOutputHandler::attach(Agent& agent) {
     Agent* self = &agent;
     agent.setToolConfirmCallback(
         [state, self](const std::string& tool, const json& args) { return state->confirm(tool, args, self); });
-    // Weak: a handler since replaced must not keep stopping the agent's runs.
+    // Weak: a handler since replaced must not keep stopping the agent's runs. Owned by the state,
+    // so attaching again replaces this check and a destroyed handler's is dropped.
     std::weak_ptr<State> weak = state_;
-    agent.addCancelCheck([weak] {
-        const std::shared_ptr<State> alive = weak.lock();
-        return alive && alive->stopRequested();
-    });
+    agent.addCancelCheck(
+        [weak] {
+            const std::shared_ptr<State> alive = weak.lock();
+            return alive && alive->stopRequested();
+        },
+        std::weak_ptr<const void>(state_));
 }
 
 ToolConfirmResult JsonEventOutputHandler::requestConfirmation(const std::string& tool, const json& args) {

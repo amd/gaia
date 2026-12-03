@@ -272,7 +272,9 @@ public:
     /// reset when a run starts, so a Stop that lands just before one holds.
     void setCancelCheck(std::function<bool()> check) { cancelCheck_ = std::move(check); }
     /// One more check beside it. setCancelCheck() replaces only the check it set, never an added one.
-    void addCancelCheck(std::function<bool()> check) { addedCancelChecks_.push_back(std::move(check)); }
+    /// With an `owner`, adding again for that owner replaces its check, and the check is dropped
+    /// once the owner is destroyed. Safe from any thread, including during a run.
+    void addCancelCheck(std::function<bool()> check, std::weak_ptr<const void> owner = {});
 
     /// Called after every model call and tool call of a turn, as it happens,
     /// so a turn that is killed or hangs still leaves a record.
@@ -629,7 +631,15 @@ private:
     // Reset at the start of each processQuery().
     std::atomic<bool> cancelled_{false};
     std::function<bool()> cancelCheck_;
-    std::vector<std::function<bool()>> addedCancelChecks_;
+    struct AddedCancelCheck {
+        std::function<bool()> check;
+        std::weak_ptr<const void> owner;
+        bool owned = false;
+    };
+    // Copied on write: helper and MCP threads read it while an embedder may add to it.
+    mutable std::mutex addedCancelChecksMutex_;
+    std::shared_ptr<const std::vector<AddedCancelCheck>> addedCancelChecks_ =
+        std::make_shared<const std::vector<AddedCancelCheck>>();
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
     RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
@@ -637,8 +647,13 @@ private:
     void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const {
         if (cancelled_.load() || (cancelCheck_ && cancelCheck_())) return true;
-        for (const auto& check : addedCancelChecks_) {
-            if (check()) return true;
+        std::shared_ptr<const std::vector<AddedCancelCheck>> added;
+        {
+            std::lock_guard<std::mutex> lock(addedCancelChecksMutex_);
+            added = addedCancelChecks_;
+        }
+        for (const auto& entry : *added) {
+            if (entry.check()) return true;
         }
         return false;
     }

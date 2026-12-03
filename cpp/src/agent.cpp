@@ -2216,6 +2216,22 @@ std::string Agent::stopReason() const {
     return budget == RunBudget::Stop::None ? "cancelled" : RunBudget::reason(budget);
 }
 
+void Agent::addCancelCheck(std::function<bool()> check, std::weak_ptr<const void> owner) {
+    const bool owned = !owner.expired();
+    const auto sameOwner = [&owner](const AddedCancelCheck& c) {
+        return !c.owner.owner_before(owner) && !owner.owner_before(c.owner);
+    };
+    std::lock_guard<std::mutex> lock(addedCancelChecksMutex_);
+    auto next = std::make_shared<std::vector<AddedCancelCheck>>();
+    next->reserve(addedCancelChecks_->size() + 1);
+    for (const auto& c : *addedCancelChecks_) {
+        if (c.owned && (c.owner.expired() || (owned && sameOwner(c)))) continue;
+        next->push_back(c);
+    }
+    next->push_back({std::move(check), std::move(owner), owned});
+    addedCancelChecks_ = std::move(next);
+}
+
 // A run-budget stop ends a tool the way a user's Stop does, so its result says which it was.
 void Agent::nameBudgetStop(json& toolResult) const {
     const RunBudget::Stop budget = budget_.stop();
