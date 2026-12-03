@@ -25,12 +25,21 @@ ADDRESS = f"http://{SIGN_IN}@127.0.0.1:13305/api/v1"
         ("https://user@host/v1?q=1", "https://***@host/v1?q=1"),
         ("http://localhost:13305/api/v1", "http://localhost:13305/api/v1"),
         ("http://host/models/name@1.0", "http://host/models/name@1.0"),
+        ("http://a:b@c@host:1", "http://***@host:1"),
+        ("http://host?who=a@b", "http://host?who=a@b"),
+        ("not a url", "not a url"),
         ("", ""),
         (None, None),
     ],
 )
 def test_redact_url_userinfo(url, shown):
     assert redact_url_userinfo(url) == shown
+
+
+def test_redact_url_userinfo_stays_linear_on_a_long_address():
+    long = "http://" + "!" * 200_000
+    assert redact_url_userinfo(long) == long
+    assert redact_url_userinfo(long + "@host") == "http://***@host"
 
 
 @pytest.mark.parametrize(
@@ -111,3 +120,47 @@ def test_requests_still_sign_in_with_the_address_sign_in_part(recording_server):
     )
     assert client.health_check()["status"] == "ok"
     assert seen == [BASIC]
+
+
+@pytest.fixture
+def signed_in_env(monkeypatch, tmp_path):
+    """LEMONADE_BASE_URL with a sign-in part, an empty GAIA home, no OS credential store."""
+    from gaia.connectors import store as store_mod
+
+    monkeypatch.setattr(store_mod, "peek_secret", lambda _name: None)
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    for name in ("LEMONADE_API_KEY", "GAIA_LEMONADE_EMBEDDED"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LEMONADE_BASE_URL", f"http://{SIGN_IN}@127.0.0.1:9/api/v1")
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_gaia_lemonade_status_hides_the_sign_in_part(signed_in_env, capsys, as_json):
+    from types import SimpleNamespace
+
+    from gaia.cli import handle_lemonade_choice_command
+
+    handle_lemonade_choice_command(
+        SimpleNamespace(lemonade_action="status", json=as_json)
+    )
+    out = capsys.readouterr().out
+    assert "127.0.0.1:9" in out
+    assert "pw-example" not in out
+
+
+def test_status_lemonade_origin_hides_the_sign_in_part(signed_in_env):
+    from gaia.ui.models import _lemonade_web_origin
+
+    assert _lemonade_web_origin() == "http://***@127.0.0.1:9"
+
+
+def test_model_server_panel_unreachable_hides_the_sign_in_part(signed_in_env, caplog):
+    from gaia.ui.routers.system import _read_model_server
+
+    with caplog.at_level("INFO"):
+        info = _read_model_server(None)
+    assert info.reachable is False
+    assert info.base_url == "http://***@127.0.0.1:9/api/v1"
+    assert "127.0.0.1:9" in info.error
+    assert "pw-example" not in info.error
+    assert "pw-example" not in caplog.text

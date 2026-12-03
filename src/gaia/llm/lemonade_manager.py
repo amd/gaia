@@ -1506,7 +1506,8 @@ class LemonadeManager:
         )
 
         cls._log.info(
-            "Lemonade server is not running at %s — starting it", client.base_url
+            "Lemonade server is not running at %s — starting it",
+            redact_url_userinfo(client.base_url),
         )
         if not quiet:
             print(
