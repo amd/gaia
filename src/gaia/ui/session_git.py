@@ -105,7 +105,8 @@ def _ignored(root: str, rel: List[str]) -> List[str]:
     # check-ignore reads plain names, not pathspecs, and rejects the literal
     # flag. Exit 1 means none of them are ignored.
     out = _run(
-        [_git_exe(), "check-ignore", "-z", "--stdin"],
+        # check-ignore starts the repo's fsmonitor otherwise; it runs unasked.
+        [_git_exe(), "-c", "core.fsmonitor=false", "check-ignore", "-z", "--stdin"],
         root,
         stdin=_NUL.join(posix) + _NUL,
         ok_codes=(0, 1),
@@ -198,8 +199,22 @@ def _repo_state(root: str) -> Dict[str, Any]:
     }
 
 
+#: Why ``uncommitted`` is empty for a repo whose status GAIA did not ask git for.
+STATUS_UNCHECKED = (
+    "This repository's git settings name programs that `git status` would "
+    "run, so GAIA didn't check which of these files are committed."
+)
+
+
 def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
-    """The git repositories holding the chat's changed files, with a draft each."""
+    """The git repositories holding the chat's changed files, with a draft each.
+
+    Runs unasked, whenever the panel loads, so it never runs ``git status`` in
+    a repository whose own config names a program (``core.fsmonitor``, a
+    filter...): that repo gets ``status_unchecked`` instead.
+    """
+    from gaia.agents.tools.shell_tools import _git_repo_config_is_plain
+
     if shutil.which("git") is None:
         return {"available": False, "repos": [], "reason": "Git is not installed."}
     by_root: Dict[str, List[str]] = {}
@@ -215,6 +230,7 @@ def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
         ignored = _ignored(root, rel)
         files = [f for f, r in zip(files, rel) if r not in ignored]
         rel = [r for r in rel if r not in ignored]
+        status_unchecked = None if _git_repo_config_is_plain(root) else STATUS_UNCHECKED
         dirty = (
             _run(
                 [
@@ -227,7 +243,7 @@ def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
                 ],
                 root,
             )
-            if rel
+            if rel and status_unchecked is None
             else ""
         )
         pending = [line[3:].strip().strip('"') for line in dirty.splitlines() if line]
@@ -250,6 +266,7 @@ def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
                 "ignored": [f.replace(os.sep, "/") for f in ignored],
                 "draft": draft_message(db, session_id, files, root),
                 "pr_blocked": pr_blocked,
+                "status_unchecked": status_unchecked,
             }
         )
     return {"available": True, "repos": repos}

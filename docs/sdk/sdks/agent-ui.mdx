@@ -1064,10 +1064,16 @@ Deleting a chat deletes its copies.
     The git repositories holding the chat's changed files:
     `{"available": true, "repos": [{"root", "branch", "remote", "default_branch",
     "gh", "files", "uncommitted", "ignored", "draft": {"title", "body"},
-    "pr_blocked"}]}`. `ignored` lists the chat's files git ignores; they are
+    "pr_blocked", "status_unchecked"}]}`. `ignored` lists the chat's files git ignores; they are
     left out of `files` and never committed. `draft` is drafted from the chat's requests for the turns that changed those
     files; `pr_blocked` says why a pull request can't be opened (no `gh`, no
-    remote, or on the default branch), or is null.
+    remote, or on the default branch), or is null. This read runs whenever the
+    panel loads, so it never starts a program the repository's own config names:
+    the repo's fsmonitor is turned off for it, and in a repository whose
+    `.git/config` sets anything beyond plain settings (`core.fsmonitor`, a
+    `filter`, hooks, an `include`...) it skips `git status`, leaves
+    `uncommitted` empty and says so in `status_unchecked` (null otherwise).
+    Committing such a repo still works once confirmed.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/changes/git/commit">
