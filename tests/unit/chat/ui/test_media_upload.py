@@ -184,6 +184,16 @@ def test_an_attached_recording_reaches_the_agent_by_path(client, tmp_path, monke
     assert utils.attached_upload_paths(message) == [str(tmp_path / saved["filename"])]
 
 
+@pytest.mark.parametrize("ext", [".mp4", ".mkv", ".mp3", ".m4a"])
+def test_the_document_library_points_recordings_at_the_chat(ext):
+    assert ext not in utils.ALLOWED_EXTENSIONS
+
+    message = utils.unsupported_type_message(f"talk{ext}")
+
+    assert "Attach" in message
+    assert "gaia talk" not in message
+
+
 def test_the_ui_list_matches_the_backend():
     source = UI_LIST.read_text(encoding="utf-8")
     video, audio = re.findall(r"new Set\(\[(.*?)\]\)", source, re.S)

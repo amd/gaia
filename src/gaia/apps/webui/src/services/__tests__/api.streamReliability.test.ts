@@ -149,6 +149,20 @@ describe('chat stream idle watchdog (E4)', () => {
         expect(cb.onError).not.toHaveBeenCalled();
     });
 
+    it('closes the turn once when an error event is followed by a clean close', async () => {
+        const s = openStream();
+        fetchMock().mockResolvedValue(s.response);
+        const cb = callbacks();
+        sendMessageStream('s1', 'hi', cb);
+        await vi.advanceTimersByTimeAsync(0);
+        s.send({ type: 'chunk', content: 'half an answer' });
+        s.send({ type: 'error', content: 'boom' });
+        s.close();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(cb.onError).toHaveBeenCalledTimes(1);
+        expect(cb.onDone).not.toHaveBeenCalled();
+    });
+
     it('closes the turn once when an error event is followed by a dead connection', async () => {
         const s = openStream();
         fetchMock().mockResolvedValue(s.response);

@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from gaia.ui.server import _sanitize_static_path, create_app
 from gaia.ui.utils import ALLOWED_EXTENSIONS
 from gaia.ui.utils import compute_file_hash as _compute_file_hash
+from gaia.ui.utils import unsupported_type_message
 
 logger = logging.getLogger(__name__)
 
@@ -2835,36 +2836,38 @@ class TestHelperFunctions:
             os.unlink(tmp_path)
 
 
-class TestDocumentAllowlist:
-    """The extension allowlist the document endpoints enforce."""
+class TestDocumentTypeAllowlist:
+    """Which file types the document library takes, and what it says otherwise."""
 
-    def test_allows_documents_and_code(self):
-        # Only list extensions that have real extractors in
-        # src/gaia/rag/sdk.py::_extract_text_from_file.
-        for ext in [
-            ".pdf",
-            ".pptx",
-            ".docx",
-            ".txt",
-            ".md",
-            ".csv",
-            ".json",
-            ".xlsx",
-            ".yaml",
-            ".py",
-            ".js",
-            ".ts",
-            ".java",
-            ".c",
-            ".cpp",
-        ]:
-            assert ext in ALLOWED_EXTENSIONS
+    @pytest.mark.parametrize(
+        "ext",
+        [".pdf", ".pptx", ".docx", ".txt", ".md", ".csv", ".json", ".xlsx", ".yaml"],
+    )
+    def test_allows_document_extensions(self, ext):
+        # Each of these has a real extractor in rag/sdk.py::_extract_text_from_file.
+        assert ext in ALLOWED_EXTENSIONS
 
-    def test_rejects_binaries_and_legacy_office(self):
-        """GAIA has no parser for legacy binary .doc/.ppt/.xls, so indexing
-        them would produce garbage."""
-        for ext in [".exe", ".dll", ".so", ".bin", ".dat", ".doc", ".ppt", ".xls"]:
-            assert ext not in ALLOWED_EXTENSIONS
+    @pytest.mark.parametrize("ext", [".py", ".js", ".ts", ".java", ".c", ".cpp"])
+    def test_allows_code_extensions(self, ext):
+        assert ext in ALLOWED_EXTENSIONS
+
+    @pytest.mark.parametrize("ext", [".exe", ".dll", ".so", ".bin", ".dat", ""])
+    def test_rejects_binary_and_missing_extensions(self, ext):
+        assert ext not in ALLOWED_EXTENSIONS
+
+    @pytest.mark.parametrize("ext", [".doc", ".ppt", ".xls"])
+    def test_rejects_legacy_office_extensions(self, ext):
+        """GAIA has no parser for the legacy binary Office formats."""
+        assert ext not in ALLOWED_EXTENSIONS
+        assert ".docx" in unsupported_type_message(f"file{ext}")
+
+    def test_message_for_an_unknown_type_names_the_extension(self):
+        message = unsupported_type_message("data.dat")
+        assert message.startswith("File type not allowed")
+        assert ".dat" in message
+
+    def test_message_for_a_file_with_no_extension_says_to_rename_it(self):
+        assert "no file extension" in unsupported_type_message("noextension")
 
     @patch("gaia.ui.server._index_document")
     def test_upload_rejects_unsafe_extension(self, mock_index, client):
