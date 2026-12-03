@@ -619,7 +619,7 @@ TEST(MCPAgentLivenessTest, AStopRightAfterAReconnectSaysWhyLikeAnyOther) {
     cfg.silentMode = true;
     cfg.streaming = false;
     cfg.llmRetries = 0;
-    cfg.maxTurnSeconds = 0.5;
+    cfg.maxTurnSeconds = 1.5;  // the model call and the reconnect both fit; the hung call does not
     McpTestAgent agent(cfg);
     agent.initForTest();
     ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log)));

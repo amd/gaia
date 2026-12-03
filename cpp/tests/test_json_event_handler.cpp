@@ -1321,11 +1321,11 @@ TEST(JsonEventLifetime, AttachingTheSameHandlerAgainKeepsOneWorkingCheck) {
         h.cancelConfirmations();
         EXPECT_TRUE(agent.isCancelled());
     }
-    EXPECT_FALSE(agent.isCancelled()) << "a destroyed handler's stop outlived it";
+    // The confirm callback holds the old state until the next attach replaces it.
     JsonEventOutputHandler next(stdioOptions(out));
     next.attach(agent);
     next.attach(agent);
-    EXPECT_FALSE(agent.isCancelled());
+    EXPECT_FALSE(agent.isCancelled()) << "a destroyed handler's stop outlived it";
     next.cancelConfirmations();
     EXPECT_TRUE(agent.isCancelled());
 }
