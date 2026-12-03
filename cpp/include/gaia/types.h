@@ -451,6 +451,11 @@ GAIA_API NativeToolCalls nativeToolCallsFromString(const std::string& s);
 /// 32K window's 8192, and never more than half a window under 16K.
 GAIA_API int localMaxOutputTokens(int contextSize);
 
+/// True for an empty effort (none sent) or one word up to 32 characters that starts
+/// with a lowercase letter, then lowercase letters, digits, '-' or '_': low, high, xhigh, ...
+/// Which words an endpoint accepts is its own business.
+GAIA_API bool validReasoningEffort(const std::string& effort);
+
 struct AgentConfig {
     std::string baseUrl = defaultBaseUrl();
     std::string modelId = "Qwen3-4B-GGUF";
@@ -499,6 +504,11 @@ struct AgentConfig {
     /// Send the model card's own sampling (knownSampling) in place of `temperature` when
     /// the model has one. gaiacpp turns it on unless the user chose a temperature.
     bool cardSampling = false;
+
+    /// Sent as ``reasoning_effort`` on every chat completion request (low, medium,
+    /// high, ...: whatever the endpoint accepts). Empty sends nothing, and the
+    /// server uses its own default. Also set by GAIA_REASONING_EFFORT.
+    std::string reasoningEffort;
 
     /// Reply shape requested on the prompt-JSON path. Ignored under native
     /// tool calling.

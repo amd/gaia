@@ -56,6 +56,26 @@ gh api repos/amd/gaia/releases/tags/v0.25.1 \
   --jq '.assets[] | "\(.download_count)\t\(.name)"'
 ```
 
+## Pages for AI agents
+
+The build also writes plain-text files an AI agent can read without parsing HTML:
+
+| URL | What it is |
+| --- | ---------- |
+| `/llms.txt` | A short guide to GAIA in the [llmstxt.org](https://llmstxt.org) format: what it is, what an install changes, how to run, build and embed it, and where the docs are |
+| `/index.md`, `/hub.md` | Markdown copies of the landing page and the skills list |
+| `/sitemap.xml` | The site's pages; `robots.txt` also points at the docs sitemap |
+
+All of them are rendered by `src/data/agent-docs.ts` from the same data the HTML
+pages use (`src/data/site.ts`, the newest stable release, the published skills), so
+they cannot say something the site does not. `agent-docs.test.ts` checks every docs
+link against `docs/docs.json`, and that nothing in the files reads as an instruction
+to install without asking. The `website-router` Worker serves the Markdown copy of
+`/` and `/hub` to a client that asks for `text/markdown`.
+
+The landing page's "Or ask your own AI agent" block (`AgentPrompt.astro`) is the
+one-line prompt a visitor pastes into their agent; it points at `/llms.txt`.
+
 ## Project Structure
 
 ```

@@ -268,6 +268,16 @@ int AgentConfig::toolResultCharLimit() const {
     return std::max(1000, std::min(maxToolResultChars, contextSize / 2));
 }
 
+bool validReasoningEffort(const std::string& effort) {
+    if (effort.empty()) return true;
+    if (effort.size() > 32 || !std::islower(static_cast<unsigned char>(effort[0]))) return false;
+    for (const char ch : effort) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (!std::islower(c) && !std::isdigit(c) && c != '-' && c != '_') return false;
+    }
+    return true;
+}
+
 void AgentConfig::validate() const {
     if (featureTier != "auto" && featureTier != "full" && featureTier != "compact")
         throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
@@ -297,6 +307,9 @@ void AgentConfig::validate() const {
         throw std::invalid_argument("reasoningBudget must be >= 0 (0 = no budget)");
     if (timeLimitSec < 0)
         throw std::invalid_argument("timeLimitSec must be >= 0 (0 = no limit)");
+    if (!validReasoningEffort(reasoningEffort))
+        throw std::invalid_argument("reasoningEffort must be a word such as low, medium or high, got \"" +
+                                    reasoningEffort + "\"");
     if (llmRetries < 0)
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
@@ -373,6 +386,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.finalCheck            = j.value("finalCheck",            c.finalCheck);
     c.resendReasoning       = j.value("resendReasoning",       c.resendReasoning);
     c.headless              = j.value("headless",              c.headless);
+    c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
     c.skillSet              = j.value("skillSet",              c.skillSet);
     c.skillManifest         = j.value("skillManifest",         c.skillManifest);
@@ -434,6 +448,7 @@ json AgentConfig::toJson() const {
         {"finalCheck",            finalCheck},
         {"resendReasoning",       resendReasoning},
         {"headless",              headless},
+        {"reasoningEffort",       reasoningEffort},
         {"responseMode",          responseModeToString(responseMode)},
         {"nativeToolCalls",       nativeToolCallsToString(nativeToolCalls)},
         {"toolChoice",            toolChoice},
