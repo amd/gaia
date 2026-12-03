@@ -265,6 +265,7 @@ add_library(gaia_core
     src/agent.cpp
     src/agent_events.cpp
     src/run_budget.cpp
+    src/secure_random.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
@@ -383,7 +384,7 @@ if(UNIX)
     target_link_libraries(gaia_core PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if(WIN32)
-    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32)
+    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 shell32)
 endif()
 
 # FTXUI (TUI console — optional)
@@ -564,6 +565,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_liveness.cpp
         tests/test_agent_resilience.cpp
         tests/test_run_budget.cpp
+        tests/test_secure_random.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
         tests/test_workspace.cpp
@@ -652,6 +654,11 @@ if(GAIA_BUILD_TESTS)
     add_dependencies(tests_mock mcp_hostile_server)
     target_compile_definitions(tests_mock PRIVATE
         MCP_HOSTILE_SERVER_BIN="$<TARGET_FILE:mcp_hostile_server>")
+
+    # A program that runs until killed, for the automation check runner's deadline.
+    add_executable(check_sleeper tests/support/check_sleeper.cpp)
+    add_dependencies(tests_mock check_sleeper)
+    target_compile_definitions(tests_mock PRIVATE CHECK_SLEEPER_BIN="$<TARGET_FILE:check_sleeper>")
 
     # Runs the built gaiacpp program end to end against the mock model server:
     # the CLI, and the sidecar HTTP + SSE API the Agent UI and the TUI use.

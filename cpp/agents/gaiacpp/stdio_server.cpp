@@ -169,6 +169,10 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       fullAccess_(options_.fullAccess),
       acceptEdits_(options_.acceptEdits) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    if (options_.confirmTimeout.count() <= 0) {
+        throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
+                                    std::to_string(options_.confirmTimeout.count()));
+    }
     // The terminal UI starts this program itself, so its user has no --max-tokens to pass.
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
@@ -441,11 +445,14 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess) {
         note("'always' was not offered for " + tool + ": allowed this one call");
     } else if (result == ToolConfirmResult::UNATTENDED) {
+        // The turn's own stop (its time or token limit) ends the wait too, and is not a timeout.
+        const std::string stopped = agent_.stopReason();
         note("denied " + tool + ": " +
              (answered_ == "timeout" ? "the host's approval prompt timed out"
               : cancelled_ ? "the turn was cancelled"
               : inputClosed_ || hostGone_ ? "the host left before answering"
-              : "no answer to the approval request in 15 minutes"));
+              : !stopped.empty() ? "the turn stopped (" + stopped + ")"
+              : "no answer to the approval request in " + wire::waitWords(options_.confirmTimeout)));
     }
     return result;
 }
@@ -635,6 +642,7 @@ int StdioServer::run() {
         // The events and the approval wait are the library's; this server adds gaiacpp's policy.
         JsonEventOptions wire;
         wire.schema = JsonEventSchema::Stdio;
+        wire.confirmTimeout = options_.confirmTimeout;
         wire.sink = [this](const json& event) { write(event); };
         wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
         wire.confirmPolicy = [this](const std::string& tool, const json& args,
