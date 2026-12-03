@@ -570,6 +570,11 @@ if(GAIA_BUILD_TESTS)
     )
     target_include_directories(tests_mock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 
+    # A program that runs until killed, for the automation check runner's deadline.
+    add_executable(check_sleeper tests/support/check_sleeper.cpp)
+    add_dependencies(tests_mock check_sleeper)
+    target_compile_definitions(tests_mock PRIVATE CHECK_SLEEPER_BIN="$<TARGET_FILE:check_sleeper>")
+
     # Runs the built gaiacpp program end to end against the mock model server:
     # the CLI, and the sidecar HTTP + SSE API the Agent UI and the TUI use.
     if(GAIA_BUILD_GAIA_AGENT)

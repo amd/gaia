@@ -23,6 +23,7 @@
 #include <ostream>
 #include <random>
 #include <set>
+#include <sstream>
 #include <streambuf>
 #include <string>
 #include <thread>
@@ -376,6 +377,7 @@ struct Start {
     bool memory = false;
     bool shell = false;
     std::function<bool()> hostAlive;
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -432,6 +434,7 @@ protected:
         so.nativeTools = NativeToolCalls::Always;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
+        so.confirmTimeout = s.confirmTimeout;
         server_ = std::make_unique<StdioServer>(*agent_, in_, out_, so);
         thread_ = std::thread([this] {
             exitCode_ = server_->run();
@@ -1165,6 +1168,62 @@ TEST_F(GaiacppStdio, DenyAndTimeoutLeaveTheToolUnrun) {
                   std::string::npos)
             << result.dump();
     }
+}
+
+// A card nobody answers is refused when the wait runs out, as nobody's no rather than the user's.
+TEST_F(GaiacppStdio, AnUnansweredApprovalIsRefusedWhenItsWaitRunsOut) {
+    const fs::path out = work_ / "unanswered.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
+    mock_.pushResponse(answer("Not written."));
+    Start s;
+    s.confirmTimeout = std::chrono::milliseconds(200);
+    start(s);
+    const auto asked = std::chrono::steady_clock::now();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object()) << "the wait never ran out";
+    EXPECT_GE(std::chrono::steady_clock::now() - asked, std::chrono::milliseconds(200)) << "the wait ended early";
+    EXPECT_EQ(final["type"], "final") << final.dump();
+    EXPECT_EQ(final["answer"], "Not written.");
+    EXPECT_FALSE(fs::exists(out)) << "an unanswered card must not run the tool";
+    const json result = waitFor("tool_result");
+    ASSERT_TRUE(result.is_object());
+    EXPECT_NE(result["data"].dump().find("nobody could give it"), std::string::npos) << result.dump();
+    EXPECT_EQ(result["data"].dump().find("denied by user"), std::string::npos) << result.dump();
+    EXPECT_TRUE(logBuf_.contains("denied file_write: no answer to the approval request in 200 ms"));
+
+    // A yes that comes after the wait ran out runs nothing.
+    decide("allow", prompt["confirm_id"]);
+    mock_.pushResponse(answer("Still here."));
+    ask("still there?");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_TRUE(logBuf_.contains("nothing is waiting for one"));
+    EXPECT_FALSE(fs::exists(out));
+}
+
+TEST_F(GaiacppStdio, AnApprovalWaitOfZeroIsRefused) {
+    AgentConfig c;
+    c.baseUrl = mock_.baseUrl();
+    c.modelId = "mock-model";
+    c.silentMode = true;
+    GaiaAgent::Options o;
+    o.skills = false;
+    o.webTools = false;
+    o.documents = false;
+    o.vision = false;
+    o.memory = false;
+    o.workspaceRoots = {work_.string()};
+    GaiaAgent agent(c, o);
+    std::istringstream in;
+    std::ostringstream out;
+    StdioOptions so;
+    so.editRoots = {work_.string()};
+    so.log = &log_;
+    so.confirmTimeout = std::chrono::milliseconds(0);
+    auto make = [&] { StdioServer server(agent, in, out, so); };
+    EXPECT_THROW(make(), std::invalid_argument);
 }
 
 TEST_F(GaiacppStdio, ADecisionForAnotherApprovalIsDropped) {
