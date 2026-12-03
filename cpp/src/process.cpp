@@ -50,6 +50,8 @@ extern char** environ;
 #   endif
 #endif
 
+#include "win_utf8.h"
+
 namespace gaia {
 
 // ---------------------------------------------------------------------------
@@ -65,22 +67,8 @@ bool cancelRequestedHere() { return t_cancelled && *t_cancelled && (*t_cancelled
 
 #ifdef _WIN32
 // Commands, folders and file names are UTF-8 strings; Windows takes them wide.
-std::wstring widen(const std::string& utf8) {
-    if (utf8.empty()) return L"";
-    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
-    std::wstring wide(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), n);
-    return wide;
-}
-
-std::string narrow(const std::wstring& wide) {
-    if (wide.empty()) return "";
-    const int n = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0,
-                                      nullptr, nullptr);
-    std::string utf8(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), utf8.data(), n, nullptr, nullptr);
-    return utf8;
-}
+using detail::narrow;
+using detail::widen;
 #endif
 
 /// Read up to maxBytes from a FILE*, returning the captured data.
@@ -386,11 +374,23 @@ ProcessResult runWithTimeout(const std::string& command,
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
 
+    // The system's cmd.exe by full path: a bare "cmd" is looked up in the working folder first.
+    wchar_t systemDir[MAX_PATH];
+    const UINT systemDirLen = GetSystemDirectoryW(systemDir, MAX_PATH);
+    if (systemDirLen == 0 || systemDirLen >= MAX_PATH) {
+        const DWORD code = GetLastError();
+        CloseHandle(job);
+        DeleteProcThreadAttributeList(six.lpAttributeList);
+        CloseHandle(nulIn);
+        return failed("Failed to find the Windows system folder for cmd.exe", code);
+    }
+    const std::wstring cmdExe = std::wstring(systemDir, systemDirLen) + L"\\cmd.exe";
+
     // Build command line: cmd /c <command>. CreateProcessW needs a mutable buffer.
     std::wstring cmdLine = L"cmd /c " + widen(command);
 
     BOOL created = CreateProcessW(
-        nullptr,
+        cmdExe.c_str(),
         cmdLine.data(),
         nullptr,
         nullptr,
@@ -1089,7 +1089,13 @@ struct ShellSession::Impl {
             s << "__gaia_rc=$?\n";
             // awk's ENVIRON gives NUL-delimited records; `env` output cannot
             // be parsed unambiguously (see parseEnvRecordsNul).
-            s << "{ pwd; printf '%s\\n' " << posixQuote(kEnvMarker)
+#ifdef _WIN32
+            // Git Bash names some folders its own way (%TEMP% is /tmp); -W gives the Windows path.
+            const char* where = "{ pwd -W 2>/dev/null || pwd; }";
+#else
+            const char* where = "pwd";
+#endif
+            s << "{ " << where << "; printf '%s\\n' " << posixQuote(kEnvMarker)
               << "; awk 'BEGIN { for (k in ENVIRON) printf \"%s=%s%c\", k, "
                  "ENVIRON[k], 0 }'; } > "
               << posixQuote(genericPath(stateFile)) << " 2>/dev/null\n";
@@ -1204,7 +1210,7 @@ ShellSession::ShellSession(const std::string& startCwd, const std::string& shell
     impl_->baselineEnv = captureProcessEnv();
 
 #ifdef _WIN32
-    // A POSIX shell is used when one was named (the bash agent detects Git
+    // A POSIX shell is used when one was named (gaiacpp detects Git
     // Bash / MSYS / WSL); otherwise commands run as a cmd.exe batch script.
     impl_->shell = shell;
     impl_->posixScript = !shell.empty();
@@ -1421,6 +1427,11 @@ std::string ShellSession::cwd() const {
     return impl_->cwd;
 }
 
+std::string ShellSession::startCwd() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->startCwd;
+}
+
 bool ShellSession::setCwd(const std::string& dir) {
     std::error_code ec;
     sfs::path resolved = sfs::weakly_canonical(sfs::u8path(dir), ec);
@@ -1449,6 +1460,62 @@ void ShellSession::reset() {
     impl_->overrides.clear();
     impl_->unset.clear();
 }
+
+#ifdef _WIN32
+std::string findProgramOnPath(const std::string& program) {
+    const std::vector<std::string> all = findProgramsOnPath(program);
+    return all.empty() ? std::string() : all.front();
+}
+
+std::vector<std::string> findProgramsOnPath(const std::string& program) {
+    std::vector<std::string> found;
+    if (program.empty() || program.find_first_of("\\/:\"") != std::string::npos) return found;
+    const DWORD size = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    if (size == 0) return found;
+    std::wstring path(size, L'\0');
+    path.resize(GetEnvironmentVariableW(L"PATH", path.data(), size));
+    std::vector<std::wstring> names;
+    if (program.find('.') != std::string::npos) {
+        names.push_back(widen(program));
+    } else {
+        for (const wchar_t* ext : {L".com", L".exe", L".bat", L".cmd"}) names.push_back(widen(program) + ext);
+    }
+    size_t start = 0;
+    while (start <= path.size()) {
+        size_t end = path.find(L';', start);
+        if (end == std::wstring::npos) end = path.size();
+        std::wstring dir = path.substr(start, end - start);
+        start = end + 1;
+        if (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"') dir = dir.substr(1, dir.size() - 2);
+        const std::filesystem::path folder(dir);
+        if (dir.empty() || !folder.is_absolute()) continue;  // "." or a relative entry means the working folder
+        for (const auto& name : names) {
+            // Attributes, not is_regular_file: app execution aliases (WindowsApps\python.exe) are reparse points.
+            const std::filesystem::path candidate = folder / name;
+            const DWORD attrs = GetFileAttributesW(candidate.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                found.push_back(candidate.u8string());
+                break;
+            }
+        }
+    }
+    return found;
+}
+
+std::string systemProgramPath(const std::string& relative) {
+    wchar_t systemDir[MAX_PATH];
+    const UINT len = GetSystemDirectoryW(systemDir, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        throw std::runtime_error("Windows didn't report its system folder (error " +
+                                 std::to_string(GetLastError()) + "), so " + relative + " can't be started.");
+    }
+    return (std::filesystem::path(std::wstring(systemDir, len)) / widen(relative)).u8string();
+}
+#else
+std::string findProgramOnPath(const std::string&) { return ""; }
+std::vector<std::string> findProgramsOnPath(const std::string&) { return {}; }
+std::string systemProgramPath(const std::string&) { return ""; }
+#endif
 
 } // namespace gaia
 

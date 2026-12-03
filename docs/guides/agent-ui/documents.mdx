@@ -39,6 +39,13 @@ into the library and is attached to the chat you asked in, the same as one you
 add from the library. A file outside the folders the library reads from goes in
 as a copy, and the chat says so: edits to the original don't reach the copy.
 
+A document you attach in the message box (**+**, or dropped on it) goes into the
+library too, attached to that chat, once you send the message. It shows in the
+bar above the chat and in the session panel's **Documents**. Remove it there
+(or in the library) and the chat can no longer read it; ask about it and GAIA
+says to attach it again. Images and recordings you attach are read with the
+message but aren't listed.
+
 A chat searches at most 100 documents, or 10,000 passages (about nine long
 books), at once. Attach more and the bar above the chat says so, naming the
 limit the chat reached: the document count, or the passages a few long
@@ -97,11 +104,19 @@ In a chat, the folder chip beside the model names the folder GAIA works in; clic
 
 Each chat has a panel on the right that keeps the important facts in view:
 what the latest answer used, where the chat runs and what it may touch, what
-fills the context, what the chat produced, and what it changed. Show or hide it
-with the panel button at the right of the chat's title bar. Drag its left edge
-to resize it (or focus the edge and use the arrow keys); the width, whether it
-is open, and which sections are expanded are remembered. On windows narrower
+fills the context, what the chat produced, and what it changed. It starts
+closed, so a new chat gets the full width. Show or hide it with the panel
+button at the right of the chat's title bar. Drag its left edge to resize it
+(or focus the edge and use the arrow keys); the width, whether you opened or
+closed it, and which sections are expanded are remembered. On windows narrower
 than about 1,100 px it opens on top of the chat instead, and Escape closes it.
+
+Until you have closed it yourself, the panel opens on its own when an answer
+in the chat you are looking at creates or changes the chat's first file, so you
+can see it under **Outputs** and **Changes**. Opening a chat that already made
+files leaves it closed, a narrow window never gets it on top of the chat, and
+the cursor stays in the message box. Once you close it, it stays closed until
+you open it again.
 
 The panel reads when it opens, when you expand a section, and when an answer
 finishes. It never checks on a timer, and a closed panel reads nothing.
@@ -121,7 +136,7 @@ panel is open eases in, so you can see what is new:
 | The chat… | Chip | What the panel adds |
 |---|---|---|
 | only talks | **Chat** | Nothing: just where it runs and what it may touch |
-| changed files, loaded the coding skill, or ran a developer tool such as `git` or `npm` | **Coding** | Once it has changed files: the repository and branch with the uncommitted count, and **Changes** moves up under Environment. Before that, the chip alone |
+| changed code or project files, loaded the coding skill, or ran a developer tool such as `git` or `npm` | **Coding** | Once it has changed files: the repository and branch with the uncommitted count, and **Changes** moves up under Environment. Before that, the chip alone |
 | ran shell commands | **Commands** | A **Commands** section: each command newest first, marked as run, failed, stopped, running or not run, with the failures counted; a command takes you to the turn that ran it |
 | holds documents | **Documents** | A **Documents** section: each file, whether it is still being indexed or failed, how many passages it was split into, and how many the latest answer used |
 | is run by a schedule | **Scheduled** | A **Schedule** section: when it runs, the next run, the run count, the last failure, and **Pause** and **Run now** |
@@ -193,9 +208,7 @@ GAIA's own folders, the same in every chat, wait behind one line.
   applies from your next message. It needs a GAIA agent at
   contract 2.23 or later: with the internet off, the Agent UI doesn't send
   your message to an older one and asks you to update GAIA instead, and
-  turning the internet off while an older one is working ends that turn. An
-  agent that keeps its own network rules, such as the email agent, isn't
-  held to either setting.
+  turning the internet off while an older one is working ends that turn.
 - **Session** gives the chat ID with a copy button, when the chat started, its
   agent, and the GAIA and Lemonade versions, for a bug report or a log search.
 - **Context & performance** is the breakdown described in
@@ -227,6 +240,48 @@ GAIA's own folders, the same in every chat, wait behind one line.
     request with GitHub's `gh` tool; it isn't offered from the default branch
     or while the chat's internet is off.
 
+## The document pane
+
+When GAIA writes a Markdown or text document, the document opens in a pane
+beside the chat, so you read it formatted instead of opening another app.
+
+<Frame>
+  <img src="/images/agent-ui/document-pane.png" alt="A chat with the document GAIA wrote open in a pane on the right, showing a heading, a table of action items and notes" />
+</Frame>
+
+- **It fills in as GAIA writes.** On a local model the text appears while the
+  model is still writing it, with either agent. Otherwise the pane opens as
+  soon as the file is saved.
+- **A card under the answer reopens it.** Each document an answer wrote gets a
+  card. The document button in the chat's title bar and **Open here** under
+  **Outputs** in the session panel do the same.
+- **You can edit it.** Switch from **Preview** to **Edit**, type, and the
+  change saves itself a moment after you stop. Ctrl+S (Cmd+S on a Mac) saves at
+  once.
+- **You and GAIA edit the same document.** Keep typing while GAIA works: your
+  edits save as you go, and GAIA re-reads the file before it changes it, so it
+  always works from your latest text. What you have typed is also saved the
+  moment you send a message.
+- **Changes to different lines merge.** If GAIA or another app changes the file
+  while you have unsaved text, both sets of changes are kept and the cursor
+  stays where you were typing. Only when the same lines changed does the pane
+  ask which version to keep; it never saves over one you haven't seen.
+- **While GAIA writes a whole file, you read along.** A document being written
+  from scratch streams in and can be edited as soon as it is saved.
+- **Undo knows which edits were yours.** Undoing a turn you typed during first
+  warns that it would discard your edits too.
+
+The pane shares the right side with the session panel and the browser pane, so
+opening one closes the others. It opens on its own only for the chat you are
+looking at, only on a window wide enough to keep the chat readable, and never
+after you have closed it in that chat; the cursor stays in the message box. On
+a narrow window, select the card to open the document on top of the chat.
+
+It shows `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself
+wrote, up to 1 MB. Other files open in their own app from **Outputs**. A file
+that isn't saved as UTF-8 can be read here but not edited. Editing works on the
+PC running GAIA, not over mobile access.
+
 ## Undo a turn
 
 Before GAIA changes a file, it saves a copy. When a turn changed files, its
@@ -241,6 +296,12 @@ Undo is all or nothing. If you, or a later turn, changed one of those files
 since, GAIA names it and changes nothing; you can then undo anyway and lose
 that later change. Undo the later turn first to keep it. To undo every turn at once, use
 **Undo all** in the session panel's Changes section.
+
+Undo needs Full-featured. Fast and light (`gaiacpp`, beta) doesn't record file
+changes yet, so under an answer whose turn wrote a file or ran a command it
+shows one line, "Undo isn't available on Fast and light", in place of the two
+buttons. For the same kind of reason, **Context & performance** says that Fast
+and light doesn't report what fills its context.
 
 On macOS, undoing a change in Documents, Desktop or Downloads can need its own
 permission, separate from the one the agent got for making the change. If macOS
@@ -293,9 +354,11 @@ much they use now.
   or failed; a finished chat keeps its dot until you open it. Eval and
   scheduled runs are hidden behind **Show background runs** at the end of
   the list. To rename a chat, double-click it or click the pencil on its row;
-  Enter saves, Escape cancels. On a phone, each chat has one **⋯** button instead
-  of the pencil, pin and delete icons; it opens **Rename**, **Pin** and **Delete**,
-  and Delete asks for a second tap. At the bottom: where answers are generated
+  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its
+  menu with **Rename**, **Pin**, **Copy session ID**, **Copy title** and
+  **Delete** (Delete asks for a second click). On a phone, each chat has one
+  **⋯** button instead of the pencil, pin and delete icons; it opens the same
+  menu, and Delete asks for a second tap. At the bottom: where answers are generated
   right now (the place, such as Local or Fireworks AI, above the model's name;
   hover for the full text),
   notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`⌘B` on macOS).

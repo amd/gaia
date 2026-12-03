@@ -19,7 +19,7 @@ func TestUseClaudeIsRefusedForTheNativeAgentAtLaunch(t *testing.T) {
 	if err == nil {
 		t.Fatal("--use-claude was accepted for gaiacpp, which exits on it")
 	}
-	for _, want := range []string{"--use-claude", client.NativeClaudeUnavailable,
+	for _, want := range []string{"--use-claude", client.NativeClaudeUnavailable, "Full-featured",
 		catalog.AgentEnv + "=" + catalog.PythonAgentBinary, catalog.AgentChoiceDocsURL} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not say %q:\n%s", want, err)
@@ -93,5 +93,51 @@ func TestSubprocessGaiacppWithoutStdioIsRefused(t *testing.T) {
 	err := RunChat(`"`+filepath.ToSlash(bin)+`" -m some-model`, "", false, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), catalog.NativeStdioFlag) {
 		t.Fatalf("gaiacpp without --stdio was not refused naming the flag: %v", err)
+	}
+}
+
+// An installed gaiacpp the user never chose must not take away --use-claude or
+// --resume: with no choice the Python agent runs and both are accepted. Chosen,
+// gaiacpp still refuses --use-claude loudly.
+func TestUseClaudeAndResumeWorkBesideAnUnchosenGaiacpp(t *testing.T) {
+	bin := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("GAIA_HOME", "")
+	t.Setenv("GAIA_CONFIG_DIR", "")
+	t.Setenv(catalog.NativePathEnv, "")
+	t.Setenv(client.HistoryFileEnv, "")
+	t.Chdir(t.TempDir())
+	name := catalog.NativeAgentBinary
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cat, _, err := loadCatalog("", "", catalog.FlagshipID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := *cat.Get(catalog.FlagshipID)
+	if agent.Native {
+		t.Fatalf("gaiacpp ran although nobody chose it: %+v", agent)
+	}
+	if err := checkClaudeSupported(agent, true); err != nil {
+		t.Errorf("--use-claude was refused with no agent chosen: %v", err)
+	}
+	if _, err := resumeTarget(agent, Resume{Pick: true}); err != nil {
+		t.Errorf("--resume was refused with no agent chosen: %v", err)
+	}
+
+	chosen, _, err := loadCatalog("", catalog.NativeAgentBinary, catalog.FlagshipID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkClaudeSupported(*chosen.Get(catalog.FlagshipID), true); err == nil {
+		t.Error("--use-claude was accepted for a chosen gaiacpp, which exits on it")
 	}
 }

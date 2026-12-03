@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -109,7 +108,7 @@ func (m ChatModel) applyFirstBootGate() ChatModel {
 // be wrong for them. So it states what did not run and leaves whether that
 // matters to what the user observes. Embeddings have no Anthropic equivalent,
 // so those features do need Lemonade either way (see
-// hub/agents/gaia/python/gaia_agent/stdio.py).
+// hub/agents/gaia/python/gaiapy/stdio.py).
 var setupSkippedForClaudeNotice = "Local setup skipped — `gaia init` was not run " +
 	"and the Lemonade server was not started for this session. If document search, " +
 	"memory or the code index turn out not to work, that is why: run `" +
@@ -307,10 +306,4 @@ func (m ChatModel) statusNote(text string) ChatModel {
 	m.messages = append(m.messages, Message{Role: RoleStatus, Content: text})
 	m.updateViewport()
 	return m
-}
-
-// isSetupCommand reports whether a composed line is the /setup form, so the
-// composer never sends it to the agent as a question.
-func isSetupCommand(query string) bool {
-	return strings.TrimSpace(query) == "/setup"
 }

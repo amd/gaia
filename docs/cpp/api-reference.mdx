@@ -188,6 +188,8 @@ t1.join();
 t2.join();
 ```
 
+`gaiacpp` runs its [helpers](/cpp/gaia-agent#helpers) this way: each is its own `Agent` on its own thread. The working directory is shared by the whole process, so agents running side by side must not change it; the helpers have no tool that does. `LemonadeClient::modelCapacity()` reports how many requests a loaded model serves at once, which is the number worth running.
+
 ### Single-Agent Rules
 
 **Do NOT call `processQuery()` concurrently on the same agent instance.** The Agent enforces this with an atomic in-flight guard: the second concurrent call throws `std::runtime_error("Agent::processQuery is not re-entrant")`. Callers must serialize access to a single Agent (or create one per thread/session).
@@ -569,6 +571,8 @@ public:
     // ... plus printStateInfo, printPlan, startProgress/stopProgress, and debug methods
 };
 ```
+
+To show a tool's text while the model is still writing the call, set `ToolInfo::draftArgument` to the name of one of the tool's string parameters and override `printToolDraft(tool, text, target)`. It is called at most four times a second with the whole text so far, on a streamed reply from a model that makes native tool calls. `ToolInfo::draftTarget` names the file the text is for from the string arguments written before it; `FileIOTools::fileWrite()` sets both, and `Workspace::confine` leaves `target` empty for a path it would refuse.
 
 See the [Custom Agent](/cpp/custom-agent) guide for full OutputHandler examples including headless/embedded usage.
 

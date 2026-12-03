@@ -3,6 +3,7 @@
 
 #include "gaia/clean_console.h"
 
+#include <limits>
 #include <iostream>
 #include <sstream>
 
@@ -97,8 +98,9 @@ void CleanConsole::printToolUsage(const std::string& toolName) {
     lastToolName_ = toolName;
     std::cout << std::endl;
     std::cout << color::YELLOW << color::BOLD
-              << "  [" << stepNum_ << "/" << stepLimit_ << "] "
-              << toolName << color::RESET << std::endl;
+              << "  [" << stepNum_;
+    if (stepLimit_ != (std::numeric_limits<int>::max)()) std::cout << "/" << stepLimit_;  // no limit: no total
+    std::cout << "] " << toolName << color::RESET << std::endl;
 }
 
 void CleanConsole::printToolComplete() {

@@ -36,6 +36,14 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
+
 jobs:
   test-agent-gaia-npm:
     name: Build & Test gaia npm package
@@ -62,7 +70,15 @@ jobs:
           cache-dependency-path: hub/agents/gaia/npm/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        run: |
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
 
       - name: Build (tsc)
         run: npm run build

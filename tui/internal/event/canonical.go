@@ -6,7 +6,7 @@ import "encoding/json"
 // docs/spec/agent-ui-query-sse-contract.md §4, streamed by every v2 agent
 // sidecar through the daemon relay: the frozen seven, plus `needs_input` — the
 // additive-MINOR eighth type that resolved spec §9 Q3 (#2469) — and the
-// non-terminal `context_usage` meter (contract 2.28).
+// non-terminal `context_usage` (contract 2.28) and `speed` (contract 2.33) meters.
 //
 // These are NOT the legacy in-process types in types.go (step / thinking /
 // tool_start / chunk / answer / …), which the subprocess transport still uses.
@@ -26,6 +26,8 @@ const (
 	CanonicalTypeFinal             = "final"
 	CanonicalTypeError             = "error"
 	CanonicalTypeContextUsage      = "context_usage"
+	CanonicalTypeDraft             = "draft"
+	CanonicalTypeSpeed             = "speed"
 )
 
 // CanonicalStatusEvent — progress narration (spinner label / status line).
@@ -35,7 +37,7 @@ const (
 // frozen `/query` HTTP contract other hub agents publish
 // (docs/spec/agent-ui-query-sse-contract.md governs that one; the gaia
 // flagship agent has no such surface). They are a stdio-transport-local
-// extension: a model-state ping gaia_agent/stdio.py sends at startup and
+// extension: a model-state ping gaiapy/stdio.py sends at startup and
 // after a live `/model` switch. Safe to share this Go type with the
 // daemon-relay path anyway — an agent that never sets these fields leaves
 // them at their zero value, which decodes as an ordinary (blank) status
@@ -45,6 +47,7 @@ const (
 type CanonicalStatusEvent struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
+	Level   string `json:"level,omitempty"` // "warning" is kept as a chat notice.
 	// ModelID is the model actually resolved for chat (e.g. "claude-sonnet-5"
 	// or "Gemma-4-E4B-it-GGUF") — empty means this is a plain status line, not
 	// a model banner.
@@ -77,6 +80,9 @@ type CanonicalStatusEvent struct {
 	Phase string `json:"phase,omitempty"`
 	Words int    `json:"words,omitempty"`
 	Chars int    `json:"chars,omitempty"`
+	// RetractsAnswer takes back the answer text streamed since the last tool
+	// call: it was cut off ("answer_restart") or a check replaces it ("answer_check").
+	RetractsAnswer bool `json:"retracts_answer,omitempty"`
 	// HistoryCut is set when older turns just left the model's view; Message
 	// then carries the line to keep in the transcript.
 	HistoryCut *HistoryCut `json:"history_cut,omitempty"`
@@ -131,6 +137,24 @@ type CanonicalContextUsageEvent struct {
 	AtRisk          []string `json:"at_risk"`
 	AtRiskTokens    int      `json:"at_risk_tokens"`
 	Used            int      `json:"used"`
+}
+
+// CanonicalDraftEvent is the text a tool call is being written with so far,
+// such as a file write_file is about to save, resent whole as it grows.
+// Target is the file it is for, when the tool names one. Not terminal.
+type CanonicalDraftEvent struct {
+	Type   string `json:"type"`
+	Tool   string `json:"tool"`
+	Text   string `json:"text"`
+	Target string `json:"target,omitempty"`
+}
+
+// CanonicalSpeedEvent is how fast a local model is writing (contract 2.33):
+// Tokens written after its first, over MS milliseconds since it. Not terminal.
+type CanonicalSpeedEvent struct {
+	Type   string `json:"type"`
+	Tokens int    `json:"tokens"`
+	MS     int    `json:"ms"`
 }
 
 // HistoryCut sizes the turns no longer replayed to the model.

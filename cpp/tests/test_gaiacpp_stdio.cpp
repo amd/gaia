@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -27,9 +28,9 @@
 #include <thread>
 #include <vector>
 
-#include "../agents/bash/bash_tools.h"
-#include "../agents/gaia/gaia_agent.h"
-#include "../agents/gaia/stdio_server.h"
+#include "../agents/gaiacpp/bash_tools.h"
+#include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/stdio_server.h"
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
 #include "support/mock_llm_server.h"
@@ -53,6 +54,11 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr auto kWait = std::chrono::seconds(30);
+
+// What an approval card adds under a command whose program GAIA has no rule for.
+const char* const kUncheckedProgram =
+    "GAIA can't check where this command reads or writes: GAIA has no rule for what this program reads or "
+    "writes. It can reach files outside the folders this chat may use.";
 
 // An input stream that blocks for more data until close(), like a pipe.
 class PipeBuf : public std::streambuf {
@@ -221,6 +227,14 @@ std::string toolCall(const std::string& name, const json& args) {
 
 std::string answer(const std::string& text) { return reply({{"role", "assistant"}, {"content", text}}); }
 
+// A user message as the user typed it: the turn's time goes ahead of it, fenced off.
+std::string typed(const json& content) {
+    const std::string text = content.get<std::string>();
+    const std::string fence = "the rest of this message is from the user]\n\n";
+    const size_t at = text.find(fence);
+    return at == std::string::npos ? text : text.substr(at + fence.size());
+}
+
 // A folder link at `link` to `target`, which may not exist. A junction on Windows: it needs no privilege.
 void makeFolderLink(const fs::path& target, const fs::path& link) {
 #ifdef _WIN32
@@ -255,7 +269,8 @@ json wireFixture() {
 // Keys an event of this type may carry over stdio, from the fixture.
 std::set<std::string> allowedKeys(const json& spec) {
     std::set<std::string> keys = {"type"};
-    for (const char* list : {"fields", "stdio_extension", "phase_extension", "history_cut_extension"}) {
+    for (const char* list : {"fields", "stdio_extension", "phase_extension", "history_cut_extension",
+                             "retracts_answer_extension"}) {
         if (!spec.contains(list)) continue;
         for (const auto& k : spec[list]) keys.insert(k.get<std::string>());
     }
@@ -572,7 +587,7 @@ TEST_F(GaiacppStdio, AToolTurnReportsCallThenResultThenFinal) {
 
     // The multi-line query arrived as one question.
     const json first = json::parse(mock_.receivedBodies().at(0));
-    EXPECT_EQ(first["messages"].back()["content"], "what do my\nnotes say?");
+    EXPECT_EQ(typed(first["messages"].back()["content"]), "what do my\nnotes say?");
 }
 
 TEST_F(GaiacppStdio, TheFinalUsageCountsToolCallsAndOmitsAZeroCount) {
@@ -597,6 +612,59 @@ TEST_F(GaiacppStdio, TheFinalUsageCountsToolCallsAndOmitsAZeroCount) {
     EXPECT_FALSE(plain["usage"].contains("tools_used")) << plain.dump();
 }
 
+TEST_F(GaiacppStdio, ADelegationReportsProgressOnTheHelpersPhaseAndPreviewsItsSummary) {
+    const json tasks = json::array({{{"task", "Who owns notes_01.md?"}}, {{"task", "Who owns notes_02.md?"}}});
+    mock_.pushResponse(toolCall("delegate_task", {{"tasks", tasks}}));
+    mock_.pushResponse(answer("Owner: Ada"));
+    mock_.pushResponse(answer("Owner: Li"));
+    mock_.pushResponse(answer("Ada and Li."));
+    start();
+    ask("who owns the notes?");
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "Ada and Li.");
+
+    std::vector<std::string> progress;
+    json call, result;
+    for (const auto& e : events()) {
+        const std::string type = e.value("type", "");
+        if (type == "status" && e.value("phase", "") == "helpers") progress.push_back(e.value("message", ""));
+        if (type == "tool_call") call = e;
+        if (type == "tool_result") result = e;
+    }
+    ASSERT_TRUE(call.is_object());
+    EXPECT_EQ(call["narration"], "Handing 2 tasks to helpers");
+    ASSERT_EQ(progress.size(), 2u) << "one progress status per helper that ends";
+    EXPECT_EQ(progress[0], "1 of 2 helpers done");
+    EXPECT_EQ(progress[1], "2 of 2 helpers done");
+    ASSERT_TRUE(result.is_object());
+    EXPECT_EQ(result["data"]["status"], "success") << result.dump();
+    EXPECT_EQ(result["preview"], "2 of 2 helpers finished.");
+    EXPECT_EQ(result["preview"], result["data"]["summary"]);
+}
+
+TEST_F(GaiacppStdio, ADelegationWhereEveryHelperFailedPreviewsTheSummaryWithoutTheAdvice) {
+    const json tasks = json::array({{{"task", "Who owns notes_01.md?"}}, {{"task", "Who owns notes_02.md?"}}});
+    mock_.pushResponse(toolCall("delegate_task", {{"tasks", tasks}}));
+    mock_.pushResponse(R"({"error":"boom"})", 500);
+    mock_.pushResponse(R"({"error":"boom"})", 500);
+    start();
+    ask("who owns the notes?");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    const json result = waitFor("tool_result");
+    ASSERT_TRUE(result.is_object());
+    EXPECT_EQ(result["data"]["status"], "error") << result.dump();
+    ASSERT_TRUE(result["data"].contains("advice"));
+    const std::string advice = result["data"]["advice"].get<std::string>();
+    EXPECT_NE(result["data"]["error"].get<std::string>().find(advice), std::string::npos);
+    EXPECT_EQ(result["preview"], "0 of 2 helpers finished, 2 failed.");
+    const json last = waitEvent(
+        [](const json& e) { return e.value("type", "") == "status" && e.value("phase", "") == "helpers"; }, 2);
+    ASSERT_TRUE(last.is_object());
+    EXPECT_EQ(last["message"], "2 of 2 helpers done, 2 failed");
+}
+
 TEST_F(GaiacppStdio, AStreamedAnswerArrivesAsTokensWithReasoningLeftOut) {
     mock_.enableSseStreaming(true);
     mock_.pushSseStream(sse({"<thi", "nk>secret plan</th", "ink>Hi", " there"}));
@@ -615,6 +683,75 @@ TEST_F(GaiacppStdio, AStreamedAnswerArrivesAsTokensWithReasoningLeftOut) {
     EXPECT_EQ(final["answer"].get<std::string>().find("secret"), std::string::npos) << final.dump();
 }
 
+TEST_F(GaiacppStdio, AnswerCheckRetractsStreamedDraftWithoutLeakingReviewPrompt) {
+    mock_.enableSseStreaming(true);
+    mock_.pushSseStream(sse({"All done: ", "I saved the summary to report.md."}));
+    mock_.pushSseStream(sse({"Correction: ", "no file was written."}));
+    Start s;
+    s.streaming = true;
+    start(s);
+    ask("summarize");
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["type"], "final") << final.dump();
+
+    const auto all = events();
+    int firstDraftToken = -1;
+    int retractIndex = -1;
+    std::string afterRetract;
+    for (size_t i = 0; i < all.size(); ++i) {
+        const auto& e = all[i];
+        if (e.value("type", "") == "status") {
+            const std::string msg = e.value("message", "");
+            EXPECT_EQ(msg.find("Answer sent back"), std::string::npos) << e.dump();
+            EXPECT_EQ(msg.find("no such file exists"), std::string::npos) << e.dump();
+            if (e.value("phase", "") == "answer_check" && e.value("retracts_answer", false)) {
+                retractIndex = static_cast<int>(i);
+                EXPECT_EQ(msg, "Checking the answer");
+            }
+        } else if (e.value("type", "") == "token") {
+            if (firstDraftToken < 0) firstDraftToken = static_cast<int>(i);
+            if (retractIndex >= 0) afterRetract += e["delta"].get<std::string>();
+        }
+    }
+    EXPECT_GE(firstDraftToken, 0);
+    EXPECT_GT(retractIndex, firstDraftToken);
+    EXPECT_EQ(afterRetract, "Correction: no file was written.");
+    EXPECT_EQ(final["answer"], "Correction: no file was written.");
+}
+
+// The model server answered; the model ran out of reply limit. Not "did not answer", and no
+// flag the terminal UI's user cannot pass.
+TEST_F(GaiacppStdio, AReplyThatRunsOutWhileReasoningIsNotBlamedOnTheModelServer) {
+    mock_.enableSseStreaming(true);
+    mock_.pushSseStream("data: " + json{{"choices", json::array({{{"index", 0},
+                                                                  {"delta", {{"reasoning_content", "thinking for a long time"}}},
+                                                                  {"finish_reason", "length"}}})}}
+                                           .dump() +
+                              "\n\ndata: [DONE]\n\n");
+    Start s;
+    s.streaming = true;
+    start(s);
+    ask("refactor everything");
+    const json terminal = waitTerminal(1);
+    ASSERT_TRUE(terminal.is_object());
+    EXPECT_EQ(terminal["type"], "final") << terminal.dump();
+    const std::string answer = terminal.value("answer", "");
+    EXPECT_NE(answer.find("reply limit of"), std::string::npos) << terminal.dump();
+    EXPECT_NE(answer.find("Break the request into smaller steps"), std::string::npos) << terminal.dump();
+    EXPECT_EQ(terminal.dump().find("--max-tokens"), std::string::npos) << terminal.dump();
+    EXPECT_EQ(terminal.dump().find("did not answer"), std::string::npos) << terminal.dump();
+    // While it reasoned, the terminal UI was told so: how much, never what.
+    bool progress = false;
+    for (const auto& e : events()) {
+        if (e.value("type", "") != "status" || e.value("phase", "") != "reasoning") continue;
+        progress = true;
+        EXPECT_EQ(e.value("words", 0), 5) << e.dump();
+        EXPECT_EQ(e.dump().find("thinking for"), std::string::npos) << e.dump();
+    }
+    EXPECT_TRUE(progress) << "no reasoning progress was reported";
+}
+
 TEST_F(GaiacppStdio, APlainLineAndAJsonLookingLineAreBothQueries) {
     mock_.pushResponse(answer("one"));
     mock_.pushResponse(answer("two"));
@@ -626,9 +763,9 @@ TEST_F(GaiacppStdio, APlainLineAndAJsonLookingLineAreBothQueries) {
     ASSERT_TRUE(waitTerminal(3).is_object());
     const auto bodies = mock_.receivedBodies();
     ASSERT_EQ(bodies.size(), 3u);
-    EXPECT_EQ(json::parse(bodies[0])["messages"].back()["content"], "plain words, no JSON");
-    EXPECT_EQ(json::parse(bodies[1])["messages"].back()["content"], R"({"explain": "this object"})");
-    EXPECT_EQ(json::parse(bodies[2])["messages"].back()["content"], R"({"gaia_query": 5})");
+    EXPECT_EQ(typed(json::parse(bodies[0])["messages"].back()["content"]), "plain words, no JSON");
+    EXPECT_EQ(typed(json::parse(bodies[1])["messages"].back()["content"]), R"({"explain": "this object"})");
+    EXPECT_EQ(typed(json::parse(bodies[2])["messages"].back()["content"]), R"({"gaia_query": 5})");
     EXPECT_EQ(waitTerminal(3)["answer"], "three");
 }
 
@@ -660,13 +797,13 @@ TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
     ask("write it");
     const json prompt = waitFor("needs_confirmation");
     ASSERT_TRUE(prompt.is_object());
-    EXPECT_FALSE(prompt.contains("always_scope")) << "a file write has no scope narrow enough to grant";
+    EXPECT_EQ(prompt.value("always_scope", ""), "changes to files in " + work_.string()) << prompt.dump();
     for (const char* key : {"run_id", "action", "summary", "confirm_id", "risk"}) {
         ASSERT_TRUE(prompt.contains(key) && prompt[key].is_string() && !prompt[key].get<std::string>().empty()) << key;
     }
     EXPECT_EQ(prompt["action"], "file_write");
     EXPECT_EQ(prompt["risk"], "write");
-    EXPECT_EQ(prompt["summary"], "Write " + out.string());
+    EXPECT_EQ(prompt["summary"], out.string() + "\n\nWhat will be saved:\n    hi");
     EXPECT_FALSE(fs::exists(out)) << "nothing is written before the answer";
 
     decide("allow", prompt["confirm_id"]);
@@ -688,6 +825,326 @@ TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
     EXPECT_FALSE(fs::exists(again));
 }
 
+TEST_F(GaiacppStdio, AnEditPromptShowsBeforeAndAfterAndItsResultReadsInWords) {
+    const fs::path file = work_ / "inventory.py";
+    std::ofstream(file) << "count = 1\nname = 'a'\n";
+    mock_.pushResponse(toolCall("file_read", {{"path", file.string()}}));
+    mock_.pushResponse(
+        toolCall("file_edit", {{"path", file.string()}, {"old_string", "count = 1"}, {"new_string", "count = 2"}}));
+    mock_.pushResponse(answer("Fixed."));
+    start();
+    ask("fix the count");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_EQ(prompt["action"], "file_edit");
+    EXPECT_EQ(prompt["summary"],
+              file.string() + "\n\nBefore:\n    count = 1\n\nAfter:\n    count = 2");
+    decide("allow", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    std::vector<std::string> previews;
+    for (const auto& e : events()) {
+        if (e.value("type", "") == "tool_result") previews.push_back(e.value("preview", ""));
+    }
+    ASSERT_EQ(previews.size(), 2u);
+    EXPECT_EQ(previews[0], "Read 2 lines from inventory.py");
+    EXPECT_EQ(previews[1], "Changed 1 place in inventory.py");
+    for (const auto& p : previews) EXPECT_EQ(p.find('{'), std::string::npos) << p;
+}
+
+TEST_F(GaiacppStdio, ALongWritePromptCountsTheLinesItLeavesOut) {
+    std::string content;
+    for (int i = 1; i <= 15; ++i) content += "line " + std::to_string(i) + "\n";
+    const fs::path out = work_ / "long.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", content}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    const std::string summary = prompt.value("summary", "");
+    EXPECT_NE(summary.find("    line 12\n"), std::string::npos) << summary;
+    EXPECT_EQ(summary.find("line 13"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("[+3 more lines not shown]"), std::string::npos) << summary;
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+TEST_F(GaiacppStdio, AWritePromptShowsHiddenTextAsCodesAndCountsACutLine) {
+    // An ESC sequence could repaint the card and a bidi override reorder it.
+    const std::string content = "ok\x1b[2Ksneaky\nabc\xE2\x80\xAE" "cba\n" + std::string(250, 'x') + "\n";
+    const fs::path out = work_ / "odd.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", content}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    const std::string summary = prompt.value("summary", "");
+    EXPECT_EQ(summary.find('\x1b'), std::string::npos) << summary;
+    EXPECT_NE(summary.find("    ok[U+001B][2Ksneaky\n"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("abc[U+202E]cba"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("    " + std::string(200, 'x') + "… [+50 more characters not shown]"), std::string::npos)
+        << summary;
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+// A zero-width space would make "inv" + U+200B + "oice.txt" read as invoice.txt.
+TEST_F(GaiacppStdio, AZeroWidthCharacterInAPathShowsAsACode) {
+    const std::string start_of_path = (work_ / "inv").string();
+    mock_.pushResponse(
+        toolCall("file_write", {{"path", start_of_path + "\xE2\x80\x8B" "oice.txt"}, {"content", "hi"}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_EQ(prompt["summary"], start_of_path + "[U+200B]oice.txt\n\nWhat will be saved:\n    hi");
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+TEST_F(GaiacppStdio, AZeroWidthCharacterInAShellCommandShowsAsACode) {
+    // Word joiner in the program, zero-width space in the argument.
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mk\xE2\x81\xA0" "dir inv\xE2\x80\x8B" "oice"}}));
+    mock_.pushResponse(answer("Not made."));
+    Start s;
+    s.shell = true;
+    start(s);
+    ask("make a folder");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    // mk + joiner + dir is not mkdir, so the card also says the command could not be checked.
+    EXPECT_EQ(prompt["summary"], std::string("mk[U+2060]dir inv[U+200B]oice\n\n") + kUncheckedProgram);
+    const std::string scope = prompt.value("always_scope", "");
+    for (const char* hidden : {"\xE2\x81\xA0", "\xE2\x80\x8B"}) {
+        EXPECT_EQ(scope.find(hidden), std::string::npos) << scope;
+        EXPECT_EQ(prompt.value("summary", "").find(hidden), std::string::npos);
+    }
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+// Joiners, direction marks, variation selectors and CR read as nothing inside a
+// name, so "inv" + ZWJ + "oice.txt" would pass for invoice.txt. Same lines as
+// person_approval.visible_strict() in Python.
+TEST_F(GaiacppStdio, LookAlikeCharactersInAPathShowAsCodes) {
+    const std::string base = (work_ / "").string();
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"inv\xE2\x80\x8D" "oice.txt", "inv[U+200D]oice.txt"},                // ZWJ
+        {"inv\xE2\x80\x8C" "oice.txt", "inv[U+200C]oice.txt"},                // ZWNJ
+        {"report\xE2\x80\x8E.txt", "report[U+200E].txt"},                     // LRM
+        {"report\xE2\x80\x8F.txt", "report[U+200F].txt"},                     // RLM
+        {"\xF0\x9F\x93\x81\xEF\xB8\x8F" "notes.txt", "\xF0\x9F\x93\x81[U+FE0F]notes.txt"},  // emoji + VS16
+        {"\xE8\x91\x9B\xF3\xA0\x84\x80.txt", "\xE8\x91\x9B[U+E0100].txt"},    // CJK + VS17
+        {"a\r\nb.txt", "a[U+000D][U+000A]b.txt"},                            // CRLF
+        {"a\tb.txt", "a[U+0009]b.txt"},                                       // tab
+    };
+    for (const auto& [name, shown] : cases) {
+        mock_.pushResponse(toolCall("file_write", {{"path", base + name}, {"content", "hi"}}));
+        mock_.pushResponse(answer("Not written."));
+        if (!agent_) start();
+        ask("write it");
+        const json prompt = waitFor("needs_confirmation", queries_);
+        ASSERT_TRUE(prompt.is_object()) << shown;
+        EXPECT_EQ(prompt["summary"], base + shown + "\n\nWhat will be saved:\n    hi");
+        decide("deny", prompt["confirm_id"]);
+        ASSERT_TRUE(waitTerminal(queries_).is_object());
+    }
+}
+
+TEST_F(GaiacppStdio, AJoinerInAProgramNameShowsAsACodeInTheCardAndItsAlwaysLabel) {
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "gi\xE2\x80\x8D" "t status\n\tgi\xE2\x80\x8C" "t log"}}));
+    mock_.pushResponse(answer("Not run."));
+    Start s;
+    s.shell = true;
+    start(s);
+    ask("check the repo");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    // A command's words get the name rule; its line breaks and indents stay layout.
+    EXPECT_EQ(prompt["summary"], std::string("gi[U+200D]t status\n\tgi[U+200C]t log\n\n") + kUncheckedProgram);
+    EXPECT_FALSE(prompt.contains("always_scope")) << "two commands on two lines get no 'always': " << prompt.dump();
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    // One command: its label is one line, and the name rule codes a tab in it too.
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "gi\xE2\x80\x8D" "t status\tgi\xE2\x80\x8C" "t"}}));
+    mock_.pushResponse(answer("Not run."));
+    ask("check the repo again");
+    const json single = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(single.is_object());
+    EXPECT_EQ(single["always_scope"], "Run `gi[U+200D]t status[U+0009]gi[U+200C]t`");
+    decide("deny", single["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+}
+
+// "mkdir a && rm -rf b" must never be offered as "Always allow Run `mkdir b`": a line that deletes or hides a step gets no "always".
+TEST_F(GaiacppStdio, ALineThatDeletesOrHidesAStepIsNotOfferedAlways) {
+    Start s;
+    s.shell = true;
+    start(s);
+    int query = 0;
+    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "(mkdir d)", "mkdir \"$(date +%s)\"",
+                                "mkdir e\nrmdir e", "mkdir f &"}) {
+        mock_.pushResponse(toolCall("bash_execute", {{"command", chained}}));
+        mock_.pushResponse(answer("Not run."));
+        ask("run it");
+        const json prompt = waitFor("needs_confirmation", ++query);
+        ASSERT_TRUE(prompt.is_object()) << chained;
+        EXPECT_EQ(prompt.value("summary", "").rfind(chained, 0), 0u) << "the card shows the whole line: " << prompt.dump();
+        EXPECT_FALSE(prompt.contains("always_scope")) << chained << ": " << prompt.dump();
+        // An "always" sent anyway approves this one run and grants nothing.
+        decide("always", prompt["confirm_id"]);
+        ASSERT_TRUE(waitTerminal(query).is_object());
+    }
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made1 && rm -rf made3"}}));
+    mock_.pushResponse(answer("Not run."));
+    ask("run it again");
+    const json again = waitFor("needs_confirmation", ++query);
+    ASSERT_TRUE(again.is_object()) << "the earlier 'always' must not have been kept";
+    decide("deny", again["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(query).is_object());
+
+    // One command keeps its offer, and quoted operators are not a chain.
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir 'a && b'"}}));
+    mock_.pushResponse(answer("Not run."));
+    ask("one more");
+    const json single = waitFor("needs_confirmation", ++query);
+    ASSERT_TRUE(single.is_object());
+    EXPECT_TRUE(single.contains("always_scope")) << single.dump();
+    decide("deny", single["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(query).is_object());
+}
+
+// "Always" on "mkdir a && cp x a/y" covers lines of those programs, as Full-featured's grant does, and nothing more.
+TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
+    Start s;
+    s.shell = true;
+    start(s);
+    std::ofstream(work_ / "notes.txt") << "milk\n";
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir archive && cp notes.txt archive/notes-backup.txt"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("back it up");
+    const json card = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(card.is_object());
+    EXPECT_EQ(card.value("always_scope", ""), "Run mkdir, cp commands") << card.dump();
+    decide("always", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_TRUE(fs::exists(work_ / "archive" / "notes-backup.txt"));
+
+    // The same programs again, with other folder names and joined another way: no card.
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir second; cp notes.txt second/copy.txt"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("again");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "the granted pair asked again";
+    EXPECT_TRUE(fs::exists(work_ / "second" / "copy.txt"));
+
+    // One of the two alone, or the pair with another program, still asks.
+    size_t cards = 1, query = 2;
+    for (const char* other : {"mkdir third", "mkdir fourth && mv notes.txt fourth/"}) {
+        mock_.pushResponse(toolCall("bash_execute", {{"command", other}}));
+        mock_.pushResponse(answer("Not run."));
+        ask("one more");
+        const json asked = waitFor("needs_confirmation", ++cards);
+        ASSERT_TRUE(asked.is_object()) << other << " ran on the pair's grant";
+        decide("deny", asked["confirm_id"]);
+        ASSERT_TRUE(waitTerminal(++query).is_object());
+    }
+    EXPECT_FALSE(fs::exists(work_ / "third"));
+    EXPECT_FALSE(fs::exists(work_ / "fourth"));
+}
+
+// A command the check can't read says so on its card, and a checked one says nothing more.
+TEST_F(GaiacppStdio, AnUncheckedShellCommandSaysSoOnItsCard) {
+    Start s;
+    s.shell = true;
+    start(s);
+    int query = 0;
+    for (const char* unchecked : {"python3 build.py", "make", "npm test", "bash run.sh", "git commit -m x"}) {
+        mock_.pushResponse(toolCall("bash_execute", {{"command", unchecked}}));
+        mock_.pushResponse(answer("Not run."));
+        ask("run it");
+        const json prompt = waitFor("needs_confirmation", ++query);
+        ASSERT_TRUE(prompt.is_object()) << unchecked;
+        const std::string summary = prompt.value("summary", "");
+        EXPECT_EQ(summary.rfind(unchecked, 0), 0u) << summary;
+        EXPECT_NE(summary.find("GAIA can't check where this command reads or writes"), std::string::npos) << summary;
+        EXPECT_NE(summary.find("It can reach files outside the folders this chat may use"), std::string::npos) << summary;
+        decide("deny", prompt["confirm_id"]);
+        ASSERT_TRUE(waitTerminal(query).is_object());
+    }
+    for (const char* checked : {"mkdir reports", "cp a.txt b.txt", "rm -f old.log", "touch x && mv x y"}) {
+        mock_.pushResponse(toolCall("bash_execute", {{"command", checked}}));
+        mock_.pushResponse(answer("Not run."));
+        ask("run it");
+        const json prompt = waitFor("needs_confirmation", ++query);
+        ASSERT_TRUE(prompt.is_object()) << checked;
+        EXPECT_EQ(prompt["summary"], checked) << "a checked command carries no warning";
+        decide("deny", prompt["confirm_id"]);
+        ASSERT_TRUE(waitTerminal(query).is_object());
+    }
+}
+
+// Content keeps the prose rule: emoji ZWJ sequences, an emoji's own selector and
+// a keycap still read as written.
+TEST_F(GaiacppStdio, AWrittenBodyKeepsEmojiJoinersAsWritten) {
+    const std::string family = "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7";
+    const std::string body = "family " + family + "\n\xE2\x9D\xA4\xEF\xB8\x8F and 1\xEF\xB8\x8F\xE2\x83\xA3";
+    const fs::path out = work_ / "notes.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", body}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_EQ(prompt["summary"], out.string() + "\n\nWhat will be saved:\n    family " + family +
+                                     "\n    \xE2\x9D\xA4\xEF\xB8\x8F and 1\xEF\xB8\x8F\xE2\x83\xA3");
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+TEST_F(GaiacppStdio, InvisibleCharactersInAnEditShowAsCodes) {
+    const fs::path file = work_ / "totals.py";
+    std::ofstream(file) << "total = 1\n";
+    mock_.pushResponse(toolCall("file_read", {{"path", file.string()}}));
+    mock_.pushResponse(toolCall("file_edit", {{"path", file.string()},
+                                              {"old_string", "total = 1"},
+                                              {"new_string", "total\xE2\x81\xA0 = 2\xEF\xBB\xBF\xC2\xAD"}}));
+    mock_.pushResponse(answer("Not changed."));
+    start();
+    ask("change the total");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_EQ(prompt["summary"],
+              file.string() + "\n\nBefore:\n    total = 1\n\nAfter:\n    total[U+2060] = 2[U+FEFF][U+00AD]");
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+// Same text and expected line as person_approval.visible() gives in Python.
+TEST_F(GaiacppStdio, BidiAndZeroWidthTogetherShowAsThePythonAgentShowsThem) {
+    const std::string content =
+        "abc\xE2\x80\xAE" "cba\xE2\x80\x8B\xE2\x81\xA6" "x\xE2\x81\xA9 a\xE2\x80\x8D" "b "
+        "\xE2\x9D\xA4\xEF\xB8\x8F x\xEF\xB8\x8F \xF3\xA0\x81\x81\xE1\xA0\x8E\xC2\xAD end";
+    const fs::path out = work_ / "mixed.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", content}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    // ZWJ and an emoji's own variation selector stay as written; a stray selector is a code.
+    EXPECT_EQ(prompt["summary"], out.string() +
+                                     "\n\nWhat will be saved:\n"
+                                     "    abc[U+202E]cba[U+200B][U+2066]x[U+2069] a\xE2\x80\x8D" "b "
+                                     "\xE2\x9D\xA4\xEF\xB8\x8F x[U+FE0F] [U+E0041][U+180E][U+00AD] end");
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
 TEST_F(GaiacppStdio, DenyAndTimeoutLeaveTheToolUnrun) {
     for (const std::string decision : {"deny", "timeout"}) {
         const fs::path out = work_ / (decision + ".txt");
@@ -703,7 +1160,10 @@ TEST_F(GaiacppStdio, DenyAndTimeoutLeaveTheToolUnrun) {
         EXPECT_EQ(final["answer"], "Not written.");
         EXPECT_FALSE(fs::exists(out)) << decision;
         const json result = waitFor("tool_result", queries_);
-        EXPECT_NE(result["data"].dump().find("denied"), std::string::npos) << result.dump();
+        // A timeout is nobody's no, and is worded as one.
+        EXPECT_NE(result["data"].dump().find(decision == "deny" ? "denied by user" : "nobody could give it"),
+                  std::string::npos)
+            << result.dump();
     }
 }
 
@@ -728,29 +1188,46 @@ TEST_F(GaiacppStdio, ADecisionForAnotherApprovalIsDropped) {
     EXPECT_EQ(count("needs_confirmation"), 1u);
 }
 
-TEST_F(GaiacppStdio, AlwaysOnAFileWriteCoversThatOneCallOnly) {
-    const fs::path source = work_ / "src" / "a.py", hook = work_ / ".git" / "hooks" / "pre-commit";
+TEST_F(GaiacppStdio, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
+    const fs::path source = work_ / "src" / "a.py", sibling = work_ / "src" / "b.py",
+                   above = work_ / "c.py", hook = work_ / ".git" / "hooks" / "pre-commit";
     mock_.pushResponse(toolCall("file_write", {{"path", source.string()}, {"content", "1"}}));
     mock_.pushResponse(answer("One."));
-    mock_.pushResponse(toolCall("file_write", {{"path", hook.string()}, {"content", "2"}}));
+    mock_.pushResponse(toolCall("file_edit", {{"path", source.string()}, {"old_string", "1"}, {"new_string", "2"}}));
+    mock_.pushResponse(toolCall("file_write", {{"path", sibling.string()}, {"content", "3"}}));
     mock_.pushResponse(answer("Two."));
+    mock_.pushResponse(toolCall("file_write", {{"path", above.string()}, {"content", "4"}}));
+    mock_.pushResponse(answer("Three."));
+    mock_.pushResponse(toolCall("file_write", {{"path", hook.string()}, {"content", "5"}}));
+    mock_.pushResponse(answer("Four."));
     start();
     ask("write the source file");
     const json prompt = waitFor("needs_confirmation");
     ASSERT_TRUE(prompt.is_object());
-    EXPECT_FALSE(prompt.contains("always_scope")) << "always is not offered for a file write";
-    decide("always", prompt["confirm_id"]);  // a host that sends it anyway
+    EXPECT_EQ(prompt.value("always_scope", ""), "changes to files in " + source.parent_path().string());
+    decide("always", prompt["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_TRUE(fs::exists(source));
-    EXPECT_TRUE(logBuf_.contains("'always' was not offered for file_write"));
+
+    ask("edit it and write its neighbour");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "an edit and a write in the granted folder ran unasked";
+    EXPECT_TRUE(fs::exists(sibling));
+
+    ask("write one folder up");
+    const json up = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(up.is_object()) << "the folder above still asks";
+    decide("deny", up["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    EXPECT_FALSE(fs::exists(above));
 
     ask("write the hook");
-    const json again = waitFor("needs_confirmation", 2);
-    ASSERT_TRUE(again.is_object()) << "another file still asks";
-    EXPECT_FALSE(fs::exists(hook));
-    decide("deny", again["confirm_id"]);
-    ASSERT_TRUE(waitTerminal(2).is_object());
-    EXPECT_FALSE(fs::exists(hook));
+    const json hooked = waitFor("needs_confirmation", 3);
+    ASSERT_TRUE(hooked.is_object()) << "a .git file still asks";
+    EXPECT_FALSE(hooked.contains("always_scope")) << "no folder grant where a write can run code: " << hooked.dump();
+    decide("always", hooked["confirm_id"]);  // a host that sends it anyway
+    ASSERT_TRUE(waitTerminal(4).is_object());
+    EXPECT_TRUE(logBuf_.contains("'always' was not offered for file_write"));
 }
 
 TEST_F(GaiacppStdio, AlwaysForAShellCommandCoversThatProgramOnly) {
@@ -768,7 +1245,7 @@ TEST_F(GaiacppStdio, AlwaysForAShellCommandCoversThatProgramOnly) {
     ASSERT_TRUE(prompt.is_object());
     EXPECT_EQ(prompt["action"], "bash_execute");
     EXPECT_EQ(prompt["risk"], "execute");
-    EXPECT_EQ(prompt["summary"], "Run: mkdir first");
+    EXPECT_EQ(prompt["summary"], "mkdir first") << "the command itself: the prompt's title asks the question";
     EXPECT_EQ(prompt["always_scope"], "Run mkdir commands");
     decide("always", prompt["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
@@ -968,6 +1445,145 @@ TEST(GaiacppStdioEdits, AnEditIsJudgedWhereItLandsPastEveryLink) {
     fs::remove_all(base, ec);
 }
 
+// A folder beside the working one, removed when the test ends.
+struct OutsideFolder {
+    fs::path dir;
+    explicit OutsideFolder(const fs::path& work) : dir(work.parent_path() / (work.filename().u8string() + "-out")) {
+        fs::create_directories(dir);
+    }
+    ~OutsideFolder() {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+};
+
+bool isFolderPrompt(const json& e) {
+    return e.is_object() && e.value("type", "") == "needs_confirmation" &&
+           e.value("action", "") == "allow_path_access";
+}
+
+TEST_F(GaiacppStdio, AWriteOutsideTheFolderAsksForTheFolderAndAllowOpensItForTheSession) {
+    OutsideFolder outside(work_);
+    const fs::path target = outside.dir / "new.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", target.string()}, {"content", "one"}}));
+    mock_.pushResponse(answer("Written."));
+    mock_.pushResponse(toolCall("file_write", {{"path", target.string()}, {"content", "two"}}));
+    mock_.pushResponse(answer("Written again."));
+    start();
+    ask("create it");
+    const json folder = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(isFolderPrompt(folder)) << folder.dump();
+    EXPECT_NE(folder.value("summary", "").find(target.string()), std::string::npos) << folder.dump();
+    EXPECT_FALSE(folder.contains("always_scope")) << "a folder prompt offers no 'always'";
+    EXPECT_FALSE(fs::exists(target)) << "nothing is written before the user answers";
+    decide("allow", folder["confirm_id"]);
+    // The write itself still asks, as any write does.
+    const json write = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(write.is_object());
+    EXPECT_EQ(write.value("action", ""), "file_write") << write.dump();
+    decide("allow", write["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_TRUE(fs::exists(target));
+
+    // The path stays open for the session: only the write asks next time.
+    ask("again");
+    const json again = waitFor("needs_confirmation", 3);
+    ASSERT_TRUE(again.is_object());
+    EXPECT_EQ(again.value("action", ""), "file_write") << again.dump();
+    decide("allow", again["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 3u);
+}
+
+TEST_F(GaiacppStdio, DenyingTheFolderPromptRefusesWithoutNamingAFlagTheTerminalUiLacks) {
+    OutsideFolder outside(work_);
+    const fs::path target = outside.dir / "new.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", target.string()}, {"content", "one"}}));
+    mock_.pushResponse(toolCall("file_write", {{"path", target.string()}, {"content", "one"}}));
+    mock_.pushResponse(answer("I couldn't."));
+    start();
+    ask("create it");
+    const json folder = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(isFolderPrompt(folder)) << folder.dump();
+    decide("deny", folder["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "a no is not asked again in the same turn";
+    size_t refusals = 0;
+    for (const auto& e : events()) {
+        if (!e.is_object() || e.value("type", "") != "tool_result") continue;
+        const std::string text = e.dump();
+        EXPECT_NE(text.find("did not allow"), std::string::npos) << text;
+        EXPECT_EQ(text.find("--allow-dir"), std::string::npos) << text;
+        ++refusals;
+    }
+    EXPECT_EQ(refusals, 2u);
+    EXPECT_FALSE(fs::exists(target));
+}
+
+TEST_F(GaiacppStdio, FullAccessStillAsksBeforeOpeningAnotherFolder) {
+    OutsideFolder outside(work_);
+    const fs::path target = outside.dir / "new.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", target.string()}, {"content", "one"}}));
+    mock_.pushResponse(answer("Written."));
+    Start s;
+    s.fullAccess = true;
+    start(s);
+    ask("create it");
+    const json folder = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(isFolderPrompt(folder)) << "full access must not open a folder unasked: " << folder.dump();
+    EXPECT_FALSE(fs::exists(target));
+    decide("allow", folder["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "the write itself needs no prompt under full access";
+    EXPECT_TRUE(fs::exists(target));
+}
+
+#ifndef _WIN32
+// The checks on a command look in the folders the chat has now, not only the ones it started with.
+TEST_F(GaiacppStdio, AFolderTheUserOpensIsSeenByTheCommandChecksAtOnce) {
+    // Not under the temp folder: commands may always read system folders.
+    struct Scratch {
+        fs::path dir = fs::canonical(fs::current_path()) / ("gaiacpp-stdio-out-" + std::to_string(std::random_device{}()));
+        ~Scratch() {
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } scratch;
+    fs::create_directories(scratch.dir);
+    std::ofstream(scratch.dir / "sales.csv") << "region,amount\nNorth,5\nSouth,7\n";
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "ls " + scratch.dir.string()}}));
+    mock_.pushResponse(toolCall(
+        "bash_execute", {{"command", "python -c \"import pandas as pd; print(pd.read_csv('sales.csv').sum())\""}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    start(s);
+    ask("total the sales");
+    const json folder = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(isFolderPrompt(folder)) << folder.dump();
+    decide("allow", folder["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    std::vector<std::string> results;
+    for (const auto& e : events()) {
+        if (e.is_object() && e.value("type", "") == "tool_result") results.push_back(e.dump());
+    }
+    ASSERT_EQ(results.size(), 2u);
+    EXPECT_NE(results[1].find("sales.csv is a small table: read it with file_read first"), std::string::npos)
+        << "the table in the folder just opened was not seen: " << results[1];
+}
+#endif
+
+TEST_F(GaiacppStdio, AFileInsideTheFolderRaisesNoFolderPrompt) {
+    std::ofstream(work_ / "note.txt") << "inside";
+    mock_.pushResponse(toolCall("file_read", {{"path", (work_ / "note.txt").string()}}));
+    mock_.pushResponse(answer("Read."));
+    start();
+    ask("read it");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+}
+
 TEST_F(GaiacppStdio, AcceptEditsDoesNotWriteThroughALinkOutOfTheFolder) {
     const fs::path outside = work_.parent_path() / (work_.filename().u8string() + "-outside");
     makeFolderLink(outside, work_ / "drop");
@@ -977,9 +1593,14 @@ TEST_F(GaiacppStdio, AcceptEditsDoesNotWriteThroughALinkOutOfTheFolder) {
     start();
     control({{"gaia_control", "accept_edits"}, {"enabled", true}});
     ask("write it");
+    // Accept-edits doesn't cover it: the user is asked about where the write really lands.
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_EQ(prompt.value("action", ""), "allow_path_access") << prompt.dump();
+    EXPECT_NE(prompt.value("summary", "").find((outside / "new.txt").string()), std::string::npos) << prompt.dump();
+    decide("deny", prompt["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
-    // Refused outright, before any approval: the landing is outside the agent's folders.
-    EXPECT_EQ(count("needs_confirmation"), 0u);
+    EXPECT_EQ(count("needs_confirmation"), 1u);
     bool refused = false;
     for (const auto& e : events()) {
         refused |= e.is_object() && e.value("type", "") == "tool_result" && e.dump().find("Refused") != std::string::npos;
@@ -1057,14 +1678,14 @@ TEST_F(GaiacppStdio, ARequestCancelledDuringAModelCallIsNotPendingOnTheNextTurn)
     const json messages = json::parse(mock_.receivedBodies().at(1))["messages"];
     ASSERT_EQ(messages.size(), 4u) << messages.dump(2);
     EXPECT_EQ(messages[1]["role"], "user");
-    EXPECT_EQ(messages[1]["content"], "write a long essay about rivers");
+    EXPECT_EQ(typed(messages[1]["content"]), "write a long essay about rivers");
     EXPECT_EQ(messages[2]["role"], "assistant");
     EXPECT_FALSE(messages[2].contains("tool_calls"));
     const std::string stopped = messages[2]["content"];
     ASSERT_GE(stopped.size(), kStopNote.size());
     EXPECT_EQ(stopped.substr(stopped.size() - kStopNote.size()), kStopNote) << stopped;
     EXPECT_EQ(messages[3]["role"], "user");
-    EXPECT_EQ(messages[3]["content"], "what is 2 + 2?");
+    EXPECT_EQ(typed(messages[3]["content"]), "what is 2 + 2?");
 }
 
 TEST_F(GaiacppStdio, ACancelDuringAToolStepLeavesAValidConversationForTheNextTurn) {
@@ -1092,7 +1713,7 @@ TEST_F(GaiacppStdio, ACancelDuringAToolStepLeavesAValidConversationForTheNextTur
     EXPECT_EQ(messages[3]["tool_call_id"], messages[2]["tool_calls"][0]["id"]);
     EXPECT_EQ(messages[4]["content"], kStopNote);
     EXPECT_FALSE(messages[4].contains("tool_calls"));
-    EXPECT_EQ(messages[5]["content"], "what is 2 + 2?");
+    EXPECT_EQ(typed(messages[5]["content"]), "what is 2 + 2?");
 }
 
 TEST_F(GaiacppStdio, ACancelForAQueryNotStartedYetEndsItWithoutRunningIt) {
@@ -1985,6 +2606,34 @@ const char* const kQuietFlags = "--model mock-model --native-tools always --no-m
 
 }  // namespace
 
+TEST_F(GaiacppStdioBinary, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("analyze_image", {{"path", "chart.png"}, {"question", "what is it"}}));
+    mock.pushResponse(toolCall("query_documents", {{"query", "units"}}));
+    mock.pushResponse(answer("Both are turned off."));
+    const ProcessResult r = run(mock.baseUrl(), std::string(kQuietFlags) + " --no-documents --no-vision",
+                                {json{{"gaia_query", "what is in chart.png?"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u) << r.stdout_output;
+    for (const char* off : {"analyze_image", "index_document", "query_documents"}) {
+        EXPECT_EQ(bodies[0].find(off), std::string::npos) << "the first request still names " << off;
+    }
+    EXPECT_NE(bodies[0].find("Image reading is off for this run"), std::string::npos);
+    EXPECT_NE(bodies[0].find("Document search is off for this run"), std::string::npos);
+
+    std::map<std::string, std::string> refusals;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        if (e.value("type", "") == "tool_result") refusals[e.value("tool", "")] = e["data"].dump();
+    }
+    EXPECT_NE(refusals["analyze_image"].find("Image reading is turned off"), std::string::npos) << r.stdout_output;
+    EXPECT_NE(refusals["analyze_image"].find("/features"), std::string::npos) << r.stdout_output;
+    EXPECT_NE(refusals["query_documents"].find("Document search is turned off"), std::string::npos) << r.stdout_output;
+    EXPECT_NE(refusals["query_documents"].find("/features"), std::string::npos) << r.stdout_output;
+}
+
 TEST_F(GaiacppStdioBinary, SpeaksTheProtocolOverRealPipes) {
     bench::MockLlmServer mock;
     mock.pushResponse(toolCall("file_write", {{"path", "made.txt"}, {"content", "hi"}}));
@@ -2018,7 +2667,7 @@ TEST_F(GaiacppStdioBinary, SpeaksTheProtocolOverRealPipes) {
     EXPECT_EQ(terminals[2]["answer"], "second answer");
     EXPECT_EQ(prompts, 0u) << "--full-access turns approval prompts off";
     EXPECT_TRUE(fs::exists(dir_ / "work" / "made.txt"));
-    EXPECT_EQ(json::parse(mock.receivedBodies().at(0))["messages"].back()["content"], "write a\nfile");
+    EXPECT_EQ(typed(json::parse(mock.receivedBodies().at(0))["messages"].back()["content"]), "write a\nfile");
 }
 
 TEST_F(GaiacppStdioBinary, StartsAndAnswersSentinelsWithNoModelServer) {
@@ -2263,4 +2912,26 @@ TEST_F(GaiacppStdioBinary, ATurnInAFolderWithANonAsciiNameRunsShellCommandsAndRe
     EXPECT_NE(results[3].value("cwd", "").find(cafe), std::string::npos) << results[3].dump();
     child->closeStdin();
     EXPECT_TRUE(child->waitExit(kWait));
+}
+
+TEST_F(GaiacppStdioBinary, ARefusalNamesTheRealWorkingFolder) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("bash_execute", {{"command", "ls //server/share"}}));
+    mock.pushResponse(answer("can't"));
+    const ProcessResult r = run(mock.baseUrl(), kQuietFlags, {json{{"gaia_query", "list the share"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    std::string refusal;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        if (e.is_object() && e.value("type", "") == "tool_result") refusal = e.dump();
+    }
+    ASSERT_NE(refusal.find("Refused"), std::string::npos) << r.stdout_output;
+    EXPECT_EQ(refusal.find("(.)"), std::string::npos) << refusal;
+    std::string work = fs::canonical(dir_ / "work").generic_u8string();
+#ifdef _WIN32
+    // Workspace spells a Windows folder in lower case, as the file system ignores case.
+    std::transform(work.begin(), work.end(), work.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+#endif
+    EXPECT_NE(refusal.find(work), std::string::npos) << "the folder list names " << work << ": " << refusal;
+    EXPECT_EQ(refusal.find("--allow-dir"), std::string::npos) << "gaia-cli has no such flag: " << refusal;
 }

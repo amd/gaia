@@ -49,7 +49,6 @@ from gaia.chat.sdk import AgentConfig, AgentSDK
 from gaia.daemon.broker_client import LeaseWaitCancelled
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
-    DEFAULT_MODEL_NAME,
     EMBED_MAX_CHARS,
     EMBEDDER_LLAMACPP_ARGS,
     EMBEDDER_UBATCH_TOKENS,
@@ -57,11 +56,13 @@ from gaia.llm.lemonade_client import (
     RERANKER_LLAMACPP_ARGS,
     resident_vision_model,
     resolve_default_vision_model,
+    resolve_local_chat_model,
     vision_off_reason,
 )
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
+from gaia.rag.docx_utils import WordReadError
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
@@ -86,6 +87,7 @@ from gaia.utils.file_lock import (
     write_bytes_atomic,
     write_text_atomic,
 )
+from gaia.utils.image_alpha import flatten_transparency
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 
@@ -163,9 +165,9 @@ CODE_EXTENSIONS = frozenset(
     }
 )
 
-#: Formats with a dedicated extractor (PDF, Office, CSV, JSON, EPUB).
+#: Formats with a dedicated extractor (PDF, Office, CSV/TSV, JSON, EPUB).
 STRUCTURED_DOCUMENT_EXTENSIONS = frozenset(
-    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".json", ".epub"}
+    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".tsv", ".json", ".epub"}
 )
 
 #: What a folder walk indexes. Images need the vision model, and *.env files
@@ -290,15 +292,9 @@ def _flatten_for_vlm(img):
     Image files only. PDF-embedded images are shown as the PDF places them, so
     the PDF path must not rotate them by their own EXIF tag.
     """
-    from PIL import Image, ImageOps  # pylint: disable=import-outside-toplevel
+    from PIL import ImageOps  # pylint: disable=import-outside-toplevel
 
-    img = ImageOps.exif_transpose(img)
-    if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
-        # The VLM drops alpha, so a transparent background would read as black.
-        rgba = img.convert("RGBA")
-        white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-        img = Image.alpha_composite(white, rgba).convert("RGB")
-    return img
+    return flatten_transparency(ImageOps.exif_transpose(img))
 
 
 def _image_pages_for_vlm(img, file_name: str) -> list:
@@ -800,7 +796,8 @@ def _json_records(data, loader: JsonLoaderConfig, source: str) -> List[dict]:
 class RAGConfig:
     """Configuration for RAG SDK."""
 
-    model: str = DEFAULT_MODEL_NAME
+    # The PC's default from setup: a small PC never downloads Gemma.
+    model: str = field(default_factory=resolve_local_chat_model)
     max_tokens: int = 1024
     chunk_size: int = 500
     chunk_overlap: int = 100  # Increased to 20% overlap for better context preservation
@@ -825,7 +822,7 @@ class RAGConfig:
         False  # Enable LLM-based intelligent chunking (requires LLM client)
     )
     # VLM settings (enabled if available, errors out if model can't be loaded)
-    # None while chat runs on the NPU: images are then not read.
+    # None while chat runs on an NPU model that reads no images: images are then not read.
     vlm_model: Optional[str] = field(default_factory=resolve_default_vision_model)
     # False skips image text extraction even when the VLM is installed
     use_vlm: bool = True
@@ -1133,7 +1130,7 @@ class RAGSDK:
         return self._images_readable_now(metadata)
 
     def _note_images_skipped(self) -> None:
-        """Say once per file that its images aren't read while chat is on the NPU."""
+        """Say once per file that its images aren't read, because no model reads them."""
         reason = self._vision_off()
         self.log.info(f"Images in this file are not read: {reason}")
         if self.config.show_stats:
@@ -1770,13 +1767,9 @@ class RAGSDK:
 
     def _get_embedding_cache(self):
         """Lazy-init the content-keyed embedding cache (per-instance)."""
-        cache = getattr(self, "_embedding_cache", None)
-        if cache is None:
-            from gaia.llm.embedding_cache import EmbeddingCache
+        from gaia.llm.embedding_cache import cache_for
 
-            cache = EmbeddingCache()
-            self._embedding_cache = cache
-        return cache
+        return cache_for(self)
 
     def _encode_query(self, query: str) -> "np.ndarray":
         """Encode a single query to a (1, dim) array, served from the
@@ -2782,8 +2775,9 @@ These positions indicate where to split the text."""
             )
             raise
 
-    def _extract_text_from_csv(self, csv_path: str) -> str:
-        """Extract text from CSV file."""
+    def _extract_text_from_csv(self, csv_path: str, delimiter: str = ",") -> str:
+        """Extract text from a CSV or TSV file."""
+        fmt = "TSV" if delimiter == "\t" else "CSV"
         try:
             import csv
 
@@ -2798,19 +2792,19 @@ These positions indicate where to split the text."""
                 decoded = decode_text(data)[0]
             except UnicodeDecodeError as exc:
                 raise ValueError(
-                    f"Failed to decode CSV file: {csv_path}\n"
+                    f"Failed to decode {fmt} file: {csv_path}\n"
                     f"Tried encodings: {TRIED_ENCODINGS}\n"
                     "Suggestions:\n"
-                    "  1. Save the CSV file with UTF-8 encoding in Excel/LibreOffice\n"
-                    "  2. Check if the file is a valid CSV (not corrupted)\n"
+                    f"  1. Save the {fmt} file with UTF-8 encoding in Excel/LibreOffice\n"
+                    f"  2. Check if the file is a valid {fmt} (not corrupted)\n"
                     "  3. Try opening and re-saving in a text editor"
                 ) from exc
 
-            reader = csv.reader(StringIO(decoded))
+            reader = csv.reader(StringIO(decoded), delimiter=delimiter)
             rows = list(reader)
 
             if not rows:
-                raise ValueError("CSV file is empty")
+                raise ValueError(f"{fmt} file is empty")
 
             # Include header as context
             header = rows[0]
@@ -3306,9 +3300,14 @@ These positions indicate where to split the text."""
         elif file_type in TEXT_DOCUMENT_EXTENSIONS:
             return self._extract_text_from_text_file(file_path), metadata
 
-        # CSV files
-        elif file_type == ".csv":
-            return self._extract_text_from_csv(file_path), metadata
+        # CSV and TSV files
+        elif file_type in (".csv", ".tsv"):
+            return (
+                self._extract_text_from_csv(
+                    file_path, delimiter="\t" if file_type == ".tsv" else ","
+                ),
+                metadata,
+            )
 
         # JSON files
         elif file_type == ".json":
@@ -3804,6 +3803,16 @@ These positions indicate where to split the text."""
         if return_embeddings:
             return index, chunks, embeddings
         return index, chunks
+
+    def _index_with_rows(self, embeddings: "np.ndarray"):
+        """A copy of ``self.index`` with *embeddings* appended.
+
+        Never mutates ``self.index``: a query snapshot may be searching it.
+        """
+        grown = faiss.clone_index(self.index)
+        # pylint: disable=no-value-for-parameter
+        grown.add(embeddings.astype("float32"))
+        return grown
 
     def _index_without_rows(self, removed: set):
         """A new index with every vector of ``self.index`` except rows *removed*.
@@ -4540,8 +4549,7 @@ These positions indicate where to split the text."""
                     if self.index is None:
                         self.index = new_index
                     else:
-                        # Append after the per-file index is ready.
-                        self.index.add(file_embeddings.astype("float32"))
+                        self.index = self._index_with_rows(file_embeddings)
                     self.chunks = rebuilt_chunks
                     self.chunk_to_file = rebuilt_chunk_to_file
                     self.file_to_chunk_indices[file_path] = file_chunk_indices
@@ -4763,8 +4771,7 @@ These positions indicate where to split the text."""
                 if self.index is None:
                     self.index = new_index
                 else:
-                    # Append after the per-file index is ready.
-                    self.index.add(file_embeddings.astype("float32"))
+                    self.index = self._index_with_rows(file_embeddings)
                 self.chunks = rebuilt_chunks
                 self.chunk_to_file = rebuilt_chunk_to_file
                 self.file_to_chunk_indices[file_path] = file_chunk_indices
@@ -4839,6 +4846,13 @@ These positions indicate where to split the text."""
             self.log.error(f"PDF extraction failed for {file_path}: {e.status}")
             stats["error"] = str(e)
             stats["pdf_status"] = e.status
+            return stats
+        except WordReadError as e:
+            if self.config.show_stats:
+                print(f"❌ Failed to index {Path(file_path).name}: {e}")
+            self.log.error(f"Word extraction failed for {file_path}: {e.status}")
+            stats["error"] = str(e)
+            stats["docx_status"] = e.status
             return stats
         except SpreadsheetReadError as e:
             if self.config.show_stats:

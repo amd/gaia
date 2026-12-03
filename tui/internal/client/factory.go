@@ -3,10 +3,14 @@ package client
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"strings"
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/event"
+	"github.com/amd/gaia/tui/internal/lemonade"
 )
 
 // ForAgentOptions configures the transport built by ForAgent.
@@ -51,18 +55,18 @@ type ForAgentOptions struct {
 }
 
 // Flags the flagship's stdio child takes for a listed session. Must match
-// gaia_agent.stdio's parser; pinned by tests/fixtures/stdio/gaia_stdio_wire.json.
+// gaiapy.stdio's parser; pinned by tests/fixtures/stdio/gaia_stdio_wire.json.
 const (
 	HistoryFileFlag = "--history-file"
 	SessionKindFlag = "--session-kind"
 )
 
 // HistoryFileEnv pins the flagship's transcript to one file for every launch
-// (gaia_agent.stdio reads the same variable as --history-file's default).
+// (gaiapy.stdio reads the same variable as --history-file's default).
 const HistoryFileEnv = "GAIA_HISTORY_FILE"
 
 // FullAccessFlag is the argument that starts a subprocess agent with
-// prompts off. Must match the flag gaia_agent.stdio's parser declares, and
+// prompts off. Must match the flag gaiapy.stdio's parser declares, and
 // SubprocessClient.FullAccessAtLaunch scans argv for exactly this string.
 // Deliberately the same name as the TUI's own flag: an agent too old to know
 // it exits on the unrecognized argument instead of starting with prompts on
@@ -72,7 +76,7 @@ const FullAccessFlag = "--full-access"
 
 // AcceptEditsFlag starts a subprocess agent in "accept edits" mode. Only ever
 // added on a respawn, to carry a mode the user picked with Shift+Tab over to
-// the replacement child; must match gaia_agent.stdio's parser.
+// the replacement child; must match gaiapy.stdio's parser.
 const AcceptEditsFlag = "--accept-edits"
 
 // UseClaudeFlag is the argument that points a subprocess agent at Anthropic's
@@ -168,14 +172,39 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			}
 			args = append(append([]string{}, args...), extra...)
 		}
-		if opts.Model != "" {
+		model := opts.Model
+		if model == "" && agent.Native && agent.ID == catalog.FlagshipID {
+			// gaiacpp reads no GAIA config: name GAIA's local chat model, which
+			// on a small PC is not the Gemma it would otherwise start on.
+			model = lemonade.LocalChatModel()
+		}
+		if model != "" {
 			if agent.ID != catalog.FlagshipID {
 				return nil, fmt.Errorf("model override is unsupported for subprocess agent %q", agent.ID)
 			}
-			args = append(append([]string{}, args...), "--model", opts.Model)
+			args = append(append([]string{}, args...), "--model", model)
 		}
 		// Before the session flags: gaiacpp doesn't take them and exits on an unknown argument.
 		if agent.Native {
+			// gaiacpp reads no GAIA config, so the parts /features switched off go on its command line.
+			setup, err := harnessSetup()
+			if err != nil {
+				return nil, fmt.Errorf("cannot start agent %q: the saved features cannot be read: %w", agent.ID, err)
+			}
+			flags, leftOn := catalog.GaiacppFlags(setup), []string(nil)
+			if len(flags) > 0 {
+				// Only now: with every part on there is no flag to check.
+				known, err := gaiacppKnownFlags(bin)
+				if err != nil {
+					return nil, fmt.Errorf("cannot start agent %q: %w", agent.ID, err)
+				}
+				flags, leftOn = catalog.GaiacppFlagsItTakes(setup, known)
+			}
+			args = append(append([]string{}, args...), flags...)
+			if len(leftOn) > 0 && opts.Logf != nil {
+				opts.Logf("this gaiacpp is older than the terminal app and cannot turn off %s: those stay on in the agent until it is updated (run gaia init)",
+					strings.Join(leftOn, ", "))
+			}
 			return NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil
 		}
 		if opts.HistoryFile != "" {
@@ -194,6 +223,25 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			"agent %q declares transport %d, which this build does not know how to reach — "+
 				"upgrade GAIA or fix the catalog entry", agent.ID, int(agent.Transport))
 	}
+}
+
+// harnessSetup is the features config.json asks for; with no saved mode,
+// the automatic one for this PC.
+func harnessSetup() (catalog.HarnessSetup, error) {
+	path := lemonade.ConfigPath()
+	if path == "" {
+		return catalog.HarnessSetupFromConfig(nil, lemonade.IsProviderCloudID)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return catalog.HarnessSetup{}, err
+	}
+	setup, err := catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)
+	if err != nil && !errors.Is(err, catalog.ErrHarnessRAMEnv) {
+		return setup, fmt.Errorf("%s: %w. Fix the value, or start over with `gaia config set %s full`",
+			path, err, catalog.HarnessModeKey)
+	}
+	return setup, err
 }
 
 // FullAccessSupported reports whether this agent's transport can carry full access.

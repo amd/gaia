@@ -21,7 +21,7 @@ from gaia.agents.install_hints import (
 )
 from gaia.config import gaia_agents_dir
 from gaia.env import load_env
-from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_CLAUDE_MODEL
+from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_EVAL_MODEL
 from gaia.llm import create_client
 from gaia.llm.lemonade_client import (
     DEFAULT_LEMONADE_URL,
@@ -31,9 +31,10 @@ from gaia.llm.lemonade_client import (
     LemonadeClientError,
     _get_lemonade_config,
     resolve_lemonade_base_url,
+    resolve_local_chat_model,
 )
 from gaia.llm.lemonade_launcher import describe_start_hint
-from gaia.llm.providers.claude import DEFAULT_CLAUDE_MODEL as DEFAULT_CLAUDE_CHAT_MODEL
+from gaia.llm.providers.claude import DEFAULT_CLAUDE_MODEL
 from gaia.log_rotation import log_family
 from gaia.logger import get_logger
 from gaia.login_path import apply_login_path
@@ -45,6 +46,7 @@ from gaia.mcp.ports import (
 )
 from gaia.perf_analysis import run_perf_visualization
 from gaia.ports import (
+    AGENT_UI_PORT,
     is_killable_process,
     is_lemonade_process,
     listeners_on_port,
@@ -592,8 +594,8 @@ async def async_main(action, **kwargs):
         # package, or, where the agent ships as its own binary (as the apps
         # ship it), on that binary through the daemon, as the Agent UI does.
         try:
-            from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
-            from gaia_agent.interactive import interactive_mode
+            from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+            from gaiapy.interactive import interactive_mode
         except ImportError:
             return _gaia_chat_relay(kwargs)
 
@@ -673,7 +675,7 @@ async def async_main(action, **kwargs):
             # Create configuration with CLI values
             config = GaiaAgentConfig(
                 use_claude=kwargs.get("use_claude", False),
-                claude_model=kwargs.get("claude_model", DEFAULT_CLAUDE_CHAT_MODEL),
+                claude_model=kwargs.get("claude_model", DEFAULT_CLAUDE_MODEL),
                 base_url=kwargs.get(
                     "base_url",
                     resolve_lemonade_base_url(),
@@ -778,10 +780,10 @@ async def async_main(action, **kwargs):
                 "logging_level", "INFO"
             ),  # Back to INFO now that issues are fixed
             # LLM backend selection (#124)
-            model=kwargs.get("model") or DEFAULT_MODEL_NAME,
+            model=kwargs.get("model") or resolve_local_chat_model(),
             max_tokens=kwargs.get("max_tokens", 512),
             use_claude=kwargs.get("use_claude", False),
-            claude_model=kwargs.get("claude_model", DEFAULT_CLAUDE_CHAT_MODEL),
+            claude_model=kwargs.get("claude_model", DEFAULT_CLAUDE_MODEL),
             base_url=lemonade_base_url,
             # RAG configuration
             rag_documents=rag_documents,
@@ -875,7 +877,7 @@ def _run_registered_agent(agent_id: str, kwargs: dict, registry) -> int:
     debug = kwargs.get("debug", False)
     create_kwargs = {
         "use_claude": kwargs.get("use_claude", False),
-        "claude_model": kwargs.get("claude_model", DEFAULT_CLAUDE_CHAT_MODEL),
+        "claude_model": kwargs.get("claude_model", DEFAULT_CLAUDE_MODEL),
         "base_url": kwargs.get("base_url") or resolve_lemonade_base_url(),
         "streaming": kwargs.get("stream", False),
         "show_prompts": kwargs.get("show_prompts", False),
@@ -977,7 +979,12 @@ _WORKING_DIR_HELP = (
 
 
 def _launch_agent_ui(
-    port=4200, base_url=None, log=None, debug=False, webui_dist=None, working_dir=None
+    port=AGENT_UI_PORT,
+    base_url=None,
+    log=None,
+    debug=False,
+    webui_dist=None,
+    working_dir=None,
 ):
     """Launch the Agent UI server (FastAPI + uvicorn).
 
@@ -993,6 +1000,7 @@ def _launch_agent_ui(
     try:
         from gaia.ui.server import (
             create_app,
+            launch_url,
             lemonade_is_remote,
             start_model_server_owner,
         )
@@ -1009,13 +1017,20 @@ def _launch_agent_ui(
         # "localhost" can resolve to IPv6 ::1 and fail against this IPv4 listener.
         log.info(f"Starting GAIA Agent UI on http://127.0.0.1:{port}")
         print(f"Starting GAIA Agent UI on http://127.0.0.1:{port}")
-        print(f"   Open your browser to http://127.0.0.1:{port}")
-        print("   Press Ctrl+C to stop")
-        print()
         import uvicorn
 
         # create_app() refuses an unsafe GAIA_HOME, so nothing is written there first.
-        app = create_app(webui_dist=webui_dist)
+        app = create_app(webui_dist=webui_dist, port=port)
+        # Only to a terminal: the desktop app logs this process's stdout.
+        if sys.stdout.isatty():
+            print(
+                f"   Open your browser to {launch_url(app, '127.0.0.1', port)}",
+                flush=True,
+            )
+        else:
+            print(f"   Agent UI API on http://127.0.0.1:{port}", flush=True)
+        print("   Press Ctrl+C to stop")
+        print()
         _enable_backend_fault_log(log)
         if not base_url and not lemonade_is_remote():
             # First run is set up in the app; the daemon owns the model server.
@@ -1090,8 +1105,8 @@ def _launch_interactive_cli(log=None):
             sys.exit(1)
 
         try:
-            from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
-            from gaia_agent.interactive import interactive_mode
+            from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+            from gaiapy.interactive import interactive_mode
         except ImportError:
             # The agent ships as its own binary: chat with it through the daemon.
             sys.exit(_gaia_chat_relay({}))
@@ -1145,7 +1160,7 @@ def _hide_subcommands(subparsers, names) -> None:
 
 # Kept for scripts, hidden from help: GAIA ships one agent, so browsing and
 # publishing agents is no longer a user-facing feature (#5172).
-HIDDEN_TOP_LEVEL_COMMANDS = ("hub",)
+HIDDEN_TOP_LEVEL_COMMANDS = ("hub", "agent-program")
 HIDDEN_AGENT_COMMANDS = ("init", "version", "pack", "publish", "login")
 
 # Removed commands: old scripts get the replacement instead of "invalid choice".
@@ -1251,8 +1266,8 @@ def build_parser():
     parser.add_argument(
         "--ui-port",
         type=int,
-        default=4200,
-        help="Port for the Agent UI server (default: 4200, used with --ui)",
+        default=AGENT_UI_PORT,
+        help=f"Port for the Agent UI server (default: {AGENT_UI_PORT}, used with --ui)",
     )
     parser.add_argument(
         "--ui-dist",
@@ -1439,8 +1454,8 @@ def build_parser():
     )
     claude_parser.add_argument(
         "--claude-model",
-        default=DEFAULT_CLAUDE_CHAT_MODEL,
-        help=f"Claude model to use when --use-claude is specified (default: {DEFAULT_CLAUDE_CHAT_MODEL})",
+        default=DEFAULT_CLAUDE_MODEL,
+        help=f"Claude model to use when --use-claude is specified (default: {DEFAULT_CLAUDE_MODEL})",
     )
     # A removed provider, not a backend capability: it is parsed only so main()
     # can answer with the migration guidance. It therefore belongs on every
@@ -1614,8 +1629,8 @@ def build_parser():
     chat_parser.add_argument(
         "--ui-port",
         type=int,
-        default=4200,
-        help="Port for the Agent UI server (default: 4200)",
+        default=AGENT_UI_PORT,
+        help=f"Port for the Agent UI server (default: {AGENT_UI_PORT})",
     )
     chat_parser.add_argument(
         "--ui-dist",
@@ -2125,59 +2140,11 @@ def build_parser():
 
     schedule_parser.set_defaults(action="schedule")
 
-    # Knowledge command — web research via the Tavily wrapper
-    knowledge_parser = subparsers.add_parser(
-        "knowledge",
-        help="Web research via Tavily (search|extract|usage), with caching and a credit budget",
-    )
-    knowledge_subparsers = knowledge_parser.add_subparsers(
-        dest="knowledge_action", help="knowledge action to perform"
-    )
+    # Knowledge command — web research via the Tavily wrapper. Lives in
+    # gaia.knowledge_cli to keep this file lean.
+    from gaia import knowledge_cli
 
-    k_search = knowledge_subparsers.add_parser("search", help="Run a web search")
-    k_search.add_argument("query", help="Search query")
-    k_search.add_argument(
-        "--max-results", type=int, default=5, help="Max results (default: 5)"
-    )
-    k_search.add_argument(
-        "--depth",
-        choices=("basic", "advanced"),
-        default="basic",
-        help="Search depth — advanced costs more credits (default: basic)",
-    )
-    k_search.add_argument(
-        "--budget",
-        type=int,
-        default=None,
-        help="Credit cap for this session; omit for unlimited",
-    )
-    k_search.add_argument(
-        "--no-block",
-        action="store_true",
-        help="Warn instead of blocking when the budget cap is exceeded",
-    )
-
-    k_extract = knowledge_subparsers.add_parser(
-        "extract", help="Extract clean content from one or more URLs (requires Tavily)"
-    )
-    k_extract.add_argument("urls", nargs="+", help="One or more URLs to extract")
-    k_extract.add_argument(
-        "--depth",
-        choices=("basic", "advanced"),
-        default="basic",
-        help="Extract depth (default: basic)",
-    )
-    k_extract.add_argument(
-        "--budget", type=int, default=None, help="Credit cap for this session"
-    )
-    k_extract.add_argument(
-        "--no-block",
-        action="store_true",
-        help="Warn instead of blocking when the budget cap is exceeded",
-    )
-
-    knowledge_subparsers.add_parser("usage", help="Show cached credit-usage totals")
-    knowledge_parser.set_defaults(action="knowledge")
+    knowledge_cli.add_subparser(subparsers)
 
     # Add model download command
     download_parser = subparsers.add_parser(
@@ -2199,7 +2166,7 @@ Examples:
   # Delete all downloaded GAIA models (free up disk space)
   gaia download --clear-cache
 
-Available agents: chat, bash, talk, rag, vlm, minimal, mcp, sd
+Available agents: chat, talk, rag, vlm, minimal, mcp, sd
 
 Use `gaia download --agent talk` to download the local Kokoro TTS model.
         """,
@@ -2417,8 +2384,11 @@ Examples:
   # Save this run as the new baseline
   gaia eval agent --save-baseline
 
-  # Compare current run against saved baseline (auto-detects eval/results/baseline.json)
+  # Compare a run against the baseline you saved (eval/results/baseline.json, local only)
   gaia eval agent --compare eval/results/eval-20261021-141300/scorecard.json
+
+  # Compare a run against the flagship's committed baseline for its category
+  gaia eval agent --compare tests/fixtures/eval_baselines/gaia-flagship/scorecard_rag_quality.json eval/results/eval-20261021-141300/scorecard.json
 
   # Convert a real Agent UI conversation into a scenario YAML
   gaia eval agent --capture-session 29c211c7-31b5-4084-bb3f-1825c0210942
@@ -2467,8 +2437,8 @@ Examples:
     )
     agent_eval_parser.add_argument(
         "--backend",
-        default="http://localhost:4200",
-        help="Agent UI backend URL (default: http://localhost:4200)",
+        default=f"http://localhost:{AGENT_UI_PORT}",
+        help=f"Agent UI backend URL (default: http://localhost:{AGENT_UI_PORT})",
     )
     agent_eval_parser.add_argument(
         "--agent-type",
@@ -2484,8 +2454,8 @@ Examples:
     )
     agent_eval_parser.add_argument(
         "--model",
-        default=DEFAULT_CLAUDE_MODEL,
-        help=f"Judge model that scores the run (default: {DEFAULT_CLAUDE_MODEL})",
+        default=DEFAULT_EVAL_MODEL,
+        help=f"Judge model that scores the run (default: {DEFAULT_EVAL_MODEL})",
     )
     agent_eval_parser.add_argument(
         "--agent-model",
@@ -2537,7 +2507,7 @@ Examples:
         nargs="+",
         metavar="PATH",
         help="Compare two scorecard.json files (BASELINE CURRENT) or compare a run against "
-        "saved baseline (CURRENT only). Exits 0 with no regression, 2 on a regression, "
+        "the baseline you saved with --save-baseline (CURRENT only). Exits 0 with no regression, 2 on a regression, "
         "and 3 when the two were measured with a different agent model or eval model "
         "(read from the baseline directory's meta.json when it has one)",
     )
@@ -2616,14 +2586,6 @@ Examples:
         default=None,
         help="Output format for results (default: json+markdown as today). "
         "'junit' writes a JUnit XML file for CI integration.",
-    )
-    agent_eval_parser.add_argument(
-        "--device",
-        choices=["cpu", "gpu", "npu"],
-        default=None,
-        help="Inference device for eval scenarios: cpu, gpu (default), or npu. "
-        "Selects the model and backend from the agent's device_configs. "
-        "Results are tagged with the device for cross-device comparison.",
     )
 
     # Replay real Claude Code sessions against the live agent: gaia eval sessions
@@ -2997,9 +2959,11 @@ afterwards (or `swebench <run_dir>` does, later).
     )
     tasks_run_parser.add_argument(
         "--harness",
-        choices=["gaia", "claude-code"],
+        choices=["gaia", "claude-code", "gaiacpp"],
         default="gaia",
-        help="Agent harness: the flagship GaiaAgent (default) or Claude Code (`claude -p`)",
+        help="Agent harness: the flagship GaiaAgent (default), Claude Code "
+        "(`claude -p`), or gaiacpp, the native agent (the binary on PATH, or the "
+        "one $GAIA_BENCH_GAIACPP names)",
     )
     tasks_run_parser.add_argument(
         "--repeats",
@@ -3033,6 +2997,12 @@ afterwards (or `swebench <run_dir>` does, later).
         "https://github.com/ROCm/TheRock)",
     )
     tasks_run_parser.add_argument(
+        "--gaia-url",
+        default=None,
+        help="GAIA git URL the gaia-fixes suite fetches commits from (default: "
+        "$GAIA_BENCH_GAIA_URL or https://github.com/amd/gaia)",
+    )
+    tasks_run_parser.add_argument(
         "--fence",
         action="store_true",
         help="Fence the agent off the answer keys with macOS sandbox-exec "
@@ -3043,6 +3013,12 @@ afterwards (or `swebench <run_dir>` does, later).
         action="store_true",
         help="Give GAIA no path boundary and no shell guardrails, the reach "
         "Claude Code has with its permissions skipped",
+    )
+    tasks_run_parser.add_argument(
+        "--research-command",
+        action="store_true",
+        help="Send each research task as `/research <prompt>`, GAIA's research "
+        "mode (gaia harness only)",
     )
     tasks_run_parser.add_argument(
         "--meter",
@@ -3068,6 +3044,15 @@ afterwards (or `swebench <run_dir>` does, later).
     tasks_judge_parser.add_argument(
         "run_dir",
         help="Directory `run` wrote (with --repeats: its r1, r2, ... are judged)",
+    )
+    tasks_judge_parser.add_argument(
+        "--blind-with",
+        action="append",
+        default=[],
+        metavar="RUN_DIR",
+        help="Judge this run together with another one, blind: the attempts of "
+        "every run are shuffled under random ids, and the judge is never told "
+        "which agent or model wrote which (repeat for more runs)",
     )
     for judging in (tasks_run_parser, tasks_judge_parser):
         judging.add_argument(
@@ -3362,8 +3347,8 @@ afterwards (or `swebench <run_dir>` does, later).
     )
     mcp_serve_parser.add_argument(
         "--backend",
-        default="http://localhost:4200",
-        help="GAIA Agent UI backend URL (default: http://localhost:4200)",
+        default=f"http://localhost:{AGENT_UI_PORT}",
+        help=f"GAIA Agent UI backend URL (default: http://localhost:{AGENT_UI_PORT})",
     )
     mcp_serve_parser.add_argument(
         "--stdio",
@@ -3634,26 +3619,10 @@ afterwards (or `swebench <run_dir>` does, later).
     hub_uninstall_parser.add_argument("agent_id", help="Agent to uninstall")
     hub_parser.set_defaults(action="hub")
 
-    # Cache command (for Context7 cache management)
-    cache_parser = subparsers.add_parser(
-        "cache",
-        help="Show GAIA's caches and their sizes, or clear the Context7 cache",
-    )
-    cache_subparsers = cache_parser.add_subparsers(
-        dest="cache_action", help="Cache action to perform"
-    )
+    # Cache command. Lives in gaia.cache_cli to keep this file lean.
+    from gaia import cache_cli
 
-    # Cache status command
-    _ = cache_subparsers.add_parser("status", help="Show cache and rate limiter status")
-
-    # Cache clear command
-    cache_clear_parser = cache_subparsers.add_parser("clear", help="Clear cached data")
-    cache_clear_parser.add_argument(
-        "--context7", action="store_true", help="Clear Context7 cache"
-    )
-    cache_clear_parser.add_argument(
-        "--all", action="store_true", help="Clear all caches"
-    )
+    cache_cli.add_subparser(subparsers)
 
     # Memory command (agent memory management)
     memory_parser = subparsers.add_parser(
@@ -3816,6 +3785,11 @@ afterwards (or `swebench <run_dir>` does, later).
     from gaia.llm import custom_models_cli
 
     custom_models_cli.add_subparser(subparsers)
+
+    # gaiacpp for the terminal UI, which shells out here to download it.
+    from gaia.daemon.sidecars import gaiacpp_fetch_cli
+
+    gaiacpp_fetch_cli.add_subparser(subparsers)
 
     # Persistent CLI config (~/.gaia/config.json) — e.g. a default model so
     # users don't have to pass --model on every chat/llm/prompt (issue #98).
@@ -4315,7 +4289,7 @@ def _handle_eval_retrieval(args):
     print((opts.out_dir / "report.md").read_text(encoding="utf-8"))
     print(f"[OUTPUT] {(opts.out_dir / 'results.json').resolve()}")
 
-    failed = bool(opts.errors)
+    failed = bool(opts.errors or opts.label_errors)
     if args.gate:
         baseline = json.loads(Path(args.gate).read_text(encoding="utf-8"))
         passed, lines = runner.compare(baseline, results, args.tolerance)
@@ -4326,6 +4300,12 @@ def _handle_eval_retrieval(args):
         failed |= not passed
     if opts.errors:
         print(f"[ERROR] {len(opts.errors)} hard case(s) crashed: {opts.errors}")
+    if opts.label_errors:
+        print(
+            f"[ERROR] {len(opts.label_errors)} question label(s) do not match the "
+            "extracted text, so those questions were not scored. Fix them in "
+            f"eval/retrieval/datasets/: {opts.label_errors}"
+        )
     if failed:
         sys.exit(1)
 
@@ -4428,7 +4408,7 @@ def _handle_eval_tasks(args):
     # is alive. Redirected to a log, block buffering holds every line to the end.
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(line_buffering=True)
-    judge_model = getattr(args, "judge_model", None) or DEFAULT_CLAUDE_MODEL
+    judge_model = getattr(args, "judge_model", None) or DEFAULT_EVAL_MODEL
     in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
 
     def _judge(run_dir, env):
@@ -4436,7 +4416,10 @@ def _handle_eval_tasks(args):
             if "error" in grade:
                 print(f"  {task_id}: judge failed - {grade['error']}")
             else:
-                scores = " ".join(f"{a}={grade[a]}" for a in ft.AXES)
+                shown = ft.AXES + tuple(
+                    k for k in ft.RESEARCH_AXES + ft.RESEARCH_VERDICTS if k in grade
+                )
+                scores = " ".join(f"{a}={grade[a]}" for a in shown)
                 print(f"  {task_id}: {scores} | {grade['one_line']}")
 
         print(f"[JUDGE] {judge_model}")
@@ -4515,8 +4498,10 @@ def _handle_eval_tasks(args):
                 work_root=args.work_root,
                 gateway_url=args.gateway_url,
                 therock_url=args.therock_url,
+                gaia_url=args.gaia_url,
                 fence=args.fence,
                 full_access=args.full_access,
+                research_command=args.research_command,
                 repeats=args.repeats,
                 meter=args.meter,
                 fireworks_account=args.fireworks_account,
@@ -4625,6 +4610,29 @@ def _handle_eval_tasks(args):
         return
 
     run_dir = Path(args.run_dir)
+    if args.tasks_action == "judge" and getattr(args, "blind_with", None):
+        dirs = [
+            each
+            for given in (run_dir, *args.blind_with)
+            for each in ft.run_dirs(Path(given))
+        ]
+        print(f"[JUDGE] {judge_model}, blind across {len(dirs)} runs")
+        cards = ft.judge_runs_blind(
+            dirs, judge_model, dict(os.environ), args.judge_attempts
+        )
+        for each, card in zip(dirs, cards):
+            print(f"\n{each}")
+            print(ft.render_report(card, None))
+            failed = [
+                t["id"] for t in card["tasks"] if "error" in (t.get("judge") or {})
+            ]
+            if failed:
+                prefix = "::warning::" if in_actions else "⚠️  "
+                print(
+                    f"{prefix}No usable grade for {', '.join(failed)}. Until a "
+                    "re-run grades them, they fail the quality and misreport checks."
+                )
+        return
     if args.tasks_action == "judge":
         for each in ft.run_dirs(run_dir):
             card = _judge(each, dict(os.environ))
@@ -4667,11 +4675,16 @@ def _handle_eval_tasks(args):
             fh.write(report + "\n")
     if checks is None:
         # Not gated yet is a state of the repo, not a miss: it never fails.
-        print(
-            f"{'::warning::' if in_actions else '⚠️  '}Not gated yet: no expectations "
-            f"committed at {expect_path}. Commit the result of `gaia eval tasks gate "
-            f"<run_dir> --propose {expect_path}` from a run of main to gate this model."
+        not_gated = (
+            f"Not gated yet: no expectations committed at {expect_path}. Commit the "
+            f"result of `gaia eval tasks gate <run_dir> --propose {expect_path}` from "
+            "a run of main to gate this model."
         )
+        print(f"{'::warning::' if in_actions else '⚠️  '}{not_gated}")
+        if step_summary:
+            # A green job must not read as a passed gate on the summary page.
+            with open(step_summary, "a", encoding="utf-8") as fh:
+                fh.write(f"> [!WARNING]\n> {not_gated}\n\n")
         return
     summary = ft.summarize(card)
     unmeasured, contaminated = summary["unmeasured"], summary["contaminated"]
@@ -4815,7 +4828,9 @@ def _handle_schedule(args):
         else:
             print(f"cron:       {s.cron}")
         print(f"target:     {'skill=' + s.skill if s.skill else 'prompt=' + s.prompt}")
-        print(f"sink:       {s.sink}  args={s.sink_args}")
+        from gaia.schedule.sinks import masked_sink_args
+
+        print(f"sink:       {s.sink}  args={masked_sink_args(s.sink_args)}")
         print(f"enabled:    {s.enabled}")
         from datetime import datetime as _datetime
 
@@ -5079,7 +5094,7 @@ def main():
                 ("--ui", args.ui),
                 ("--cli", args.cli),
                 ("--ui-dist", args.ui_dist is not None),
-                ("--ui-port", args.ui_port != 4200),
+                ("--ui-port", args.ui_port != AGENT_UI_PORT),
             )
             if given
         ]
@@ -5121,7 +5136,7 @@ def main():
         # Top-level --ui flag: launch Agent UI
         if getattr(args, "ui", False):
             _launch_agent_ui(
-                port=getattr(args, "ui_port", 4200),
+                port=getattr(args, "ui_port", AGENT_UI_PORT),
                 base_url=getattr(args, "base_url", None),
                 log=log,
                 debug=getattr(args, "debug", False),
@@ -5137,7 +5152,7 @@ def main():
 
         # No flags: launch Agent UI (default experience)
         _launch_agent_ui(
-            port=getattr(args, "ui_port", 4200),
+            port=getattr(args, "ui_port", AGENT_UI_PORT),
             base_url=getattr(args, "base_url", None),
             log=log,
             debug=getattr(args, "debug", False),
@@ -5216,7 +5231,7 @@ def main():
         if max_files:
             os.environ["GAIA_MAX_INDEXED_FILES"] = str(max_files)
         _launch_agent_ui(
-            port=getattr(args, "ui_port", 4200),
+            port=getattr(args, "ui_port", AGENT_UI_PORT),
             base_url=getattr(args, "base_url", None),
             log=log,
             debug=getattr(args, "debug", False),
@@ -5343,7 +5358,7 @@ def main():
                                 + (f": {detail}" if detail else "")
                             )
                     else:
-                        os.kill(pid, signal.SIGKILL)
+                        os.kill(pid, signal.SIGKILL)  # pylint: disable=no-member
                     print(f"Force-stopped Telegram adapter (pid {pid}).")
                     # A hard-killed adapter cannot clean up its PID file.
                     with contextlib.suppress(FileNotFoundError):
@@ -5771,7 +5786,14 @@ Let me know your answer!
             skip_count = 0
             fail_count = 0
 
+            from gaia.installer.model_choice import withheld_reason
+
             for model_id in model_ids:
+                withheld = withheld_reason(model_id)
+                if withheld:
+                    console.print_download_error(withheld, model_id)
+                    fail_count += 1
+                    continue
                 # Check if already available
                 if client.check_model_available(model_id):
                     console.print_download_skipped(model_id)
@@ -5928,12 +5950,18 @@ Let me know your answer!
                 same_setup = getattr(args, "require_same_fixtures", False)
                 try:
                     if len(compare_paths) == 1:
-                        # Single path: compare against saved baseline
+                        # Single path: the baseline this machine saved itself.
                         baseline_path = RESULTS_DIR / "baseline.json"
                         if not baseline_path.exists():
-                            print(f"[ERROR] No saved baseline found at {baseline_path}")
                             print(
-                                "  Run `gaia eval agent --save-baseline` first to save a baseline."
+                                f"[ERROR] No saved baseline at {baseline_path}.\n"
+                                "  Save one from a run you've checked with "
+                                "`gaia eval agent --save-baseline`, or pass both paths: "
+                                "`gaia eval agent --compare BASELINE CURRENT`.\n"
+                                "  The flagship's committed baselines are "
+                                "tests/fixtures/eval_baselines/gaia-flagship/"
+                                "scorecard_<category>.json.",
+                                file=sys.stderr,
                             )
                             sys.exit(1)
                         current_path = Path(compare_paths[0])
@@ -6049,25 +6077,9 @@ Let me know your answer!
 
             from gaia.eval.runner import AgentEvalRunner
 
-            # Resolve --device to model when --model not explicit
-            eval_model = args.model
-            eval_device = getattr(args, "device", None)
-            if eval_device and not eval_model:
-                from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS
-
-                for dc in DEFAULT_DEVICE_CONFIGS:
-                    if dc.device == eval_device:
-                        eval_model = dc.model
-                        break
-                device_labels = {"cpu": "CPU", "gpu": "GPU", "npu": "NPU"}
-                print(
-                    f"🖥️  Eval device: {device_labels.get(eval_device, eval_device)}  |  "
-                    f"Model: {eval_model}"
-                )
-
             runner = AgentEvalRunner(
                 backend_url=args.backend,
-                model=eval_model,
+                model=args.model,
                 budget_per_scenario=args.budget,
                 timeout_per_scenario=args.timeout,
                 agent_type=getattr(args, "agent_type", DEFAULT_AGENT_TYPE),
@@ -6098,9 +6110,7 @@ Let me know your answer!
                 keep_sessions=getattr(args, "keep_sessions", False),
                 resume_dir=resume_dir,
                 # Only a value the user chose is checked against the run's own.
-                resume_model=(
-                    eval_model if eval_model != DEFAULT_CLAUDE_MODEL else None
-                ),
+                resume_model=(args.model if args.model != DEFAULT_EVAL_MODEL else None),
                 resume_agent_type=(
                     args.agent_type if args.agent_type != DEFAULT_AGENT_TYPE else None
                 ),
@@ -6132,7 +6142,7 @@ Let me know your answer!
             if not Path(control).is_file():
                 raise FileNotFoundError(
                     f"No running TUI found at {control}. Start one with "
-                    "`gaia-drive run gaia --control-port 8817`, or pass --control."
+                    "`gaia-cli run gaia --control-port 8817`, or pass --control."
                 )
 
             out_dir = Path(
@@ -6213,7 +6223,7 @@ Let me know your answer!
             if not Path(control).is_file():
                 raise FileNotFoundError(
                     f"No running TUI found at {control}. Start one with "
-                    "`gaia-drive run gaia --control-port 8817`, or pass "
+                    "`gaia-cli run gaia --control-port 8817`, or pass "
                     "--control <path to its control.json>."
                 )
 
@@ -6269,6 +6279,13 @@ Let me know your answer!
 
         sys.exit(custom_models_cli.handle(args))
 
+    if args.action == "agent-program":
+        from gaia.daemon.sidecars import (  # pylint: disable=reimported
+            gaiacpp_fetch_cli,
+        )
+
+        sys.exit(gaiacpp_fetch_cli.handle(args))
+
     # Handle Config command
     if args.action == "config":
         handle_config_command(args)
@@ -6281,12 +6298,16 @@ Let me know your answer!
 
     # Handle Cache command
     if args.action == "cache":
-        handle_cache_command(args)
+        from gaia import cache_cli
+
+        cache_cli.handle(args)
         return
 
-    # Handle Knowledge command (Tavily web research)
+    # Handle Knowledge command — see gaia.knowledge_cli
     if args.action == "knowledge":
-        handle_knowledge_command(args)
+        from gaia import knowledge_cli
+
+        knowledge_cli.handle(args)
         return
 
     # Handle Memory command
@@ -6700,6 +6721,7 @@ def _gaia_chat_relay(kwargs: dict) -> int:
             ("--watch", "watch"),
             ("--use-claude", "use_claude"),
             ("--list-tools", "list_tools"),
+            ("--device", "device"),
         )
         if kwargs.get(key)
     ]
@@ -6883,105 +6905,6 @@ def handle_perf_vis_command(args):
         sys.exit(exit_code)
 
 
-def _print_knowledge_usage(client, show_session=True):
-    """Print a one-line credit-usage summary for a Tavily client."""
-    usage = client.usage()
-    cap = usage["cap"]
-    cap_str = "unlimited" if cap is None else str(cap)
-    # A bare `usage` run spends nothing, so its session figure would always be 0.
-    session = f", {usage['session_credits']} this session" if show_session else ""
-    print(
-        f"\n💳 Credits used: {usage['total_credits']} total{session} (cap: {cap_str})"
-    )
-
-
-def handle_knowledge_command(args):
-    """Handle `gaia knowledge` — Tavily web research with caching + budget.
-
-    Args:
-        args: Parsed command-line arguments
-    """
-    action = getattr(args, "knowledge_action", None)
-    if action is None:
-        print("❌ Error: No knowledge action specified")
-        print("Available actions: search, extract, usage")
-        print("Run 'gaia knowledge --help' for more information")
-        return
-
-    import requests
-
-    from gaia.web.client import SearchStatusError, SearchUnavailableError
-    from gaia.web.tavily import (
-        BudgetConfig,
-        TavilyBudgetExceeded,
-        TavilyClient,
-        TavilyConfigError,
-    )
-
-    budget = BudgetConfig(
-        cap=getattr(args, "budget", None),
-        block=not getattr(args, "no_block", False),
-    )
-    client = TavilyClient(budget=budget)
-    try:
-        if action == "search":
-            result = client.search(
-                args.query, search_depth=args.depth, max_results=args.max_results
-            )
-            source = result.get("source", "tavily")
-            print(f"\n=== Results for {args.query!r} (source: {source}) ===")
-            for i, r in enumerate(result.get("results", []), 1):
-                print(f"{i}. {r.get('title', '')}")
-                print(f"   {r.get('url', '')}")
-                content = r.get("content") or r.get("snippet") or ""
-                if content:
-                    print(f"   {content[:200]}")
-            _print_knowledge_usage(client)
-        elif action == "extract":
-            result = client.extract(args.urls, extract_depth=args.depth)
-            print(json.dumps(result, indent=2))
-            _print_knowledge_usage(client)
-        elif action == "usage":
-            _print_knowledge_usage(client, show_session=False)
-    except TavilyBudgetExceeded as e:
-        print(f"🛑 {e}")
-        sys.exit(1)
-    except (TavilyConfigError, SearchUnavailableError, SearchStatusError) as e:
-        print(f"❌ {e}")
-        sys.exit(1)
-    except (
-        requests.exceptions.ConnectionError,
-        requests.exceptions.Timeout,
-        requests.exceptions.ChunkedEncodingError,  # dropped mid-response
-    ) as e:
-        service = "Tavily" if client.configured else "DuckDuckGo"
-        print(
-            f"❌ Web {action} failed: {service} could not be reached ({e}). "
-            "Check your internet connection or proxy settings and try again."
-        )
-        sys.exit(1)
-    except requests.exceptions.HTTPError as e:
-        # The service answered with an error, so the user's network is fine.
-        service = "Tavily" if client.configured else "DuckDuckGo"
-        status = getattr(e.response, "status_code", None) or "an error"
-        hint = (
-            "It rejected the request; check the query or URL and try again."
-            if isinstance(status, int) and status < 500
-            else "It may be down for a moment; try again later."
-        )
-        print(f"❌ Web {action} failed: {service} answered with {status}. {hint}")
-        sys.exit(1)
-    except requests.exceptions.RequestException as e:
-        # Redirect loops, a malformed URL and the like: still an error, not a crash.
-        service = "Tavily" if client.configured else "DuckDuckGo"
-        print(
-            f"❌ Web {action} failed: the {service} request could not complete ({e})."
-        )
-        sys.exit(1)
-    finally:
-        client.close()
-
-
 def handle_config_command(args):
     """Handle `gaia config show|get|set` (persistent ~/.gaia/config.json)."""
     from gaia.config import GaiaConfig, GaiaConfigError
@@ -6996,6 +6919,11 @@ def handle_config_command(args):
             file=sys.stderr,
         )
         sys.exit(1)
+
+    # Before the load: this is how an unreadable saved value gets fixed.
+    if action == "set" and args.key in ("harness_mode", "harness_parts"):
+        _set_features(args.key, args.value, path, config_file)
+        return
 
     try:
         cfg = GaiaConfig.load(path)
@@ -7033,6 +6961,18 @@ def handle_config_command(args):
         print(value if value is not None else "")
         return
 
+    if action == "set" and args.key == "run_mode":
+        _set_run_mode(args.value, config_file)
+        return
+
+    if action == "set" and args.key == "run_profiles":
+        print(
+            "❌ run_profiles holds each run mode's chat model. Change it in the "
+            "Agent UI under Settings › Run mode, or edit config.json by hand.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     if action == "set" and args.key in _LEMONADE_CHOICE_KEYS:
         _set_lemonade_config(args.key, args.value, config_file, path)
         return
@@ -7050,6 +6990,61 @@ def handle_config_command(args):
         print(f"✅ Set {args.key} = {cfg.get(args.key)}")
         print(f"   Saved to {config_file}")
         return
+
+
+def _set_features(key, value, path, config_file) -> None:
+    """``gaia config set harness_mode|harness_parts``, even over an unreadable saved value."""
+    from gaia import harness_modes
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    other = "harness_parts" if key == "harness_mode" else "harness_mode"
+    check = {
+        "harness_mode": harness_modes.validate_mode,
+        "harness_parts": harness_modes.validate_parts,
+    }
+    dropped = []
+    try:
+        fresh = GaiaConfig()
+        fresh.set(key, value)
+        stored = getattr(fresh, key)
+
+        def mutate(doc: dict) -> None:
+            doc[key] = stored
+            if other in doc:
+                try:
+                    check[other](doc[other])
+                except ValueError:
+                    dropped.append(doc.pop(other))
+
+        GaiaConfig.edit_doc(mutate, path)
+    except GaiaConfigError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+    print(
+        f"✅ Set {key} = {stored if stored not in (None, {}) else 'automatic' if key == 'harness_mode' else stored}"
+    )
+    if dropped:
+        print(f"   Removed {other}, which could not be read: {dropped[0]!r}")
+    print(f"   Saved to {config_file}")
+
+
+def _set_run_mode(value, config_file) -> None:
+    """``gaia config set run_mode local|cloud``: switch where chat runs."""
+    from gaia import run_modes
+    from gaia.config import GaiaConfigError
+    from gaia.llm.hybrid import HybridConfigError
+
+    try:
+        model, changed = run_modes.apply_from_cli(value)
+    except (run_modes.RunModeError, GaiaConfigError, HybridConfigError) as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+    if not changed:
+        print(f"✅ Already in {value}: chat runs {model}. Nothing changed.")
+        return
+    print(f"✅ Set run_mode = {value}")
+    print(f"   Chat now runs {model}. Saved to {config_file}")
+    print("   An Agent UI that is open now picks this up the next time it starts.")
 
 
 def _handle_network_policy(action, value) -> None:
@@ -7752,170 +7747,6 @@ def handle_gateway_command(args):
             f"   Fix or delete ~/.gaia/config.json and try again.",
             file=sys.stderr,
         )
-        sys.exit(1)
-
-
-def _is_link(path) -> bool:
-    """True for a symlink or a Windows junction, which ``is_symlink`` misses."""
-    path = str(path)
-    if os.path.islink(path):
-        return True
-    isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
-    if isjunction is not None:
-        return isjunction(path)
-    import stat as stat_mod
-
-    try:
-        tag = getattr(os.lstat(path), "st_reparse_tag", 0)
-    except OSError:  # gone; the size walk reports it as unreadable
-        return False
-    # Only junctions: OneDrive placeholders are reparse points too, and hold real data.
-    return tag == getattr(stat_mod, "IO_REPARSE_TAG_MOUNT_POINT", -1)
-
-
-def _cache_folder_usage(folder: Path) -> tuple:
-    """Bytes, file count and unreadable entries under *folder*, without following links."""
-    size = files = 0
-    # Files and folders that couldn't be read, so the size never quietly comes up short.
-    unreadable: list = []
-    for dirpath, dirnames, filenames in os.walk(folder, onerror=unreadable.append):
-        dirnames[:] = [d for d in dirnames if not _is_link(os.path.join(dirpath, d))]
-        for name in filenames:
-            try:
-                stat = os.lstat(os.path.join(dirpath, name))
-            except OSError as e:
-                unreadable.append(e)
-                continue
-            size += stat.st_size
-            files += 1
-    return size, files, len(unreadable)
-
-
-def _print_cache_folders() -> None:
-    """Print each folder under GAIA's cache root, largest first, with its size."""
-    from gaia.home import gaia_home
-    from gaia.security import _format_size
-
-    root = gaia_home() / "cache"
-    print(f"\n=== GAIA caches ({root}) ===")
-    if not root.is_dir():
-        print("No caches yet.")
-        return
-    rows = []
-    for entry in root.iterdir():
-        if _is_link(entry):
-            continue
-        if entry.is_dir():
-            rows.append((entry.name, *_cache_folder_usage(entry)))
-        elif entry.is_file():
-            try:
-                rows.append((entry.name, entry.lstat().st_size, 1, 0))
-            except OSError:  # removed or locked while listing
-                rows.append((entry.name, 0, 0, 1))
-    if not rows:
-        print("No caches yet.")
-        return
-    rows.sort(key=lambda row: (-row[1], row[0]))
-    width = max(len(row[0]) for row in rows + [("Total",)])
-
-    def count(files: int) -> str:
-        return f"{files:>7,} {'file' if files == 1 else 'files'}"
-
-    for name, size, files, unreadable in rows:
-        note = f"  ({unreadable} unreadable)" if unreadable else ""
-        print(f"  {name:<{width}}  {_format_size(size):>10}  {count(files)}{note}")
-    total_size = sum(row[1] for row in rows)
-    total_files = sum(row[2] for row in rows)
-    print(f"  {'Total':<{width}}  {_format_size(total_size):>10}  {count(total_files)}")
-
-
-def handle_cache_command(args):
-    """Handle the cache management command.
-
-    Args:
-        args: Parsed command-line arguments
-    """
-    if not hasattr(args, "cache_action") or args.cache_action is None:
-        print("❌ Error: No cache action specified")
-        print("Available actions: status, clear")
-        print("Run 'gaia cache --help' for more information")
-        return
-
-    from gaia.mcp.context7_cache import Context7Cache, Context7RateLimiter
-    from gaia.mcp.external_services import Context7Service
-
-    try:
-        if args.cache_action == "status":
-            _print_cache_folders()
-
-            is_available = Context7Service.check_availability()
-
-            print("\n=== Context7 Service Status ===")
-            if is_available:
-                print("✓ Context7 is AVAILABLE (npx found, service working)")
-            else:
-                print(
-                    "- Context7 (optional) is not available: npx not found or "
-                    "the service failed"
-                )
-                print(
-                    "  Library documentation search is off; nothing else is affected."
-                )
-
-            # Show cache and rate limiter status
-            cache = Context7Cache()
-            rate_limiter = Context7RateLimiter()
-
-            status = rate_limiter.get_status()
-
-            print("\n=== Context7 Cache Status ===")
-            print(f"Cache directory: {cache.cache_dir}")
-            # Use glob to count library ID files since _load_json is protected
-            library_id_count = (
-                len(list(cache.cache_dir.glob("library_*.json")))
-                if hasattr(cache, "cache_dir")
-                else 0
-            )
-            print(f"Library IDs cached: {library_id_count}")
-
-            # Count documentation files
-            doc_count = len(list(cache.docs_dir.glob("*.json")))
-            print(f"Documentation entries: {doc_count}")
-
-            print("\n=== Rate Limiter Status ===")
-            print(
-                f"Tokens available: {status['tokens_available']}/{status['max_tokens']}"
-            )
-            print(f"Circuit breaker: {'OPEN' if status['circuit_open'] else 'CLOSED'}")
-            print(f"Consecutive failures: {status['consecutive_failures']}")
-
-            if status["tokens_available"] < 5:
-                print("\n⚠️  Warning: Low token count. Rate limiting may occur soon.")
-
-            if not is_available:
-                print("\n💡 To enable Context7:")
-                print("   1. Install Node.js and npm")
-                print("   2. Ensure 'npx' is in your PATH")
-                print(
-                    "   3. Optionally add CONTEXT7_API_KEY to .env for higher rate limits"
-                )
-
-        elif args.cache_action == "clear":
-            # Clear caches
-            if args.all or args.context7:
-                cache = Context7Cache()
-                cache.clear()
-                print("✓ Context7 cache cleared")
-            else:
-                # Same refusal-must-not-report-success rule as `gaia kill`.
-                print("❌ Specify --context7 or --all to clear caches")
-                print("Run 'gaia cache clear --help' for more information")
-                sys.exit(1)
-
-    except Exception as e:
-        cache_log = get_logger(__name__)
-        cache_log.error(f"Error managing cache: {e}")
-        print(f"❌ Error: {e}")
         sys.exit(1)
 
 
@@ -9580,13 +9411,9 @@ def _handle_daemon_status():
 
 def _daemon_http_detail(response) -> str:
     """The actionable `detail` from a daemon error response (or the raw status)."""
-    try:
-        body = response.json()
-    except ValueError:
-        return f"HTTP {response.status_code}"
-    if isinstance(body, dict) and body.get("detail"):
-        return str(body["detail"])
-    return f"HTTP {response.status_code}"
+    from gaia.daemon.client import error_detail
+
+    return error_detail(response)
 
 
 def _fetch_daemon_agents(inst) -> list:
@@ -9654,6 +9481,7 @@ def _handle_daemon_start_agent(args):
     from gaia.daemon.errors import DaemonError
     from gaia.daemon.sidecars.errors import DevSrcDirResolutionError
     from gaia.daemon.sidecars.spec import (
+        dev_mode_applies,
         repo_root_from_agent_dev_src_dir,
         resolve_caller_binary_lock,
         resolve_caller_dev_src_dir,
@@ -9665,7 +9493,7 @@ def _handle_daemon_start_agent(args):
     # checkout, neither of which reflect the caller's (issue #2588).
     resolved_mode = resolve_caller_mode(args.agent_id, override=args.mode)
     dev_src_dir = None
-    if resolved_mode == "dev":
+    if resolved_mode == "dev" and dev_mode_applies(args.agent_id):
         try:
             dev_src_dir = resolve_caller_dev_src_dir(
                 args.agent_id, explicit=args.dev_src_dir
@@ -10530,6 +10358,8 @@ def _print_embedded_status(manager):
 # tests/unit/test_mcp_bridge_auth.py — duplicated here so the client-side
 # `mcp status` / `mcp test` paths don't have to import the heavy bridge module.
 MCP_AUTH_TOKEN_ENV = "GAIA_MCP_AUTH_TOKEN"
+#: How long `mcp start --background` watches the child for an immediate crash.
+MCP_STARTUP_CHECK_SECONDS = 3.0
 
 
 def _mcp_auth_headers(args):
@@ -10543,17 +10373,6 @@ def handle_mcp_start(args):
     log = get_logger(__name__)
 
     try:
-        # Check if MCP dependencies are available (HTTP-native, no websockets needed)
-        try:
-            import aiohttp  # noqa: F401  # pylint: disable=unused-import
-        except ImportError as e:
-            log.error(f"MCP dependencies not installed: {e}")
-            print("❌ Error: MCP dependencies not installed.")
-            print("")
-            print("To fix this, install the MCP dependencies:")
-            print('  uv pip install -e ".[mcp]"')
-            sys.exit(1)
-
         # Import and start the HTTP-native MCP bridge
         from gaia.mcp.mcp_bridge import start_server as start_mcp_http
 
@@ -10673,6 +10492,16 @@ def handle_mcp_start(args):
                 log_handle.close()
                 raise
 
+            try:
+                exit_code = process.wait(timeout=MCP_STARTUP_CHECK_SECONDS)
+            except subprocess.TimeoutExpired:
+                exit_code = None
+            if exit_code is not None:
+                log_handle.close()
+                print(f"❌ MCP bridge exited during startup (exit code {exit_code})")
+                print(f"📄 See {log_file_path} for the error")
+                sys.exit(1)
+
             # Write PID to dedicated PID file
             pid_file_path = os.path.abspath("gaia.mcp.pid")
             with open(pid_file_path, "w", encoding="utf-8") as pid_file:
@@ -10728,6 +10557,30 @@ def handle_mcp_start(args):
         sys.exit(1)
 
 
+def _is_mcp_bridge_process(pid: int) -> bool:
+    """True only for a live process started by ``gaia mcp start --background``.
+
+    Raises:
+        PermissionError: the process exists but its command line is unreadable.
+    """
+    import psutil
+
+    try:
+        argv = psutil.Process(pid).cmdline()
+    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+        return False
+    except psutil.AccessDenied as e:
+        raise PermissionError(
+            f"cannot read the command line of pid {pid} to confirm it is the "
+            "GAIA MCP bridge; if it is not the bridge, delete gaia.mcp.pid "
+            "and leave the process alone"
+        ) from e
+    # The background child is `python -m gaia.cli mcp start ...`.
+    return "gaia.cli" in argv and any(
+        a == "mcp" and b == "start" for a, b in zip(argv, argv[1:])
+    )
+
+
 def handle_mcp_stop(_args):
     """Stop the background MCP bridge server."""
     log = get_logger(__name__)
@@ -10750,27 +10603,34 @@ def handle_mcp_stop(_args):
             print(f"❌ Error reading PID file: {e}")
             sys.exit(1)
 
+        if pid <= 0:
+            print(f"❌ PID file {pid_file_path} holds {pid}, not a process id")
+            os.remove(pid_file_path)
+            print("🧹 Removed the invalid PID file")
+            sys.exit(1)
+
+        # A stale file can name an unrelated process that inherited the id.
+        try:
+            is_bridge = _is_mcp_bridge_process(pid)
+        except PermissionError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        if not is_bridge:
+            print(f"⚠️  PID {pid} is not a GAIA MCP bridge; removing stale PID file")
+            os.remove(pid_file_path)
+            return
+
         # Stop the process
         stop_failed = False
         try:
+            print(f"🔄 Stopping MCP bridge process (PID: {pid})")
             if sys.platform.startswith("win"):
-                # Windows - check if process exists first
-                result = subprocess.run(
-                    ["tasklist", "/FI", f"PID eq {pid}"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)], check=True, timeout=30
                 )
-                if str(pid) in result.stdout:
-                    print(f"🔄 Stopping MCP bridge process (PID: {pid})")
-                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], check=True)
-                    print(f"✅ Stopped MCP bridge (PID: {pid})")
-                else:
-                    print(f"⚠️  Process {pid} was not running")
+                print(f"✅ Stopped MCP bridge (PID: {pid})")
             else:
-                # Unix-like systems
                 try:
-                    print(f"🔄 Stopping MCP bridge process (PID: {pid})")
                     os.kill(pid, 15)  # SIGTERM
                     print(f"✅ Stopped MCP bridge (PID: {pid})")
                 except OSError:

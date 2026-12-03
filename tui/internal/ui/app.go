@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -60,8 +61,22 @@ type Resume struct {
 	ID   string
 }
 
-func RunFlagship(dev bool, mockAgent, agentChoice string, ctrl *control.Options, fullAccess, fullAccessSaved bool, useClaude bool, claudeModel string, trace *event.TraceWriter, resume Resume) error {
-	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice, catalog.FlagshipID)
+// AgentChoice is the agent program a launch asked for. Pin names what fixed it
+// for this session (a flag or a variable); empty when the saved choice or the
+// catalog decided, which /agent may then change.
+type AgentChoice struct {
+	Program string
+	Pin     string
+}
+
+func RunFlagship(dev bool, mockAgent string, agentChoice AgentChoice, ctrl *control.Options, fullAccess, fullAccessSaved bool, useClaude bool, claudeModel string, trace *event.TraceWriter, resume Resume) error {
+	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice.Program, catalog.FlagshipID)
+	if why, detail, ok := savedNativeBroken(agentChoice, err); ok {
+		cat, agentNotice, err = recoverSavedAgent(why, detail, err, dev, ctrl)
+		if errors.Is(err, errLeftRecovery) {
+			return nil
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -97,6 +112,7 @@ func RunFlagship(dev bool, mockAgent, agentChoice string, ctrl *control.Options,
 	}
 	m := withLastModel(root.NewFlagshipModel(*agent, dev).
 		WithCatalog(cat).
+		WithAgentPin(agentChoice.Pin).
 		WithFullAccess(fullAccess).
 		WithFullAccessNotice(joinNotices(notice, agentNotice)).
 		WithClaude(useClaude, claudeModel).
@@ -127,15 +143,11 @@ func loadCatalog(mockAgent, agentChoice, agentID string) (*catalog.Catalog, stri
 		cat.SetMockBinary(mockAgent)
 		return cat, "", nil
 	}
-	cat.DiscoverBinaries()
 	if agentID != catalog.FlagshipID {
+		cat.DiscoverBinaries()
 		return cat, "", nil
 	}
-	notice, err := cat.SelectFlagshipAgent(agentChoice)
-	if err != nil {
-		return nil, "", err
-	}
-	return cat, notice, nil
+	return catalog.ForFlagship(agentChoice)
 }
 
 func joinNotices(notices ...string) string {
@@ -155,9 +167,10 @@ func checkClaudeSupported(agent catalog.Agent, useClaude bool) error {
 	if !useClaude || !agent.Native {
 		return nil
 	}
-	return fmt.Errorf("--use-claude cannot be used here. %s Or run the Python agent, which has a "+
+	return fmt.Errorf("--use-claude cannot be used here. %s Or run %s (the Python agent), which has a "+
 		"Claude provider, by setting %s=%s. See %s",
-		client.NativeClaudeUnavailable, catalog.AgentEnv, catalog.PythonAgentBinary, catalog.AgentChoiceDocsURL)
+		client.NativeClaudeUnavailable, catalog.HarnessLabel(catalog.PythonAgentChoice),
+		catalog.AgentEnv, catalog.PythonAgentBinary, catalog.AgentChoiceDocsURL)
 }
 
 // RunChat launches the chat TUI directly with a subprocess agent (standalone mode).
@@ -384,8 +397,8 @@ func beforeExit(m tea.Model) {
 // that overrode the binary for one entry point and not the other let a test
 // spawn the real agent while believing it had substituted a stand-in.
 // Returns the process exit code.
-func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctrl *control.Options, fullAccess bool, useClaude bool, claudeModel, mockAgent, agentChoice string, trace *event.TraceWriter) (int, error) {
-	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice, agentID)
+func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctrl *control.Options, fullAccess bool, useClaude bool, claudeModel, mockAgent string, agentChoice AgentChoice, trace *event.TraceWriter) (int, error) {
+	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice.Program, agentID)
 	if err != nil {
 		return 1, err
 	}
@@ -394,6 +407,8 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 	if agent == nil {
 		return 1, fmt.Errorf("no agent %q in the catalog. %s", agentID, knownIDs(cat))
 	}
+
+	model = explicitModel(model, useClaude)
 
 	if err := client.CheckFullAccessSupported(*agent, fullAccess); err != nil {
 		return 1, err
@@ -421,6 +436,9 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 	if query != "" {
 		if agentNotice != "" {
 			fmt.Fprintln(os.Stderr, agentNotice)
+		}
+		if notice := syncChatModel(); notice != "" {
+			fmt.Fprintln(os.Stderr, notice)
 		}
 		var notice string
 		model, notice = oneShotModel(agent.ID, model, useClaude, preflight.ReadLastModel)
@@ -509,6 +527,7 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 	// first message.
 	m := withLastModel(root.NewFlagshipModel(*agent, dev).
 		WithCatalog(cat).
+		WithAgentPin(agentChoice.Pin).
 		WithFullAccess(fullAccess).
 		WithFullAccessNotice(agentNotice).
 		WithClaude(useClaude, claudeModel).
@@ -623,12 +642,49 @@ func withLastModel(m root.FlagshipModel) root.FlagshipModel {
 		_, err := preflight.WriteLastModel(provider, model)
 		return err
 	})
+	// Before the saved model is read: with image reading off, the launch
+	// starts on the model's text-only build.
+	if notice := syncChatModel(); notice != "" {
+		m = m.WithLaunchNotice(notice)
+	}
 	saved, err := preflight.ReadLastModel()
 	if err != nil {
 		return m.WithLaunchNotice("[!] Your last model was not restored: " + err.Error() +
 			". Pick one with /provider.")
 	}
 	return m.WithSavedModel(saved)
+}
+
+// featureTwinTimeout bounds asking Lemonade for a text-only build at startup.
+const featureTwinTimeout = 5 * time.Second
+
+// syncChatModel points the saved chat model at the build the saved features
+// run (preflight.SyncChatModel) and returns what to tell the user if it could
+// not. A model kept on its vision build is logged there, not an error here.
+func syncChatModel() string {
+	ctx, cancel := context.WithTimeout(context.Background(), featureTwinTimeout)
+	defer cancel()
+	if _, err := preflight.SyncChatModel(ctx); err != nil {
+		return "[!] The chat model was not matched to your features: " + err.Error() + "."
+	}
+	return ""
+}
+
+// explicitModel is a --model as the saved features run it: its text-only twin
+// while image reading is off. Claude and cloud models are left as named.
+func explicitModel(model string, useClaude bool) string {
+	if model == "" || useClaude {
+		return model
+	}
+	return featureChatModel(model)
+}
+
+// featureChatModel is model as the saved features run it (preflight.FeatureChatModel).
+// A var so tests need no server.
+var featureChatModel = func(model string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), featureTwinTimeout)
+	defer cancel()
+	return preflight.FeatureChatModel(ctx, "", model)
 }
 
 // sessionHeld tells whether another window has a session open; tests fake it.
@@ -650,8 +706,9 @@ func resumeTarget(agent catalog.Agent, resume Resume) (*resumedSession, error) {
 			"this install runs %q over the %s transport, which keeps no sessions to reopen", agent.ID, agent.Transport)
 	}
 	if agent.Native {
-		return nil, fmt.Errorf("--resume needs the Python agent: gaiacpp, the native agent this launch would run, " +
-			"doesn't keep sessions yet. Start with GAIA_TUI_AGENT=gaia-agent (or --agent-program gaia-agent) to reopen one")
+		return nil, fmt.Errorf("--resume needs %s (the Python agent): gaiacpp, the %s agent this launch would run, "+
+			"doesn't keep sessions yet. Start with GAIA_TUI_AGENT=gaia-agent (or --agent-program gaia-agent) to reopen one",
+			catalog.HarnessLabel(catalog.PythonAgentChoice), catalog.HarnessLabel(catalog.NativeAgentBinary))
 	}
 	if pinned := os.Getenv(client.HistoryFileEnv); pinned != "" {
 		return nil, fmt.Errorf("--resume cannot be used while %s=%s pins every launch to that "+

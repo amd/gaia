@@ -67,7 +67,6 @@
                 "group": "User Guides",
                 "pages": [
                   "cpp/gaia-agent",
-                  "cpp/bash-agent",
                   "cpp/health-agent",
                   "cpp/wifi-agent",
                   "cpp/process-agent",
@@ -93,6 +92,7 @@
                     "pages": [
                       "guides/hardware-advisor",
                       "guides/npu",
+                      "guides/features",
                       "guides/llm-gateway"
                     ]
                   },
@@ -106,6 +106,7 @@
                       "guides/browser-use",
                       "guides/harness-engineering",
                       "guides/talk",
+                      "guides/dictation",
                       "guides/transcription",
                       "guides/audio-generation"
                     ]
@@ -362,12 +363,12 @@
               "reference/api",
               "reference/api-spec",
               "reference/dev",
+              "reference/harnesses",
               {
                 "group": "Evaluation Framework",
                 "pages": [
                   "reference/eval",
-                  "reference/eval-scorecard",
-                  "eval"
+                  "reference/eval-scorecard"
                 ]
               },
               "reference/session-analytics",
@@ -424,6 +425,7 @@
             "pages": [
               "plans/gaia-ui-redesign",
               "plans/session-panel-context",
+              "plans/app-help-in-chat",
               "plans/voice",
               "plans/phone-calls",
               "plans/security-model",
@@ -432,7 +434,8 @@
               "plans/discord-integration",
               "plans/daemon-convergence",
               "plans/autonomy-engine",
-              "plans/goal-mode"
+              "plans/goal-mode",
+              "plans/developer-mode"
             ]
           },
           {
@@ -453,6 +456,7 @@
             "group": "Infrastructure",
             "pages": [
               "plans/browser-use",
+              "plans/deep-research",
               "plans/cua",
               "plans/docker-containers",
               "plans/mcp-docs",
@@ -480,6 +484,8 @@
             "group": "Release Notes",
             "pages": [
               "releases/index",
+              "releases/v0.27.2",
+              "releases/v0.27.1",
               "releases/v0.27.0",
               "releases/v0.26.1",
               "releases/v0.26.0",
@@ -549,7 +555,7 @@
   "navbar": {
     "links": [
       {
-        "label": "v0.27.0 \u00b7 Lemonade 2026.44.1",
+        "label": "v0.27.2 \u00b7 Lemonade 2026.48.3",
         "href": "https://github.com/amd/gaia/releases"
       },
       {
@@ -583,6 +589,10 @@
     "copyright": "Copyright \u00a9 2024-2026 Advanced Micro Devices, Inc."
   },
   "redirects": [
+    {
+      "source": "/cpp/bash-agent",
+      "destination": "/cpp/gaia-agent"
+    },
     {
       "source": "/spec/electron-integration",
       "destination": "/sdk/sdks/agent-ui"
@@ -642,6 +652,10 @@
     {
       "source": "/guides/mcp/client",
       "destination": "/sdk/sdks/mcp"
+    },
+    {
+      "source": "/eval",
+      "destination": "/reference/eval"
     }
   ]
 }

@@ -262,6 +262,11 @@ button.setup-rail-step:hover {
     font-size: 14px;
 }
 
+.setup-agent-line {
+    color: var(--text-secondary);
+    font-size: 14px;
+}
+
 .setup-bar-head {
     display: flex;
     justify-content: space-between;
@@ -300,6 +305,12 @@ button.setup-rail-step:hover {
     color: var(--danger);
 }
 
+/* Not checked yet because nothing could answer: unknown, so neither pass nor fail. */
+.setup-result.is-unchecked svg,
+.setup-result.is-unchecked .setup-result-value {
+    color: var(--text-muted);
+}
+
 .setup-result-label {
     color: var(--text-primary);
     overflow-wrap: anywhere;
@@ -321,6 +332,18 @@ button.setup-rail-step:hover {
     overflow-wrap: anywhere;
 }
 
+.setup-result-error-said {
+    padding-inline-start: 8px;
+    border-inline-start: 2px solid var(--danger);
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+
+.setup-failure-hint {
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+
 .setup-failure {
     display: flex;
     flex-direction: column;
@@ -329,6 +352,15 @@ button.setup-rail-step:hover {
     border: 1px solid var(--danger);
     border-radius: var(--radius-lg);
     color: var(--text-primary);
+    font-size: 14px;
+}
+
+/* The new-chat screen's gaiacpp fixes, inside setup's own failure box: no second box. */
+.setup-failure .new-chat-setup-failed {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
     font-size: 14px;
 }
 

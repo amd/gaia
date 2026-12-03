@@ -41,6 +41,9 @@ SIDE_EFFECT_PATHS = {
     "export_transcript": ("export_path", "output_path"),
     "take_screenshot": ("file_path", "output_path", "path"),
     "text_to_speech": ("file_path", "output_path", "audio_path"),
+    # Not script_path: the tool wrote the script from the document, and
+    # checking its figures against what the agent read would find no source.
+    "dictate_document": ("audio_path", "file_path"),
     "generate_image": ("file_path", "output_path", "image_path"),
     "generate_music": ("audio_path", "saved_to"),
     "generate_sound_effect": ("audio_path", "saved_to"),
@@ -206,6 +209,12 @@ _MODIFIER = re.compile(
     r"(?:the|a|an|all|every|each|on|of|in|to|with|from|my|your|our|this|these)\b)"
     r"[a-z][a-z-]*\b"
 )
+# A bare extension before "file(s)" names a format ("a .txt file"); alone it
+# can still be a dotfile to write ("save it to .env").
+_EXTENSION_ONLY = re.compile(r"\.[A-Za-z0-9]+")
+_FILE_NOUN = re.compile(r"\s+files?\b", re.I)
+# ...unless a definite word picks out one file ("the .env file").
+_DEFINITE = re.compile(r"\b(?:the|my|your|our|this|that)\s+$", re.I)
 _NEGATED_TARGET = re.compile(r"\b(?:not|instead of|rather than)\s*$", re.I)
 _NOT_REQUEST = re.compile(
     r"\b(?:do not|don't|never|without|how (?:do|can|would)|explain how|"
@@ -434,8 +443,10 @@ def _scan_paths(text: str, immediate: bool, modifiers: bool = False) -> list[str
     A bare name followed by a plain word modifies that word ("a Node.js app");
     that is checked unless a destination preposition already anchored *text*.
     """
+    lead = ""
     if immediate:
-        text = text[_LEAD.match(text).end() :]
+        end = _LEAD.match(text).end()
+        lead, text = text[:end], text[end:]
     paths = []
     for match in _TARGET.finditer(text):
         path = _path_token(match)
@@ -446,6 +457,13 @@ def _scan_paths(text: str, immediate: bool, modifiers: bool = False) -> list[str
             and _MODIFIER.match(text[match.end() :])
         ):
             path = None  # "a Three.js scene": the name describes another noun
+        if (
+            path is not None
+            and _EXTENSION_ONLY.fullmatch(path)
+            and _FILE_NOUN.match(text[match.end() :])
+            and not _DEFINITE.search(lead + text[: match.start()])
+        ):
+            path = None  # "as a .txt file": a file type, not a file name
         if path is not None:
             paths.append(path)
         elif immediate and not paths:
@@ -531,6 +549,44 @@ def _source_paths(text: str) -> set[str]:
         for path in _scan_paths(text[match.end() :], immediate=True)
         if named.count(path) == 1
     }
+
+
+# "covering the errors in app.log", "found in app.log": a path the answer
+# cites as where content sits, not where it saved anything.
+_CITED_NOUN = re.compile(
+    r"\b(?P<intro>with|covering|about|regarding|describing|summari[sz]ing|"
+    r"explaining|following)\s+"
+    r"(?P<noun>(?:(?!(?:and|or|but|then|to|into|as|in|at)\b)[\w'-]+\s+){1,6}?)"
+    r"(?:in|inside|within)\s+",
+    re.I,
+)
+_CITED_PLACE = re.compile(
+    r"\b(?:found|seen|listed|logged|reported|recorded|mentioned|described|"
+    r"shown|noted|flagged|raised|contained|present|appearing|occurring)\s+"
+    r"(?:in|inside|within)\s+",
+    re.I,
+)
+# "with the fix in config.py" may claim the edit itself: never a citation.
+_EDIT_NOUN = re.compile(
+    r"\b(?:fix|fixe[sd]|change[sd]?|edit(?:s|ed)?|patch(?:es|ed)?|update[sd]?|"
+    r"correct(?:ed|ions?)|modifi(?:ed|cations?)|rewrit(?:e|ten)|new|added)\b",
+    re.I,
+)
+
+
+def _cited_paths(sentence: str) -> set[str]:
+    """Paths *sentence* names once, and only as where its content sits."""
+    named = [
+        path for match in _TARGET.finditer(sentence) if (path := _path_token(match))
+    ]
+    cited = []
+    for match in _CITED_NOUN.finditer(sentence):
+        if match["intro"].lower() == "with" and _EDIT_NOUN.search(match["noun"]):
+            continue
+        cited += _scan_paths(sentence[match.end() :], immediate=True)
+    for match in _CITED_PLACE.finditer(sentence):
+        cited += _scan_paths(sentence[match.end() :], immediate=True)
+    return {path for path in cited if named.count(path) == 1}
 
 
 def _instructions(query: str):
@@ -1024,6 +1080,8 @@ class CompletionEvidence:
                 for k in ("file_path", "output_path")
                 if isinstance(data.get(k), str)
             )
+        # The copy a tool made where the user asked (save_to) is that save, not a side effect.
+        user_copy = data.get("saved_to") if tool in SIDE_EFFECT_PATHS else None
         for path in paths:
             if "\x00" in path:
                 continue
@@ -1034,7 +1092,7 @@ class CompletionEvidence:
             self.files[key] = FileEvidence(
                 key,
                 self.sequence if successful else 0,
-                tool in WRITE_TOOLS or tool in _EXEC_TOOLS,
+                tool in WRITE_TOOLS or tool in _EXEC_TOOLS or path == user_copy,
                 edited=tool in WRITE_TOOLS,
                 by_script=tool in _EXEC_TOOLS,
                 known=(
@@ -1316,6 +1374,26 @@ class CompletionEvidence:
                 ):
                     self._written_by_executor(path)
 
+    def _wrote(self, path: str) -> bool:
+        """Whether this turn wrote *path* (a bare name: any file so named)."""
+        key = self.request_key(path)
+        name = os.path.normcase(path) if ntpath.basename(path) == path else None
+
+        def hit() -> bool:
+            return any(
+                item.written
+                and not (self.scratch and _inside(found, self.scratch))
+                and (
+                    found == key
+                    or (name and os.path.normcase(os.path.basename(found)) == name)
+                )
+                for found, item in self.files.items()
+            )
+
+        if not hit():
+            self._find_executor_writes(key)
+        return hit()
+
     def _find_bare_outputs(self, bare: set[str]) -> None:
         """Look for a script-written bare output in the folders the turn named.
 
@@ -1454,6 +1532,17 @@ class CompletionEvidence:
             paths = [path for path in named if not self._is_backup(path)]
             if named and not paths:
                 continue
+            # "Saved report.json with the errors in app.log": the log it read,
+            # but only beside a save this run really made.
+            cited = _cited_paths(sentence) & set(paths)
+            if cited:
+                saved = [
+                    path
+                    for path in mentioned_paths(sentence)
+                    if path not in cited and self._wrote(path)
+                ]
+                if saved:
+                    paths = [p for p in paths if p not in cited] or saved
             if not checkable and not _FIRST_PERSON.search(sentence):
                 if soft is not None:
                     soft.extend(

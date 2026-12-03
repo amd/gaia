@@ -43,9 +43,13 @@ type modelSwitchRecorder interface {
 func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bool) {
 	switch e := evt.(type) {
 	case event.CanonicalStatusEvent:
-		// Replaced whole: a skill removed since the last report must not linger.
+		if e.RetractsAnswer {
+			// Not narration: dropped, so the next tool call never files it as a note.
+			m.buffer = ""
+			m.markDirty()
+		}
 		if e.Skills != nil {
-			m.skillCommands = e.Skills
+			m.setReportedSkills(e.Skills)
 			if e.ModelID == "" && e.Message == "" {
 				break
 			}
@@ -106,8 +110,9 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			m.updatePlan(planFromWire(e.Plan.Steps, e.Plan.CurrentStep))
 		}
 
-		// Kept in the transcript, not the live line: it explains later answers.
-		if e.HistoryCut != nil {
+		// Kept in the transcript, not the live line, so later progress cannot
+		// erase a notice about the turn or what the agent is able to do.
+		if e.HistoryCut != nil || e.Level == "warning" {
 			m.messages = append(m.messages, Message{
 				Role:    RoleStatus,
 				Content: truncateRunes(clean(e.Message), narrationMax),
@@ -115,9 +120,14 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			break
 		}
 
-		// A phase report drives the live line and nothing else: it is not
-		// narration, so it never lands in the work log.
-		if e.Phase != "" {
+		// Helper progress rides on the step running the helpers; with none open it is an ordinary status.
+		if e.Phase == phaseHelpers {
+			if m.setHelperProgress(e.Message) {
+				break
+			}
+		} else if e.Phase != "" {
+			// A phase report drives the live line and nothing else: it is not
+			// narration, so it never lands in the work log.
 			m.phase = modelPhase{name: e.Phase, words: e.Words, label: truncateRunes(clean(e.Message), narrationMax)}
 			break
 		}
@@ -164,6 +174,11 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 
 	case event.CanonicalToolResultEvent:
 		m.phase = modelPhase{}
+		// Read before the generic failure path: its `error` text is for the model.
+		if d, ok := delegationOf(e.Data); ok {
+			m.setToolOutputAt(m.closeDelegation(e.Tool, d), e)
+			break
+		}
 		outcome, toolErr := event.ToolOutcomeOf(e)
 		if e.Render == "" {
 			// A tool that draws no card has no surface but its step row, so the
@@ -176,6 +191,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				break
 			}
 			m.markToolDone(e)
+			m.noteCreatedImage(e.Tool, e.Render, e.Data)
 			break
 		}
 		if outcome == event.ToolOutcomeFailed {
@@ -194,6 +210,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		// The sidecar declared a card, so the card is the result.
 		m.markToolDone(e)
 		m.appendCard(e.Tool, e.Render, e.Data)
+		m.noteCreatedImage(e.Tool, e.Render, e.Data)
 
 	case event.CanonicalNeedsInputEvent:
 		// The run is parked waiting for this answer, on the stream we are still
@@ -378,6 +395,11 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 
 	case event.CanonicalContextUsageEvent:
 		m.takeContextUsage(e)
+
+	case event.CanonicalDraftEvent:
+		// The Agent UI's file preview; the tool call that follows says what was written.
+	case event.CanonicalSpeedEvent:
+		// The Agent UI's speed meter; the TUI shows the measured speed once the answer ends.
 
 	case event.CanonicalUnsupportedEvent:
 		// Contract §7: a newer agent's event type is shown, never dropped.

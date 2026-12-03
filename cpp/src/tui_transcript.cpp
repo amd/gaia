@@ -5,6 +5,7 @@
 
 #include "gaia/tui_transcript.h"
 
+#include <limits>
 #include <algorithm>
 #include <sstream>
 #include <utility>
@@ -355,7 +356,8 @@ Element TuiTranscript::statusBar(const TuiStatusState& state) const {
     }
 
     std::ostringstream steps;
-    steps << "step " << step_ << "/" << maxSteps_;
+    steps << "step " << step_;
+    if (maxSteps_ != (std::numeric_limits<int>::max)()) steps << "/" << maxSteps_;  // no limit: no total
 
     // Two rows: state on the first, what the keys do right now on the second.
     // The hint gets its own row so it is never the part that gets clipped at

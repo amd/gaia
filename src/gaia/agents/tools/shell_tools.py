@@ -35,7 +35,11 @@ from gaia.agents.base.call_risk import (
     RISK_NOTE_ARG,
     shell_command_risk,
 )
-from gaia.agents.base.checks import attach_check, check_from_command
+from gaia.agents.base.checks import (
+    attach_check,
+    check_from_command,
+    command_check_label,
+)
 from gaia.agents.base.command_wrappers import command_starts
 from gaia.agents.base.denied_effects import (
     COMPUTED_PATH,
@@ -1173,6 +1177,20 @@ def _final_even_unattended(command: str) -> bool:
     return creates_a_link(command, cwd) or bool(_hard_target(command))
 
 
+_PYTHON_PROGRAMS = frozenset({"python", "python3", "py", "pythonw"})
+
+
+def _runs_python_script(command: str) -> bool:
+    """Whether *command* is ``python <script>.py ...``: a job for execute_python_file."""
+    words = _command_words(command)
+    if not words:
+        return False
+    program = os.path.basename(words[0]).lower().removesuffix(".exe")
+    return program in _PYTHON_PROGRAMS and any(
+        word.lower().endswith(".py") for word in words[1:3]
+    )
+
+
 def _changes_files(command: str) -> bool:
     """Whether *command* writes, creates, moves, copies or links a path."""
     # ``2>&1`` and ``2>nul`` only route errors; any other ``>`` writes a file.
@@ -1538,6 +1556,15 @@ _PS_BODY_ESCAPES = (
     (re.compile(r"::"), "static .NET member access ([Type]::Member)"),
     (re.compile(r"\.\s*[a-z_][a-z0-9_]*\s*\("), "method invocation (.Method(...))"),
     (re.compile(r"(?:^|\|)\s*\.\s+"), "dot-sourcing (. script.ps1)"),
+    # Anywhere in the body: single-quoted text is hidden from the cmdlet check.
+    (
+        re.compile(r"(?<![\w'\"\\/.])\.\s*['\"({]"),
+        "running a command named by a string (. 'name')",
+    ),
+    (
+        re.compile(r"\.\s*(?:'[^']*'|\"[^\"]*\")\s*\("),
+        "method invocation by a quoted name (.'Method'(...))",
+    ),
     # The two below fire in command position only — start of the body or just
     # after a pipe — so a path OPERAND (Get-Content C:/log.txt) is still a read.
     (
@@ -5177,10 +5204,14 @@ def _captured_stderr(mode: str, default: Any) -> Any:
 _NO_SIGN_IN_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
 
 
-def _segment_env(assignments: Dict[str, str], marked: bool = True) -> Dict[str, str]:
+def _segment_env(
+    assignments: Dict[str, str], marked: bool = True, absolute_path_only: bool = False
+) -> Dict[str, str]:
     """This process's child environment plus one segment's assignments.
 
     *marked* False leaves out the started-by-an-agent marker: full access.
+    *absolute_path_only* drops PATH entries that mean the folder the command
+    runs in (see :func:`_absolute_path_entries`).
 
     A copy every time: ``os.environ`` itself is never touched, so nothing a
     command sets outlives it or reaches the agent. GAIA's internal credentials
@@ -5204,6 +5235,12 @@ def _segment_env(assignments: Dict[str, str], marked: bool = True) -> Dict[str, 
     env.setdefault("PYTHONIOENCODING", "utf-8")
     for name, value in _NO_SIGN_IN_PROMPT.items():
         env.setdefault(name, value)
+    if absolute_path_only:
+        for key in [k for k in env if k.upper() == "PATH"]:
+            kept = _absolute_path_entries(env[key])
+            # With none left, an empty PATH would itself mean the current folder.
+            if kept:
+                env[key] = os.pathsep.join(kept)
     return env
 
 
@@ -5238,6 +5275,7 @@ def _run_pipeline(
     timeout: float,
     waiter: Optional[Callable] = None,
     marked: bool = True,
+    absolute_path_only: bool = False,
 ) -> subprocess.CompletedProcess:
     """Run validated ``a | b | c`` segments as chained processes, no shell.
 
@@ -5272,7 +5310,11 @@ def _run_pipeline(
                     stdin=subprocess.DEVNULL if upstream is None else upstream,
                     stdout=subprocess.PIPE,
                     stderr=err_target,
-                    env=_segment_env(envs[index] if index < len(envs) else {}, marked),
+                    env=_segment_env(
+                        envs[index] if index < len(envs) else {},
+                        marked,
+                        absolute_path_only,
+                    ),
                     # Its own process group, so a kill reaches descendants and
                     # never the agent's own group.
                     start_new_session=os.name != "nt",
@@ -5295,7 +5337,9 @@ def _run_pipeline(
                 proc.wait(timeout=max(deadline - time.monotonic(), 0))
         except subprocess.TimeoutExpired as exc:
             for proc in procs[:-1]:
-                proc.kill()
+                # A reaped stage's pid may already belong to someone else.
+                if proc.poll() is None:
+                    terminate_process_tree(proc, read_output=False)
             # The last stage's reader holds what it printed before the kill.
             out, _ = terminate_process_tree(procs[-1])
             for proc in procs:
@@ -5306,7 +5350,7 @@ def _run_pipeline(
     except BaseException:
         for proc in procs:
             if proc.poll() is None:
-                proc.kill()
+                terminate_process_tree(proc, read_output=False)
                 proc.wait()
             if proc.stdout and not proc.stdout.closed:
                 proc.stdout.close()
@@ -5409,6 +5453,82 @@ def _posix_pipe_positions(text: str) -> list:
 
 #: The only characters a cmd.exe line may hold and still be classified read-only.
 _CMD_PLAIN_LINE = re.compile(r"[A-Za-z0-9 ._\\/:-]*")
+#: The same, with double-quoted words: cmd.exe and every Windows program split
+#: on them as GAIA does. Single quotes are not quotes to cmd.exe, so none here.
+_CMD_QUOTED_LINE = re.compile(r'(?:[A-Za-z0-9 ._\\/:-]|"[A-Za-z0-9 ._\\/:-]*")*')
+
+#: A PowerShell line that is one cmdlet reading paths given as single-quoted
+#: literals, which PowerShell never expands. A property may follow, never a call.
+_PS_LITERAL = r"'[A-Za-z0-9 ._\\/:-]+'"
+_PS_READ_CALL = (
+    r"(?:Get-Item|gi|Get-ChildItem|gci|Get-FileHash|Get-Content|gc|Test-Path"
+    r"|Get-ItemProperty|gp)"
+    r"(?:\s+(?:-(?:Literal)?Path\s+)?"
+    + _PS_LITERAL
+    + r"|\s+-Algorithm\s+(?:SHA1|SHA256|SHA384|SHA512|MD5)"
+    r"|\s+-(?:Raw|Force))+"
+)
+_POWERSHELL_READ = re.compile(
+    r"\s*(?:powershell|pwsh)(?:\.exe)?"
+    r"(?:\s+-(?:NoProfile|NoLogo|NonInteractive))*"
+    r"\s+-(?:Command|c)\s+"
+    r'(?:"(?:' + _PS_READ_CALL + r"|\(" + _PS_READ_CALL + r'\)\.[A-Za-z]+)"'
+    r"|" + _PS_READ_CALL + r")\s*",
+    re.IGNORECASE,
+)
+
+
+def _ps_code_outside_literals(body: str) -> str:
+    """*body* with each single-quoted PowerShell string blanked to ``''``.
+
+    Such a string is literal text, never a command. A ``'`` inside a
+    double-quoted string opens nothing. A body holding a backtick or any
+    non-ASCII character (PowerShell also takes curly quotes as quotes) comes
+    back unchanged, as does one whose quotes do not close.
+    """
+    if "`" in body or not body.isascii():
+        return body
+    out = []
+    i, in_double = 0, False
+    while i < len(body):
+        char = body[i]
+        if char == '"':
+            in_double = not in_double
+        elif char == "'" and not in_double:
+            end = i + 1
+            while end < len(body):
+                if body[end] == "'":
+                    if body[end + 1 : end + 2] != "'":
+                        break
+                    end += 1  # '' is one quote inside the string
+                end += 1
+            if end >= len(body):
+                return body
+            out.append("''")
+            i = end + 1
+            continue
+        out.append(char)
+        i += 1
+    return body if in_double else "".join(out)
+
+
+#: certutil hashes a file with this verb and nothing else on its line.
+_HASHFILE_ALGORITHMS = frozenset(
+    {"md2", "md4", "md5", "sha1", "sha256", "sha384", "sha512"}
+)
+
+
+def _windows_read_segment(segment: list) -> bool:
+    """Whether *segment* is ``type <file>...`` or ``certutil -hashfile <file> [alg]``."""
+    name = segment[0].lower()
+    if name == "type":
+        return len(segment) > 1 and not any(a.startswith("/") for a in segment[1:])
+    if name not in ("certutil", "certutil.exe") or len(segment) not in (3, 4):
+        return False
+    if segment[1].lower() not in ("-hashfile", "/hashfile"):
+        return False
+    return len(segment) == 3 or segment[3].lower() in _HASHFILE_ALGORITHMS
+
 
 #: What a line run with nobody asked may hold. No quote, caret, %, !, redirect
 #: or bracket, so GAIA and cmd.exe or sh cannot read it two different ways;
@@ -5564,16 +5684,30 @@ def _folder_shadows(folder: str, token: str) -> bool:
     )
 
 
-def _path_has_relative_entry() -> bool:
-    """Whether PATH holds an entry that means "the folder the command runs in"."""
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not entry:
-            # sh reads an empty entry as the current folder; cmd.exe skips it.
-            if os.name != "nt":
-                return True
-        elif not os.path.isabs(entry):
-            return True
-    return False
+def _absolute_path_entries(path: str) -> List[str]:
+    """*path*'s entries that name a fixed folder.
+
+    The rest mean "the folder the command runs in": an empty entry to sh, and
+    on Windows any relative one, such as a ``%NVM_HOME%`` left behind after its
+    variable was deleted.
+    """
+    return [entry for entry in path.split(os.pathsep) if entry and os.path.isabs(entry)]
+
+
+def _listed_reads_only(segments: list) -> bool:
+    """Whether every program in *segments* is one an unasked read may run."""
+
+    def listed(segment: list) -> bool:
+        if not segment:
+            return False
+        name = re.split(r"[\\/]", segment[0])[-1].lower().removesuffix(".exe")
+        if name == "git":
+            # Only git's own reads; an approved commit or push keeps PATH as is.
+            argv, _ = _git_policy_argv(segment)
+            return bool(argv) and len(argv) > 1 and argv[1] in _GIT_UNASKED_SUBCOMMANDS
+        return name in _UNASKED_COMMANDS | {"where"}
+
+    return bool(segments) and all(listed(segment) for segment in segments)
 
 
 #: A program spelled with a folder or a drive (``.\gh``, ``C:gh``), not a bare name.
@@ -5927,6 +6061,9 @@ def _run_step(
     validation the line has been through here.
     """
     segments = step.segments
+    # A read can run with nobody asked, so nothing it starts may be found
+    # through a PATH entry that means the folder it runs in.
+    absolute_path_only = not bypass and _listed_reads_only(segments)
 
     # On Windows, many commands are shell built-ins (dir, cd, type, echo) and
     # Unix commands (ls, pwd, cat) don't exist as .exe files. Since the command
@@ -6020,7 +6157,14 @@ def _run_step(
 
     if len(segments) > 1 and not use_shell:
         return _run_pipeline(
-            segments, step.stderr_modes, step.envs, cwd, timeout, waiter, not bypass
+            segments,
+            step.stderr_modes,
+            step.envs,
+            cwd,
+            timeout,
+            waiter,
+            not bypass,
+            absolute_path_only,
         )
 
     # cmd.exe was handed the redirection in its string; sh was not, and a
@@ -6053,7 +6197,9 @@ def _run_step(
     # below kills the whole tree first, so the deadline means what it says.
     popen_args: Any = exec_cmd
     launch: Dict[str, Any] = {
-        "env": _segment_env(step.envs[0] if step.envs else {}, not bypass),
+        "env": _segment_env(
+            step.envs[0] if step.envs else {}, not bypass, absolute_path_only
+        ),
         "shell": use_shell and not direct,
     }
     if use_shell and os.name == "nt" and not direct:
@@ -6216,13 +6362,6 @@ class ShellToolsMixin:
         if previous is not None:
             previous.close()
         return self._shell_session
-
-    def close_shell_session(self) -> None:
-        """Tear the session down at task end. Safe to call more than once."""
-        session = getattr(self, "_shell_session", None)
-        if session is not None:
-            session.close()
-            self._shell_session = None
 
     def _validate_shell_command(self, command: str) -> tuple:
         """Every refusal ``command`` earns on its text alone, plus its steps.
@@ -6649,6 +6788,16 @@ class ShellToolsMixin:
             # With no console, a tool that asks can't run either.
             return name in tools and not (nobody and callable(asks) and asks(name))
 
+        if _runs_python_script(command) and runs("execute_python_file"):
+            # Small models otherwise fall back to reading the script and
+            # working the answer out by hand. Named here, so it must be callable.
+            loader = getattr(self, "tool_loader", None)
+            if loader is not None:
+                loader.admit_tools(["execute_python_file"], tools)
+            return (
+                "execute_python_file, passing the script's full path as "
+                "file_path and the rest of the command as args"
+            )
         if _changes_files(command):
             writers = [name for name in ("write_file", "edit_file") if runs(name)]
             if not writers:
@@ -6937,15 +7086,23 @@ class ShellToolsMixin:
         )
         return session.cwd
 
-    def _line_is_read_only(self, command: str, honour_grants: bool = True) -> bool:
+    def _line_is_read_only(
+        self, command: str, honour_grants: bool = True, windows_reads: bool = False
+    ) -> bool:
         """Return whether *command* is read-only under the ordinary policy.
 
         Full access changes whether a command may run, not whether it can write.
         Reparse under the normal policy so redirections and other shell-only
         constructs still count as untracked changes. *honour_grants* False
         judges a skill-granted CLI as ungranted, since its confirmable writes
-        pass the whitelist.
+        pass the whitelist. *windows_reads* also counts the ways a Windows
+        line reads a file: double-quoted paths, ``type``, ``certutil
+        -hashfile`` and one PowerShell read cmdlet (:data:`_POWERSHELL_READ`).
+        It says only that the line reads, not that it may run unasked.
         """
+        cmd = _pipe_dialect() == "cmd"
+        if windows_reads and cmd and _POWERSHELL_READ.fullmatch(command):
+            return True
         # Full access hands the raw line to sh, which expands $ and backticks
         # even inside double quotes; the shell-less parse sees only text.
         if _pipe_dialect() == "posix" and ("$" in command or "`" in command):
@@ -6956,8 +7113,11 @@ class ShellToolsMixin:
             return False
         # cmd.exe strips quotes and rewrites ^, %VAR% and !VAR! before the
         # program runs, so only a line of plain characters can be judged read-only.
-        if _pipe_dialect() == "cmd" and not _CMD_PLAIN_LINE.fullmatch(command):
-            return False
+        if cmd and not _CMD_PLAIN_LINE.fullmatch(command):
+            # A backslash before a quote escapes it for the program, not for GAIA.
+            quoted = windows_reads and '\\"' not in command
+            if not (quoted and _CMD_QUOTED_LINE.fullmatch(command)):
+                return False
         # A PowerShell body can run any cmdlet inside a subexpression; never a read.
         if "powershell" in command.lower() or "pwsh" in command.lower():
             return False
@@ -6969,6 +7129,8 @@ class ShellToolsMixin:
             if step.is_cd:
                 return False
             for segment in step.segments:
+                if windows_reads and cmd and segment and _windows_read_segment(segment):
+                    continue
                 if (
                     not segment
                     or _interpreter_name(segment[0]) == "powershell"
@@ -7010,7 +7172,8 @@ class ShellToolsMixin:
         lowered = bare.lower()
         if "powershell" in lowered or "pwsh" in lowered:
             return False
-        if _path_has_relative_entry():
+        if not _absolute_path_entries(os.environ.get("PATH", "")):
+            # Nothing PATH holds can be pinned, and none of it can be dropped.
             return False
         steps, parse_error = _parse_line(command, bypass_gates=False)
         if parse_error is not None or not steps:
@@ -7519,7 +7682,7 @@ class ShellToolsMixin:
         if not hasattr(self, "path_validator"):
             return None
         media_reads = line is not None and self._line_is_read_only(
-            line, honour_grants=False
+            line, honour_grants=False, windows_reads=True
         )
 
         from gaia.skills.binaries import policy_argv
@@ -7567,17 +7730,20 @@ class ShellToolsMixin:
                 return _credential_refusal("Command", " ".join(argv), path)
             return _search_refusal(" ".join(argv), path, kind)
         for segment in segments:
-            refusal = self._inline_code_refusal(segment, cwd)
+            refusal = self._inline_code_refusal(segment, cwd, media_reads)
             if refusal:
                 return refusal
         return None
 
-    def _inline_code_refusal(self, segment: list, cwd: str) -> Optional[Dict[str, Any]]:
+    def _inline_code_refusal(
+        self, segment: list, cwd: str, reads_only: bool = False
+    ) -> Optional[Dict[str, Any]]:
         """Refuse code handed to an interpreter that names a protected path.
 
         The word-by-word check above sees literal paths; this also reads the
         names a script builds (``os.path.join(home, '.ssh')``, ``$HOME``), the
-        same screen ``run_python`` gets.
+        same screen ``run_python`` gets. *reads_only* says the whole line only
+        reads, so the protections against writing do not apply.
         """
         from gaia.agents.base.code_path_screen import (
             beyond_credential_files,
@@ -7600,6 +7766,7 @@ class ShellToolsMixin:
                 python=program == "python",
                 cwd=cwd,
                 validator=getattr(self, "path_validator", None),
+                may_write=not reads_only,
             )
             mentions = beyond_credential_files(mentions)
             if mentions:
@@ -7859,12 +8026,14 @@ class ShellToolsMixin:
             except subprocess.TimeoutExpired:
                 continue  # slice expired, not the command's own deadline
 
-    def _timeout_hint(self, timeout_class: str, cwd: str) -> str:
-        """The next step after a kill: scope the run to what this turn changed.
+    def _timeout_hint(self, timeout_class: str, cwd: str, command: str = "") -> str:
+        """The next step after a kill: scope a check to what this turn changed.
 
-        Never "raise the timeout": a repo-wide lint or test run that blew its
-        class default usually blows a larger one too. A build or download is
-        pointed at a background run instead.
+        A test or lint run is never told to "raise the timeout": a repo-wide
+        check that blew its class default usually blows a larger one too. A
+        script that is not a check (a data job, a build step) may just be slow,
+        so it gets the background run and the longer timeout. A build or
+        download is pointed at a background run.
         """
         if cut_by_time_limit(self):
             return TIME_LIMIT_CUT_RUN
@@ -7874,6 +8043,12 @@ class ShellToolsMixin:
             f"{cls.seconds}s by default). Whatever it printed before the kill "
             "is in 'stdout'/'stderr' above."
         )
+        if timeout_class == "script" and not command_check_label(command):
+            return (
+                f"{hint} If it was still making progress, run it in the "
+                f"background and poll it with {_WAIT_TOOL}, or re-run it with a "
+                f"larger timeout, up to {MAX_COMMAND_TIMEOUT}s."
+            )
         if timeout_class not in ("test", "script"):
             return (
                 f"{hint} If it was still making progress, run it in the "
@@ -8098,7 +8273,14 @@ class ShellToolsMixin:
                     "has_errors": True,
                 }
                 if never_approvable:
-                    return {**refusal, "tier": TIER_REFUSE, "hint": REFUSED_HINT}
+                    return {
+                        **refusal,
+                        # GAIA's own rule: the apps show it as blocked, not failed.
+                        "status": "denied",
+                        "denied_by": "policy",
+                        "tier": TIER_REFUSE,
+                        "hint": REFUSED_HINT,
+                    }
                 return _confirm_once(refusal, _policy_note(policy, policy_parts))
             # Only the missing grant is in the way, and a grant is only
             # pre-approval: the user at the prompt can approve it instead.
@@ -8230,8 +8412,11 @@ class ShellToolsMixin:
                     ),
                 }
 
+            # A single-quoted string is literal text, never a command:
+            # 'sunset_SDXL-Turbo.png' names a file, not a cmdlet.
+            code = _ps_code_outside_literals(ps_cmd)
             # Verify each cmdlet is safe
-            for segment in ps_cmd.split("|"):
+            for segment in code.split("|"):
                 head = re.match(r"\s*([a-z]+-[a-z]+)\b", segment)
                 if not head or not head[1].startswith(SAFE_PS_CMDLET_PREFIXES):
                     block = {
@@ -8242,7 +8427,7 @@ class ShellToolsMixin:
                     }
                     # A segment that is not a cmdlet at all runs a file.
                     return block if head else _confirm_once(block, NOTE_UNINSPECTABLE)
-            cmdlets = re.findall(r"[a-z]+-[a-z]+", ps_cmd)
+            cmdlets = re.findall(r"[a-z]+-[a-z]+", code)
             for cmdlet in cmdlets:
                 if not any(
                     cmdlet.startswith(prefix) for prefix in SAFE_PS_CMDLET_PREFIXES
@@ -8517,7 +8702,7 @@ class ShellToolsMixin:
                 "duration_seconds": time.monotonic() - start_time,
                 "cwd": cwd,
                 "steps": [{"command": command, "return_code": None}],
-                "hint": self._timeout_hint(timeout_class, cwd),
+                "hint": self._timeout_hint(timeout_class, cwd, command),
             }
         except BaseException:
             terminate_process_tree(process)
@@ -8947,7 +9132,7 @@ class ShellToolsMixin:
                                 "duration_seconds": time.monotonic() - start_time,
                                 "cwd": cwd,
                                 "steps": ran,
-                                "hint": self._timeout_hint(timeout_class, cwd),
+                                "hint": self._timeout_hint(timeout_class, cwd, command),
                             },
                             check_from_command(
                                 command,

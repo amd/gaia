@@ -24,8 +24,10 @@ import (
 	"github.com/amd/gaia/tui/internal/gaiainit"
 	"github.com/amd/gaia/tui/internal/ui/agents"
 	"github.com/amd/gaia/tui/internal/ui/components"
+	"github.com/amd/gaia/tui/internal/ui/developer"
 
 	"github.com/amd/gaia/tui/internal/ui/modelsetup"
+	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
 	"github.com/amd/gaia/tui/internal/ui/theme"
 )
@@ -58,7 +60,13 @@ type errMsg struct {
 }
 type doneMsg struct{ ch <-chan interface{} }
 type sendQueryMsg struct{ query string }
-type channelReadyMsg struct{ ch <-chan interface{} }
+
+// turnSeq scopes it like errMsg: a channel from an abandoned turn must not
+// replace the live turn's. Always set it from the turn that called Send.
+type channelReadyMsg struct {
+	ch      <-chan interface{}
+	turnSeq int
+}
 
 // cancelRequestFailedMsg carries a failure of the out-of-band Cancel() call
 // (client.AgentCanceler, #2901) — asking the server to stop the run, not the
@@ -151,11 +159,16 @@ type ChatModel struct {
 	setupChoices *modelsetup.Choices
 	// gpuApplies is whether /gpu means anything on this PC (an integrated GPU).
 	gpuApplies bool
+	// agentProgramHost is set when the host answers AgentProgramMsg (/agent).
+	agentProgramHost bool
+
 	// agentsPanel is the in-chat "/agents" listing (nil unless open). It only
 	// lists and selects (agents.SelectedMsg's own doc comment); switching to
 	// the picked agent is the root model's job, so a SelectedMsg is left to
 	// propagate past this package rather than handled here.
 	agentsPanel *agents.Model
+	// developerPanel is the in-chat "/developer" screen (nil unless open).
+	developerPanel *developer.Model
 	// hubClient feeds agentsPanel — injected by the host rather than built
 	// here, so a test can stub which agents "/agents" sees without a real
 	// daemon. Nil only in a ChatModel nothing ever called WithHubClient on;
@@ -278,6 +291,8 @@ type ChatModel struct {
 	// key except Ctrl+C goes to it (including Esc, which means "deny" here,
 	// not "cancel the turn" — see handleKey).
 	confirmation *components.ConfirmationModel
+	// answer keeps typing meant for the composer from answering it.
+	answer answerGuard
 
 	// fullAccess is true while the agent runs every gated tool without
 	// asking. OFF on a fresh launch, always, and never restored from anywhere:
@@ -322,6 +337,10 @@ type ChatModel struct {
 	// once at launch from the transport's argv — see applyLaunchClaude — and
 	// kept in sync by every model-state ping thereafter (handleCanonicalEvent).
 	claudeMode bool
+
+	// researchMode is on after a bare /research: every message goes out as
+	// `/research <message>` until /research turns it off (research.go).
+	researchMode bool
 
 	// launchClaudeModel is the id --claude-model put on the child's argv, ""
 	// when the launch named none. Kept separate from modelID on purpose:
@@ -387,6 +406,9 @@ type ChatModel struct {
 	lemonadeUp      bool
 	lemonadeVersion string
 	lemonadeBaseURL string
+	// lastImagePath is the newest image the agent created this session, for
+	// /image open.
+	lastImagePath string
 	// lemonadeDownRefused makes the "local server is down" pre-refusal fire
 	// once per down report instead of forever. Nothing refreshes lemonadeUp
 	// between pings, so a sticky refusal would outlive the problem — see
@@ -407,8 +429,14 @@ type ChatModel struct {
 	plan livePlan
 	// ctxMeter is how full the model's context is (context.go).
 	ctxMeter contextMeter
-	// starters are the first screen's suggestions (suggestions.go).
-	starters []starter
+	// starters are the first screen's suggestions (suggestions.go); suggests
+	// says this chat offers them, so the agent's skill report refreshes them.
+	starters     []starter
+	suggests     bool
+	starterFocus int // One-based starter row; zero means the composer.
+	// readyTail is how the Ready line ended when it was written, so a later
+	// skill report can replace it (refreshReadyLine).
+	readyTail string
 
 	// awaitingModelSwitch is true for the duration of a `/model <id>` turn
 	// this session itself started. A model-state ping that disagrees with
@@ -438,6 +466,8 @@ type ChatModel struct {
 	// startupmodel.go. saveModel persists a confirmed switch; nil saves nothing.
 	startup   startupModel
 	saveModel func(provider, model string) error
+	// readRunModes reads the Local/Cloud run modes (runmode.go); nil reads config.json.
+	readRunModes func() (preflight.RunModeState, error)
 
 	connected bool
 	// goalFresh says the agent announced a goal since the last tool call, so
@@ -600,6 +630,7 @@ func NewChatModelForFlagship(c client.AgentClient, agentID, agentName string, se
 	m := NewChatModel(c, agentName, "")
 	m.agentID = agentID
 	m.setupVerified = setupVerified
+	m.suggests = true
 	m.starters = installedStarters(skillsDir())
 	return m.applyFirstBootGate()
 }
@@ -669,6 +700,9 @@ func (m ChatModel) Init() tea.Cmd {
 		// probeCapabilitiesCmd.
 		m.probeCapabilitiesCmd(),
 		loadReadAloudAutoCmd,
+	}
+	if m.suggests {
+		cmds = append(cmds, m.listSkillsCmd())
 	}
 	if m.agentID == setupAgentID {
 		// Whether /gpu applies here: only a PC with an integrated GPU has a
@@ -764,7 +798,7 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if len(next.queued) == 0 || next.streaming || next.startup.pending || next.relayedSwitching ||
 		next.setupChecking || next.setupRunning ||
-		next.providerPanel != nil || next.agentsPanel != nil {
+		next.providerPanel != nil || next.agentsPanel != nil || next.developerPanel != nil {
 		return next, cmd
 	}
 	// A mid-turn message still in flight settles within one loopback
@@ -838,12 +872,13 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case providers.SelectedMsg:
 			m.providerPanel = nil
-			if c, ok := m.client.(interface{ SetModelBeforeStart(string) bool }); ok && c.SetModelBeforeStart(v.ID) {
+			id := m.followFeatures(v.ID)
+			if c, ok := m.client.(interface{ SetModelBeforeStart(string) bool }); ok && c.SetModelBeforeStart(id) {
 				m.claudeMode = false
 				m.modelRemote = false
 				m = m.applyLaunchClaude()
 			}
-			return m.submit("/model " + v.ID)
+			return m.submit("/model " + id)
 		default:
 			if size, ok := msg.(tea.WindowSizeMsg); ok {
 				m.width = size.Width
@@ -855,6 +890,22 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.providerPanel = &panel
 			return m, cmd
 		}
+	}
+
+	if m.developerPanel != nil {
+		if _, closed := msg.(developer.ClosedMsg); closed {
+			m.developerPanel = nil
+			return m, nil
+		}
+		if size, ok := msg.(tea.WindowSizeMsg); ok {
+			m.width = size.Width
+			m.height = size.Height
+			m.resize()
+		}
+		updated, cmd := m.developerPanel.Update(msg)
+		panel := updated.(developer.Model)
+		m.developerPanel = &panel
+		return m, cmd
 	}
 
 	if m.agentsPanel != nil {
@@ -919,6 +970,11 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.startWarmUp()
 
 	case channelReadyMsg:
+		if msg.turnSeq == 0 || msg.turnSeq != m.turnSeq {
+			// Send for an abandoned turn returned late; drain its channel so
+			// the producer can finish, and leave the live turn alone.
+			return m, drainStale(msg.ch)
+		}
 		m.events = msg.ch
 		return m, waitForEvent(m.events)
 
@@ -955,6 +1011,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case connectorsRevokedMsg:
 		return m.handleConnectorsRevoked(msg)
 
+	case connectorsAllowedMsg:
+		return m.handleConnectorsAllowed(msg)
+
 	case connectorsSignInMsg:
 		return m.handleConnectorsSignIn(msg)
 
@@ -969,6 +1028,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case updateSavedMsg:
 		return m.handleUpdateSaved(msg)
+
+	case imageResultMsg:
+		return m.handleImageResult(msg)
 
 	case slackDeclinedMsg:
 		return m.handleSlackDeclined(msg)
@@ -1133,6 +1195,17 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updateViewport()
 		return m, cmd
 
+	case confirmHoldMsg:
+		return m.resolveConfirmHold(msg)
+
+	case control.InputBatchEndMsg:
+		// A driver's keys ["y"] is a whole answer; it does not wait out the hold.
+		if m.confirmation != nil && m.confirmation.Pending() && m.answer.held != "" &&
+			m.answer.seq == m.confirmation.Seq() {
+			return m.releaseHeldAnswer()
+		}
+		return m, nil
+
 	case components.ConfirmationDecidedMsg:
 		if m.confirmation == nil || m.confirmation.RunID() != msg.RunID || m.confirmation.Seq() != msg.Seq {
 			// Stale — a decision for a confirmation that is no longer up (already
@@ -1225,6 +1298,18 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.updateViewport()
 		return m, nil
 
+	case skillsListedMsg:
+		if msg.err != nil {
+			control.Logf("chat: could not list the agent's skills (%v); the first screen suggests only skills found in the skills folder", msg.err)
+			return m, nil
+		}
+		m.setReportedSkills(msg.skills)
+		m.updateViewport()
+		return m, nil
+
+	case skillsCommandListedMsg:
+		return m.showListedSkills(msg)
+
 	case capabilitiesProbedMsg:
 		if msg.err != nil {
 			control.Logf("chat: capability probe failed (%v); gated commands stay in their 'unknown' (shown) state", msg.err)
@@ -1244,10 +1329,14 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ToggleHelpMsg:
 		// Only ever seen when nothing wrapped this model: root consumes this
 		// message itself and never forwards it.
+		m.clearStarterFocus()
 		m.help.Toggle(components.HelpContextChat, m.availableCommandNames())
 		return m, nil
 
 	case tea.MouseMsg:
+		// A mouse interaction can scroll the ready list off screen or put the
+		// user's attention back in the composer.
+		m.clearStarterFocus()
 		// An open overlay owns clicks and hover while it is up — see
 		// handlePaletteMouse/handleQuestionMouse, both of which still let the
 		// wheel through to the transcript underneath (neither overlay
@@ -1311,6 +1400,11 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Leave starter focus on text, paste, and other shortcuts, without eating
+	// the key. In particular Shift+Tab still belongs to permission mode.
+	if m.starterFocus != 0 && (!starterNavigationKey(msg) || !m.canFocusStarter()) {
+		m.clearStarterFocus()
+	}
 	// An open help panel owns the keyboard: navigation scrolls it, anything
 	// else closes it. Never a trap, whatever the user reaches for.
 	if m.help.HandleKey(msg, m.width, m.height) {
@@ -1343,10 +1437,7 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// belongs to it: the issue's contract is "Esc denies", not "Esc cancels the
 	// turn". Ctrl+C is still the universal way out.
 	if m.confirmation != nil && msg.Type != tea.KeyCtrlC {
-		c, cmd := m.confirmation.Update(msg)
-		m.confirmation = &c
-		m.updateViewport()
-		return m, cmd
+		return m.handleConfirmationKey(msg)
 	}
 
 	// A pending question owns the keyboard: the run is blocked on it, so a
@@ -1414,7 +1505,7 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.hideWarmUpStage()
 	}
 
-	if next, cmd, ok := m.pickSuggestion(msg); ok {
+	if next, cmd, ok := m.handleStarterKey(msg); ok {
 		return next, cmd
 	}
 
@@ -1769,10 +1860,21 @@ func (m *ChatModel) restoreToComposer(text string) {
 // "/clear" typed mid-turn still clears when it finally lands instead of being
 // sent to the agent as a literal question.
 func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
+	query = normalizeCommand(query)
+	if why := m.nativeUnavailable(query); why != "" {
+		return m.refuseCommand(why)
+	}
+	if isQuitCommand(query) {
+		return m, tea.Quit
+	}
 	// `/update` takes a free-form version argument, so like /model it is
 	// dispatched before the exact-match switch.
 	if isUpdateCommand(query) {
 		return m.runUpdateCommand(updateCommandArg(query))
+	}
+	// `/image` takes free-form arguments too: a model id, a size.
+	if isImageCommand(query) {
+		return m.runImageCommand(query)
 	}
 	// Free-form arguments too (a voice id, a speed), so also before the switch.
 	if isReadAloudCommand(query) {
@@ -1781,14 +1883,26 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	if isVoiceCommand(query) {
 		return m.runVoiceCommand(commandArg(query, voiceCommand))
 	}
+	if isAgentCommand(query) {
+		return m.runAgentCommand(commandArg(query, agentCommand))
+	}
+	if isFeaturesCommand(query) {
+		return m.runFeaturesCommand(commandArg(query, featuresCommand))
+	}
 	// `/model` takes a free-form argument (a model id), so it can't join the
 	// exact-match switch below like /full-access's fixed variants — it's dispatched
 	// here instead, still before anything falls through to sendQuery.
 	if isSkillsCommand(query) {
 		return m.submitSkillsCommand(query)
 	}
+	if isResearchCommand(query) {
+		return m.runResearchCommand(query)
+	}
 	if req, ok := parseConnectorsCommand(query); ok {
 		return m.startConnectorsCommand(req)
+	}
+	if isModeCommand(query) {
+		return m.runModeCommand(query)
 	}
 	if isModelCommand(query) {
 		if !m.supportsModelCommand() {
@@ -1802,6 +1916,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 			})
 			m.updateViewport()
 			return m, nil
+		}
+		if arg := modelCommandArg(query); arg != "" && !client.IsClaudeModelID(arg) {
+			query = modelCommandPrefix + " " + m.followFeatures(arg)
 		}
 		// The relay has no `/model` turn: sent as one it is a question.
 		if sw, ok := m.relayedSwitcher(); ok {
@@ -1827,7 +1944,7 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		// refusal) is the only line that belongs in the transcript. Still
 		// rides the real query channel (startTurn/Send), not the
 		// fire-and-forget control one /full-access uses — see
-		// gaia_agent.stdio.run_model_command for why.
+		// gaiapy.stdio.run_model_command for why.
 		m.awaitingModelSwitch = true
 		m.switchTarget = modelCommandArg(query)
 		m.switchedTo = savedChoice{}
@@ -1858,6 +1975,17 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		}
 		panel := agents.New(m.hubClient, m.width, m.height)
 		m.agentsPanel = &panel
+		m.palette.open = false
+		return m, panel.Init()
+
+	case "/developer":
+		if m.agentID != setupAgentID {
+			m.messages = append(m.messages, Message{Role: RoleError, Content: "Developer settings are available for the GAIA flagship agent."})
+			m.updateViewport()
+			return m, nil
+		}
+		panel := developer.New(developer.Session{ModelID: m.modelID, Native: m.nativeAgent()}, m.width, m.height)
+		m.developerPanel = &panel
 		m.palette.open = false
 		return m, panel.Init()
 
@@ -1999,7 +2127,10 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		return m.handleAutomationsCommand(query)
 	}
 
-	return m.sendQuery(query)
+	if why := m.unrunnableCommand(query); why != "" {
+		return m.refuseCommand(why)
+	}
+	return m.sendQuery(m.withResearch(query))
 }
 
 func (m ChatModel) sendQuery(query string) (tea.Model, tea.Cmd) {
@@ -2048,9 +2179,22 @@ func (m ChatModel) startTurn(query string) (tea.Model, tea.Cmd) {
 			if err != nil {
 				return errMsg{err: err, turnSeq: seq}
 			}
-			return channelReadyMsg{ch: ch}
+			return channelReadyMsg{ch: ch, turnSeq: seq}
 		},
 	)
+}
+
+// drainStale reads a superseded turn's channel until it closes, dropping its
+// events.
+func drainStale(ch <-chan interface{}) tea.Cmd {
+	if ch == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		for range ch {
+		}
+		return nil
+	}
 }
 
 func waitForEvent(ch <-chan interface{}) tea.Cmd {
@@ -2570,6 +2714,9 @@ func (m ChatModel) copyRegion(msg *Message, span msgSpan) msgSpan {
 }
 
 func (m *ChatModel) updateViewport() {
+	if m.starterFocus != 0 && !m.canFocusStarter() {
+		m.starterFocus = 0
+	}
 	m.viewDirty = false
 	m.lastRender = time.Now()
 	m.syncViewportHeight(m.chatChromeRows())
@@ -2913,11 +3060,15 @@ func (m ChatModel) renderMessage(msg *Message) string {
 		// Wrapped, not clipped: the viewport does not soft-wrap, so a status
 		// line longer than the pane loses its tail — and for the ones that
 		// carry a remedy, the tail IS the remedy.
-		body := msg.Content
+		body := m.renderReadyStarterFocus(msg.Content)
 		if m.width > 0 {
 			body = components.WrapText(body, max(m.cardWidth()-2, 1))
 		}
-		return statusMsgStyle.Render("  " + strings.ReplaceAll(body, "\n", "\n  "))
+		out := statusMsgStyle.Render("  " + strings.ReplaceAll(body, "\n", "\n  "))
+		if msg.ImagePath != "" {
+			out = linkImagePath(out, msg.ImagePath, m.width)
+		}
+		return out
 
 	default:
 		return msg.Content
@@ -3096,9 +3247,20 @@ func (m ChatModel) phasePhrase() string {
 		return "Loading more tools"
 	case "reasoning":
 		if m.phase.words > 0 {
-			return "Reasoning · " + commas(m.phase.words) + " words"
+			return "Reasoning · " + commas(m.phase.words) + " " + pluralize("words", m.phase.words)
 		}
 		return "Reasoning"
+	}
+	return m.phase.label
+}
+
+// toolProgress is what the running tool last reported about itself: a phase
+// that is not one of the model's own, in the agent's words. "" when the tool
+// has said nothing.
+func (m ChatModel) toolProgress() string {
+	switch m.phase.name {
+	case "", "loading_model", "downloading_model", "reading", "loading_tools", "reasoning", "tool_call":
+		return ""
 	}
 	return m.phase.label
 }
@@ -3119,7 +3281,7 @@ func collapseActivity(items []ActivityItem) []ActivityItem {
 			// Nor does a failed row, retried or not: folded, the next call's
 			// outcome would replace its error line. A failure folds under an
 			// earlier row only when it is a retry of that same call.
-			keep := stepFailed(*last) ||
+			keep := stepFailed(*last) || len(last.Helpers) > 0 || len(item.Helpers) > 0 ||
 				(stepFailed(item) && (item.RetryKey == "" || item.RetryKey != last.RetryKey))
 			if last.Kind == item.Kind && activityKey(*last) == activityKey(item) &&
 				last.Approval == item.Approval && !keep {
@@ -3339,6 +3501,10 @@ func (m ChatModel) echoRow(prefix, text, hint string) string {
 // genuinely different outcomes — one reaches the agent within a step, the
 // other waits out the whole turn — so the row must not name them alike.
 func (m ChatModel) midTurnEnterHint() string {
+	// Enter belongs to a pending prompt, so the message waits for the answer.
+	if m.confirmation != nil && m.confirmation.Pending() {
+		return "answer the prompt first"
+	}
 	if m.followUpSupported() && !isSlashCommand(m.input.Value()) {
 		return "⏎ sends to the running turn"
 	}
@@ -3369,6 +3535,9 @@ func (m ChatModel) View() string {
 	}
 	if m.agentsPanel != nil {
 		return m.agentsPanel.View()
+	}
+	if m.developerPanel != nil {
+		return m.developerPanel.View()
 	}
 	if m.width == 0 {
 		return m.renderWelcome()
@@ -3534,6 +3703,7 @@ func (m ChatModel) renderHeader() string {
 	// always tell where inference runs and which model answered.
 	rest := m.renderModelChip()
 	rest += m.renderLemonadeChip()
+	rest += m.renderResearchChip()
 
 	title := prefix + identity + rest
 	if m.width > 0 && ansi.StringWidth(title) > m.width {
@@ -3572,7 +3742,7 @@ func (m ChatModel) agentIdentity() string {
 	}
 	if m.nativeAgent() {
 		// Two programs can answer as this agent; say which one is.
-		identity += " (" + catalog.NativeAgentBinary + ")"
+		identity += " (" + catalog.HarnessLabel(catalog.NativeAgentBinary) + " · Beta)"
 	}
 	return identity
 }

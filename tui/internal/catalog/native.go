@@ -7,22 +7,28 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/amd/gaia/tui/internal/gaiahome"
 )
 
 // The flagship has two programs behind it: the native C++ agent and the Python
-// one. The terminal UI runs the native agent when it is installed; a machine
-// that only has the Python agent keeps running that.
+// one. The terminal UI runs the Python agent unless the user chose gaiacpp,
+// as the Agent UI and the daemon do.
 const (
 	// NativeAgentBinary is the C++ agent.
 	NativeAgentBinary = "gaiacpp"
 	// PythonAgentBinary is the Python flagship's stdio child.
 	PythonAgentBinary = "gaia-agent"
+	// PythonAgentChoice is the Python agent's name as a choice: the value
+	// flagship_agent and /agent take. It is accepted wherever
+	// PythonAgentBinary is, so one name works for every way of choosing.
+	PythonAgentChoice = "gaiapy"
 	// NativeStdioFlag puts gaiacpp on the stdio protocol; without it the
 	// program opens its own interactive session.
 	NativeStdioFlag = "--stdio"
 	// AgentEnv names the agent program to run: NativeAgentBinary,
-	// PythonAgentBinary, or a path to either. Unset picks the native agent when
-	// it is installed.
+	// PythonAgentChoice or PythonAgentBinary, or a path to either. Unset leaves the saved choice,
+	// else the Python agent.
 	AgentEnv = "GAIA_TUI_AGENT"
 )
 
@@ -42,8 +48,36 @@ func isPythonAgentBinary(path string) bool {
 	return strings.TrimSuffix(name, ".exe") == PythonAgentBinary
 }
 
-// FindNative locates gaiacpp: PATH, beside this program, then the flagship's
-// install directory. The in-repo build output is searched only when inRepo is
+// gaiaHome is GAIA's home folder. It mirrors gaia.home.gaia_home: GAIA_HOME,
+// then GAIA_CONFIG_DIR, then ~/.gaia. Empty when no home directory can be found.
+func gaiaHome() string {
+	for _, name := range []string{"GAIA_HOME", "GAIA_CONFIG_DIR"} {
+		if dir := strings.TrimSpace(os.Getenv(name)); dir != "" {
+			return gaiahome.ExpandPath(dir)
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gaia")
+}
+
+// gaiaHomeBin is the bin folder of GAIA's home, where gaiacpp is downloaded.
+func gaiaHomeBin() string {
+	home := gaiaHome()
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, "bin")
+}
+
+// FindNative locates gaiacpp, in the order the Agent UI's backend uses
+// (native_flagship_candidates in src/gaia/daemon/sidecars/fetch.py): the file
+// NativePathEnv names, the bin folder of GAIA's home (where the Agent UI
+// downloads it), beside this program, PATH, then the flagship's install
+// directory. It only finds; VerifyNative checks what was found before it is
+// run. The in-repo build output is searched only when inRepo is
 // set, which is for a user who asked for gaiacpp by name: unasked, a build left
 // in whatever folder the terminal UI was started from must never be run.
 //
@@ -60,39 +94,67 @@ func FindNative(inRepo bool) Lookup {
 	if self, err := selfExecutable(); err == nil {
 		beside = filepath.Dir(self)
 	}
-	l := Lookup{Looked: []string{"your PATH"}}
+	explicit := strings.TrimSpace(os.Getenv(NativePathEnv))
+	homeBin := gaiaHomeBin()
+
+	var l Lookup
+	if explicit != "" {
+		l.Looked = append(l.Looked, explicit+" ("+NativePathEnv+")")
+	}
+	if homeBin != "" {
+		l.Looked = append(l.Looked, homeBin)
+	}
 	if beside != "" {
 		l.Looked = append(l.Looked, beside)
 	}
-	l.Looked = append(l.Looked, installDir)
+	l.Looked = append(l.Looked, "your PATH", installDir)
 	if inRepo {
 		l.Looked = append(l.Looked, repoBuildDir)
 	}
 
-	for _, candidate := range executableNames(NativeAgentBinary) {
-		if p, err := exec.LookPath(candidate); err == nil {
-			l.Path = absOr(p)
-			return l
+	inDir := func(dir string) string {
+		if dir == "" {
+			return ""
 		}
-	}
-	found := ""
-	if beside != "" {
 		for _, candidate := range executableNames(NativeAgentBinary) {
-			if p := filepath.Join(beside, candidate); isExecutableFile(p) {
-				found = p
-				break
+			if p := filepath.Join(dir, candidate); isExecutableFile(p) {
+				return p
 			}
 		}
+		return ""
 	}
-	if found == "" {
-		found = installDirBinaryIn(InstallRoot(), FlagshipID, NativeAgentBinary)
+	// First match wins. The places GAIA itself fills come before PATH.
+	steps := []func() string{
+		func() string {
+			if explicit != "" && isExecutableFile(explicit) {
+				return explicit
+			}
+			return ""
+		},
+		func() string { return inDir(homeBin) },
+		func() string { return inDir(beside) },
+		func() string {
+			for _, candidate := range executableNames(NativeAgentBinary) {
+				if p, err := exec.LookPath(candidate); err == nil {
+					return p
+				}
+			}
+			return ""
+		},
+		func() string { return installDirBinaryIn(InstallRoot(), FlagshipID, NativeAgentBinary) },
+		func() string {
+			if inRepo {
+				return findBinaryInRepo(NativeAgentBinary)
+			}
+			return ""
+		},
 	}
-	if found == "" && inRepo {
-		found = findBinaryInRepo(NativeAgentBinary)
-	}
-	if found != "" {
-		l.Path = absOr(found)
-		l.PresenceOnly = presenceOnly(l.Path)
+	for _, step := range steps {
+		if found := step(); found != "" {
+			l.Path = absOr(found)
+			l.PresenceOnly = presenceOnly(l.Path)
+			return l
+		}
 	}
 	return l
 }
@@ -106,8 +168,9 @@ func absOr(p string) string {
 
 // SelectFlagshipAgent decides which program the flagship entry runs.
 //
-// An empty choice runs gaiacpp when FindNative finds it installed and the
-// Python agent otherwise. A named choice is a demand: when that program is not
+// An empty choice runs the Python agent, even beside an installed gaiacpp: a
+// copy the user never picked must not take away flags only the Python agent
+// has. A named choice is a demand: when that program is not
 // on the machine this fails, saying where it looked, and never runs the other
 // one. The returned notice, when not empty, is something the user must be told
 // about how their choice was honoured.
@@ -123,9 +186,6 @@ func (c *Catalog) SelectFlagshipAgent(choice string) (notice string, err error) 
 	}
 	switch {
 	case choice == "":
-		if l := FindNative(false); l.Found() {
-			agent.useNative(l.Path)
-		}
 		return "", nil
 
 	case strings.EqualFold(name, NativeAgentBinary):
@@ -133,10 +193,13 @@ func (c *Catalog) SelectFlagshipAgent(choice string) (notice string, err error) 
 		if !l.Found() {
 			return "", missingChoiceError(NativeAgentBinary, l)
 		}
+		if err := VerifyNative(l.Path); err != nil {
+			return "", err
+		}
 		agent.useNative(l.Path)
 		return "", nil
 
-	case strings.EqualFold(name, PythonAgentBinary):
+	case strings.EqualFold(name, PythonAgentBinary), strings.EqualFold(name, PythonAgentChoice):
 		if agent.Transport == TransportDaemon {
 			// The install record put the Python agent behind the daemon; the
 			// file of that name in the install directory is its HTTP sidecar,
@@ -145,7 +208,11 @@ func (c *Catalog) SelectFlagshipAgent(choice string) (notice string, err error) 
 		}
 		l := Find(PythonAgentBinary, FlagshipID)
 		if !l.Found() {
-			return "", missingChoiceError(PythonAgentBinary, l)
+			asked := PythonAgentBinary
+			if strings.EqualFold(name, PythonAgentChoice) {
+				asked = PythonAgentChoice + " (the " + PythonAgentBinary + " program)"
+			}
+			return "", missingChoiceError(asked, l)
 		}
 		agent.BinaryPath = l.Path
 		return "", nil
@@ -155,10 +222,13 @@ func (c *Catalog) SelectFlagshipAgent(choice string) (notice string, err error) 
 			return "", fmt.Errorf(
 				"the agent program %s was asked for, but it is not an executable file. "+
 					"Fix the path, or name %s or %s to have it found for you. "+
-					"See %s", choice, NativeAgentBinary, PythonAgentBinary, AgentChoiceDocsURL)
+					"See %s", choice, NativeAgentBinary, PythonAgentChoice, AgentChoiceDocsURL)
 		}
 		switch {
 		case IsNativeAgentBinary(choice):
+			if err := VerifyNative(absOr(choice)); err != nil {
+				return "", err
+			}
 			agent.useNative(absOr(choice))
 		case isPythonAgentBinary(choice):
 			// A path is one particular program: the terminal UI runs it
@@ -174,31 +244,65 @@ func (c *Catalog) SelectFlagshipAgent(choice string) (notice string, err error) 
 		return "", nil
 	}
 	return "", fmt.Errorf(
-		"%q is not an agent program the terminal UI knows. Use %s, %s, or a path to one of them. See %s",
-		choice, NativeAgentBinary, PythonAgentBinary, AgentChoiceDocsURL)
+		"%q is not an agent program the terminal UI knows. Use %s, %s (or %s), or a path to one of them. See %s",
+		choice, NativeAgentBinary, PythonAgentChoice, PythonAgentBinary, AgentChoiceDocsURL)
 }
 
-// DaemonPythonNotice tells a user who named gaia-agent that, on their install,
-// the Python agent is reached through the daemon rather than spawned.
-const DaemonPythonNotice = "[!] " + PythonAgentBinary + " was asked for. On this install the Python agent " +
-	"runs through the GAIA background service, so that is what answers. To run one particular " +
+// DaemonPythonNotice tells a user who named Full-featured, the Python agent
+// (gaiapy or gaia-agent), that on their install it is reached through the
+// daemon rather than spawned.
+var DaemonPythonNotice = "[!] You asked for " + HarnessLabel(PythonAgentChoice) + " (the Python agent). " +
+	"On this install it runs through the GAIA background service, so that is what answers. To run one particular " +
 	PythonAgentBinary + " program instead, give its full path."
 
 // AgentChoiceDocsURL explains which agent program the terminal UI runs.
 const AgentChoiceDocsURL = "https://amd-gaia.ai/docs/guides/tui"
 
-func missingChoiceError(binary string, l Lookup) error {
-	if l.Unverified != "" {
-		return fmt.Errorf(
-			"%w: %s was asked for, and %s is there, but its install is unfinished (no %s), "+
+// MissingProgramError is a named agent program that is not on this machine.
+type MissingProgramError struct {
+	Binary string
+	Lookup Lookup
+}
+
+func (e *MissingProgramError) Unwrap() error { return ErrNoExecutable }
+
+func (e *MissingProgramError) Error() string {
+	if e.Lookup.Unverified != "" {
+		return fmt.Sprintf(
+			"%v: %s was asked for, and %s is there, but its install is unfinished (no %s), "+
 				"so it is not safe to run. Re-run the GAIA installer (%s), or ask for the other agent program. See %s",
-			ErrNoExecutable, binary, l.Unverified, SentinelName, InstallerURL, AgentChoiceDocsURL)
+			ErrNoExecutable, e.Binary, e.Lookup.Unverified, SentinelName, InstallerURL, AgentChoiceDocsURL)
 	}
-	return fmt.Errorf(
-		"%w: %s was asked for, but it is not on this machine.\nLooked in:  %s\n"+
-			"Fix:        install it in one of those places, or drop the request to run the agent that is installed\n"+
+	return fmt.Sprintf(
+		"%v: %s was asked for, but it is not on this machine.\nLooked in:  %s\n"+
+			"Fix:        %s\n"+
 			"look:       %s",
-		ErrNoExecutable, binary, strings.Join(l.Looked, ", "), AgentChoiceDocsURL)
+		ErrNoExecutable, e.Binary, strings.Join(e.Lookup.Looked, ", "), e.fix(), AgentChoiceDocsURL)
+}
+
+// fix is what to do about it. GAIA downloads gaiacpp itself; nothing else is.
+func (e *MissingProgramError) fix() string {
+	if e.Binary == NativeAgentBinary {
+		return "start GAIA without that request and choose " + NativeAgentBinary +
+			" with /agent, which downloads it; or put a build of your own in one of those places"
+	}
+	return "install it in one of those places, or drop the request to run the agent that is installed"
+}
+
+func missingChoiceError(binary string, l Lookup) error {
+	return &MissingProgramError{Binary: binary, Lookup: l}
+}
+
+// ForFlagship builds the catalog from what is installed, with the flagship on
+// the agent program choice names. See SelectFlagshipAgent for choice.
+func ForFlagship(choice string) (*Catalog, string, error) {
+	cat := NewCatalog()
+	cat.DiscoverBinaries()
+	notice, err := cat.SelectFlagshipAgent(choice)
+	if err != nil {
+		return nil, "", err
+	}
+	return cat, notice, nil
 }
 
 // useNative puts the entry on gaiacpp. The transport is set too: an install

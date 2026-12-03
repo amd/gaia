@@ -13,7 +13,7 @@ the running agent is asked instead.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -30,7 +30,7 @@ def list_skills() -> Dict[str, Any]:
     from gaia.skills.listing import skills_listing_for_agent
 
     try:
-        from gaia_agent.agent import ENGINEERING_SKILL, GaiaAgent
+        from gaiapy.agent import ENGINEERING_SKILL, GaiaAgent
     except ImportError:
         return _skills_from_agent()
     try:
@@ -130,12 +130,19 @@ def add_skill_link(body: SkillLinkAddRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-def _link_error(e: Exception) -> str:
-    """*e* as the desktop app shows it: a missing link gets a remedy without a terminal."""
+def _link_error(e: Exception) -> Union[str, Dict[str, str]]:
+    """*e* as the desktop app shows it: a missing link gets a remedy without a terminal.
+
+    The app words a missing link itself, in the user's language, from ``link``.
+    """
     from gaia.skills.link import APP_LOCAL_COPY_REMEDY, SkillLinkNotFoundError
 
     if isinstance(e, SkillLinkNotFoundError):
-        return f"{e} {APP_LOCAL_COPY_REMEDY} Then reopen Settings > Skills."
+        return {
+            "status": "link_not_found",
+            "link": e.link,
+            "message": f"{e} {APP_LOCAL_COPY_REMEDY}",
+        }
     return str(e)
 
 
@@ -176,7 +183,7 @@ def _preference_schema(name: str) -> Any:
     from gaia.skills.preferences import load_schema
 
     try:
-        from gaia_agent.agent import GaiaAgent
+        from gaiapy.agent import GaiaAgent
     except ImportError:
         return _preference_schema_beside_the_agent_binary(name)
     try:

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,7 +31,7 @@ func nativeAgent(t *testing.T) catalog.Agent {
 }
 
 // gaiacppParser is where gaiacpp declares the flags it accepts.
-const gaiacppParser = "cpp/agents/gaia/main.cpp"
+const gaiacppParser = "cpp/agents/gaiacpp/main.cpp"
 
 var gaiacppFlagRe = regexp.MustCompile(`\ba == "(--?[A-Za-z][A-Za-z0-9-]*)"`)
 
@@ -87,7 +88,7 @@ func assertGaiacppAccepts(t *testing.T, args []string) {
 	t.Helper()
 	accepted, _ := gaiacppFlags(t)
 	for i, a := range args {
-		if i > 0 && args[i-1] == "--model" {
+		if i > 0 && (args[i-1] == "--model" || args[i-1] == "--max-helpers") {
 			continue
 		}
 		if !accepted[a] {
@@ -159,6 +160,34 @@ func TestTheNativeAgentIsLaunchedOnStdioWithTheFlagsItAccepts(t *testing.T) {
 	want := []string{"--stdio", "--dev", "--full-access", "--model", "fireworks.deepseek-v4p1-flash"}
 	if !reflect.DeepEqual(sub.args, want) {
 		t.Errorf("argv = %v, want %v", sub.args, want)
+	}
+}
+
+// With no model named, gaiacpp (which reads no GAIA config) is told GAIA's
+// local chat model, so a small PC starts on its Qwen3.5 pick, not Gemma; a
+// Claude default names nothing.
+func TestTheNativeAgentStartsOnGAIAsLocalModel(t *testing.T) {
+	for _, tc := range []struct {
+		config string
+		want   []string
+	}{
+		{`{"harness_mode":"full","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--stdio", "--model", "Qwen3.5-2B-GGUF"}},
+		{`{"default_model":"claude-sonnet-4-6"}`, []string{"--stdio"}},
+	} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(tc.config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GAIA_CONFIG_FILE", path)
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub := c.(*SubprocessClient)
+		if !reflect.DeepEqual(sub.args, tc.want) {
+			t.Errorf("%s: argv = %v, want %v", tc.config, sub.args, tc.want)
+		}
+		c.Close()
 	}
 }
 
@@ -239,6 +268,7 @@ func TestTheNativeAgentGetsExactlyTheModelServerTheTUIChose(t *testing.T) {
 	inherited := []string{
 		"PATH=/bin",
 		"LEMONADE_API_KEY=inherited-key",
+		"GAIA_LEMONADE_EMBEDDED=1",
 		"lemonade_base_url=http://stale.example:1/api/v1",
 		"GAIA_BASE_URL=http://other.example:2/v1",
 		"GAIA_API_KEY=other-key",
@@ -325,5 +355,175 @@ func TestLeftoverProcessMessagesNameTheProgramThatRan(t *testing.T) {
 	notice := respawnNotice(false, fmt.Errorf("access denied"), c.processName())
 	if !strings.Contains(notice, "leftover gaiacpp process") || strings.Contains(notice, "gaia-agent") {
 		t.Errorf("the notice names the wrong program: %s", notice)
+	}
+}
+
+// The parts /features switched off reach gaiacpp as flags, and every one is a flag it accepts.
+func TestTheNativeAgentGetsTheFlagsForTheSavedFeatures(t *testing.T) {
+	for _, tc := range []struct {
+		config string
+		want   []string
+	}{
+		{`{"harness_mode":"light"}`, []string{"--stdio", "--model", "m", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0"}},
+		{`{"harness_mode":"full","harness_parts":{"web":false}}`, []string{"--stdio", "--model", "m", "--no-web"}},
+		// The compact model server is how the model is loaded, not a gaiacpp flag.
+		{`{"harness_mode":"full","harness_parts":{"full_model_server":false}}`, []string{"--stdio", "--model", "m"}},
+		{`{}`, []string{"--stdio", "--model", "m"}},
+	} {
+		t.Setenv(catalog.HarnessRAMEnv, "64")
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(tc.config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GAIA_CONFIG_FILE", path)
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub := c.(*SubprocessClient)
+		if !reflect.DeepEqual(sub.args, tc.want) {
+			t.Errorf("%s: argv = %v, want %v", tc.config, sub.args, tc.want)
+		}
+		assertGaiacppAccepts(t, sub.args)
+		c.Close()
+	}
+}
+
+// A malformed saved feature refuses the launch instead of starting with every part on.
+func TestTheNativeAgentRefusesUnreadableFeatures(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"harness_parts":{"web":"off"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAIA_CONFIG_FILE", path)
+	_, err := ForAgent(nativeAgent(t), ForAgentOptions{})
+	if err == nil || !strings.Contains(err.Error(), "harness_parts.web") {
+		t.Fatalf("err = %v, want one naming harness_parts.web", err)
+	}
+	// The gate has no input line, so the way out is a command, not /features.
+	if !strings.Contains(err.Error(), "gaia config set harness_mode full") || strings.Contains(err.Error(), "/features") {
+		t.Errorf("err = %v, want it to name `gaia config set harness_mode full` and no chat command", err)
+	}
+}
+
+// A cloud chat model gets the same part flags and no window cap: the compact
+// model server is a local load setting.
+func TestTheNativeAgentOnACloudModelGetsNoWindowCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"harness_mode":"light"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAIA_CONFIG_FILE", path)
+	t.Setenv(catalog.HarnessRAMEnv, "16")
+	c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "fireworks.glm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	args := c.(*SubprocessClient).args
+	want := []string{"--stdio", "--model", "fireworks.glm", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0"}
+	if !reflect.DeepEqual(args, want) {
+		t.Errorf("argv = %v, want %v", args, want)
+	}
+	for _, a := range args {
+		if a == "--ctx-size" || a == strconv.Itoa(catalog.CompactContext) {
+			t.Errorf("argv %v caps the window of a cloud model", args)
+		}
+	}
+}
+
+// With no saved mode the flags follow this PC: a 16 GB one, or one of up to
+// 32 GB whose chat model is the 2B, runs Light, and never on a cloud chat model.
+// The user's own overrides go on top.
+func TestTheNativeAgentGetsTheFlagsAutomaticPicks(t *testing.T) {
+	light := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0"}
+	for _, tc := range []struct {
+		ram, config string
+		want        []string
+	}{
+		{"16", `{}`, light},
+		{"15.9", `{"harness_mode":null}`, light},
+		{"32", `{"default_model":"Qwen3.5-2B-GGUF"}`, light},
+		{"32.1", `{"default_model":"Qwen3.5-2B-GGUF"}`, nil},
+		{"64", `{"default_model":"Qwen3.5-2B-GGUF"}`, nil},
+		{"16", `{"run_mode":"cloud"}`, []string{"--max-helpers", "0"}},
+		{"16", `{"last_model":"fireworks.glm-5","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--max-helpers", "0"}},
+		{"16", `{"last_model":"hybrid"}`, light},
+		{"64", `{"run_mode":"cloud"}`, nil},
+		{"16", `{"harness_parts":{"memory":true}}`, light[1:]},
+		{"32", `{}`, []string{"--max-helpers", "0"}},
+		{"64", `{}`, nil},
+		{"16", `{"harness_mode":"full"}`, nil},
+	} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(tc.config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GAIA_CONFIG_FILE", path)
+		t.Setenv(catalog.HarnessRAMEnv, tc.ram)
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub := c.(*SubprocessClient)
+		want := append([]string{"--stdio", "--model", "m"}, tc.want...)
+		if !reflect.DeepEqual(sub.args, want) {
+			t.Errorf("%s GB %s: argv = %v, want %v", tc.ram, tc.config, sub.args, want)
+		}
+		assertGaiacppAccepts(t, sub.args)
+		c.Close()
+	}
+}
+
+// A GAIA_HARNESS_RAM_GB that is not a size refuses the launch, naming the variable.
+func TestTheNativeAgentRefusesABadRAMOverride(t *testing.T) {
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(t.TempDir(), "config.json"))
+	t.Setenv(catalog.HarnessRAMEnv, "plenty")
+	if _, err := ForAgent(nativeAgent(t), ForAgentOptions{}); err == nil || !strings.Contains(err.Error(), catalog.HarnessRAMEnv) {
+		t.Fatalf("err = %v, want one naming %s", err, catalog.HarnessRAMEnv)
+	}
+}
+
+// An agent binary older than the terminal app exits on a flag it doesn't know:
+// it gets only the flags its --help lists, and the log names the rest.
+func TestAnOlderGaiacppGetsOnlyTheFlagsItKnows(t *testing.T) {
+	old := gaiacppKnownFlags
+	t.Cleanup(func() { gaiacppKnownFlags = old })
+	gaiacppKnownFlags = func(string) (map[string]bool, error) {
+		return parseHelpFlags("  --no-web   no web\n  --no-skills  ...\n  --no-memory\n  --max-helpers N\n"), nil
+	}
+	t.Setenv(catalog.HarnessRAMEnv, "64")
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"harness_mode":"light"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GAIA_CONFIG_FILE", path)
+	var logged []string
+	c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m", Logf: func(f string, a ...any) {
+		logged = append(logged, fmt.Sprintf(f, a...))
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	want := []string{"--stdio", "--model", "m", "--no-memory", "--no-skills", "--max-helpers", "0"}
+	if got := c.(*SubprocessClient).args; !reflect.DeepEqual(got, want) {
+		t.Errorf("argv = %v, want %v", got, want)
+	}
+	said := strings.Join(logged, "\n")
+	if !strings.Contains(said, "document_search, image_reading") || !strings.Contains(said, "gaia init") {
+		t.Errorf("the log does not name the parts left on and the fix: %q", said)
+	}
+}
+
+func TestHelpFlagsAreReadWholeAndNotFromInsideWords(t *testing.T) {
+	known := parseHelpFlags("Usage: gaiacpp [--stdio] -m, --model ID\n  --no-vision   Image reading off (pre--no-vision is not one)\n  see a--b\n")
+	for _, f := range []string{"--stdio", "--model", "--no-vision"} {
+		if !known[f] {
+			t.Errorf("%s was not read from the help text: %v", f, known)
+		}
+	}
+	if known["--b"] {
+		t.Errorf("a flag was read from inside a word: %v", known)
 	}
 }

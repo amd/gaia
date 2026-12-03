@@ -22,7 +22,11 @@ Plaintext fallbacks (`keyrings.alt.PlaintextKeyring`,
 `EncryptedKeyring`, `Win32CryptoKeyring`, and anything derived from them) are
 explicitly **refused** before every keyring read and write, by every GAIA
 feature that keeps a secret there (plan amendment A4). Deletes still go ahead,
-with a warning, so secrets saved there earlier can be removed. When keyring chains
+with a warning, so secrets saved there earlier can be removed. Disconnecting an
+OAuth account works there too, but only locally: revoking at the provider needs
+the stored refresh token, which GAIA won't read from such a backend, so the
+disconnect skips that step and tells the user where to revoke GAIA's access by
+hand. When keyring chains
 several backends, every backend in the chain is checked, and a chain GAIA cannot
 inspect, or one holding something that is not a keyring backend, is refused
 rather than trusted. A Linux user
@@ -140,7 +144,7 @@ if it still holds the refresh token that was sent.
 
 | Threat                           | Mitigation                                                                             |
 | -------------------------------- | -------------------------------------------------------------------------------------- |
-| Refresh-token exfiltration       | Tokens never leave OS keychain; refused plaintext fallback                             |
+| Refresh-token exfiltration       | Tokens live in `vault.enc` encrypted under a master key in OS keychain; refused plaintext fallback |
 | `state` CSRF on callback         | Random `state` + `hmac.compare_digest`; missing state → 400                            |
 | XSS on success page              | Static HTML literal — no echoed user input                                             |
 | Prompt-injection scope escalation | Per-agent grants gate every token fetch; no implicit consent                           |
@@ -148,7 +152,7 @@ if it still holds the refresh token that was sent.
 | Forged agent identity in tool body | `_agent_context` is private (not in `gaia.connectors.__init__`)                       |
 | Keychain backend regression      | Backend allowlist refuses `Plaintext*Keyring` / `Encrypted*Keyring`                    |
 | Stale token after rotation       | Eager `client_id_hash` tripwire on every load                                          |
-| Inconsistent rotation write      | Single keyring slot per connection, atomic backend overwrite                           |
+| Inconsistent rotation write      | Atomic `fsync` + `os.replace` vault rewrite under a cross-process lock                 |
 | Loopback hijack                  | `127.0.0.1` literal binding (not `localhost`); single-shot listener                    |
 | Browser-open blocks event loop   | `webbrowser.open` dispatched via `run_in_executor`                                     |
 | Logged refresh token             | No log statement names the value; cross-cutting `test_secret_hygiene.py`               |

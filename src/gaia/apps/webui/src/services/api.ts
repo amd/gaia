@@ -3,12 +3,13 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport, HarnessUpdate, HarnessView } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import { getApiBase } from '../utils/apiBase';
 import { log } from '../utils/logger';
+import { noteBackendAnswer } from '../stores/uiAuthStore';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
 
 // -- Helpers -------------------------------------------------------------------
@@ -175,9 +176,11 @@ export async function apiFetch<T>(
     if (!res.ok) {
         const errorText = await res.text().catch(() => '');
         log.api.error(`${method} ${url} - HTTP ${res.status}`, { errorText });
+        noteBackendAnswer(res.status, errorText);
         const detail = parseErrorDetail(errorText);
         throw new ApiError(getFriendlyError(res.status, detail), res.status, detail, parseErrorStatus(errorText), parseErrorFields(errorText), parseErrorBody(errorText));
     }
+    noteBackendAnswer(res.status);
 
     // Some endpoints (DELETE, fire-and-forget POSTs) intentionally return no
     // body, so there is no JSON to parse. A non-JSON response *with* content,
@@ -247,6 +250,20 @@ export async function getSettings(): Promise<Settings> {
 
 export async function updateSettings(data: Partial<Settings>): Promise<Settings> {
     return apiFetch<Settings>('PUT', '/settings', data);
+}
+
+/** Both agent programs: installed or not, their size, and any running gaiacpp download. */
+export async function getAgentPrograms(): Promise<AgentPrograms> {
+    return apiFetch<AgentPrograms>('GET', '/agent-programs');
+}
+
+/** Start downloading gaiacpp, or join the download already running. */
+export async function startAgentDownload(): Promise<AgentDownload> {
+    return apiFetch<AgentDownload>('POST', '/agent-programs/gaiacpp/download');
+}
+
+export async function getAgentDownload(): Promise<AgentDownload> {
+    return apiFetch<AgentDownload>('GET', '/agent-programs/gaiacpp/download');
 }
 
 export async function loadModel(modelName: string, ctxSize?: number, force = false): Promise<{ status: string; model: string; ctx_size: number }> {
@@ -445,6 +462,41 @@ export async function selectModel(model: string): Promise<ActiveModel> {
     return apiFetch('POST', '/providers/select', { model });
 }
 
+// -- Run modes: Local or Cloud ---------------------------------------------------
+
+export async function getRunModes(): Promise<RunModesView> {
+    return apiFetch('GET', '/run-modes');
+}
+
+/** Switch to *mode* on its own chat model; refused, with the reason, when that can't run. */
+export async function selectRunMode(mode: RunModeId): Promise<RunModesView> {
+    return apiFetch('POST', '/run-modes/select', { mode });
+}
+
+/** Set a mode's chat model; in the mode in use this switches the model now. */
+export async function updateRunMode(mode: RunModeId, chat: string): Promise<RunModesView> {
+    return apiFetch('PUT', `/run-modes/${mode}`, { chat });
+}
+
+export async function resetRunMode(mode: RunModeId): Promise<RunModesView> {
+    return apiFetch('POST', `/run-modes/${mode}/reset`);
+}
+
+// -- Features: how much of the agent runs ---------------------------------------
+
+export async function getHarness(): Promise<HarnessView> {
+    return apiFetch('GET', '/harness');
+}
+
+/** Refused with 409 while a chat answers or setup runs; applies from the next message. */
+export async function updateHarness(body: HarnessUpdate): Promise<HarnessView> {
+    return apiFetch('PUT', '/harness', body);
+}
+
+export async function postHarnessNotice(): Promise<HarnessView> {
+    return apiFetch('POST', '/harness/notice');
+}
+
 /** Check a pasted Hugging Face link; nothing is saved or downloaded. */
 /** `quant` is a quantization or one of its file names. */
 export async function checkCustomModel(url: string, quant?: string): Promise<CustomModelReport> {
@@ -471,6 +523,16 @@ export async function getSpending(): Promise<SpendingReport> {
     return apiFetch('GET', '/spending');
 }
 
+/** The last *days* days of answers, for the Usage panel. */
+export async function getUsage(days: number): Promise<UsageReport> {
+    return apiFetch('GET', `/usage?days=${days}`);
+}
+
+/** Forget the usage history; chats and their answers stay. */
+export async function clearUsage(): Promise<{ cleared: number }> {
+    return apiFetch('DELETE', '/usage');
+}
+
 /** This chat's cloud spending and every chat's since *since*, the local day's start. */
 export async function getChatSpending(sessionId: string, since: string, model: string | null): Promise<ChatSpending> {
     const query = new URLSearchParams({ since });
@@ -492,6 +554,11 @@ export async function allowSpendingThisMonth(): Promise<SpendingReport> {
 
 export async function listSkills(): Promise<{ skills: SkillInfo[]; invalid: Record<string, string> }> {
     return apiFetch('GET', '/skills');
+}
+
+/** Remove a skill you added from ~/.gaia/skills; the server refuses bundled and imported ones. */
+export async function removeSkill(name: string): Promise<{ removed: string }> {
+    return apiFetch('DELETE', `/skills/${encodeURIComponent(name)}`);
 }
 
 export async function listFeaturedSkillLibraries(): Promise<{ libraries: FeaturedLibrary[] }> {
@@ -644,8 +711,8 @@ export interface StreamCallbacks {
 const AGENT_EVENT_TYPES = new Set([
     'status', 'step', 'thinking', 'commentary', 'plan',
     'tool_start', 'tool_end', 'tool_result', 'tool_args', 'tool_confirm', 'skill_use', 'agent_error',
-    'permission_request', 'needs_confirmation', 'needs_input', 'policy_alert',
-    'followup_taken', 'followup_returned', 'followup_unavailable', 'context_usage', 'draft',
+    'permission_request', 'permission_resolved', 'needs_confirmation', 'needs_input', 'policy_alert',
+    'followup_taken', 'followup_returned', 'followup_unavailable', 'context_usage', 'draft', 'speed',
 ]);
 
 /** What a send carries besides its text and callbacks. */
@@ -822,6 +889,7 @@ async function consumeSSEResponse(
     if (!res.ok) {
         const errText = await res.text().catch(() => '');
         log.stream.error(`SSE connection failed: HTTP ${res.status}`, errText);
+        noteBackendAnswer(res.status, errText);
         // The server's own words when it gave any, never a raw JSON body.
         const detail = parseErrorDetail(errText);
         const message = detail && !isBareInternalError(detail) ? detail : getFriendlyError(res.status, detail);
@@ -937,12 +1005,12 @@ async function consumeSSEResponse(
         reader.releaseLock();
     }
 
-    // Only signal completion if no explicit done event was received during the stream
-    if (!doneReceived) {
+    // An error event already closed the turn through onError; a done after it would add a second message.
+    if (!doneReceived && !errorReceived) {
         log.stream.timed(`SSE connection closed without done event: ${chunkCount} chunks, ${agentEventCount} agent events`, t);
         // A send that closes having said nothing would otherwise leave the
         // message sitting there with no answer and no error.
-        if (silentCloseIsError && chunkCount === 0 && agentEventCount === 0 && !errorReceived) {
+        if (silentCloseIsError && chunkCount === 0 && agentEventCount === 0) {
             callbacks.onError(new Error(
                 'GAIA closed the connection before any answer arrived. Send the message again; ' +
                 'if it keeps happening, check the GAIA server log.',
@@ -1124,13 +1192,13 @@ export async function indexFolder(folderPath: string, recursive: boolean = true)
     return apiFetch('POST', '/documents/index-folder', { folder_path: folderPath, recursive });
 }
 
-export async function openFileOrFolder(path: string, reveal: boolean = true): Promise<{ status: string; path: string }> {
-    return apiFetch('POST', '/files/open', { path, reveal });
+export async function openFileOrFolder(path: string, reveal: boolean = true, sessionId?: string): Promise<{ status: string; path: string }> {
+    return apiFetch('POST', '/files/open', { path, reveal, session_id: sessionId });
 }
 
 /** Open a file in its default app. The server refuses scripts and programs. */
-export async function openFileInApp(path: string): Promise<{ status: string; path: string }> {
-    return apiFetch('POST', '/files/open', { path, launch: true });
+export async function openFileInApp(path: string, sessionId?: string): Promise<{ status: string; path: string }> {
+    return apiFetch('POST', '/files/open', { path, launch: true, session_id: sessionId });
 }
 
 /** Whether each path still exists and when it last changed (unchecked outside home). */

@@ -559,9 +559,11 @@ class AgentLoop:
                 agent_type = session.get("agent_type") or "chat"
                 registry = _helpers._agent_registry
                 flagship = registry.get("gaia") if registry is not None else None
-                if flagship is not None and flagship.is_sidecar:
-                    # The agent runs as its own binary, as the apps ship it: the
-                    # tick goes to it through the daemon, as scheduled prompts do.
+                if (
+                    flagship is not None and flagship.is_sidecar
+                ) or _helpers._native_flagship_chosen():
+                    # The agent runs as its own binary (packaged Python flagship or gaiacpp):
+                    # the tick goes to it through the daemon, as scheduled prompts do.
                     # Its set_loop_state call reaches sse_handler through the relay.
                     model_id = db.get_setting("custom_model") or session.get("model")
                     if not _may_spend(model_id):
@@ -610,7 +612,7 @@ class AgentLoop:
                 else:
                     # Run the heavier sync work inline (we're in a thread).
                     try:
-                        from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
+                        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
                     except ImportError as e:
                         raise RuntimeError(
                             agent_import_error_message(
@@ -624,7 +626,10 @@ class AgentLoop:
                     rag_paths, lib_paths = _helpers._resolve_rag_paths(
                         db, session.get("document_ids", [])
                     )
-                    allowed = _helpers._compute_allowed_paths(rag_paths + lib_paths)
+                    allowed = _helpers._with_attachments(
+                        _helpers._compute_allowed_paths(rag_paths + lib_paths),
+                        _helpers._chat_upload_paths(db, session_id, []),
+                    )
                     config = GaiaAgentConfig(
                         model_id=model_id,
                         streaming=False,

@@ -243,8 +243,7 @@ def _validate_agent_id(agent_id: str) -> None:
     if not isinstance(agent_id, str) or not _ID_RE.match(agent_id):
         raise UnknownAgentError(
             f"'{agent_id}' is not a valid agent id. Ids are 1-52 lowercase "
-            "alphanumeric characters with internal hyphens (e.g. 'email'). "
-            "Run `gaia hub list` for the installable ids."
+            "alphanumeric characters with internal hyphens (e.g. 'gaia')."
         )
 
 
@@ -339,9 +338,9 @@ def _require_supervised(
         f"no installable agent '{agent_id}'",
     )
     raise UnknownAgentError(
-        f"{lead} — installable: {installable}. See the full catalog with "
-        f"`gaia hub list`. (Developer note: an agent is installable here only "
-        f"once gaia.daemon.sidecars.spec.builtin_specs() has an entry for it.)"
+        f"{lead} — installable: {installable}. (Developer note: an agent is "
+        f"installable here only once gaia.daemon.sidecars.spec.builtin_specs() "
+        f"has an entry for it.)"
     )
 
 
@@ -419,6 +418,19 @@ def assert_no_live_process_in(install_dir: Path, agent_id: str) -> None:
     import psutil
 
     target = install_dir.resolve()
+    # Hundreds of processes share a few executables, and resolving a path
+    # costs a disk round trip on Windows.
+    inside: dict[str, bool] = {}
+
+    def runs_from_target(candidate: str) -> bool:
+        if candidate not in inside:
+            try:
+                Path(candidate).resolve().relative_to(target)
+                inside[candidate] = True
+            except (ValueError, OSError):
+                inside[candidate] = False
+        return inside[candidate]
+
     survivors = []
     # Attributes are read one at a time: inside process_iter, a read error
     # ends the whole scan.
@@ -431,15 +443,8 @@ def assert_no_live_process_in(install_dir: Path, agent_id: str) -> None:
         exe = _read_process(proc, "executable", proc.exe)
         argv = _read_process(proc, "command line", proc.cmdline)
         candidates = [exe or ""] + list(argv or [])[:2]
-        for candidate in candidates:
-            if not candidate:
-                continue
-            try:
-                Path(candidate).resolve().relative_to(target)
-            except (ValueError, OSError):
-                continue
+        if any(runs_from_target(candidate) for candidate in candidates if candidate):
             survivors.append(proc.pid)
-            break
     if survivors:
         unique = sorted(set(survivors))
         raise StopFailedError(
@@ -571,9 +576,7 @@ def start_install(
     try:
         installer_mod.ensure_trust_ack(agent_id, manifest, trusted=trusted)
     except installer_mod.TrustRequiredError as exc:
-        raise AgentTrustRequiredError(
-            f"{exc} From the CLI: `gaia hub install {agent_id} --trust`."
-        ) from exc
+        raise AgentTrustRequiredError(str(exc)) from exc
 
     # Checked before the sidecar is stopped: an update this core cannot run
     # must not take the running agent down.
@@ -729,7 +732,7 @@ def uninstall(
         # The installer names what failed and where to look; the third part of
         # the fail-loudly contract — what to DO next — is added here.
         raise AgentNotInstalledError(
-            f"{exc} See what is installed with `gaia hub list --installed`."
+            f"{exc} Nothing was removed; check the agent id."
         ) from exc
     except installer_mod.InstallError as exc:
         raise InstallFailedError(str(exc)) from exc

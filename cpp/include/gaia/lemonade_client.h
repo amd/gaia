@@ -27,7 +27,6 @@ using json = nlohmann::json;
 // ---- Constants (mirrors Python LemonadeClient defaults) ----
 
 inline constexpr const char* LEMONADE_DEFAULT_URL        = "http://localhost:13305/api/v1";
-inline constexpr const char* LEMONADE_DEFAULT_MODEL      = "Qwen3-0.6B-GGUF";
 inline constexpr int         LEMONADE_REQUEST_TIMEOUT    = 900;   // 15 min  (matches Python)
 inline constexpr int         LEMONADE_MODEL_LOAD_TIMEOUT = 12000; // ~200 min (matches Python)
 
@@ -51,6 +50,15 @@ struct GAIA_API LemonadeHealth {
     int contextSize = 0;   // active n_ctx (0 if unknown)
     json raw;              // full health response JSON
     std::string error;     // why the server could not be reached (empty when it answered)
+    int errorStatus = 0;   // HTTP status of an error reply; 0 when nothing answered
+    std::string errorBody; // that reply's body
+};
+
+/// How many requests a loaded model serves at once.
+struct GAIA_API ModelCapacity {
+    int slots = 0;        // llama.cpp slots; 0 when the server did not say
+    std::string recipe;   // "llamacpp", "flm", "cloud"; empty when not reported
+    std::string unknown;  // why slots is 0 (empty when it is known)
 };
 
 // ---- Composite status ----
@@ -122,6 +130,17 @@ public:
     /// Composite status from health + models endpoints.
     /// Mirrors Python get_status().
     LemonadeStatus getStatus();
+
+    /// The slot count modelId was loaded with: `--parallel` in Lemonade's /health, or
+    /// `total_slots` in /props on a bare llama.cpp server. Mirrors Python slot_count().
+    ModelCapacity modelCapacity(const std::string& modelId);
+
+    /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
+    /// @throws HttpError or json::parse_error when the server cannot answer.
+    json serverProps();
+
+    /// The `--parallel N` / `-np N` value in a llama.cpp argument list; 0 when absent.
+    static int slotsInFlags(const std::vector<std::string>& flags);
 
     // ---- Model management ----
 
@@ -258,6 +277,12 @@ public:
     void setApiKey(const std::string& key);
     bool hasApiKey() const { return hasApiKey_; }
 
+    /// Called with each piece of reasoning a streamed reply carries; empty stops that.
+    void setReasoningCallback(StreamCallback cb) { reasoningCallback_ = std::move(cb); }
+
+    /// Called as a streamed reply grows a tool call, with the call written so far; empty stops that.
+    void setToolCallCallback(std::function<void(const ToolCall&)> cb) { toolCallCallback_ = std::move(cb); }
+
     /// Polled on every streamed chunk; returning true ends the stream early.
     void setAbortCheck(std::function<bool()> check) {
         abortCheck_ = check;
@@ -291,6 +316,8 @@ private:
     bool debug_ = false;
     bool hasApiKey_ = false;
     std::function<bool()> abortCheck_;
+    StreamCallback reasoningCallback_;
+    std::function<void(const ToolCall&)> toolCallCallback_;
     HttpClient http_;
 };
 

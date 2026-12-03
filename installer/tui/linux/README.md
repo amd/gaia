@@ -6,6 +6,7 @@ Builds a `.deb` and an `.rpm` for **x86-64 only**, each containing:
 | --- | --- |
 | `/usr/bin/gaia-cli` | 0755 |
 | `/usr/bin/gaia-agent` | 0755 |
+| `/usr/bin/gaia-agent.install.json` | 0644 |
 | `/usr/bin/gaiacpp` | 0755 |
 | `/usr/share/applications/gaia-tui.desktop` | 0644 |
 | `/usr/share/icons/hicolor/256x256/apps/gaia-cli.png` | 0644 |
@@ -36,8 +37,11 @@ dist/gaia-1.4.0.x86_64.rpm
 
 - `--payload` is a directory that already contains two executables named
   `gaia-cli` and `gaia-agent`, no extension, and `core/`, the frozen `gaia` with
-  its `_internal` folder. The script copies them; it does not build them. A
-  `gaiacpp` there, the native agent `gaia-cli` runs in place of `gaia-agent`, is
+  its `_internal` folder. The script copies them; it does not build them. The
+  `gaia-agent.install.json` that `fetch_gaiapy.py` writes beside `gaia-agent`
+  is installed next to it, and a record that does not match `gaia-agent` stops
+  the build: GAIA's daemon would refuse that agent. A
+  `gaiacpp` there, the native agent a user can switch `gaia-cli` to, is
   packaged too; `tui_installers.yml` stages it from the release's own build. The
   core installs to `/usr/lib/gaia`, linked as `/usr/bin/gaia`, and a pre-remove
   script stops a daemon running it before the package is removed or upgraded.

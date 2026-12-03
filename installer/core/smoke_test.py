@@ -51,11 +51,16 @@ BUNDLED_MODULES = [
     "gaia.audio.audio_recorder",
     "gaia.audio.kokoro_tts",
     "plyer",
+    # `gaia slack start`: the web client, Socket Mode and its ack.
+    "slack_sdk",
+    "slack_sdk.socket_mode",
+    "slack_sdk.socket_mode.response",
+    "gaia.messaging.slack.adapter",
 ]
 if sys.platform == "win32":
     BUNDLED_MODULES.append("plyer.platforms.win.notification")
 #: The hub agents run as their own binaries; the core must not carry them.
-NOT_BUNDLED = ["gaia_agent", "torch", "PyInstaller"]
+NOT_BUNDLED = ["gaiapy", "torch", "PyInstaller"]
 HEALTH_TIMEOUT_S = 90
 
 #: One MCP ``initialize`` request; a stdio server answers it, then exits at EOF.

@@ -593,6 +593,137 @@ class TestDoneEvent:
         assert event["content"] == "Deleted 3 files."
         assert event["stats"] == {"tokens": 5}
 
+    def test_a_failed_turn_names_the_agent_program_it_ran_on(self):
+        event = _done_event(
+            7, "The model call failed.", False, failed=True, agent_program="gaiacpp"
+        )
+        assert event["failed"] is True
+        assert event["agent_program"] == "gaiacpp"
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"failed": False}, {"turn_cancelled": True, "failed": True}]
+    )
+    def test_only_a_failed_turn_names_its_agent_program(self, kwargs):
+        kwargs.setdefault("turn_cancelled", False)
+        event = _done_event(7, "text", agent_program="gaiacpp", **kwargs)
+        assert "agent_program" not in event
+
+
+class TestFailedTurnProgram:
+    """Only a flagship turn on gaiacpp is named, so the UI never blames it for gaiapy's failures."""
+
+    @pytest.mark.parametrize(
+        "agent_type, saved, expected",
+        [
+            ("gaia", "gaiacpp", "gaiacpp"),
+            ("gaia", "gaiapy", None),
+            ("hello-world", "gaiacpp", None),
+        ],
+    )
+    def test_names_gaiacpp_only_for_the_flagship_on_it(
+        self, monkeypatch, agent_type, saved, expected
+    ):
+        from gaia.daemon.sidecars import fetch
+        from gaia.ui._chat_helpers import _failed_turn_program
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: saved)
+        assert _failed_turn_program(agent_type) == expected
+
+    @pytest.mark.parametrize("failure", [None, "the model call failed"])
+    def test_a_model_server_outage_is_not_blamed_on_gaiacpp(self, monkeypatch, failure):
+        from gaia.daemon.sidecars import fetch
+        from gaia.llm.providers.lemonade import MODEL_SERVER_DOWN
+        from gaia.ui._chat_helpers import _failed_turn_program
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: "gaiacpp")
+        assert _failed_turn_program("gaia", MODEL_SERVER_DOWN) is None
+        assert _failed_turn_program("gaia", failure) == "gaiacpp"
+
+
+class TestTurnProgramPersistence:
+    """Messages record which flagship program answered them so reopened chats keep Undo status without 409s."""
+
+    def test_turn_program_returns_saved_flagship_only_for_flagship(self, monkeypatch):
+        from gaia.daemon.sidecars import fetch
+        from gaia.ui._chat_helpers import _turn_program
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: "gaiacpp")
+        assert _turn_program("gaia") == "gaiacpp"
+        assert _turn_program("hello-world") is None
+
+    def test_turn_program_ignores_unrunnable_saved_harness_without_raising(
+        self, monkeypatch
+    ):
+        from gaia.daemon.sidecars import fetch
+        from gaia.ui._chat_helpers import _turn_program
+        from gaia.ui.database import ChatDatabase
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: "gaiacode")
+        program = _turn_program("gaia")
+        assert program is None
+
+        db = ChatDatabase(":memory:")
+        sid = db.create_session(agent_type="gaia")["id"]
+        mid = db.add_message(sid, "assistant", "failed reply", agent_program=program)
+        assert db.get_messages(sid)[0]["id"] == mid
+        assert db.get_messages(sid)[0]["agent_program"] is None
+
+    def test_add_and_upsert_message_persist_agent_program(self):
+        from gaia.ui.database import ChatDatabase
+        from gaia.ui.utils import message_to_response
+
+        db = ChatDatabase(":memory:")
+        session = db.create_session(agent_type="gaia")
+        sid = session["id"]
+
+        mid1 = db.add_message(sid, "assistant", "wrote file", agent_program="gaiacpp")
+        mid2 = db.upsert_message(
+            sid, None, "assistant", "edited file", agent_program="gaiapy"
+        )
+
+        msgs = {m["id"]: message_to_response(m) for m in db.get_messages(sid)}
+        assert msgs[mid1].agent_program == "gaiacpp"
+        assert msgs[mid2].agent_program == "gaiapy"
+
+
+class TestRelayOnePromptFailures:
+    """A relayed run's failure keeps its cause, so setup can tell a server outage apart."""
+
+    def _relay(self, monkeypatch, answer):
+        from gaia.ui import _chat_helpers as helpers
+        from gaia.ui.sse_handler import SSEOutputHandler
+
+        handler = SSEOutputHandler(background_mode=True)
+        monkeypatch.setattr(
+            helpers,
+            "_dispatch_sidecar_query",
+            lambda h, *_a, **_k: h.event_queue.put(answer),
+        )
+        return helpers.relay_one_prompt(
+            handler, "hi", agent_type="gaia", model_id=None, memory="off", max_steps=1
+        )
+
+    def test_a_server_outage_raises_its_own_error(self, monkeypatch):
+        from gaia.llm.providers.lemonade import MODEL_SERVER_DOWN
+        from gaia.ui._chat_helpers import ModelServerDownError
+
+        answer = {
+            "type": "answer",
+            "content": "GAIA's model server isn't running.",
+            "failed": True,
+            "failure": MODEL_SERVER_DOWN,
+        }
+        with pytest.raises(ModelServerDownError, match="isn't running"):
+            self._relay(monkeypatch, answer)
+
+    def test_another_failure_is_a_plain_runtime_error(self, monkeypatch):
+        from gaia.ui._chat_helpers import ModelServerDownError
+
+        answer = {"type": "answer", "content": "tool crashed", "failed": True}
+        with pytest.raises(RuntimeError, match="tool crashed") as caught:
+            self._relay(monkeypatch, answer)
+        assert not isinstance(caught.value, ModelServerDownError)
+
 
 # ── _canonical_agent_type ─────────────────────────────────────────────────
 
@@ -841,7 +972,7 @@ class TestChatAgentNamespacedIdentity:
             / "agents"
             / "gaia"
             / "python"
-            / "gaia_agent"
+            / "gaiapy"
             / "chat_agent.py"
         ).read_text(encoding="utf-8")
         init_start = src.index("def __init__(self, config: Optional[ChatAgentConfig]")
@@ -1390,6 +1521,107 @@ class TestSessionTitleRequest:
         from gaia.ui import _chat_helpers as ch
 
         assert "never translate" in ch._TITLE_INSTRUCTION.lower()
+
+    @staticmethod
+    def _prompt_for(user_msg, assistant_msg):
+        from gaia.ui import _chat_helpers as ch
+
+        client = _resident_title_client("Gemma-4-E4B-it-GGUF", "Some title")
+        with patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client):
+            asyncio.run(
+                ch._generate_session_title(
+                    "http://localhost:13305/api/v1",
+                    "Gemma-4-E4B-it-GGUF",
+                    user_msg,
+                    assistant_msg,
+                )
+            )
+        return client.chat_completions.call_args.args[1][0]["content"]
+
+    @pytest.mark.parametrize(
+        "question, reply",
+        [
+            # The UI was in Spanish: a Spanish word and a Spanish reply.
+            (
+                r"Create the file C:\gaia-test\w5\hola.txt containing the word hola.",
+                r"He creado el archivo C:\gaia-test\w5\hola.txt con la palabra hola.",
+            ),
+            (
+                "How do I switch GAIA to dark mode?",
+                "Öffne Einstellungen › Allgemein › Darstellung und wähle Dunkel.",
+            ),
+            ("Summarize the attached Rechnung_2026.pdf", ""),
+        ],
+    )
+    def test_an_english_chat_is_told_its_title_is_english(self, question, reply):
+        """'Crear hola.txt con hola' for an English message, Spanish UI (rc8)."""
+        from gaia.ui import _chat_helpers as ch
+
+        prompt = self._prompt_for(question, reply)
+        assert prompt.endswith(f"</conversation>\n{ch._TITLE_IN_ENGLISH}Title:")
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "Como faço para mudar o GAIA para o modo escuro?",
+            "¿Cómo cambio el idioma de la aplicación?",
+            "Traduce 'the cat is on the table' al inglés",
+            "Wie schalte ich GAIA in den Dunkelmodus?",
+            "Comment passer GAIA en mode sombre ?",
+            "كيف أغيّر GAIA إلى الوضع الداكن؟",
+            "Plan a weekend in Barcelona",
+        ],
+    )
+    def test_any_other_chat_leaves_the_language_to_the_model(self, question):
+        from gaia.ui import _chat_helpers as ch
+
+        prompt = self._prompt_for(question, "ok")
+        assert ch._TITLE_IN_ENGLISH not in prompt
+        assert prompt.endswith("</conversation>\nTitle:")
+
+    @pytest.mark.parametrize(
+        "question, reply",
+        [
+            (
+                r"Create the file C:\gaia-test\w5\hola.txt containing the word hola.",
+                "Crear hola.txt con hola",
+            ),
+            ("How do I switch GAIA to dark mode?", "Mudar GAIA para modo escuro"),
+            (
+                "What's in the file notas_reunion.docx?",
+                "Contenido de notas_reunion.docx",
+            ),
+        ],
+    )
+    def test_an_english_chat_titled_in_another_language_falls_back(
+        self, question, reply
+    ):
+        from gaia.ui import _chat_helpers as ch
+
+        assert self._title_for(question, reply) == ch._title_from_question(question)
+
+    @pytest.mark.parametrize(
+        "question, reply",
+        [
+            ("How do I switch GAIA to dark mode?", "Switch GAIA to dark mode"),
+            (
+                r"Create the file C:\gaia-test\w5\hola.txt containing the word hola.",
+                "Create hola.txt with hola",
+            ),
+            ("Find tapas bars near La Venencia", "Tapas bars near La Venencia"),
+            (
+                "Como faço para mudar o GAIA para o modo escuro?",
+                "Mudar GAIA para modo escuro",
+            ),
+            (
+                "¿Cómo cambio el idioma de la aplicación?",
+                "Cambiar idioma de la aplicación",
+            ),
+            ("كيف أغيّر GAIA إلى الوضع الداكن؟", "تغيير GAIA إلى الوضع الداكن"),
+        ],
+    )
+    def test_a_title_in_the_users_language_is_kept(self, question, reply):
+        assert self._title_for(question, reply) == reply
 
     def test_a_model_with_no_registered_switch_titles_with_thinking_off(self):
         """Gemma 4 reasoned through all 24 tokens on "hi" (measured)."""

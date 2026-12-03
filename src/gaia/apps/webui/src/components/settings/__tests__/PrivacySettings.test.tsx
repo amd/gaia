@@ -133,11 +133,40 @@ describe('PrivacySettings local only', () => {
             fireEvent.click(await findReadySwitch());
 
             const alert = await screen.findByRole('alert');
-            expect(alert).toHaveTextContent("Local only is on, but GAIA couldn't check whether your saved model collection.router is a cloud model because the model server isn't answering");
-            expect(alert).toHaveTextContent('Settings → Model');
+            expect(alert).toHaveTextContent("GAIA couldn't check whether your saved model collection.router is a cloud model because the model server isn't answering");
+            expect(alert).toHaveTextContent('Settings → Agent & model');
             expect(alert).toHaveTextContent('keeps any cloud keys it already holds');
             expect(alert.textContent).not.toMatch(/HTTPConnectionPool|WinError|Request failed|\(/);
+            expect(alert.textContent?.match(/Local only is on/g)).toHaveLength(1);
+            expect(alert.textContent).toMatch(/^Local only is on\. /);
             expect(screen.getByRole('switch', { name: 'Local only' })).toBeChecked();
+        });
+
+        it('keeps the connection error one click away, outside the alert', async () => {
+            render(<PrivacySettings />);
+            fireEvent.click(await findReadySwitch());
+
+            await screen.findByRole('alert');
+            const more = screen.getByText('Technical details').closest('details');
+            expect(more).not.toBeNull();
+            expect(more).not.toHaveAttribute('open');
+            expect(more).toHaveTextContent('HTTPConnectionPool');
+        });
+
+        it('says the server is down once when the local model could not be picked either', async () => {
+            mockedApi.updateSettings.mockResolvedValueOnce({
+                network_policy: 'local_ai_only',
+                policy_notices: [
+                    { code: 'saved_models_not_checked', severity: 'warning', reason: RAW, cause: 'model_server_down', models: ['collection.router'] },
+                    { code: 'users_server_keeps_keys', severity: 'info', url: 'http://127.0.0.1:59999' },
+                    { code: 'saved_models_not_checked', severity: 'warning', reason: PICK_FAILED, cause: 'model_server_down' },
+                ],
+            } as never);
+            render(<PrivacySettings />);
+            fireEvent.click(await findReadySwitch());
+
+            const alert = await screen.findByRole('alert');
+            expect(alert.textContent?.match(/isn't answering/g)).toHaveLength(1);
         });
 
         it('says so in Arabic', async () => {
@@ -149,6 +178,79 @@ describe('PrivacySettings local only', () => {
             expect(alert).toHaveTextContent('خادم النماذج لا يستجيب');
             expect(alert).toHaveTextContent('collection.router');
             expect(alert.textContent).not.toMatch(/HTTPConnectionPool|WinError/);
+        });
+    });
+
+    // A Lemonade Server the user runs, down when Local only is turned on (#9583).
+    const PICK_FAILED = 'the local model could not be picked: The local model server is not reachable at '
+        + "http://127.0.0.1:59999/api/v1. GAIA doesn't run this model server, so it can't start it. "
+        + 'Start it the way you usually do, then try again.';
+
+    it("says Local only is on once, with a short reason, when the user's own server is down", async () => {
+        mockedApi.updateSettings.mockResolvedValueOnce({
+            network_policy: 'local_ai_only',
+            policy_notices: [
+                { code: 'users_server_keeps_keys', severity: 'info', url: 'http://127.0.0.1:59999' },
+                { code: 'saved_models_not_checked', severity: 'warning', reason: PICK_FAILED, cause: 'model_server_down' },
+            ],
+        } as never);
+        render(<PrivacySettings />);
+        fireEvent.click(await findReadySwitch());
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent(
+            'Local only is on. Your Lemonade Server at http://127.0.0.1:59999 keeps any cloud keys it already holds, '
+            + "but GAIA will not send it cloud requests. GAIA couldn't check saved model choices because the model "
+            + "server isn't answering. Once it's back, review Settings → Agent & model.",
+        );
+        expect(alert.textContent).not.toMatch(/could not be picked|not reachable|api\/v1|Start it the way/);
+        expect(screen.getByText('Technical details').closest('details')).toHaveTextContent('could not be picked');
+    });
+
+    it('keeps an error it has no words for behind the disclosure, not in the sentence', async () => {
+        mockedApi.updateSettings.mockResolvedValueOnce({
+            network_policy: 'local_ai_only',
+            policy_notices: [
+                { code: 'saved_models_not_checked', severity: 'warning', reason: "config.json: 'default_model' is not a string", cause: null },
+            ],
+        } as never);
+        render(<PrivacySettings />);
+        fireEvent.click(await findReadySwitch());
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent("Local only is on. GAIA couldn't check saved model choices. Review Settings → Agent & model before continuing.");
+        expect(alert.textContent).not.toMatch(/config\.json/);
+        expect(screen.getByText('Technical details').closest('details')).toHaveTextContent("config.json: 'default_model' is not a string");
+    });
+
+    it('shows no disclosure when no notice carries an error', async () => {
+        render(<PrivacySettings />);
+        fireEvent.click(await findReadySwitch());
+        await screen.findByRole('status');
+        expect(screen.queryByText('Technical details')).not.toBeInTheDocument();
+    });
+
+    describe('in Arabic, with the model server not answering', () => {
+        beforeEach(() => {
+            mockedApi.updateSettings.mockResolvedValue({
+                network_policy: 'local_ai_only',
+                policy_notices: [
+                    { code: 'users_server_keeps_keys', severity: 'info', url: 'http://127.0.0.1:59999' },
+                    { code: 'saved_models_not_checked', severity: 'warning', reason: PICK_FAILED, cause: 'model_server_down' },
+                ],
+            } as never);
+        });
+        afterEach(() => useChatStore.setState({ locale: 'en' }));
+
+        it('says Local only is on once', async () => {
+            useChatStore.setState({ locale: 'ar' });
+            render(<PrivacySettings />);
+            fireEvent.click(await screen.findByRole('switch'));
+
+            const alert = await screen.findByRole('alert');
+            expect(alert.textContent?.match(/«محلي فقط» مفعّل/g)).toHaveLength(1);
+            expect(alert).toHaveTextContent('خادم النماذج لا يستجيب');
+            expect(alert.textContent).not.toMatch(/not reachable/);
         });
     });
 

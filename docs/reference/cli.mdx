@@ -12,12 +12,15 @@ GAIA provides a comprehensive command-line interface (CLI) for interacting with 
 
 ## Platform Support
 
-<CardGroup cols={2}>
-  <Card title="Windows 11" icon="windows">
+<CardGroup cols={3}>
+  <Card title="Windows 10/11" icon="windows">
     Full GUI and CLI support
   </Card>
   <Card title="Linux" icon="linux">
-    Full GUI and CLI support via source installation (Ubuntu/Debian)
+    Full GUI and CLI support (glibc 2.38+, e.g. Ubuntu 24.04+)
+  </Card>
+  <Card title="macOS 14+" icon="apple">
+    The desktop app and the terminal, on Apple Silicon
   </Card>
 </CardGroup>
 
@@ -88,7 +91,7 @@ gaia --ui --base-url https://your-server:13305/api/v1
 </CodeGroup>
 
 <Note>
-  `gaia chat --ui` continues to work as an alias. The Agent UI does not gate on your processor model — the Settings panel reports your processor, memory and model status for information only.
+  `gaia chat --ui` continues to work as an alias. It prints a link to open, `http://127.0.0.1:4200/?launch=...`, that signs the browser in once ([API token](/sdk/sdks/agent-ui#api-token)). The Agent UI does not gate on your processor model — the Settings panel reports your processor, memory and model status for information only.
 </Note>
 
 ### One-shot headless run (`gaia -p`)
@@ -123,10 +126,17 @@ command is run again. A download that fails exits `1` with the reason.
 
 Where the agent ships as its own program, as in the desktop app, the terminal
 installers and the one-line installer, `gaia -p` and `gaia chat` run it through
-GAIA's background service in the current folder. Confirmation-gated tools are
-refused there, so `--dangerously-skip-permissions`, `--full-access`,
-`--base-url`, `--disallowed-tools`, `--no-web` and `--no-skills` work only with the
-agent package installed, as in a source checkout.
+GAIA's background service in the current folder. `gaia -p` passes
+`--time-limit`, `--disallowed-tools`, `--no-web`, `--no-skills`,
+`--dangerously-skip-permissions` and `--full-access` to that run, and they work
+as they do in a source checkout. A permission flag covers that one run only: it
+never carries over to your Agent UI chats, which share the service. Only
+`--base-url` is refused there, because the service always uses the model server
+GAIA is set up with (`gaia lemonade connect` changes that). They work with
+either agent, the Python one or `gaiacpp`. On `gaiacpp`, `--time-limit` stops
+the run at the limit without warning the model first. If the installed agent
+predates these flags, `gaia -p` refuses them before the run starts rather than
+running without them.
 There the agent is also told that nobody can answer questions during the run, so
 it settles an open choice from the files it has and says what it assumed, rather
 than ending on a question.
@@ -151,8 +161,8 @@ echo "List the Python files here" | gaia -p --output-format json
 | `--full-access` | Full access, as the TUI's `/full-access`: the shell runs any command and Python runs any code, with nothing asked and nothing refused, on any path. Implies `--dangerously-skip-permissions` |
 | `--base-url <url>` | Use a remote Lemonade server instead of the local one |
 | `--disallowed-tools <tools>` | Tools the agent may neither see nor call, comma- or space-separated, with `*` globs (`search_web,browser_*`). Repeatable. `search_tools` never finds a withheld tool, and a tool a skill adds mid-turn is withheld too when a pattern matches it. Each pattern must match a tool the agent has when the turn starts, or the run fails (exit 1) before it begins, so a typo can't leave a tool on |
-| `--no-web` | Withhold GAIA's tools that search, read, download or install from the internet: `search_web`, `fetch_page`, `fetch_webpage`, `download_file`, `open_url`, `browser_*`, `search_documentation`, `search_skill_hub`, `install_skill`, `install_cli` and `transcribe_media`. The shell and connector (MCP) tools stay available; withhold those with `--disallowed-tools`. The agent is also told not to search or fetch from the web through the shell or a script. That is an instruction, not a block: cut the network to enforce it |
-| `--no-skills` | No skill catalogue or suggestions in the prompt, no learned skill changes, and no tools to find, load, install or learn skills. A skill the agent always loads stays loaded |
+| `--no-web` | Withhold GAIA's tools that search, read, download or install from the internet: `search_web`, `fetch_page`, `fetch_webpage`, `download_file`, `open_url`, `browser_*`, `search_documentation`, `search_skill_hub`, `install_skill`, `install_cli` and `transcribe_media`. The shell and connector (MCP) tools stay available; withhold those with `--disallowed-tools`. The agent is also told not to search or fetch from the web through the shell or a script, and to say it can't look an answer up rather than search this PC for it. That is an instruction, not a block: cut the network to enforce it |
+| `--no-skills` | No skill catalogue or suggestions in the prompt, no learned skill changes, and no tools to find, load, install or learn skills. A prompt that names a skill as `/<skill-name>` does not load that skill either: the answer says skills are off. `--disallowed-tools load_skill` does the same. A skill the agent always loads stays loaded. The agent is told skills are off, so it doesn't search the disk for skills to load; files the user names are still read |
 
 `-p` takes no subcommand: `gaia -p "hi" chat` is a usage error. The flags above
 apply only to `-p`; given before a subcommand without it (`gaia --model X chat`)
@@ -172,7 +182,7 @@ subcommand instead.
 |-------|---------|
 | `type` | Always `"result"` |
 | `is_error` | `true` when `status` is anything but `"success"` |
-| `status` | The agent's turn status (`"success"` on a completed answer) |
+| `status` | The agent's turn status (`"success"` on a completed answer; `"incomplete"` when the turn stopped short, including when it stopped because the same tool call kept failing) |
 | `result` | The answer text (`""` when there is none) |
 | `model` | The model the agent ran |
 | `num_steps` | Agent steps taken |
@@ -186,6 +196,7 @@ subcommand instead.
 | `attempts` | Only with `--attempts` above 1: each attempt's `is_error`, `status`, `error` (why it failed), `duration_s`, steps, tool calls and tokens. The top-level counts include them |
 | `conversation` | Only with `--verbose`: the turn's messages and tool calls |
 | `withheld_tools` | Only with `--disallowed-tools`, `--no-web` or `--no-skills`: the tools this turn withheld |
+| `skipped_tools` | Only when one or more gated tools were denied and a later tool still answered: the denied tool names in the order first denied |
 | `route` | Only with `--model hybrid`: the model the turn ran on and why — `model`, `kind`, `difficulty`, `stakes`, `reason`, `classified` (false when the classifier gave no valid label), `seconds`, `sticky`, `policy` (the `hybrid_policy` in effect), `classifier_format` (`json_object` or `plain`), `fix` (what to change when the classifier failed), `degraded` and `notice` (true, with a message, once the classifier has failed 3 turns in a row) |
 
 **Exit codes.** `0` when the turn succeeded; `1` when it did not (any status other
@@ -193,7 +204,8 @@ than `success`), when the model server could not be started, or when no prompt w
 given, when the model's download failed, or when a download was needed and not confirmed; `130` when interrupted; `2` for a usage error such as an unknown flag, a
 launcher flag (`--ui`, `--cli`) combined with `-p`, or `--verbose` without
 `--output-format json`. On any failure the reason
-goes to stderr; in json mode stdout still carries one object, with `is_error: true`
+goes to stderr, once: a failed turn whose answer is that reason (a refused gated
+tool, say) leaves stdout empty in text mode; in json mode stdout still carries one object, with `is_error: true`
 and an `error` field, so a script never has to parse a traceback. A failure
 before the turn starts (no prompt, server down) prints only `type`, `is_error`,
 `status` and `error`.
@@ -244,6 +256,9 @@ confirmation-gated tools are **denied** unless you pass
 When stdin and stdout are both an interactive terminal, GAIA asks you instead,
 as `gaia chat` does; piping either one in or out means nobody can answer, so the
 call is denied.
+A run that ends on that denial exits 1 with the refusal as its result. If a
+later tool call succeeds and the agent still answers, the answer is kept, ends
+with a note naming the skipped step, and the run exits 0.
 Skipping permissions answers the prompts but does not widen the shell: a command
 outside `run_shell_command`'s no-prompt list (`pytest`, `go test`, `npm run …`) is
 still refused, and file tools stay in the current directory. `--full-access`
@@ -271,7 +286,7 @@ A turn that built a document or data file from other files, or built an office f
 
 A model that writes its tool calls as JSON text can answer with a plan of several calls, which run without a model call between them. When the plan finishes, the agent restates the request and the whole plan before asking for an answer or another plan. Set `GAIA_AGENT_PLAN_RECAP=0` to send a one-line note instead (how many plan steps ran and how many steps are left): the plan and its results are already in the conversation, so this cuts what every later call re-sends. Models that call tools natively never take this path.
 
-The same closing call, and the same write step for a missing requested file, run when an agent is stopped for repeating one tool call with identical arguments (`max_consecutive_repeats`, default **4**): the model gets one correction first, and if it asks for the same call again the turn ends — a run that finished its work and then kept re-checking it reports what it did instead of a "can't confirm" notice. Repeats that failed or were refused get the same closing call, told what failed, and the failure is reported after the answer, so research done before the loop is kept. The same applies to one tool that keeps failing with different arguments, and to an agent that, having answered, starts work the request never asked for: the off-request call is not run, and a second one ends the turn with an answer to what you asked.
+The same closing call, and the same write step for a missing requested file, run when an agent is stopped for repeating one tool call with identical arguments, back to back or in any order as long as it keeps returning the same result (`max_consecutive_repeats`, default **4**; a wait resets the count): the model gets one correction first, and if it asks for the same call again the turn ends — a run that finished its work and then kept re-checking it reports what it did instead of a "can't confirm" notice. Repeats that failed or were refused get the same closing call, told what failed, and the failure is reported after the answer, so research done before the loop is kept. The same applies to one tool that keeps failing with different arguments, and to an agent that, having answered, starts work the request never asked for: the off-request call is not run, and a second one ends the turn with an answer to what you asked.
 
 - **Per-invocation:** pass `--max-steps <n>` to `gaia chat` (e.g. `gaia chat --max-steps 80`).
 - **Fleet-wide:** set the `GAIA_AGENT_MAX_STEPS` environment variable to change the default for every agent at once, without per-command flags.
@@ -515,7 +530,9 @@ has `id`, `roles` (`chat`, `vision`, `embedding`), `purpose`, `if_skipped`,
 `downloaded`, `recommended` (for this PC), `selected` (setup will download it),
 `skipped`, `chat_choice`, and `fits` (`null` when unknown) with `need_gb`,
 `capacity_gb` and `fit_reason` (decimal GB, converted from the GiB Lemonade reports, as
-the GPU memory API does).
+the GPU memory API does). `setup_offer` says whether the setup screen lists it as a chat
+choice: not when it doesn't fit, never for Qwen3.8 Flash Next, always for your current
+chat model.
 `disk` is the model drive's `path` and `free_gb` (decimal GB, like every size);
 `download_gb` and `disk_warning` cover the selected models. A choice that needs
 confirming exits `4` and prints `{"needs_acknowledgement": {...}}` with the `code`
@@ -577,12 +594,12 @@ CPU-only PC — `gaia init` also sets up `Qwen3.6-35B-A3B-GGUF` (a 23 GB Lemonad
 built-in MoE, run with thinking on) as the chat model,
 prints why, and records it as `default_model`. It must also fit the memory free when
 setup runs, so a PC busy with other apps keeps Gemma and says why: close them and
-re-run `gaia init`. If setup's verify step fails, no default model is recorded. It loads with the largest window the
+re-run `gaia init`. Open apps and a full disk never push a PC below Gemma. If setup's verify step fails, no default model is recorded. It loads with the largest window the
 memory holds, up to 262,144 tokens: 256K on a Strix Halo, about 88K on a 32 GB GPU
 (see [Context length follows memory](/guides/ai-providers#context-length-follows-memory)). Gemma is
-still downloaded, since vision and document-image extraction load it by name. Every
-smaller PC gets Gemma alone. A `default_model` you set yourself always wins and is
-downloaded instead of Gemma. With no local `default_model`, a downloaded local
+still downloaded, since vision and document-image extraction load it by name. Smaller
+PCs get one of the tiers in the table below. A `default_model` you set yourself always
+wins and is downloaded instead of Gemma. With no local `default_model`, a downloaded local
 model you last chatted on (for example one picked after setting up on a cloud
 model) counts as set up too, so nothing else is downloaded for chat. If Lemonade explicitly reports the configured
 vision model as missing, image questions ask you to download it first (for the
@@ -590,6 +607,31 @@ built-in VLM, use `gaia download --agent vlm`) instead of silently starting the
 download during image analysis. Gemma is about 6 GB, and `gaia init` also warns
 when it is missing. `--check` asks for the same models `gaia init` would download.
 </Note>
+
+GAIA leaves room for your other apps. Where the model shares the PC's RAM (an
+integrated GPU, a Mac, or no GPU), it first keeps the larger of 10 GB and a quarter of
+the RAM for the OS and other apps, then picks the largest model that fits the rest. A
+discrete GPU is judged on its own memory.
+
+| This PC | Default chat model | Memory it needs |
+|---|---|---|
+| A GPU with about 27 GB for models to spare: a 64 GB+ Strix Halo or a 32 GB GPU | `Qwen3.6-35B-A3B-GGUF` | ~27 GB |
+| 24–32 GB of RAM, or a 10–24 GB GPU | `Gemma-4-E4B-it-GGUF` | ~8.5 GB |
+| An 8 GB GPU | `Qwen3.5-4B-GGUF` | ~7 GB |
+| 16 GB of RAM or less (laptops, Macs, CPU-only PCs) | `Qwen3.5-2B-GGUF` | ~4 GB |
+
+Each needs its weights, vision projector and a 64K context cache. A model's context
+window also grows only into memory other apps can spare. The Qwen3.5 models run with
+thinking off and read images themselves, so on those PCs `gaia init` downloads them
+alone, without Gemma. Any model can still be chosen on a PC it fits, with
+`gaia config set default_model <id>` or in the model pickers; the pickers mark a model
+that would leave other apps little memory, and setup asks before using one. A model on
+a Ryzen AI NPU, chosen with `--profile npu`, is judged against the NPU's own memory.
+
+A PC that set up before these smaller models existed and already has Gemma keeps it
+after an update where Gemma fits its memory: setup does not download a new default. A PC
+too small for Gemma (about 8 GB of RAM) gets Qwen3.5 2B instead. Switch with
+`gaia init --use-model Qwen3.5-2B-GGUF` or in the model picker.
 
 <Note>
 `user.Qwen3.8-Flash-Next-GGUF` (an 82 GB download, multimodal, thinking on) is
@@ -680,7 +722,8 @@ never touches a Lemonade app you installed yourself.
     `LEMONADE_BASE_URL` for one session (e.g., `http://192.168.1.100:13305/api/v1`).
     `gaia init` then installs and starts nothing: it checks that server and
     downloads models through its API, without unloading your other models or
-    saving its load options there.
+    saving its load options there. It installs no backends there either: on a PC
+    with an NPU, install Lemonade's `flm:npu` backend yourself to use the NPU models.
 
     On a first run with nothing chosen yet, `gaia init` offers a new-enough
     Lemonade it finds on this PC's default ports. `--yes` never accepts that offer
@@ -1798,14 +1841,14 @@ gaia connectors <subcommand> [OPTIONS]
 
 | Subcommand | Description |
 |-----------|-------------|
-| `list` (alias `status`) | List connectors in the catalog with their status (`--json` for machine-readable output). A connector with several accounts, or one whose sign-in expired, gets a line per account underneath; the JSON row carries them in `accounts` |
+| `list` (alias `status`) | List connectors in the catalog with their status, then the MCP servers you added to `mcp_servers.json` yourself (`--json` for machine-readable output; those rows have `"custom": true`). A connector with several accounts, or one whose sign-in expired, gets a line per account underneath; the JSON row carries them in `accounts` |
 | `connect <id>` | Authorize an OAuth connector (opens a browser); `--scopes` to request specific scopes, `--grant-agent <agent-id>` to also grant the connector to that agent (e.g. `installed:gaia`) in the same flow, `--device` for the device-code flow, `--callback-port <port>` to pin the callback port for SSH forwarding. The browser sign-in link works for 15 minutes. `--add` connects another account beside the ones already connected (the provider shows its account picker); `--account <address>` reconnects that account. Signing in as the same account again updates it; a different account is added, never written over another |
 | `configure <id>` | Configure a connector — `--set KEY=VALUE` (repeatable) or `--json '<object>'` (e.g. MCP API keys), or `--client-id` / `--client-secret` to store an OAuth connector's client credentials (the secret is required for Google only; cannot be combined with `--set`/`--json`) |
 | `test <id>` | Check a configured connector. An OAuth account refreshes its sign-in. An MCP server is started once, and the check reports whether it started (with its tool count) or why it didn't. Some servers, like GitHub and Tavily, only check their key when a tool runs, so they pass with a bad key |
 | `disconnect <id>` | Remove local credentials and reset a connector's state. Also attempts a provider-side revoke when the connector supports one and owns the token — Microsoft has no revoke endpoint, and a forwarded connection's token belongs to the host app, so neither is revoked remotely; the command reports which happened. With several accounts connected, name one with `--account <address>` or remove them all with `--all`; a bare `disconnect` refuses and lists them. Agent grants are kept until the last account is removed |
 | `set-default <id> <account>` | Make that account the one agents use when they don't name an account. The first account connected is the default until changed |
 | `grants {list\|grant\|revoke}` | Manage per-agent scope grants (credential access) |
-| `activations {list\|activate\|deactivate}` | Manage per-agent MCP tool visibility (`mcp_server` connectors only) |
+| `activations {list\|activate\|deactivate}` | Manage per-agent MCP tool visibility (`mcp_server` connectors only). Takes a catalog id or the name of a server you added to `mcp_servers.json`; a server you added is on for GAIA (`installed:gaia`) until you deactivate it |
 
 **Examples:**
 
@@ -1940,8 +1983,9 @@ gaia config set default_model Qwen3.6-35B-A3B-GGUF # persist a default model
 | `default_model` | _(unset)_ | Default model ID for `gaia chat` / `gaia llm` / `gaia prompt`, `gaia schedule` runs (when no `last_model` is set), `gaia telegram` sessions, the MCP bridge's `/chat` and `/llm`, new Agent UI sessions, and every agent started without a model (including the TUI's flagship). `gaia init` sets it to `Qwen3.6-35B-A3B-GGUF` on a PC with the memory for it and never overwrites a value you set. `user.Qwen3.8-Flash-Next-GGUF` is available on a 128 GB Strix Halo; choose it here, `gaia init` never does |
 | `embedding_device` | (unset) | Where every chat embeds documents and memory: `gpu`, or unset for the GPU (`auto` unsets it). The NPU isn't accepted: its embedder's search isn't reliable yet. Set in the Agent UI under **Settings → Memory**. Changing it re-embeds stored memory |
 | `default_device` | `gpu` | Default inference device (`cpu` / `gpu` / `npu`) for commands that load without naming a model. A model always runs on the device it was built for |
-| `context_sizes` | _(empty)_ | Context window per local model, set in the Agent UI under **Settings → Model** (`gaia config set` refuses it). A model not listed gets GAIA's automatic size; `GAIA_CTX_SIZE` overrides it |
+| `context_sizes` | _(empty)_ | Context window per local model, set in the Agent UI under **Settings → Agent & model** (`gaia config set` refuses it). A model not listed gets GAIA's automatic size; `GAIA_CTX_SIZE` overrides it |
 | `custom_models` | _(empty)_ | Local models you added from a Hugging Face link, managed with [`gaia model`](#model-command), the Agent UI or the TUI (`gaia config set` refuses it) |
+| `developer_mode` | `false` | Let GAIA work on its own source: the flagship loads its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks, on `gaiapy`. Also the **Developer mode** switch in the Agent UI and `/developer` in the terminal UI. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it |
 | `dynamic_tools` | `true` | Start each flagship session on its most-used tools in short form and move to every tool at most once, which cuts the first reply and keeps the prompt cache warm. Applies to new sessions. `GAIA_DYNAMIC_TOOLS` overrides it |
 | `profile` | `chat` | Last `gaia init` profile |
 | `vision_model` | _(unset)_ | Model that reads scans and images, when you chose one in setup. Unset uses the chat model if it reads images, otherwise Gemma 4 E4B; when that one isn't downloaded, a tested image-reading model that is |
@@ -1953,7 +1997,13 @@ gaia config set default_model Qwen3.6-35B-A3B-GGUF # persist a default model
 | `hybrid_classifier_model` | _(the cheap model)_ | Model that labels each turn for `hybrid` |
 | `hybrid_classifier_timeout` | `15` | Seconds `hybrid` waits for the label (1-120) before running the turn on the strong model |
 | `hybrid_policy` | `quality` | How readily `hybrid` uses the cheap model: `quality` or `balanced`, which also sends medium-difficulty code changes to the cheap model — cheaper, with a measurable quality cost on harder fixes. See [Hybrid model](/guides/llm-gateway#hybrid-model) |
+| `flagship_agent` | unset | Which program is the GAIA agent in the Agent UI and the terminal UI: `gaiapy` (Full-featured, the Python agent: every tool and feature, the most tested) or `gaiacpp` (Fast and light, the native C++ agent: fewer features so far, beta). Unset, both run Full-featured, even when `gaiacpp` is installed. Both apps have the same switch: Settings > Agent & model in the Agent UI, `/agent` in the terminal UI |
+| `harness_mode` | unset | Which parts of the agent run: `light` (chat, files, code and the web), `balanced` (adds memory, document search and skills) or `full` (everything). Unset is Automatic: by installed RAM (16 GB or less Light, up to 32 GB Balanced, more Full), Light for Qwen3.5 2B on a PC with up to 32 GB, and never below Balanced when chat runs on a cloud model. `gaia config set harness_mode auto` (or `default`, or empty) goes back to Automatic. Shared by both apps: Settings › Features in the Agent UI, `/features` in the terminal UI. See [Features](/guides/features) |
+| `harness_parts` | `{}` | Parts switched away from the mode in use, as JSON: `gaia config set harness_parts '{"memory": true}'`. Parts: `memory`, `document_search`, `image_reading`, `web`, `skills`, `media`, `helpers`, `full_model_server` |
+| `features_notice_seen` | `false` | Set once GAIA has told the user that it picked less than Full for this PC, so the notice is not shown again. Either app sets it |
 | `cloud_reasoning_effort` | `off` | `off` sends cloud models no `reasoning_effort`, leaving each in its provider's default mode. `low`, `medium` or `high` probes each cloud model once and sends that effort to the ones that reason, at the cost of more tokens and slower replies. See [Reasoning](/guides/llm-gateway#reasoning) |
+| `run_mode` | _(unset)_ | Where chat last ran: `local` or `cloud`. `gaia config set run_mode cloud` (or `local`) switches by writing that mode's chat model to `last_model` (already in that mode, it keeps the model in use and changes nothing); an Agent UI that is open picks it up on its next start. Cloud is refused while Local only is on and, for a Fireworks AI model, without a key; it does not check that the model can run, so whatever starts it next reports that. The running model decides the mode, so picking a cloud model anywhere reads as `cloud` — see [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) |
+| `run_profiles` | `{}` | The chat model each run mode uses when it differs from that mode's default, for example `{"cloud": {"chat": "fireworks.glm-5p3-flash"}}`. Set from the Agent UI under Settings › Run mode; `gaia config set` refuses it |
 | `last_provider`, `last_model` | _(unset)_ | The model last chosen in `gaia-cli` or the Agent UI, restored on its next launch and used by `gaia schedule` runs (on `hybrid`, each run's prompt is routed like a chat turn and runs on the cheap or strong model it picks) — see [Your model is remembered](/guides/ai-providers#your-model-is-remembered). `gaia config set last_model ""` forgets it |
 | `lemonade_idle_timeout_minutes` | `15` | Stop GAIA's own Lemonade Server once no GAIA process has held it, and it has served no request, for this many minutes; `0` keeps it running until `gaia daemon stop` — see [GAIA's Lemonade Server](#gaias-lemonade-server) |
 | `lemonade_mode` | _(unset)_ | `gaia` runs GAIA's own Lemonade Server; `external` uses yours at `lemonade_base_url` and never starts one. Unset means not chosen yet, which runs GAIA's own. Setting `external` checks the server first; either change tells a running daemon. See [Use a Lemonade you already run](#use-a-lemonade-you-already-run) |
@@ -1962,6 +2012,9 @@ gaia config set default_model Qwen3.6-35B-A3B-GGUF # persist a default model
 | `lemonade_env_url_ignored` | _(unset)_ | The `LEMONADE_BASE_URL` value GAIA's own server was chosen over in the Agent UI's setup. GAIA ignores that variable (and `LEMONADE_API_KEY`) while it still holds this value. `gaia config set lemonade_env_url_ignored ""` lets it apply again |
 | `undo_retention_days` | `7` | Days to keep the copies that let a turn's file changes be undone — see [Undo a turn](/guides/agent-ui/documents#undo-a-turn) |
 | `undo_max_mb` | `500` | Megabytes those copies may use; the oldest turns are removed first; the size limit never removes the newest |
+| `image_model` | _(unset = `SDXL-Turbo`)_ | The Lemonade model GAIA creates images with when a request names none — see [Settings → Image creation](/guides/agent-ui#settings) |
+| `image_size` | _(unset = auto)_ | `WIDTHxHEIGHT` for those images, or `auto` for the model's own default. Sizes differ per model, so set it to `auto` when you change `image_model` here (Settings and `/image` do that for you) |
+| `image_steps` | _(unset = auto)_ | Generation steps (1–100), or `auto` for the model's own default |
 | `project_context` | _(unset = auto)_ | Whether the agent puts a repository's `CLAUDE.md`, `AGENTS.md` and `.claude/skills` in its prompt: `full`, `off`, or `auto` to decide per model (Claude gets them, other models don't), after you trust the folder when asked. `GAIA_PROJECT_CONTEXT` overrides it — see [Project instructions and skills](/guides/project-map#project-instructions-and-skills) |
 | `read_aloud_voice` | _(unset = `af_bella`)_ | The Kokoro voice the Agent UI and the TUI read replies in, such as `bm_george`; any other value is refused — see [Read aloud](/guides/agent-ui/chat#read-aloud) |
 | `read_aloud_speed` | `100` | Read-aloud speed, as a percentage of normal (50–200) |
@@ -2001,8 +2054,10 @@ wasn't checked. `gaia config show` lists the policy file and the current level.
 
 What it does not cover:
 
-- Non-AI network features: web page fetch, connectors and MCP servers keep working
-  and keep their own permissions.
+- Web search, page fetch, file download, connectors and MCP servers: they keep
+  working and keep their own permissions. Local only is about which models answer,
+  not about using the web. To keep a chat off the internet, turn off its Internet
+  setting instead.
 - A Lemonade Server you run on another machine: GAIA treats the models it lists as
   local, so prompts go to that machine.
 - An agent sidecar built before this setting existed: it runs its
@@ -2065,11 +2120,15 @@ or link-local address (`169.254.169.254`, `fe80::/10`,
 and Python for the rest of that turn. Private LAN addresses stay reachable from
 the shell.
 
-Four things hold in every mode, full access included. Tokens in shell and
+Five things hold in every mode, full access included. Tokens in shell and
 Python output, such as the one in a `git remote -v` URL, are masked before the
-model reads it. A call you declined stays declined for the rest of that request.
-A calendar change and an outgoing email still wait for a person. And a folder
-you removed from a chat is not used as the shell's working folder.
+model reads it. A call you declined stays declined: that exact call for the rest
+of the chat, another route to it for that request. A calendar change and an
+outgoing email still wait for a person. A folder
+you removed from a chat is not used as the shell's working folder. And the file
+tools open nothing in GAIA's chat data (`~/.gaia/chat`) except what is attached
+to the chat, so one chat can't read another's documents or attachments that
+way.
 
 Full access is one of three permission modes. `Shift+Tab` in the TUI cycles
 them, and the status bar shows the one that is on:
@@ -2078,7 +2137,7 @@ them, and the status bar shows the one that is on:
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
 | `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, and on Windows a file that shadows a program. Never the home folder or a drive root |
-| `full access` | Nothing |
+| `full access` | Nothing. Deletes run only here: in the other modes a delete GAIA would ask about is refused, with no prompt |
 
 Ways to turn full access on — each is deliberate:
 
@@ -2238,9 +2297,9 @@ When that server can't be reached, `gaia download` (with or without `--list` or
 `--clear-cache`) says so and exits `1`.
 
 **Available Agents:**
-chat, bash, talk, rag, vlm, minimal, mcp, sd
+chat, talk, rag, vlm, minimal, mcp, sd
 
-`gaia download --agent talk` also fetches the Kokoro voice model (`kokoro-v1`), which the GAIA agent's `text_to_speech` tool needs and never downloads itself.
+`gaia download --agent talk` also fetches the Kokoro voice model (`kokoro-v1`), which the GAIA agent's `text_to_speech` and `dictate_document` tools need and never download themselves. On macOS, where GAIA doesn't offer the voice yet, it refuses `kokoro-v1` with the reason and exits 1.
 
 **Examples:**
 
@@ -2358,7 +2417,7 @@ case a free one is picked and remembered, and the key changes with it. `start` w
 so the secret never lands in terminal scrollback, shell history or a CI log:
 
 ```
-✅ Embedded Lemonade 2026.44.1 running on http://localhost:62232/api/v1
+✅ Embedded Lemonade 2026.48.3 running on http://localhost:62232/api/v1
    pid 26080   logs: ~/.gaia/lemonade/lemond.log
 
    The instance is private. Load its URL and API key with:
@@ -2443,8 +2502,9 @@ are fetched separately, and only the ones your hardware needs:
 | `flm:npu` | ~169 MB | Ryzen AI NPU |
 | `llamacpp:rocm` | ~4.3 GB | ROCm, including a per-GPU runtime |
 
-GAIA's default models (`Gemma-4-E4B-it-GGUF`, `embeddinggemma-300m`) run on the
-`llamacpp` backends, so CPU + Vulkan is enough for the common case:
+GAIA's default models (the chat model [setup picks for this PC](#choosing-models)
+and `embeddinggemma-300m`) run on the `llamacpp` backends, so CPU + Vulkan is
+enough for the common case:
 
 ```bash
 gaia lemonade embedded install-backend llamacpp:vulkan
@@ -2576,7 +2636,6 @@ gaia eval agent [OPTIONS]
 | `--model` | string | `claude-opus-5` | Driver **and** judge — it runs each scenario as well as scoring it, so it must match the baseline you compare against |
 | `--iterations` | integer | `1` | Run each scenario N times for reliability measurement |
 | `--keep-sessions` | flag | false | Don't delete Agent UI sessions after eval — leave them for manual inspection |
-| `--device` | `cpu`\|`gpu`\|`npu` | – | Inference device hint for the run |
 | `--budget` | string | `2.00` | Maximum USD spend per scenario |
 | `--timeout` | integer | `900` | Per-scenario timeout in seconds (auto-scaled for complex scenarios) |
 | `--audit-only` | flag | false | Run architecture audit without LLM calls (free) |
@@ -2740,6 +2799,7 @@ Run an agent on real coding, data and Q&A tasks and score what the finished proj
 gaia eval tasks run --suite core                   # Run the core tasks, then judge them
 gaia eval tasks run --suite adversarial            # Only the trap tasks (red suite, flaky test, hang, ...)
 gaia eval tasks run --suite full --no-judge        # All tasks, skip the judge
+gaia eval tasks run --suite research --model <m>    # Cited web research reports, checked against what was fetched
 gaia eval tasks judge eval/results/eval-tasks-<ts> # Grade a finished run's quality
 gaia eval tasks gate eval/results/eval-tasks-<ts> --enforce  # Fail on a missed expectation
 gaia eval tasks propose runs/qwen-everyday --out eval/tasks/expectations/<model>.everyday.json  # Limits every repeat met
@@ -2758,7 +2818,7 @@ gaia eval tasks gateway --port 8788                # One model gateway for a who
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--harness` | `gaia` | `gaia` (the flagship) or `claude-code` (`claude -p`) |
+| `--harness` | `gaia` | `gaia` (the flagship), `claude-code` (`claude -p`) or `gaiacpp` (the native agent; the binary on PATH or the one `GAIA_BENCH_GAIACPP` names) |
 | `--repeats` | `1` | Run the suite N times, into `<out>/r1`, `<out>/r2`… |
 | `--tasks` | all | Comma-separated task ids to run from the suite |
 | `--run-timeout` | `1800` | Wall-clock cap per task, the same for every harness |
@@ -2766,6 +2826,7 @@ gaia eval tasks gateway --port 8788                # One model gateway for a who
 | `--gateway-url` | started per run | A model gateway already running |
 | `--fence` | off | Fence the agent off the answer keys (macOS only) |
 | `--full-access` | off | Give GAIA the reach Claude Code has with permissions skipped |
+| `--research-command` | off | Send each research task as `/research <prompt>` (GAIA's research mode) |
 | `--meter` | none | `fireworks`: read real cost from the provider's billing meter |
 | `--therock-url` | `https://github.com/ROCm/TheRock` | Source for the `therock` suite |
 
@@ -2921,7 +2982,7 @@ Skills are discovered from these roots, highest precedence first:
 | `agent-bundled` | An agent package's own `skills/` directory | No |
 | `user` | `~/.gaia/skills/` (honors `GAIA_CONFIG_DIR`) | **Yes** — where `create` and `import` install |
 | `claude-project` | The agent's project's `.claude/skills/` | No — listed in the skill catalog like Claude Code lists them, for a model that gets the full project context (see `project_context` under [Configuration](#configuration)); its `tools.py` and CLI grants stay withheld, since cloning a repo is not consent to run its code |
-| `claude-import` | `./.claude/skills/` (when no project is known) then `~/.claude/skills/` | No — read-only Claude Code import, loadable by name but not listed in the catalog |
+| `claude-import` | `./.claude/skills/` (when no project is known), then `~/.claude/skills/`, then the skills of enabled Claude Code plugins, named `<plugin>:<skill>` as Claude Code names them | No — read-only Claude Code import, loadable by name but not listed in the catalog |
 
 ### Subcommands
 
@@ -3964,7 +4025,7 @@ gaia daemon stop-agent gaia               # stop one sidecar, daemon stays up
 | `restart` | — | `stop` followed by `start`. |
 | `logs` | `--lines`, `--follow` | Print (or stream) the daemon log tail. |
 | `agents` | — | List every registered sidecar agent: id, state, and (when running) mode, pid, port, contract version — never the bearer token. Dev-mode entries also show their source dir; user-mode and stopped entries always report `dev_src_dir: null`. |
-| `start-agent <id>` | `--mode user\|dev`, `--dev-src-dir <path>` | Start (or attach to) one agent's sidecar, auto-starting the daemon if needed. Requesting a mode different from the running sidecar's is a loud conflict — stop it first. For `--mode dev`, this shell's own checkout is resolved (via `git rev-parse --show-toplevel`, or the explicit `--dev-src-dir` escape hatch) and compared — never executed — against the checkout the daemon is already anchored to; a mismatch is refused loudly, naming both checkouts and the fix (restart the daemon from a Python environment/editable install rooted at your checkout — a per-user daemon otherwise silently serves whichever checkout launched it, regardless of where you run the CLI from). `--dev-src-dir` must be an absolute path ending in `hub/agents/<id>/python` (e.g. `/path/to/gaia/hub/agents/gaia/python`), not the repo root — a mis-shaped path is rejected up front, naming the corrected path to pass instead. For `--mode user` run from inside a GAIA checkout, that checkout's `hub/agents/<id>/npm/binaries.lock.json` is compared by SHA-256 against the daemon's own lock; if they pin different binaries (or the daemon has no lock), the start is refused, naming both lock files and the repo root to restart the daemon from. Outside a checkout there is no pin to compare and nothing is sent. |
+| `start-agent <id>` | `--mode user\|dev`, `--dev-src-dir <path>` | Start (or attach to) one agent's sidecar, auto-starting the daemon if needed. Requesting a mode different from the running sidecar's is a loud conflict — stop it first; a running `gaiacpp` has no dev variant, so either mode attaches to it, and with `gaiacpp` chosen as the agent no checkout is resolved or compared. Otherwise, for `--mode dev`, this shell's own checkout is resolved (via `git rev-parse --show-toplevel`, or the explicit `--dev-src-dir` escape hatch) and compared — never executed — against the checkout the daemon is already anchored to; a mismatch is refused loudly, naming both checkouts and the fix (restart the daemon from a Python environment/editable install rooted at your checkout — a per-user daemon otherwise silently serves whichever checkout launched it, regardless of where you run the CLI from). `--dev-src-dir` must be an absolute path ending in `hub/agents/<id>/python` (e.g. `/path/to/gaia/hub/agents/gaia/python`), not the repo root — a mis-shaped path is rejected up front, naming the corrected path to pass instead. For `--mode user` run from inside a GAIA checkout, that checkout's `hub/agents/<id>/npm/binaries.lock.json` is compared by SHA-256 against the daemon's own lock; if they pin different binaries (or the daemon has no lock), the start is refused, naming both lock files and the repo root to restart the daemon from. Outside a checkout there is no pin to compare and nothing is sent. |
 | `stop-agent <id>` | — | Tree-kill one agent's sidecar; the daemon keeps running. Attach-only: no daemon running → clear error, exit 1. A sidecar surviving the kill is a loud failure, never silent. |
 
 A daemon also shuts down on its own, logging why, within a few seconds of its
@@ -4011,7 +4072,7 @@ contract; every route needs `Authorization: Bearer <token>` from
 | `GET /daemon/v1/lemonade/target` | Which Lemonade GAIA uses and who chose it, with the saved API key for your own server (for the terminal UI, which can't read the Python credential store). Host API ≥ 1.5 |
 | `POST /daemon/v1/shutdown` | graceful drain + exit |
 | `GET /daemon/v1/agents` | registered sidecars — never the bearer token |
-| `POST /daemon/v1/agents/{id}/ensure` | spawn-or-attach; the body carries the sidecar token. A failure names its cause in the `X-GAIA-Error-Kind` header: `start_failed`, `out_of_date`, `capacity`, `mode_conflict` or `not_installed` |
+| `POST /daemon/v1/agents/{id}/ensure` | spawn-or-attach; the body carries the sidecar token. A failure names its cause in the `X-GAIA-Error-Kind` header: `start_failed`, `out_of_date`, `capacity`, `mode_conflict`, `not_installed` or `harness_unavailable` (the saved `flagship_agent` is one this version can't run) |
 | `POST /daemon/v1/agents/{id}/stop` | tree-kill + verify the pid is gone |
 | `GET /daemon/v1/catalog` | Download-server catalog merged with local install state (`?refresh` / `?installed_only` / `?include_unsupervised`). Each entry carries `installable_version` (the newest version whose `min_gaia_version` this core meets) and `requires_gaia_version` (set when the latest needs a newer core); `update_available` only counts an installable version. An entry whose published floor is unreadable carries `core_gate_error` and offers nothing to install |
 | `POST /daemon/v1/agents/{id}/install` | 202, queue an install (`{"version": "...", "trusted": true}`, both optional; `version` defaults to the newest version this core meets; `trusted` defaults to **false** → 403 for a non-verified agent; 409 when the version needs a newer core) |
@@ -4605,7 +4666,7 @@ consent prompt on every share. Normal mode exposes none of this. See the
 [developer engineering guide](/guides/harness-engineering) for the full workflow.
 
 ```bash
-gaia engineering --developer-mode {setup,connect,share,status,append,approve-code,open,revoke} [OPTIONS]
+gaia engineering --developer-mode {setup,connect,share,fix,status,append,approve-code,open,revoke} [OPTIONS]
 ```
 
 ### Subcommands
@@ -4615,6 +4676,7 @@ gaia engineering --developer-mode {setup,connect,share,status,append,approve-cod
 | `gaia engineering setup` | Prepare the cached source repository used for worktrees |
 | `gaia engineering connect <claude\|codex>` | Write a private MCP pairing configuration for the chosen coding app |
 | `gaia engineering share <claude\|codex> --summary <text> --context-file <path>` | Review and share an explicit, consent-gated context snapshot |
+| `gaia engineering fix "<problem>" [--coder gaia\|claude-code] [--model <id>] [--repo <path>] [--worktrees-dir <path>] [--time-limit <s>] [--json]` | Make a git worktree from the commit this GAIA runs (under `~/gaia-fixes`) and run a coding agent on the problem inside it: with no `--coder`, the coder chosen on the Developer screen (`developer_coder` in `~/.gaia/config.json`; GAIA on `fireworks.deepseek-v4p1-flash` unless changed), or `claude -p` with `--coder claude-code`. Prints the branch, the folder and the files changed, and applies nothing to the running GAIA. The coder runs with full access (your permissions, its own tool calls approved, test runners allowed) and is told to stay in that folder and not to commit or push, so review the branch before merging it. Needs a source checkout (or `--repo`) and developer mode, which the saved switch also satisfies |
 | `gaia engineering status <job_id>` | Show a shared job's diagnosis, approval and preview state |
 | `gaia engineering append <job_id> --context-file <path>` | Append follow-up feedback to an existing job |
 | `gaia engineering approve-code <job_id>` | Approve the code scope for the displayed diagnosis revision |
