@@ -232,6 +232,23 @@ agent.connectMcpServer("my_server", {
 // Tools are available as mcp_my_server_<tool_name>
 ```
 
+### Coordinating Several Agents
+
+Separate `Agent` instances are independent, so your program can run several with
+different roles and pass results between them. `examples/plan_review_agents.cpp`
+does this with a planner and a reviewer: your code owns the loop, sends the plan
+to the reviewer and the reviewer's feedback back to the planner, and stops on
+approval or after a set number of rounds.
+
+**Get each decision as a typed tool call, not as text.** `processQuery()` returns
+free text; there is no schema-constrained result. Give each agent a tool such as
+`submit_verdict(approved: boolean, feedback: string)` and read the decision from
+its callback. The tool registry checks required parameters and types before the
+callback runs (unless the tool sets its own `validateArgs`, which replaces that
+check), so a malformed decision goes back to the model as an error and never
+reaches your code. Treat a turn that ends without the call as a failure.
+The example's `plan_review.h` shows the pattern.
+
 ---
 
 ## AgentConfig Reference
@@ -263,6 +280,15 @@ config.debug = true;
 | `streaming` | `bool` | `false` | Enable streaming responses from the LLM — implemented via `LemonadeClient::chatCompletionsStreaming()` + `SseParser`. A server error event or an unparseable stream event raises `std::runtime_error` with the server's message. An exception thrown by your token callback propagates to the caller |
 | `temperature` | `double` | `0.7` | LLM sampling temperature (`0.0` = deterministic, `1.0` = creative) |
 
+### Long Conversations
+
+The agent drops whole old turns when a conversation outgrows the context window;
+it does not summarize them, and that is a design choice rather than a gap to be
+filled. GAIA keeps long-running knowledge in memory and document retrieval
+instead of compacting history, and `gaiacpp` itself sets `maxHistoryMessages` to
+`0`. A tool result over `maxToolResultChars` stays readable in full through
+`read_tool_output`.
+
 ---
 
 ## Project Structure
@@ -293,7 +319,10 @@ cpp/
     process_agent.cpp       # Process Analyst Agent (Win32 + PowerShell tools)
     security_demo.cpp       # Tool-policy / confirmation security demo
     vlm_agent.cpp           # Vision-language (image) demo
+    plan_review_agents.cpp  # Planner + reviewer agents coordinated by the caller
   tests/
+    support/include/gaia/testing/
+      mock_llm_server.h     # Mock LLM server, installed for your own tests
     test_agent.cpp
     test_tool_registry.cpp
     test_tool_draft.cpp
@@ -312,6 +341,7 @@ cpp/
       test_integration_health.cpp
   cmake/
     gaia_coreConfig.cmake.in  # Package config for find_package consumers
+    gaia_version.cmake        # Library version, read from src/gaia/version.py
 ```
 
 ---

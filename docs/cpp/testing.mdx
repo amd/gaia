@@ -46,6 +46,8 @@ Unit tests are built by default and run without an LLM server. They cover all tw
 | Git tools | `test_git_tools.cpp` | `git_status`/`git_diff`/`git_log`/`git_show` |
 | Session store | `test_session.cpp` | Session persistence (save/list/resume) |
 | REPL | `test_repl.cpp` | Interactive REPL loop and slash-command parsing |
+| Installed test double | `test_testing_lib.cpp` | `gaia::testing::MockLlmServer`, the mock LLM server installed for your own tests ([how to use it](/cpp/integration#testing-your-agent-without-a-model)) |
+| Plan-review example | `test_plan_review_example.cpp` | The two-agent orchestration in `examples/plan_review.h`: typed decisions, feedback rounds, malformed and missing decisions |
 
 <Note>
   Three additional modules — `test_tui_markdown.cpp` (markdown renderer), `test_tui_transcript.cpp` (transcript model), and `test_tui_app.cpp` (event loop, streaming, confirmation modal) — are compiled into `tests_mock` only when `GAIA_BUILD_TUI=ON` (the default). They assert against real rendered frames via `ftxui::Screen::Create()` + `Render()` + `ToString()`, so a change that stops output reaching the screen fails the suite.

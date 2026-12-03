@@ -269,8 +269,11 @@ gaia/                           # repo root
     │   └── package_lemonade.py # Packages gaiacpp as a Lemonade release archive
     ├── examples/
     │   ├── health_agent.cpp    # Windows System Health Agent (MCP/CUA demo)
-    │   └── wifi_agent.cpp      # Wi-Fi Troubleshooter (registered-tool demo)
+    │   ├── wifi_agent.cpp      # Wi-Fi Troubleshooter (registered-tool demo)
+    │   └── plan_review_agents.cpp  # Planner + reviewer agents coordinated by the caller
     ├── tests/
+    │   ├── support/include/gaia/testing/
+    │   │   └── mock_llm_server.h   # Mock LLM server, installed as gaia::gaia_testing
     │   ├── test_agent.cpp
     │   ├── test_tool_registry.cpp
     │   ├── test_tool_draft.cpp
@@ -291,8 +294,14 @@ gaia/                           # repo root
     │       ├── test_integration_wifi.cpp
     │       └── test_integration_health.cpp
     └── cmake/
-        └── gaia_coreConfig.cmake.in  # Package config for find_package consumers
+        ├── gaia_coreConfig.cmake.in  # Package config for find_package consumers
+        └── gaia_version.cmake    # Library version, read from src/gaia/version.py
 ```
+
+`gaia_core` carries GAIA's release version, and `find_package(gaia_core 0.27)` accepts
+any 0.27.x. Which headers are stable, and how to test an agent against
+`gaia::gaia_testing` without a model, are in
+[C++ integration](../docs/cpp/integration.mdx#versions-and-header-stability).
 
 ---
 

@@ -19,6 +19,31 @@ endif()
 # library so it appears in the exported link interface either way.
 find_dependency(yaml-cpp REQUIRED)
 
+# FTXUI (the TUI) is linked the same way when gaia_core was built with it.
+if(@GAIA_BUILD_TUI@)
+    find_dependency(ftxui REQUIRED)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/gaia_coreTargets.cmake")
+
+# COMPONENTS testing: gaia::gaia_testing, the mock LLM server for embedders' tests.
+# Installed only when gaia_core was built with GAIA_BUILD_TESTING_LIB=ON.
+set(gaia_core_testing_FOUND FALSE)
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/gaia_testingTargets.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/gaia_testingTargets.cmake")
+    set(gaia_core_testing_FOUND TRUE)
+endif()
+foreach(_gaia_comp IN LISTS gaia_core_FIND_COMPONENTS)
+    if(NOT _gaia_comp STREQUAL "testing")
+        set(gaia_core_${_gaia_comp}_FOUND FALSE)
+        if(gaia_core_FIND_REQUIRED_${_gaia_comp})
+            set(gaia_core_NOT_FOUND_MESSAGE
+                "gaia_core has no component '${_gaia_comp}'; the only one is 'testing'.")
+        endif()
+    elseif(NOT gaia_core_testing_FOUND AND gaia_core_FIND_REQUIRED_testing)
+        set(gaia_core_NOT_FOUND_MESSAGE "gaia_core was installed without its 'testing' component. \
+Rebuild and install gaia_core with -DGAIA_BUILD_TESTING_LIB=ON.")
+    endif()
+endforeach()
 
 check_required_components(gaia_core)
