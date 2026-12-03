@@ -282,6 +282,8 @@ config.debug = true;
 | `streaming` | `bool` | `false` | Enable streaming responses from the LLM — implemented via `LemonadeClient::chatCompletionsStreaming()` + `SseParser`. A server error event or an unparseable stream event raises `std::runtime_error` with the server's message. A streamed tool call's arguments are read as JSON text or as an already-decoded object; any other type is an unparseable event, never a call with no arguments. A stream that sends no new output for the request's time limit (keep-alive lines don't count), or a reply over `LemonadeClient::maxReplyBytes()` (64 MB), is ended with an error. An exception thrown by your token callback propagates to the caller |
 | `temperature` | `double` | `0.7` | LLM sampling temperature (`0.0` = deterministic, `1.0` = creative) |
 
+Every field, with its JSON key for `AgentConfig::fromJson()`, is listed in the [settings reference](/cpp/gaiacpp-reference#settings-file).
+
 ### Long Conversations
 
 The agent drops whole old turns when a conversation outgrows the context window;
