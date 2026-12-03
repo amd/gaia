@@ -272,8 +272,9 @@ public:
     /// reset when a run starts, so a Stop that lands just before one holds.
     void setCancelCheck(std::function<bool()> check) { cancelCheck_ = std::move(check); }
     /// One more check beside it. setCancelCheck() replaces only the check it set, never an added one.
-    /// With an `owner`, adding again for that owner replaces its check, and the check is dropped
-    /// once the owner is destroyed. Safe from any thread, including during a run.
+    /// With an `owner`, adding again for that owner replaces its check, and the check never runs
+    /// once the owner is destroyed (an owner already gone adds nothing). Safe from any thread,
+    /// including during a run.
     void addCancelCheck(std::function<bool()> check, std::weak_ptr<const void> owner = {});
 
     /// Called after every model call and tool call of a turn, as it happens,
@@ -653,6 +654,9 @@ private:
             added = addedCancelChecks_;
         }
         for (const auto& entry : *added) {
+            // Held across the call, so a check never runs once its owner is gone.
+            std::shared_ptr<const void> owner;
+            if (entry.owned && !(owner = entry.owner.lock())) continue;
             if (entry.check()) return true;
         }
         return false;

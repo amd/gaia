@@ -1728,6 +1728,10 @@ json Agent::callMcpTool(const std::string& serverName, const std::string& toolNa
                                             : "Reconnecting to the server failed too.")}};
         }
     }
+    // Stopped already: starting the server again only to stop it would hold the turn up.
+    if (cancelRequested()) {
+        return stoppedResult(MCPCancelledError("MCP tool call cancelled before reconnecting to '" + serverName + "'."));
+    }
     console_->printWarning("MCP server '" + serverName + "' disconnected -- attempting reconnect");
 
     // Reconnect once and retry
@@ -2232,11 +2236,16 @@ std::string Agent::stopReason() const {
 }
 
 void Agent::addCancelCheck(std::function<bool()> check, std::weak_ptr<const void> owner) {
-    const bool owned = !owner.expired();
+    const std::weak_ptr<const void> none;
+    const bool owned = owner.owner_before(none) || none.owner_before(owner);  // an owner was given
+    if (owned && owner.expired()) return;
     const auto sameOwner = [&owner](const AddedCancelCheck& c) {
         return !c.owner.owner_before(owner) && !owner.owner_before(c.owner);
     };
+    // Outlives the lock: a replaced check's captures may add a check as they are destroyed.
+    std::shared_ptr<const std::vector<AddedCancelCheck>> old;
     std::lock_guard<std::mutex> lock(addedCancelChecksMutex_);
+    old = addedCancelChecks_;
     auto next = std::make_shared<std::vector<AddedCancelCheck>>();
     next->reserve(addedCancelChecks_->size() + 1);
     for (const auto& c : *addedCancelChecks_) {

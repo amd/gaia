@@ -1302,10 +1302,34 @@ TEST(JsonEventLifetime, AnOwnedCancelCheckIsReplacedAndDroppedWithItsOwner) {
     EXPECT_FALSE(agent.isCancelled());
     EXPECT_EQ(calls.load(), 1) << "adding for the same owner must replace, not pile up";
     owner.reset();
-    agent.addCancelCheck([] { return false; });  // any add drops checks whose owner is gone
     calls = 0;
     EXPECT_FALSE(agent.isCancelled());
-    EXPECT_EQ(calls.load(), 0) << "a check outlived its owner";
+    EXPECT_EQ(calls.load(), 0) << "a check ran after its owner was gone";
+    // An owner already gone adds nothing, where it used to add a check nothing could remove.
+    std::weak_ptr<const void> expired;
+    {
+        auto brief = std::make_shared<int>(0);
+        expired = brief;
+    }
+    agent.addCancelCheck([&calls] { ++calls; return true; }, expired);
+    EXPECT_FALSE(agent.isCancelled());
+    EXPECT_EQ(calls.load(), 0);
+}
+
+TEST(JsonEventLifetime, AReplacedCheckMayAddACheckAsItIsDestroyed) {
+    bench::MockLlmServer mock;
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    auto owner = std::make_shared<int>(0);
+    struct AddsOnDestroy {
+        Agent* agent;
+        ~AddsOnDestroy() { if (agent) agent->addCancelCheck([] { return false; }); }
+    };
+    auto holder = std::make_shared<AddsOnDestroy>(AddsOnDestroy{&agent});
+    agent.addCancelCheck([holder] { return false; }, owner);
+    holder.reset();
+    agent.addCancelCheck([] { return false; }, owner);  // replaces it: the old capture is destroyed here
+    EXPECT_FALSE(agent.isCancelled());
 }
 
 TEST(JsonEventLifetime, AttachingTheSameHandlerAgainKeepsOneWorkingCheck) {
@@ -1321,11 +1345,12 @@ TEST(JsonEventLifetime, AttachingTheSameHandlerAgainKeepsOneWorkingCheck) {
         h.cancelConfirmations();
         EXPECT_TRUE(agent.isCancelled());
     }
-    // The confirm callback holds the old state until the next attach replaces it.
+    // At once, not only after the next attach: the agent's confirm callback still holds the state.
+    EXPECT_FALSE(agent.isCancelled()) << "a destroyed handler's stop outlived it";
     JsonEventOutputHandler next(stdioOptions(out));
     next.attach(agent);
     next.attach(agent);
-    EXPECT_FALSE(agent.isCancelled()) << "a destroyed handler's stop outlived it";
+    EXPECT_FALSE(agent.isCancelled());
     next.cancelConfirmations();
     EXPECT_TRUE(agent.isCancelled());
 }

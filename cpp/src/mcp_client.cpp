@@ -537,6 +537,7 @@ struct StdioTransport::Impl {
     int stdoutFd = -1;
     bool running = false;
     mutable bool exited = false;  // the server has exited; left unreaped so its pid and group stay reserved
+    mutable bool gone = false;    // someone else reaped it (SIGCHLD ignored): its pid may belong to another process
     std::string pending;  // output read past the last whole line
 
     ~Impl() {
@@ -548,27 +549,47 @@ struct StdioTransport::Impl {
         if (stdinFd >= 0) { close(stdinFd); stdinFd = -1; }
         if (stdoutFd >= 0) { close(stdoutFd); stdoutFd = -1; }
         if (running && pid > 0) {
+            running = false;
+            leaderExited();
+            if (gone) return;  // nothing of ours is known to hold this pid any more
             // The whole group: a wrapper (npx, uvx) leaves the real server as a grandchild.
             kill(-pid, SIGTERM);
             kill(pid, SIGTERM);  // backstop if setpgid did not take
-            for (int i = 0; i < 50 && !leaderExited(); ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            // Reap the leader once it exits. While any member lives the group id stays taken, so
+            // probing the group then shows whether a wrapper's real server is still shutting down.
+            bool reaped = false;
+            bool groupEmpty = false;
+            for (int i = 0; i < 100 && !groupEmpty; ++i) {
+                if (!reaped && leaderExited()) {
+                    int status;
+                    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+                    reaped = true;
+                }
+                if (reaped && kill(-pid, 0) != 0) groupEmpty = true;
+                else std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
-            // The unreaped leader keeps the group id reserved, so this cannot reach another group.
+            if (groupEmpty) return;
             kill(-pid, SIGKILL);
-            kill(pid, SIGKILL);
-            int status;
-            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-            running = false;
+            if (!reaped) {
+                kill(pid, SIGKILL);
+                int status;
+                while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            }
         }
     }
 
     /// True once the server has exited, without reaping it.
     bool leaderExited() const {
         if (exited) return true;
-        siginfo_t info{};
-        if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == 0) {
-            return false;
+        for (;;) {
+            siginfo_t info{};
+            if (waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0) {
+                if (info.si_pid == 0) return false;
+                break;
+            }
+            if (errno == EINTR) continue;
+            gone = true;  // ECHILD: already reaped, so the pid is no longer ours to signal
+            break;
         }
         exited = true;
         return true;
@@ -600,6 +621,7 @@ struct StdioTransport::Impl {
         const long maxFd = sysconf(_SC_OPEN_MAX);
 
         exited = false;
+        gone = false;
         pid = fork();
         if (pid < 0) {
             close(stdinPipe[0]); close(stdinPipe[1]);

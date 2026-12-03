@@ -78,6 +78,7 @@ struct JsonEventOutputHandler::State {
     bool gone = false;                        // handler destroyed or output failed: nobody can answer
     std::atomic<bool> cancelled{false};       // until the next run starts
     std::atomic<bool> readerLost{false};      // the output failed: the run has nobody to report to
+    std::atomic<bool> handlerGone{false};     // the handler was destroyed: it stops no more runs
     unsigned long long runs = 0;
     std::string runId;
     std::string baseUrl;  // the attached agent's model server, for the error a failed run ends in
@@ -248,6 +249,7 @@ JsonEventOutputHandler::~JsonEventOutputHandler() {
         std::lock_guard<std::mutex> lock(state_->outMutex);
         state_->outClosed = true;
     }
+    state_->handlerGone = true;
     std::lock_guard<std::mutex> lock(state_->m);
     state_->gone = true;
     state_->cv.notify_all();
@@ -274,8 +276,9 @@ void JsonEventOutputHandler::attach(Agent& agent) {
     std::weak_ptr<State> weak = state_;
     agent.addCancelCheck(
         [weak] {
+            // The agent's confirm callback keeps the state alive past the handler, so ask it.
             const std::shared_ptr<State> alive = weak.lock();
-            return alive && alive->stopRequested();
+            return alive && !alive->handlerGone && alive->stopRequested();
         },
         std::weak_ptr<const void>(state_));
 }

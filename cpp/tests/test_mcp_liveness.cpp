@@ -599,6 +599,31 @@ TEST(MCPAgentLivenessTest, AnMcpCallEndedByTheTurnsTimeLimitSaysSo) {
     EXPECT_TRUE(contains(told, "the user did not stop it")) << told;
 }
 
+TEST(MCPAgentLivenessTest, AStoppedTurnDoesNotStartTheServerAgainJustToStopIt) {
+    ServerLog log("agent-no-reconnect");
+    bench::MockLlmServer mock;
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.silentMode = true;
+    McpTestAgent agent(cfg);
+    agent.initForTest();
+    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log)));
+    agent.toolRegistry().executeTool("mcp_h_get_script", {{"script", {{{"reply", json::object()}}, {{"exit", 0}}}}});
+    ASSERT_EQ(log.pids().size(), 1u);
+    bool exited = false;
+    for (int i = 0; i < 250 && !exited; ++i) {
+        exited = processExited(log.pids().front());
+        if (!exited) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_TRUE(exited) << "the server did not exit";
+
+    agent.setCancelCheck([] { return true; });
+    const json r = agent.toolRegistry().executeTool("mcp_h_get_script", {{"script", kHang}});
+    EXPECT_TRUE(contains(r.dump(), "cancelled before reconnecting")) << r.dump();
+    EXPECT_EQ(log.pids().size(), 1u) << "a second server was started for a turn that had already stopped";
+}
+
 TEST(MCPAgentLivenessTest, AStopRightAfterAReconnectSaysWhyLikeAnyOther) {
     ServerLog log("agent-reconnect-budget");
     bench::MockLlmServer mock;
@@ -1178,5 +1203,70 @@ TEST(MCPCancelTest, StoppingAStdioServerStartedByAWrapperEndsTheWholeGroup) {
         if (!alive.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     for (long pid : alive) ADD_FAILURE() << "process " << pid << " outlived the server (grandchild " << grandchild << ")";
+}
+
+namespace {
+
+// Starts the hostile server behind a wrapper whose background `body` is the "real" server,
+// stops it mid-call, and returns how long the stop took. `grandchild` gets the body's pid.
+std::chrono::milliseconds stopWrappedServer(ServerLog& log, const std::string& tag, const std::string& body,
+                                            long& grandchild) {
+    const fs::path dir = fs::path(log.path()).parent_path();
+    const std::string pidFile = (dir / (tag + ".pid")).string();
+    const fs::path wrapper = dir / (tag + ".sh");
+    {
+        std::ofstream out(wrapper);
+        out << "#!/bin/sh\nFLAG=\"$4\"\n( " << body << " ) </dev/null >/dev/null 2>&1 &\n"
+            << "echo $! > \"$1\"\nexec \"$2\" \"$3\"\n";
+    }
+    StdioTransport transport(
+        "/bin/sh", {wrapper.string(), pidFile, MCP_HOSTILE_SERVER_BIN, log.path(), (dir / (tag + ".flag")).string()}, 10,
+        false);
+    EXPECT_TRUE(transport.connect());
+    transport.sendRequest("tools/call", call(json::array({{{"reply", json::object()}}})));
+    grandchild = 0;
+    for (int i = 0; i < 200 && grandchild == 0; ++i) {
+        std::ifstream in(pidFile);
+        in >> grandchild;
+        if (grandchild == 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_NE(grandchild, 0) << "the wrapper did not start its grandchild";
+    transport.setCancelCheck([] { return true; });
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_THROW(transport.sendRequest("tools/call", call(kHang)), MCPCancelledError);
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+}
+
+bool goneSoon(long pid) {
+    for (int i = 0; i < 150; ++i) {
+        if (!processAlive(pid)) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+}
+
+} // namespace
+
+// The wrapper exits at once on SIGTERM; the real server behind it must still get time to finish.
+TEST(MCPCancelTest, AWrappedServerGetsItsGraceAfterTheWrapperExits) {
+    long grandchild = 0;
+    ServerLog log("graceful");
+    const auto took = stopWrappedServer(
+        log, "graceful", "trap 'sleep 0.6; echo flushed > \"$FLAG\"; exit 0' TERM; while :; do sleep 0.05; done",
+        grandchild);
+    EXPECT_TRUE(fs::exists(fs::path(log.path()).parent_path() / "graceful.flag"))
+        << "the real server was killed before it could finish";
+    EXPECT_TRUE(goneSoon(grandchild));
+    EXPECT_LT(took.count(), 4000) << "a server that finished kept the stop waiting";
+}
+
+// A server that ignores SIGTERM is killed when the grace runs out.
+TEST(MCPCancelTest, AWrappedServerThatIgnoresTheStopIsKilledAfterTheGrace) {
+    long grandchild = 0;
+    ServerLog log("stubborn");
+    const auto took = stopWrappedServer(log, "stubborn", "trap '' TERM; while :; do sleep 1; done", grandchild);
+    EXPECT_TRUE(goneSoon(grandchild)) << "process " << grandchild << " survived the stop";
+    EXPECT_GE(took.count(), 4000) << "it was not given its grace";
+    EXPECT_LT(took.count(), 9000);
 }
 #endif
