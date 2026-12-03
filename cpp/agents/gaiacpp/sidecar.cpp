@@ -537,11 +537,11 @@ public:
                                         opts_.featureTier + "\"");
         }
         // A role that can't be chosen stops the launch, not each chat's first turn.
-        roleSet_ = GaiaAgent::checkSkillConfig(opts_.skillManifest, opts_.skillSet, !opts_.noSkills);
+        GaiaAgent::checkSkillConfig(opts_.skillManifest, opts_.skillSet);
         try {
             ToolRegistry().withholdTools(opts_.disallowedTools, false);
         } catch (const std::invalid_argument& e) {
-            throw std::runtime_error(std::string("\"disallowedTools\" in the settings: ") + e.what());
+            throw std::runtime_error("\"disallowedTools\" in settings file " + opts_.settingsFile + ": " + e.what());
         }
         token_ = loadToken();
         dropKeychainSecret();
@@ -797,7 +797,17 @@ private:
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
-        s.roleWithheld = agent->applyLaunchConfig();
+        // A chat's tools follow its own switches, so a config glob may match nothing here: said once.
+        std::vector<std::string> unmatched;
+        s.roleWithheld = agent->applyLaunchConfig({}, "settings file " + opts_.settingsFile, &unmatched);
+        for (const std::string& pattern : unmatched) {
+            std::lock_guard<std::mutex> lock(unmatchedMu_);
+            if (!unmatchedSaid_.insert(pattern).second) continue;
+            std::cerr << "gaiacpp: warning: \"disallowedTools\" in settings file " << opts_.settingsFile
+                      << " names '" << pattern << "', which matches no tool of a chat's agent, so it withheld "
+                         "nothing there. Fine when another switch already left those tools out; otherwise "
+                         "check the name.\n";
+        }
         agent->setAllowedToolsStore(s.grants);
         agent->setToolConfirmCallback(
             [this, raw](const std::string& tool, const json& args) { return confirm(*raw, tool, args); });
@@ -1527,11 +1537,6 @@ private:
         }
         const bool noWeb = flagField(body, "no_web");
         const bool noSkills = flagField(body, "no_skills");
-        if (noSkills && roleSet_) {
-            throw BadRequest(400, "no_skills can't be combined with this agent's configured skill set (skillSet / "
-                                  "skillManifest in its settings). Drop no_skills; to keep the model from loading "
-                                  "other skills, send disallowed_tools [\"list_skills\", \"load_skill\"].");
-        }
         const bool skipPermissions = flagField(body, "skip_permissions");
         const bool fullAccess = flagField(body, "full_access");
         {
@@ -2084,7 +2089,8 @@ private:
     }
 
     SidecarOptions opts_;
-    bool roleSet_ = false;  // the settings name a skill set
+    std::mutex unmatchedMu_;
+    std::set<std::string> unmatchedSaid_;  // config globs already reported as matching nothing
     std::string token_;
     httplib::Server server_;
     std::mutex sessionsMu_;

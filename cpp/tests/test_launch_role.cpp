@@ -203,22 +203,38 @@ TEST(LaunchRole, ARoleThatCannotLoadStopsTheLaunchAndNamesWhatToFix) {
     EXPECT_THROW(agent.applyLaunchConfig(), SkillError);
 }
 
-TEST(LaunchRole, ARoleWithSkillsSwitchedOffIsRefusedNotIgnored) {
+TEST(LaunchRole, WithSkillsOffTheNamedSetStillLoadsAndNothingElseOfTheLibraryIsOffered) {
     Home home;
     bench::MockLlmServer mock;
+    mock.pushResponse(answer("one"));
+    mock.pushResponse(answer("two"));
     AgentConfig cfg = cfgFor(mock);
     cfg.skillManifest = home.twoSets();
+    cfg.skillSet = "work";
     GaiaAgent agent(cfg, optionsFor(home, false));
-    try {
-        agent.applyLaunchConfig();
-        FAIL() << "the role was dropped without a word";
-    } catch (const std::runtime_error& e) {
-        const std::string what = e.what();
-        EXPECT_NE(what.find("--no-skills"), std::string::npos) << what;
-        EXPECT_NE(what.find("skillManifest"), std::string::npos) << what;
+    agent.applyLaunchConfig();
+    EXPECT_EQ(agent.skillSetLoaded(), (std::vector<std::string>{"role-house-style", "role-meetings"}));
+
+    agent.processQuery("hello");
+    agent.processQuery("again");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    for (const std::string& body : bodies) {
+        const std::string system = json::parse(body)["messages"][0]["content"].get<std::string>();
+        EXPECT_TRUE(loadedIn(system, "role-house-style")) << "the user named it, so it loads";
+        EXPECT_TRUE(loadedIn(system, "role-meetings"));
+        EXPECT_EQ(system.find("==== SKILLS ===="), std::string::npos) << "no catalog to pick from";
+        EXPECT_EQ(system.find("role-inbox"), std::string::npos) << "an installed skill outside the set";
     }
-    EXPECT_THROW(GaiaAgent::checkSkillConfig("", "work", false), std::runtime_error);
-    EXPECT_FALSE(GaiaAgent::checkSkillConfig("", " ", false)) << "nothing configured, nothing to refuse";
+    EXPECT_FALSE(agent.tools().hasTool("list_skills"));
+    EXPECT_FALSE(agent.tools().hasTool("load_skill"));
+    const json found = agent.toolRegistry().executeTool("search_tools", json{{"query", "inbox role skill"}});
+    EXPECT_EQ(found.dump().find("role-inbox"), std::string::npos) << found.dump();
+
+    EXPECT_FALSE(GaiaAgent::checkSkillConfig("", " ")) << "nothing configured";
+    GaiaAgent plain(cfgFor(mock), optionsFor(home, false));
+    plain.applyLaunchConfig();
+    EXPECT_EQ(plain.systemPrompt().find("(loaded)"), std::string::npos) << "and without a role, skills off is off";
 }
 
 TEST(LaunchRole, AnOptionalSkillThatIsMissingIsSkippedWithAWarning) {
@@ -365,7 +381,7 @@ TEST(LaunchRoleFuzz, ARandomManifestIsEitherChosenOrRefusedAsASkillError) {
         std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
         const std::string set = rng() % 3 == 0 ? "work" : rng() % 3 == 0 ? "nope" : "";
         try {
-            ASSERT_TRUE(GaiaAgent::checkSkillConfig(file, set, true));
+            ASSERT_TRUE(GaiaAgent::checkSkillConfig(file, set));
             ++chosen;
         } catch (const SkillError&) {
             ++refused;
@@ -423,6 +439,40 @@ TEST(LaunchRole, ConfigAndFlagWithholdTogetherAndATypoInEitherStopsTheLaunch) {
             EXPECT_NE(std::string(e.what()).find(c.expect), std::string::npos) << e.what();
         }
     }
+}
+
+TEST(LaunchRole, AHostWhoseToolsVaryGetsUnmatchedConfigGlobsBackInsteadOfAnError) {
+    Home home;
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.disallowedTools = {"web_*", "file_w*", "no_such_tool"};
+    GaiaAgent agent(cfg, optionsFor(home));  // built without the web tools
+    std::vector<std::string> unmatched;
+    EXPECT_EQ(agent.applyLaunchConfig({}, "settings file role.json", &unmatched),
+              (std::vector<std::string>{"file_write"}));
+    EXPECT_EQ(unmatched, (std::vector<std::string>{"web_*", "no_such_tool"}));
+    EXPECT_TRUE(agent.toolRegistry().isWithheld("web_fetch")) << "kept, so a tool registered later stays out";
+    EXPECT_FALSE(agent.tools().hasTool("file_write"));
+
+    // The flag, typed for this run, is still checked; and so is the config where nothing varies.
+    GaiaAgent flagged(cfg, optionsFor(home));
+    std::vector<std::string> again;
+    EXPECT_THROW(flagged.applyLaunchConfig({"fiel_read"}, "", &again), std::runtime_error);
+    GaiaAgent strict(cfg, optionsFor(home));
+    try {
+        strict.applyLaunchConfig({}, "settings file role.json");
+        FAIL() << "a config typo went unnoticed";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("\"disallowedTools\" in settings file role.json: No tool matches "
+                                             "web_*, no_such_tool."),
+                  std::string::npos)
+            << e.what();
+    }
+    // A malformed glob is an error either way.
+    AgentConfig bad = cfgFor(mock);
+    bad.disallowedTools = {std::string(300, 'a')};
+    GaiaAgent malformed(bad, optionsFor(home));
+    EXPECT_THROW(malformed.applyLaunchConfig({}, "", &again), std::runtime_error);
 }
 
 TEST(WithholdTools, ANameUnderAnEarlierWiderGlobIsNotATypo) {

@@ -206,7 +206,8 @@ void printUsage() {
         "                            ~/.config/gaiacpp/config.json when present;\n"
         "                            %APPDATA%\\gaiacpp\\config.json on Windows)\n"
         "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
-        "  --no-skills               Leave out installed SKILL.md skills\n"
+        "  --no-skills               Leave out installed SKILL.md skills (a skill set named by\n"
+        "                            --skill-manifest / --skill-set still loads)\n"
         "  --skill-manifest FILE     A gaia-agent.yaml whose skills: and skill_sets: load at start\n"
         "                            (experimental; \"skillManifest\" in the settings file)\n"
         "  --skill-set NAME          Which of its skill_sets to load (\"skillSet\"); default: the\n"
@@ -611,7 +612,8 @@ gaia::json readSettingsFile(const Cli& cli, fs::path& file) {
     try {
         in >> j;
     } catch (const std::exception& e) {
-        throw std::runtime_error("Settings file " + file.string() + " is not valid JSON: " + e.what());
+        throw std::runtime_error("Settings file " + file.string() + " is not valid JSON: " + e.what() +
+                                 ". Fix the JSON in that file, or remove the file, and start gaiacpp again.");
     }
     if (!j.is_object()) {
         throw std::runtime_error("Settings file " + file.string() + " must hold a JSON object");
@@ -639,6 +641,7 @@ void applyRole(gaia::SidecarOptions& so, const Cli& cli) {
     so.skillManifest = role.value("skillManifest", "");
     so.skillSet = role.value("skillSet", "");
     so.disallowedTools = role.value("disallowedTools", std::vector<std::string>{});
+    so.settingsFile = file.string();
 }
 
 // Settings precedence: built-in defaults < settings file < environment < flags.
@@ -647,6 +650,7 @@ struct Settings {
     std::string mcpConfig;
     std::string embeddingModel;  // empty = keyword-only document retrieval
     std::string transcribeModel, audioBaseUrl, imageModel;
+    std::string file;     // the settings file read, "" when none
     int maxHelpers = -1;  // -1 = sized to the model
     gaia::ServerOrigin server;  // what chose cfg.baseUrl
 };
@@ -667,6 +671,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.mode == Cli::Mode::Print) merged["llmRetries"] = 6;
     std::string mcpConfig;
     std::string settingsFrom = "The settings";
+    std::string settingsFile;
     bool fileSetsWindow = false;
     bool userTemperature = false;  // a temperature the user chose keeps its place over the card's sampling
 
@@ -675,6 +680,7 @@ Settings buildSettings(const Cli& cli) {
         checkSettingsFile(j, "Settings file " + file.string());
         if (j.contains("temperature")) userTemperature = true;
         settingsFrom = "Settings file " + file.string();
+        settingsFile = file.string();
         if (j.contains("baseUrl")) server = {gaia::ServerSource::SettingsFile, settingsFrom};
         if (j.contains("mcpConfig")) {
             fs::path m = j["mcpConfig"].get<std::string>();
@@ -792,6 +798,7 @@ Settings buildSettings(const Cli& cli) {
     }
     s.cfg.debug = cli.debug;
     s.mcpConfig = mcpConfig;
+    s.file = settingsFile;
     s.server = server;
     // A key the user chose wins; GAIA's own export (env.sh) may hold a key its restarted server dropped.
     gaia::dropForeignLemonadeKey(gaiaServer);
@@ -854,13 +861,13 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
 
 // The configured skill set, then the withheld tools: after the MCP servers connect, so their
 // tools can be named; one connected later can't add one back.
-void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli) {
+void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& settings) {
     // What a skill load reports goes to stderr: stdout may be a -p run's answer.
     struct ToStderr {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
         ~ToStderr() { std::cout.rdbuf(saved); }
     } redirect;
-    agent.applyLaunchConfig(cli.disallowedTools);
+    agent.applyLaunchConfig(cli.disallowedTools, settings.file.empty() ? "" : "settings file " + settings.file);
 }
 
 std::string readAll(std::istream& in) {
@@ -953,7 +960,7 @@ int runMcp(const Cli& cli) {
         "Use your MCP client's own file tools, or, if you configured gaiacpp manually, "
         "add --dangerously-skip-permissions to that server's arguments.");
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
-    applyLaunchConfig(agent, cli);
+    applyLaunchConfig(agent, cli, settings);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
     server.run();
     return 0;
@@ -1001,7 +1008,7 @@ int runStdio(const Cli& cli) {
         gaia::GaiaAgent agent(cfg, options);
         pinConfig(agent, cfg);
         if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
-        applyLaunchConfig(agent, cli);
+        applyLaunchConfig(agent, cli, settings);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
@@ -1067,7 +1074,7 @@ int runPrint(const Cli& cli) {
         try { connectMcp(agent, settings.mcpConfig); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);
     }
-    applyLaunchConfig(agent, cli);
+    applyLaunchConfig(agent, cli, settings);
 
     // Opened before the run so a bad path fails before any model time is spent.
     std::ofstream turnLog;
@@ -1171,7 +1178,7 @@ int runServe(const Cli& cli) {
         return gaia::ToolConfirmResult::ALLOW_ONCE;
     });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
-    applyLaunchConfig(agent, cli);
+    applyLaunchConfig(agent, cli, settings);
 
     gaia::ServerOptions opts;
     opts.host = cli.host;
@@ -1229,7 +1236,7 @@ int runInteractive(const Cli& cli) {
         });
     }
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
-    applyLaunchConfig(agent, cli);
+    applyLaunchConfig(agent, cli, settings);
     gaia::ReplRunner repl(agent);
     repl.setSessionStore(std::make_shared<gaia::SessionStore>());
     repl.run();

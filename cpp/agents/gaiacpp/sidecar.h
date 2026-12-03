@@ -30,6 +30,7 @@ struct SidecarOptions {
     std::string skillManifest;  // absolute; the folder changes with each chat
     std::string skillSet;
     std::vector<std::string> disallowedTools;
+    std::string settingsFile;  // where they came from, for a message
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

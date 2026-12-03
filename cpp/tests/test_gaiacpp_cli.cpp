@@ -1412,6 +1412,25 @@ TEST_F(GaiacppCliRole, ASettingsFileNamingAManifestLoadsItsAlwaysOnSkillsAndTheN
     EXPECT_NE(none.system.find("role-inbox"), std::string::npos) << "still listed in the catalog, as before";
 }
 
+TEST_F(GaiacppCliRole, NoSkillsLeavesOutTheLibraryButNotTheSetTheUserNamed) {
+    const std::string config = settings({{"skillManifest", "role/gaia-agent.yaml"}, {"skillSet", "work"}});
+    for (const std::string& args :
+         {config + " --no-skills", config + " --bare",
+          settings({{"skillManifest", "role/gaia-agent.yaml"}, {"skillSet", "work"}, {"bare", true}}, "bare.json")}) {
+        const RoleRun r = roleRun(args);
+        ASSERT_EQ(r.result.exitCode, 0) << args << ": " << r.result.stderr_output;
+        EXPECT_TRUE(roleSkillLoaded(r.system, "role-house-style")) << args;
+        EXPECT_TRUE(roleSkillLoaded(r.system, "role-meetings")) << args;
+        EXPECT_EQ(r.system.find("==== SKILLS ===="), std::string::npos) << args << ": no catalog";
+        EXPECT_EQ(r.system.find("role-inbox"), std::string::npos) << args << ": nothing else of the library";
+        EXPECT_FALSE(r.offered.count("list_skills")) << args;
+        EXPECT_FALSE(r.offered.count("load_skill")) << args;
+    }
+    const RoleRun off = roleRun(" --no-skills");
+    ASSERT_EQ(off.result.exitCode, 0) << off.result.stderr_output;
+    EXPECT_EQ(off.system.find("role-"), std::string::npos) << "no role named: --no-skills is as before";
+}
+
 TEST_F(GaiacppCliRole, ARoleThatCannotLoadExitsNonZeroBeforeAnyModelCall) {
     const std::string config = settings({{"skillManifest", "role/gaia-agent.yaml"}});
     const auto refused = [&](const std::string& args, const std::vector<std::string>& expected) {
@@ -1425,9 +1444,6 @@ TEST_F(GaiacppCliRole, ARoleThatCannotLoadExitsNonZeroBeforeAnyModelCall) {
         EXPECT_TRUE(out.is_object() && out.value("is_error", false)) << r.result.stdout_output;
     };
     refused(config + " --skill-set wrok", {"'wrok'", "personal, work"});
-    refused(config + " --no-skills", {"--no-skills", "skillManifest"});
-    refused(config + " --bare", {"--no-skills", "skillManifest"});
-    refused(settings({{"skillManifest", "role/gaia-agent.yaml"}, {"bare", true}}, "bare.json"), {"skillManifest"});
     refused(settings({{"skillManifest", "role/missing.yaml"}}, "missing.json"), {"missing.yaml"});
     refused(settings({{"skillManifest", 5}}, "typed.json"), {"typed.json", "\"skillManifest\" must be a string"});
     refused(settings({{"skillSet", json::array({"work"})}}, "typed-set.json"), {"\"skillSet\" must be a string"});
@@ -1460,11 +1476,11 @@ TEST_F(GaiacppCliRole, DisallowedToolsInTheSettingsFileAreWithheldTogetherWithTh
         EXPECT_EQ(r.result.stderr_output.find("json.exception"), std::string::npos) << r.result.stderr_output;
         EXPECT_EQ(r.requests, 0);
     };
-    refused({"no_such_tool"}, "typo.json",
-            "\"disallowedTools\" in the settings: No tool matches no_such_tool. This agent's tools: ");
+    refused({"no_such_tool"}, "typo.json", "\"disallowedTools\" in settings file ");
+    refused({"no_such_tool"}, "typo.json", "typo.json: No tool matches no_such_tool. This agent's tools: ");
     refused("file_write", "text.json", "text.json: \"disallowedTools\" must be a list of tool names or globs");
     refused({5}, "number.json", "\"disallowedTools\" must be a list of tool names or globs");
     refused({"file_write", ""}, "empty.json", "\"disallowedTools\" must be a list of tool names or globs");
     refused({{"file_write", true}}, "object.json", "\"disallowedTools\" must be a list of tool names or globs");
-    refused({std::string(300, 'a')}, "long.json", "\"disallowedTools\" in the settings: The tool glob");
+    refused({std::string(300, 'a')}, "long.json", "long.json: The tool glob");
 }
