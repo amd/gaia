@@ -48,6 +48,14 @@ dependencies:
       Same reason as installer/headless/fake_model_server.py.
     docs/cpp/gaia-agent.mdx: >-
       Same reason as installer/headless/fake_model_server.py.
+  test_sdk.yml:
+    conftest.py: >-
+      The lane runs pytest with `--rootdir sdk/python --confcutdir sdk/python`,
+      so the repo-root conftest is never loaded; the SDK is tested without the
+      gaia package installed.
+    pyproject.toml: >-
+      The lane passes `-c sdk/python/pyproject.toml`, so pytest reads the SDK's
+      own config (under sdk/**, which the lane triggers on), not the repo's.
 
   test_unit.yml:
     cpp/packaging/package_agents.py: >-
