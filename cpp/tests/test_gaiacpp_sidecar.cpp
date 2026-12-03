@@ -2527,6 +2527,10 @@ TEST_F(GaiacppSidecar, AModelServerThatDiesMidTurnIsNamedNotTheTransportsAdvice)
     EXPECT_EQ(answer.find("Check that the service is running"), std::string::npos) << answer;
     EXPECT_NE(answer.find("Press Start the model server below"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("gaia daemon start"), std::string::npos) << answer;
+    // The app's card says it plainly; the address and socket error go to the log.
+    EXPECT_NE(answer.find("GAIA's model server stopped, so this message wasn't answered."), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("http://"), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("connect"), std::string::npos) << answer;
 }
 
 // 0.0.0.0 reaches this PC's listeners on Linux and macOS without being a loopback
