@@ -3641,6 +3641,12 @@ afterwards (or `swebench <run_dir>` does, later).
         default=None,
         help="Limit erasure to learned records for this skill or procedure name",
     )
+    memory_forget_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Skip confirmation prompt for unscoped erasure",
+    )
 
     # Memory bootstrap command
     memory_bootstrap_parser = memory_subparsers.add_parser(
@@ -7791,10 +7797,28 @@ def _handle_memory_forget(args):
         print(f"❌ Error opening memory database: {e}")
         sys.exit(1)
 
+    agent = getattr(args, "agent", None)
+    skill = getattr(args, "skill", None)
+
     try:
+        if not agent and not skill:
+            pending = store.count_learned()
+            print(
+                f"About to permanently erase {pending['skill_deltas']} learned "
+                f"skill delta(s) and {pending['procedures']} learned procedure(s)."
+            )
+            if not getattr(args, "yes", False):
+                try:
+                    answer = input("Proceed? [y/N]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    answer = ""
+                if answer not in ("y", "yes"):
+                    print("Aborted; no learned records were deleted.")
+                    sys.exit(1)
+
         counts = store.forget_learned(
-            agent=getattr(args, "agent", None),
-            skill=getattr(args, "skill", None),
+            agent=agent,
+            skill=skill,
         )
     finally:
         store.close()

@@ -5,14 +5,14 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 
 import numpy as np
+import pytest
 
 from gaia.agents.base.memory_store import MemoryStore
 from gaia.agents.base.procedural_memory import ProceduralMemoryMixin
-from gaia.agents.base.skill_deltas import SkillDelta, parse_sections
+from gaia.agents.base.skill_deltas import parse_sections
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools.skill_learning_tools import SkillLearningToolsMixin
 from gaia.cli import _handle_memory_forget
@@ -190,5 +190,108 @@ def test_cli_memory_forget_learned(tmp_path, monkeypatch, capsys):
     verify = MemoryStore(str(db_path))
     try:
         assert verify.search_deltas(scope="cli-agent") == []
+    finally:
+        verify.close()
+
+
+def test_forget_learned_scrubs_deleted_text_from_disk_and_wal(tmp_path):
+    db_path = tmp_path / "memory.db"
+    delta_marker = "UNIQUE_SCRUB_MARKER_2867_DELTA"
+    proc_marker = "UNIQUE_SCRUB_MARKER_2867_PROC"
+    store = MemoryStore(str(db_path))
+    try:
+        skill = _sample_skill()
+        sec = parse_sections(skill.body)[0]
+        store.put_delta(
+            base_name="daily-brief",
+            scope="scrub-agent",
+            kind="replace_section",
+            anchor_section=sec.slug,
+            anchor_digest=sec.digest,
+            payload={"body": f"## Brief shape\n\n{delta_marker}\n"},
+            provenance={"source": "user_instruction"},
+            base_root="bundled",
+            base_version="1.0.0",
+        )
+        store.put_skill(
+            name="scrub-proc",
+            when_to_use="scrub test",
+            markdown_body=proc_marker,
+        )
+        counts = store.forget_learned()
+        assert counts == {"skill_deltas": 1, "procedures": 1}
+    finally:
+        store.close()
+
+    raw_db = db_path.read_bytes()
+    assert delta_marker.encode("utf-8") not in raw_db
+    assert proc_marker.encode("utf-8") not in raw_db
+    wal_path = tmp_path / "memory.db-wal"
+    if wal_path.exists():
+        raw_wal = wal_path.read_bytes()
+        assert delta_marker.encode("utf-8") not in raw_wal
+        assert proc_marker.encode("utf-8") not in raw_wal
+
+
+def test_cli_memory_forget_learned_unscoped_confirmation(tmp_path, monkeypatch, capsys):
+    db_path = tmp_path / "memory.db"
+    store = MemoryStore(str(db_path))
+    try:
+        skill = _sample_skill()
+        sec = parse_sections(skill.body)[0]
+        store.put_delta(
+            base_name="daily-brief",
+            scope="cli-agent",
+            kind="replace_section",
+            anchor_section=sec.slug,
+            anchor_digest=sec.digest,
+            payload={"body": "## Brief shape\n\nKeep.\n"},
+            provenance={"source": "user_instruction"},
+            base_root="bundled",
+            base_version="1.0.0",
+        )
+        store.put_skill(
+            name="daily-proc",
+            when_to_use="test",
+            markdown_body="Step 1",
+        )
+    finally:
+        store.close()
+
+    monkeypatch.setattr(
+        "gaia.agents.base.memory_store.MemoryStore",
+        lambda: MemoryStore(str(db_path)),
+    )
+
+    # Declining the unscoped confirmation aborts with non-zero exit and deletes nothing.
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "n")
+    with pytest.raises(SystemExit) as exc_info:
+        _handle_memory_forget(
+            argparse.Namespace(learned=True, agent=None, skill=None, yes=False)
+        )
+    assert exc_info.value.code != 0
+    out = capsys.readouterr().out
+    assert "1 learned skill delta(s) and 1 learned procedure(s)" in out
+
+    check = MemoryStore(str(db_path))
+    try:
+        assert check.count_learned() == {"skill_deltas": 1, "procedures": 1}
+    finally:
+        check.close()
+
+    # Passing --yes skips the prompt and deletes everything.
+    def _no_prompt(_prompt=""):
+        raise AssertionError("input() should not be called with --yes")
+
+    monkeypatch.setattr("builtins.input", _no_prompt)
+    _handle_memory_forget(
+        argparse.Namespace(learned=True, agent=None, skill=None, yes=True)
+    )
+    out = capsys.readouterr().out
+    assert "Deleted 1 learned skill delta(s) and 1 learned procedure(s)" in out
+
+    verify = MemoryStore(str(db_path))
+    try:
+        assert verify.count_learned() == {"skill_deltas": 0, "procedures": 0}
     finally:
         verify.close()
