@@ -30,8 +30,10 @@ your message corrects how a skill should work, stores a *suggestion*. Nothing ch
 until you approve it.
 
 - **Only while idle.** A review starts after the sidecar has had no turn for a while.
-  A turn that arrives stops the review within moments; the review goes back in the
-  queue and runs again when the sidecar is idle.
+  A turn that arrives stops the review at the model's next piece of output; the review
+  goes back in the queue and runs again when the sidecar is idle. While the model is
+  still reading the review's prompt it sends nothing, so on a slow PC the turn can wait
+  for that reading to finish.
 - **Only your words.** The reviewing model is given your message and the skill's text.
   It never sees what a tool returned, so a web page, a file or an email read in the
   same chat can't become a standing instruction.
@@ -61,8 +63,7 @@ elsewhere in the skill that leaves the card as it was does not stop it.
 
 A suggestion you never approved is deleted, text and all, when you throw it away,
 when a newer suggestion for the same words replaces it, and when you delete its chat
-or erase all of memory. The deletion happens the next time `gaiacpp` starts a turn or
-a review with learning on. A change you approved and later undid is kept on file, as
+or erase all of memory. A change you approved and later undid is kept on file, as
 the Python agent keeps its own.
 
 ## What is not built, and why

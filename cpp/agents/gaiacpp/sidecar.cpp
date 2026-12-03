@@ -615,9 +615,18 @@ public:
         std::cerr << "gaiacpp " GAIACPP_VERSION " sidecar (api " << kApiVersion << ") on http://" << opts_.host
                   << ":" << port << std::endl;
         if (opts_.learning) learnerThread_ = std::thread([this] { learnLoop(); });
-        server_.listen_after_bind();
-        stopLearning_ = true;
-        if (learnerThread_.joinable()) learnerThread_.join();
+        const auto stopLearner = [this] {
+            stopLearning_ = true;
+            if (learnerThread_.joinable()) learnerThread_.join();
+        };
+        try {
+            server_.listen_after_bind();
+        } catch (...) {
+            // A thread still running when it is destroyed ends the process without the error.
+            stopLearner();
+            throw;
+        }
+        stopLearner();
         return 0;
     }
 

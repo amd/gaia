@@ -631,7 +631,8 @@ Held heldByAProcess(const fs::path& file) {
 #else
     const int probe = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
     if (probe < 0) return Held::Gone;
-    const bool held = ::flock(probe, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    // Shared: two processes checking the same marker must not read each other as its holder.
+    const bool held = ::flock(probe, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
     ::close(probe);
     return held ? Held::Yes : Held::No;
 #endif
