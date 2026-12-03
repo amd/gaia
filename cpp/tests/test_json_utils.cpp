@@ -3,6 +3,9 @@
 
 #include <gtest/gtest.h>
 #include <gaia/json_utils.h>
+#include <random>
+#include <stdexcept>
+#include <string>
 
 using namespace gaia;
 
@@ -473,4 +476,72 @@ TEST(JsonUtilsTest, ACallQuotedBeforeProseIsNotTheOneThatRuns) {
     ASSERT_TRUE(run.toolName.has_value());
     EXPECT_EQ(*run.toolName, "file_write");
     EXPECT_EQ(run.droppedToolCalls, 1u);
+}
+
+// ---- Config files: nesting is bounded, since copying a JSON value recurses per level ----
+
+namespace {
+std::string nestedJson(char open, size_t depth) {
+    std::string s;
+    for (size_t i = 0; i < depth; ++i) s += open == '{' ? std::string("{\"a\":") : std::string("[");
+    s += "1";
+    s.append(depth, open == '{' ? '}' : ']');
+    return s;
+}
+}  // namespace
+
+TEST(JsonConfigDepth, CountsObjectsAndArraysButNotBracketsInStrings) {
+    EXPECT_EQ(jsonNestingDepth(""), 0u);
+    EXPECT_EQ(jsonNestingDepth("42"), 0u);
+    EXPECT_EQ(jsonNestingDepth("{}"), 1u);
+    EXPECT_EQ(jsonNestingDepth(R"({"a":[{"b":[1,2]}],"c":{}})"), 4u);
+    EXPECT_EQ(jsonNestingDepth(R"({"a":"[[[[{{{{"})"), 1u) << "brackets in a string";
+    EXPECT_EQ(jsonNestingDepth(R"({"a":"\"[[[","b":"\\"})"), 1u) << "an escaped quote does not end the string";
+    EXPECT_EQ(jsonNestingDepth("]]]}}}[[["), 3u) << "stray closers never go below zero";
+    EXPECT_EQ(jsonNestingDepth(nestedJson('{', 1000)), 1000u);
+}
+
+TEST(JsonConfigDepth, AFileAtTheLimitParsesAndOneLevelMoreIsRefusedByName) {
+    EXPECT_EQ(parseConfigJson(R"({"maxSteps": 5})")["maxSteps"], 5);
+    EXPECT_NO_THROW(parseConfigJson(nestedJson('{', kMaxConfigJsonDepth)));
+    EXPECT_NO_THROW(parseConfigJson(nestedJson('[', kMaxConfigJsonDepth)));
+    for (const char open : {'{', '['}) {
+        try {
+            parseConfigJson(nestedJson(open, kMaxConfigJsonDepth + 1));
+            ADD_FAILURE() << "a file one level past the limit was read";
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find("nests 65 levels deep"), std::string::npos) << e.what();
+        }
+    }
+}
+
+TEST(JsonConfigDepth, AHugelyNestedFileIsRefusedWithoutRecursing) {
+    // A million levels: anything that walked it recursively would overflow the stack.
+    EXPECT_THROW(parseConfigJson(nestedJson('{', 1000000)), std::runtime_error);
+    EXPECT_THROW(parseConfigJson(nestedJson('[', 1000000)), std::runtime_error);
+    EXPECT_THROW(parseConfigJson(std::string(1000000, '[')), std::runtime_error) << "unclosed, too";
+}
+
+TEST(JsonConfigDepth, InvalidJsonIsStillAnErrorIncludingTrailingContent) {
+    EXPECT_THROW(parseConfigJson(""), std::runtime_error);
+    EXPECT_THROW(parseConfigJson("{no"), std::runtime_error);
+    EXPECT_THROW(parseConfigJson(R"({"a":1} trailing)"), std::runtime_error);
+    EXPECT_THROW(parseConfigJson(std::string("{\"a\":\"\xff\xfe\"}")), std::runtime_error) << "invalid UTF-8";
+}
+
+TEST(JsonConfigDepthFuzz, RandomTextNeverCrashesAndDepthMatchesAParse) {
+    std::mt19937_64 rng(0xD0C0FFEEull);
+    const std::string alphabet = "{}[]\",:\\ a1";
+    for (int i = 0; i < 4000; ++i) {
+        std::string text;
+        const size_t n = rng() % 60;
+        for (size_t k = 0; k < n; ++k) text.push_back(alphabet[rng() % alphabet.size()]);
+        const size_t depth = jsonNestingDepth(text);
+        EXPECT_LE(depth, text.size());
+        try {
+            const json j = parseConfigJson(text);
+            EXPECT_LE(depth, kMaxConfigJsonDepth) << text;
+        } catch (const std::runtime_error&) {
+        }
+    }
 }

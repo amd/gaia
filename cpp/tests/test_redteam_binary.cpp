@@ -1410,4 +1410,32 @@ TEST(RedTeamSidecar, ConcurrentRequestsOnOneSessionAndClientsThatLeaveMidStream)
     EXPECT_TRUE(sidecar->health());
 }
 
+// Found by the fuzz above on MSVC: a settings file nested thousands of levels deep crashed gaiacpp
+// (0xC0000005), because copying the parsed value recurses once per level. Every config file gaiacpp
+// reads is now refused past a small depth, by name.
+TEST(RedTeamConfigFile, ADeeplyNestedSettingsOrMcpFileIsRefusedNotCrashedOn) {
+    TempDir dir("deep");
+    bench::MockLlmServer mock;
+    for (const size_t depth : {size_t(65), size_t(5000), size_t(20000), size_t(400000)}) {
+        for (const char open : {'{', '['}) {
+            const std::string text = nested(open, open == '{' ? '}' : ']', depth, true);
+            const ConfigRun settings = startWith(dir, mock.baseUrl(), text);
+            ASSERT_FALSE(settings.result.timedOut) << "hung at depth " << depth;
+            ASSERT_FALSE(crashed(settings.result.exitCode)) << "exit " << settings.result.exitCode << " at depth " << depth;
+            EXPECT_NE(settings.result.exitCode, 0) << "depth " << depth;
+            EXPECT_FALSE(settings.cleanStart) << "depth " << depth;
+            const std::string said = settings.result.stderr_output + settings.result.stdout_output;
+            EXPECT_NE(said.find("settings.json"), std::string::npos) << said.substr(0, 400);
+            EXPECT_NE(said.find("levels deep"), std::string::npos) << said.substr(0, 400);
+
+            const ConfigRun mcp = startWith(dir, mock.baseUrl(), "", text);
+            ASSERT_FALSE(mcp.result.timedOut) << "hung on an MCP config at depth " << depth;
+            ASSERT_FALSE(crashed(mcp.result.exitCode)) << "exit " << mcp.result.exitCode << " at depth " << depth;
+            EXPECT_NE(mcp.result.exitCode, 0) << "depth " << depth;
+            const std::string mcpSaid = mcp.result.stderr_output + mcp.result.stdout_output;
+            EXPECT_NE(mcpSaid.find("levels deep"), std::string::npos) << mcpSaid.substr(0, 400);
+        }
+    }
+}
+
 #endif  // GAIACPP_BIN

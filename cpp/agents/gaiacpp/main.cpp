@@ -25,6 +25,7 @@
 #include <thread>
 #include <vector>
 
+#include <gaia/json_utils.h>
 #include <gaia/api_server.h>
 #include <gaia/clean_console.h>
 #include <gaia/console.h>
@@ -601,7 +602,12 @@ void applySettingsFileSwitches(Cli& cli) {
     std::error_code ec;
     if (file.empty() || !fs::is_regular_file(file, ec)) return;
     std::ifstream in(file);
-    const gaia::json j = gaia::json::parse(in, nullptr, false);
+    gaia::json j;
+    try {
+        j = gaia::parseConfigJson(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
+    } catch (const std::runtime_error&) {
+        return;  // buildSettings reports it
+    }
     if (!j.is_object()) return;
     for (const char* key : {"yolo", "bare"}) {
         const auto it = j.find(key);
@@ -627,7 +633,7 @@ gaia::json readSettingsFile(const Cli& cli, fs::path& file) {
     if (!in) throw std::runtime_error("Cannot read settings file " + file.string());
     gaia::json j;
     try {
-        in >> j;
+        j = gaia::parseConfigJson(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
     } catch (const std::exception& e) {
         throw std::runtime_error("Settings file " + file.string() + " is not valid JSON: " + e.what() +
                                  ". Fix the JSON in that file, or remove the file, and start gaiacpp again.");
@@ -904,7 +910,7 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
     if (!in) throw std::runtime_error("Cannot open MCP config " + path);
     gaia::json doc;
     try {
-        in >> doc;
+        doc = gaia::parseConfigJson(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
     } catch (const std::exception& e) {
         throw std::runtime_error("MCP config " + path + " is not valid JSON: " + e.what());
     }

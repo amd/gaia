@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <stdexcept>
 
 namespace gaia {
 
@@ -62,6 +63,38 @@ void liftFlatArgs(json& call) {
     call["tool_args"] = std::move(args);
 }
 }  // namespace
+
+size_t jsonNestingDepth(const std::string& text) {
+    size_t depth = 0, deepest = 0;
+    bool inString = false, escaped = false;
+    for (const char c : text) {
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') inString = false;
+        } else if (c == '"') {
+            inString = true;
+        } else if (c == '{' || c == '[') {
+            deepest = (std::max)(deepest, ++depth);
+        } else if ((c == '}' || c == ']') && depth > 0) {
+            --depth;
+        }
+    }
+    return deepest;
+}
+
+json parseConfigJson(const std::string& text) {
+    const size_t depth = jsonNestingDepth(text);
+    if (depth > kMaxConfigJsonDepth) {
+        throw std::runtime_error("it nests " + std::to_string(depth) + " levels deep, and at most " +
+                                 std::to_string(kMaxConfigJsonDepth) + " are read");
+    }
+    try {
+        return json::parse(text);
+    } catch (const json::parse_error& e) {
+        throw std::runtime_error(e.what());
+    }
+}
 
 std::string extractFirstJsonObject(const std::string& text) {
     auto startIdx = text.find('{');

@@ -81,4 +81,16 @@ GAIA_API std::string fixCommonJsonErrors(const std::string& text);
 /// @return Extracted JSON string, or empty string if not found
 GAIA_API std::string extractFirstJsonObject(const std::string& text);
 
+/// A settings or config file nests a few levels; deeper than this is refused, because
+/// copying or printing a JSON value recurses once per level and would overflow the stack.
+inline constexpr size_t kMaxConfigJsonDepth = 64;
+
+/// How deep `text` nests objects and arrays, read as JSON: brackets inside strings don't count.
+GAIA_API size_t jsonNestingDepth(const std::string& text);
+
+/// Parse the text of a settings or config file.
+/// @throws std::runtime_error when it is not valid JSON (trailing content included) or nests
+///         deeper than kMaxConfigJsonDepth. The message says which; the caller names the file.
+GAIA_API json parseConfigJson(const std::string& text);
+
 } // namespace gaia

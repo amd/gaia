@@ -4,12 +4,14 @@
 #include "gaia/types.h"
 
 #include "gaia/model_registry.h"
+#include "gaia/json_utils.h"
 #include "gaia/run_budget.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 
@@ -451,8 +453,8 @@ AgentConfig AgentConfig::fromJsonFile(const std::string& path) {
     }
     json j;
     try {
-        file >> j;
-    } catch (const json::parse_error& e) {
+        j = parseConfigJson(std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()));
+    } catch (const std::runtime_error& e) {
         throw std::runtime_error(
             std::string("Failed to parse config file '") + path + "': " + e.what());
     }
