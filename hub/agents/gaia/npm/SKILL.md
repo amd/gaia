@@ -136,7 +136,7 @@ for the version you have.
 ## 5. Prerequisites — the `gaia` CLI and a local Lemonade server
 
 The terminal UI starts the GAIA daemon from the **Python `gaia` CLI**, which this
-package does not install. It must be on `PATH` and be **0.27.1 or newer**: without
+package does not install. It must be on `PATH` and be **0.27.2 or newer**: without
 it the daemon never comes up, and an older one starts but cannot run this agent
 (see [Gotchas](#gotchas--read-before-debugging)). Install it with
 `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows:
@@ -811,7 +811,7 @@ There is no silent null.
   temp dir) is dropped, and a **shared** bin directory is moved to the end
   instead of removed, so the `python3` / `lemonade-server` / real `gaia` beside
   it stay reachable. If the Python CLI isn't installed anywhere, the daemon never
-  comes up. It must also be **0.27.1+**: an older core's daemon starts fine but
+  comes up. It must also be **0.27.2+**: an older core's daemon starts fine but
   cannot run this agent, which reads as a UI with a dead agent rather than as
   a version problem.
 - **The TUI is installed as `gaia-cli`, never `gaia`** — the terminal-hub artifact
@@ -843,7 +843,7 @@ Then, in another terminal, with `TOKEN` read from the file `serve` printed:
 ```bash
 TOKEN=$(cat /path/printed/by/serve/launch-secret)
 curl -s http://127.0.0.1:8141/health          # {"status":"ok","service":"gaia-agent-gaia"}
-curl -s http://127.0.0.1:8141/version         # {"apiVersion":"2.33","agentVersion":"0.3.6"}
+curl -s http://127.0.0.1:8141/version         # {"apiVersion":"2.33","agentVersion":"0.3.8"}
 curl -s -H "authorization: Bearer $TOKEN"   http://127.0.0.1:8141/v1/gaia/init          # 200 + "ready":true, or 503 + a "hint"
 curl -N -X POST http://127.0.0.1:8141/v1/gaia/query \
   -H "authorization: Bearer $TOKEN" \

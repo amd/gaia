@@ -941,6 +941,28 @@ for (const locale of ['en', 'ar']) {
         expect(overlap, 'pin and delete cover the name being typed').toBeLessThanOrEqual(0);
     });
 
+    test(`right-clicking a sidebar chat opens its context menu cleanly (${locale})`, async ({ page }) => {
+        await open(page, '', locale);
+        const row = page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' });
+        await expect(row).toBeVisible();
+        await row.click({ button: 'right' });
+        const menu = page.getByRole('menu');
+        await expect(menu).toBeVisible();
+        await expect(menu).toHaveCSS('opacity', '1');
+        await expect(menu.getByRole('menuitem')).toHaveCount(5);
+        const idEl = menu.locator('.sb-row-menu-id');
+        await expect(idEl).toHaveAttribute('dir', 'ltr');
+        await expect(idEl).toHaveCSS('direction', 'ltr');
+        const box = (await menu.boundingBox())!;
+        const vp = page.viewportSize()!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.y).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
+        expect(box.y + box.height).toBeLessThanOrEqual(vp.height);
+        await shot(page, `sidebar-context-menu-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     test(`the chat search box keeps the interface direction whatever script is typed (${locale})`, async ({ page }) => {
         await open(page, '', locale);
         const search = page.getByRole('searchbox');
