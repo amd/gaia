@@ -1055,15 +1055,15 @@ private:
             if (!admit(req, res, true)) return;
             memoryDump(req, res);
         });
-        // The Memory page's edits to gaiacpp's own store; a caller finds them by `store.capabilities`.
+        // Edits to the memory store; a caller finds them by `store.capabilities`.
         server_.Post("/v1/gaia/memory", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             memoryWrite(res, [&](MemoryStore& store) -> json {
                 const json body = memoryBody(req);
                 const std::string id =
-                    store.remember(stringField(body, "content"), body.value("category", "fact"),
-                                   body.value("context", "global") == "global" ? "" : body.value("context", ""),
-                                   stringField(body, "entity"), body.value("sensitive", false));
+                    store.remember(stringField(body, "content"), body.value("category", "fact"), "",
+                                   stringField(body, "entity"), body.value("sensitive", false),
+                                   stringField(body, "due_at"));
                 return {{"status", "created"}, {"id", id}};
             });
         });
@@ -1358,7 +1358,7 @@ private:
         return withheld;
     }
 
-    // What a caller may do with this store, and whose it is: the Python agent keeps another.
+    // What a caller may do with the store, which the Python agent shares.
     static json memoryStoreInfo() {
         return {{"agent", "gaiacpp"},
                 {"path", MemoryStore::defaultPath()},
@@ -1417,11 +1417,11 @@ private:
             for (const auto& e : entries) {
                 items.push_back({{"id", e.id}, {"category", e.category}, {"content", e.content},
                                  {"entity", e.entity.empty() ? json(nullptr) : json(e.entity)},
-                                 {"context", e.domain.empty() ? "global" : e.domain}, {"confidence", nullptr},
+                                 {"context", e.context}, {"confidence", nullptr},
                                  {"sensitive", e.sensitive}, {"created_at", e.createdAt},
                                  {"updated_at", e.updatedAt}, {"last_used", nullptr}});
                 byCategory[e.category] = byCategory.value(e.category, 0) + 1;
-                const std::string ctx = e.domain.empty() ? "global" : e.domain;
+                const std::string& ctx = e.context;
                 byContext[ctx] = byContext.value(ctx, 0) + 1;
                 if (e.sensitive) ++sensitive;
             }
@@ -1769,20 +1769,19 @@ private:
                 cfg.nativeToolCalls =
                     cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
                 s->agent->setConfig(cfg);
+                // A file inside a folder still attached, or let in at a card, stays readable.
+                auto under = [](const std::string& p, const std::set<std::string>& roots) {
+                    return std::any_of(roots.begin(), roots.end(),
+                                       [&](const std::string& f) { return sameOrInside(p, f); });
+                };
+                std::set<std::string> gone;
+                for (const auto& p : s->detached) {
+                    if (!under(p, s->folderRoots) && !under(p, s->approved)) gone.insert(p);
+                }
+                s->agent->setRemovedDocuments({gone.begin(), gone.end()});
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 if (DocumentIndex* docs = s->agent->documents()) dropRemovedPassages(history, docs->files());
-                {
-                    // A file inside a folder still attached, or let in at a card, stays readable.
-                    auto under = [](const std::string& p, const std::set<std::string>& roots) {
-                        return std::any_of(roots.begin(), roots.end(),
-                                           [&](const std::string& f) { return sameOrInside(p, f); });
-                    };
-                    std::set<std::string> gone;
-                    for (const auto& p : s->detached) {
-                        if (!under(p, s->folderRoots) && !under(p, s->approved)) gone.insert(p);
-                    }
-                    dropDetachedReads(history, gone);
-                }
+                dropDetachedReads(history, gone);
                 s->agent->setHistory(history);
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
@@ -1881,6 +1880,15 @@ private:
                         if (!down.empty()) {
                             terminal["answer"] = down;
                             terminal["failure"] = nothing ? std::string(kModelServerDown) : down;
+                        }
+                    }
+                    if (!s->temporary && !terminal.value("failed", false)) {
+                        try {
+                            s->agent->rememberTurn(s->id, text, terminal.value("answer", ""));
+                        } catch (const std::exception& e) {
+                            // The answer stands; only the past-chat search misses this turn.
+                            std::cerr << "turn " << run->id << ": could not keep it for past-chat search: " << e.what()
+                                      << std::endl;
                         }
                     }
                     if (hasTurns) {

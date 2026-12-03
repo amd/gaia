@@ -422,6 +422,8 @@ class TestPlainInitEnablesTheNpu:
         monkeypatch.setattr(
             "gaia.llm.lemonade_client.LemonadeClient", lambda **kw: client
         )
+        # GAIA's own server: a configured URL is the user's, where init installs nothing.
+        monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
         cmd = InitCommand(profile="gaia", yes=True)
         installs = []
         monkeypatch.setattr(

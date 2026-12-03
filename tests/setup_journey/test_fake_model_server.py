@@ -450,12 +450,13 @@ class TestAsGaiasOwnServer:
         script.write_text(json.dumps([{"when": "slow", "then": "Late.", "delay": 0.6}]))
         proc, url = _start(tmp_path, "--script", str(script))
         try:
-            started = time.monotonic()
+            # monotonic() ticks every 15.6 ms on Windows before 3.13.
+            started = time.perf_counter()
             assert (
                 _chat(url, [{"role": "user", "content": "slow one"}])["content"]
                 == "Late."
             )
-            assert time.monotonic() - started >= 0.6
+            assert time.perf_counter() - started >= 0.6
         finally:
             proc.kill()
             proc.wait()

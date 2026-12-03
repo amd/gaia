@@ -77,6 +77,9 @@ public:
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
 
+    /// Files the user took off this chat; the prompt names them so the model leaves them alone.
+    void setRemovedDocuments(std::vector<std::string> paths);
+
     /// Whether the background goal loop may be running this turn. Unset = never, so
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
     void setGoalRunCheck(std::function<bool()> mayBeGoalRun) { goalRunCheck_ = std::move(mayBeGoalRun); }
@@ -95,6 +98,10 @@ public:
     json helperStats() const;
 
     DocumentIndex* documents() { return docs_.get(); }
+
+    /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
+    /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
+    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
 
     /// What the user is told when document search or image reading is needed while switched off.
     static const char* documentsOffNotice();
@@ -355,6 +362,7 @@ private:
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool()> goalRunCheck_;
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
+    std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {

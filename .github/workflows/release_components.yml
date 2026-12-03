@@ -45,6 +45,12 @@ permissions:
   contents: read
 
 env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
   TERMINAL_HUB_MANIFEST: hub/components/terminal-hub/gaia-agent.yaml
 
 jobs:
@@ -197,7 +203,14 @@ jobs:
 
       - working-directory: workers/agent-hub
         # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
-        run: npx -y npm@11 ci
+        run: |
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
 
       # `npm run typecheck` not `tsc --noEmit`: the script also checks
       # tsconfig.test.json, and the suite below is what actually guards the
@@ -266,7 +279,14 @@ jobs:
 
       - working-directory: workers/agent-hub
         # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
-        run: npx -y npm@11 ci
+        run: |
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
 
       - name: Deploy
         working-directory: workers/agent-hub
