@@ -54,6 +54,9 @@ struct JsonEventOptions {
     /// The warning a shell command's card carries under the command, "" for none. With
     /// gaiacpp's GaiaAgent: `[&agent](const std::string& c) { return agent.shellApprovalNote(c); }`.
     std::function<std::string(const std::string& command)> shellNote;
+    /// One more line a tool's card carries under its summary, "" for none: something the
+    /// person should know before approving that the call's arguments don't show.
+    std::function<std::string(const std::string& tool)> toolNote;
     /// The embedder's policy around every approval: return a result to settle the call with
     /// no card, or `ask()` to raise the card and wait. Runs on the asking thread, no lock held.
     /// The approval is open from before it runs, so a deny or timeout with no id sent once

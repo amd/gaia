@@ -60,6 +60,7 @@ struct JsonEventOutputHandler::State {
     std::ostream* out = nullptr;
     std::chrono::milliseconds timeout{};
     std::function<std::string(const std::string&)> shellNote;
+    std::function<std::string(const std::string&)> toolNote;
     std::function<ToolConfirmResult(const std::string&, const json&, const std::function<ToolConfirmResult()>&)> policy;
     std::function<void(const json&)> sink;
 
@@ -140,10 +141,12 @@ struct JsonEventOutputHandler::State {
                              judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
         const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
+        const std::string extra = toolNote ? toolNote(tool) : "";
         json event = {{"type", "needs_confirmation"},
                       {"run_id", ""},
                       {"action", visible(tool, Shown::Name)},
-                      {"summary", approvalSummary(tool, args, note)},
+                      {"summary", approvalSummary(tool, args, note) +
+                                      (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line))},
                       {"confirm_id", id}};
         if (tool != kPathAccessPrompt) event["risk"] = toolRisk(tool);
         if (!key.empty()) event["always_scope"] = grantLabel(key);
@@ -251,6 +254,7 @@ JsonEventOutputHandler::JsonEventOutputHandler(JsonEventOptions options)
     state_->out = options_.out ? options_.out : &std::cout;
     state_->timeout = options_.confirmTimeout;
     state_->shellNote = options_.shellNote;
+    state_->toolNote = options_.toolNote;
     state_->policy = options_.confirmPolicy;
     state_->sink = options_.sink;
 }

@@ -645,6 +645,7 @@ int StdioServer::run() {
         wire.confirmTimeout = options_.confirmTimeout;
         wire.sink = [this](const json& event) { write(event); };
         wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
+        wire.toolNote = [this](const std::string& tool) { return agent_.automationDeliveryWarning(tool); };
         wire.confirmPolicy = [this](const std::string& tool, const json& args,
                                     const std::function<ToolConfirmResult()>& ask) { return decide(tool, args, ask); };
         auto events = std::make_unique<StdioEvents>(std::move(wire), options_.dev);
