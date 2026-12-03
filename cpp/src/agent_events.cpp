@@ -90,7 +90,7 @@ bool EventInbox::post(const std::string& source, const std::string& payload) {
     if (closed_ || queue_.size() >= kMaxPending) return false;
     const bool wasEmpty = queue_.empty();
     queue_.push_back(std::move(event));
-    if (wasEmpty && !turnOpen_) fire(lock);
+    if (wasEmpty && turnsOpen_ == 0) fire(lock);
     return true;
 }
 
@@ -123,13 +123,18 @@ void EventInbox::fire(std::unique_lock<std::mutex>& lock) {
 
 void EventInbox::openTurn() {
     std::lock_guard<std::mutex> lock(mu_);
-    turnOpen_ = true;
+    ++turnsOpen_;
 }
 
-void EventInbox::closeTurn() {
+void EventInbox::closeTurn(std::vector<AgentEvent> unanswered) {
     std::unique_lock<std::mutex> lock(mu_);
-    turnOpen_ = false;
-    if (!queue_.empty()) fire(lock);
+    --turnsOpen_;
+    const bool postedDuring = !queue_.empty();
+    if (!closed_) {
+        queue_.insert(queue_.begin(), std::make_move_iterator(unanswered.begin()),
+                      std::make_move_iterator(unanswered.end()));
+    }
+    if (postedDuring && turnsOpen_ == 0) fire(lock);
 }
 
 std::vector<AgentEvent> EventInbox::take() {
@@ -137,14 +142,6 @@ std::vector<AgentEvent> EventInbox::take() {
     std::vector<AgentEvent> out(std::make_move_iterator(queue_.begin()), std::make_move_iterator(queue_.end()));
     queue_.clear();
     return out;
-}
-
-void EventInbox::restore(std::vector<AgentEvent> events) {
-    std::unique_lock<std::mutex> lock(mu_);
-    if (closed_ || events.empty()) return;
-    const bool wasEmpty = queue_.empty();
-    queue_.insert(queue_.begin(), std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
-    if (wasEmpty && !turnOpen_) fire(lock);
 }
 
 void EventInbox::close() {

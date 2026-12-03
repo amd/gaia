@@ -397,8 +397,9 @@ public:
     // throws std::invalid_argument for a source that isn't 1-64 of [A-Za-z0-9._:/-].
     bool postEvent(const std::string& source, const std::string& payload);
     bool hasPendingEvents() const;
-    size_t pendingEventCount() const;
-    std::optional<json> processEvents(int maxSteps = 0);  // nullopt when none wait
+    // nullopt when none wait. A turn that throws or ends without an answer puts
+    // its events back, without calling the ready callback.
+    std::optional<json> processEvents(int maxSteps = 0);
     void setEventReadyCallback(std::function<void()> cb);  // must only schedule
     std::shared_ptr<EventInbox> eventInbox() const;       // outlives the agent
 
