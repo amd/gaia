@@ -2662,6 +2662,52 @@ TEST(AgentHeadlessChecks, AModelCallEndsWithTheTimeLimit) {
     EXPECT_LT(took, 7.0) << "the call waited past the 3 s limit";
 }
 
+// A reply that keeps streaming never trips the read timeout: it is stopped at the time limit by
+// the clock, and the closing answer still gets its reserve.
+TEST(AgentHeadlessChecks, AReplyThatKeepsStreamingStopsAtTheTimeLimit) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    std::vector<json> slow;
+    for (int i = 0; i < 60; ++i) slow.push_back(delta({{"reasoning_content", "thinking more "}}));
+    std::string raw;
+    for (const json& e : slow) raw += "data: " + e.dump() + "\n\n";
+    raw += "data: [DONE]\n\n";
+    mock.pushPacedSseStream(raw, 200);  // 12 s of steady streaming
+    mock.pushSseStream(sse({delta({{"content", "Stopped for time."}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.streaming = true;
+    cfg.finalCheck = false;
+    cfg.reasoningBudget = 0;
+    cfg.timeLimitSec = 4;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto started = std::chrono::steady_clock::now();
+    const json r = agent.processQuery("fix it");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_LT(took, 6.0) << "the stream ran past the 4 s limit: " << r.dump();
+    EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
+    EXPECT_EQ(r["result"], "Stopped for time.") << r.dump();
+}
+
+// The check before finishing ran out of steps: the answer it checked stands, and the turn is a
+// finished one, not an incomplete run.
+TEST(AgentHeadlessChecks, ACheckThatRunsOutOfRoomLeavesTheCheckedAnswerFinished) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done: the value is 3."));
+    for (int i = 0; i < 6; ++i) mock.pushResponse(call("k" + std::to_string(i), "add", "{\"a\":" + std::to_string(i + 2) + "}"));
+    mock.pushResponse(answerReply(""));  // the closing ask gets nothing usable
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 8;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    EXPECT_EQ(r["result"], "Done: the value is 3.") << r.dump();
+    EXPECT_EQ(r["status"], "success") << r.dump();
+}
+
 TEST(AgentHeadlessChecks, ATimeLimitNearlyUpStopsForAClosingAnswer) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "advance", R"({"s":95})"));  // 25 s left of 120: within the 30 s kept
@@ -2724,9 +2770,9 @@ struct ClockJumpConsole : SilentConsole {
 
 // A step's model call that keeps failing until no time is left ends the turn for time, with a
 // closing answer, not as an LLM error: before, the work summary was lost and the run read "error".
+// No retry is sent once the step's time (all but the closing reserve) is gone.
 TEST(AgentHeadlessChecks, RetriesThatRunOutOfTimeStopForTimeNotAsAnError) {
     bench::MockLlmServer mock;
-    mock.pushResponse(R"({"error":"upstream exploded"})", 500);
     mock.pushResponse(R"({"error":"upstream exploded"})", 500);
     mock.pushResponse(answerReply("Closing: the parser is written; its tests were not run."));
     AgentConfig cfg = cfgFor(mock);
@@ -2742,7 +2788,7 @@ TEST(AgentHeadlessChecks, RetriesThatRunOutOfTimeStopForTimeNotAsAnError) {
     EXPECT_NE(r.value("status", ""), "error") << r.dump();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_NE(r.dump().find("the parser is written"), std::string::npos) << "the closing answer is kept: " << r.dump();
-    EXPECT_EQ(mock.requestCount(), 3) << "one retry, then the closing request";
+    EXPECT_EQ(mock.requestCount(), 2) << "no retry past the step's time, then the closing request";
     EXPECT_LT(took, 6.0);
 }
 
@@ -2943,7 +2989,7 @@ TEST(AgentHeadlessChecks, APartialTestRunIsSentBackOnceBeforeTheCheck) {
     ASSERT_EQ(bodies.size(), 4u);
     EXPECT_NE(lastUserText(bodies[2]).find("[Check before finishing] run `cargo test --workspace`"), std::string::npos)
         << lastUserText(bodies[2]);
-    EXPECT_NE(lastUserText(bodies[3]).find("[Check before finishing] Nobody can check"), std::string::npos)
+    EXPECT_NE(lastUserText(bodies[3]).find("[Check before finishing] Check this turn's work"), std::string::npos)
         << "then the general check, once: " << lastUserText(bodies[3]);
     EXPECT_EQ(agent.asked, 1);
 }

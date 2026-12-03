@@ -9,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -1365,7 +1366,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         visionClient_->setApiKey(c.apiKey);
         Message m = Message::fromUser(args.value("question", ""), {*img});
         // A reasoning model thinks before it describes: 2048 tokens were all spent thinking about a
-        // chess board in Terminal-Bench. Room up to the agent's own reply limit, capped so one
+        // chess board. Room up to the agent's own reply limit, capped so one
         // look at an image can't take minutes.
         // The agent's own limit fits only the agent's own model: a separate --vision-model keeps 2048.
         const int limit = model == c.modelId ? (std::max)(2048, (std::min)(c.replyTokenLimit(), 8192)) : 2048;
@@ -2544,6 +2545,149 @@ ShellRun readShellRun(const std::string& output) {
     return r;
 }
 
+// The summary lines test runners end with. Each row reads one format: a line it matches, and what
+// that line says, {a test ran, a test failed}, or nothing when it alone doesn't say. Several runners
+// share a format (pytest's line serves tox, nox and uv run pytest). A new runner whose summary is
+// none of these is a row here.
+using SummaryLines = std::vector<std::string>;
+struct SummaryFormat {
+    const char* runner;
+    std::regex line;
+    bool inLine;  // found inside a longer line (doctest prints it after other output), not the whole line
+    std::function<std::optional<std::pair<bool, bool>>(const std::smatch&, const SummaryLines&, size_t)> read;
+};
+
+const std::vector<SummaryFormat>& summaryFormats() {
+    using R = std::optional<std::pair<bool, bool>>;
+    const auto nonZero = [](const std::smatch& m, int g) { return m[g].matched && m[g].str() != "0"; };
+    // The next line with text after line i, or lines.size().
+    const auto nextLine = [](const SummaryLines& lines, size_t i) {
+        size_t next = i + 1;
+        while (next < lines.size() && lines[next].find_first_not_of(" \t") == std::string::npos) ++next;
+        return next;
+    };
+    static const std::regex ran(R"(\b[1-9]\d* (?:subtests? )?(?:passed|failed|error|errors|xfailed|xpassed)\b)");
+    static const std::regex counted(R"(\b[1-9]\d* (?:passed|failed|passing|failing)\b)");
+    static const std::regex failure(R"(\b[1-9]\d* (?:subtests? )?(?:failed|error|errors|failing)\b|\bFAILED \()");
+    static const std::vector<SummaryFormat> formats = {
+        {"pytest",
+         std::regex(R"(=*[ \t]*(?:\d+ (?:subtests? )?(?:passed|failed|error|errors|skipped|deselected|xfailed|xpassed|warning|warnings)(?:, )?)+ in \d+(?:\.\d+)?s(?: \(.*\))?[ \t]*=*)"),
+         false, [](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             const std::string line = m[0].str();
+             return std::make_pair(std::regex_search(line, ran), std::regex_search(line, failure));
+         }},
+        // `Ran 3 tests in 0.01s`, then OK or FAILED (…) on the next line with text.
+        {"unittest", std::regex(R"(Ran (\d+) tests? in \d+(?:\.\d+)?s)"), false,
+         [nextLine](const std::smatch& m, const SummaryLines& lines, size_t i) -> R {
+             static const std::regex verdict(R"((?:OK(?: \(.*\))?|FAILED \(.*\)))");
+             const size_t next = nextLine(lines, i);
+             if (next < lines.size() && std::regex_match(lines[next], verdict)) {
+                 return std::make_pair(m[1].str() != "0", lines[next].rfind("FAILED", 0) == 0);
+             }
+             if (m[1].str() == "0") return std::make_pair(false, false);
+             return std::nullopt;
+         }},
+        {"jest", std::regex(R"([ \t]*Tests:[ \t]+(?:\d+ (?:failed|passed|skipped|todo|total)(?:, )?)+[ \t]*)"), false,
+         [](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             const std::string line = m[0].str();
+             return std::make_pair(std::regex_search(line, counted), std::regex_search(line, failure));
+         }},
+        {"vitest", std::regex(R"([ \t]*Tests[ \t]+(?:\d+ (?:failed|passed|skipped|todo)(?: \| )?)+ \(\d+\)[ \t]*)"), false,
+         [](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             const std::string line = m[0].str();
+             return std::make_pair(std::regex_search(line, counted), std::regex_search(line, failure));
+         }},
+        {"mocha", std::regex(R"([ \t]*(\d+) (passing|failing)(?: \(\d+(?:\.\d+)?m?s\))?[ \t]*)"), false,
+         [](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             return std::make_pair(m[1].str() != "0", m[2].str() == "failing" && m[1].str() != "0");
+         }},
+        // node --test: an info mark then "pass 2" on a terminal, "# pass 2" as TAP.
+        {"node --test", std::regex("(?:\xE2\x84\xB9|#) (tests|pass|fail) (\\d+)[ \\t]*"), false,
+         [](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             const bool some = m[2].str() != "0";
+             if (m[1].str() == "fail") return some ? R(std::make_pair(true, true)) : std::nullopt;
+             if (m[1].str() == "pass" ? some : !some) return std::make_pair(some, false);
+             return std::nullopt;
+         }},
+        {"go test",
+         std::regex(R"((ok|FAIL)[ \t]+\S+(?:[ \t]+(?:\(cached\)|\d+(?:\.\d+)?s)(?:[ \t]+\[[^\]\n]*\])?|[ \t]+\[[^\]\n]*\])(?:[ \t]+coverage:.*)?[ \t]*)"),
+         false, [](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             return std::make_pair(m[0].str().find("[no tests to run]") == std::string::npos, m[1].str() == "FAIL");
+         }},
+        {"cargo test",
+         std::regex(R"(test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; \d+ ignored; \d+ measured; \d+ filtered out(?:; finished in \d+(?:\.\d+)?s)?[ \t]*)"),
+         false, [nonZero](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             return std::make_pair(nonZero(m, 1) || nonZero(m, 2), nonZero(m, 2));
+         }},
+        // cargo nextest: `Summary [   0.005s] 3 tests run: 2 passed, 1 failed, 0 skipped`.
+        {"cargo nextest", std::regex(R"([ \t]*Summary \[[ \t]*\d+(?:\.\d+)?s\] (\d+) tests? run: .*)"), false,
+         [](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             static const std::regex failed(R"(\b[1-9]\d* (?:failed|timed out)\b)");
+             return std::make_pair(m[1].str() != "0", std::regex_search(m[0].str(), failed));
+         }},
+        // C and C++ runners: Unity, GoogleTest, CTest, Catch2.
+        {"unity", std::regex(R"((\d+) Tests (\d+) Failures \d+ Ignored[ \t]*)"), false,
+         [nonZero](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             return std::make_pair(nonZero(m, 1), nonZero(m, 2));
+         }},
+        {"gtest", std::regex(R"(\[  (PASSED|FAILED)  \] (\d+) tests?(?:\.|, listed below:)[ \t]*)"), false,
+         [nonZero](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             return std::make_pair(nonZero(m, 2), m[1].str() == "FAILED" && nonZero(m, 2));
+         }},
+        {"ctest", std::regex(R"(\d+% tests passed, (\d+) tests failed out of (\d+)[ \t]*)"), false,
+         [nonZero](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             return std::make_pair(nonZero(m, 2), nonZero(m, 1));
+         }},
+        {"catch2", std::regex(R"(All tests passed \(.*\)[ \t]*|test cases:[ \t]*(\d+)(?:[ \t]*\|[ \t]*\d+ \w+)*[ \t]*)"), false,
+         [](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             return std::make_pair(!m[1].matched || m[1].str() != "0", m[0].str().find(" failed") != std::string::npos);
+         }},
+        // mix test (ExUnit): `1 doctest, 3 tests, 1 failure (1 excluded)`.
+        {"mix test", std::regex(R"([ \t]*(?:(\d+) doctests?, )?(?:\d+ propert(?:y|ies), )?(\d+) tests?, (\d+) failures?(?: \(.*\))?[ \t]*)"),
+         false, [nonZero](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             return std::make_pair(nonZero(m, 1) || nonZero(m, 2), nonZero(m, 3));
+         }},
+        // bazel test: `Executed 1 out of 2 tests: 1 test passes and 1 fails locally.`
+        {"bazel test", std::regex(R"([ \t]*Executed \d+ out of (\d+) tests?: .*)"), false,
+         [nonZero](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             static const std::regex failed(R"(\b[1-9]\d* (?:fails?|failed)\b|\bFAILED\b)");
+             return std::make_pair(nonZero(m, 1), std::regex_search(m[0].str(), failed));
+         }},
+        // bun test: ` 3 pass` and ` 1 fail` lines, then `Ran 4 tests across 1 files. [12.00ms]`.
+        {"bun test", std::regex(R"([ \t]*Ran (\d+) tests? across \d+ files?\..*)"), false,
+         [nonZero](const std::smatch& m, const SummaryLines& lines, size_t i) -> R {
+             static const std::regex fails(R"([ \t]*([1-9]\d*) fail[ \t]*)");
+             bool failed = false;
+             for (size_t k = i >= 4 ? i - 4 : 0; k < i; ++k) failed = failed || std::regex_match(lines[k], fails);
+             return std::make_pair(nonZero(m, 1), failed);
+         }},
+        // doctest: `TestResults(failed=0, attempted=113)` (with any prefix, and a 3.13 `skipped=`),
+        // `***Test Failed*** 2 failures.` or `… 2 failures and 1 skipped test.`.
+        {"doctest", std::regex(R"(\bTestResults\(failed=(\d+), attempted=(\d+)[^)\n]*\))"), true,
+         [nonZero](const std::smatch& m, const SummaryLines&, size_t) -> R {
+             return std::make_pair(nonZero(m, 2), nonZero(m, 1));
+         }},
+        {"doctest", std::regex(R"(\*{3}Test Failed\*{3} [1-9]\d* failures?)"), true,
+         [](const std::smatch&, const SummaryLines&, size_t) -> R { return std::make_pair(true, true); }},
+        // Sphinx's doctest builder: `  113 tests` then `    0 failures in tests`.
+        {"sphinx doctest", std::regex(R"([ \t]*(\d+) tests?[ \t]*)"), false,
+         [nextLine, nonZero](const std::smatch& m, const SummaryLines& lines, size_t i) -> R {
+             static const std::regex failures(R"([ \t]*(\d+) failures? in tests[ \t]*)");
+             // A failure in setup or cleanup code skips the tests and still says 0 failures in tests.
+             static const std::regex around(R"([ \t]*([1-9]\d*) failures? in (?:setup|cleanup) code[ \t]*)");
+             const size_t next = nextLine(lines, i);
+             std::smatch f;
+             if (next >= lines.size() || !std::regex_match(lines[next], f, failures)) return std::nullopt;
+             bool aroundFailed = false;
+             for (size_t k = next + 1; k < lines.size() && k <= next + 3; ++k) {
+                 aroundFailed = aroundFailed || std::regex_match(lines[k], around);
+             }
+             return std::make_pair(nonZero(m, 1), f[1].str() != "0" || aroundFailed);
+         }},
+    };
+    return formats;
+}
+
 // What a test runner's own summary lines say: whether any test ran, and whether any failed.
 struct RunnerSummary {
     bool found = false;
@@ -2554,37 +2698,7 @@ struct RunnerSummary {
 // `command` is what ran: a summary line spelled out in it was printed, not reported by a runner.
 RunnerSummary readRunnerSummary(const std::string& text, const std::string& command = "") {
     static const std::regex ansi("\x1b\\[[0-9;]*m");
-    static const std::regex pytest(
-        R"(=*[ \t]*(?:\d+ (?:subtests? )?(?:passed|failed|error|errors|skipped|deselected|xfailed|xpassed|warning|warnings)(?:, )?)+ in \d+(?:\.\d+)?s(?: \(.*\))?[ \t]*=*)");
-    static const std::regex pytestRan(R"(\b[1-9]\d* (?:subtests? )?(?:passed|failed|error|errors|xfailed|xpassed)\b)");
-    static const std::regex unittestRan(R"(Ran (\d+) tests? in \d+(?:\.\d+)?s)");
-    static const std::regex unittestVerdict(R"((?:OK(?: \(.*\))?|FAILED \(.*\)))");
-    static const std::regex jest(R"([ \t]*Tests:[ \t]+(?:\d+ (?:failed|passed|skipped|todo|total)(?:, )?)+[ \t]*)");
-    static const std::regex vitest(R"([ \t]*Tests[ \t]+(?:\d+ (?:failed|passed|skipped|todo)(?: \| )?)+ \(\d+\)[ \t]*)");
-    static const std::regex mocha(R"([ \t]*(\d+) (passing|failing)(?: \(\d+(?:\.\d+)?m?s\))?[ \t]*)");
-    // node --test: an info mark then "pass 2" on a terminal, "# pass 2" as TAP.
-    static const std::regex nodeTest("(?:\xE2\x84\xB9|#) (tests|pass|fail) (\\d+)[ \\t]*");
-    static const std::regex go(
-        R"((ok|FAIL)[ \t]+\S+(?:[ \t]+(?:\(cached\)|\d+(?:\.\d+)?s)(?:[ \t]+\[[^\]\n]*\])?|[ \t]+\[[^\]\n]*\])(?:[ \t]+coverage:.*)?[ \t]*)");
-    static const std::regex cargo(
-        R"(test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; \d+ ignored; \d+ measured; \d+ filtered out(?:; finished in \d+(?:\.\d+)?s)?[ \t]*)");
-    // C and C++ runners: Unity, GoogleTest, CTest, Catch2.
-    static const std::regex unity(R"((\d+) Tests (\d+) Failures \d+ Ignored[ \t]*)");
-    static const std::regex gtest(R"(\[  (PASSED|FAILED)  \] (\d+) tests?(?:\.|, listed below:)[ \t]*)");
-    static const std::regex ctest(R"(\d+% tests passed, (\d+) tests failed out of (\d+)[ \t]*)");
-    static const std::regex catch2(
-        R"(All tests passed \(.*\)[ \t]*|test cases:[ \t]*(\d+)(?:[ \t]*\|[ \t]*\d+ \w+)*[ \t]*)");
-    // doctest: `TestResults(failed=0, attempted=113)` (with any prefix, and a 3.13 `skipped=`),
-    // `***Test Failed*** 2 failures.` or `… 2 failures and 1 skipped test.`; Sphinx's doctest
-    // builder: `  113 tests` then `    0 failures in tests`.
-    static const std::regex doctestResults(R"(\bTestResults\(failed=(\d+), attempted=(\d+)[^)\n]*\))");
-    static const std::regex doctestFailed(R"(\*{3}Test Failed\*{3} [1-9]\d* failures?)");
-    static const std::regex sphinxTests(R"([ \t]*(\d+) tests?[ \t]*)");
-    static const std::regex sphinxFailures(R"([ \t]*(\d+) failures? in tests[ \t]*)");
-    static const std::regex counted(R"(\b[1-9]\d* (?:passed|failed|passing|failing)\b)");
-    static const std::regex failure(R"(\b[1-9]\d* (?:subtests? )?(?:failed|error|errors|failing)\b|\bFAILED \()");
-
-    std::vector<std::string> lines;
+    SummaryLines lines;
     {
         std::istringstream in(std::regex_replace(text, ansi, ""));
         for (std::string l; std::getline(in, l);) {
@@ -2593,12 +2707,6 @@ RunnerSummary readRunnerSummary(const std::string& text, const std::string& comm
         }
     }
     RunnerSummary s;
-    auto note = [&s](bool ran, bool failed) {
-        s.found = true;
-        s.ran = s.ran || ran;
-        s.failed = s.failed || failed;
-    };
-    std::smatch m;
     for (size_t i = 0; i < lines.size(); ++i) {
         const std::string& line = lines[i];
         if (line.size() > 2000) continue;  // a summary is one short line
@@ -2607,56 +2715,17 @@ RunnerSummary readRunnerSummary(const std::string& text, const std::string& comm
             const std::string core = line.substr(from, line.find_last_not_of(" \t=") - from + 1);
             if (core.size() >= 4 && command.find(core) != std::string::npos) continue;
         }
-        if (std::regex_match(line, pytest)) {
-            note(std::regex_search(line, pytestRan), std::regex_search(line, failure));
-        } else if (std::regex_match(line, m, unittestRan)) {
-            size_t next = i + 1;
-            while (next < lines.size() && lines[next].find_first_not_of(" \t") == std::string::npos) ++next;
-            if (next < lines.size() && std::regex_match(lines[next], unittestVerdict)) {
-                note(m[1].str() != "0", lines[next].rfind("FAILED", 0) == 0);
-            } else if (m[1].str() == "0") {
-                note(false, false);
+        for (const SummaryFormat& format : summaryFormats()) {
+            std::smatch m;
+            if (!(format.inLine ? std::regex_search(line, m, format.line) : std::regex_match(line, m, format.line))) {
+                continue;
             }
-        } else if (std::regex_match(line, jest) || std::regex_match(line, vitest)) {
-            note(std::regex_search(line, counted), std::regex_search(line, failure));
-        } else if (std::regex_match(line, m, mocha)) {
-            note(m[1].str() != "0", m[2].str() == "failing" && m[1].str() != "0");
-        } else if (std::regex_match(line, m, nodeTest)) {
-            const bool some = m[2].str() != "0";
-            if (m[1].str() == "fail") {
-                if (some) note(true, true);
-            } else if (m[1].str() == "pass" ? some : !some) {
-                note(some, false);
+            if (const auto said = format.read(m, lines, i)) {
+                s.found = true;
+                s.ran = s.ran || said->first;
+                s.failed = s.failed || said->second;
             }
-        } else if (std::regex_match(line, m, go)) {
-            note(line.find("[no tests to run]") == std::string::npos, m[1].str() == "FAIL");
-        } else if (std::regex_match(line, m, cargo)) {
-            note(m[1].str() != "0" || m[2].str() != "0", m[2].str() != "0");
-        } else if (std::regex_match(line, m, unity)) {
-            note(m[1].str() != "0", m[2].str() != "0");
-        } else if (std::regex_match(line, m, gtest)) {
-            note(m[2].str() != "0", m[1].str() == "FAILED" && m[2].str() != "0");
-        } else if (std::regex_match(line, m, ctest)) {
-            note(m[2].str() != "0", m[1].str() != "0");
-        } else if (std::regex_match(line, m, catch2)) {
-            note(!m[1].matched || m[1].str() != "0", line.find(" failed") != std::string::npos);
-        } else if (std::regex_search(line, m, doctestResults)) {
-            note(m[2].str() != "0", m[1].str() != "0");
-        } else if (std::regex_search(line, doctestFailed)) {
-            note(true, true);
-        } else if (std::regex_match(line, m, sphinxTests)) {
-            size_t next = i + 1;
-            while (next < lines.size() && lines[next].find_first_not_of(" \t") == std::string::npos) ++next;
-            std::smatch f;
-            if (next < lines.size() && std::regex_match(lines[next], f, sphinxFailures)) {
-                // A failure in setup or cleanup code skips the tests and still says 0 failures in tests.
-                static const std::regex aroundFailures(R"([ \t]*([1-9]\d*) failures? in (?:setup|cleanup) code[ \t]*)");
-                bool around = false;
-                for (size_t k = next + 1; k < lines.size() && k <= next + 3; ++k) {
-                    around = around || std::regex_match(lines[k], aroundFailures);
-                }
-                note(m[1].str() != "0", f[1].str() != "0" || around);
-            }
+            break;  // the first format a line matches reads it
         }
     }
     // A runner that found nothing to run says so in its own words.
@@ -2667,24 +2736,54 @@ RunnerSummary readRunnerSummary(const std::string& text, const std::string& comm
     return s;
 }
 
-// ./misc_tests, build/tests_mock, tests/unit_test.exe: a program, not a script, with "test" in its name.
-constexpr const char* kTestBinary =
-    R"((?:^|[;&|(])\s*(?:\./|(?:[\w.-]+/)+)(?:[\w-]*[_-])?tests?(?:[_-][\w-]*)?(?:\.exe|\.out)?(?=[\s;&|)]|$))";
+// The test runners known by name: what starts each one, from where a command starts (after any
+// settings and wrappers, see runnerAt), or after the last slash of a path to it. What each prints
+// at the end is read by summaryFormats(). A new runner is a row here.
+struct RunnerRow {
+    const char* name;
+    std::string command;
+};
+const std::vector<RunnerRow>& runnerRows() {
+    const std::string ends = R"((?:\.exe|\.cmd)?(?=[\s;&|)`]|$))";  // a bare name, as a whole word
+    static const std::vector<RunnerRow> rows = {
+        {"pytest", R"((?:pytest|py\.test))" + ends},
+        {"python -m", R"((?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s*(?:pytest|unittest|doctest)\b)"},
+        {"uv/poetry run", R"((?:uv|poetry|pipenv|hatch|pdm)\s+run\s+(?:\S+\s+)*?(?:pytest|python\s+-m\s+(?:pytest|unittest))\b)"},
+        {"tox, nox", "(?:tox|nox)" + ends},
+        {"nose2", "nose2" + ends},
+        {"doctest", R"(doctest\.(?:testmod|testfile|DocTestRunner|DocTestSuite)\s*\()"},
+        {"sphinx doctest", R"(sphinx(?:-build)?(?:\.exe)?\s+(?:\S+\s+)*?-b\s*doctest\b)"},
+        {"jest, vitest, mocha", "(?:jest|vitest|mocha)" + ends},
+        {"npx", R"(npx\s+(?:jest|vitest|mocha)\b)"},
+        {"npm, yarn, pnpm, bun", R"((?:npm|yarn|pnpm|bun)(?:\.cmd)?\s+(?:-\S+\s+)*(?:run\s+)?test\b)"},
+        {"node --test", R"(node(?:\.exe)?\s+(?:\S+\s+)*?--test\b)"},
+        {"deno test", R"(deno\s+test\b)"},
+        {"go test", R"(go\s+test\b)"},
+        {"cargo test", R"(cargo\s+test\b)"},
+        {"cargo nextest", R"(cargo\s+nextest\s+run\b)"},
+        {"dotnet test", R"(dotnet\s+test\b)"},
+        {"swift test", R"(swift\s+test\b)"},
+        {"mix test", R"(mix\s+test\b)"},
+        {"bazel test", R"((?:bazel|bazelisk)\s+(?:-\S+\s+)*test\b)"},
+        {"maven", R"((?:mvn|mvnw)\s+(?:\S+\s+)*(?:test|verify)\b)"},
+        {"gradle", R"(gradlew?(?:\.bat)?\s+(?:\S+\s+)*(?:test|check)\b)"},
+        {"make, ninja", R"((?:make|gmake|ninja)\s+(?:\S+\s+)*(?:tests?|check|doctest)\b)"},
+        {"ctest", "ctest" + ends},
+        {"phpunit", "phpunit" + ends},
+        {"rspec", "rspec" + ends},
+        // ./misc_tests, build/tests_mock, tests/unit_test.exe: a program, not a script, with "test" in its name.
+        {"a test program", R"((?:\./|(?:[\w.-]+/)+)(?:[\w-]*[_-])?tests?(?:[_-][\w-]*)?(?:\.exe|\.out)?(?=[\s;&|)]|$))"},
+    };
+    return rows;
+}
 
-// A command that starts a test runner: pytest, python -m unittest, npm test, go test, ctest...
+// Any runner row, where a command or a path's last part starts.
 const std::regex& testRunnerWords() {
-    static const std::regex runner(
-        R"((?:^|[\s;&|(`/\\])(?:pytest|py\.test|tox|nox|ctest|jest|vitest|mocha|nose2|phpunit|rspec)(?:\.exe|\.cmd)?(?=[\s;&|)`]|$))"
-        R"(|(?:^|[\s;&|(`/\\])(?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s*(?:pytest|unittest|doctest)\b)"
-        R"(|\bdoctest\.(?:testmod|testfile|DocTestRunner|DocTestSuite)\s*\()"
-        R"(|\bsphinx(?:-build)?(?:\.exe)?\s+(?:\S+\s+)*?-b\s*doctest\b)"
-        R"(|\b(?:npm|yarn|pnpm|bun)(?:\.cmd)?\s+(?:run\s+)?test\b|\bnpx\s+(?:jest|vitest|mocha)\b)"
-        R"(|\bnode(?:\.exe)?\s+(?:\S+\s+)*?--test\b)"
-        R"(|\b(?:go|cargo|dotnet|deno|swift)\s+test\b|\b(?:mvn|mvnw)\s+(?:\S+\s+)*(?:test|verify)\b)"
-        R"(|\bgradlew?(?:\.bat)?\s+(?:\S+\s+)*(?:test|check)\b|\b(?:make|gmake|ninja)\s+(?:\S+\s+)*(?:tests?|check|doctest)\b)"
-        R"(|\b(?:uv|poetry|pipenv|hatch|pdm)\s+run\s+(?:\S+\s+)*?(?:pytest|python\s+-m\s+(?:pytest|unittest))\b)"
-        R"(|)" + std::string(kTestBinary),
-        std::regex::icase);
+    static const std::regex runner = [] {
+        std::string any;
+        for (const RunnerRow& row : runnerRows()) any += (any.empty() ? "" : "|") + ("(?:" + row.command + ")");
+        return std::regex(R"((?:^|[\s;&|(`/\\]))" + std::string("(?:") + any + ")", std::regex::icase);
+    }();
     return runner;
 }
 
@@ -2700,7 +2799,7 @@ std::optional<RunnerAt> runnerAt(const std::string& command);
 
 // A built test program run by path. Without output it proves nothing: it may have run no test.
 bool runsTestBinary(const std::string& command) {
-    static const std::regex binary(kTestBinary, std::regex::icase);
+    static const std::regex binary("^[/\\\\]?(?:" + runnerRows().back().command + ")", std::regex::icase);
     const std::optional<RunnerAt> r = runnerAt(command);
     return r && std::regex_search(command.substr(r->at, r->length), binary);
 }
@@ -2725,8 +2824,8 @@ bool startsCommand(const std::string& s, size_t at) {
 }
 
 // The command with the text that echo and printf only print blanked out, same length so positions
-// still line up: `echo "=== make up-to-date check ==="` names no test runner (Terminal-Bench
-// compile-compcert, where a build that timed out after that echo was taken for a failed test run).
+// still line up: `echo "=== make up-to-date check ==="` names no test runner (a build that timed
+// out after that echo was once taken for a failed test run).
 std::string withoutPrintedText(const std::string& command) {
     std::string out = command;
     const auto wordChar = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; };
@@ -3008,15 +3107,36 @@ RunVerdict testRunVerdict(const std::string& command, const ShellRun& run, bool 
 }
 
 // A runner that never got to run a test: not found, a usage error, no such target or script, or a
-// selection that matched nothing. Its exit says nothing about the code.
-bool noTestResult(const ShellRun& run) {
-    if (!run.exitCode || *run.exitCode == 0) return false;
-    if (*run.exitCode == 126 || *run.exitCode == 127) return true;
-    static const std::regex usage(
-        R"(No rule to make target|Missing script:|command not found|is not recognized as|unrecognized arguments|)"
-        R"(ERROR: usage:|no tests ran|collected 0 items|no test files|No tests found|error: no test target)",
-        std::regex::icase);
-    return std::regex_search(run.text, usage);
+// selection that matched nothing. Its exit says nothing about the code. Read from the exit code
+// first, never from words alone: a run whose summary shows a test ran or failed is a result, and
+// a tool's words count only as how the run ended (its last lines) with the exit code that tool
+// gives for them.
+bool noTestResult(const ShellRun& run, const RunnerSummary& summary) {
+    if (!run.exitCode || *run.exitCode == 0 || summary.ran || summary.failed) return false;
+    const int code = *run.exitCode;
+    if (code == 126 || code == 127) return true;  // the shell's own: not executable, not found
+    struct Ending {
+        std::regex words;
+        std::vector<int> codes;
+    };
+    static const std::vector<Ending> endings = {
+        {std::regex(R"(no tests ran|collected 0 items|ERROR: usage:|ERROR: file or directory not found|unrecognized arguments)"), {4, 5}},  // pytest
+        {std::regex(R"(No rule to make target)"), {2}},                                              // make
+        {std::regex(R"(unrecognized arguments|error: (?:argument|the following arguments))"), {2}},  // argparse
+        {std::regex(R"(Missing script:|Command "?test"? not found|ERR_PNPM_NO_SCRIPT)"), {1}},        // npm, yarn, pnpm
+        {std::regex(R"(No tests found)"), {1}},                                                      // jest
+        {std::regex(R"(error: no test target named)"), {101}},                                       // cargo
+        {std::regex(R"(is not recognized as)"), {1, 9009}},                                          // cmd.exe
+    };
+    // What the run ended with: its last few lines.
+    size_t from = run.text.find_last_not_of(" \t\r\n");
+    for (int lines = 0; lines < 6 && from != std::string::npos && from > 0; ++lines) {
+        from = run.text.find_last_of('\n', from - 1);
+    }
+    const std::string tail = from == std::string::npos ? run.text : run.text.substr(from);
+    return std::any_of(endings.begin(), endings.end(), [&](const Ending& e) {
+        return std::find(e.codes.begin(), e.codes.end(), code) != e.codes.end() && std::regex_search(tail, e.words);
+    });
 }
 
 // Installing, locating or asking a runner its version names it without running a test.
@@ -3337,6 +3457,10 @@ std::string checkTarget(const std::string& command) {
         text = trimmed;
     }
     text = std::regex_replace(text, pythonPytest, " pytest");
+    // How dependencies are fetched, not which tests run: `cargo test --offline` that failed for a
+    // crate it couldn't fetch is answered by `cargo test`.
+    static const std::regex fetchFlags(R"(\s--(?:offline|locked|frozen)(?=\s|$))");
+    text = std::regex_replace(text, fetchFlags, "");
     std::vector<std::string> words;
     for (std::sregex_iterator it(text.begin(), text.end(), word), end; it != end; ++it) words.push_back(it->str());
     std::string kept;
@@ -3483,6 +3607,28 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
         std::string command;
         bool ignored = false;  // its result was masked and its output shows none
     };
+    // A command the claim's own line names in backquotes (`./run_checks.sh` passes) is the test run it
+    // means, whatever runs inside it: it counts by its exit code.
+    std::vector<std::string> named;
+    {
+        const size_t at = answer.find(claim);
+        const size_t lineFrom = at == std::string::npos ? 0 : answer.rfind('\n', at);
+        const size_t lineTo = at == std::string::npos ? answer.size() : answer.find('\n', at);
+        const std::string line = answer.substr(lineFrom == std::string::npos ? 0 : lineFrom,
+                                               lineTo == std::string::npos ? std::string::npos : lineTo - lineFrom);
+        static const std::regex quoted("`([^`\\n]{3,200})`");
+        for (std::sregex_iterator it(line.begin(), line.end(), quoted), end; it != end; ++it) {
+            named.push_back((*it)[1].str());
+        }
+    }
+    const auto namedByClaim = [&named](const std::string& command) {
+        const size_t from = command.find_first_not_of(" \t");
+        if (from == std::string::npos) return false;
+        const std::string c = command.substr(from, command.find_last_not_of(" \t\r\n") - from + 1);
+        return std::any_of(named.begin(), named.end(), [&c](const std::string& n) {
+            return c == n || (c.rfind(n, 0) == 0 && (c[n.size()] == ' ' || c[n.size()] == '\t'));
+        });
+    };
     std::vector<std::pair<std::string, Run>> latest;  // by folder and check: a rerun replaces the run before it
     size_t lastChange = 0;
     bool changed = false;
@@ -3511,7 +3657,10 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
         const std::optional<RunnerAt> runner = runnerAt(command);
         const bool setsUp =
             runner && onlySetsUpRunner(command.substr(runner->partFrom, runner->partTo - runner->partFrom));
-        if (!ranTests && (!runner || setsUp || onlyShowsText(command))) {
+        // A command the claim names counts by its exit code, unless it exited 0 having printed nothing.
+        const bool claimsRun = namedByClaim(command) && ((run.exitCode && *run.exitCode != 0) ||
+                                                         run.text.find_first_not_of(" \t\r\n") != std::string::npos);
+        if (!ranTests && !claimsRun && (!runner || setsUp || onlyShowsText(command))) {
             if (c.succeeded && shellChangesCode(command)) {
                 lastChange = i;
                 changed = true;
@@ -3522,7 +3671,7 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
         if (!summary.found && runsTestBinary(command) && run.text.find_first_not_of(" \t\r\n") == std::string::npos) {
             continue;
         }
-        if (noTestResult(run)) continue;
+        if (noTestResult(run, summary)) continue;
         const RunVerdict verdict = testRunVerdict(command, run, c.succeeded, summary);
         const bool ignored = verdict == RunVerdict::Ignored;
         const bool passed = verdict == RunVerdict::Passed;

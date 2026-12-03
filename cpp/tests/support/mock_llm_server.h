@@ -124,6 +124,13 @@ public:
         sseQueue_.push_back(rawSse);
     }
 
+    /// Serve `rawSse` as the next streamed reply one event at a time, `intervalMs` apart: a reply
+    /// that keeps streaming, so it never trips a read timeout.
+    void pushPacedSseStream(const std::string& rawSse, int intervalMs) {
+        std::lock_guard<std::mutex> lk(mu_);
+        sseQueue_.push_back(kSsePacedTag + std::to_string(intervalMs) + "\n" + rawSse);
+    }
+
     /// Answer the next streamed request with an HTTP error instead of a stream.
     void pushSseError(const std::string& body, int status) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -229,6 +236,29 @@ private:
                                   res.set_content(raw.substr(eol + 1), "application/json");
                                   return;
                               }
+                              if (raw.rfind(kSsePacedTag, 0) == 0) {
+                                  const size_t eol = raw.find('\n');
+                                  const int interval = std::stoi(raw.substr(kSsePacedTag.size(), eol - kSsePacedTag.size()));
+                                  auto events = std::make_shared<std::vector<std::string>>();
+                                  for (size_t at = eol + 1; at < raw.size();) {
+                                      const size_t end = raw.find("\n\n", at);
+                                      const size_t stop = end == std::string::npos ? raw.size() : end + 2;
+                                      events->push_back(raw.substr(at, stop - at));
+                                      at = stop;
+                                  }
+                                  auto next = std::make_shared<size_t>(0);
+                                  res.set_chunked_content_provider(
+                                      "text/event-stream", [events, next, interval](size_t, httplib::DataSink& sink) {
+                                          if (*next >= events->size()) {
+                                              sink.done();
+                                              return true;
+                                          }
+                                          if (*next > 0) std::this_thread::sleep_for(std::chrono::milliseconds(interval));
+                                          const std::string& e = (*events)[(*next)++];
+                                          return sink.write(e.data(), e.size());
+                                      });
+                                  return;
+                              }
                               if (!raw.empty()) {
                                   res.set_content(raw, "text/event-stream");
                                   return;
@@ -263,6 +293,7 @@ private:
 
     /// OpenAI-style token stream terminated by the [DONE] sentinel.
     inline static const std::string kSseErrorTag = std::string("\x01status:");
+    inline static const std::string kSsePacedTag = std::string("\x02paced:");
 
     static void sendSseChatStream(httplib::Response& res) {
         auto index = std::make_shared<size_t>(0);
