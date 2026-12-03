@@ -1228,13 +1228,11 @@ std::string GaiaAgent::systemContext() const {
 std::string GaiaAgent::pythonLine(const std::string& command, bool mayInstall) {
     if (!command.empty()) return "- Python: run it as `" + command + "`.\n";
     // Unattended with full access, in a bare task image: "don't plan around it" sent the model to
-    // decode floats and compare images in its head (Terminal-Bench path-tracing-reverse), where a
-    // harness that installs itself with apt or npm leaves python3 behind.
+    // work out by hand what a short program would compute, in an image where python3 is missing.
     if (mayInstall) {
-        return "- Python: not installed. When a computation needs it (decoding binary data, numeric work, "
-               "comparing images), install it with the system package manager (for example `apt-get update && "
-               "apt-get install -y python3`) rather than working it out by hand. Any other missing tool may be "
-               "installed the same way.\n";
+        return "- Python: not installed. When a computation needs it, install it with the system package "
+               "manager (for example `apt-get install -y python3`) rather than working it out by hand; the "
+               "same for any other missing tool.\n";
     }
     return "- Python: none found on PATH. Say so if a task needs it.\n";
 }

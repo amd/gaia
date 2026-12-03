@@ -1443,10 +1443,20 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          bool allowTools) {
     int shrinkStage = 0;
     int attempt = 0;
+    // The reasoning taken out of the history to see whether it was what the server refused.
+    std::vector<std::pair<size_t, std::string>> withheld;
+    bool triedWithout = false;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
             LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools);
+            if (!withheld.empty()) {
+                // Answered without it: the reasoning was what the server refused.
+                withheld.clear();
+                reasoningRefused_ = true;
+                console_->printWarning("The server turned away the reasoning sent back with earlier replies; "
+                                       "sending none from now on.");
+            }
             if (cfg.resendReasoning && !reasoningRefused_ &&
                 lastReasoning_.find_first_not_of(" \t\r\n") != std::string::npos) {
                 r.reasoningText = std::move(lastReasoning_);
@@ -1501,19 +1511,25 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.cutOffReport = "the server reported it as HTTP 500: " + http->body().substr(0, 200);
                 return cut;
             }
-            // A request carrying reasoning that the server refuses (any 4xx but a timeout, a rate
-            // limit or a full context: 400, 422, a body that names only the message) is sent again
-            // without it, once.
+            // A request carrying reasoning that the server rejects as malformed (400 or 422, not a full
+            // context; a body may name only the message) is sent again without it, once. Only if that
+            // one is answered is none sent from then on; refused too, the reasoning goes back and the
+            // error stands. An auth, not-found or other 4xx is never the reasoning's doing.
             if (const auto* http = dynamic_cast<const HttpError*>(&e);
-                http && http->status() >= 400 && http->status() < 500 && http->status() != 408 &&
-                http->status() != 429 && !isContextOverflow(e) && !reasoningRefused_ &&
+                http && (http->status() == 400 || http->status() == 422) && !isContextOverflow(e) &&
+                !reasoningRefused_ && !triedWithout &&
                 std::any_of(messages.begin(), messages.end(), [](const Message& m) { return m.reasoning.has_value(); })) {
-                reasoningRefused_ = true;
+                triedWithout = true;
+                for (size_t i = 0; i < messages.size(); ++i) {
+                    if (messages[i].reasoning) withheld.emplace_back(i, *messages[i].reasoning);
+                }
                 dropOldReasoning(messages, 0);
-                console_->printWarning("The server turned away the reasoning sent back with earlier replies; "
-                                       "sending none from now on.");
                 continue;
             }
+            for (auto& [i, reasoning] : withheld) {
+                if (i < messages.size()) messages[i].reasoning = std::move(reasoning);
+            }
+            withheld.clear();
             if (isContextOverflow(e)) {
                 // Free more each time: older tool output, then all of it, then long replies.
                 bool freed = false;
@@ -2966,14 +2982,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 stepCfg.reasoningBudget = (std::max)(1024, stepCfg.replyTokenLimit() / 4 * 3);
             }
             // With a stopped think handed back, the plan is there to act on: a reply that acts does so
-            // at once, and one that doesn't won't with more. In 10 Terminal-Bench runs, 12 of 20 replies
+            // at once, and one that doesn't won't with more. In 10 runs, 12 of 20 replies
             // after a hand-back acted within 4K tokens; the other 8 ran the whole 32K budget and acted
             // in none. So until a tool works again, 8192 at most.
             if (cfg.headless && noteAt != std::string::npos && stepCfg.reasoningBudget > kAfterHandBackBudget) {
                 stepCfg.reasoningBudget = kAfterHandBackBudget;
             }
             // From a turn's second budget stop on, every think gets 16384 at most, a working tool or
-            // not: in 17 Terminal-Bench runs that reached two stops (holdout tasks among them), the 181
+            // not: in 17 runs that reached two stops, the 181
             // replies after it that acted used 9K tokens at most, and 17 more ran the whole 32K and acted
             // in none, each after a small step had given the whole budget back.
             if (cfg.headless && budgetStopsThisTurn >= 2 && stepCfg.reasoningBudget > kAfterTwoStopsBudget) {

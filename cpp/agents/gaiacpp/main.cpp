@@ -524,7 +524,7 @@ Settings buildSettings(const Cli& cli) {
     // 32768 and 131072 tokens on one Terminal-Bench step without a tool call. A file, the
     // environment or the flag still sets it.
     if (cli.mode == Cli::Mode::Print) merged["reasoningBudget"] = 32768;
-    // Unattended, each step sees the reasoning that led to the last ones (DeepSWE: a step that
+    // Unattended, each step sees the reasoning that led to the last ones (a step that
     // couldn't see why it had chosen something chose again). A file, the environment or the flag
     // still sets it.
     if (cli.mode == Cli::Mode::Print) merged["resendReasoning"] = true;

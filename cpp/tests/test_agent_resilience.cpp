@@ -3009,6 +3009,53 @@ TEST(AgentResendReasoning, AnyRefusalOfARequestWithReasoningIsRetriedWithout) {
     }
 }
 
+// Only a malformed-request refusal can be about the reasoning: a 401 or 404 never drops it.
+TEST(AgentResendReasoning, AnAuthOrNotFoundErrorKeepsTheReasoning) {
+    for (const int status : {401, 404}) {
+        bench::MockLlmServer mock;
+        json withThought = json::parse(call("c1", "add", R"({"a":1})"));
+        withThought["choices"][0]["message"]["reasoning_content"] = "THOUGHT";
+        mock.pushResponse(withThought.dump());
+        for (int i = 0; i < 4; ++i) mock.pushResponse(R"({"error":{"message":"nope"}})", status);
+        AgentConfig cfg = cfgFor(mock);
+        cfg.resendReasoning = true;
+        cfg.llmRetries = 0;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        agent.processQuery("go");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 2u) << status;
+        for (size_t i = 1; i < bodies.size(); ++i) {
+            EXPECT_NE(bodies[i].find("THOUGHT"), std::string::npos) << status << " request " << i;
+        }
+    }
+}
+
+// Refused without the reasoning too, the reasoning wasn't the cause: it is still sent afterwards.
+TEST(AgentResendReasoning, ARefusalThatRepeatsWithoutTheReasoningKeepsSendingIt) {
+    bench::MockLlmServer mock;
+    json withThought = json::parse(call("c1", "add", R"({"a":1})"));
+    withThought["choices"][0]["message"]["reasoning_content"] = "THOUGHT";
+    mock.pushResponse(withThought.dump());
+    mock.pushResponse(R"({"error":{"message":"bad request"}})", 400);
+    mock.pushResponse(R"({"error":{"message":"bad request"}})", 400);
+    json later = json::parse(call("c2", "add", R"({"a":2})"));
+    later["choices"][0]["message"]["reasoning_content"] = "LATER_THOUGHT";
+    mock.pushResponse(later.dump());
+    mock.pushResponse(answer("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.resendReasoning = true;
+    cfg.llmRetries = 0;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("go");  // ends on the error
+    const size_t before = mock.receivedBodies().size();
+    EXPECT_EQ(agent.processQuery("go on")["result"], "Done.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), before + 2);
+    EXPECT_NE(bodies.back().find("LATER_THOUGHT"), std::string::npos) << "still sent back";
+}
+
 TEST(AgentResendReasoning, AServerThatRefusesTheFieldGetsNoneFromThenOn) {
     bench::MockLlmServer mock;
     json withThought = json::parse(call("c1", "add", R"({"a":1})"));
