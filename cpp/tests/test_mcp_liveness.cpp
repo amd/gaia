@@ -288,8 +288,8 @@ TEST(MCPProgressTest, AProgressFloodWithTheRightTokenStillEndsOnCancel) {
     StdioTransport transport(hostileCommand(), {log.path()}, 2, false);
     size_t seen = 0;
     transport.setProgressCallback([&](const json&) { ++seen; });
-    transport.setCancelCheck(cancelAfterMs(500));
     ASSERT_TRUE(transport.connect());
+    transport.setCancelCheck(cancelAfterMs(500));  // from here: starting the server can take longer than that
     const json script = json::array(
         {{{"repeat", 2000000}, {"progress", {{"own_token", true}, {"params", {{"progress", 1}}}}}}});
     const auto start = Clock::now();
