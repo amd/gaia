@@ -12,7 +12,7 @@ Each example below was run against `gaiacpp` built from this repository, with a 
 gaiacpp -p "How many CSV files are in this folder?" --output-format json
 ```
 
-stdout is one JSON record ([its fields](/spec/gaiacpp-wire-protocol#headless--p)); the exit code is 0 for `success` and 1 otherwise. Tools that change things are denied unless you pass `--dangerously-skip-permissions`:
+stdout is one JSON record ([its fields](/spec/gaiacpp-wire-protocol#headless-p)); the exit code is 0 for `success` and 1 otherwise. Tools that change things are denied unless you pass `--dangerously-skip-permissions`:
 
 ```bash
 gaiacpp -p --prompt-file task.md --cwd ./sandbox --dangerously-skip-permissions --output-format json > result.json
@@ -54,13 +54,31 @@ gaiacpp -p "Find the CSV files" --mcp-config mcp.json
 
 This example uses a second `gaiacpp` as the server. Its tools join the agent's as `mcp_files_<tool>`. `timeout` is seconds per call, at most 600 (30 by default). `alwaysAllow` lists the server's own tool names that run without asking; without it, a headless run denies `mcp_files_file_search` and says so on stderr. See [the MCP config file](/cpp/gaiacpp-reference#mcp-config-file).
 
+## Give a deployment its own role
+
+One settings file can turn gaiacpp into a specific agent: skills always loaded, tools taken away.
+
+```json
+{
+  "skillManifest": "gaia-agent.yaml",
+  "skillSet": "reviewer",
+  "disallowedTools": ["web_*"]
+}
+```
+
+```bash
+gaiacpp -p "Review the diff in change.patch" --config reviewer.json
+```
+
+The manifest lists the skills and named sets; its path is read relative to the settings file. A set it doesn't declare, a skill that isn't installed, or a `disallowedTools` name that matches no tool stops start-up with the reason. The same file works for the daemon's agent, which reads only these three keys. See [Giving the agent a role](/cpp/gaiacpp-reference#giving-the-agent-a-role).
+
 ## Take tools away
 
 ```bash
 gaiacpp -p "Summarize README.md" --disallowed-tools "web_*,bash_execute"
 ```
 
-The model is neither offered nor able to call them, and helpers lose them too. A name that matches nothing stops the run with the list of tools there are. `--no-web`, `--no-memory`, `--no-documents`, `--no-vision`, `--no-skills` and `--bare` remove whole groups; see [Built-in tools](/cpp/gaiacpp-reference#built-in-tools). From C++, call `toolRegistry().withholdTools({"web_*"})` and then `rebuildSystemPrompt()`.
+The model is neither offered nor able to call them, and helpers lose them too. A name that matches nothing stops the run with the list of tools there are. To take them away for every run, put the same names in the settings file's `disallowedTools`. `--no-web`, `--no-memory`, `--no-documents`, `--no-vision`, `--no-skills` and `--bare` remove whole groups; see [Built-in tools](/cpp/gaiacpp-reference#built-in-tools). From C++, call `toolRegistry().withholdTools({"web_*"})` and then `rebuildSystemPrompt()`.
 
 ## Limit a turn's tokens or time
 
@@ -103,7 +121,7 @@ agent.stdin.close()
 agent.wait()
 ```
 
-The process keeps its conversation between queries: send the next `gaia_query` instead of closing stdin. `{"gaia_control": "cancel"}` stops a turn. Every event and control is in the [JSON Lines spec](/spec/gaiacpp-wire-protocol#json-lines---stdio).
+The process keeps its conversation between queries: send the next `gaia_query` instead of closing stdin. `{"gaia_control": "cancel"}` stops a turn. Every event and control is in the [JSON Lines spec](/spec/gaiacpp-wire-protocol#json-lines-stdio).
 
 ## Embed the library with a tool of your own
 
@@ -235,7 +253,7 @@ agent.postEvent("build", "The nightly build failed: 3 tests broke.");
 if (auto result = agent.processEvents()) { /* the model's response to the events */ }
 ```
 
-A running turn picks an event up at its next step; an idle agent holds it for `processEvents()`. The model sees it as a message that says it is not from the user. See [Events from background work](/cpp/custom-agent#events-from-background-work).
+A running turn picks an event up at its next step; an idle agent holds it for `processEvents()`. The model sees it as a message that says it is not from the user. An event a stopped turn gave back is marked `redelivered="true"` the next time, so the model knows it is the same event. See [Events from background work](/cpp/custom-agent#events-from-background-work).
 
 ## Troubleshooting
 
@@ -247,6 +265,8 @@ A running turn picks an event up at its next step; an idle agent holds it for `p
 | `[gaiacpp] denied <tool> (headless run; pass --dangerously-skip-permissions to allow)` on stderr | A `-p` run has nobody to approve a gated tool | Add `--dangerously-skip-permissions`, or `alwaysAllow` for an MCP tool you trust |
 | ``Not run: `<command>` needs a person's approval, because …, so GAIA can't check that it stays inside the folders this agent may use.`` | A headless run met a shell command the check can't read (a script, `python`, `make`) | Do it with commands GAIA can check, or run with `--full-access` in a sandbox |
 | `--disallowed-tools: No tool matches <name>. This agent's tools: …` | A typo, or a tool this run doesn't have | Fix the name; the list shows what there is |
+| `"disallowedTools" in settings file <path>: No tool matches <pattern>. This agent's tools: …` | A role's withheld name matches nothing in this run | Fix the name, or drop it |
+| `Skill set '<name>' is not declared by this agent. Valid sets: …` | `skillSet` or `--skill-set` names a set the manifest lacks | Use one of the listed sets, or add it to `skill_sets:` |
 | `Could not connect MCP server '<name>' from <file> (details above). Fix or disable it, or mark it "optional": true to start without it, then retry.` | An MCP server failed to start or answer | Read the details above it; mark it `"optional": true` to go on without it |
 | `MCP server '<name>' has timeout … in its config; it must be a positive number of seconds, at most 600.` | A bad `timeout` value | Fix it in the MCP config |
 | `Settings file <path>: "<key>" must be <type>, got <value>. Fix that value in the file and run again.` | A wrongly typed setting | Fix the value |
@@ -258,4 +278,5 @@ A running turn picks an event up at its next step; an idle agent holds it for `p
 | An answer ending in `Raise the limit (--max-tokens; at most half the context window, --ctx-size)` | The reply used its whole token limit before finishing | Raise `--max-tokens`, and `--ctx-size` if the limit is already half the window |
 | `the model put its whole reply in its reasoning and left the answer empty. This model likely needs native tool calls` | The model can't follow the text tool protocol | `--native-tools always` |
 | `<url> didn't say whether <model> takes native tool calls (…), so tools are called through the JSON text protocol.` | The server answered none of the checks for tool-calling support | `--native-tools always` if the model calls tools, `never` to silence it |
+| `<url> answered without advertising native tool calls for <model> (…), so tools are called through the JSON text protocol.` | The server answered, but labels the model as not taking tools | `--native-tools always` if the model does take tool calls |
 | `This conversation has outgrown the model's context window, so the oldest turns are no longer sent to the model.` | A long session is past the window | Start a new chat for a new topic, or raise `--ctx-size` |

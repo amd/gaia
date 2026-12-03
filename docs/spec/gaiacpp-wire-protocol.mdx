@@ -8,11 +8,11 @@ A program can drive `gaiacpp`, GAIA's native agent, five ways besides a person a
 
 | Surface | Start it with | Transport | Best for |
 |---|---|---|---|
-| [Headless](#headless--p) | `gaiacpp -p` | stdout and exit code | One task from a script |
-| [JSON Lines](#json-lines---stdio) | `gaiacpp --stdio` | stdin and stdout, one JSON object per line | A long-lived session with live events and approvals |
+| [Headless](#headless-p) | `gaiacpp -p` | stdout and exit code | One task from a script |
+| [JSON Lines](#json-lines-stdio) | `gaiacpp --stdio` | stdin and stdout, one JSON object per line | A long-lived session with live events and approvals |
 | [Daemon sidecar](#daemon-sidecar-http-and-sse) | The GAIA daemon | HTTP and Server-Sent Events on loopback | The Agent UI |
 | [OpenAI-compatible](#serve-openai-compatible-http) | `gaiacpp serve` | HTTP | Any OpenAI client |
-| [MCP server](#mcp-server---mcp) | `gaiacpp --mcp` | JSON-RPC 2.0 on stdin and stdout | Another agent calling gaiacpp's tools with its own model |
+| [MCP server](#mcp-server-mcp) | `gaiacpp --mcp` | JSON-RPC 2.0 on stdin and stdout | Another agent calling gaiacpp's tools with its own model |
 
 In every mode stdout carries only the protocol; logs and progress go to stderr.
 
@@ -192,7 +192,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `GET`, `POST /v1/gaia/memory`; `PUT`, `DELETE /v1/gaia/memory/{id}` | The shared memory store. See [the memory routes](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
 | `GET /v1/gaia/skills` | Installed skills |
 
-**`POST /v1/gaia/query` body.** `query` and `run_id` (`[A-Za-z0-9_.:-]`, 1 to 128 characters) are required, with `context` (the earlier messages) or `turns`. Optional: `session_id`, `model`, `provider` (`lemonade` or `local`), `working_directory` (absolute, existing), `allowed_paths` and `documents` (absolute paths), `memory` (`on`, `private`, `off`), `internet_off`, `max_steps`, `reasoning`, `surface`, `can_answer_questions`, `changes_turn_id`. A request **without** `session_id` may also carry the one-shot fields `time_limit` (seconds), `disallowed_tools` (globs), `no_web`, `no_skills`, `skip_permissions` and `full_access`; beside a `session_id` they are a 422. A reused `run_id`, or a chat already answering, is 409; more than 32 turns at once is 503.
+**`POST /v1/gaia/query` body.** `query` and `run_id` (`[A-Za-z0-9_.:-]`, 1 to 128 characters) are required, with `context` (the earlier messages) or `turns`. Optional: `session_id`, `model`, `provider` (`lemonade` or `local`), `working_directory` (absolute, existing), `allowed_paths` and `documents` (absolute paths), `memory` (`on`, `private`, `off`), `internet_off`, `max_steps`, `reasoning`, `surface`, `can_answer_questions`, `changes_turn_id`. A request **without** `session_id` may also carry the one-shot fields `time_limit` (seconds), `disallowed_tools` (globs), `no_web`, `no_skills`, `skip_permissions` and `full_access`; beside a `session_id` they are a 422. A request's `disallowed_tools` adds to the settings file's [`disallowedTools`](/cpp/gaiacpp-reference#giving-the-agent-a-role), which every chat withholds; no request can bring back a tool the file withheld, and `final.withheld_tools` lists both. A reused `run_id`, or a chat already answering, is 409; more than 32 turns at once is 503.
 
 **Stream.** Each event is a `data: <json>` line; a `: keepalive` comment comes after 10 idle seconds. A client that disconnects cancels the run.
 

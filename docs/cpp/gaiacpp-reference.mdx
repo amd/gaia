@@ -13,11 +13,11 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | Command | Who drives it | Wire contract |
 |---|---|---|
 | `gaiacpp` | A person at a terminal (full-screen chat that saves and resumes conversations) | None: a terminal UI |
-| `gaiacpp -p "prompt"` | Scripts, CI, eval harnesses | [Headless](/spec/gaiacpp-wire-protocol#headless--p): answer or one JSON record on stdout, exit code |
-| `gaiacpp --stdio` | The GAIA terminal UI, or your own program | [JSON Lines](/spec/gaiacpp-wire-protocol#json-lines---stdio) on stdin and stdout |
+| `gaiacpp -p "prompt"` | Scripts, CI, eval harnesses | [Headless](/spec/gaiacpp-wire-protocol#headless-p): answer or one JSON record on stdout, exit code |
+| `gaiacpp --stdio` | The GAIA terminal UI, or your own program | [JSON Lines](/spec/gaiacpp-wire-protocol#json-lines-stdio) on stdin and stdout |
 | `gaiacpp` started by the GAIA daemon | The Agent UI | [Sidecar HTTP and Server-Sent Events](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse) |
 | `gaiacpp serve` | Any OpenAI client | [OpenAI-compatible HTTP](/spec/gaiacpp-wire-protocol#serve-openai-compatible-http) |
-| `gaiacpp --mcp` | Another program's agent, which brings its own model | [MCP over stdio](/spec/gaiacpp-wire-protocol#mcp-server---mcp) |
+| `gaiacpp --mcp` | Another program's agent, which brings its own model | [MCP over stdio](/spec/gaiacpp-wire-protocol#mcp-server-mcp) |
 
 `-p`, `--stdio`, `serve` and `--mcp` are different modes: pass one. `serve` must be the first argument. The daemon mode starts when `GAIA_GAIA_SIDECAR_TOKEN_FILE` or `GAIA_GAIA_SIDECAR_TOKEN` is set and no other mode is given; you don't start it by hand.
 
@@ -37,7 +37,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 ## Flags
 
-"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--feature-tier`, `--ctx-size`, `--max-helpers` and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
+"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config` and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
 
 ### Model and endpoint
 
@@ -60,13 +60,13 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 |---|---|---|---|
 | `-p`, `--print [PROMPT]` | A prompt, or none to read stdin | `-p` | One headless run. Put `--` before a prompt that looks like a flag |
 | `--prompt-file FILE` | A file | `-p` | Reads the prompt from a file. Implies `-p`; not with an inline prompt |
-| `--output-format FMT` | `text` (default), `json` | `-p` | `json` prints one [result record](/spec/gaiacpp-wire-protocol#headless--p) |
+| `--output-format FMT` | `text` (default), `json` | `-p` | `json` prints one [result record](/spec/gaiacpp-wire-protocol#headless-p) |
 | `-y`, `--yes` | | Interactive, `-p` | Downloads a missing model without asking. Without it, a missing model asks at a terminal and stops a run with no terminal |
 | `--cwd DIR` | A folder (the current one) | All | Works in `DIR`; the tools are confined to it |
 | `--max-steps N` | Whole number, 0 for no limit (1000) | All | Steps per request. Env `GAIA_MAX_STEPS`, or `GAIA_AGENT_MAX_STEPS` |
 | `--max-helpers N` | 0 to 64 (what the model serves) | All, daemon | Read-only helpers `delegate_task` runs at once; 0 removes the tool. Env `GAIA_MAX_HELPERS` |
 | `--mcp-config FILE` | An [MCP config file](#mcp-config-file) | All but daemon | Connects every server in the file. Their tools join the agent's |
-| `--config FILE` | A [settings file](#settings-file) | All | Settings file to read in place of the default one |
+| `--config FILE` | A [settings file](#settings-file) | All, daemon | Settings file to read in place of the default one. The daemon reads only its [role keys](#giving-the-agent-a-role) |
 | `--debug` | | All | Verbose logging on stderr |
 
 ### Turning features off and on
@@ -74,13 +74,15 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | Flag | Modes | What it does |
 |---|---|---|
 | `--no-web` | All, daemon | Leaves out `web_search` and `web_fetch`, and refuses shell commands that go online |
-| `--no-skills` | All, daemon | Leaves out installed skills |
+| `--no-skills` | All, daemon | Leaves out the skills the model picks for itself (the catalog, `list_skills`, `load_skill`). A skill set named by `--skill-manifest` or `--skill-set` still loads |
 | `--no-memory` | All, daemon | No memory tools, nothing remembered or recalled |
 | `--no-documents` | All, daemon | No document or code search tools, and the embedding model is never loaded |
 | `--no-vision` | All, daemon | No `analyze_image`; image attachments are refused |
-| `--bare` | All | No web tools, plus `--no-vision --no-memory --no-documents --no-skills`. Shell commands keep the network; add `--no-web` to refuse that too |
+| `--bare` | All | No web tools, plus `--no-vision --no-memory --no-documents --no-skills` (a configured skill set still loads). Shell commands keep the network; add `--no-web` to refuse that too |
 | `--screenshots` | All | Adds `take_screenshot`, which asks before each capture |
-| `--disallowed-tools TOOLS` | All but daemon | Takes tools away by name or `*` glob, comma- or space-separated, repeatable (`web_*,mcp_github_*`). A name that matches no tool stops the run. In the daemon, send `disallowed_tools` with each request instead |
+| `--disallowed-tools TOOLS` | All but daemon | Takes tools away by name or `*` glob, comma- or space-separated, repeatable (`web_*,mcp_github_*`). Adds to the settings file's `disallowedTools`. A name that matches no tool stops the run. Refused in the daemon: use `disallowedTools` or each request's `disallowed_tools` |
+| `--skill-manifest FILE` | All, daemon | Experimental. A `gaia-agent.yaml` whose skills load at start; see [Giving the agent a role](#giving-the-agent-a-role) |
+| `--skill-set NAME` | All, daemon | Experimental. Which of the manifest's `skill_sets:` to load (default: its `default_skill_set`) |
 | `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
 | `--transcribe-model ID` | All | Adds `transcribe_audio` with this model, such as `Whisper-Base` |
 | `--image-model ID` | All | Adds `generate_image` with this model, such as `SDXL-Turbo` |
@@ -152,6 +154,7 @@ These keys are gaiacpp's own:
 | `maxHelpers` | 0 to 64 | As `--max-helpers` |
 | `embeddingModel`, `transcribeModel`, `imageModel` | Model id | As the matching flags |
 | `audioBaseUrl` | URL | Sends transcription to another server |
+| `skillManifest`, `skillSet`, `disallowedTools` | string, string, array of strings | The agent's [role](#giving-the-agent-a-role). Experimental |
 | `yolo`, `bare` | `true` or `false` | As `--yolo` and `--bare`, for `-p` runs only. Any other mode ignores them and says so on stderr, so a default settings file never takes approvals away from an interactive session or an app |
 
 Every [`AgentConfig`](/cpp/api-reference) field is accepted too. The gaiacpp default is shown where it differs from the library's:
@@ -181,7 +184,27 @@ Every [`AgentConfig`](/cpp/api-reference) field is accepted too. The gaiacpp def
 | `streaming` | boolean | `false`, or `GAIA_STREAMING=1` | Streams replies from the server |
 | `debug`, `showPrompts` | boolean | `false` | Verbose logging; print the prompts |
 | `silentMode`, `structuredEvents` | boolean | `false` | Output handling. `-p`, `--stdio`, `serve` and `--mcp` set `silentMode` themselves |
-| `skillSet`, `skillManifest` | string | empty | Library only: gaiacpp reads them but does not load skill sets in this version |
+| `skillSet`, `skillManifest`, `disallowedTools` | string, string, array | empty | See [Giving the agent a role](#giving-the-agent-a-role). In a library agent they do nothing until your code calls `loadSkillSet()` and `withholdTools()` |
+
+## Giving the agent a role
+
+Three experimental settings keys turn a gaiacpp install into a specific agent, so a deployment is one file. With none set, nothing changes.
+
+```json
+{
+  "skillManifest": "gaia-agent.yaml",
+  "skillSet": "reviewer",
+  "disallowedTools": ["web_*", "bash_execute"]
+}
+```
+
+- **`skillManifest`** (flag `--skill-manifest`): a `gaia-agent.yaml`, read relative to the settings file (a flag's path relative to the current folder). Its `skills:` load on every launch, already in the prompt as `==== SKILL: name (loaded) ====`, together with one of its `skill_sets:`. The grammar is under [Skill sets](/cpp/api-reference#skill-sets-gaiaskillsets).
+- **`skillSet`** (flag `--skill-set`): which set to load; without it, the manifest's `default_skill_set`. Named with no `skillManifest`, it is looked up in the `gaia-agent.yaml` beside the binary.
+- **`disallowedTools`**: names or globs to withhold, as `--disallowed-tools` takes; the flag and the key add together.
+
+A manifest that can't be read, a set it doesn't declare, or a skill that isn't installed stops start-up with what to fix; it never falls back to another set. So does a `disallowedTools` pattern that matches no tool, naming the pattern and the settings file. `--no-skills`, `--bare` and a request's `no_skills` turn off only the skills the model picks for itself; the configured set still loads.
+
+**In the daemon,** gaiacpp takes its model and server from GAIA, so from the settings file (`$GAIACPP_CONFIG`, else the default path) it reads only these three keys, and invalid JSON there stops it. The skill set loads in every chat; a missing skill fails a chat's first turn with the reason. `disallowedTools` is withheld from every chat, and a request's `disallowed_tools` adds to it; no request can bring a withheld tool back. A chat's tools depend on its own switches, so there a pattern that matches nothing is not an error: it is reported once on stderr.
 
 ## Environment variables
 
@@ -244,7 +267,7 @@ A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_
 | `type` | `"stdio"`, `"http"` | Transport. A `url` alone means `http` (Streamable HTTP); an entry with both `command` and `url` must say which |
 | `url`, `headers` | string, object | An HTTP server and the headers sent to it. `${VAR}` in a header value is replaced; an unset variable is an error |
 | `timeout` | seconds, above 0, at most 600 (30) | How long one call may take. On a stdio server each progress report starts it again, up to ten times this in all, at most an hour |
-| `alwaysAllow` | array of names or globs | That server's own tool names (`file_search`, not `mcp_files_file_search`) that run without asking. See [Pre-approving a server's tools](/cpp/security#pre-approving-a-servers-tools-alwaysallow) |
+| `alwaysAllow` | array of names or globs | That server's own tool names (`file_search`, not `mcp_files_file_search`) that run without asking. See [Pre-approving a server's tools](/cpp/security#pre-approving-tools-with-alwaysallow) |
 | `disabled` | boolean | `true` skips the entry |
 | `optional` | boolean | `true` starts the agent without this server when it can't connect, and says so on stderr. Otherwise a server that fails stops the agent |
 
@@ -256,34 +279,34 @@ A default run on a full-tier model offers 41 tools (`GET /health` from `gaiacpp 
 
 **Policy** says whether a call asks first: **Ask** tools raise an approval (or are denied in `-p` and `--mcp` without `--dangerously-skip-permissions`); **Free** tools just run.
 
-| Group | Tool | Policy | Turned off by | Added by |
-|---|---|---|---|---|
-| Files | `file_read`, `file_search` | Free | | |
-| Files | `file_write`, `file_edit` | Ask | | |
-| Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check | | |
-| Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | | |
-| Shell | `env_inspect` | Free | compact tier | |
-| Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | compact tier | |
-| Web | `web_search`, `web_fetch` | Free | `--no-web`, `--bare` | |
-| Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | `--no-documents`, `--bare` | |
-| Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | `--no-documents`, `--bare`, compact tier | |
-| Memory | `remember`, `recall`, `search_past_conversations` | Free | `--no-memory`, `--bare` | |
-| Memory | `update_memory`, `forget` | Free | `--no-memory`, `--bare`, compact tier | |
-| Automations | `list_automations` | Free | | |
-| Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | | |
-| Skills | `list_skills`, `load_skill` | Free | `--no-skills`, `--bare` | At least one installed skill |
-| Images | `analyze_image` | Free | `--no-vision`, `--bare` | |
-| Images | `take_screenshot` | Ask | | `--screenshots` |
-| Images | `generate_image` | Ask | | `--image-model` |
-| Audio | `transcribe_audio` | Free | | `--transcribe-model` |
-| Helpers | `delegate_task` | Free | `--max-helpers 0`; compact tier unless `--max-helpers` is above 0 | |
-| Command-line tools | `check_cli_setup` | Free | | |
-| Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | | |
-| Other | `search_tools`, `read_tool_output` | Free | | |
-| Other | `set_loop_state` | Free; refused outside a background goal run | | |
-| MCP | `mcp_<server>_<tool>` | Ask, unless the server marks the tool read-only or `alwaysAllow` lists it | | `--mcp-config` |
-| MCP | `list_mcp_resources`, `read_mcp_resource` | Free | | A server that offers resources |
-| MCP | `list_mcp_prompts`, `get_mcp_prompt` | Free | | A server that offers prompts |
+| Group | Tool | Policy | When it's there |
+|---|---|---|---|
+| Files | `file_read`, `file_search` | Free | Always |
+| Files | `file_write`, `file_edit` | Ask | Always |
+| Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check | Always |
+| Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
+| Shell | `env_inspect` | Free | Not on the compact tier |
+| Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | Not on the compact tier |
+| Web | `web_search`, `web_fetch` | Free | Not with `--no-web`, `--bare` |
+| Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
+| Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
+| Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |
+| Memory | `update_memory`, `forget` | Free | Not with `--no-memory`, `--bare`, or on the compact tier |
+| Automations | `list_automations` | Free | Always |
+| Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
+| Skills | `list_skills`, `load_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
+| Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
+| Images | `take_screenshot` | Ask | Only with `--screenshots` |
+| Images | `generate_image` | Ask | Only with `--image-model` |
+| Audio | `transcribe_audio` | Free | Only with `--transcribe-model` |
+| Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |
+| Command-line tools | `check_cli_setup` | Free | Always |
+| Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
+| Other | `search_tools`, `read_tool_output` | Free | Always |
+| Other | `set_loop_state` | Free; refused outside a background goal run | Always |
+| MCP | `mcp_<server>_<tool>` | Ask, unless the server marks the tool read-only or `alwaysAllow` lists it | Only with `--mcp-config` |
+| MCP | `list_mcp_resources`, `read_mcp_resource` | Free | When a connected server offers resources |
+| MCP | `list_mcp_prompts`, `get_mcp_prompt` | Free | When a connected server offers prompts |
 
 `--disallowed-tools` can take any of these away, MCP tools included. A tool the compact tier leaves out is still registered but switched off, so `--feature-tier full` brings it back. A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
 
