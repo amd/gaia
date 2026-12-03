@@ -660,6 +660,13 @@ A one-shot run's `final` carries `time_limit_reached: true` when its
 `withheld_tools` when `disallowed_tools`, `no_web` or `no_skills` withheld any
 (contract ≥ 2.32).
 
+A `surface: "cli"` run nobody can answer denies a gated tool call and goes on.
+When a later tool call succeeds, `final` keeps the answer, with a note naming
+the skipped step, and `skipped_tools` lists the gated tools that were denied;
+show the answer as a result that left those steps undone. When none succeeds,
+`final` is `failed: true` with the refusal and has no `skipped_tools`. Older
+binaries never send it, so read it only when present.
+
 #### The "not confirmed" note on `final.answer`
 
 When the turn's own tool log shows work that is not confirmed, the agent loop
