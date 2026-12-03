@@ -7,6 +7,9 @@ import type { Translate } from '../i18n/useT';
 /** Fast and light's note on a shell command it can't check (cpp `shellApprovalNote`). */
 const UNCHECKED = /^GAIA can't check where this command reads or writes: (.+)\. It can reach files outside the folders this chat may use(, and GAIA can't tell whether it goes online)?\.$/s;
 
+/** Fast and light's note on a reminder nothing can deliver yet (cpp `kUndeliveredNote`). */
+const UNDELIVERED = "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
+
 /** Its most common reasons; a program name is the only part that varies. */
 const REASONS: Array<[RegExp, MessageKey]> = [
     [/^(\S+) runs code, which can read and write anywhere you can$/, 'prompt.unchecked.why.runsCode'],
@@ -34,6 +37,7 @@ function reason(text: string): Param | null {
  * Any other note is shown as the agent wrote it.
  */
 export function riskNoteText(note: string, t: Translate): string {
+    if (note.trim() === UNDELIVERED) return t('prompt.automation.undelivered');
     const match = UNCHECKED.exec(note.trim());
     if (!match) return note;
     const online = !!match[2];

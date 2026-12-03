@@ -918,6 +918,12 @@ std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const j
     return automations_ ? automations_->confirmSummaryNamed(tool, args) : AutomationStore::confirmSummary(tool, args);
 }
 
+std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
+    if (tool != "create_automation" || !automations_) return "";
+    if (automations_->delivers()) return "";
+    return kUndeliveredNote;
+}
+
 namespace {
 // The user's profile folder, "" when the environment names none.
 std::string userHomeFolder() {
