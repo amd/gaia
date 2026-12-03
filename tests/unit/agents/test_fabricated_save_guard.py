@@ -107,6 +107,19 @@ SAVE_CLAIMS = [
         "No file was harmed; I saved the output to out.csv.",
         id="negated-subject-elsewhere-then-a-save",
     ),
+    pytest.param("I also saved the report to `out/report.md`.", id="i-also-saved"),
+    pytest.param("I then saved the report to `out/report.md`.", id="i-then-saved"),
+    pytest.param(
+        "I have also saved the report to `out/report.md`.",
+        id="i-have-also-saved",
+    ),
+    pytest.param(
+        "I additionally exported the report to `out/report.md`.",
+        id="i-additionally-exported",
+    ),
+    pytest.param(
+        "The report was also saved to `out/report.md`.", id="passive-also-saved"
+    ),
     # A file is still a file when the sentence also talks about memory.
     pytest.param("I saved report.md.", id="bare-file-object"),
     pytest.param(

@@ -941,6 +941,28 @@ for (const locale of ['en', 'ar']) {
         expect(overlap, 'pin and delete cover the name being typed').toBeLessThanOrEqual(0);
     });
 
+    test(`right-clicking a sidebar chat opens its context menu cleanly (${locale})`, async ({ page }) => {
+        await open(page, '', locale);
+        const row = page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' });
+        await expect(row).toBeVisible();
+        await row.click({ button: 'right' });
+        const menu = page.getByRole('menu');
+        await expect(menu).toBeVisible();
+        await expect(menu).toHaveCSS('opacity', '1');
+        await expect(menu.getByRole('menuitem')).toHaveCount(5);
+        const idEl = menu.locator('.sb-row-menu-id');
+        await expect(idEl).toHaveAttribute('dir', 'ltr');
+        await expect(idEl).toHaveCSS('direction', 'ltr');
+        const box = (await menu.boundingBox())!;
+        const vp = page.viewportSize()!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.y).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
+        expect(box.y + box.height).toBeLessThanOrEqual(vp.height);
+        await shot(page, `sidebar-context-menu-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     test(`the chat search box keeps the interface direction whatever script is typed (${locale})`, async ({ page }) => {
         await open(page, '', locale);
         const search = page.getByRole('searchbox');
@@ -4980,7 +5002,7 @@ for (const locale of ['ar', 'en']) {
                     if (expanded) {
                         // What changes on gaiacpp is a list of its own, each line inside the card.
                         const diffs = agent.locator('.agent-choice-diffs li');
-                        await expect(diffs).toHaveCount(5);
+                        await expect(diffs).toHaveCount(4);
                         const card = (await agent.boundingBox())!;
                         for (const line of await diffs.all()) {
                             const box = (await line.boundingBox())!;
@@ -8026,6 +8048,61 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+/** The first start after an update to 0.28.0: the list from its release notes, in English. */
+async function withWhatsNew(page: Page): Promise<void> {
+    await page.route('**/api/whats-new', (route) => route.fulfill({ json: {
+        due: true,
+        version: '0.28.0',
+        highlights: {
+            version: '0.28.0',
+            url: 'https://amd-gaia.ai/docs/releases/v0.28.0',
+            new: [
+                'Choose Local or Cloud instead of a model',
+                'Ask GAIA how to use GAIA',
+                'Documents GAIA writes open beside the chat',
+                "GAIA's eyes replace the step spinner",
+                'Fast and light searches the web again',
+            ],
+            fixed: [
+                'gaia -p keeps an answer it reached after a denied step',
+                'The installed packages start the GAIA agent',
+                'A leftover %VAR% in a Windows PATH no longer gates every read-only command',
+            ],
+            more: 28,
+        },
+    } }));
+    await page.route('**/api/whats-new/shown', (route) => route.fulfill({ json: { shown: true } }));
+}
+
+for (const locale of ['ar', 'en']) {
+    for (const width of [0, 390]) {
+        const at = width ? '-phone' : '';
+        test(`What's new lists the update's highlights once the app is idle (${locale}${width ? ', phone width' : ''})`, async ({ page }) => {
+            if (width) await page.setViewportSize({ width, height: 844 });
+            await open(page, '', locale, withWhatsNew);
+            const dialog = page.locator('.whats-new');
+            // It waits a few seconds after the app opens.
+            await expect(dialog).toBeVisible({ timeout: 15_000 });
+            await expect(dialog.locator('.whats-new-list li')).toHaveCount(8);
+            await expect(dialog.getByRole('link')).toHaveAttribute('href', 'https://amd-gaia.ai/docs/releases/v0.28.0');
+            if (locale === 'en') {
+                await expect(dialog.locator('.whats-new-note')).toHaveCount(0);
+            } else {
+                await expect(dialog.locator('.whats-new-note')).toBeVisible();
+                // The English items keep their own direction in the Arabic list.
+                expect(await dialog.locator('.whats-new-list bdi').first().evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
+            }
+            await shot(page, `whats-new-${locale}${at}`);
+            if (width) await page.addStyleTag({ content: '.sb:not(.is-open) { display: none; }' });
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.whats-new', 'bdi')).toEqual([]);
+            expect(await looseNumbers(page, '.whats-new')).toEqual([]);
+            await dialog.getByRole('button').click();
+            await expect(dialog).toHaveCount(0);
+        });
+    }
+}
+
 /** No GAIA agent until the notice installs it; until then a new chat is refused as the backend refuses it. */
 async function withAgentToInstall(page: Page): Promise<void> {
     let installed = false;
@@ -8184,6 +8261,78 @@ function streamThenWait(events: unknown[]): void {
         });
         return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     };
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`Stop keeps the queue as a draft after leaving the chat (${locale})`, async ({ page }) => {
+        const queued = locale === 'ar' ? 'أضف ملاحظات الاجتماع إلى المسودة' : 'Add the meeting notes to the draft';
+        const sent: string[] = [];
+        let active = false;
+        let cancelled = false;
+        await page.exposeFunction('recordQueueTestSend', (message: string) => {
+            sent.push(message);
+            active = sent.length === 1;
+        });
+        await page.addInitScript(() => {
+            const record = (window as unknown as { recordQueueTestSend: (message: string) => Promise<void> }).recordQueueTestSend;
+            const fetchApi = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+                if (typeof input !== 'string' || !input.endsWith('/api/chat/send')) return fetchApi(input, init);
+                await record(JSON.parse(String(init?.body)).message);
+                return new Response(new ReadableStream({
+                    start(controller) {
+                        controller.enqueue(new TextEncoder().encode('data: {"type":"status","phase":"working"}\n\n'));
+                    },
+                }), { headers: { 'Content-Type': 'text/event-stream' } });
+            };
+        });
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/chat/active', (route) => route.fulfill({
+                json: { session_ids: active ? [ANSWER_SESSION] : [], queued: [], awaiting_user: {} },
+            }));
+            await p.route('**/api/chat/cancel', (route) => {
+                cancelled = true;
+                return route.fulfill({ json: { cancelled: true } });
+            });
+            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}`, (route) =>
+                route.fulfill({ json: SESSIONS[0] }));
+            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({
+                json: sent.length < 2 ? MESSAGES : {
+                    messages: [...MESSAGES.messages, { ...MESSAGES.messages[0], id: 3, content: queued }], total: 3,
+                },
+            }));
+        });
+
+        const box = page.getByRole('textbox', { name: translateBare(locale, 'composer.message') });
+        const start = locale === 'ar' ? 'لخّص محضر الاجتماع' : 'Summarize the meeting minutes';
+        await box.fill(start);
+        await box.press('Enter');
+        await expect.poll(() => sent).toEqual([start]);
+        await box.fill(queued);
+        await box.press('Enter');
+        await expect(page.locator('.queued-messages')).toContainText(queued);
+        await page.locator('.composer-send.is-stop').click();
+        await expect.poll(() => cancelled).toBe(true);
+        await page.locator('.sb-nav-item').filter({ hasText: translateBare(locale, 'sidebar.newChat') }).click();
+        await expect(page.locator('.new-chat')).toBeVisible();
+        // The queue is stored across app reloads, so the decision to stop it must be too.
+        if (locale === 'ar') await page.reload();
+
+        const idlePoll = page.waitForResponse((response) => response.url().endsWith('/api/chat/active'));
+        active = false;
+        await idlePoll;
+        await nextFrames(page);
+        await page.locator('.sb-row-main').filter({ hasText: SESSIONS[0].title }).click();
+        await expect(box).toBeVisible();
+        await expect(page.locator('.queued-messages')).toHaveCount(0);
+        try {
+            await expect(box).toHaveValue(queued);
+            expect(sent).toEqual([start]);
+        } finally {
+            await nextFrames(page);
+            await shot(page, `stop-queue-returned-${locale}`);
+        }
+    });
 }
 
 const SPEECH_NPU_PART = [
@@ -9557,52 +9706,34 @@ for (const locale of ['ar', 'en']) {
             await checkMemory(page, locale, 'advanced-errors');
         });
 
-        test('gaiacpp: whose memory this is, and only what its store keeps', async ({ page }) => {
+        test('gaiacpp: the same memory, with every tool but goals', async ({ page }) => {
             const refused: string[] = [];
             page.on('response', (res) => { if (res.status() === 409) refused.push(new URL(res.url()).pathname); });
             await openMemory(page, locale, { agent: 'gaiacpp' });
-            const banner = page.locator('.mem-store-banner');
-            await expect(banner).toContainText('Fast and light');
-            await expect(page.getByText('Sister Odalys lives in Trondheim')).toBeVisible();
-            // The line sits under the tabs and above the page, never over either.
-            const [tabs, line, body] = await Promise.all(['.mem-tab-bar', '.mem-store-banner', '.memory-dashboard-body'].map((s) => page.locator(s).boundingBox()));
-            expect(line!.y).toBeGreaterThanOrEqual(tabs!.y + tabs!.height - 1);
-            expect(body!.y).toBeGreaterThanOrEqual(line!.y + line!.height - 1);
-            await expect(page.locator('.mem-about-limits')).toBeVisible();
-            await expect(page.locator('.mem-about-add option')).toHaveCount(3);
-            await expect(page.locator('.mem-about-due')).toHaveCount(0);
+            await expect(page.getByText('Lives in Calgary and works at a hospital')).toBeVisible();
+            await expect(page.locator('.mem-store-only')).toHaveCount(0);
+            await expect(page.locator('.mem-about-add option')).toHaveCount(4);
             await checkMemory(page, locale, 'native-about');
 
-            for (const [tab, name] of [[/Goals/, 'goals'], [/Profile setup/, 'profile'], [/Advanced/, 'advanced']] as const) {
+            for (const [tab, name] of [[/Profile setup/, 'profile'], [/Advanced/, 'advanced']] as const) {
                 await memoryTab(page, tab);
-                await expect(page.locator('.mem-store-only')).toBeVisible();
-                await expect(banner).toBeVisible();
+                await expect(page.locator('.mem-store-only')).toHaveCount(0);
                 // The tab's underline fades in; a shot taken mid-fade shows the previous tab lit.
                 await page.waitForFunction(() => [...document.querySelectorAll('.mem-tab-btn')].every((tab) => tab.getAnimations().length === 0));
                 await checkMemory(page, locale, `native-${name}`);
             }
-            await expect(page.locator('.mem-toggle')).toHaveCount(1);
-            await expect(page.locator('.mem-maintenance-wrap, .mem-knowledge-table, .mem-btn-danger')).toHaveCount(0);
+            await expect(page.locator('.mem-knowledge-table')).toBeVisible();
+            await memoryTab(page, /Goals/);
+            await expect(page.locator('.mem-store-only')).toBeVisible();
+            await page.waitForFunction(() => [...document.querySelectorAll('.mem-tab-btn')].every((tab) => tab.getAnimations().length === 0));
+            await checkMemory(page, locale, 'native-goals');
             expect(refused).toEqual([]);
-        });
-
-        test('Full-featured, once gaiacpp has a memory too', async ({ page }) => {
-            await openMemory(page, locale, { otherAvailable: true });
-            await expect(page.locator('.mem-store-banner')).toContainText('Fast and light');
-            await expect(page.getByText('Lives in Calgary and works at a hospital')).toBeVisible();
-            await checkMemory(page, locale, 'python-banner');
-        });
-
-        test('no line about agents while there is one memory', async ({ page }) => {
-            await openMemory(page, locale);
-            await expect(page.getByText('Lives in Calgary and works at a hospital')).toBeVisible();
-            await expect(page.locator('.mem-store-banner')).toHaveCount(0);
         });
 
         test('the page cannot tell whose memory this is', async ({ page }) => {
             await openMemory(page, locale, { storeFailed: true });
             await expect(page.getByRole('alert')).toContainText('gaiacpp is not running');
-            await expect(page.locator('.mem-about, .mem-store-banner')).toHaveCount(0);
+            await expect(page.locator('.mem-about')).toHaveCount(0);
             await checkMemory(page, locale, 'store-failed');
         });
 
@@ -9611,8 +9742,7 @@ for (const locale of ['ar', 'en']) {
             await openMemory(page, locale, { agent: 'gaiacpp' });
             // The closed drawer waits off screen by design; this test is about the dashboard.
             await page.addStyleTag({ content: '.sb:not(.is-open) { display: none; }' });
-            await expect(page.locator('.mem-store-banner')).toBeVisible();
-            await expect(page.getByText('Sister Odalys lives in Trondheim')).toBeVisible();
+            await expect(page.getByText('Lives in Calgary and works at a hospital')).toBeVisible();
             await checkMemory(page, locale, 'native-about-phone');
         });
 

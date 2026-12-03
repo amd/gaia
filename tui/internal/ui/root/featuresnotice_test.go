@@ -59,15 +59,17 @@ func savedDoc(t *testing.T, path string) map[string]any {
 	return doc
 }
 
-// An automatic Light PC is told once: the next launch, and the next start, say nothing.
+// An automatic Light PC that an earlier launch ran Full on is told once: the
+// next launch, and the next start, say nothing.
 func TestTheFeaturesNoticeIsShownOnce(t *testing.T) {
-	m, f := startGaia(t, preflight.FlagshipAgentNative, "16", `{"default_model":"Gemma-4-E4B-it-GGUF","full_access":true,"custom":{"a":[1,2]}}`)
+	m, f := startGaia(t, preflight.FlagshipAgentNative, "16", `{"default_model":"Gemma-4-E4B-it-GGUF","full_access":true,"harness_last_mode":"full","custom":{"a":[1,2]}}`)
 	if got := strings.Count(transcript(m), lightNoticeNative); got != 1 {
 		t.Fatalf("the notice is in the transcript %d times, want 1:\n%s", got, transcript(m))
 	}
 	want := map[string]any{
 		"default_model":        "Gemma-4-E4B-it-GGUF",
 		"full_access":          true,
+		"harness_last_mode":    "light",
 		"custom":               map[string]any{"a": []any{1.0, 2.0}},
 		"features_notice_seen": true,
 	}
@@ -86,51 +88,60 @@ func TestTheFeaturesNoticeIsShownOnce(t *testing.T) {
 }
 
 func TestTheFeaturesNoticeNamesThePythonAgentsParts(t *testing.T) {
-	m, _ := startGaia(t, preflight.FlagshipAgentPython, "16", "")
+	m, _ := startGaia(t, preflight.FlagshipAgentPython, "16", `{"harness_last_mode":"full"}`)
 	if got := strings.Count(transcript(m), lightNoticePython); got != 1 {
 		t.Fatalf("the notice is in the transcript %d times, want 1:\n%s", got, transcript(m))
 	}
 }
 
-// No notice, and nothing written, when it was seen, when GAIA runs Full, or when a mode was chosen.
+// No notice when it was seen, when GAIA runs Full, or when a mode was chosen.
+// A launch records the mode it runs; a first launch below Full also counts as
+// told. Nothing else is written.
 func TestTheFeaturesNoticeIsNotShownWhenItDoesNotApply(t *testing.T) {
-	for name, c := range map[string]struct{ ram, config string }{
-		"seen":   {"16", `{"features_notice_seen":true}`},
-		"full":   {"64", `{}`},
-		"chosen": {"16", `{"harness_mode":"light"}`},
-		"none":   {"64", ``},
+	for name, c := range map[string]struct{ ram, config, after string }{
+		"seen":   {"16", `{"features_notice_seen":true}`, `{"features_notice_seen":true,"harness_last_mode":"light"}`},
+		"full":   {"64", `{}`, `{"harness_last_mode":"full"}`},
+		"chosen": {"16", `{"harness_mode":"light"}`, `{"features_notice_seen":true,"harness_last_mode":"light","harness_mode":"light"}`},
+		"none":   {"64", ``, `{"harness_last_mode":"full"}`},
 	} {
 		m, f := startGaia(t, preflight.FlagshipAgentNative, c.ram, c.config)
 		if strings.Contains(transcript(m), noticeOpening) {
 			t.Errorf("%s: the notice was shown:\n%s", name, transcript(m))
 		}
-		var before map[string]any
-		if c.config != "" {
-			if err := json.Unmarshal([]byte(c.config), &before); err != nil {
-				t.Fatal(err)
-			}
+		var want map[string]any
+		if err := json.Unmarshal([]byte(c.after), &want); err != nil {
+			t.Fatal(err)
 		}
-		if doc := savedDoc(t, f.configPath); !reflect.DeepEqual(doc, before) {
-			t.Errorf("%s: config.json changed to %v", name, doc)
+		if doc := savedDoc(t, f.configPath); !reflect.DeepEqual(doc, want) {
+			t.Errorf("%s: config.json = %v, want %v", name, doc, want)
 		}
 	}
 }
 
-// A notice that cannot be saved as shown is still shown, the log says why, and the next start shows it again.
+// A notice that cannot be saved as shown is still shown, the log says why, and
+// the next start shows it again. Both saves fail: config.json cannot be written.
 func TestTheFeaturesNoticeShowsEvenWhenItCannotBeSaved(t *testing.T) {
-	orig := markFeaturesNoticeSeen
-	t.Cleanup(func() { markFeaturesNoticeSeen = orig })
+	origRecord, origMark := recordHarnessLaunch, markFeaturesNoticeSeen
+	t.Cleanup(func() { recordHarnessLaunch, markFeaturesNoticeSeen = origRecord, origMark })
+	recordHarnessLaunch = func(catalog.HarnessSetup) error {
+		return errors.New("config.json: disk is full")
+	}
 	markFeaturesNoticeSeen = func() error { return errors.New("config.json: disk is full") }
 
-	m, f := startGaia(t, preflight.FlagshipAgentNative, "16", `{}`)
+	m, f := startGaia(t, preflight.FlagshipAgentNative, "16", `{"harness_last_mode":"full"}`)
 	if got := strings.Count(transcript(m), lightNoticeNative); got != 1 {
 		t.Fatalf("the notice is in the transcript %d times, want 1:\n%s", got, transcript(m))
 	}
 	control.CloseLog()
 	logPath, _ := control.LogPath()
 	logged, _ := os.ReadFile(logPath)
-	if !strings.Contains(string(logged), "config.json: disk is full") || !strings.Contains(string(logged), catalog.FeaturesNoticeSeenKey) {
+	if !strings.Contains(string(logged), "config.json: disk is full") {
 		t.Errorf("the failed save is not in the TUI log:\n%s", logged)
+	}
+	// Neither the launch record nor "seen" could be saved, so nothing says the
+	// user was told.
+	if doc := savedDoc(t, f.configPath); !reflect.DeepEqual(doc, map[string]any{"harness_last_mode": "full"}) {
+		t.Errorf("config.json = %v, want only the saved full", doc)
 	}
 	if m = relaunch(t, m); strings.Contains(transcript(m), noticeOpening) {
 		t.Errorf("a relaunch in the same run repeated the notice:\n%s", transcript(m))
@@ -149,7 +160,9 @@ func TestAFailedSaveOfTheFeaturesNoticeIsSaidInTheTranscript(t *testing.T) {
 	t.Cleanup(func() { markFeaturesNoticeSeen = orig })
 	markFeaturesNoticeSeen = func() error { return errors.New("config.json: disk is full") }
 
-	m, _ := startGaia(t, preflight.FlagshipAgentNative, "16", `{}`)
+	// An earlier launch ran Full, so the drop to Light is told (#9638); a first
+	// launch has nothing earlier to have dropped from.
+	m, _ := startGaia(t, preflight.FlagshipAgentNative, "16", `{"harness_last_mode":"full"}`)
 	shown := transcript(m)
 	if !strings.Contains(shown, lightNoticeNative) {
 		t.Fatalf("the notice is not in the transcript:\n%s", shown)
@@ -159,6 +172,44 @@ func TestAFailedSaveOfTheFeaturesNoticeIsSaidInTheTranscript(t *testing.T) {
 	}
 	if !strings.Contains(shown, "Check that ~/.gaia/config.json is writable.") {
 		t.Errorf("the transcript does not say what to check:\n%s", shown)
+	}
+}
+
+// The launch record is kept for a later drop to be told against, so a failure
+// to save it is said too, and not only when the notice is due (#9639).
+
+func TestAFailedSaveOfTheLaunchRecordIsSaidInTheTranscript(t *testing.T) {
+	orig := recordHarnessLaunch
+	t.Cleanup(func() { recordHarnessLaunch = orig })
+	recordHarnessLaunch = func(catalog.HarnessSetup) error { return errors.New("config.json: disk is full") }
+
+	// No drop to tell about here: the record is the only thing that goes wrong.
+	m, _ := startGaia(t, preflight.FlagshipAgentNative, "16", `{}`)
+	shown := transcript(m)
+	if strings.Contains(shown, noticeOpening) {
+		t.Errorf("the notice was shown with nothing earlier to have dropped from:\n%s", shown)
+	}
+	if !strings.Contains(shown, "GAIA couldn't save which Features mode this start ran, so a later change may not be announced: config.json: disk is full.") {
+		t.Errorf("the failed save is not said in the transcript:\n%s", shown)
+	}
+	if !strings.Contains(shown, "Check that ~/.gaia/config.json is writable.") {
+		t.Errorf("the transcript does not say what to check:\n%s", shown)
+	}
+}
+
+func TestAFailedSaveOfTheLaunchRecordIsSaidBesideTheNotice(t *testing.T) {
+	orig := recordHarnessLaunch
+	t.Cleanup(func() { recordHarnessLaunch = orig })
+	recordHarnessLaunch = func(catalog.HarnessSetup) error { return errors.New("config.json: disk is full") }
+
+	// With a drop to tell about, both the notice and the failed save are said.
+	m, _ := startGaia(t, preflight.FlagshipAgentNative, "16", `{"harness_last_mode":"full"}`)
+	shown := transcript(m)
+	if !strings.Contains(shown, lightNoticeNative) {
+		t.Errorf("the notice is not in the transcript:\n%s", shown)
+	}
+	if !strings.Contains(shown, "GAIA couldn't save which Features mode this start ran, so a later change may not be announced: config.json: disk is full.") {
+		t.Errorf("the failed save is not said in the transcript:\n%s", shown)
 	}
 }
 

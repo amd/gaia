@@ -312,6 +312,7 @@ def _credential_deleters() -> List[tuple]:
     # pylint: disable=import-outside-toplevel
     # Registers the providers.
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+    from gaia.config import GaiaConfigError
     from gaia.connectors import accounts, store
     from gaia.connectors.registry import REGISTRY
     from gaia.llm import cloud_keys
@@ -335,7 +336,17 @@ def _credential_deleters() -> List[tuple]:
                 lambda p=provider: store.clear_provider_credentials(p),
             )
         )
-    for provider in cloud_keys.PROVIDERS:
+    try:
+        providers = cloud_keys.known_providers()
+    except GaiaConfigError as exc:
+        providers = cloud_keys.PROVIDERS
+
+        def _report(e: Exception = exc) -> None:
+            raise e
+
+        # Reported with the other failures; the built-in keys are still removed.
+        deleters.append(("API keys of cloud providers you added", _report))
+    for provider in providers:
         deleters.append(
             (f"{provider} API key", lambda p=provider: cloud_keys.forget_key(p))
         )

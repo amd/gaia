@@ -1971,7 +1971,10 @@ agent at once, so they take effect on its next step.
 
     Refusals carry `detail.status`: `not_in_chat` or `gone` (**404**),
     `symlink` (**400**), `protected` or `outside` (**403**), `too_large`
-    (**413**, over 1 MB) and `not_text` (**415**).
+    (**413**, over 1 MB) and `not_text` (**415**). `outside` means the file is
+    neither under the document roots (home and `GAIA_DOCUMENT_ROOTS`) nor in a
+    folder this chat was given, so a document GAIA wrote on another drive the
+    chat may use still opens.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">
@@ -2267,46 +2270,28 @@ Used to reach the UI from a phone.
 
 The Memory endpoints expose the agent's persistent knowledge system. See the [Memory SDK Reference](/sdk/sdks/memory) for the underlying `MemoryStore` and `MemoryMixin` APIs.
 
-**These endpoints serve the memory of the agent this PC is set to use** (`flagship_agent`). The Python agent (`gaiapy`) and the native agent (`gaiacpp`) each keep their own store, and neither sees the other's. With `gaiacpp` chosen:
-
-- `stats`, and the `knowledge` list, get, create, edit and delete endpoints read and change `gaiacpp`'s store through its sidecar. Rows keep the same keys; what `gaiacpp` doesn't record is `null`, never made up: `source`, `confidence`, `use_count`, `last_used`, `due_at`, `domain`, `metadata`, `reminded_at`, `superseded_by`. The same goes for the stats `gaiacpp` doesn't track.
-- Every other endpoint that reads or changes memory contents answers `409` with a message that it works on the Python agent's memory and how to switch agent. Nothing from the Python store is shown or changed.
-- `/api/memory/settings` and `/api/memory/embedder` work for both; the memory on/off switch applies to `gaiacpp` too.
-- If `gaiacpp` can't be started, the endpoints answer `503` with the reason. They never fall back to the Python store.
-- A `gaiacpp` too old to be edited from the app still lists its memories; create, edit and delete answer `409` saying to update it under Settings › Agent & model. The backend tells by the `capabilities` list `gaiacpp` returns, not by its contract version (see `docs/spec/agent-ui-query-sse-contract.md` §5.6).
+**Both agents share one memory.** The Python agent (`gaiapy`) and the native agent (`gaiacpp`) read and write the same store (`memory.db`), so what one remembered the other knows, and these endpoints answer the same whichever `flagship_agent` is chosen. They never start or ask `gaiacpp`. Goals belong to the Python agent, which runs them.
 
 <AccordionGroup>
   <Accordion title="GET /api/memory/store">
-    Which agent's memory the other endpoints serve, and what that store can do. Reads the saved choice only; it never starts an agent.
+    Which agent is chosen, and whether it runs goals. Reads the saved choice only; it never starts an agent.
 
     **Response:**
     ```json
     {
       "agent": "gaiacpp",
-      "other_available": true,
-      "supports": {
-        "due_dates": false,
-        "sources": false,
-        "sensitive_toggle": false,
-        "recategorize": false,
-        "goals": true,
-        "profile": false,
-        "advanced": false
-      }
+      "supports": { "goals": true }
     }
     ```
 
     | Field | Description |
     |-------|-------------|
     | `agent` | `gaiapy` or `gaiacpp`. |
-    | `other_available` | Whether the other agent can be chosen on this PC. For `gaiapy` it says whether `gaiacpp` is installed; for `gaiacpp` it is always `true`. |
-    | `supports` | All `true` for `gaiapy`. For `gaiacpp`, only `goals` is `true` (goals live in the shared `goals.db` and run through its `set_loop_state` tool); the rest are `false`: its store has no due dates, no record of where a memory came from, can't change an existing memory's sensitive flag or category, and the profile-discovery and Advanced tools belong to the Python agent's store. |
+    | `supports.goals` | `true` for both agents: goals run on `gaiapy`, and on `gaiacpp` through its `set_loop_state` tool. |
   </Accordion>
 
   <Accordion title="GET /api/memory/stats">
     Aggregate statistics across all memory tables.
-
-    With `gaiacpp`, the reply also carries `"agent": "gaiacpp"` and `truncated`; `knowledge.total` is the whole store, the other `knowledge` counts cover the rows listed (all of them unless `truncated`), and every figure under `conversations`, `tools`, `temporal` and `procedures`, plus `embedding` and `db_size_bytes`, is `null`.
 
     **Response:**
     ```json
@@ -2387,8 +2372,6 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
       "limit": 50
     }
     ```
-
-    With `gaiacpp`, `search` is a keyword search run by `gaiacpp`, and the other filters, the sort and the paging are applied by the backend over the rows it returned; `about_user` leaves out only its `error` rows, the agent's own lessons. Sorting by a column it doesn't have (`confidence`, `use_count`) leaves the newest first. `gaiacpp` returns at most 1000 rows per request, so the reply adds `truncated` (`true` when some rows could not be fetched) and `store_total` (how many memories the store holds).
   </Accordion>
 
   <Accordion title="POST /api/memory/knowledge">
@@ -2413,8 +2396,6 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
     ```
 
     If embedding fails the entry is still saved, and the response carries `"embedded": false` plus an `embed_error` saying what to do (run **Rebuild Embeddings**; keyword recall still finds it).
-
-    With `gaiacpp`, the response is `{ "status": "created", "knowledge_id": "..." }` with no `embedded`, since its store has no embeddings. A `due_at`, a `domain`, or a category it doesn't have (`profile`) is a `422` that says why, as is text `gaiacpp` refuses (empty, or shaped like a credential).
   </Accordion>
 
   <Accordion title="PUT /api/memory/knowledge/{knowledge_id}">
@@ -2427,14 +2408,10 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
       "due_at": "2026-04-20T09:00:00-07:00"
     }
     ```
-
-    With `gaiacpp`, only `content` can change; any other field is a `422`, and an unknown id is a `404`.
   </Accordion>
 
   <Accordion title="DELETE /api/memory/knowledge/{knowledge_id}">
     Delete a knowledge entry. An entry about the user is recorded as forgotten, and current copies of it (the same fact about the same subject, however it was worded or tagged, in any context) are forgotten with it; the response then lists every erased id as `knowledge_ids`.
-
-    With `gaiacpp`, the one entry is deleted; its store keeps no forgotten record and looks for no copies.
   </Accordion>
 
   <Accordion title="GET /api/memory/upcoming">
@@ -3532,6 +3509,25 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     removed; the server keeps its key.
   </Accordion>
 
+  <Accordion title="POST /api/providers">
+    Add an OpenAI-compatible cloud provider. Body: `name`, `base_url` (must be
+    `https://`), `api_key`, and optional `auth_header_name` /
+    `auth_header_prefix` (default `Authorization` / `Bearer `; an empty prefix
+    sends the bare key). GAIA saves the provider in `config.json`'s
+    `cloud_providers`, registers it in Lemonade, and connects with the key; it is
+    kept only if the key lists chat models, otherwise everything is taken back.
+    Returns the provider's view with `custom: true`. **409** under Local only, for
+    a name already in the list, or on the user's own Lemonade; **422** for a bad
+    address or header; **403** over the mobile tunnel.
+  </Accordion>
+
+  <Accordion title="DELETE /api/providers/{provider}">
+    Remove a provider the user added: its Lemonade registration, its stored key
+    and its saved entry. A chat on one of its models goes back to the model picked
+    before. Returns `{"removed": id, "cleared": [config keys]}`; **422** for a
+    built-in provider.
+  </Accordion>
+
   <Accordion title="POST /api/providers/key-store/retry">
     Let the next key read ask the OS to unlock the credential store again. After
     a dismissed or refused unlock prompt GAIA stops reading the store for five
@@ -3737,6 +3733,25 @@ Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
 
 While document search is off, the document upload, reindex and index-folder
 routes answer **409** `features_documents_off`.
+
+### What's new
+
+The list of highlights the app shows once after an update to a final release.
+
+<AccordionGroup>
+  <Accordion title="GET /api/whats-new">
+    `due` (true on the first start after an update to a final release, until the
+    list is shown), `version`, and `highlights` (the list, or `null` when not
+    due). A fresh install, an RC, or a start with no newer version only records
+    the version. **500** `whats_new_failed` when the saved state can't be read
+    or written.
+  </Accordion>
+  <Accordion title="POST /api/whats-new/shown">
+    Records the list as shown before the UI shows it, and returns
+    `{"shown": true}`. **409** `whats_new_settled` when it was already shown,
+    for example by another window; **500** `whats_new_failed`.
+  </Accordion>
+</AccordionGroup>
 
 ### Cloud prices and spending
 
