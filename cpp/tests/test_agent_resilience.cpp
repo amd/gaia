@@ -2548,12 +2548,11 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             ASSERT_EQ(bodies.size(), 3u);
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("whole existing test suite, every package of it"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("whole existing test suite, every package,"), std::string::npos) << ask;
             EXPECT_NE(ask.find("each output the task names is where it says"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("never from what the code returns"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("each example and format exactly as given"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("the default case"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("the error paths"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("never from the code's output"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("each example and format exactly"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("defaults, error paths"), std::string::npos) << ask;
             EXPECT_NE(ask.find("exactly what you leave"), std::string::npos) << ask;
             EXPECT_NE(ask.find("don't explain it away"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole final answer again"), std::string::npos)

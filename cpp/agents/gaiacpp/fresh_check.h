@@ -20,21 +20,19 @@ std::string gitRoot(const std::string& folder);
 /// The commit HEAD names in `root`; "" when there is none.
 std::string headCommit(const std::string& root);
 
-/// The files of a working tree and a stamp for each (status, size, change time), for telling whether
-/// a turn changed anything. In a git work tree (`gitRoot` not ""): what `git status` lists, tracked
-/// changes and untracked files, paths relative to the root, and where HEAD, the branches and the stash
-/// point (a turn that commits or stashes its change changed something); files git ignores (builds,
-/// caches) don't count. Elsewhere: every file under `folder` but scratch paths, at most `maxFiles` and
-/// for at most `walkMs`. Not `known` when git took longer than `timeoutMs`, or the walk ran past its
-/// bounds.
+/// The files of a git work tree and a stamp for each (status, size, change time), for telling whether
+/// a turn changed anything: what `git status` lists, tracked changes and untracked files, paths
+/// relative to `gitRoot`, and the commit HEAD names and the stash (a turn that commits or stashes its
+/// change changed something; other branches moving is not this turn's change). Files git ignores
+/// (builds, caches) don't count. Not `known` outside git (`gitRoot` ""), or when git failed or took
+/// longer than `timeoutMs`.
 struct TreeState {
     bool known = false;
     std::map<std::string, std::string> files;  // relative path -> stamp
-    std::string refs;                           // in git: HEAD, branches and the stash, as `show-ref` lists them
-    bool trackedChanges = false;                // in git: a tracked file differs from HEAD
+    std::string refs;                           // the commit HEAD names and the stash
+    bool trackedChanges = false;                // a tracked file differs from HEAD
 };
-TreeState treeState(const std::string& folder, const std::string& gitRoot, int timeoutMs = 30000,
-                    size_t maxFiles = 20000, int walkMs = 2000);
+TreeState treeState(const std::string& gitRoot, int timeoutMs = 30000);
 
 /// Removes `path` and what is under it without following a link: a symbolic link, or on Windows a
 /// junction, is removed itself, and what it points to is left as it was.
@@ -75,7 +73,7 @@ struct CleanCopy {
 /// untracked files git doesn't ignore. Each ignored file or folder is linked from `root`, except
 /// those in `leaveOut` (relative paths), which the copy doesn't have. Where a symbolic link can't be
 /// made (Windows without the privilege), a folder is linked as a junction and a file as a hard link
-/// or a copy. No copy (an error) for a repository too large to copy in time, one with submodules or
+/// or a copy; remove the copy with removeTree, which leaves what a junction points to. No copy (an error) for a repository too large to copy in time, one with submodules or
 /// LFS files (the copy would lack them), new files too large to copy, or a file that could not be
 /// copied or linked.
 CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const std::vector<std::string>& leaveOut);

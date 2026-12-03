@@ -4884,9 +4884,6 @@ TEST(GaiaAgentTest, NoReviewerIsAskedAboutAnEmptyChange) {
 #endif
 }
 
-// DeepSWE eicrud, end to end: the tests pass in the project only because the run rebuilt a file git
-// ignores. The fresh check finds the file, reruns the passing tests in a clean copy where they fail,
-// asks a reviewer that sees only the task and the diff, and sends the findings back once.
 // A turn that edits, commits its change, then answers changed something: `git status` is clean
 // again, but HEAD moved, so the check before finishing runs (benchmark runs committed before every
 // answer, and the check never ran).
@@ -4950,6 +4947,70 @@ TEST(GaiaAgentTest, ATurnThatCommitsItsChangeIsChecked) {
 #endif
 }
 
+// Outside git the turn's calls decide: a command that writes (`echo 1 > out.txt`), or runs a script
+// that may, is checked; one that only shows a file is not. No walk of the folder, which a large one
+// (past 20,000 files) used to cut short, missing what a script wrote.
+TEST(GaiaAgentTest, OutsideGitWhatTheTurnRanDecidesTheCheck) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the commands are POSIX shell";
+#else
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_nogit_gate");
+    fs::remove_all(dir);
+    fs::create_directories(dir / "data");
+    for (int i = 0; i < 20100; ++i) std::ofstream(dir / "data" / ("f" + std::to_string(i))) << "x";
+    std::ofstream(dir / "notes.txt") << "notes\n";
+    std::ofstream(dir / "edit.sh") << "echo x=2 > calc.txt\n";
+    const std::string q = "'" + dir.u8string() + "'";
+    if (ProcessRunner::run("git -C " + q + " rev-parse --show-toplevel", 10000).exitCode == 0) {
+        GTEST_SKIP() << "the temp folder is inside a git work tree";
+    }
+    struct Case {
+        std::string command;
+        bool checked;
+    };
+    for (const Case& k : {Case{"cd " + q + " && echo 1 > out.txt", true}, Case{"cd " + q + " && cat notes.txt", false},
+                          Case{"cd " + q + " && sh edit.sh", true}, Case{"cd " + q + " && ls 2>/dev/null", false}}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(shellCall(k.command));
+        mock.pushResponse(answer("Done."));
+        mock.pushResponse(answer("Checked."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 20;
+        GaiaAgent::Options o;
+        o.skills = false;
+        o.webTools = false;
+        o.memoryPath = ":memory:";
+        o.fullAccess = true;
+        o.unattended = true;
+        o.shell = BashTools::newSession(dir.u8string());
+        const fs::path before = fs::current_path();
+        fs::current_path(dir);
+        json r;
+        {
+            GaiaAgent agent(cfg, o);
+            agent.toolRegistry().setConfirmCallback(
+                [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+            r = agent.processQuery("Do the task.");
+        }
+        fs::current_path(before);
+        const auto bodies = mock.receivedBodies();
+        if (k.checked) {
+            ASSERT_GE(bodies.size(), 3u) << k.command;
+            EXPECT_NE(bodies[2].find("[Check before finishing]"), std::string::npos) << k.command;
+        } else {
+            EXPECT_EQ(bodies.size(), 2u) << k.command << " only looked";
+            EXPECT_EQ(r["result"], "Done.") << k.command;
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+#endif
+}
+
+// DeepSWE eicrud, end to end: the tests pass in the project only because the run rebuilt a file git
+// ignores. The fresh check finds the file, reruns the passing tests in a clean copy where they fail,
+// asks a reviewer that sees only the task and the diff, and sends the findings back once.
 TEST(GaiaAgentTest, TheFreshCheckRerunsPassingTestsInACleanCopyAndAsksAReviewer) {
 #ifdef _WIN32
     GTEST_SKIP() << "the fake runner is a POSIX shell script";

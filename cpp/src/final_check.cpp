@@ -354,15 +354,15 @@ std::string requirementsCheckNote(const std::string& checklistPath, const std::v
             ? std::string("1) Briefly list the checklist")
             : "1) With one tool call, write the checklist to `" + checklistPath + "` (outside the project)";
     const std::string replay = decisionReplayNote(choices);
-    return "[Check before finishing] Check this turn's work once now, before you finish. " + first +
+    return "[Check before finishing] Check this turn's work once now. " + first +
            ": one line per requirement, limit and output the task states, as `R1 | \"the task's own words\" | "
-           "test: <command> | status: untested`. 2) A few per reply, test each with a tool and mark it pass or "
-           "fail, each expected value from the task's words, never from what the code returns: each example and "
-           "format exactly as given, the default case and the error paths. A failing check is real: change the "
-           "work, don't explain it away. 3) Confirm each output the task names is where it says, and run the "
-           "project's whole existing test suite, every package of it, on exactly what you leave.\n\n" +
+           "test: <command> | status: untested`. 2) A few per reply, test each with a tool, mark it pass or "
+           "fail, expected values from the task's words, never from the code's output: each example and format "
+           "exactly, defaults, error paths. A failing check is real: fix the work, don't explain it away. "
+           "3) Confirm each output the task names is where it says, and run the project's whole existing test "
+           "suite, every package, on exactly what you leave.\n\n" +
            (replay.empty() ? "" : replay + " ") + openChoiceRules() +
-           "\n\nThen give your whole final answer again, with the result itself in it.";
+           "\n\nThen give your whole final answer again, result included.";
 }
 
 std::optional<FinishChecks::SendBack> FinishChecks::next(const std::string& answer) {

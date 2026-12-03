@@ -1095,7 +1095,7 @@ void GaiaAgent::onTurnStart() {
         // The tree as the turn began: whether the turn changed anything is read from it at the end.
         turnFolder_ = fs::current_path(ec).u8string();
         turnGitRoot_ = fresh::gitRoot(turnFolder_);
-        turnTree_ = fresh::treeState(turnFolder_, turnGitRoot_);
+        turnTree_ = fresh::treeState(turnGitRoot_);
         // The base a fresh check diffs against: HEAD, or a stash commit only when the user had
         // uncommitted edits to tracked files.
         if (config().freshReview && !turnCheckDir_.empty() && !turnGitRoot_.empty() && turnTree_.known) {
@@ -3894,16 +3894,25 @@ bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCa
 }
 
 bool GaiaAgent::turnMadeChanges() const {
-    // The working tree as it is against the tree as the turn began: a fact, not a reading of the
-    // commands. A tree too large or slow to stamp (a big folder outside git): what this turn's calls
-    // wrote, a file tool's edit or a command that changes code.
+    // In git: the working tree, HEAD and the stash against the turn's start, a fact, not a reading of
+    // the commands. Outside git (or when git fails): whether anything this turn ran could have written
+    // a file, a file tool's write or edit, or any command but one that only shows or finds text.
     if (turnTree_.known) {
-        const fresh::TreeState now = fresh::treeState(turnFolder_, turnGitRoot_);
+        const fresh::TreeState now = fresh::treeState(turnGitRoot_);
         if (now.known) return fresh::treeChanged(turnTree_, now);
     }
-    std::vector<CallSeen> seen;
-    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
-    return scanTestRuns(seen).changed;
+    static const std::regex quietRedirect(R"(\d?>&\d|\d?>\s*/dev/null|\d?>\s*NUL\b)");
+    for (const auto& c : turnToolCalls()) {
+        if ((c.name == "file_write" || c.name == "file_edit") && c.succeeded) return true;
+        if (c.name != "bash_execute" || !c.args.is_object() || !c.args.contains("command") ||
+            !c.args["command"].is_string()) {
+            continue;
+        }
+        const std::string command = c.args["command"].get<std::string>();
+        const bool redirects = std::regex_replace(command, quietRedirect, " ").find('>') != std::string::npos;
+        if (redirects || (!onlyShowsText(command) && !onlyFindsOrShows(command))) return true;
+    }
+    return false;
 }
 
 std::vector<std::pair<std::string, std::string>> GaiaAgent::passingTestRuns(const std::vector<CallSeen>& calls) {
@@ -5199,7 +5208,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
         const bool reviewerCanRun = options_.fullAccess && options_.unattended;  // else each command is refused
         // Untracked files that were there before the turn and are untouched are not its change.
         const std::vector<std::string> notChanged =
-            fresh::untouchedSince(turnTree_, fresh::treeState(turnFolder_, turnGitRoot_));
+            fresh::untouchedSince(turnTree_, fresh::treeState(turnGitRoot_));
         const std::string diff = reviewSeconds >= kReviewMinSeconds && !isCancelled() && reviewerCanRun
                                      ? fresh::changeDiff(copy, turnBaseCommit_, kReviewDiffChars, notChanged)
                                      : "";

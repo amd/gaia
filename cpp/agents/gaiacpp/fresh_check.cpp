@@ -106,10 +106,9 @@ void collectChanged(const fs::path& root, const fs::path& entry, fs::file_time_t
     }
 }
 
-// `src` at `dst` as a link. A symbolic link needs a privilege on Windows: there a file is linked as a
-// hard link or else copied, and a folder that can't be a symbolic link is not linked at all (the copy
-// is then not made). Never a junction: some runtimes don't see one as a link, and removing the copy
-// would go into it and delete the project's own folder.
+// `src` at `dst` as a link. A symbolic link needs a privilege on Windows: there a folder is linked as
+// a junction, and a file as a hard link or else copied. The copy is removed with removeTree, which
+// removes a junction without going into it (fs::remove_all would delete the project's folder).
 bool linkOne(const fs::path& src, const fs::path& dst) {
     std::error_code ec;
     fs::create_directories(dst.parent_path(), ec);
@@ -122,7 +121,11 @@ bool linkOne(const fs::path& src, const fs::path& dst) {
     }
     if (!ec) return true;
 #ifdef _WIN32
-    if (folder) return false;
+    if (folder) {
+        return ProcessRunner::run("cmd /c mklink /J " + shellQuoted(dst.u8string()) + " " + shellQuoted(src.u8string()),
+                                  30000)
+                   .exitCode == 0;
+    }
     ec.clear();
     fs::create_hard_link(src, dst, ec);
     if (!ec) return true;
@@ -186,55 +189,56 @@ std::string headCommit(const std::string& root) {
     return r.exitCode == 0 ? firstLine(r.out) : "";
 }
 
-TreeState treeState(const std::string& folder, const std::string& gitRoot, int timeoutMs, size_t maxFiles,
-                    int walkMs) {
+TreeState treeState(const std::string& gitRoot, int timeoutMs) {
     TreeState state;
-    const auto started = std::chrono::steady_clock::now();
-    if (!gitRoot.empty()) {
-        const GitOut status =
-            git(gitRoot, "--no-optional-locks status --porcelain=v1 -z -uall --no-renames", kListBytes, timeoutMs);
-        if (status.exitCode != 0) return state;
-        // Where HEAD, the branches and the stash point: a commit or a stash empties `status` but is a
-        // change. show-ref exits 1 in a repository with no refs yet, which is still a state.
-        const GitOut refs = git(gitRoot, "show-ref --head", kListBytes, timeoutMs);
-        if (refs.exitCode != 0 && refs.exitCode != 1) return state;
-        std::istringstream lines(refs.out);
-        for (std::string line; std::getline(lines, line);) {
-            const size_t space = line.find(' ');
-            if (space == std::string::npos) continue;
-            const std::string name = line.substr(space + 1);
-            if (name == "HEAD" || name == "refs/stash" || name.rfind("refs/heads/", 0) == 0) state.refs += line + "\n";
-        }
-        const fs::path base = fs::u8path(gitRoot);
-        for (const std::string& entry : splitNul(status.out)) {
-            if (entry.size() < 4) continue;
-            const std::string code = entry.substr(0, 2);
-            const std::string rel = entry.substr(3);
-            if (code != "??") state.trackedChanges = true;
-            state.files[rel] = code + " " + stampOf(base / fs::u8path(rel));
-        }
-        state.known = true;
-        return state;
-    }
-    // No git: every file but scratch paths, up to a bound in files and time.
-    std::error_code ec;
-    const fs::path base = fs::u8path(folder);
-    fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), end;
-    for (; !ec && it != end; it.increment(ec)) {
-        const std::string rel = slashed(fs::relative(it->path(), base, ec));
-        if (ec) return state;
-        if (isScratchPath(rel)) {
-            if (it->is_directory(ec)) it.disable_recursion_pending();
+    if (gitRoot.empty()) return state;  // outside git: not known (the agent goes by the turn's calls)
+    // One status call gives the changes, the commit HEAD names (`# branch.oid`) and, with git 2.35 or
+    // later, how many stashes there are (`# stash N`, absent when none).
+    const GitOut status = git(
+        gitRoot, "--no-optional-locks status --porcelain=v2 --branch --show-stash -z -uall --no-renames", kListBytes,
+        timeoutMs);
+    if (status.exitCode != 0) return state;
+    const fs::path base = fs::u8path(gitRoot);
+    std::string head = "?";
+    std::string stash;
+    const std::vector<std::string> entries = splitNul(status.out);
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const std::string& entry = entries[i];
+        if (entry.rfind("# branch.oid ", 0) == 0) {
+            head = entry.substr(13);
             continue;
         }
-        if (it->is_directory(ec) && !it->is_symlink(ec)) continue;
-        if (state.files.size() >= maxFiles ||
-            std::chrono::steady_clock::now() - started > std::chrono::milliseconds((std::min)(timeoutMs, walkMs))) {
-            return state;  // too large to stamp: not known
+        if (entry.rfind("# stash ", 0) == 0) {
+            stash = entry.substr(8);
+            continue;
         }
-        state.files[rel] = stampOf(it->path());
+        if (entry.size() < 3 || entry[1] != ' ') continue;
+        // `1 XY sub mH mI mW hH hI path`, `2 ... score path` then the old path, `u XY ... h3 path`,
+        // `? path`; ignored files (`!`) are not listed without --ignored.
+        const char kind = entry[0];
+        size_t fields = kind == '1' ? 8 : kind == '2' ? 9 : kind == 'u' ? 10 : kind == '?' ? 1 : 0;
+        if (fields == 0) continue;
+        size_t at = 0;
+        for (size_t f = 0; f < fields && at != std::string::npos; ++f) {
+            at = entry.find(' ', at);
+            if (at != std::string::npos) ++at;
+        }
+        if (at == std::string::npos || at >= entry.size()) continue;
+        const std::string rel = entry.substr(at);
+        const std::string code = kind == '?' ? "??" : entry.substr(2, 2);
+        if (kind != '?') state.trackedChanges = true;
+        state.files[rel] = code + " " + stampOf(base / fs::u8path(rel));
+        if (kind == '2') ++i;  // the old path
     }
-    state.known = !ec;
+    if (stash.empty()) {
+        // No `# stash` line: none, or a git older than 2.35 that doesn't print it.
+        const GitOut top = git(gitRoot, "rev-parse -q --verify refs/stash", 65536, timeoutMs);
+        stash = top.exitCode == 0 ? firstLine(top.out) : "none";
+    }
+    // Only what this turn's own work moves: HEAD (a commit, a reset, a checkout of another commit) and
+    // the stash. Other branches, and a new branch at the same commit, are not a change.
+    state.refs = "HEAD " + head + "\nstash " + stash + "\n";
+    state.known = true;
     return state;
 }
 

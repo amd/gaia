@@ -260,7 +260,7 @@ TEST(RequirementsCheck, TheChecklistComesFirstInOneToolCall) {
     EXPECT_EQ(noFile.find("to the file"), std::string::npos) << noFile;
     EXPECT_NE(noFile.find("list the checklist"), std::string::npos) << noFile;
     // Short enough to act on: with a checklist file and no replayed choices, about 1,050 characters.
-    EXPECT_LT(withFile.size(), 1150u) << withFile.size();
+    EXPECT_LT(withFile.size(), 1060u) << withFile.size();
 }
 
 // One general check, not a list of past tasks: no single benchmark's details, the whole suite asked
@@ -285,8 +285,8 @@ TEST(RequirementsCheck, TheNoteIsShortGeneralAndAsksForTheWholeSuiteOnce) {
         requirementsCheckNote("", {{12, "Should it raise? The task doesn't say; I'll return None.", 6}});
     EXPECT_NE(withChoices.find("- step 12: \"Should it raise?"), std::string::npos) << withChoices;
     EXPECT_LT(withChoices.find("While working"), withChoices.find("Where the task leaves"));
-    EXPECT_EQ(withChoices.rfind("Then give your whole final answer again, with the result itself in it."),
-              withChoices.size() - 70);
+    EXPECT_EQ(withChoices.rfind("Then give your whole final answer again, result included."),
+              withChoices.size() - 57);
 }
 
 // The stages run once each, in their order: the first with something sends the answer back, and the
