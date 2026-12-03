@@ -5268,8 +5268,6 @@ TEST(GaiaAgentTest, ASkillThatGrantsNothingAndAGuessAfterAQuestionStillAsk) {
     agent.toolRegistry().executeTool("request_user_input", json{{"message", "Run the whole suite?"}});
     EXPECT_TRUE(shellAsks(agent, "pytest -q"));
 }
-#endif  // _WIN32: the grant is judged on macOS and Linux only
-
 TEST(GaiaAgentTest, TypingASkillsNameTakesUpItsGrantToo) {
     Workdir w;
     SkillHome skills;
@@ -5301,15 +5299,14 @@ TEST(GaiaAgentTest, AVariableTheShellSetOrADotOnPathWithdrawsTheGrant) {
     o.shell->reset();
     ASSERT_FALSE(shellAsks(agent, "pytest -q"));
 
-#ifndef _WIN32
-    // A POSIX PATH entry of "." would run a pytest file from the folder instead.
+    // A PATH entry of "." would run a pytest file from the folder instead.
     const std::string path = getEnvVar("PATH");
     setenv("PATH", (".:" + path).c_str(), 1);
     EXPECT_TRUE(shellAsks(agent, "pytest -q")) << "a pytest file in the folder would run instead";
     setenv("PATH", path.c_str(), 1);
     EXPECT_FALSE(shellAsks(agent, "pytest -q"));
-#endif
 }
+#endif  // _WIN32: the grant is judged on macOS and Linux only
 
 TEST(GaiaAgentTest, ASkillFromAProjectsClaudeFolderGrantsNothing) {
     Workdir w;
