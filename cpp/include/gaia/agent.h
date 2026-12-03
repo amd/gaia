@@ -30,6 +30,7 @@
 #include "mcp_client.h"
 #include "mcp_registry.h"
 #include "process.h"
+#include "run_budget.h"
 #include "security.h"
 #include "skill_sets.h"
 #include "tool_registry.h"
@@ -622,16 +623,10 @@ private:
     std::function<bool()> cancelCheck_;
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
-    // The running turn's run budget (AgentConfig::maxTurnTokens / maxTurnSeconds).
-    enum BudgetStop : int { kNoBudgetStop = 0, kTokenBudgetStop = 1, kTimeBudgetStop = 2 };
-    mutable std::atomic<int> budgetStop_{kNoBudgetStop};  // latched when first seen
-    std::atomic<long long> turnDeadlineNs_{0};            // steady_clock ns; 0 = no limit
-    std::atomic<long long> turnTokenBudget_{0};           // 0 = no limit
-    std::atomic<long long> turnOwnTokens_{0};             // this turn's own model calls, input plus output
+    RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
     bool userCancelRequested() const { return cancelled_.load() || (cancelCheck_ && cancelCheck_()); }
-    bool budgetStopped() const;
     // A user's stop is checked first, so one seen at the same moment as the budget wins.
-    bool cancelRequested() const { return userCancelRequested() || budgetStopped(); }
+    bool cancelRequested() const { return userCancelRequested() || budget_.stopped(); }
 
     // Mid-turn follow-up queue guarded by followupMutex_.
     mutable std::mutex followupMutex_;
@@ -640,8 +635,8 @@ private:
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
-    std::vector<AgentEvent>* turnEvents_ = nullptr;  // the running turn's, set while it holds inFlight_
-    void drainEvents(std::vector<Message>& messages);
+    /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.
+    void drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken);
 
     AgentState executionState_ = AgentState::PLANNING;
     json currentPlan_;

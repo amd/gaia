@@ -182,7 +182,7 @@ bool Agent::drainFollowupsOrSeal(std::vector<Message>& messages, bool canContinu
     return true;
 }
 
-void Agent::drainEvents(std::vector<Message>& messages) {
+void Agent::drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken) {
     std::vector<AgentEvent> events = events_->take();
     if (events.empty()) return;
     Message m;
@@ -190,8 +190,7 @@ void Agent::drainEvents(std::vector<Message>& messages) {
     m.content = EventInbox::frame(events);
     messages.push_back(std::move(m));
     console_->printInfo("Picked up " + std::to_string(events.size()) + " event(s), first from " + events[0].source);
-    turnEvents_->insert(turnEvents_->end(), std::make_move_iterator(events.begin()),
-                        std::make_move_iterator(events.end()));
+    taken.insert(taken.end(), std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
 }
 
 std::optional<json> Agent::processEvents(int maxSteps) {
@@ -207,7 +206,7 @@ std::optional<json> Agent::processEvents(int maxSteps) {
 Agent::Agent(const AgentConfig& config)
     : config_(config),
       lemonade_(LemonadeClientConfig{config.baseUrl, config.modelId, config.contextSize, config.debug}) {
-    config.validateRunBudget();
+    RunBudget::validate(config.maxTurnTokens, config.maxTurnSeconds);
 
     // GAIA_BASE_URL / GAIA_CPP_BASE_URL (deprecated fallback)
     std::string envUrl = getEnvVar("GAIA_BASE_URL");
@@ -2238,7 +2237,7 @@ const char* const kStoppedReplyNote =
 const char* const kBudgetStoppedReplyNote =
     "(This reply stopped at its run limit before it finished. Don't continue it unless the user asks again.)";
 
-void appendStopNote(std::vector<Message>& messages, const char* stopNote = kStoppedReplyNote) {
+void appendStopNote(std::vector<Message>& messages, const char* stopNote) {
     if (!messages.empty() && messages.back().role == MessageRole::ASSISTANT &&
         messages.back().toolCalls.empty() && !messages.back().parts.has_value()) {
         Message& last = messages.back();
@@ -2280,30 +2279,11 @@ void Agent::setHistory(std::vector<Message> history) {
     conversationHistory_ = std::move(history);
 }
 
-namespace {
-long long steadyNowNs() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-}  // namespace
-
-bool Agent::budgetStopped() const {
-    if (budgetStop_.load() != kNoBudgetStop) return true;
-    const long long deadline = turnDeadlineNs_.load();
-    if (deadline == 0 || steadyNowNs() < deadline) return false;
-    int none = kNoBudgetStop;
-    budgetStop_.compare_exchange_strong(none, kTimeBudgetStop);
-    return true;
-}
-
 bool Agent::turnTokenBudgetSpent(long long elsewhere) const {
-    const long long budget = turnTokenBudget_.load();
-    if (budget <= 0) return false;
+    if (!budget_.limitsTokens()) return false;  // before sideUsage(), which takes a lock
     const UsageStats side = sideUsage();
-    if (turnOwnTokens_.load() + side.promptTokens + side.completionTokens + elsewhere < budget) return false;
-    int none = kNoBudgetStop;
-    if (!userCancelRequested()) budgetStop_.compare_exchange_strong(none, kTokenBudgetStop);
+    if (!budget_.tokensSpent(side.promptTokens + side.completionTokens + elsewhere)) return false;
+    if (!userCancelRequested()) budget_.latch(RunBudget::Stop::Tokens);
     return true;
 }
 
@@ -2403,11 +2383,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Re-entrancy guard (RAII — releases on any exit path incl. exceptions).
     InFlightGuard guard(inFlight_);
-    turnEvents_ = &eventTurn.taken;
-    struct TurnEventsSink {
-        std::vector<AgentEvent>*& sink;
-        ~TurnEventsSink() { sink = nullptr; }
-    } turnEventsSink{turnEvents_};
     struct NpuTurnRelease {
         std::unique_ptr<MachineLock>& lock;
         ~NpuTurnRelease() { lock.reset(); }
@@ -2440,20 +2415,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         cfg = config_;
     }
     // Each turn gets the whole run budget; none of it outlives the turn.
-    budgetStop_.store(kNoBudgetStop);
-    turnOwnTokens_.store(0);
-    turnTokenBudget_.store(cfg.maxTurnTokens);
-    turnDeadlineNs_.store(cfg.maxTurnSeconds > 0
-                              ? steadyNowNs() + static_cast<long long>(cfg.maxTurnSeconds * 1e9)
-                              : 0);
-    struct BudgetScope {
-        Agent& a;
-        ~BudgetScope() {
-            a.turnDeadlineNs_.store(0);
-            a.turnTokenBudget_.store(0);
-            a.budgetStop_.store(kNoBudgetStop);
-        }
-    } budgetScope{*this};
+    RunBudget::Turn budgetTurn(budget_, cfg.maxTurnTokens, cfg.maxTurnSeconds);
 
     // The server may serve a larger window than the configured one, so only what none can hold.
     size_t requestBytes = 0;
@@ -2565,7 +2527,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json llmCallLog = json::array();
     auto logLlmCall = [&llmCallLog, this](int step, std::chrono::steady_clock::time_point started,
                                           const UsageStats& u) {
-        turnOwnTokens_ += static_cast<long long>(u.promptTokens) + u.completionTokens;
+        budget_.addTokens(static_cast<long long>(u.promptTokens) + u.completionTokens);
         // A streamed call is timed from its last attempt, as ttft_s is, so retries and backoff
         // don't count as decode time.
         const auto from = requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_ ? *requestSentAt_ : started;
@@ -2699,11 +2661,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         return answer + "\n\n" + notes;
     };
     // A run-budget stop ends the turn as a cancel does, under its own name; an answer is never relabelled.
-    int budgetStop = kNoBudgetStop;  // the budget that ended the turn, fixed when it stopped
+    RunBudget::Stop budgetStop = RunBudget::Stop::None;  // the limit that ended the turn, fixed when it stopped
     bool toldNoUsage = false;
     const auto stopRequested = [&] {
         if (cfg.maxTurnTokens <= 0) return cancelRequested();
-        if (!llmCallLog.empty() && turnOwnTokens_.load() == 0 && !toldNoUsage) {
+        if (!llmCallLog.empty() && budget_.tokens() == 0 && !toldNoUsage) {
             toldNoUsage = true;
             console_->printWarning("The model server reports no token counts, so the turn's token limit of " +
                                    std::to_string(cfg.maxTurnTokens) + " can't be kept.");
@@ -2712,14 +2674,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         return cancelRequested();
     };
     const auto halt = [&](bool warn) {
-        const int budget = budgetStop = budgetStop_.load();
-        std::ostringstream seconds;
-        seconds << cfg.maxTurnSeconds;
-        const std::string why = budget == kTokenBudgetStop
-                                    ? "Stopped at the turn's token limit of " + std::to_string(cfg.maxTurnTokens)
-                                : budget == kTimeBudgetStop
-                                    ? "Stopped at the turn's time limit of " + seconds.str() + " s"
-                                    : "Cancelled";
+        budgetStop = budget_.stop();
+        const bool budget = budgetStop != RunBudget::Stop::None;
+        const std::string why =
+            budget ? RunBudget::describe(budgetStop, cfg.maxTurnTokens, cfg.maxTurnSeconds) : "Cancelled";
         if (warn) console_->printWarning(budget ? why : "Cancelled by user");
         finalAnswer = "[" + why + " after " + std::to_string(stepsTaken) + " step(s)]";
     };
@@ -2734,7 +2692,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // Drain queued follow-ups after the cancel check so a cancelled turn
         // never consumes input it cannot answer; close intake on the last step.
         drainFollowups(messages);
-        drainEvents(messages);
+        drainEvents(messages, eventTurn.taken);
         if (stepsTaken + 1 >= stepsLimit) {
             std::lock_guard<std::mutex> lock(followupMutex_);
             acceptingFollowups_ = false;
@@ -3445,29 +3403,27 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     }
     repairToolCallPairing(messages);
-    const bool stopped = budgetStop == kNoBudgetStop && userCancelRequested();
-    if (stopped) appendStopNote(messages);
-    if (budgetStop != kNoBudgetStop) appendStopNote(messages, kBudgetStoppedReplyNote);
+    const bool budgetStopped = budgetStop != RunBudget::Stop::None;
+    const bool stopped = !budgetStopped && userCancelRequested();
+    if (stopped || budgetStopped) appendStopNote(messages, stopped ? kStoppedReplyNote : kBudgetStoppedReplyNote);
     conversationHistory_ = messages;
 
     json result = {
         {"result", finalAnswer},
         {"steps_taken", stepsTaken},
         {"steps_limit", stepsLimit},
-        {"status", stopped                       ? "cancelled"
-                   : budgetStop != kNoBudgetStop ? "incomplete"
-                   : failed                      ? "error"
-                   : incomplete                  ? "incomplete"
-                                                 : "success"},
+        {"status", stopped         ? "cancelled"
+                   : budgetStopped ? "incomplete"
+                   : failed        ? "error"
+                   : incomplete    ? "incomplete"
+                                   : "success"},
         {"tool_errors", errorCount},
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()}
     };
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
-    if (budgetStop != kNoBudgetStop) {
-        result["stop_reason"] = budgetStop == kTokenBudgetStop ? "token_limit_reached" : "time_limit_reached";
-    }
+    if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
     json toolCallLog = json::array();
     for (const auto& call : turnToolCalls_) {
         // Arguments are what make a trace readable; capped so one huge write can't bloat the log.

@@ -129,6 +129,81 @@ struct HeldReply {
 
 }  // namespace
 
+// ---- the RunBudget class ----
+
+TEST(RunBudgetClass, NothingStopsWithNoLimitsOrOutsideATurn) {
+    RunBudget budget;
+    budget.addTokens(1000000);
+    EXPECT_FALSE(budget.tokensSpent());
+    EXPECT_FALSE(budget.stopped());
+    {
+        RunBudget::Turn turn(budget, 0, 0);
+        budget.addTokens(1000000);
+        EXPECT_FALSE(budget.tokensSpent());
+        EXPECT_FALSE(budget.stopped());
+    }
+    EXPECT_EQ(budget.stop(), RunBudget::Stop::None);
+}
+
+TEST(RunBudgetClass, TheFirstLimitLatchedIsTheOneReported) {
+    RunBudget budget;
+    RunBudget::Turn turn(budget, 100, 1e9);
+    budget.addTokens(99);
+    EXPECT_FALSE(budget.tokensSpent());
+    budget.addTokens(1);
+    EXPECT_TRUE(budget.tokensSpent());
+    EXPECT_FALSE(budget.stopped()) << "reaching the limit latches nothing by itself";
+    budget.latch(RunBudget::Stop::Tokens);
+    budget.latch(RunBudget::Stop::Time);
+    EXPECT_TRUE(budget.stopped());
+    EXPECT_EQ(budget.stop(), RunBudget::Stop::Tokens);
+    EXPECT_STREQ(RunBudget::reason(budget.stop()), "token_limit_reached");
+}
+
+TEST(RunBudgetClass, APassedDeadlineLatchesTimeAndClosingTheTurnClearsIt) {
+    RunBudget budget;
+    {
+        RunBudget::Turn turn(budget, 0, 0.001);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        EXPECT_TRUE(budget.stopped());
+        EXPECT_EQ(budget.stop(), RunBudget::Stop::Time);
+        budget.latch(RunBudget::Stop::Tokens);
+        EXPECT_EQ(budget.stop(), RunBudget::Stop::Time);
+    }
+    EXPECT_FALSE(budget.stopped());
+    EXPECT_EQ(budget.stop(), RunBudget::Stop::None);
+    RunBudget::Turn next(budget, 5, 0);
+    EXPECT_EQ(budget.tokens(), 0) << "each turn starts with the whole budget";
+}
+
+TEST(RunBudgetClass, ReasonsAndDescriptionsNameTheLimit) {
+    EXPECT_STREQ(RunBudget::reason(RunBudget::Stop::None), "");
+    EXPECT_STREQ(RunBudget::reason(RunBudget::Stop::Time), "time_limit_reached");
+    EXPECT_EQ(RunBudget::describe(RunBudget::Stop::None, 5, 2), "");
+    EXPECT_EQ(RunBudget::describe(RunBudget::Stop::Tokens, 5, 2), "Stopped at the turn's token limit of 5");
+    EXPECT_EQ(RunBudget::describe(RunBudget::Stop::Time, 5, 0.25), "Stopped at the turn's time limit of 0.25 s");
+}
+
+TEST(RunBudgetClass, TokensCountedFromManyThreadsAddUpAndOneReasonWins) {
+    RunBudget budget;
+    RunBudget::Turn turn(budget, 8 * 5000, 0);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([&budget, t] {
+            for (int i = 0; i < 5000; ++i) {
+                budget.addTokens(1);
+                if (budget.tokensSpent()) budget.latch(t % 2 ? RunBudget::Stop::Tokens : RunBudget::Stop::Time);
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    EXPECT_EQ(budget.tokens(), 8 * 5000);
+    const RunBudget::Stop first = budget.stop();
+    EXPECT_NE(first, RunBudget::Stop::None);
+    budget.latch(first == RunBudget::Stop::Tokens ? RunBudget::Stop::Time : RunBudget::Stop::Tokens);
+    EXPECT_EQ(budget.stop(), first);
+}
+
 // ---- config ----
 
 TEST(RunBudgetConfig, OffByDefaultAndRoundTrips) {

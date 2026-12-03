@@ -4,6 +4,7 @@
 #include "gaia/types.h"
 
 #include "gaia/model_registry.h"
+#include "gaia/run_budget.h"
 
 #include <algorithm>
 #include <cctype>
@@ -275,16 +276,6 @@ bool validReasoningEffort(const std::string& effort) {
     return true;
 }
 
-void AgentConfig::validateRunBudget() const {
-    if (maxTurnTokens < 0)
-        throw std::invalid_argument("maxTurnTokens must be >= 0 (0 = no limit), got " +
-                                    std::to_string(maxTurnTokens));
-    // Bounded so the deadline can't overflow the clock; a billion seconds is over 30 years.
-    if (!(maxTurnSeconds >= 0.0 && maxTurnSeconds <= 1e9))
-        throw std::invalid_argument("maxTurnSeconds must be a number from 0 (no limit) to 1e9, got " +
-                                    std::to_string(maxTurnSeconds));
-}
-
 void AgentConfig::validate() const {
     if (featureTier != "auto" && featureTier != "full" && featureTier != "compact")
         throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
@@ -317,7 +308,7 @@ void AgentConfig::validate() const {
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
         throw std::invalid_argument("maxToolResultChars must be >= 1000");
-    validateRunBudget();
+    RunBudget::validate(maxTurnTokens, maxTurnSeconds);
     if (toolChoice != "auto" && toolChoice != "required")
         throw std::invalid_argument(
             "toolChoice must be \"auto\" or \"required\", got \"" + toolChoice +

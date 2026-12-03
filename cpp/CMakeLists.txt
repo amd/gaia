@@ -264,6 +264,7 @@ add_library(gaia_core
     src/lemonade_client.cpp
     src/agent.cpp
     src/agent_events.cpp
+    src/run_budget.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp

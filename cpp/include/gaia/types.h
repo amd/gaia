@@ -573,9 +573,6 @@ struct AgentConfig {
     /// Validate config fields; throws std::invalid_argument on violation.
     GAIA_API void validate() const;
 
-    /// The maxTurnTokens / maxTurnSeconds part of validate(), which the Agent constructor also runs.
-    GAIA_API void validateRunBudget() const;
-
     /// Construct from a JSON object. Missing fields retain defaults.
     /// Throws std::invalid_argument if any field is out of range.
     GAIA_API static AgentConfig fromJson(const json& j);
