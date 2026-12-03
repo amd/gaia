@@ -970,7 +970,7 @@ TEST_F(GaiacppCli, EffortIsSentOnEveryRequestOnlyWhenOneIsGiven) {
     const auto effortsSent = [this](const std::string& args, const std::map<std::string, std::string>& env) {
         bench::MockLlmServer mock;
         pushReads(mock, dir_ / "work", 1);
-        const gaia::ProcessResult r = run(mock, "", args, env);
+        const gaia::ProcessResult r = run(mock, "", args + " --no-final-check", env);
         EXPECT_EQ(r.exitCode, 0) << args << ": " << r.stderr_output;
         std::vector<std::string> sent;
         for (const auto& body : mock.receivedBodies()) {
@@ -1060,7 +1060,7 @@ TEST_F(GaiacppCli, AHeadlessRunTalksOnlyToChatCompletionsOnAPlainEndpoint) {
     const std::string cmd = bin + " -p \"what does note.txt say\" -m some-org/some-model"
                                   " --base-url http://127.0.0.1:" + std::to_string(port) + "/v1"
                                   " --api-key-env BENCH_KEY --effort high --ctx-size 131072 --max-tokens 8192"
-                                  " --native-tools always --output-format json --max-steps 0"
+                                  " --native-tools always --output-format json --max-steps 0 --no-final-check"
                                   " --yolo --bare";
     const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
     server.stop();
@@ -1083,7 +1083,7 @@ TEST_F(GaiacppCli, AStepLimitOfZeroIsNoLimit) {
     const auto finishes = [this](const std::string& args, const std::map<std::string, std::string>& env) {
         bench::MockLlmServer mock;
         pushReads(mock, dir_ / "work", 5);
-        const gaia::ProcessResult r = run(mock, "", args, env);
+        const gaia::ProcessResult r = run(mock, "", args + " --no-final-check", env);
         const json out = json::parse(r.stdout_output, nullptr, false);
         return r.exitCode == 0 && out.is_object() && out["status"] == "success" && out["num_steps"] == 6 &&
                out.contains("max_steps") && out["max_steps"].is_null() && out["step_limit_reached"] == false;
@@ -1099,14 +1099,14 @@ TEST_F(GaiacppCli, AStepLimitOfZeroIsNoLimit) {
     {
         bench::MockLlmServer mock;
         pushReads(mock, dir_ / "work", 5);
-        const json out = json::parse(run(mock, "", " --max-steps 3").stdout_output);
+        const json out = json::parse(run(mock, "", " --max-steps 3 --no-final-check").stdout_output);
         EXPECT_EQ(out["max_steps"], 3);
         EXPECT_EQ(out["step_limit_reached"], true) << out.dump();
     }
     {
         bench::MockLlmServer mock;
         pushReads(mock, dir_ / "work", 1);
-        const json out = json::parse(run(mock, "").stdout_output);
+        const json out = json::parse(run(mock, "", " --no-final-check").stdout_output);
         EXPECT_EQ(out["max_steps"], 1000) << "the default";
         EXPECT_EQ(out["step_limit_reached"], false);
     }
@@ -1121,7 +1121,7 @@ TEST_F(GaiacppCli, BareLeavesOutWebVisionMemoryDocumentsAndSkillsButNotTheShells
         if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
         // Not run(): that already passes --no-memory --no-skills --no-web.
         return gaia::ProcessRunner::run(bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
-                                            " --native-tools always --output-format json" + args,
+                                            " --native-tools always --output-format json --no-final-check" + args,
                                         60000, (dir_ / "work").string(), isolated());
     };
     const auto toolsOffered = [&](const std::string& args) {
