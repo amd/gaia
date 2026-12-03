@@ -83,8 +83,8 @@ public:
     /// @return The names removed now, sorted.
     /// @throws std::invalid_argument naming every pattern that is empty, too long or
     ///         (with requireMatch) matches no registered tool (a glob already
-    ///         withheld counts as matched), and the tools there are. Nothing is
-    ///         withheld then.
+    ///         withheld, or one matching a tool an earlier call removed, counts
+    ///         as matched), and the tools there are. Nothing is withheld then.
     std::vector<std::string> withholdTools(const std::vector<std::string>& patterns, bool requireMatch = true);
 
     /// The globs withholdTools() keeps.
@@ -211,6 +211,7 @@ private:
     ToolPolicy defaultPolicy_ = ToolPolicy::ALLOW;
     std::shared_ptr<AllowedToolsStore> allowedStore_;
     std::vector<std::string> withheldPatterns_;  // kept so a tool registered later is dropped too
+    std::set<std::string> withheldNames_;        // tools withholdTools() removed
     std::set<std::string> preApproved_;
 
     /// Convert string to lowercase for case-insensitive matching.

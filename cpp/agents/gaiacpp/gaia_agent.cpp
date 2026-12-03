@@ -80,6 +80,41 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 
 GaiaAgent::~GaiaAgent() = default;
 
+bool GaiaAgent::checkSkillConfig(const std::string& manifest, const std::string& set, bool skillsOn) {
+    const bool named = set.find_first_not_of(" \t\r\n\f\v") != std::string::npos;
+    if (manifest.empty() && !named) return false;
+    if (!skillsOn) {
+        throw std::runtime_error(
+            "This agent is configured with a skill set (" +
+            std::string(manifest.empty() ? "skillSet \"" + set + "\"" : "skillManifest " + manifest) +
+            "), and skills are switched off (--no-skills, --bare or no_skills), so it could not load. "
+            "Drop the switch, or remove skillSet and skillManifest from the settings. To keep the model "
+            "from loading other skills, withhold list_skills and load_skill with disallowedTools instead.");
+    }
+    const std::string path = manifest.empty() ? findAgentManifestNearExecutable() : manifest;
+    const SkillSets declared = path.empty() ? SkillSets() : parseSkillSetsFile(path);
+    declared.resolve(named ? std::optional<std::string>(set) : std::nullopt);
+    return true;
+}
+
+std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::string>& flagDisallowed) {
+    const AgentConfig cfg = config();
+    if (checkSkillConfig(cfg.skillManifest, cfg.skillSet, skills_ != nullptr)) loadSkillSet();
+    std::set<std::string> withheld;
+    const auto withhold = [&](const std::vector<std::string>& patterns, const char* from) {
+        if (patterns.empty()) return;
+        try {
+            for (const auto& name : toolRegistry().withholdTools(patterns)) withheld.insert(name);
+        } catch (const std::invalid_argument& e) {
+            throw std::runtime_error(std::string(from) + ": " + e.what());
+        }
+        rebuildSystemPrompt();
+    };
+    withhold(cfg.disallowedTools, "\"disallowedTools\" in the settings");
+    withhold(flagDisallowed, "--disallowed-tools");
+    return {withheld.begin(), withheld.end()};
+}
+
 void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
     if (!memory_ || memoryOff() || memoryPrivate()) return;
     memory_->storeTurn(sessionId, "user", request);

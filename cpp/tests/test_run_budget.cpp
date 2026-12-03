@@ -860,18 +860,134 @@ TEST(AutoToolCallingNotice, DebugAlsoNamesTheModelDetailsFailure) {
     EXPECT_NE(err.find("[agent] no model details at " + mock.baseUrl()), std::string::npos) << err;
 }
 
-TEST(AutoToolCallingNotice, AnAnsweringServerOrAnExplicitSettingSaysNothing) {
-    for (const bool explicitSetting : {false, true}) {
-        bench::MockLlmServer mock;  // its catalog answers: the model is simply not listed
-        if (explicitSetting) mock.setModelsList("not a catalog");
+namespace {
+const char* const kNotAdvertised = "answered without advertising native tool calls for ";
+
+std::string catalogOf(const std::string& modelId, bool toolCalling) {
+    json model = {{"id", modelId}, {"labels", toolCalling ? json::array({"tool-calling"}) : json::array({"vision"})}};
+    return json{{"object", "list"}, {"data", json::array({model})}}.dump();
+}
+
+std::vector<std::string> notices(const bench::RecordingConsole* console) {
+    std::vector<std::string> told;
+    for (const auto& w : console->warnings()) {
+        if (w.find(kNotAdvertised) != std::string::npos || w.find("didn't say whether") != std::string::npos) {
+            told.push_back(w);
+        }
+    }
+    return told;
+}
+}  // namespace
+
+TEST(AutoToolCallingNotice, AServerThatAdvertisesToolCallsOrAnExplicitSettingSaysNothing) {
+    for (const NativeToolCalls mode : {NativeToolCalls::Auto, NativeToolCalls::Never, NativeToolCalls::Always}) {
+        bench::MockLlmServer mock;
+        const bool settled = mode != NativeToolCalls::Auto;
+        // An explicit setting is never second-guessed, whatever the server would have said.
+        mock.setModelsList(settled ? std::string("not a catalog") : catalogOf("some-third-party-model", true));
         AgentConfig cfg = cfgFor(mock);
         cfg.modelId = "some-third-party-model";
-        if (explicitSetting) cfg.nativeToolCalls = NativeToolCalls::Never;
+        cfg.nativeToolCalls = mode;
         BudgetAgent agent(cfg);
         agent.initForTest();
         const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
 
         agent.processQuery("one", 1);
-        for (const auto& w : console->warnings()) EXPECT_EQ(w.find("didn't say whether"), std::string::npos) << w;
+        EXPECT_TRUE(notices(console).empty()) << notices(console)[0];
+        EXPECT_EQ(json::parse(mock.receivedBodies().back()).contains("tools"), mode != NativeToolCalls::Never);
     }
+}
+
+TEST(AutoToolCallingNotice, AServerAnsweringWithoutTheLabelIsToldOncePerModelAndKeepsTheTextProtocol) {
+    // Listed without the label, and not listed at all: both are an answer, and both are kept.
+    for (const bool listed : {true, false}) {
+        bench::MockLlmServer mock;
+        if (listed) mock.setModelsList(catalogOf("some-third-party-model", false));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = "some-third-party-model";
+        BudgetAgent agent(cfg);
+        agent.initForTest();
+        const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
+
+        testing::internal::CaptureStderr();
+        agent.processQuery("one", 1);
+        agent.processQuery("two", 1);
+        agent.processQuery("three", 1);
+        agent.setModel("another-unlisted-model");
+        agent.processQuery("four", 1);
+        agent.setModel("some-third-party-model");
+        agent.processQuery("five", 1);
+        const std::string err = testing::internal::GetCapturedStderr();
+
+        const std::vector<std::string> told = notices(console);
+        ASSERT_EQ(told.size(), 2u) << "once per model, not every turn, and not again on the way back";
+        EXPECT_NE(told[0].find(mock.baseUrl() + " " + kNotAdvertised + "some-third-party-model"), std::string::npos)
+            << told[0];
+        EXPECT_NE(told[0].find("JSON text protocol"), std::string::npos) << "says what happens instead";
+        EXPECT_NE(told[0].find("set nativeToolCalls to always"), std::string::npos) << "names the override";
+        EXPECT_NE(told[0].find("--native-tools always"), std::string::npos) << told[0];
+        EXPECT_EQ(told[0].find("does not"), std::string::npos) << "what the server said, not a fact about the model";
+        EXPECT_NE(told[1].find("another-unlisted-model"), std::string::npos) << told[1];
+        EXPECT_EQ(err.find(kNotAdvertised), std::string::npos) << "through the output handler, not stderr";
+        for (const auto& body : mock.receivedBodies()) EXPECT_FALSE(json::parse(body).contains("tools"));
+    }
+}
+
+TEST(AutoToolCallingNotice, AModelInTheRegistryIsNeverAskedAbout) {
+    bench::MockLlmServer mock;  // its catalog doesn't list the model, which the registry already knows
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
+    agent.processQuery("one", 1);
+    EXPECT_TRUE(notices(console).empty()) << notices(console)[0];
+}
+
+TEST(AutoToolCallingNotice, UnderJsonEventsTheUnlabelledNoticeIsAnEventToo) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "some-third-party-model";
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<JsonEventOutputHandler>());
+
+    testing::internal::CaptureStdout();
+    agent.processQuery("one", 1);
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    int seen = 0;
+    std::istringstream lines(out);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.empty()) continue;
+        const json event = json::parse(line, nullptr, false);
+        ASSERT_FALSE(event.is_discarded()) << "a stdout line that is not an event: " << line;
+        seen += event.value("message", "").find(kNotAdvertised) != std::string::npos;
+    }
+    EXPECT_EQ(seen, 1) << out;
+}
+
+TEST(AutoToolCallingNoticeStress, AgentsSharingNothingEachSayItOnce) {
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t) {
+        threads.emplace_back([&wrong, t] {
+            bench::MockLlmServer mock;
+            if (t % 2 == 0) mock.setModelsList("not a catalog");  // half get no answer at all
+            AgentConfig cfg = cfgFor(mock);
+            cfg.modelId = "third-party-" + std::to_string(t);
+            BudgetAgent agent(cfg);
+            agent.initForTest();
+            const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
+            for (int i = 0; i < 25; ++i) agent.processQuery("turn " + std::to_string(i), 1);
+            const std::vector<std::string> told = notices(console);
+            const char* expected = t % 2 == 0 ? "didn't say whether" : kNotAdvertised;
+            if (told.size() != 1 || told[0].find(expected) == std::string::npos ||
+                told[0].find(cfg.modelId) == std::string::npos || told[0].find(mock.baseUrl()) == std::string::npos) {
+                ++wrong;
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    EXPECT_EQ(wrong.load(), 0);
 }

@@ -325,6 +325,7 @@ struct Session {
     bool noSkills = false;
     bool fullAccess = false;
     std::vector<std::string> disallowedTools;
+    std::vector<std::string> roleWithheld;  // what the settings file's disallowedTools took from this agent
     std::shared_ptr<ShellSession> shell;  // this chat's folder and exported variables
     std::string shellDir;                 // the working folder the shell was last put in
     std::chrono::steady_clock::time_point lastUsed = std::chrono::steady_clock::now();
@@ -535,6 +536,13 @@ public:
             throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
                                         opts_.featureTier + "\"");
         }
+        // A role that can't be chosen stops the launch, not each chat's first turn.
+        roleSet_ = GaiaAgent::checkSkillConfig(opts_.skillManifest, opts_.skillSet, !opts_.noSkills);
+        try {
+            ToolRegistry().withholdTools(opts_.disallowedTools, false);
+        } catch (const std::invalid_argument& e) {
+            throw std::runtime_error(std::string("\"disallowedTools\" in the settings: ") + e.what());
+        }
         token_ = loadToken();
         dropKeychainSecret();
         lemonadeKey_ = getEnvVar("LEMONADE_API_KEY");
@@ -739,6 +747,9 @@ private:
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
         if (!opts_.featureTier.empty()) cfg.featureTier = opts_.featureTier;
+        cfg.skillManifest = opts_.skillManifest;
+        cfg.skillSet = opts_.skillSet;
+        cfg.disallowedTools = opts_.disallowedTools;
         GaiaAgent::Options o;
         o.maxHelpers = opts_.maxHelpers;
         if (roots.empty() && s.scoped) {
@@ -786,6 +797,7 @@ private:
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
+        s.roleWithheld = agent->applyLaunchConfig();
         agent->setAllowedToolsStore(s.grants);
         agent->setToolConfirmCallback(
             [this, raw](const std::string& tool, const json& args) { return confirm(*raw, tool, args); });
@@ -1515,6 +1527,11 @@ private:
         }
         const bool noWeb = flagField(body, "no_web");
         const bool noSkills = flagField(body, "no_skills");
+        if (noSkills && roleSet_) {
+            throw BadRequest(400, "no_skills can't be combined with this agent's configured skill set (skillSet / "
+                                  "skillManifest in its settings). Drop no_skills; to keep the model from loading "
+                                  "other skills, send disallowed_tools [\"list_skills\", \"load_skill\"].");
+        }
         const bool skipPermissions = flagField(body, "skip_permissions");
         const bool fullAccess = flagField(body, "full_access");
         {
@@ -1688,6 +1705,7 @@ private:
                                                          "query_documents", "search_code"});
                     }
                     if (opts_.noVision) withheld.push_back("analyze_image");
+                    withheld.insert(withheld.end(), s->roleWithheld.begin(), s->roleWithheld.end());
                     if (!s->disallowedTools.empty()) {
                         for (const auto& n : withholdTools(*s->agent, s->disallowedTools)) {
                             if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
@@ -2066,6 +2084,7 @@ private:
     }
 
     SidecarOptions opts_;
+    bool roleSet_ = false;  // the settings name a skill set
     std::string token_;
     httplib::Server server_;
     std::mutex sessionsMu_;

@@ -110,6 +110,19 @@ public:
     /// Image files (PNG, JPEG, GIF, WebP, BMP) among `paths`, by extension.
     static std::vector<std::string> imageFiles(const std::vector<std::string>& paths);
 
+    /// Apply the launch config's role, once, after the MCP servers connect (so their tools can be
+    /// named): load the skill set config().skillManifest / skillSet name, then withhold
+    /// config().disallowedTools and `flagDisallowed` (--disallowed-tools). Nothing set: no-op.
+    /// @return The tools withheld, sorted.
+    /// @throws SkillError, std::runtime_error naming the setting to fix; nothing is half-applied
+    ///         by a failed skill load.
+    std::vector<std::string> applyLaunchConfig(const std::vector<std::string>& flagDisallowed = {});
+
+    /// Whether `manifest` / `set` configure a skill set, after checking it can be chosen: the
+    /// manifest parses and declares the set. Skills are found only when the set loads.
+    /// @throws SkillError as Agent::loadSkillSet() would, std::runtime_error when skills are off.
+    static bool checkSkillConfig(const std::string& manifest, const std::string& set, bool skillsOn);
+
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
     ~GaiaAgent() override;

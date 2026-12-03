@@ -146,6 +146,9 @@ std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::stri
     for (const auto& p : patterns) {
         // Withholding the same glob twice is not a typo.
         bool any = std::find(withheldPatterns_.begin(), withheldPatterns_.end(), p) != withheldPatterns_.end();
+        // So is naming a tool an earlier, wider glob already took out.
+        any = any || std::any_of(withheldNames_.begin(), withheldNames_.end(),
+                                 [&](const std::string& name) { return globMatch(p, name); });
         for (const auto& [name, _] : tools_) {
             if (!globMatch(p, name)) continue;
             any = true;
@@ -161,6 +164,7 @@ std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::stri
     }
     withheldPatterns_.insert(withheldPatterns_.end(), patterns.begin(), patterns.end());
     for (const auto& n : matched) removeTool(n);
+    withheldNames_.insert(matched.begin(), matched.end());
     return {matched.begin(), matched.end()};
 }
 
