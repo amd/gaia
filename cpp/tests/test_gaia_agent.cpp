@@ -4336,6 +4336,33 @@ TEST(GaiaAgentTest, ACommandTheClaimNamesCountsByItsExitCode) {
               "no tests were run this turn");
 }
 
+// npm 8 and 9 print "Missing script" seven lines from the end: no result, so a later pass stands.
+TEST(GaiaAgentTest, AnNpmMissingScriptSevenLinesFromTheEndIsNoResult) {
+    const std::string npm8 =
+        "npm ERR! Missing script: \"test\"\n"
+        "npm ERR! \n"
+        "npm ERR! To see a list of scripts, run:\n"
+        "npm ERR!   npm run\n"
+        "\n"
+        "npm ERR! A complete log of this run can be found in:\n"
+        "npm ERR!     /root/.npm/_logs/2024-05-01T10_00_00_000Z-debug-0.log\n";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All tests pass.",
+                  {edit("src/a.ts"), shellRun("npm test", 1, npm8),
+                   shellRun("npx vitest run", 0, " Test Files  1 passed (1)\n      Tests  4 passed (4)\n")})),
+              "");
+}
+
+// A command the claim names that only shows text or finds a file is not its test run.
+TEST(GaiaAgentTest, ANamedCommandThatOnlyShowsTextIsNoTestRun) {
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass (`echo ok`).",
+                                                  {edit("a.py"), shellRun("echo ok", 0, "ok\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass: see `cat pytest.log`.",
+                                                  {edit("a.py"), shellRun("cat pytest.log", 0, "all good\n")})),
+              "no tests were run this turn");
+}
+
 // How dependencies are fetched is not which tests run: a failed `cargo test --offline` is answered by `cargo test`.
 TEST(GaiaAgentTest, AnOfflineRunIsAnsweredByTheSameRunOnline) {
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(

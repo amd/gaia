@@ -2898,6 +2898,28 @@ protected:
 };
 }  // namespace
 
+// The answer the check restores when it runs out of room still gets its claim check: one the record
+// contradicts is not a finished turn.
+TEST(AgentHeadlessChecks, AnAnswerRestoredAfterTheCheckRanOutHasItsClaimsChecked) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("All tests pass."));
+    for (int i = 0; i < 6; ++i) mock.pushResponse(call("k" + std::to_string(i), "add", "{\"a\":" + std::to_string(i + 2) + "}"));
+    mock.pushResponse(answerReply(""));  // the closing ask gets nothing usable
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 8;
+    CaveatAgent agent(cfg);
+    agent.caveat = "the tests run this turn didn't pass";
+    agent.kind = ClaimGap::Kind::Contradicted;
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    const std::string result = r["result"];
+    EXPECT_EQ(result.rfind("All tests pass.", 0), 0u) << r.dump();
+    EXPECT_NE(result.find("didn't pass"), std::string::npos) << r.dump();
+    EXPECT_NE(r["status"], "success") << r.dump();
+}
+
 // A finished turn fails only on a fact: tests that ran after the last change and failed, or a
 // claimed file that isn't there. What is only inferred is a caveat it carries and still succeeds.
 TEST(AgentHeadlessChecks, OnlyAContradictedClaimIsAFailure) {

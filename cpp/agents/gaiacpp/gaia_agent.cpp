@@ -3175,9 +3175,10 @@ bool noTestResult(const ShellRun& run, const RunnerSummary& summary) {
         {std::regex(R"(error: no test target named)"), {101}},                                       // cargo
         {std::regex(R"(is not recognized as)"), {1, 9009}},                                          // cmd.exe
     };
-    // What the run ended with: its last few lines.
+    // What the run ended with: its last lines (npm 8 and 9 print "Missing script" seven lines from
+    // the end, before the log path).
     size_t from = run.text.find_last_not_of(" \t\r\n");
-    for (int lines = 0; lines < 6 && from != std::string::npos && from > 0; ++lines) {
+    for (int lines = 0; lines < 12 && from != std::string::npos && from > 0; ++lines) {
         from = run.text.find_last_of('\n', from - 1);
     }
     const std::string tail = from == std::string::npos ? run.text : run.text.substr(from);
@@ -3781,8 +3782,10 @@ TestRunScan scanTestRuns(const std::vector<GaiaAgent::CallSeen>& calls, const st
         const std::optional<RunnerAt> runner = runnerAt(command);
         const bool setsUp =
             runner && onlySetsUpRunner(command.substr(runner->partFrom, runner->partTo - runner->partFrom));
-        // A command the claim names counts by its exit code, unless it exited 0 having printed nothing.
-        const bool claimsRun = isNamed(named, command) && ((run.exitCode && *run.exitCode != 0) ||
+        // A command the claim names counts by its exit code, unless it exited 0 having printed nothing,
+        // or only shows text or finds a file (`echo ok`, `cat pytest.log`).
+        const bool claimsRun = isNamed(named, command) && !onlyShowsText(command) && !onlyFindsOrShows(command) &&
+                               ((run.exitCode && *run.exitCode != 0) ||
                                                          run.text.find_first_not_of(" \t\r\n") != std::string::npos);
         if (!ranTests && !claimsRun && (!runner || setsUp || onlyShowsText(command))) {
             if (c.succeeded && shellChangesCode(command)) {

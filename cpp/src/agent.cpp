@@ -3287,9 +3287,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             emptyReasoned = emptyReasoned || llmResult.reasoned;
             shortNext = atLimit && cfg.compactFeatures();
             // A reply that thought to a limit (the reasoning budget, or the whole reply limit) with no
-            // answer: the same request samples a different think, so it is asked again up to three
-            // times before the turn gives up, not once: a turn with every tool call working has ended
-            // after two such replies, with time to spare.
+            // answer: the same request samples a different think, so it is asked again before the turn
+            // gives up (see `asks` below), not given up on at once: a turn with every tool call working
+            // has ended after two such replies, with time to spare.
             const bool thoughtToALimit = capped || atLimit;
             cutOffsInARow = thoughtToALimit ? cutOffsInARow + 1 : 0;
             // Unattended, the run keeps going while steps remain, up to ten in a row (each costs at most
