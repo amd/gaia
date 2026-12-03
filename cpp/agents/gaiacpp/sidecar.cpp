@@ -859,6 +859,11 @@ private:
             std::error_code ec;
             if (fs::is_directory(fs::u8path(path), ec)) args["kind"] = "folder";
             else if (fs::is_regular_file(fs::u8path(path), ec)) args["kind"] = "file";
+            // The card says so when the user took this file off the chat themselves.
+            if (std::any_of(s.detached.begin(), s.detached.end(),
+                            [&](const std::string& d) { return sameOrInside(path, d); })) {
+                args["removed"] = true;
+            }
             granted = confirm(s, kPathAccessPrompt, args) == ToolConfirmResult::ALLOW_ONCE;
             if (!granted) s.declined.insert(path);
         }

@@ -137,6 +137,24 @@ TEST(AgentResilience, NoKeySendsNoAuthorization) {
     EXPECT_EQ(mock.receivedAuthorization()[0], "");
 }
 
+TEST(AgentResilience, AnUnsetKeyVariableFailsTheFirstModelCallNotTheConstructor) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("hi"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.apiKeyEnv = "GAIA_TEST_UNSET_KEY_VAR_9731";
+    std::unique_ptr<ResilienceAgent> agent;
+    ASSERT_NO_THROW(agent = std::make_unique<ResilienceAgent>(cfg));
+    agent->initForTest();
+    std::string failure;
+    try {
+        failure = agent->processQuery("hello").dump();
+    } catch (const std::exception& e) {
+        failure = e.what();
+    }
+    EXPECT_NE(failure.find("GAIA_TEST_UNSET_KEY_VAR_9731"), std::string::npos) << failure;
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 TEST(AgentResilience, TransientFailureIsRetried) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":"overloaded"})", 503);
