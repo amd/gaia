@@ -51,6 +51,11 @@ public:
 
     bool hasPending() const;
 
+    /// Move every event waiting in `from` to the back of this queue as it is,
+    /// for a host replacing one agent with another. Calls no ready callback,
+    /// and is not held to kMaxPending.
+    void adopt(EventInbox& from);
+
     /// Called with no lock held when a new event is waiting and no turn will
     /// pick it up: on the first post while no turn runs since the last turn
     /// ended (or ever), and when a turn ends with events posted during it still

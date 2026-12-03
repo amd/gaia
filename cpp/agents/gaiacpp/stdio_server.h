@@ -89,14 +89,16 @@ public:
 
     /// Every event `type` this server writes.
     static const std::vector<std::string>& eventTypes();
-    /// Every `gaia_control` verb it acts on.
+    /// Every `gaia_control` verb of the terminal UI's protocol it acts on.
     static const std::vector<std::string>& controlVerbs();
+    /// The verbs only gaiacpp has, for a host that posts events (experimental).
+    static const std::vector<std::string>& hostVerbs();
     /// Every `tool_decision` answer it accepts.
     static const std::vector<std::string>& decisions();
 
 private:
     struct Item {
-        enum Kind { Query, Clear, Stop, Reject } kind;
+        enum Kind { Query, Clear, Stop, Reject, Events } kind;
         std::string text;
         bool cancelled = false;
     };
@@ -112,8 +114,14 @@ private:
     void watchHost();
     /// Forget the history and this session's "always" grants.
     void clearConversation();
-    /// Exactly one terminal event per query, whatever fails.
-    void runQuery(const std::string& query);
+    /// Exactly one terminal event per query, whatever fails. `events`: a turn on
+    /// the waiting events instead, or one status when none wait.
+    void runQuery(const std::string& query, bool events = false);
+    /// post_event: hand the agent the event and write one status, queued or refused.
+    void postEvent(const json& message);
+    /// Tell the host that events wait with no turn to take them; after the terminal event while a query runs.
+    void eventsWaiting();
+    static json inboxStatus(const std::string& state, const std::string& message);
     json runModelCommand(const std::string& arg);
     json warmUp();
     json memoryDump();
@@ -147,6 +155,7 @@ private:
     bool acceptEdits_;
     std::condition_variable doneCv_;
     bool inFlight_ = false;  // a query was taken off the queue and has no terminal event yet
+    bool waitingOwed_ = false;  // events were left waiting while a query was in flight
     bool finished_ = false;
     bool inputClosed_ = false;
     std::atomic<bool> cancelled_{false};
