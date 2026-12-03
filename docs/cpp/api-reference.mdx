@@ -370,6 +370,10 @@ cmake -B build -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
 
 ## API Quick Reference
 
+<Note>
+New in this release and **Experimental** for it, whichever header they are in: events, the run budget, `withholdTools` / `preApprove`, the MCP progress, cancel and `alwaysAllow` hooks, `JsonEventOutputHandler`'s `Stdio` schema, and `gaia_testing`. Their names may still change; see [which headers are stable](/cpp/integration).
+</Note>
+
 ### Agent
 
 ```cpp
@@ -392,6 +396,12 @@ public:
     // with "status": "cancelled". Safe from any thread. Cleared when the next
     // processQuery() starts.
     void requestCancel();
+    // Why a turn is being stopped: "cancelled", "token_limit_reached" or
+    // "time_limit_reached"; "" while it isn't. Safe from any thread.
+    std::string stopReason() const;
+    // Call on a helper agent that one of `parent`'s tools runs: the helper's
+    // model calls then count toward `parent`'s maxTurnTokens too.
+    void countTokensToward(Agent& parent);
 
     // Events from the host, not the user: a finished job, a changed file,
     // fresh state. A running turn appends them at its next step boundary;
@@ -403,7 +413,7 @@ public:
     // its events back, without calling the ready callback.
     std::optional<json> processEvents(int maxSteps = 0);
     void setEventReadyCallback(std::function<void()> cb);  // must only schedule
-    std::shared_ptr<EventInbox> eventInbox() const;       // outlives the agent
+    std::shared_ptr<EventInbox> eventInbox() const;       // outlives the agent; ->hasPending()
 
     // MCP server management
     // Discovered tools are registered with ToolPolicy::CONFIRM unless the
