@@ -34,7 +34,8 @@ gaiacpp chooses its own model; you pass none. It reads, in order: its settings
 file (`~/.config/gaiacpp/config.json`, `%APPDATA%\gaiacpp\config.json` on
 Windows), then the model GAIA set up (`default_model` in `~/.gaia/config.json`).
 That is a local model on this PC unless the user chose a cloud one in GAIA or in
-that settings file (`"provider": "fireworks"` with `FIREWORKS_API_KEY` set).
+that settings file (`"provider": "fireworks"` and a `modelId`, with
+`FIREWORKS_API_KEY` set).
 Pass `-m <model>` or `--provider fireworks` only when the user names one.
 
 ## What it may do
@@ -47,9 +48,11 @@ this conversation for GAIA to make changes, and never add `--full-access` or
 
 ## When it does not start
 
-- `gaiacpp: command not found`: run the same command once more with
-  `~/.gaia/bin/gaiacpp` in place of `gaiacpp`. GAIA's installer puts it there,
-  and that folder reaches Claude Code's PATH only after a restart.
+- `gaiacpp: command not found`: only then, as a second Bash call, run the same
+  command with `~/.gaia/bin/gaiacpp` in place of `gaiacpp`. Never chain the two
+  with `||` or `;`: the user would be asked to approve a command that may not
+  run. GAIA's installer puts it there, and that folder reaches Claude Code's
+  PATH only after a restart.
 - That says `No such file or directory` too: GAIA is not installed. These two
   places are the only ones to try; never guess another folder or user name.
   Stop and report exactly this: "GAIA is not installed. The `gaia:tools`

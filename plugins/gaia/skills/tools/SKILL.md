@@ -52,10 +52,13 @@ model. The user installed the plugin, not GAIA itself, so walk them through it.
      model server and downloads a model that fits the PC: about 6 GB, more on PCs
      with a large GPU. Ask before starting it, and run it in the background.
    - **A cloud model:** Fireworks, with the user's own API key. Write
-     `{"provider": "fireworks"}` to gaiacpp's settings file
+     `{"provider": "fireworks", "modelId":
+     "accounts/fireworks/models/deepseek-v4p1-flash"}` to gaiacpp's settings file
      (`%APPDATA%\gaiacpp\config.json` on Windows, `~/.config/gaiacpp/config.json`
-     elsewhere). The user sets `FIREWORKS_API_KEY` themselves, where Claude Code
-     will see it, then restarts Claude Code. Never ask for the key or handle it.
+     elsewhere). Always include `modelId`: without it gaiacpp asks Fireworks for
+     GAIA's local model, which Fireworks does not have. The user sets
+     `FIREWORKS_API_KEY` themselves, where Claude Code will see it, then restarts
+     Claude Code. Never ask for the key or handle it.
    - **A model server they already run:** write `{"baseUrl": "<its /v1 address>",
      "modelId": "<model>"}` to the same settings file.
 4. **Check it works:** `~/.gaia/bin/gaiacpp -p "Reply with OK" --output-format
@@ -65,6 +68,17 @@ model. The user installed the plugin, not GAIA itself, so walk them through it.
    Claude Code is restarted, which puts `~/.gaia/bin` on its PATH. Claude Code
    remembers a server that failed for a while, so if `gaia` still shows as failed
    after the restart, the user reconnects it from `/mcp`.
+
+## Which model GAIA uses
+
+Check this before sending anything private to GAIA. gaiacpp's settings file
+(see Set up GAIA) wins: `provider` or a `baseUrl` that is not on this PC means a
+cloud or remote model. Without one, it uses GAIA's own model server on this PC
+(`http://localhost:13305`, the model in `default_model` of `~/.gaia/config.json`).
+Every `gaiacpp -p` run also names its model in the JSON record's `model` field.
+`gaiacpp models list` lists the models on the server gaiacpp is set to; pass it
+no `--base-url` or `--provider`, so it reads the same settings. gaiacpp has no
+`config` command; do not guess one.
 
 ## Change GAIA's setup
 
@@ -78,11 +92,12 @@ When the user asks to change the model GAIA runs on, use GAIA's own commands
 - **A cloud model (Fireworks):** the API key must never pass through this chat.
   Either the user opens `gaia-cli`, enters `/provider`, chooses Fireworks and
   pastes the key into its hidden field, then picks a model there; or they set
-  `FIREWORKS_API_KEY` themselves and you write `{"provider": "fireworks"}` to
+  `FIREWORKS_API_KEY` themselves and you write the provider and `modelId` to
   gaiacpp's settings file (see Set up GAIA). Cloud models send the conversation
   to Fireworks and may cost money; say so.
-- **Back to the local model:** remove `provider` from gaiacpp's settings file, or
-  choose Local in `gaia-cli`'s `/provider`.
+- **Back to the local model:** remove both `provider` and `modelId` from
+  gaiacpp's settings file (a leftover cloud `modelId` is a model the local server
+  does not have), or choose Local in `gaia-cli`'s `/provider`.
 
 Check the change with step 4 of Set up GAIA.
 
