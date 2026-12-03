@@ -4204,7 +4204,7 @@ for (const locale of ['ar', 'en']) {
                     if (expanded) {
                         // What changes on gaiacpp is a list of its own, each line inside the card.
                         const diffs = agent.locator('.agent-choice-diffs li');
-                        await expect(diffs).toHaveCount(5);
+                        await expect(diffs).toHaveCount(4);
                         const card = (await agent.boundingBox())!;
                         for (const line of await diffs.all()) {
                             const box = (await line.boundingBox())!;
@@ -8853,52 +8853,34 @@ for (const locale of ['ar', 'en']) {
             await checkMemory(page, locale, 'advanced-errors');
         });
 
-        test('gaiacpp: whose memory this is, and only what its store keeps', async ({ page }) => {
+        test('gaiacpp: the same memory, with every tool but goals', async ({ page }) => {
             const refused: string[] = [];
             page.on('response', (res) => { if (res.status() === 409) refused.push(new URL(res.url()).pathname); });
             await openMemory(page, locale, { agent: 'gaiacpp' });
-            const banner = page.locator('.mem-store-banner');
-            await expect(banner).toContainText('Fast and light');
-            await expect(page.getByText('Sister Odalys lives in Trondheim')).toBeVisible();
-            // The line sits under the tabs and above the page, never over either.
-            const [tabs, line, body] = await Promise.all(['.mem-tab-bar', '.mem-store-banner', '.memory-dashboard-body'].map((s) => page.locator(s).boundingBox()));
-            expect(line!.y).toBeGreaterThanOrEqual(tabs!.y + tabs!.height - 1);
-            expect(body!.y).toBeGreaterThanOrEqual(line!.y + line!.height - 1);
-            await expect(page.locator('.mem-about-limits')).toBeVisible();
-            await expect(page.locator('.mem-about-add option')).toHaveCount(3);
-            await expect(page.locator('.mem-about-due')).toHaveCount(0);
+            await expect(page.getByText('Lives in Calgary and works at a hospital')).toBeVisible();
+            await expect(page.locator('.mem-store-only')).toHaveCount(0);
+            await expect(page.locator('.mem-about-add option')).toHaveCount(4);
             await checkMemory(page, locale, 'native-about');
 
-            for (const [tab, name] of [[/Goals/, 'goals'], [/Profile setup/, 'profile'], [/Advanced/, 'advanced']] as const) {
+            for (const [tab, name] of [[/Profile setup/, 'profile'], [/Advanced/, 'advanced']] as const) {
                 await memoryTab(page, tab);
-                await expect(page.locator('.mem-store-only')).toBeVisible();
-                await expect(banner).toBeVisible();
+                await expect(page.locator('.mem-store-only')).toHaveCount(0);
                 // The tab's underline fades in; a shot taken mid-fade shows the previous tab lit.
                 await page.waitForFunction(() => [...document.querySelectorAll('.mem-tab-btn')].every((tab) => tab.getAnimations().length === 0));
                 await checkMemory(page, locale, `native-${name}`);
             }
-            await expect(page.locator('.mem-toggle')).toHaveCount(1);
-            await expect(page.locator('.mem-maintenance-wrap, .mem-knowledge-table, .mem-btn-danger')).toHaveCount(0);
+            await expect(page.locator('.mem-knowledge-table')).toBeVisible();
+            await memoryTab(page, /Goals/);
+            await expect(page.locator('.mem-store-only')).toBeVisible();
+            await page.waitForFunction(() => [...document.querySelectorAll('.mem-tab-btn')].every((tab) => tab.getAnimations().length === 0));
+            await checkMemory(page, locale, 'native-goals');
             expect(refused).toEqual([]);
-        });
-
-        test('Full-featured, once gaiacpp has a memory too', async ({ page }) => {
-            await openMemory(page, locale, { otherAvailable: true });
-            await expect(page.locator('.mem-store-banner')).toContainText('Fast and light');
-            await expect(page.getByText('Lives in Calgary and works at a hospital')).toBeVisible();
-            await checkMemory(page, locale, 'python-banner');
-        });
-
-        test('no line about agents while there is one memory', async ({ page }) => {
-            await openMemory(page, locale);
-            await expect(page.getByText('Lives in Calgary and works at a hospital')).toBeVisible();
-            await expect(page.locator('.mem-store-banner')).toHaveCount(0);
         });
 
         test('the page cannot tell whose memory this is', async ({ page }) => {
             await openMemory(page, locale, { storeFailed: true });
             await expect(page.getByRole('alert')).toContainText('gaiacpp is not running');
-            await expect(page.locator('.mem-about, .mem-store-banner')).toHaveCount(0);
+            await expect(page.locator('.mem-about')).toHaveCount(0);
             await checkMemory(page, locale, 'store-failed');
         });
 
@@ -8907,8 +8889,7 @@ for (const locale of ['ar', 'en']) {
             await openMemory(page, locale, { agent: 'gaiacpp' });
             // The closed drawer waits off screen by design; this test is about the dashboard.
             await page.addStyleTag({ content: '.sb:not(.is-open) { display: none; }' });
-            await expect(page.locator('.mem-store-banner')).toBeVisible();
-            await expect(page.getByText('Sister Odalys lives in Trondheim')).toBeVisible();
+            await expect(page.getByText('Lives in Calgary and works at a hospital')).toBeVisible();
             await checkMemory(page, locale, 'native-about-phone');
         });
 
