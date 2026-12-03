@@ -1090,7 +1090,7 @@ TEST(MCPProgressLineFuzz, AnyParamsMakeOneShortPrintableLine) {
     const auto randomValue = [&]() -> json {
         switch (rng() % 8) {
         case 0: return nullptr;
-        case 1: return static_cast<int>(rng()) - (1 << 30);
+        case 1: return static_cast<long long>(rng()) - (1LL << 30);
         case 2: return std::ldexp(static_cast<double>(rng()), static_cast<int>(rng() % 200) - 100);
         case 3: return rng() % 2 == 0;
         case 4: return json::array({1, "x"});
