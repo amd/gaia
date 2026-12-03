@@ -1262,6 +1262,10 @@ def _run_ps1(tmp_path, base_url, snippet, tag=None):
         text[:cut] + "\n$GAIA_BIN = $env:GAIA_TEST_BIN\n" + snippet + "\n}\n",
         encoding="utf-8-sig",
     )
+    # Keep the PowerShell module-analysis cache warm across tests in this
+    # worker. Install files and the user profile remain isolated per test.
+    module_cache = tmp_path.parent / "ps-module-cache"
+    module_cache.mkdir(exist_ok=True)
     env = dict(os.environ)
     env.pop("GAIA_RELEASE_TAG", None)
     env.pop("PROCESSOR_ARCHITEW6432", None)
@@ -1272,7 +1276,7 @@ def _run_ps1(tmp_path, base_url, snippet, tag=None):
             "PROCESSOR_ARCHITECTURE": "AMD64",
             "TEMP": str(tmp_path),
             "USERPROFILE": str(tmp_path / "profile"),
-            "PSModuleAnalysisCachePath": str(tmp_path / "ps-module-cache"),
+            "PSModuleAnalysisCachePath": str(module_cache),
         }
     )
     if tag is not None:
@@ -1295,6 +1299,28 @@ def _run_ps1(tmp_path, base_url, snippet, tag=None):
         timeout=120,
     )
     return result, bin_dir
+
+
+def test_ps1_reuses_module_analysis_cache_without_sharing_install_state(
+    tmp_path, monkeypatch
+):
+    calls = []
+
+    def capture(*args, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(args[0], 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", capture)
+    for name in ("first", "second"):
+        directory = tmp_path / name
+        directory.mkdir()
+        _run_ps1(directory, "http://127.0.0.1:1", 'Write-Host "ready"')
+
+    first, second = (call["env"] for call in calls)
+    assert first["PSModuleAnalysisCachePath"] == second["PSModuleAnalysisCachePath"]
+    assert first["TEMP"] != second["TEMP"]
+    assert first["USERPROFILE"] != second["USERPROFILE"]
+    assert first["GAIA_TEST_BIN"] != second["GAIA_TEST_BIN"]
 
 
 @needs_powershell
