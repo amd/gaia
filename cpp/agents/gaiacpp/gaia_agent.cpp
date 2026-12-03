@@ -3677,8 +3677,10 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
         const bool setsUp =
             runner && onlySetsUpRunner(command.substr(runner->partFrom, runner->partTo - runner->partFrom));
         // A command the claim names counts by its exit code, unless it exited 0 having printed nothing,
-        // or only shows text or finds a file (`echo ok`, `cat pytest.log`).
+        // or only shows text, finds a file or asks git (`echo ok`, `cat pytest.log`, `git status`).
+        static const std::regex gitCommand(R"(^\s*git\s)");
         const bool claimsRun = namedByClaim(command) && !onlyShowsText(command) && !onlyFindsOrShows(command) &&
+                               !std::regex_search(command, gitCommand) &&
                                ((run.exitCode && *run.exitCode != 0) ||
                                                          run.text.find_first_not_of(" \t\r\n") != std::string::npos);
         if (!ranTests && !claimsRun && (!runner || setsUp || onlyShowsText(command))) {
