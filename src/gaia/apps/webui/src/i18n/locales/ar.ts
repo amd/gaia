@@ -1873,6 +1873,7 @@ const messages: Messages = {
     'prompt.path.titleAlso.folder': 'هل تسمح لـ GAIA أيضًا باستخدام هذا المجلد؟',
     'prompt.path.titleAlso.location': 'هل تسمح لـ GAIA أيضًا باستخدام هذا الموقع؟',
     'prompt.path.ask': 'يريد GAIA استخدام {what}. لا تستطيع هذه المحادثة الوصول إليه بعد. هل تسمح به في هذه المحادثة؟',
+    'prompt.path.askRemoved': 'أزلت {path} من هذه المحادثة. يريد GAIA استخدامه مرة أخرى. هل تسمح به في هذه المحادثة؟',
     'prompt.path.askAlso': 'لإتمام ما سمحت به للتو، يحتاج GAIA أيضًا إلى {what}. لا تستطيع هذه المحادثة الوصول إليه بعد. هل تسمح به في هذه المحادثة؟',
     'prompt.path.what.file': 'الملف {path}',
     'prompt.path.what.folder': 'المجلد {path} وكل ما فيه',

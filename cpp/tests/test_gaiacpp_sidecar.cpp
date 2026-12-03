@@ -3241,6 +3241,7 @@ TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
                                  {"documents", json::array({docB.string()})}}));
         auto card = t.waitEvent(isFolderCard);
         ASSERT_TRUE(card) << "detached file must require a new access card: " << t.describe();
+        EXPECT_TRUE((*card)["args"].value("removed", false)) << "the card says the user removed it: " << card->dump();
         auto deny = decide("run-det-2", "deny", (*card)["confirm_id"].get<std::string>());
         ASSERT_TRUE(deny);
         ASSERT_EQ(deny->status, 200) << deny->body;
@@ -3452,6 +3453,7 @@ TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
                                 {{"session_id", "chat-only-doc"}, {"documents", json::array()}}));
         auto card = t.waitEvent(isFolderCard);
         ASSERT_TRUE(card) << "a chat that lost its only file must not fall back to home: " << t.describe();
+        EXPECT_FALSE((*card)["args"].value("removed", false)) << "only a removed file is flagged: " << card->dump();
         auto deny = decide("run-only-2", "deny", (*card)["confirm_id"].get<std::string>());
         ASSERT_TRUE(deny);
         ASSERT_EQ(deny->status, 200) << deny->body;
