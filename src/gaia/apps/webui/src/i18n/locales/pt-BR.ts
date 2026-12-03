@@ -1831,6 +1831,7 @@ const messages: Messages = {
     'prompt.path.titleAlso.folder': 'Permitir que o GAIA também use esta pasta?',
     'prompt.path.titleAlso.location': 'Permitir que o GAIA também use este local?',
     'prompt.path.ask': 'O GAIA quer usar {what}. Esta conversa ainda não tem acesso. Permitir nesta conversa?',
+    'prompt.path.askRemoved': 'Você removeu {path} desta conversa. O GAIA quer usá-lo de novo. Permitir nesta conversa?',
     'prompt.path.askAlso': 'Para fazer o que você acabou de permitir, o GAIA também precisa de {what}. Esta conversa ainda não tem acesso. Permitir nesta conversa?',
     'prompt.path.what.file': 'o arquivo {path}',
     'prompt.path.what.folder': 'a pasta {path} e tudo o que há nela',

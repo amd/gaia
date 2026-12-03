@@ -1874,6 +1874,7 @@ export const enMessages = {
     'prompt.path.titleAlso.folder': 'Also let GAIA use this folder?',
     'prompt.path.titleAlso.location': 'Also let GAIA use this location?',
     'prompt.path.ask': "GAIA wants to use {what}. This chat can't reach it yet. Allow it for this chat?",
+    'prompt.path.askRemoved': "You removed {path} from this chat. GAIA wants to use it again. Allow it for this chat?",
     'prompt.path.askAlso': "To do what you just allowed, GAIA also needs {what}. This chat can't reach it yet. Allow it for this chat?",
     'prompt.path.what.file': 'the file {path}',
     'prompt.path.what.folder': 'the folder {path} and everything in it',
