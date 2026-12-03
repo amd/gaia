@@ -1595,7 +1595,6 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
 // ---- MCP Integration ----
 
 namespace {
-<<<<<<< HEAD
 
 // A server entry's "alwaysAllow": globs over that server's own tool names.
 std::vector<std::string> mcpAlwaysAllow(const std::string& server, const json& config) {
@@ -1623,8 +1622,6 @@ std::vector<std::string> mcpAlwaysAllow(const std::string& server, const json& c
     return out;
 }
 
-}  // namespace
-=======
 // One line for a server's notifications/progress: "server: message (3/10)". The text is the
 // server's, so it is clipped and kept free of control characters before a console shows it.
 std::string describeMcpProgress(const std::string& server, const json& params) {
@@ -1654,7 +1651,6 @@ std::string describeMcpProgress(const std::string& server, const json& params) {
     return line;
 }
 } // namespace
->>>>>>> worktree-agent-a8d654aeb4c4c4e67
 
 bool Agent::connectMcpServer(const std::string& name, const json& config) {
     const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
