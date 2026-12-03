@@ -114,7 +114,7 @@ protected:
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
-    std::optional<std::string> unconfirmedClaims(const std::string& answer) override;
+    std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
@@ -184,11 +184,16 @@ public:
     /// (a file tool or a shell edit), or ran in a folder apart from the changed file. A run
     /// whose result could be lost (`pytest | head -3`, `pytest || true`, `pytest; echo $?`,
     /// `pytest > out.txt`, `! pytest`, `pytest &`) counts only by its own summary, and is
-    /// ignored when it has none. `first` is the claim as worded, `second` the reason.
-    /// nullopt when there is no such claim, or the runs after the last change back it. A
-    /// command counts as a test run when it names a runner (not to install it or ask its
-    /// version) or its output holds a runner's summary that the command didn't just print.
-    static std::optional<std::pair<std::string, std::string>> unsupportedTestClaim(
+    /// ignored when it has none. nullopt when there is no such claim, or the runs after the last
+    /// change back it. A command counts as a test run when a runner starts one of its commands
+    /// (not to install it or ask its version) or its output holds a runner's summary that the
+    /// command didn't just print.
+    struct TestClaimGap {
+        std::string claim;   // as the answer words it
+        std::string reason;  // why the record doesn't back it
+        ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed;
+    };
+    static std::optional<TestClaimGap> unsupportedTestClaim(
         const std::string& answer, const std::vector<CallSeen>& calls,
         const std::string& request = "");
 
