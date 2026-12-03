@@ -6,7 +6,7 @@
     {
       "name": "gaia",
       "source": "./plugins/gaia",
-      "description": "Add a local AI agent to an app with AMD GAIA: which way in fits, the commands, and the limits"
+      "description": "GAIA's local tools in Claude Code through gaiacpp, the native GAIA agent (documents, code search, keyless web search, files and shell, confined to the project), and how to add a local AI agent to an app"
     }
   ]
 }

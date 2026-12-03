@@ -94,6 +94,22 @@ def test_plugin_manifest_matches_its_marketplace_entry():
         assert manifest["license"] == "MIT"
 
 
+def test_gaia_mcp_server_is_gaiacpp_confined_to_the_project():
+    manifest = json.loads(
+        (REPO_ROOT / "plugins" / "gaia" / ".claude-plugin" / "plugin.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    server = manifest["mcpServers"]["gaia"]
+    args = server["args"]
+    assert server["type"] == "stdio" and server["command"] == "gaiacpp"
+    assert args[0] == "--mcp"
+    assert args[args.index("--cwd") + 1] == "${CLAUDE_PROJECT_DIR}"
+    # A plugin a user installs must keep GAIA's approval gate and folder scope.
+    for flag in ("--dangerously-skip-permissions", "--full-access", "--yolo"):
+        assert flag not in args, f"the plugin must not start gaiacpp with {flag}"
+
+
 def test_each_skill_is_named_after_its_folder_and_says_when_to_use_it():
     skills = [s for _, folder in _plugins() for s in folder.glob("skills/*/SKILL.md")]
     assert skills, "the plugin ships no skill"

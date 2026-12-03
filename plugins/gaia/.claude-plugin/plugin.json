@@ -1,10 +1,25 @@
 {
   "name": "gaia",
-  "version": "0.1.0",
-  "description": "Add a local AI agent to an app with AMD GAIA: which way in fits, the commands, and the limits",
+  "version": "0.2.0",
+  "description": "GAIA's local tools in Claude Code through gaiacpp, the native GAIA agent (documents, code search, keyless web search, files and shell, confined to the project), and how to add a local AI agent to an app",
   "author": { "name": "AMD" },
   "homepage": "https://amd-gaia.ai",
   "repository": "https://github.com/amd/gaia",
   "license": "MIT",
-  "keywords": ["local-ai-agent", "agent-framework", "amd", "ryzen-ai", "local-llm", "mcp"]
+  "keywords": ["local-ai-agent", "agent-framework", "amd", "ryzen-ai", "local-llm", "mcp", "gaiacpp"],
+  "mcpServers": {
+    "gaia": {
+      "type": "stdio",
+      "command": "gaiacpp",
+      "args": [
+        "--mcp",
+        "--cwd",
+        "${CLAUDE_PROJECT_DIR}",
+        "--max-helpers",
+        "0",
+        "--no-vision",
+        "--no-memory"
+      ]
+    }
+  }
 }

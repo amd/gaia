@@ -1,13 +1,16 @@
 ---
 title: "Claude Code plugin"
-description: "Install the GAIA plugin in Claude Code so it knows how to add a local AI agent to your app with GAIA: which way in fits, the commands, and the limits"
+description: "Install the GAIA plugin in Claude Code to give it GAIA's local tools through gaiacpp, the native GAIA agent (document and code search, web search with no API key), and to teach it how to add a local AI agent to your app"
 icon: "plug"
 ---
 
-The GAIA plugin for [Claude Code](https://claude.com/claude-code) teaches it how to
-add a local AI agent to an app with GAIA. With it installed, asking Claude Code to
-"add an on-device agent to this Electron app" gets an answer built from GAIA's own
-guide: whether GAIA fits, which way in to use, and the commands to start.
+The GAIA plugin for [Claude Code](https://claude.com/claude-code) does two things:
+
+- It starts [`gaiacpp`](/cpp/gaia-agent), GAIA's native agent, as an MCP server, so
+  Claude Code can search your documents and code, and search the web with no API
+  key, on your PC.
+- It teaches Claude Code how to add a local AI agent to an app with GAIA: whether
+  GAIA fits, which way in to use, and the commands to start.
 
 ## Install
 
@@ -18,26 +21,45 @@ In a Claude Code session:
 /plugin install gaia@amd-gaia
 ```
 
+The MCP server needs `gaiacpp` on your PATH. GAIA's installer puts it in
+`~/.gaia/bin`; without GAIA, [download it](/guides/embed#get-gaiacpp), a 5 to 7 MB
+file, and put it in a folder on PATH. Then run `/mcp` to check that the `gaia`
+server is connected.
+
 ## What it adds
 
-| Skill | What it does |
+| Part | What it does |
 |---|---|
+| `gaia` MCP server | Runs `gaiacpp --mcp` in the project folder: document search, code search, web search and page reading, system information, and file and shell tools. It runs no model of its own |
+| `/gaia:tools` | Tells Claude Code when GAIA's tools help, and how to install `gaiacpp` when the server did not start |
 | `/gaia:embed` | Checks that GAIA fits the app, picks one of the [ways to embed it](/guides/embed), and gives the first commands. It says so when GAIA is the wrong choice |
 
-Claude Code also loads the skill by itself when a request matches it, so you
-rarely need to type its name.
+Claude Code also loads the skills by itself when a request matches them, so you
+rarely need to type their names.
 
-The plugin holds instructions only. It installs nothing on your machine, starts no
-server and sends nothing anywhere; Claude Code asks you before it runs any command
-the skill suggests.
+The server's tools stay inside the project folder. A tool that changes something
+(a file write, a shell command that changes something) is refused, because nobody
+can answer an approval prompt over MCP. The plugin leaves GAIA's memory alone
+(`--no-memory`) and starts no helper agents. It sends nothing anywhere except the
+web searches and pages Claude Code asks for.
+
+## Without the plugin
+
+The same server, added by hand, with your own choice of folder and flags:
+
+```bash
+claude mcp add gaia -- gaiacpp --mcp --cwd /path/to/project
+```
+
+Add `--dangerously-skip-permissions` to let it write files and run commands that
+change something. A command GAIA cannot check, such as `python` or `make`, also
+needs `--full-access`, which lifts the folder limit too. See
+[gaiacpp over MCP](/cpp/gaia-agent).
 
 ## Other agents
 
-The skill is a plain `SKILL.md` file at
-[`plugins/gaia/skills/embed/`](https://github.com/amd/gaia/tree/main/plugins/gaia/skills/embed),
+The skills are plain `SKILL.md` files under
+[`plugins/gaia/skills/`](https://github.com/amd/gaia/tree/main/plugins/gaia/skills),
 the format several coding agents read. Any agent can also read
-[amd-gaia.ai/docs/llms.txt](https://amd-gaia.ai/docs/llms.txt), an index of these
-docs written for agents.
-
-To give another agent GAIA's tools instead of instructions, see
-[MCP](/integrations/mcp).
+[amd-gaia.ai/llms.txt](https://amd-gaia.ai/llms.txt), a short guide to GAIA
+written for agents, and the same `gaiacpp --mcp` command works in any MCP client.
