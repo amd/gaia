@@ -665,18 +665,22 @@ public:
 above 0 and at most 600, rounded up to whole seconds); anything else is an error naming the
 server. Without it a request waits 30 s, the `timeout` argument. It is a limit on *silence*,
 not on the whole call: on stdio each `notifications/progress` for the call restarts it, and
-over HTTP every SSE event does (httplib's read timeout is per read). The HTTP connect timeout
-is the smaller of it and 30 s. The agent passes its Stop check and a progress callback to
-every server it connects, so Stop ends a call within about half a second and progress shows
-through `printToolProgress("mcp", …)`. A progress callback makes `tools/call` carry
+over HTTP every SSE event does (httplib's read timeout is per read). However often a server
+reports, one call ends after `mcpTotalCallLimit()`: 10× its timeout (5 minutes at the 30 s
+default), at most an hour. The HTTP connect timeout is the smaller of the timeout and 30 s.
+A stdio line (one message) over 64 MB stops the server.
+
+The agent passes its Stop check (after the handshake, so a Stop left from the last turn
+can't fail a connect) and a progress callback to every server it connects. Stop ends a call
+within about half a second; progress shows through `printToolProgress("mcp", …)`, at most
+one line every 250 ms per server. A progress callback makes `tools/call` carry
 `_meta.progressToken`; without one the request is unchanged.
 
-**When the client gives up** — on the timeout or on cancel — it sends the server
-`notifications/cancelled` with the request id, then:
+**When the client gives up**, on a timeout, the total limit or a cancel:
 
 | | stdio | HTTP |
 |---|---|---|
-| The server | Stopped, so a late reply can't be taken for a later answer. It restarts on next use. | Left running: the call may finish unobserved. The session stays open. |
+| The server | Stopped at once, with everything it started (a Windows job), so a late reply can't be taken for a later answer. Sent nothing first: a write to a server that stopped reading could block. It restarts on next use. | Sent `notifications/cancelled` with the request id, then left running: the call may finish unobserved. The session stays open. |
 | The error | Names the method and the JSON-RPC request id. | Names the request id and says the call may still have run, so the model can check before repeating it. |
 
 A cancel throws `MCPCancelledError`; the agent returns it to the model without reconnecting.

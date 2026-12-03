@@ -9,6 +9,8 @@
 // Usage: mcp_hostile_server [log-file]
 // Every line the server reads is appended to the log file, flushed at once, and
 // its first line is "pid <n>".
+// mcp_hostile_server --sleep <pid-file> writes its pid there and sleeps a minute:
+// the grandchild a `spawn_sleeper` step starts.
 
 #include <chrono>
 #include <cstdio>
@@ -23,9 +25,15 @@
 #include <fcntl.h>
 #include <io.h>
 #include <process.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #define getpid _getpid
 #else
+#include <spawn.h>
 #include <unistd.h>
+extern char** environ;
 #endif
 
 using json = nlohmann::json;
@@ -33,6 +41,7 @@ using json = nlohmann::json;
 namespace {
 
 std::ofstream logFile;
+std::string self;  // this program, to start a grandchild from
 
 void logLine(const std::string& line) {
     if (!logFile.is_open()) return;
@@ -97,6 +106,23 @@ void play(const json& id, const json& token, const json& script) {
                 emit(reply(id, step["reply"]));
             } else if (step.contains("hang")) {
                 hang(step.value("late_reply", false));
+            } else if (step.contains("spawn_sleeper")) {
+                const std::string pidFile = step["spawn_sleeper"].get<std::string>();
+#ifdef _WIN32
+                std::string cmd = "\"" + self + "\" --sleep \"" + pidFile + "\"";
+                STARTUPINFOA si{};
+                si.cb = sizeof(si);
+                PROCESS_INFORMATION pi{};
+                if (CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+                    CloseHandle(pi.hProcess);
+                    CloseHandle(pi.hThread);
+                }
+#else
+                pid_t pid = 0;
+                char* const args[] = {const_cast<char*>(self.c_str()), const_cast<char*>("--sleep"),
+                                      const_cast<char*>(pidFile.c_str()), nullptr};
+                posix_spawn(&pid, self.c_str(), nullptr, nullptr, args, environ);
+#endif
             } else if (step.contains("exit")) {
                 std::exit(step["exit"].get<int>());
             }
@@ -111,6 +137,12 @@ int main(int argc, char** argv) {
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stdin), _O_BINARY);
 #endif
+    self = argv[0];
+    if (argc > 2 && std::string(argv[1]) == "--sleep") {
+        std::ofstream(argv[2]) << getpid() << '\n';
+        std::this_thread::sleep_for(std::chrono::seconds(60));
+        return 0;
+    }
     if (argc > 1) logFile.open(argv[1], std::ios::app);
     logLine("pid " + std::to_string(getpid()));
 

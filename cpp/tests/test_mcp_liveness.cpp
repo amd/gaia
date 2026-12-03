@@ -184,6 +184,14 @@ TEST(MCPServerTimeoutTest, AStdioServersOwnTimeoutReplacesTheDefault) {
     EXPECT_LT(secondsSince(start), 10.0) << "the 30 s default was used, not the server's 1 s";
 }
 
+TEST(MCPServerTimeoutTest, TheTotalLimitIsTenTimesTheTimeoutAtMostAnHour) {
+    EXPECT_EQ(mcpTotalCallLimit(1), 10);
+    EXPECT_EQ(mcpTotalCallLimit(30), 300);
+    EXPECT_EQ(mcpTotalCallLimit(359), 3590);
+    EXPECT_EQ(mcpTotalCallLimit(360), 3600);
+    EXPECT_EQ(mcpTotalCallLimit(600), 3600);
+}
+
 // ---- Gap 3: progress ----
 
 TEST(MCPProgressTest, NoCallbackMeansNoProgressTokenIsSent) {
@@ -565,11 +573,15 @@ TEST(MCPAgentLivenessTest, ProgressReachesTheConsoleClippedAndWithoutControlChar
     ProgressConsole* console = nullptr;
     auto agent = makeAgent(&console);
     ASSERT_TRUE(agent->connectMcpServer("h", hostileConfig(log)));
+    const json gap = {{"sleep_ms", 300}};
     const json script = json::array(
         {{{"progress", {{"own_token", true}, {"params", {{"progress", 2}, {"total", 5}, {"message", "Indexing"}}}}}},
+         gap,
          {{"progress", {{"own_token", true},
                         {"params", {{"progress", "x"}, {"message", "\x1b[2Jboom\nnext " + std::string(500, 'a')}}}}}},
+         gap,
          {{"progress", {{"own_token", true}, {"params", {{"progress", 7}}}}}},
+         gap,
          {{"progress", {{"own_token", true}, {"params", json::object()}}}},
          {{"reply", json::object()}}});
     agent->toolRegistry().executeTool("mcp_h_get_script", {{"script", script}});
@@ -769,3 +781,120 @@ TEST(MCPHttpLivenessTest, StressHttpCancelThenTheTransportStillWorks) {
     server.holdMs = 0;
     EXPECT_EQ(transport.sendRequest("tools/call", toolCall())["result"]["done"], true);
 }
+
+// ---- Review fixes ----
+
+TEST(MCPProgressTest, ProgressCannotKeepAStdioCallAliveForever) {
+    ServerLog log("total-stdio");
+    StdioTransport transport(hostileCommand(), {log.path()}, 1, false);
+    transport.setProgressCallback([](const json&) {});
+    ASSERT_TRUE(transport.connect());
+    json forever = json::array();
+    for (int i = 0; i < 100; ++i) {
+        forever.push_back({{"sleep_ms", 300}});
+        forever.push_back({{"progress", {{"own_token", true}, {"params", {{"progress", i}}}}}});
+    }
+    forever.push_back({{"reply", json::object()}});
+    const auto start = Clock::now();
+    try {
+        transport.sendRequest("tools/call", call(forever));
+        FAIL() << "a call that only ever reports progress must still end";
+    } catch (const std::runtime_error& e) {
+        EXPECT_TRUE(contains(e.what(), "10s limit on one call"));
+    }
+    EXPECT_GT(secondsSince(start), 9.0);
+    EXPECT_LT(secondsSince(start), 14.0);
+    EXPECT_FALSE(transport.isConnected());
+}
+
+TEST(MCPHttpLivenessTest, AStreamCannotKeepAnHttpCallAliveForever) {
+    SlowMcpHttpServer server;
+    server.progressEvents = 100;
+    server.progressGapMs = 300;
+    HttpTransport transport(server.url(), {}, 1, false);
+    ASSERT_TRUE(transport.connect());
+    const auto start = Clock::now();
+    try {
+        transport.sendRequest("tools/call", toolCall());
+        FAIL() << "a stream that never answers must still end";
+    } catch (const std::runtime_error& e) {
+        EXPECT_TRUE(contains(e.what(), "10s limit on one call"));
+        EXPECT_TRUE(contains(e.what(), "request id 0"));
+    }
+    EXPECT_LT(secondsSince(start), 14.0);
+    const auto ids = server.cancelledIds();
+    ASSERT_EQ(ids.size(), 1u);
+    EXPECT_EQ(ids[0], 0);
+}
+
+TEST(MCPHostileServerTest, AnEndlessLineStopsTheServerAt64MB) {
+    ServerLog log("endless");
+    StdioTransport transport(hostileCommand(), {log.path()}, 30, false);
+    ASSERT_TRUE(transport.connect());
+    try {
+        transport.sendRequest("tools/call", call(json::array({{{"garbage_bytes", 70 << 20}}})));
+        FAIL() << "a line past 64 MB must not be buffered";
+    } catch (const std::runtime_error& e) {
+        EXPECT_TRUE(contains(e.what(), "over 64 MB without a newline"));
+    }
+    EXPECT_FALSE(transport.isConnected());
+}
+
+TEST(MCPCancelTest, AStdioCancelSendsTheServerNothing) {
+    // The server is killed at once; a write first could block on a server that stopped reading.
+    ServerLog log("no-notice");
+    StdioTransport transport(hostileCommand(), {log.path()}, 30, false);
+    ASSERT_TRUE(transport.connect());
+    transport.setCancelCheck(cancelAfterMs(200));
+    EXPECT_THROW(transport.sendRequest("tools/call", call(kHang)), MCPCancelledError);
+    for (const auto& line : log.lines()) EXPECT_EQ(line.find("notifications/cancelled"), std::string::npos) << line;
+}
+
+TEST(MCPAgentLivenessTest, AStopLeftFromTheLastTurnDoesNotFailTheNextConnect) {
+    ServerLog log("stale-stop");
+    auto agent = makeAgent();
+    agent->setCancelCheck([] { return true; });
+    ASSERT_TRUE(agent->connectMcpServer("h", hostileConfig(log)));
+    EXPECT_TRUE(agent->toolRegistry().hasTool("mcp_h_get_script"));
+}
+
+TEST(MCPAgentLivenessTest, AProgressFloodBecomesAFewConsoleLines) {
+    ServerLog log("agent-flood");
+    ProgressConsole* console = nullptr;
+    auto agent = makeAgent(&console);
+    ASSERT_TRUE(agent->connectMcpServer("h", hostileConfig(log)));
+    const json script = json::array(
+        {{{"repeat", 5000}, {"progress", {{"own_token", true}, {"params", {{"progress", 1}}}}}},
+         {{"reply", json::object()}}});
+    const auto start = Clock::now();
+    agent->toolRegistry().executeTool("mcp_h_get_script", {{"script", script}});
+    const size_t allowed = static_cast<size_t>(secondsSince(start) / 0.25) + 2;
+    EXPECT_GE(console->lines.size(), 1u);
+    EXPECT_LE(console->lines.size(), allowed);
+}
+
+#ifdef _WIN32
+TEST(MCPCancelTest, StoppingAStdioServerEndsWhatItStarted) {
+    ServerLog log("grandchild");
+    const std::string pidFile = (fs::path(log.path()).parent_path() / "sleeper.pid").string();
+    StdioTransport transport(hostileCommand(), {log.path()}, 10, false);
+    ASSERT_TRUE(transport.connect());
+    transport.sendRequest("tools/call", call(json::array({{{"spawn_sleeper", pidFile}}, {{"reply", json::object()}}})));
+    long sleeper = 0;
+    for (int i = 0; i < 200 && sleeper == 0; ++i) {
+        std::ifstream in(pidFile);
+        in >> sleeper;
+        if (sleeper == 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_NE(sleeper, 0) << "the server did not start its grandchild";
+    ASSERT_TRUE(processAlive(sleeper));
+    transport.setCancelCheck([] { return true; });
+    EXPECT_THROW(transport.sendRequest("tools/call", call(kHang)), MCPCancelledError);
+    bool gone = false;
+    for (int i = 0; i < 100 && !gone; ++i) {
+        gone = !processAlive(sleeper);
+        if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_TRUE(gone) << "the server's child " << sleeper << " outlived it";
+}
+#endif

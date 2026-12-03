@@ -1648,6 +1648,26 @@ std::string describeMcpProgress(const std::string& server, const json& params) {
     if (message.empty() && count.empty()) line += " working";
     return line;
 }
+
+// At most one progress line every 250 ms per server: one may send thousands a second, and
+// each line becomes a status event in the apps.
+std::function<void(const json&)> throttledMcpProgress(const std::string& server,
+                                                      std::function<void(const std::string&)> show) {
+    struct Last {
+        std::mutex mu;
+        std::optional<std::chrono::steady_clock::time_point> shown;
+    };
+    auto last = std::make_shared<Last>();
+    return [server, show = std::move(show), last](const json& params) {
+        {
+            std::lock_guard<std::mutex> lock(last->mu);
+            const auto now = std::chrono::steady_clock::now();
+            if (last->shown && now - *last->shown < std::chrono::milliseconds(250)) return;
+            last->shown = now;
+        }
+        show(describeMcpProgress(server, params));
+    };
+}
 } // namespace
 
 bool Agent::connectMcpServer(const std::string& name, const json& config) {
@@ -1663,11 +1683,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
             console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
             return false;
         }
-        // After connect: a Stop left over from the last turn must not fail the handshake.
-        client->setCancelCheck([this] { return cancelRequested(); });
-        client->setProgressCallback([this, name](const json& params) {
-            console_->printToolProgress("mcp", describeMcpProgress(name, params));
-        });
+        client->setProgressCallback(throttledMcpProgress(
+            name, [this](const std::string& line) { console_->printToolProgress("mcp", line); }));
 
         // Store config for potential reconnect later
         mcpServerConfigs_[name] = config;
@@ -1716,6 +1733,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         console_->printInfo("Connected to MCP server '" + name + "' with " +
                            std::to_string(mcpTools.size()) + " tools");
 
+        // Only now: a Stop left over from the last turn must not fail the handshake or tools/list.
+        client->setCancelCheck([this] { return cancelRequested(); });
         const json caps = client->capabilities();
         mcpClients_.emplace(name, std::move(client));
         if (caps.contains("resources")) registerMcpResourceTools();
@@ -1801,9 +1820,8 @@ bool Agent::reconnectMcpServer(const std::string& name) {
             return false;
         }
         client->setCancelCheck([this] { return cancelRequested(); });
-        client->setProgressCallback([this, name](const json& params) {
-            console_->printToolProgress("mcp", describeMcpProgress(name, params));
-        });
+        client->setProgressCallback(throttledMcpProgress(
+            name, [this](const std::string& line) { console_->printToolProgress("mcp", line); }));
         mcpClients_.emplace(name, std::move(client));
         console_->printInfo("Reconnected to MCP server '" + name + "'");
         return true;

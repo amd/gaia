@@ -23,7 +23,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <signal.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -273,6 +273,7 @@ struct StdioTransport::Impl {
     HANDLE childStdinWrite = INVALID_HANDLE_VALUE;
     HANDLE childStdoutRead = INVALID_HANDLE_VALUE;
     PROCESS_INFORMATION procInfo = {};
+    HANDLE job = nullptr;  // holds the server and what it starts (npx, uvx children)
     bool running = false;
     std::string pending;  // output read past the last whole line
 
@@ -291,11 +292,15 @@ struct StdioTransport::Impl {
             childStdoutRead = INVALID_HANDLE_VALUE;
         }
         if (running) {
-            TerminateProcess(procInfo.hProcess, 1);
+            TerminateJobObject(job, 1);
             WaitForSingleObject(procInfo.hProcess, 5000);
             CloseHandle(procInfo.hProcess);
             CloseHandle(procInfo.hThread);
             running = false;
+        }
+        if (job != nullptr) {
+            CloseHandle(job);
+            job = nullptr;
         }
     }
 
@@ -414,21 +419,42 @@ struct StdioTransport::Impl {
             L'\0');
         MultiByteToWideChar(CP_UTF8, 0, mutableCmd.data(), static_cast<int>(mutableCmd.size()), wideCmd.data(),
                             static_cast<int>(wideCmd.size()));
-        BOOL ok = CreateProcessW(
-            nullptr,
-            wideCmd.data(),
-            nullptr, nullptr,
-            TRUE, EXTENDED_STARTUPINFO_PRESENT,
-            lpEnv, nullptr,
-            &si, &procInfo
-        );
+        // Killing the server must also end what it started, as process.cpp does for commands.
+        job = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+        ZeroMemory(&limits, sizeof(limits));
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        BOOL ok = job != nullptr &&
+                  SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+        if (ok) {
+            // Suspended so it joins the job before it can start anything.
+            ok = CreateProcessW(
+                nullptr,
+                wideCmd.data(),
+                nullptr, nullptr,
+                TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                lpEnv, nullptr,
+                &si, &procInfo
+            );
+        }
 
         DeleteProcThreadAttributeList(six.lpAttributeList);
         CloseHandle(childStdinRead);
         CloseHandle(childStdoutWrite);
         CloseHandle(childStderr);
 
-        if (!ok) return false;
+        if (ok && !AssignProcessToJobObject(job, procInfo.hProcess)) {
+            TerminateProcess(procInfo.hProcess, 1);
+            CloseHandle(procInfo.hProcess);
+            CloseHandle(procInfo.hThread);
+            ok = FALSE;
+        }
+        if (!ok) {
+            if (job != nullptr) CloseHandle(job);
+            job = nullptr;
+            return false;
+        }
+        ResumeThread(procInfo.hThread);
         running = true;
         return true;
     }
@@ -586,17 +612,12 @@ struct StdioTransport::Impl {
 
     /// Up to `cap` bytes of the server's output, waiting at most `waitMs` for the first.
     /// @return bytes read, 0 when none came in time, -1 once the output is closed.
-    long readSome(char* buf, size_t cap, int waitMs, bool /*eager: select wakes at once*/) {
-        if (stdoutFd < 0 || stdoutFd >= FD_SETSIZE) return -1;
-        fd_set readfds;
-        FD_ZERO(&readfds);
-        FD_SET(stdoutFd, &readfds);
-        struct timeval tv;
-        tv.tv_sec = waitMs / 1000;
-        tv.tv_usec = (waitMs % 1000) * 1000;
-        const int ret = select(stdoutFd + 1, &readfds, nullptr, nullptr, &tv);
+    long readSome(char* buf, size_t cap, int waitMs, bool /*eager: poll wakes at once*/) {
+        if (stdoutFd < 0) return -1;
+        struct pollfd pfd = {stdoutFd, POLLIN, 0};
+        const int ret = poll(&pfd, 1, waitMs);
         if (ret < 0) return errno == EINTR ? 0 : -1;
-        if (ret == 0) return 0;
+        if (ret == 0) return 0;  // POLLHUP with no data falls through to read(), which returns 0
         const ssize_t n = read(stdoutFd, buf, cap);
         if (n < 0) return errno == EINTR || errno == EAGAIN ? 0 : -1;
         return n == 0 ? -1 : static_cast<long>(n);
@@ -646,6 +667,9 @@ bool isProgressFor(const json& message, const json& token) {
     const auto got = params->find("progressToken");
     return got != params->end() && *got == token;
 }
+
+// The longest one stdio line (one JSON-RPC message) may be before the server is stopped.
+constexpr size_t kMaxStdioLineBytes = 64u << 20;
 
 json cancelledNotice(int requestId, const std::string& reason) {
     return {{"requestId", requestId}, {"reason", reason}};
@@ -815,26 +839,17 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     // Send request
     impl_->writeLine(request.dump());
 
-    // A request given up on is cancelled on the server, which is then stopped: a reply
-    // arriving late would be read as the answer to the next request.
-    const auto abandon = [&](const std::string& reason) {
-        std::string note;
-        try {
-            // The spec forbids cancelling initialize.
-            if (method != "initialize") impl_->writeLine(json{{"jsonrpc", "2.0"},
-                                  {"method", "notifications/cancelled"},
-                                  {"params", cancelledNotice(id, reason)}}.dump());
-        } catch (const std::runtime_error& e) {
-            note = std::string(" It could not be sent notifications/cancelled: ") + e.what();
-        }
-        impl_->cleanup();
-        return note;
-    };
+    // A request given up on stops the server: a reply arriving late would be read as the
+    // answer to the next request. No notifications/cancelled first: a server that stopped
+    // reading its input would block that write, and it is killed at once anyway.
+    const auto abandon = [&] { impl_->cleanup(); };
 
     // Each matching progress report restarts the wait, so the timeout is how long the
-    // server may stay silent, not how long the call may take.
+    // server may stay silent; the total limit holds however often it reports.
     const auto idle = std::chrono::seconds(timeout_);
-    auto deadline = std::chrono::steady_clock::now() + idle;
+    const auto started = std::chrono::steady_clock::now();
+    const auto totalDeadline = started + std::chrono::seconds(mcpTotalCallLimit(timeout_));
+    auto deadline = started + idle;
     bool sawProgress = false;
     std::string& pending = impl_->pending;
     size_t head = 0;     // start of the next unread line in `pending`
@@ -848,22 +863,30 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     bool dataDue = true;  // just after the request, or more output has just arrived
     while (true) {
         if (cancelRequested()) {
-            const std::string note = abandon("The client cancelled the call.");
+            abandon();
             throw MCPCancelledError("Stopped waiting for MCP '" + method + "' (request id " +
-                                    std::to_string(id) + "): the call was cancelled. The server was sent "
-                                    "notifications/cancelled and stopped so a late reply cannot be "
-                                    "mistaken; it reconnects on next use." + note);
+                                    std::to_string(id) + "): the call was cancelled. The server was "
+                                    "stopped so a late reply cannot be mistaken; it reconnects on next use.");
         }
         const auto now = std::chrono::steady_clock::now();
+        if (now >= totalDeadline) {
+            abandon();
+            throw std::runtime_error(
+                "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
+                ") within the " + std::to_string(mcpTotalCallLimit(timeout_)) +
+                "s limit on one call, though it kept reporting progress. The server was stopped; "
+                "reconnect to use it again. The limit is 10x its \"timeout\" in mcp_servers.json, "
+                "at most an hour.");
+        }
         if (now >= deadline) {
-            const std::string note = abandon("The client timed out.");
+            abandon();
             throw std::runtime_error(
                 "MCP server did not answer '" + method + "' (request id " + std::to_string(id) +
                 ") within " + std::to_string(timeout_) + "s" +
                 (sawProgress ? " of its last progress report" : "") +
                 ". The server was stopped so a late reply cannot be mistaken for a later one; "
                 "reconnect to use it again. Raise \"timeout\" (seconds, at most 600) in its "
-                "mcp_servers.json entry if it needs longer." + note);
+                "mcp_servers.json entry if it needs longer.");
         }
 
         const size_t nl = pending.find('\n', head + scanned);
@@ -884,6 +907,13 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
                 throw std::runtime_error("Server closed connection");
             }
             pending.append(chunk.data(), static_cast<size_t>(n));
+            if (pending.size() > kMaxStdioLineBytes) {
+                abandon();
+                throw std::runtime_error(
+                    "MCP server wrote a line over " + std::to_string(kMaxStdioLineBytes >> 20) +
+                    " MB without a newline while answering '" + method + "' (request id " +
+                    std::to_string(id) + "), so it was stopped. A JSON-RPC message must fit on one line.");
+            }
             continue;
         }
 
@@ -1216,10 +1246,18 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
     std::string raw;
     SseReplyReader sse(id, url_, token, onProgress_);
     HttpResponse response;
+    // The read timeout restarts with every chunk, so a server streaming progress needs this too.
+    const auto totalDeadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(mcpTotalCallLimit(timeout_));
+    bool overTotal = false;
     try {
         response = http_->postStreaming(
             url_, request.dump(),
             [&](const char* data, size_t len) {
+                if (std::chrono::steady_clock::now() >= totalDeadline) {
+                    overTotal = true;
+                    return false;
+                }
                 raw.append(data, len);
                 return sse.feed(data, len);
             },
@@ -1245,6 +1283,16 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
                                     told);
         }
         rethrowHttpError(e, method, " (request id " + std::to_string(id) + "; it may still have run)." + told);
+    }
+    if (overTotal) {
+        const std::string failure = cancelOnServer(id, "The client stopped waiting: the call ran too long.");
+        throw std::runtime_error(
+            "MCP server at " + url_ + " did not answer '" + method + "' (request id " + std::to_string(id) +
+            ") within the " + std::to_string(mcpTotalCallLimit(timeout_)) +
+            "s limit on one call, though it kept the stream open; it may still have run. " +
+            (failure.empty() ? "The server was sent notifications/cancelled for it."
+                             : "Telling the server to cancel it failed too: " + failure) +
+            " The limit is 10x its \"timeout\" in mcp_servers.json, at most an hour.");
     }
 
     const std::string contentType = lowerAscii(response.header("Content-Type"));
