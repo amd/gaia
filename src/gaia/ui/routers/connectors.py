@@ -1476,6 +1476,7 @@ async def get_forwarded_connection(
     """Return one connected account's metadata (the default account unless
     ``?account=<account_id or address>`` names another), or 404 — secrets
     omitted (AC4)."""
+    _require_oauth_provider(provider)
     try:
         entry = connections.get_connection(provider, account)
     except ConnectorsError as e:

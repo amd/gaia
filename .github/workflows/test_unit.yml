@@ -52,6 +52,7 @@ on:
       - 'cpp/src/memory_store.cpp'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      - 'cpp/tests/chaos/chaos_gaiacpp_hosts.py'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
       - 'hub/agents/*/python/**'
       # The flagship's npm package files and lock, read by the installer and version tests.
@@ -141,6 +142,7 @@ on:
       - 'cpp/src/memory_store.cpp'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      - 'cpp/tests/chaos/chaos_gaiacpp_hosts.py'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
       - 'hub/agents/*/python/**'
       # The flagship's npm package files and lock, read by the installer and version tests.

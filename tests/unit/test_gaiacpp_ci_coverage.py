@@ -26,6 +26,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CHAOS = REPO_ROOT / "cpp" / "tests" / "chaos" / "chaos_gaiacpp.py"
+HOST_CHAOS = REPO_ROOT / "cpp" / "tests" / "chaos" / "chaos_gaiacpp_hosts.py"
 CONTRACT_SUITE = "tests/integration/test_harness_surface_contract.py"
 HARDWARE_SUITE = "tests/hardware/test_halo_harness_surfaces.py"
 FETCH = "util/fetch_ci_gaiacpp.py"
@@ -113,6 +114,34 @@ def test_the_chaos_test_runs_on_the_built_binary(workflow, job_name, runs):
     assert _running(job, "cmake --build cpp/build") < index
     assert FIND_BUILT_GAIACPP in step["run"], "it must run the binary this job built"
     assert f"--runs {runs}" in step["run"]
+    assert "if" not in step
+    _loud(job, step)
+
+
+@pytest.fixture(scope="module")
+def host_chaos():
+    spec = importlib.util.spec_from_file_location("chaos_gaiacpp_hosts", HOST_CHAOS)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_host_chaos_test_covers_every_way_a_program_drives_gaiacpp(host_chaos):
+    assert set(host_chaos.MODES) == {"stdio", "mcp", "serve"}
+
+
+def test_a_missing_binary_fails_the_host_chaos_test(host_chaos, tmp_path, capsys):
+    assert host_chaos.main(["--binary", str(tmp_path / "no-such-gaiacpp")]) == 2
+    assert "no gaiacpp binary" in capsys.readouterr().err
+
+
+def test_the_host_chaos_test_runs_on_the_built_binary():
+    job = _job("build_cpp.yml", "build-and-test")
+    index = _running(job, "cpp/tests/chaos/chaos_gaiacpp_hosts.py")
+    step = job["steps"][index]
+    assert _running(job, "cmake --build cpp/build") < index
+    assert FIND_BUILT_GAIACPP in step["run"], "it must run the binary this job built"
+    assert "--runs 60" in step["run"]
     assert "if" not in step
     _loud(job, step)
 
