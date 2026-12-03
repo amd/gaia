@@ -2121,6 +2121,9 @@ class ModelRequirement:
     # mode is GAIA's choice rather than the chat template's default. None sends
     # nothing, for models whose template has no such switch.
     thinking: Optional[bool] = None
+    # With thinking off, still think on a turn's first reply, where the model
+    # decides which call the request needs.
+    think_first_reply: bool = False
     # Sent as ``chat_template_kwargs.reasoning_effort`` (``low``/``medium``/
     # ``high``) for templates that grade reasoning instead of switching it.
     reasoning_effort: Optional[str] = None
@@ -2243,6 +2246,8 @@ MODELS = {
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
+        # Saves memories on 74% of asks thinking, 10% not (small_models_2026-11.md).
+        think_first_reply=True,
         # Weights 1.34 + vision projector 0.67 GB: the size Lemonade lists.
         size_gb=2.01,
         # 6 of 24 layers: 2 KV heads x 256 dims x K+V x f16 = 12 KiB/token,
@@ -2271,6 +2276,8 @@ MODELS = {
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
+        # Saves memories on 74% of asks thinking, 10% not (small_models_2026-11.md).
+        think_first_reply=True,
         checkpoint="unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-UD-Q4_K_XL.gguf",
         recipe="llamacpp",
         size_gb=1.34,
